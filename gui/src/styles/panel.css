@@ -13,8 +13,11 @@
     flex: none;
     height: var(--header-h);
     padding: 0 calc(8 * var(--sp));
-    background: var(--bg-side);
-    box-shadow: inset 0 -1px var(--line);
+    box-shadow: inset 0 -1px var(--line-strong);
+}
+
+[data-inspmode="float"] .inspector-head {
+    height: calc(44 * var(--sp));
 }
 
 .inspector-head .grow {
@@ -30,34 +33,18 @@
     overflow-y: auto;
 }
 
-.panel-choices {
-    align-self: center;
-    justify-content: safe center;
-    width: fit-content;
-    padding: calc(16 * var(--sp));
-    gap: calc(4 * var(--sp));
-}
-
-.panel-choices h2 {
-    text-align: center;
-    margin: calc(8 * var(--sp));
-    color: var(--text-2);
-    font-size: calc(13 * var(--sp));
-}
-
-.panel-choices button:is(:hover, :focus-visible) {
-    background: var(--fill-1);
-}
-
 .panel-tabs {
     gap: calc(4 * var(--sp));
-    margin-right: calc(6 * var(--sp));
     display: flex;
     align-items: center;
     height: 100%;
     min-width: 0;
     overflow-x: auto;
     scrollbar-width: none;
+}
+
+.panel-tabs:not(:empty) {
+    margin-right: calc(6 * var(--sp));
 }
 
 .panel-tab {
@@ -174,17 +161,13 @@
     width: calc(32 * var(--sp));
     height: calc(32 * var(--sp));
     border-radius: var(--radius-s);
-    color: var(--text-3);
+    color: var(--text);
     transition: background 0.12s, color 0.12s;
 }
 
 .rail-tab:hover,
 .rail-tab[data-state="open"] {
     background: var(--fill-2);
-    color: var(--text);
-}
-
-.rail-tab[aria-pressed="true"] {
     color: var(--text);
 }
 

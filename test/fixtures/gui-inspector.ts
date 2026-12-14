@@ -210,10 +210,14 @@ test("panel tabs follow external selections, reuse tools, and close to a neighbo
     const [available, offer] = solid.createSignal(false);
     let hidden = false;
     const icon = () => node("svg");
+    const picker = readFileSync(new URL("../../gui/src/components/PanelPicker.tsx", import.meta.url), "utf8");
+    const PanelPicker = component(picker.slice(picker.indexOf("function PanelPicker(")), "PanelPicker", {
+        FileDiff: icon, Globe: icon, Folder: icon, Terminal: icon, shortcutHint: (id: string) => id,
+    });
     const Tabs = component(between(panel, "const TITLES:", "/** The Agents tab") + between(panel, "const [openTabs,", "export function ReviewTabs"), "PanelTabs", {
         inspectorPane: pane, setInspectorPane: select, simulatorOffered: available, browserUnseen: () => false, simulatorUnseen: () => false,
         setReview() {}, setPrefs() {}, panelFull: () => false, setPanelFull() {}, togglePanel: () => { hidden = true; },
-        Menu: (p: any) => () => p.open && p.children, WorkspaceButton: icon,
+        Menu: (p: any) => () => p.open && p.children, PanelPicker, PanelRight: icon, PanelActions: icon,
         FileDiff: icon, Bot: icon, SquareTerminal: icon, MessageSquareText: icon, Globe: icon, Smartphone: icon, Plus: icon, Check: icon, X: icon, Maximize2: icon,
         rowLive: () => true, neighborTab, tabName,
         onMount() {}, queueMicrotask() {},
@@ -224,14 +228,19 @@ test("panel tabs follow external selections, reuse tools, and close to a neighbo
     const click = (name: string) => all(root).find((n) => n.props["aria-label"] === name)!.props.onClick();
     try {
         expect(names("tab")).toEqual([]);
-        expect(text(root)).toContain("Open a tab");
+        const choices = all(root).find((n) => n.props.class === "panel-choices insp-body")!;
+        expect(choices.children.map((row) => text(row).trim())).toEqual(["Changes app:toggleReview", "Browser", "Files app:goToFile", "Terminal app:toggleTerminal"]);
+        choices.children[1]!.props.onClick();
+        expect(names("tab")).toEqual(["Browser"]);
+        click("Add tab");
         click("Agents");
-        expect(names("tab")).toEqual(["Agents"]);
+        expect(names("tab")).toEqual(["Browser", "Agents"]);
         click("Add tab");
         expect(names("menuitem")).not.toContain("Simulator");
         offer(true);
         expect(names("menuitem")).toContain("Simulator");
         click("Commands, 1 running");
+        click("Close Browser tab");
         select("browser");
         select("commands");
         expect(names("tab")).toEqual(["Agents", "Commands, 1 running", "Browser"]);

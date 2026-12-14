@@ -1,10 +1,10 @@
 import { batch, createEffect, createMemo, createResource, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
-import { Bot, Check, FileDiff, FileText, FolderGit2, Globe, Maximize2, MessageSquareText, Minimize2, Plus, Smartphone, SquareTerminal, X } from "lucide-solid";
+import { Bot, Check, FileDiff, FileText, Globe, MessageSquareText, PanelRight, Plus, Smartphone, SquareTerminal, X } from "lucide-solid";
 import type { ChangesInfo, GitFileDiff } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { awayMachine, reportError, rpc } from "../state/app";
 import { setPrefs } from "../state/prefs";
-import { closeReview, inspectorPane, panelFull, review, setInspectorPane, setPanelFull, setReview } from "../state/ui";
+import { closeReview, inspectorPane, review, setInspectorPane, setPanelFull, setReview } from "../state/ui";
 import { openReview, togglePanel } from "../state/actions";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { whereWorks, workView } from "../lib/working-in";
@@ -17,23 +17,8 @@ import { Composer } from "./Composer";
 import { browserUnseen, loadBrowserState } from "../state/browser";
 import { loadSimulatorState, simulatorOffered, simulatorState, simulatorUnseen } from "../state/simulator";
 
-const WorkspaceMenu = lazy(() => import("./WorkspaceMenu"));
-
-/** The folder the session works in: its actions, from the tab bar (the path on hover). */
-function WorkspaceButton(p: { handle: SessionHandle }) {
-    let btn: HTMLButtonElement | undefined;
-    const [menu, setMenu] = createSignal(false);
-    return (
-        <>
-            <button ref={btn} class="rail-tab" data-state={menu() ? "open" : undefined} aria-label="Workspace actions" aria-haspopup="menu" aria-expanded={menu()} data-tip="Workspace" onClick={() => setMenu(!menu())}>
-                <FolderGit2 size={16} />
-            </button>
-            <Show when={menu()}>
-                <WorkspaceMenu handle={p.handle} anchor={() => btn} onClose={() => setMenu(false)} />
-            </Show>
-        </>
-    );
-}
+const PanelActions = lazy(() => import("./PanelActions"));
+const PanelPicker = lazy(() => import("./PanelPicker"));
 
 /** `pathToken`: the name hides a registered value (GitFileDiff.pathToken): the reader opens it by that. */
 type Listed = { path: string; change: Change; added: number; removed: number; kind?: GitFileDiff["kind"]; from?: string; pathToken?: string };
@@ -120,7 +105,7 @@ function PanelTabs(p: { handle: SessionHandle; work: ReturnType<typeof usePanelW
     const running = (rows: readonly WorkRow[]) => rows.filter(rowLive).length;
     const file = () => p.reviewing && review()?.file;
     const current = () => p.reviewing ? "changes" : inspectorPane();
-    const FullIcon = () => panelFull() ? <Minimize2 size={15} /> : <Maximize2 size={15} />;
+    const picking = () => current() === "picker";
     const offered = (id: InspectorPane) => id !== "simulator" || simulatorOffered(p.handle.id) || current() === id;
     const tabs = createMemo(() => openTabs().filter(offered));
     const [menu, setMenu] = createSignal(false);
@@ -186,7 +171,6 @@ function PanelTabs(p: { handle: SessionHandle; work: ReturnType<typeof usePanelW
         focusTab();
     }
 
-    const expand = () => panelFull() ? "Exit full screen" : "Full screen";
     const count = (id: InspectorPane) => {
         if (id === "changes") {
             const c = changes();
@@ -223,16 +207,6 @@ function PanelTabs(p: { handle: SessionHandle; work: ReturnType<typeof usePanelW
             <Show when={count(l.id)}>{(n) => <span class="panel-count">{n()}</span>}</Show>
         </>;
     }
-    function Choices(list: { menu?: boolean }) {
-        return (
-            <For each={tools.filter(offered)}>{(id) => (
-                <button class="menu-item" role={list.menu ? "menuitem" : undefined} aria-label={name(id)} title={name(id)} onClick={() => show(id)}>
-                    <Label id={id} />
-                    <Show when={tabs().includes(id)}><Check size={14} /></Show>
-                </button>
-            )}</For>
-        );
-    }
     return (
         <>
             <header class="inspector-head">
@@ -258,23 +232,26 @@ function PanelTabs(p: { handle: SessionHandle; work: ReturnType<typeof usePanelW
                     )}</Show>
                 </div>
                 <button ref={add} class="rail-tab" aria-label="Add tab" data-tip="Add tab" aria-haspopup="menu" aria-expanded={menu()} data-state={menu() ? "open" : undefined} onClick={() => setMenu(!menu())}>
-                    <Plus size={16} />
+                    <Plus size={19} />
                     <Show when={tools.some((id) => offered(id) && !tabs().includes(id) && mark(id))}><span class="rail-dot" /></Show>
                 </button>
                 <Menu label="Add tab" open={menu()} anchor={() => add} onClose={() => setMenu(false)} placement="bottom" align="start" width={218}>
-                    <Choices menu />
+                    <For each={tools.filter(offered)}>{(id) => (
+                        <button class="menu-item" role="menuitem" aria-label={name(id)} title={name(id)} onClick={() => show(id)}>
+                            <Label id={id} />
+                            <Show when={tabs().includes(id)}><Check size={14} /></Show>
+                        </button>
+                    )}</For>
                 </Menu>
                 <span class="grow" />
-                <WorkspaceButton handle={p.handle} />
-                <button type="button" class="rail-tab" aria-pressed={panelFull()} aria-label={expand()} data-tip={expand()} onClick={() => setPanelFull(!panelFull())}>
-                    {FullIcon()}
-                </button>
+                <Show when={picking()} fallback={<PanelActions handle={p.handle} />}>
+                    <button class="rail-tab" aria-label="Hide side panel" data-tip="Hide side panel" onClick={() => togglePanel()}>
+                        <PanelRight size={18} />
+                    </button>
+                </Show>
             </header>
-            <Show when={current() === "picker"}>
-                <div class="panel-choices insp-body">
-                    <h2>Open a tab</h2>
-                    <Choices />
-                </div>
+            <Show when={picking()}>
+                <PanelPicker show={show} />
             </Show>
         </>
     );
