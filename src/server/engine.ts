@@ -78,7 +78,7 @@ import { maskKey, redact, redactPrefix } from "../util/redact";
 import { errorProblem, type Problem } from "../util/problems";
 import { whole } from "../util/scrub";
 import { searchResources } from "../mcp/mentions";
-import { cleanTitle, modelSummary, promptTitle, Runtime } from "./runtime";
+import { cleanTitle, lentProfile, modelSummary, promptTitle, Runtime } from "./runtime";
 import { LENDABLE, lendKind, setLent, type Lendable } from "../tools/lent";
 import { browserToLend, macBrowserGoneMessage, OWN_BROWSER_TOOLS } from "../tools/browser-tools";
 import { OWN_SIMULATOR_TOOLS, simulatorsToLend } from "../tools/simulator-tools";
@@ -971,25 +971,39 @@ export class Engine {
 
     // One browser for the window's new-session screen. The window and its separate picture
     // connection present the same key. A different project gets a fresh set of tabs.
-    private projectBrowsers = new Map<EngineClient, { id: string; browser: BrowserSession }>();
+    // `server`: the project is a folder on that server: its pages open here, as its sessions' do.
+    private projectBrowsers = new Map<EngineClient, { id: string; key: string; server?: string; browser: BrowserSession }>();
 
-    private projectBrowser(client: EngineClient, cwd: string) {
-        const root = resolve(expandHome(cwd));
-        if (!isDir(root)) throw new RpcError("Project folder not found", "not_found");
+    private async projectBrowser(client: EngineClient, cwd: string, server?: string) {
+        // A server's folder: this machine's browser, set up as the one it lends that server's sessions (Runtime).
+        const root = server !== undefined ? await this.lendingFolder(client, server) : resolve(expandHome(cwd));
+        if (server === undefined && !isDir(root)) throw new RpcError("Project folder not found", "not_found");
+        const key = server !== undefined ? `${server}\0${cwd}` : root;
         const old = this.projectBrowsers.get(client);
-        if (old?.browser.root === root) return { id: old.id };
+        if (old?.key === key) return { id: old.id };
         if (old) void old.browser.dispose();
         const id = "project-" + randomUUID();
-        const config = loadSettings(root, { trusted: isTrusted(root) });
+        const config = loadSettings(root, { trusted: server === undefined && isTrusted(root) });
         const settings = () => this.workspaces.get(root)?.settings ?? config;
         const checker = new PermissionChecker(settings, root);
         const browser = new BrowserSession({
             root, settings, allowFile: false, far: this.away,
             refuse: (url, approved) => checker.urlRefusal(url, approved),
+            ...(server !== undefined ? { profile: lentProfile(server), proxy: this.serverProxy(server) } : {}),
         });
         browser.onChange(() => client.send({ type: "browser.state", sessionId: id, state: browser.state() }));
-        this.projectBrowsers.set(client, { id, browser });
+        this.projectBrowsers.set(client, { id, key, ...(server !== undefined ? { server } : {}), browser });
         return { id };
+    }
+
+    /** The folder this machine's sessions for `name`'s are made in, once it's known that it lends that server its browser. */
+    private async lendingFolder(client: EngineClient, name: string): Promise<string> {
+        if (this.o.away) throw new RpcError("This machine lends nothing.", "unsupported");
+        if (!(await this.servers(client)).list().some((s) => s.name === name)) throw new RpcError(`No server is called ${name}.`, "invalid");
+        if (!browserToLend(loadSettings(homedir(), { trusted: false }))) throw new RpcError("This Mac's browser isn't available to lend right now.", "unavailable");
+        const folder = join(cavvyHome(), "guests", name);
+        mkdirSync(folder, { recursive: true });
+        return folder;
     }
 
     private browserFor(client: EngineClient, id: string, touch = false) {
@@ -5858,7 +5872,32 @@ export class Engine {
             case "projects.recent":
                 return this.recentProjects();
             case "projects.browser":
-                return this.projectBrowser(client, str(p.cwd, "cwd"));
+                return this.projectBrowser(client, str(p.cwd, "cwd"), optStr(p.server));
+            case "projects.browserMove": {
+                const sessionId = str(p.sessionId, "sessionId");
+                const project = this.projectBrowsers.get(client);
+                const from = project?.browser.state();
+                if (!project || !from?.tabs.length) return null;
+                const urls = from.tabs.map((t) => t.url);
+                const active = Math.max(0, from.tabs.findIndex((t) => t.id === from.active));
+                let rt: Runtime;
+                if (project.server !== undefined) {
+                    // A server's session: the session here that lends it this machine's browser, as offers.moveBrowser opens one.
+                    if (!/^[\w.-]{1,120}$/.test(sessionId)) throw new RpcError("That isn't a session's id.", "invalid");
+                    await this.lendingFolder(client, project.server);
+                    if (!client.machine) (client.lentShown ??= new Set()).add(`${project.server}\0${sessionId}`);
+                    const opening = this.guestFor(project.server, { id: sessionId, title: optStr(p.title) ?? "" });
+                    if (!opening) throw new RpcError(`This Mac's browser is already in use by ${MAX_GUESTS} sessions on ${project.server}.`, "busy");
+                    rt = await opening;
+                    this.guestTouched(rt);
+                } else rt = this.runtime(sessionId);
+                // All of them or none (openTabs): refused, they stay where they are.
+                await browserCall(() => rt.browser.openTabs(urls, active));
+                this.projectBrowsers.delete(client);
+                void project.browser.dispose();
+                if (project.server !== undefined) this.lentChanged(rt);
+                return { state: rt.browser.state(), ...(project.server !== undefined ? { id: rt.id } : {}) };
+            }
             case "projects.inspect":
                 return this.inspectProject(str(p.path, "path"), true);
             case "git.sync": {

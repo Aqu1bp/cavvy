@@ -6,9 +6,11 @@ import { batch, createEffect, createMemo, createResource, createSignal, For, on,
 import { ArrowLeft, ArrowRight, Check, Laptop, Plus, RotateCw, X } from "lucide-solid";
 import type { BrowserCommand, BrowserInput } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, awayMachine, connOn, homeOn, reportError, rpcFor } from "../state/app";
+import { app, awayMachine, connOn, homeOn, reportError, rpc, rpcFor } from "../state/app";
 import { adoptBrowserState, br, browserState, loadBrowserState, setBrowserShown, type BrowserFrame } from "../state/browser";
+import { handOver } from "../state/actions";
 import { panelHold, settingsTab } from "../state/ui";
+import { electron, machine } from "../lib/platform";
 import type { Follow } from "../lib/follow-box";
 import { addressOf, currentTab, isPasteKey, isReleaseKey, keyInput, mouseInput, pagePoint, paneSize, paneStatus, placeFrame, resized, tabLabel, wheelInput, wheelPixels, type Point, type Size } from "../lib/browser";
 import type { BrowserImageFrame } from "@shared/browser-wire";
@@ -42,6 +44,28 @@ export function BrowserPane(p: { handle?: SessionHandle }) {
     return <Show when={p.handle} fallback={<ProjectBrowser />}>{(handle) => <SessionBrowser handle={handle()} />}</Show>;
 }
 
+/** The new-session screen's browser, and the connection it was asked for over: its pages follow the first message. */
+let projectAt: { id: string; link: ReturnType<typeof rpcFor> } | undefined;
+
+/**
+ * The first message made session `id`: the pages open on the new-session screen open in its browser instead. One on a
+ * server gets them in this computer's browser, where they already were when it lends one (lib/lent.ts hears of them).
+ */
+async function carryProjectPages(id: string): Promise<void> {
+    const from = projectAt;
+    if (!from || !browserState(from.id)?.tabs.length) return;
+    projectAt = undefined;
+    try {
+        const moved = await from.link.call("projects.browserMove", { sessionId: id });
+        if (!moved) return;
+        if (awayMachine(id) === undefined) return adoptBrowserState(id, moved.state);
+        await import("../lib/lent");
+        await loadBrowserState(id);
+    } catch (e) {
+        reportError(e);
+    }
+}
+
 function ProjectBrowser() {
     const [browser, { refetch }] = createResource(
         () => {
@@ -50,8 +74,13 @@ function ProjectBrowser() {
             return !!cwd && connOn(on) === "open" && { cwd, on, link: rpcFor(undefined) };
         },
         async ({ cwd, on, link }) => {
-            const { id } = await link.call("projects.browser", { cwd });
-            return { id, on, link };
+            // A server's folder in this computer's window: its pages open here, as that server's sessions' do, when
+            // this computer lends its browser. Otherwise (lending off, or a window on the server) in the server's own.
+            const here = on && electron && !machine ? await rpc.call("projects.browser", { cwd, server: on }).catch(() => undefined) : undefined;
+            const at = here ? { id: here.id, on: undefined, link: rpc } : { id: (await link.call("projects.browser", { cwd })).id, on, link };
+            projectAt = { id: at.id, link: at.link };
+            handOver.pages = (session) => void carryProjectPages(session);
+            return at;
         },
     );
     return (

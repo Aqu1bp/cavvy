@@ -82,6 +82,9 @@ describe("without a browser", () => {
         expect(await call("projects.browser", { cwd: folder }, owner)).toEqual(project);
         expect(await call("browser.state", project, stream)).toMatchObject({ status: "unavailable", tabs: [] });
         await expect(call("browser.state", project, window())).rejects.toMatchObject({ code: "not_open" });
+        // A folder on a server opens here only for a server this machine has.
+        await expect(call("projects.browser", { cwd: "/srv/app", server: "nowhere" }, owner)).rejects.toMatchObject({ code: "invalid" });
+        expect(await call("projects.browser", { cwd: folder }, owner)).toEqual(project);
         const next = await call("projects.browser", { cwd }, owner);
         expect(next.id).not.toBe(project.id);
         await expect(call("browser.state", project, stream)).rejects.toMatchObject({ code: "not_open" });
@@ -259,6 +262,32 @@ for (const browser of browsers) {
             expect(alive(pid)).toBe(true);
             await rt.close();
             await until(() => !alive(pid), "the browser to end with its session");
+        });
+
+        test("the pages open before a session follow the first message into the session's browser", async () => {
+            const me = window();
+            engine.clients.add(me);
+            const call = (method: string, params: Record<string, unknown> = {}) => engine.handle(me, method as never, params as never) as Promise<any>;
+            const folder = realpathSync(createDemoProject(tempDir("cavvy-browser-gui-"), { git: false }));
+            const project = await call("projects.browser", { cwd: folder });
+            const sid = ((await call("session.create", { cwd: folder })) as SessionSnapshot).state.id;
+            // Nothing open yet: nothing to move, and the project's browser stays.
+            expect(await call("projects.browserMove", { sessionId: sid })).toBeNull();
+            await call("browser.command", { id: project.id, command: "goto", url: `${site.url}/` });
+            const two: BrowserState = await call("browser.command", { id: project.id, command: "new_tab", url: `${site.url}/?second` });
+            expect(two.tabs.map((t) => t.url)).toEqual([`${site.url}/`, `${site.url}/?second`]);
+            await call("browser.command", { id: project.id, command: "switch_tab", tab: two.tabs[0]!.id });
+            const moved = await call("projects.browserMove", { sessionId: sid });
+            expect(moved.state.tabs.map((t: { url: string }) => t.url)).toEqual([`${site.url}/`, `${site.url}/?second`]);
+            expect(moved.state.active).toBe(moved.state.tabs[0].id);
+            expect(moved.id).toBeUndefined();
+            // The session's browser has them; the project's is gone, and a new session screen starts with none.
+            expect(((await call("browser.state", { id: sid })) as BrowserState).tabs).toHaveLength(2);
+            await expect(call("browser.state", project)).rejects.toMatchObject({ code: "not_open" });
+            const again = await call("projects.browser", { cwd: folder });
+            expect(again.id).not.toBe(project.id);
+            await (engine as any).runtimes.get(sid).close();
+            engine.dropClient(me);
         });
     });
 }

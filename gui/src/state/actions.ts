@@ -395,11 +395,17 @@ function agentTrustReason(message: string): string {
     return message.replace(/\s*\(\/trust\)/, "");
 }
 
+/** What the new-session screen hands the session its first message makes: its browser's pages, once it has one (BrowserPane). */
+export const handOver: { pages?: (sessionId: string) => void } = {};
+
 async function createIn(cwd: string, at: HomeAt, own?: { about: string }) {
     const link = at.there?.link ?? rpc;
     if (own) setHomeMaking(true);
     try {
-        return await createSession(cwd, at, own);
+        const made = await createSession(cwd, at, own);
+        // The pages open on the new-session screen are the session's now (not waited for: the message goes first).
+        handOver.pages?.(made.id);
+        return made;
     } catch (e) {
         if (e instanceof RpcError && e.code === "needs_trust") {
             // The message stays in the input box; send it again once the folder is trusted (the one that needs it: the
