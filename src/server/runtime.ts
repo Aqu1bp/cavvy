@@ -4061,8 +4061,9 @@ export class Runtime {
         const p = this.pending.get(id);
         if (!p) return;
         this.pending.delete(id);
-        this.setState({ interactions: this.pendingList() });
-        const first = this.view.state.interactions[0];
+        const interactions = this.pendingList();
+        this.setState({ interactions });
+        const first = interactions[0];
         if (!first || (first.kind === "question" && first.nonblocking)) this.setStatus(this.busy ? "running" : "idle");
         else this.engine.sessionChanged(this);
         p.resolve(r, attached);

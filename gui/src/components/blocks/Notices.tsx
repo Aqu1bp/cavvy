@@ -4,8 +4,8 @@
 // and what to do (a plan's limit, with when it picks up again). lib/notices.ts says what each reads as (find counts
 // that), here is how it's drawn.
 
-import { createEffect, createMemo, createSignal, For, Index, Match, on, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
-import { AlertCircle, AlertTriangle, BellRing, MessageCircleCheck, ChevronRight, CircleStop, ExternalLink, Hourglass, Info } from "lucide-solid";
+import { createEffect, createMemo, createSignal, For, Index, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
+import { AlertCircle, AlertTriangle, BellRing, ChevronRight, CircleStop, ExternalLink, Hourglass, Info } from "lucide-solid";
 import { stoppedTasksTip, switchMeaning, switchWord, type AccountInfo, type NoticeBlock, type SessionState, type StoppedTask } from "@shared/protocol";
 import { codeRuns, COMPACTED_LABEL, errorParts, isLatestLimitCard, noticeKind, untilLabel, waitingResume, warnParts } from "../../lib/notices";
 import { limitAlternatives, until } from "../../lib/limits";
@@ -408,20 +408,7 @@ function CompactedLine(p: { block: NoticeBlock; leaving?: boolean }) {
     );
 }
 
-function AnsweredQuestion(p: { block: NoticeBlock }) {
-    let row!: HTMLDetailsElement;
-    onFound(() => p.block.id, () => (row.open = true));
-    return (
-        <details ref={row} class="answered-question" data-find={p.block.id}>
-            <summary>
-                <MessageCircleCheck size={16} />
-                You chose <strong>{p.block.text}</strong>
-                <ChevronRight size={13} />
-            </summary>
-            <div>{p.block.answeredQuestion}</div>
-        </details>
-    );
-}
+const AnsweredQuestion = lazy(() => import("../QuestionCard").then((m) => ({ default: m.AnsweredQuestion })));
 
 /** A notice block, drawn as what it is (lib/notices.ts noticeKind). */
 /**
@@ -433,7 +420,7 @@ export function Notice(p: { block: NoticeBlock; state?: SessionState; leaving?: 
     return (
         <Switch fallback={<InfoLine block={p.block} leaving={p.leaving} row={p.row} />}>
             <Match when={p.block.answeredQuestion}>
-                <AnsweredQuestion block={p.block} />
+                <Suspense><AnsweredQuestion block={p.block} /></Suspense>
             </Match>
             <Match when={kind() === "switch"}>
                 <SwitchLine block={p.block} />
