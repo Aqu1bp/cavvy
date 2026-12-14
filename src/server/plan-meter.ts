@@ -57,9 +57,9 @@ export interface PlanNow {
     top?: WindowNow;
 }
 
-/** Undefined when there's nothing to show: no windows, and no limit reached. */
+/** Undefined when there's nothing to show. */
 export function planNow(l: PlanLimits | undefined, now: number): PlanNow | undefined {
-    if (!l || (!l.windows.length && !l.reached)) return undefined;
+    if (!l || (!l.windows.length && !l.reached && !l.creditBalance)) return undefined;
     const passed = (t?: number) => t !== undefined && t <= now;
     const windows = l.windows.map((w): WindowNow => {
         const reset = passed(w.resetsAt);
@@ -117,7 +117,7 @@ export function planNow(l: PlanLimits | undefined, now: number): PlanNow | undef
 
 /** When the oldest figure still shown was reported (a window that has reset shows none): the plan's report, or a window kept from an earlier one. */
 export function reportedOf(l: PlanLimits, now: number): number {
-    return Math.min(l.at, ...l.windows.filter((w) => w.resetsAt === undefined || w.resetsAt > now).map((w) => w.at ?? l.at));
+    return Math.min(l.at, l.creditBalance?.at ?? l.at, ...l.windows.filter((w) => w.resetsAt === undefined || w.resetsAt > now).map((w) => w.at ?? l.at));
 }
 
 /** Aliases a CLI serves as one model or another, by mode: each may be any of them. */

@@ -1,7 +1,10 @@
 import "../styles/accounts.css";
 import { createEffect, createSignal, createUniqueId, For, onMount, Show } from "solid-js";
 import { Check, ChevronRight, Ellipsis, ExternalLink, Info } from "lucide-solid";
-import type { AccountInfo, AgentInstanceInfo, ProviderInfo } from "@shared/protocol";
+import { app } from "../state/app";
+import { now } from "../lib/clock";
+import { providerCredits } from "@shared/plan-credits";
+import { planLimitKey, type AccountInfo, type AgentInstanceInfo, type ProviderInfo } from "@shared/protocol";
 import { useProvidersAt } from "../state/providers-at";
 import { addAccountFor, setAddAccountFor, terminalActions } from "../state/ui";
 import { openExternal } from "../lib/platform";
@@ -29,6 +32,11 @@ export function Accounts(p: { provider: ProviderInfo; connecting?: boolean; onCo
     const uid = createUniqueId();
     // The machine these are on: the window's own, or a server shown from here (state/providers-at.ts).
     const at = useProvidersAt();
+    const balance = (a?: AccountInfo) => {
+        if (at.server || !p.provider.configured || !a) return;
+        const plan = app.limits[planLimitKey(p.provider.id, a.id)];
+        return plan?.creditBalance && providerCredits(a, plan, now());
+    };
     const rpc = at.link;
     const refreshProviders = at.refresh;
     const [adding, setAdding] = createSignal(false);
@@ -174,6 +182,7 @@ export function Accounts(p: { provider: ProviderInfo; connecting?: boolean; onCo
                     <span class="row-title">{p.provider.name}</span>
                     {/* Turned off (not set up), it has no plan in Cavvy: none is shown. */}
                     <Show when={p.provider.configured && planLabel(main()?.plan)}>{(plan) => <span class="tag" data-tone="neutral">{plan()}</span>}</Show>
+                    <Show when={balance(single())}>{(b) => <span class="tag num" data-tone="neutral">{b()}</span>}</Show>
                     <Show when={p.provider.configured && env().length}>
                         <button class="tag env-tag" data-tone="accent" data-tip={env().map((v) => v.name).join(", ")} onClick={() => setEnvOpen(true)}>
                             {env().length === 1 ? "1 variable" : `${env().length} variables`}
@@ -236,6 +245,7 @@ export function Accounts(p: { provider: ProviderInfo; connecting?: boolean; onCo
                         <span class="account-name">{a.name}</span>
                         <Show when={a.email}><span class="account-email">{a.email}</span></Show>
                         <Show when={planLabel(a.plan)}>{(plan) => <span class="tag" data-tone="neutral">{plan()}</span>}</Show>
+                        <Show when={balance(a)}>{(b) => <span class="tag num" data-tone="neutral">{b()}</span>}</Show>
                         <Show when={status()}>{(st) => <span class="tag" data-tone={a.invalid || a.signedIn === false ? "red" : "neutral"}>{st()}</span>}</Show>
                         {/* Some of Default's setup isn't linked into this account: what, and why, on hover. */}
                         <Show when={a.sharing}>{(why) => {

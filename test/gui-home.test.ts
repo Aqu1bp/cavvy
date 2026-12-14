@@ -471,6 +471,9 @@ test("Home's pill for the chosen model: a model's limit reached only for a model
     const fable = meter(true, undefined, undefined, { windows, model: { id: "fable" } });
     expect(text(fable.trigger)).toBe("Fable limit reached");
     expect(fable.trigger!.props["aria-label"]).toMatch(/^Claude Code: Fable limit reached, resets /);
+    const credited = windows.map((w) => ({ ...w, credits: true }));
+    expect(text(meter(true, undefined, undefined, { windows: credited, model: { id: "fable" } }).trigger)).toBe("Using credits");
+    expect(meter(true, undefined, undefined, { windows: credited, model: { id: "opus" } }).trigger).toBeUndefined();
     // Opus: Fable's says nothing; the week at 40% neither.
     expect(meter(true, undefined, undefined, { windows, model: { id: "opus" } }).trigger).toBeUndefined();
     // Said to be allowed at 100% (allowed_warning): a share, not a limit reached.
