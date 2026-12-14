@@ -3,7 +3,8 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
-import type { AccountInfo } from "../../src/server/protocol";
+import { providerCredits } from "../../src/server/plan-credits";
+import { planLimitKey, type AccountInfo, type PlanLimits } from "../../src/server/protocol";
 
 const source = readFileSync(new URL("../../gui/src/components/Accounts.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "");
 const defaultAccount: AccountInfo = { id: "default", name: "Default", folder: "/fake/default", managed: false };
@@ -12,7 +13,7 @@ const settle = () => Bun.sleep(0);
 // The model picker's "Add account…" asks Settings for a provider's new-account form through this.
 const [addAccountFor, setAddAccountFor] = solid.createSignal<string | undefined>();
 
-function fixture(initial = [defaultAccount], provider = "claude-code", extra: { info?: Record<string, any>; cli?: Record<string, any>; props?: Record<string, any> } = {}) {
+function fixture(initial = [defaultAccount], provider = "claude-code", extra: { limits?: Record<string, PlanLimits>; info?: Record<string, any>; cli?: Record<string, any>; props?: Record<string, any> } = {}) {
     const root = node("root");
     const calls: { method: string; params: any }[] = [];
     const logins: any[] = [];
@@ -41,6 +42,7 @@ function fixture(initial = [defaultAccount], provider = "claude-code", extra: { 
         return catalog;
     };
     const Accounts = component(source, "Accounts", {
+        app: { limits: extra.limits ?? {} }, now: () => 1000, providerCredits, planLimitKey,
         // The machine the accounts are on (state/providers-at.ts): here, the window's own.
         useProvidersAt: () => ({ link: { call }, refresh: refreshProviders, changed: async () => {} }),
         terminalActions: { loginAccount: (...args: any[]) => logins.push(args) },
@@ -71,6 +73,17 @@ function fixture(initial = [defaultAccount], provider = "claude-code", extra: { 
         replace: (list: AccountInfo[]) => { catalog = list; },
     };
 }
+
+test("Providers shows a separate balance for each signed-in account", () => {
+    const limits = { [planLimitKey("codex", "personal")]: { provider: "codex", accountId: "personal", windows: [], reached: true, credits: true, at: 1000, creditBalance: { amount: "12345.678901", at: 1000 } } };
+    const f = fixture([{ ...defaultAccount, signedIn: true }, personal], "codex", { limits, info: { configured: true }, cli: { installed: true } });
+    try {
+        const rows = f.nodes().filter((n) => n.props.role === "listitem");
+        expect(text(rows[0]!)).not.toContain("credits");
+        expect(text(rows[1]!)).not.toContain("Using credits");
+        expect(text(rows[1]!)).toContain("12,345.68 credits remaining");
+    } finally { f.dispose(); }
+});
 
 for (const provider of ["claude-code", "codex"]) test(`${provider}: one account folds into the provider's row and its menu`, () => {
     const f = fixture(undefined, provider);

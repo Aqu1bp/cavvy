@@ -2,10 +2,8 @@
 // Code's rate_limit_event and /usage, and Codex's account/rateLimits (read, and updated).
 // Only what a meter needs is kept: window names, percentages, reset times,
 // whether a limit is reached, and whether credits carry turns past it (#434).
-// Account ids, emails and plan names in these payloads are never read; of
-// credits, only booleans and a status are: Codex's credits.hasCredits and
-// credits.unlimited, Claude Code's isUsingOverage and overageStatus. A balance
-// or an amount never is.
+// Account ids, emails and plan names in these payloads are never read.
+// Codex's separate account balance is for display only.
 //
 // Field names are from captures of Claude Code 2.1.301 and 2.1.322 and Codex
 // 0.163.0 (test/fixtures/limits); anything missing is left out, not guessed. Credits'
@@ -15,6 +13,7 @@
 // overageStatus allows overage.
 
 import { usingCredits, type LimitWindow, type NoticeLimit, type PlanLimits } from "../server/protocol";
+import { creditLabel } from "../server/plan-credits";
 import { CLAUDE_SCOPES, planNow, planTitle } from "../server/plan-meter";
 import { cliAccounts } from "../providers/accounts";
 import { agentCli } from "./defs";
@@ -274,7 +273,7 @@ const CODEX_WORKSPACE_STOPS = new Set(["workspace_owner_credits_depleted", "work
  * Whether a RateLimitSnapshot's credits carry turns past its limit, as Codex's
  * TUI decides (has_usable_workspace_credits): `credits.hasCredits` or
  * `credits.unlimited`, unless spend control or a workspace's cap stopped it.
- * Only those booleans are read, never `credits.balance`. `full` (a read): no
+ * The balance doesn't decide this. `full` (a read): no
  * credits means none; an update's null only means it didn't say.
  */
 function codexCredits(s: Record<string, any>, full: boolean): boolean | undefined {
@@ -282,6 +281,15 @@ function codexCredits(s: Record<string, any>, full: boolean): boolean | undefine
     const c = s.credits;
     if (c && typeof c === "object") return c.hasCredits === true || c.unlimited === true;
     return full ? false : undefined;
+}
+
+/** Only the account's own snapshot can say how many credits remain. Preserve fractional credits exactly. */
+function codexBalance(c: unknown): string | undefined {
+    if (!c || typeof c !== "object") return;
+    const { unlimited, balance } = c as Record<string, unknown>;
+    if (unlimited === true) return "unlimited";
+    if (typeof balance !== "string" || balance.length > 32 || !/^\d+(?:\.\d+)?$/.test(balance)) return;
+    return balance.includes(".") ? balance.replace(/0+$/, "").replace(/\.$/, "") : balance;
 }
 
 /** Codex's own limit's snapshot: `limitId` codex (or none), as its TUI takes it. */
@@ -344,7 +352,9 @@ export function parseCodexRateLimits(r: unknown, opts: { update?: boolean; at?: 
     const reached = flagged || windows.some((w) => w.reached) ? true : opts.update ? undefined : false;
     const own = snapshots.find(isCodexLimit);
     const credits = own ? codexCredits(own, !opts.update) : undefined;
-    return { limits: { provider: "codex", accountId: opts.accountId ?? "default", windows, reached, resetsAt: reached ? limitResetsAt(windows) : undefined, ...(credits === undefined ? {} : { credits }), at: opts.at ?? Date.now() }, partial: Boolean(opts.update) };
+    const at = opts.at ?? Date.now();
+    const amount = codexBalance(own?.credits);
+    return { limits: { provider: "codex", accountId: opts.accountId ?? "default", windows, reached, resetsAt: reached ? limitResetsAt(windows) : undefined, ...(credits === undefined ? {} : { credits }), ...(amount ? { creditBalance: { amount, at } } : {}), at }, partial: Boolean(opts.update) };
 }
 
 function latestReset(windows: LimitWindow[]): number | undefined {
@@ -431,7 +441,8 @@ export function mergeLimits(prev: PlanLimits | undefined, next: PlanLimits, part
     const resetsAt = reached && !exhausted.some((w) => w.resetsAt === undefined) ? (blockers.length ? Math.max(...blockers) : (partial || statusUnsaid) && live(prev.resetsAt) ? prev.resetsAt : undefined) : undefined;
     // Codex's updates leave credits out (null): what the last read said stands until one says otherwise.
     const credits = next.credits ?? prev.credits;
-    return { provider: next.provider, accountId: next.accountId, windows, reached, resetsAt, ...(credits === undefined ? {} : { credits }), at: next.at };
+    const creditBalance = next.creditBalance ?? (partial && next.credits === undefined ? prev.creditBalance : undefined);
+    return { provider: next.provider, accountId: next.accountId, windows, reached, resetsAt, ...(credits === undefined ? {} : { credits }), ...(creditBalance ? { creditBalance } : {}), at: next.at };
 }
 
 /** "4:40 PM" today, else "Mon 20 Oct, 9:00 AM" (local time). */
@@ -485,6 +496,8 @@ export function limitLines(l: PlanLimits, now = Date.now()): string[] {
     // stop has a line of its own. On credits, that turns go on is said first.
     const shown = p.windows.some((w) => w.reached && !w.scope);
     if (p.reached && (!shown || p.usingCredits)) lines.unshift(`Limit reached${p.usingCredits ? " · using credits" : ""}${!shown && p.liftsAt ? ` · resets ${resetPhrase(p.liftsAt, now)}` : ""}`);
+    const balance = creditLabel(l);
+    if (balance) lines.push(balance);
     return lines;
 }
 

@@ -4,6 +4,7 @@ import { Problem } from "./ui/Problem";
 import { machine as windowMachine } from "../lib/platform";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { Info, KeyRound, RotateCw } from "lucide-solid";
+import { creditLabel } from "@shared/plan-credits";
 import { planLimitKey, type UsageBucket, type UsageDays, type UsageSource, type UsageSummary, type UsageTotals } from "@shared/protocol";
 import { app, checkLimits, noModel, refreshLimits, rpc } from "../state/app";
 import { setSettingsTab } from "../state/ui";
@@ -68,7 +69,7 @@ function PlanLimitsGroup() {
                                 <span>{planTitle(name(l.provider), l.accountId, l.provider).title}</span>
                                 <Show when={m!.reached}>
                                     <span class="tag plan-reached" data-tone={m!.usingCredits ? "amber" : "red"}>
-                                        {m!.usingCredits ? "Limit reached · using credits" : "Limit reached"}
+                                        Limit reached
                                         <Show when={liftsAt(m!)}>{(at) => <> · resets {at()}</>}</Show>
                                     </span>
                                 </Show>
@@ -81,6 +82,7 @@ function PlanLimitsGroup() {
                                     <span class="limit-asof">{m!.asOf}</span>
                                 </Show>
                             </div>
+                            <Show when={creditLabel(l)}>{(b) => <div class="row limit-row num">{b()}</div>}</Show>
                             <For each={m!.windows}>
                                 {(w, i) => (<>
                                     <Show when={windowRow(w).group && windowRow(w).group !== windowRow(m!.windows[i() - 1] ?? { label: "" }).group}>

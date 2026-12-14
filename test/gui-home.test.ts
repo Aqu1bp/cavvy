@@ -471,13 +471,17 @@ test("Home's pill for the chosen model: a model's limit reached only for a model
     const fable = meter(true, undefined, undefined, { windows, model: { id: "fable" } });
     expect(text(fable.trigger)).toBe("Fable limit reached");
     expect(fable.trigger!.props["aria-label"]).toMatch(/^Claude Code: Fable limit reached, resets /);
+    const credited = windows.map((w) => ({ ...w, credits: true }));
+    expect(text(meter(true, undefined, undefined, { windows: credited, model: { id: "fable" } }).trigger)).toBe("Using credits");
+    expect(meter(true, undefined, undefined, { windows: credited, model: { id: "opus" } }).trigger).toBeUndefined();
     // Opus: Fable's says nothing; the week at 40% neither.
     expect(meter(true, undefined, undefined, { windows, model: { id: "opus" } }).trigger).toBeUndefined();
     // Said to be allowed at 100% (allowed_warning): a share, not a limit reached.
     const allowed = meter(true, undefined, undefined, { windows: [{ id: "seven_day_overage_included", label: "Weekly Fable", usedPercent: 100, reached: false, scope: "fable", resetsAt: later }] as PlanLimits["windows"], model: { id: "fable" } });
     expect(text(allowed.trigger)).toBe("100% of weekly Fable limit");
     const credits = meter(true, undefined, undefined, { windows: [{ id: "weekly", label: "Weekly", reached: true, usedPercent: 100, credits: true, resetsAt: later }] });
-    expect(text(credits.trigger)).toBe("Weekly limit reached, using credits");
+    expect(text(credits.trigger)).toBe("Using credits");
+    expect(credits.trigger!.props["aria-label"]).toContain("Weekly limit reached, using credits");
 });
 
 test("a configured model not in the list yet still counts for its model limits", () => {
