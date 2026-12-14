@@ -2,11 +2,12 @@
 // (lib/card-answer.ts), with images and files attached there where the answer can carry them; they go with the
 // answer, and with the options picked. Loaded with the first question.
 
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { Check } from "lucide-solid";
-import type { QuestionInteraction } from "@shared/protocol";
+import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { Check, ChevronRight, MessageCircleCheck } from "lucide-solid";
+import type { NoticeBlock, QuestionInteraction } from "@shared/protocol";
 import { respond } from "../state/actions";
 import { handleFor, toast } from "../state/app";
+import { findReveal } from "../state/ui";
 import { usePane } from "../state/split";
 import { pickOption } from "../lib/question-pick";
 import { blockedBy, toWire, type Attachment } from "../lib/attachments";
@@ -102,5 +103,22 @@ export default function QuestionCard(p: { sessionId: string; it: QuestionInterac
                 </button>
             </div>
         </div>
+    );
+}
+
+export function AnsweredQuestion(p: { block: NoticeBlock }) {
+    let row!: HTMLDetailsElement;
+    createEffect(on(findReveal, (r) => {
+        if (r?.part === p.block.id) row.open = true;
+    }));
+    return (
+        <details ref={row} class="answered-question" data-find={p.block.id}>
+            <summary>
+                <MessageCircleCheck size={16} />
+                You chose <strong>{p.block.text}</strong>
+                <ChevronRight size={13} />
+            </summary>
+            <div>{p.block.answeredQuestion}</div>
+        </details>
     );
 }

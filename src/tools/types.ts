@@ -149,8 +149,8 @@ export interface Watcher {
 export interface UiBridge {
     /** Whether the session is on screen in a window (undefined: no window says, so taken as on screen). */
     onScreen?(): boolean;
-    /** Ask the user a multiple-choice question (AskUserQuestion tool). */
-    askQuestion?(question: string, options: { label: string; description?: string }[], multi: boolean): Promise<string[] | undefined>;
+    /** Ask the user. For an asynchronous question, whileWorking signals when only the answer remains. */
+    askQuestion?(question: string, options: { label: string; description?: string }[], multi: boolean, whileWorking?: AbortSignal): Promise<string[] | undefined>;
     /**
      * The same, where the user can attach images and files to the answer (`answers` can then be empty): as content
      * for the model (`content`), or, for an answer that's text only, saved and named (`paths`: each a text or saved

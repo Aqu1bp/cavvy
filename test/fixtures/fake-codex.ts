@@ -44,6 +44,7 @@
 // FAKE_CRASH_FILE     exits (code 3) as soon as this file exists (and removes it): a crash on demand
 // FAKE_IDLE_LIMIT_MS  after a turn ends, sends FAKE_LIMIT_UPDATE's account/rateLimits/updated this much later (idle)
 // FAKE_SCENARIO       cmd (default) | rename | perms | slow | mcp | subagent | elicit | web | steps (command, message, command, answer)
+//                     | async-question (keeps working) | async-finished (ends before the answer)
 //                     | ask (a question for the user, item/tool/requestUserInput; the answer is logged as userInput)
 //                     | edit (a patch, then work until steered; FAKE_EDIT_FILE, FAKE_EDIT_TEXT, FAKE_EDIT_WAIT)
 //                     subagent: Codex's own sub-agent (spawnAgent, then wait): its thread runs a command (which
@@ -574,7 +575,15 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
         else notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `stream-${turnId}`, text: "more more" } });
         return finish(t.interrupted ? "interrupted" : "completed");
     }
-    if (scenario === "slow" && turnSeq === 1) {
+    if (scenario === "async-question" || scenario === "async-finished") {
+        const item = { type: "agentMessage", id: `ask-${turnId}`, delivery: "async", phase: "final_answer", questions: [{ title: "Which color?", options: ["Red", "Blue"] }] };
+        const text = "Which color?\n- Red\n- Blue";
+        notify("item/started", { threadId, turnId, item: { ...item, text: "" } });
+        notify("item/agentMessage/delta", { threadId, turnId, itemId: item.id, delta: text });
+        notify("item/completed", { threadId, turnId, item: { ...item, text } });
+        if (scenario === "async-finished") return finish("completed");
+    }
+    if ((scenario === "slow" && turnSeq === 1) || scenario === "async-question") {
         // The first turn works until interrupted (or a while).
         await Promise.race([new Promise<void>((r) => (t.wake = r)), Bun.sleep(5000)]);
         // Its next step takes what was steered (FAKE_STEER_PENDING).

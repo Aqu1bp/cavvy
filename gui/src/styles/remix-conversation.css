@@ -478,14 +478,6 @@ span.tool-target {
     font-size: calc(12 * var(--sp));
 }
 
-.working-hint {
-    display: inline-flex;
-    align-items: center;
-    gap: calc(5 * var(--sp));
-    margin-left: calc(4 * var(--sp));
-    font-size: calc(12 * var(--sp));
-}
-
 /* ---------- jump to latest ----------
    Cavvy's pill (transcript.css .jump): over the composer, which lies over the conversation, and clear of a floating
    panel; it comes in as it's put in the page. Its look is the design's (below). */
@@ -1333,10 +1325,6 @@ pre.cmd-out {
 
 :where(.convo-wrap, .dock, .br-float, .rw, .viewer, .agentview) .live {
     margin-top: calc(2 * var(--sp));
-}
-
-.working-hint {
-    margin-left: auto;
 }
 
 .live-target {

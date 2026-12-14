@@ -613,6 +613,8 @@ export class CodexTurn {
     /** What PreToolUse hooks (or the user, asked from one) already said of a call, for when Codex then asks about it. */
     protected hookAnswers = new Map<string, "allow">();
     protected streamed = new Set<string>();
+    private asyncMessages = new Set<string>();
+    protected questions = new Map<AbortController, Promise<void>>();
     protected texts: string[] = [];
     /** The main thread's answer: what a sub-agent on Codex reports. */
     protected answer: Answer = { parts: [], last: "" };
@@ -1117,6 +1119,7 @@ export class CodexTurn {
                 this.sink.emit({ type: "goal", goal: this.goal ?? null });
             }
             if (this.threadId && this.goal?.status === "active") await withTimeout(this.rpc.request("thread/goal/set", { threadId: this.threadId, status: "paused" }), 2000, "").catch(() => {});
+            this.clearQuestions();
             stopSteering?.();
             t.signal.removeEventListener("abort", onAbort);
             if (abortTimer) clearTimeout(abortTimer);
@@ -1354,6 +1357,7 @@ export class CodexTurn {
         else this.restartIfStale();
         await Promise.race([done, this.rpc.done]);
         this.turnDone = undefined;
+        if (this.questions.size && this.status === "completed" && !this.aborted) await this.finishQuestions();
         // A command's PostToolUse hooks finish before the turn does (Codex can end it right after the command).
         if (this.hookRuns.size) await Promise.allSettled([...this.hookRuns]);
         this.adopted = false;
@@ -1406,7 +1410,7 @@ export class CodexTurn {
                 this.setGoal(null);
                 break;
             case "item/agentMessage/delta":
-                if (p.delta) {
+                if (p.delta && !this.asyncMessages.has(p.itemId)) {
                     this.streamed.add(p.itemId);
                     this.sink.emit({ type: "text", text: p.delta });
                 }
@@ -1680,6 +1684,8 @@ export class CodexTurn {
 
     protected onItemStarted(item: any, sub?: SubAgent) {
         const id = String(item.id ?? "");
+        // Async messages carry the complete text (and any choices) at completion.
+        if (!sub && item.type === "agentMessage" && item.delivery === "async") this.asyncMessages.add(id);
         let open: OpenItem | undefined;
         switch (item.type) {
             case "commandExecution": {
@@ -1743,9 +1749,65 @@ export class CodexTurn {
         this.pendingApprovals.delete(id);
     }
 
+    /** An async question is already acknowledged by Codex. Its answer is new user input, not an RPC response. */
+    protected askAsync(item: any, _turn?: string): boolean {
+        const { sink, signal } = this.t;
+        const ask = sink.askWhileWorking;
+        if (!ask || signal.aborted || !Array.isArray(item.questions) || !item.questions.length) return false;
+        const questions: BackendQuestion[] = [];
+        for (const q of item.questions) {
+            if (typeof q?.title !== "string" || !q.title.trim()) return false;
+            const options = Array.isArray(q.options) ? q.options.filter((o: unknown) => typeof o === "string").map((label: string) => ({ label })) : [];
+            questions.push({ question: q.title, options });
+        }
+        const work = new AbortController();
+        const run = async () => {
+            const answers: string[] = [];
+            for (const [index, q] of questions.entries()) {
+                const picked = await ask(q, work.signal);
+                if (signal.aborted || !this.questions.has(work)) return;
+                if (!picked?.length) continue;
+                const answer = redact(picked.join("\n"));
+                answers.push(questions.length === 1 ? answer : `${index + 1}. ${answer}`);
+                sink.emit({ type: "notice", level: "info", message: `You chose ${answer}`, data: { answeredQuestion: redact(q.question), text: answer } });
+            }
+            if (!answers.length) return;
+            const text = answers.join("\n");
+            // If the turn ended before it took the reply, the next segment carries it.
+            const dropped = () => {
+                if (signal.aborted || this.aborted || this.status === "failed") {
+                    sink.emit({ type: "notice", level: "warn", message: "Codex didn’t receive your answer." });
+                    return;
+                }
+                this.unsteered.push({ text, images: [], documents: [] });
+            };
+            if (!this.turnId || this.status !== undefined) return dropped();
+            const sent = this.steerTurn(this.turnId, this.input(text, []), text, { dropped });
+            this.steering = this.steering.then(() => sent).then(() => {});
+        };
+        const pending = run().catch(() => {
+            if (!signal.aborted) sink.emit({ type: "notice", level: "warn", message: "Couldn’t send your answer." });
+        }).finally(() => this.questions.delete(work));
+        this.questions.set(work, pending);
+        return true;
+    }
+
+    /** Work and questions run concurrently. Only wait once Codex has finished its work. */
+    protected async finishQuestions() {
+        for (const work of this.questions.keys()) work.abort();
+        await Promise.all(this.questions.values());
+    }
+
+    protected clearQuestions() {
+        this.questions.clear();
+        this.asyncMessages.clear();
+    }
+
     protected onItemCompleted(item: any, turn: string | undefined, sub?: SubAgent) {
         const id = String(item.id ?? "");
         if (item.type === "agentMessage") {
+            if (!sub) this.asyncMessages.delete(id);
+            if (!sub && item.delivery === "async" && this.askAsync(item, turn)) return;
             const text = String(item.text ?? "");
             if (!text.trim()) return;
             // A sub-agent's answer is its report, when its turn ends; what it says on the way isn't the main agent's.
@@ -1754,6 +1816,8 @@ export class CodexTurn {
             if (!this.streamed.has(id)) this.sink.emit({ type: "text", text });
             this.output().texts.push(text);
             this.sink.emit({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }], provider: this.def.id, model: this.t.model.id } });
+            // A progress update can end long before the next tool call starts.
+            if (item.phase === "commentary" || item.delivery === "async") this.sink.emit({ type: "activity", text: "Working" });
             return;
         }
         if (item.type === "contextCompaction") {
