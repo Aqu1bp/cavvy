@@ -52,11 +52,16 @@ test("a worktree dialog request without Git safely shows the plan instead of der
     });
 });
 
+const problemSource = readFileSync(new URL("../gui/src/components/ui/Problem.tsx", import.meta.url), "utf8");
+
 function archiveDialog(removable: boolean, call: (method: string, params: any) => Promise<any>) {
     const results: any[] = [];
     let closes = 0;
     let dispose!: () => void;
-    const c = component(archiveSource.slice(archiveSource.indexOf("function ArchiveWorktree(")), "ArchiveWorktree", {
+    const problem = problemSource.slice(problemSource.indexOf("function Problem("));
+    const archive = archiveSource.slice(archiveSource.indexOf("function ArchiveWorktree("));
+    const c = component(problem + "\n" + archive, "ArchiveWorktree", {
+        CircleAlert() {}, TriangleAlert() {},
         app: {}, tildify: (path: string) => path,
         rpc: { call },
         setArchiveRequest: () => { closes++; },
@@ -168,6 +173,7 @@ test("Archive only prevents double submission and keeps the dialog on failure", 
         expect(d.closes).toBe(0);
         expect(d.results).toHaveLength(0);
         expect(safe.props.disabled).toBe(false);
+        expect(d.nodes.find((n) => n.props.role === "alert")?.props["data-tone"]).toBe("red");
     } finally { d.dispose(); }
 });
 
@@ -185,6 +191,8 @@ test("archive removal forwards an ignored-files token only after the second expl
         expect(d.results).toHaveLength(0);
         expect(d.closes).toBe(0);
         expect(calls).toEqual([{ id: "session", archived: true, removeWorktree: true, deleteIgnored: undefined }]);
+        expect(d.nodes.find((n) => n.props.role === "status")?.props["data-tone"]).toBe("amber");
+        expect(d.nodes.some((n) => n.tag === "li" && n.children === "cache")).toBe(true);
         d.nodes.filter((n) => n.props.class === "btn btn-danger").at(-1).props.onClick();
         await settle();
         expect(calls[1].deleteIgnored).toBe("shown-files");

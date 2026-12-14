@@ -76,7 +76,7 @@
 
 /* Keep the close button reachable even for a long command, path or action label. */
 .toasts {
-    width: min(calc(520 * var(--sp)), 100vw - 24px);
+    width: min(520 * var(--sp), 100vw - 24 * var(--sp));
 }
 
 .toast {
