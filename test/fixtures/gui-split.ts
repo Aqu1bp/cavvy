@@ -49,6 +49,16 @@ Socket.instances.at(-1)!.open();
 await settle();
 assert.equal(appState.app.sessionsLoaded, true);
 
+// A manual open starts on the tool list, even after hiding the panel on Browser.
+const { togglePanel } = await import("../../gui/src/state/actions");
+assert.equal(ui.inspectorPane(), "picker");
+togglePanel();
+ui.setInspectorPane("browser");
+togglePanel();
+togglePanel();
+assert.equal(ui.inspectorPane(), "picker");
+togglePanel();
+
 // What App.tsx does as the session in view changes.
 solid.createRoot(() => {
     let seen = false;

@@ -119,7 +119,8 @@ function PanelTabs(p: { handle: SessionHandle; work: ReturnType<typeof usePanelW
     const { changes, agents, commands } = p.work;
     const running = (rows: readonly WorkRow[]) => rows.filter(rowLive).length;
     const file = () => p.reviewing && review()?.file;
-    const current = (): InspectorPane => p.reviewing ? "changes" : inspectorPane();
+    const current = () => p.reviewing ? "changes" : inspectorPane();
+    const FullIcon = () => panelFull() ? <Minimize2 size={15} /> : <Maximize2 size={15} />;
     const offered = (id: InspectorPane) => id !== "simulator" || simulatorOffered(p.handle.id) || current() === id;
     const tabs = createMemo(() => openTabs().filter(offered));
     const [menu, setMenu] = createSignal(false);
@@ -137,6 +138,7 @@ function PanelTabs(p: { handle: SessionHandle; work: ReturnType<typeof usePanelW
     createEffect(() => {
         if (file()) return;
         const id = current();
+        if (id === "picker") return;
         setOpenTabs((old) => old.includes(id) ? old : [...old, id]);
     });
 
@@ -156,9 +158,7 @@ function PanelTabs(p: { handle: SessionHandle; work: ReturnType<typeof usePanelW
             setOpenTabs((old) => old.filter((t) => t !== id));
             // Esc in the reader must not bring a closed tab back.
             if ((p.reviewing || next === "changes") && id === inspectorPane()) {
-                const back = tabs().find((t) => t !== "changes" && t !== id);
-                if (back) setInspectorPane(back);
-                else setPrefs("panel", false);
+                setInspectorPane("picker");
             }
             if (!selected) {
                 if (file() && id === "changes") setReview((r) => r && { ...r, back: undefined });
@@ -186,6 +186,7 @@ function PanelTabs(p: { handle: SessionHandle; work: ReturnType<typeof usePanelW
         focusTab();
     }
 
+    const expand = () => panelFull() ? "Exit full screen" : "Full screen";
     const count = (id: InspectorPane) => {
         if (id === "changes") {
             const c = changes();
@@ -222,47 +223,60 @@ function PanelTabs(p: { handle: SessionHandle; work: ReturnType<typeof usePanelW
             <Show when={count(l.id)}>{(n) => <span class="panel-count">{n()}</span>}</Show>
         </>;
     }
+    function Choices(list: { menu?: boolean }) {
+        return (
+            <For each={tools.filter(offered)}>{(id) => (
+                <button class="menu-item" role={list.menu ? "menuitem" : undefined} aria-label={name(id)} title={name(id)} onClick={() => show(id)}>
+                    <Label id={id} />
+                    <Show when={tabs().includes(id)}><Check size={14} /></Show>
+                </button>
+            )}</For>
+        );
+    }
     return (
-        <header class="inspector-head">
-            <div ref={strip} class="panel-tabs" role="tablist" aria-label="Side panel">
-                <For each={tabs()}>{(id) => {
-                    const selected = () => !file() && current() === id;
-                    return (
-                        <div class="panel-tab" classList={{ selected: selected() }}>
-                            <button type="button" role="tab" aria-selected={selected()} tabIndex={selected() ? 0 : -1}
-                                aria-label={name(id)} data-tip={name(id)} onKeyDown={(e) => navigate(e, id)}
-                                onClick={() => show(id)} onAuxClick={(e) => e.button === 1 && close(id)}>
-                                <Label id={id} />
-                            </button>
-                            <button class="tab-close" type="button" aria-label={`Close ${TITLES[id]} tab`} onClick={() => close(id)}><X size={13} /></button>
+        <>
+            <header class="inspector-head">
+                <div ref={strip} class="panel-tabs" role="tablist" aria-label="Side panel">
+                    <For each={tabs()}>{(id) => {
+                        const selected = () => !file() && current() === id;
+                        return (
+                            <div class="panel-tab" classList={{ selected: selected() }}>
+                                <button type="button" role="tab" aria-selected={selected()} tabIndex={selected() ? 0 : -1}
+                                    aria-label={name(id)} data-tip={name(id)} onKeyDown={(e) => navigate(e, id)}
+                                    onClick={() => show(id)} onAuxClick={(e) => e.button === 1 && close(id)}>
+                                    <Label id={id} />
+                                </button>
+                                <button class="tab-close" type="button" aria-label={`Close ${TITLES[id]} tab`} onClick={() => close(id)}><X size={13} /></button>
+                            </div>
+                        );
+                    }}</For>
+                    <Show when={file()}>{(f) => (
+                        <div class="panel-tab selected">
+                            <button role="tab" aria-selected="true" onKeyDown={(e) => navigate(e)} data-tip={f().path}><FileText size={15} /><span class="menu-item-name">{nameOf(f().path)}</span></button>
+                            <button class="tab-close" aria-label="Close file tab" onClick={closeReview}><X size={13} /></button>
                         </div>
-                    );
-                }}</For>
-                <Show when={file()}>{(f) => (
-                    <div class="panel-tab selected">
-                        <button role="tab" aria-selected="true" onKeyDown={(e) => navigate(e)} data-tip={f().path}><FileText size={15} /><span class="menu-item-name">{nameOf(f().path)}</span></button>
-                        <button class="tab-close" aria-label="Close file tab" onClick={closeReview}><X size={13} /></button>
-                    </div>
-                )}</Show>
-            </div>
-            <button ref={add} class="rail-tab" aria-label="Add tab" data-tip="Add tab" aria-haspopup="menu" aria-expanded={menu()} data-state={menu() ? "open" : undefined} onClick={() => setMenu(!menu())}>
-                <Plus size={16} />
-                <Show when={tools.some((id) => offered(id) && !tabs().includes(id) && mark(id))}><span class="rail-dot" /></Show>
-            </button>
-            <Menu label="Add tab" open={menu()} anchor={() => add} onClose={() => setMenu(false)} placement="bottom" align="start" width={218}>
-                <For each={tools.filter(offered)}>{(id) => (
-                    <button class="menu-item" role="menuitem" aria-label={name(id)} title={name(id)} onClick={() => show(id)}>
-                        <Label id={id} />
-                        <Show when={tabs().includes(id)}><Check size={14} /></Show>
-                    </button>
-                )}</For>
-            </Menu>
-            <span class="grow" />
-            <WorkspaceButton handle={p.handle} />
-            <button type="button" class="rail-tab" aria-pressed={panelFull()} aria-label={panelFull() ? "Exit full screen" : "Full screen"} data-tip={panelFull() ? "Exit full screen" : "Full screen"} onClick={() => setPanelFull(!panelFull())}>
-                <Show when={panelFull()} fallback={<Maximize2 size={15} />}><Minimize2 size={15} /></Show>
-            </button>
-        </header>
+                    )}</Show>
+                </div>
+                <button ref={add} class="rail-tab" aria-label="Add tab" data-tip="Add tab" aria-haspopup="menu" aria-expanded={menu()} data-state={menu() ? "open" : undefined} onClick={() => setMenu(!menu())}>
+                    <Plus size={16} />
+                    <Show when={tools.some((id) => offered(id) && !tabs().includes(id) && mark(id))}><span class="rail-dot" /></Show>
+                </button>
+                <Menu label="Add tab" open={menu()} anchor={() => add} onClose={() => setMenu(false)} placement="bottom" align="start" width={218}>
+                    <Choices menu />
+                </Menu>
+                <span class="grow" />
+                <WorkspaceButton handle={p.handle} />
+                <button type="button" class="rail-tab" aria-pressed={panelFull()} aria-label={expand()} data-tip={expand()} onClick={() => setPanelFull(!panelFull())}>
+                    {FullIcon()}
+                </button>
+            </header>
+            <Show when={current() === "picker"}>
+                <div class="panel-choices insp-body">
+                    <h2>Open a tab</h2>
+                    <Choices />
+                </div>
+            </Show>
+        </>
     );
 }
 
@@ -273,8 +287,12 @@ export function ReviewTabs(p: { handle: SessionHandle }) {
 export function RightPanel(p: { handle: SessionHandle }) {
     const work = usePanelWork(() => p.handle);
     const { agents, commands } = work;
+    const title = () => {
+        const id = inspectorPane();
+        return id !== "picker" && TITLES[id];
+    };
     createEffect(() => {
-        if (inspectorPane() === "simulator" && simulatorState(p.handle.id)?.status === "unavailable") setInspectorPane("agents");
+        if (inspectorPane() === "simulator" && simulatorState(p.handle.id)?.status === "unavailable") setInspectorPane("picker");
     });
     return (
         <aside class="panel" aria-label="Session details">
@@ -285,8 +303,8 @@ export function RightPanel(p: { handle: SessionHandle }) {
                 <div class="insp-loading" aria-busy="true" hidden />
             </Show>
             <PanelTabs handle={p.handle} work={work} />
-            <div class="inspector-main">
-                <div class="inspector-body insp-body" classList={{ "br-body": inspectorPane() === "browser" || inspectorPane() === "simulator" || inspectorPane() === "sidechat" }} role="tabpanel" aria-label={TITLES[inspectorPane()]}>
+            <Show when={title()}>
+                <div class="inspector-body insp-body" classList={{ "br-body": inspectorPane() === "browser" || inspectorPane() === "simulator" || inspectorPane() === "sidechat" }} role="tabpanel" aria-label={title() || undefined}>
                     {/* A pane is made when its tab is chosen: not when what's in it changes. */}
                     <Switch>
                         <Match when={inspectorPane() === "agents"}>
@@ -310,7 +328,7 @@ export function RightPanel(p: { handle: SessionHandle }) {
                         </Match>
                     </Switch>
                 </div>
-            </div>
+            </Show>
         </aside>
     );
 }

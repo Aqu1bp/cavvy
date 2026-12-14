@@ -206,7 +206,7 @@ test("outside a repository, a failed request says so and leaves the reader reach
 });
 
 test("panel tabs follow external selections, reuse tools, and close to a neighbor or hide the panel", () => {
-    const [pane, select] = solid.createSignal("agents");
+    const [pane, select] = solid.createSignal("picker");
     const [available, offer] = solid.createSignal(false);
     let hidden = false;
     const icon = () => node("svg");
@@ -223,6 +223,9 @@ test("panel tabs follow external selections, reuse tools, and close to a neighbo
     const names = (role: string) => all(root).filter((n) => n.props.role === role).map((n) => n.props["aria-label"]);
     const click = (name: string) => all(root).find((n) => n.props["aria-label"] === name)!.props.onClick();
     try {
+        expect(names("tab")).toEqual([]);
+        expect(text(root)).toContain("Open a tab");
+        click("Agents");
         expect(names("tab")).toEqual(["Agents"]);
         click("Add tab");
         expect(names("menuitem")).not.toContain("Simulator");

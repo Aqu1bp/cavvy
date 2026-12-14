@@ -7,14 +7,6 @@
     background: var(--bg);
 }
 
-.inspector-main {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-width: 0;
-    min-height: 0;
-}
-
 .inspector-head {
     display: flex;
     align-items: center;
@@ -38,9 +30,24 @@
     overflow-y: auto;
 }
 
+.panel-choices {
+    padding: calc(16 * var(--sp));
+    gap: calc(4 * var(--sp));
+}
+
+.panel-choices h2 {
+    margin: calc(8 * var(--sp));
+    color: var(--text-2);
+    font-size: calc(13 * var(--sp));
+}
+
+.panel-choices button:is(:hover, :focus-visible) {
+    background: var(--fill-1);
+}
+
 .panel-tabs {
     display: flex;
-    align-items: flex-end;
+    align-items: center;
     height: 100%;
     min-width: 0;
     overflow-x: auto;
@@ -54,10 +61,9 @@
     align-items: center;
     width: calc(144 * var(--sp));
     min-width: calc(32 * var(--sp));
-    height: calc(100% - 8 * var(--sp));
+    height: calc(32 * var(--sp));
     color: var(--text-2);
-    border: 1px solid transparent;
-    border-radius: var(--radius-m) var(--radius-m) 0 0;
+    border-radius: var(--radius-m);
 }
 
 .panel-tab:hover {
@@ -68,8 +74,7 @@
 .panel-tab.selected {
     flex: none;
     max-width: 100%;
-    border-color: var(--line) var(--line) var(--bg);
-    background: var(--bg);
+    background: var(--fill-2);
     color: var(--text);
 }
 

@@ -57,17 +57,17 @@ export const setupObscured = () => Boolean(settingsTab() || paletteOpen() || rew
 /** Where a window that's about to load again on another machine leaves its side panel's tab (lib/machines.ts). */
 export const PANE_KEY = "cavvy.pane";
 /** The tab the window was on before it went to another machine, once. */
-function carriedPane(): InspectorPane {
+function carriedPane(): InspectorPane | "picker" {
     try {
         const was = sessionStorage.getItem(PANE_KEY);
         sessionStorage.removeItem(PANE_KEY);
-        return was === "agents" || was === "commands" || was === "browser" || was === "simulator" ? was : "agents";
+        return was === "agents" || was === "commands" || was === "browser" || was === "simulator" ? was : "picker";
     } catch {
-        return "agents";
+        return "picker";
     }
 }
 /** The side panel's pane, kept while the app runs and when the window goes to another machine. Changes isn't one: its icon opens the diff reader. */
-export const [inspectorPane, setInspectorPane] = createSignal<InspectorPane>(carriedPane());
+export const [inspectorPane, setInspectorPane] = createSignal(carriedPane());
 /** The sub-agent the main view shows (an AgentRun id); none for the session itself. */
 export const [agentFocus, setAgentFocus] = createSignal<string | undefined>();
 /** The review pane docked on the right, and the file (and view) it opens on. */

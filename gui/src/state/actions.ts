@@ -238,6 +238,7 @@ export async function fork(id: string, at?: { index: number; text: string; turn:
 export function openAgents(agentId?: string) {
     if (agentId) return void agentReady(agentId).then(() => setAgentFocus(agentId));
     setAgentFocus(undefined);
+    setInspectorPane("agents");
     setPrefs("panel", true);
 }
 
@@ -828,11 +829,19 @@ export function archivedWithWorktree(id: string, r: Extract<ArchiveResult, { arc
 }
 
 /** The side panel's button and key. The diff reader is one of the panel's views: closing the panel closes it too. */
+export function openPanel() {
+    batch(() => {
+        setInspectorPane("picker");
+        setPrefs("panel", true);
+    });
+}
+
 export function togglePanel() {
     if (review()) return batch(() => (setReview(undefined), setPrefs("panel", false)));
     // Held open by the other session's diff reader (state/split.ts): closing it closes that too.
     if (!prefs.panel && splitActions.closeBesideReader?.()) return;
-    setPrefs("panel", !prefs.panel);
+    if (prefs.panel) setPrefs("panel", false);
+    else openPanel();
 }
 
 export function toggleSidebar() {

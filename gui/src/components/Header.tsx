@@ -8,9 +8,9 @@ import { Archive, ChevronDown, ClipboardCopy, Code, Copy, Ellipsis, FileDiff, Gi
 import type { SessionSummary } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { app, homeFolderOf, machineFor, reportError, rpc, toast } from "../state/app";
-import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, togglePanel, toggleSidebar } from "../state/actions";
+import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, openPanel, togglePanel, toggleSidebar } from "../state/actions";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
-import { prefs, setPrefs } from "../state/prefs";
+import { prefs } from "../state/prefs";
 import { agentFocus, gitModule, homeHeld, terminalOpen, setTerminalOpen, setRewindOpen, openFind, review, setReview, setSettingsTab, settingsTab, shellLayout } from "../state/ui";
 import { copyText, isDesktop, machine, os } from "../lib/platform";
 import { basename, plural, tildify } from "../lib/format";
@@ -275,7 +275,7 @@ export function Header(p: { handle?: SessionHandle; title?: string }) {
                             <PanelBottom size={16} />
                         </button>
                         <Show when={st()}>
-                            <button class="icon-btn head-win" data-active={panelOn() || undefined} title={withShortcut("Side panel", "app:togglePanel")} aria-label="Toggle panel" aria-pressed={panelOn()} onClick={() => (pane.wasFocused() ? togglePanel() : setPrefs("panel", true))}>
+                            <button class="icon-btn head-win" data-active={panelOn() || undefined} title={withShortcut("Side panel", "app:togglePanel")} aria-label="Toggle panel" aria-pressed={panelOn()} onClick={() => (pane.wasFocused() ? togglePanel() : openPanel())}>
                                 <PanelRight size={16} />
                             </button>
                             <button ref={moreBtn} class="icon-btn" title="More" aria-label="Session actions" aria-haspopup="menu" aria-expanded={menuOpen()} onClick={() => (setMenuOpen(!menuOpen()), menuOpen() && void refreshEditors())}>
