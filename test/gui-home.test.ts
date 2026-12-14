@@ -160,21 +160,19 @@ test("a prefix goes in where the caret is, as typing would: an @ after a word ge
     expect(events).toEqual(["input", "input"]);
 });
 
-function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; models?: unknown[]; providers?: unknown[]} = {}) {
+function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; models?: unknown[]} = {}) {
     const trusts: unknown[] = [];
-    const connected: string[] = [];
     const tabs: string[] = [];
     const cliProps: Record<string, any>[] = [];
-    const Home = componentCode("Home", {
+    const Home = componentCode("SessionForm", {
         node, Show, For, createSignal, onCleanup: stub, onMount: stub, React: { Fragment: "Fragment" },
         createResource: () => [() => ({ needsTrust: o.needsTrust ?? [], askTrust: o.askTrust, git: true, branch: "main" }), { refetch: stub }],
         ChevronDown: "ChevronDown", FolderGit2: "FolderGit2", FolderOpen: "FolderOpen", KeyRound: "KeyRound", Plug: "Plug", ShieldAlert: "ShieldAlert", Shield: "Shield", ShieldQuestion: "ShieldQuestion",
-        app: { conn: "open", homeCwd: o.cwd === undefined ? "/work/cavvy" : o.cwd || undefined, providers: o.providers ?? [], projects: [], models: o.models ?? [{ models: [{}] }], modelsLoaded: true, modelsLoading: false },
+        app: { conn: "open", homeCwd: o.cwd === undefined ? "/work/cavvy" : o.cwd || undefined, projects: [], models: o.models ?? [{ models: [{}] }], modelsLoaded: true, modelsLoading: false },
         refreshProjects: stub, reportError: stub, rpc: {}, rpcFor: () => ({}), homeOn: () => undefined, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, setHomeInspected: stub, homeSettings: () => ({}), trustRequest: () => undefined, chooseProject: stub, homeProjects: () => [],
         noModel: () => (o.models ?? [{ models: [{}] }]).every((g: any) => !g.models.length),
         // No servers here: where a session runs isn't said (the servers code says it, when there are any).
         createEffect: (fn: () => void) => fn(), isElectron: false, motionMs: () => 0, machine: undefined, serversUi: () => Promise.reject(new Error("not loaded here")),
-        connectCli: async (pr: { id: string }) => (connected.push(pr.id), true),
         openProject: stub,
         trustAndContinue: async (...args: unknown[]) => void trusts.push(args),
         homeJumped: () => false, inspect: stub, inspectedBefore: () => undefined, forgetInspected: stub,
@@ -183,11 +181,11 @@ function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; mode
         document: { execCommand: () => false },
         CliSessions: (p: Record<string, any>) => (cliProps.push(p), { tag: "CliSessions", props: p, children: [] }),
         Composer: tagged("Composer"), ErrorCards: tagged("ErrorCards"), Menu: tagged("Menu"), ProviderIcon: tagged("ProviderIcon"), WorktreePicker: tagged("WorktreePicker"),
-    }) as () => Element;
-    const tree = Home();
+    }, undefined, "Home") as (p: object) => Element;
+    const tree = Home({ resume: () => tabs.push("setup") });
     const composer = elements(tree, "Composer")[0]!;
     const card = byClass(tree, "section", "home-card")[0]!;
-    return { tree, card, composer, hints: composer.props.under, lead: composer.props.lead, trusts, connected, tabs, cliProps };
+    return { tree, card, composer, hints: composer.props.under, lead: composer.props.lead, trusts, tabs, cliProps };
 }
 
 test("Home is a card asking what to work on, with the project, its folder and its worktree, and the three prefixes under the composer", () => {
@@ -266,26 +264,98 @@ test("the trust card lists the folder's files and keeps both answers", async () 
     expect(h.trusts).toEqual([["/work/cavvy", false], ["/work/cavvy", true]]);
 });
 
-test("with no model the question asks for one, and the ways to connect sit in a row under it", async () => {
-    const h = home({ models: [{ models: [] }], providers: [{ id: "claude-code", name: "Claude Code", configured: false, agentCli: { installed: true, plan: "Claude subscription" } }] });
-    expect(text(elements(h.tree, "h1"))).toBe("Connect a model to start");
-    expect(h.composer.props.placeholder).toBe("Describe a task or ask a question");
-    // A row in the card, not a card of its own.
-    expect(byClass(h.tree, "section", "home-trust")).toHaveLength(0);
-    expect(byClass(h.card, "div", "home-connect")).toHaveLength(1);
-    const [plan, key] = elements(byClass(h.tree, "div", "home-connect")[0]!, "button");
-    expect(text(plan)).toBe("Claude");
-    expect(plan!.props.title).toBe("Use your Claude subscription");
-    expect(elements(plan, "ProviderIcon")[0]!.props.id).toBe("claude-code");
-    expect(text(key)).toBe("API key");
-    await plan!.props.onClick();
-    key!.props.onClick();
-    expect(h.connected).toEqual(["claude-code"]);
-    expect(h.tabs).toEqual(["providers"]);
-    // No CLI to use: the key is the way.
-    expect(elements(byClass(home({ models: [] }).tree, "div", "home-connect"), "button").map((b) => text(b))).toEqual(["API key"]);
-    // With a model, neither.
-    expect(byClass(home().tree, "div", "home-connect")).toHaveLength(0);
+test("after skipping, setup can be resumed without leaving the new session", () => {
+    const h = home({ models: [{ models: [] }] });
+    const resume = elements(h.card, "button").find(b => text(b) === "Resume setup");
+    resume!.props.onClick();
+    expect(h.tabs).toEqual(["setup"]);
+    expect(text(home().card)).not.toContain("Resume setup");
+});
+
+test("setup is for the first local session and only while a model or project is missing", () => {
+    const state = { modelsLoaded: false, sessions: [] as string[], archived: [] as string[], homeCwd: "" };
+    let missing = true;
+    let away = false;
+    const Home = componentCode("Home", {
+        app: state, machine: undefined, homeOn: () => away ? "server" : undefined, noModel: () => missing,
+        createSignal, lazy: stub,
+    }, ["setup", "first", "setManual"]);
+    const h = Home();
+    expect(h.setup()).toBe(false);
+    state.modelsLoaded = true;
+    expect(h.setup()).toBe(true);
+    h.setManual(false);
+    expect(h.setup()).toBe(false);
+    h.setManual(true);
+    expect(h.setup()).toBe(true);
+    h.setManual(undefined);
+    missing = false;
+    expect(h.setup()).toBe(true);
+    state.homeCwd = "/work";
+    expect(h.setup()).toBe(false);
+    expect(h.first()).toBe(true);
+    missing = true;
+    away = true;
+    expect(h.setup()).toBe(false);
+    away = false;
+    state.sessions.push("one");
+    expect(h.setup()).toBe(false);
+    state.archived.push(state.sessions.pop()!);
+    expect(h.setup()).toBe(false);
+});
+
+test("setup puts installed plans first and offers install, connect and API key actions", async () => {
+    const actions: string[] = [];
+    const providers = [
+        { id: "codex", name: "Codex", agentCli: { installed: false, installable: true, plan: "ChatGPT plan" } },
+        { id: "claude-code", name: "Claude Code", agentCli: { installed: true, plan: "Claude subscription" } },
+        { id: "openai", name: "OpenAI", requiresKey: true },
+    ];
+    const Plans = componentCode("Plans", {
+        node, Show, For, createSignal, app: { providers }, noModel: () => false,
+        ProviderIcon: tagged("ProviderIcon"), KeyRound: stub, ArrowRight: stub, ExternalLink: stub,
+        terminalActions: { installCli: (id: string) => actions.push("install " + id) },
+        connectCli: async (pr: { id: string }) => actions.push("connect " + pr.id),
+    }, undefined, "Welcome");
+    const tree = Plans({ addKey: () => actions.push("key") });
+    expect(elements(tree, "ProviderIcon").map(i => i.props.id)).toEqual(["claude-code", "codex"]);
+    const buttons = elements(tree, "button");
+    for (const b of buttons) b.props.onClick();
+    expect(actions).toEqual(["connect claude-code", "install codex", "key"]);
+});
+
+test("the welcome form only saves a key for the chosen model provider, clearing it on success or a provider change", async () => {
+    const calls: unknown[] = [];
+    const refreshed: string[] = [];
+    const app = { providers: [
+        { id: "openai", name: "OpenAI", requiresKey: true },
+        { id: "search", name: "Search", requiresKey: true, search: true },
+        { id: "existing", name: "Existing", requiresKey: true, configured: true },
+        { id: "gemini", name: "Gemini", requiresKey: true },
+    ] };
+    const KeyForm = componentCode("KeyForm", {
+        node, Show, createSignal, app, Select: tagged("Select"), ProviderIcon: stub, ArrowLeft: stub,
+        toast: stub, noModel: () => false,
+        rpc: { call: async (method: string, params: unknown) => { calls.push([method, params]); return {}; } },
+        refreshProviders: () => refreshed.push("providers"), refreshModels: () => refreshed.push("models"), refreshSettings: () => refreshed.push("settings"),
+    }, undefined, "Welcome");
+    const form = KeyForm({ back: stub });
+    const select = elements(form, "Select")[0]!.props;
+    const input = elements(form, "input")[0]!.props;
+    expect(input.type).toBe("password");
+    expect(select.options.map((o: { value: string }) => o.value)).toEqual(["openai", "gemini"]);
+    const submit = () => form.props.onSubmit({ preventDefault: stub });
+    select.onChange("openai");
+    input.onInput({ currentTarget: { value: "first" } });
+    select.onChange("gemini");
+    submit();
+    expect(calls).toEqual([]);
+    input.onInput({ currentTarget: { value: " second " } });
+    submit();
+    await Bun.sleep(0);
+    submit();
+    expect(calls).toEqual([["providers.setKey", { provider: "gemini", key: "second" }]]);
+    expect(refreshed.sort()).toEqual(["models", "providers", "settings"]);
 });
 
 test("a folder with nothing to protect, not yet trusted, is asked about in a row at the top of the composer, by name: trusting it turns on checking edits", async () => {

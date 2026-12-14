@@ -3,11 +3,10 @@
 // terminal to carry on here; a card to trust the folder when its settings run commands. The cards
 // are centred in the column; the composer is at its foot, where a session has it.
 
-import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { Check, ChevronDown, FolderOpen, KeyRound, ShieldQuestion } from "lucide-solid";
-import type { ProviderInfo } from "@shared/protocol";
+import { createEffect, createResource, createSignal, For, lazy, onCleanup, onMount, Show } from "solid-js";
+import { Check, ChevronDown, FolderOpen, ShieldQuestion } from "lucide-solid";
 import { app, homeKey, homeOn, homeProjects, homeSettings, noModel, refreshProjects, reportError, rpcFor, serversUi, setHomeInspected, trustRequest } from "../state/app";
-import { chooseProject, connectCli, homeJumped, openProject, trustAndContinue } from "../state/actions";
+import { chooseProject, homeJumped, openProject, trustAndContinue } from "../state/actions";
 import { homeHeld, requestComposerFocus, setHomeHeld, setSettingsTab } from "../state/ui";
 import { ago, basename, tildify } from "../lib/format";
 import { isElectron, isWindowShown, machine } from "../lib/platform";
@@ -16,7 +15,6 @@ import { CliSessions } from "./CliSessions";
 import { forgetInspected, inspect, inspectedBefore } from "../state/home-ahead";
 import { Composer } from "./Composer";
 import { Menu } from "./ui/Menu";
-import { ProviderIcon } from "./ui/ProviderIcon";
 import { WorktreePicker } from "./WorktreePicker";
 import { ErrorCards } from "./ErrorCards";
 import { motionMs } from "./LiveLine";
@@ -46,15 +44,26 @@ function typeInComposer(root: HTMLElement | undefined, text: string) {
     }
 }
 
-/** A plan's own name, short enough for the row of ways in: "Claude subscription" → "Claude". */
-const planName = (p: ProviderInfo) => (p.agentCli?.plan ?? p.name).replace(/\s+(subscription|plan|account)$/i, "");
-
 /** At most this long (ms) Home's first paint waits for what it shows: a folder with no answer yet is shown as it is. */
 const HOLD_MS = 400;
 /** Home first drawn later than this (ms into the page's life) isn't the window opening: it's never held. */
 const OPENING_MS = 5000;
 
+/** Keep the first-run UI and its styles out of the normal startup bundle. */
 export function Home() {
+    const Welcome = lazy(() => import("./Welcome").then(m => ({ default: m.Welcome })));
+    const Starters = lazy(() => import("./Welcome").then(m => ({ default: m.Starters })));
+    const [manual, setManual] = createSignal<boolean>();
+    const first = () => !machine && homeOn() === undefined && app.modelsLoaded && !app.sessions.length && !app.archived.length;
+    const setup = () => homeOn() === undefined && (manual() ?? first()) && (noModel() || !app.homeCwd);
+    return (
+        <Show when={setup()} fallback={<SessionForm resume={() => machine ? setSettingsTab("providers") : setManual(true)} starters={first() ? Starters : undefined} />}>
+            <Welcome skip={() => setManual(false)} />
+        </Show>
+    );
+}
+
+function SessionForm(p: { resume: () => void; starters?: typeof import("./Welcome").Starters }) {
     const [pickerOpen, setPickerOpen] = createSignal(false);
     /** The project chip: the recent-projects menu opens by it. */
     const [pickerAnchor, setPickerAnchor] = createSignal<HTMLElement>();
@@ -112,15 +121,11 @@ export function Home() {
         if (modeFrom && modeFrom[0] === now[0] && modeFrom[1] !== now[1]) void refetch();
         modeFrom = now;
     });
-    // Claude Code / Codex on this computer that aren't turned on yet: the user's own plan, one click away.
-    const clis = () => (homeOn() !== undefined ? [] : app.providers.filter((p) => p.agentCli?.installed && !p.configured));
     // Another machine's has its sessions' models (one is open here).
     const modelMissing = () => homeOn() === undefined && noModel();
-    const [connecting, setConnecting] = createSignal<string>();
     const needsTrust = () => info()?.needsTrust ?? [];
     const askTrust = () => Boolean(info()?.askTrust);
-    // Only the edits' checks wait on it, so it's asked in a row at the top of the message box, not a card; and only once
-    // there's a model to make edits (the ways to connect one take that place first).
+    // Only the edits' checks wait on it, so ask once there is a model to make edits.
     const askHere = () => Boolean(app.homeCwd && !needsTrust().length && askTrust() && !modelMissing());
     const trust = async (yes: boolean) => {
         await trustAndContinue(app.homeCwd!, yes);
@@ -234,27 +239,11 @@ export function Home() {
             <div class="home-scroll" ref={scroller}>
                 <div class="home-stack" ref={stack}>
                     <section class="home-card card-surface card" aria-label="New session">
-                        <h1 class="home-title">{!app.homeCwd ? "Choose a project to start" : modelMissing() ? "Connect a model to start" : "What should we work on?"}</h1>
-                        {/* No model yet: the ways to connect one. A plan the user already has (Claude Code, Codex…) is one
-                            click; a key is in Settings. */}
+                        <h1 class="home-title">{app.homeCwd ? "What should we work on?" : "Choose a project to start"}</h1>
                         <Show when={modelMissing()}>
-                            <div class="home-connect" role="group" aria-label="Connect a model">
-                                <For each={clis()}>
-                                    {(pr) => (
-                                        <button class="btn btn-sm" title={`Use your ${pr.agentCli!.plan}`} disabled={connecting() === pr.id} onClick={async () => {
-                                            setConnecting(pr.id);
-                                            await connectCli(pr);
-                                            setConnecting(undefined);
-                                        }}>
-                                            <ProviderIcon id={pr.id} name={pr.name} size={14} />
-                                            {planName(pr)}
-                                        </button>
-                                    )}
-                                </For>
-                                <button class="btn btn-sm" title="Anthropic, OpenAI, Gemini and more" onClick={() => setSettingsTab("providers")}>
-                                    <KeyRound size={14} />
-                                    API key
-                                </button>
+                            <div class="home-row">
+                                <span class="home-label">No model connected</span>
+                                <button class="btn btn-sm" onClick={p.resume}>{machine ? "Provider settings" : "Resume setup"}</button>
                             </div>
                         </Show>
                         {/* Where it runs, and the servers to add or pick (components/Servers.tsx puts it here). */}
@@ -295,6 +284,10 @@ export function Home() {
                             {(cwd) => <CliSessions cwd={cwd} />}
                         </Show>
                     </section>
+
+                    <Show when={!!app.homeCwd && !modelMissing() && !needsTrust().length && !typed() && p.starters} keyed>
+                        {(Starters) => <Starters draft={(text) => !filled() && typeInComposer(composer, text)} />}
+                    </Show>
 
                     {/* A folder whose settings run commands: asked before the first message. */}
                     <Show when={needsTrust().length}>

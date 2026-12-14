@@ -59,7 +59,7 @@ test("Home's entrance is short, and doesn't play when Home was drawn before the 
 test("Home drawn before the window is shown is marked to skip its entrance; one drawn after isn't", () => {
     let shown = false;
     const stub = () => null;
-    const Home = componentCode("Home", {
+    const Home = componentCode("SessionForm", {
         node, createSignal: (v: unknown) => [() => v, stub], createResource: () => [() => ({ needsTrust: [], git: false }), { refetch: stub }], For: stub, Show: stub, onCleanup: stub, onMount: stub,
         React: { Fragment: "Fragment" },
         ChevronDown: stub, FolderGit2: stub, motionMs: () => 0, FolderOpen: stub, KeyRound: stub, Plug: stub, ShieldAlert: stub, Shield: stub, ShieldQuestion: stub,
@@ -67,10 +67,10 @@ test("Home drawn before the window is shown is marked to skip its entrance; one 
         requestComposerFocus: stub, setSettingsTab: stub, homeHeld: () => false, setHomeHeld: stub, columnHeight: () => "800px", shellLayout: () => ({ column: { h: 800 } }), sp: (n: number) => n,
         ago: stub, basename: (p: string) => p, tildify: (p: string) => p, now: stub, isWindowShown: () => shown,
         CliSessions: stub, Composer: stub, ErrorCards: stub, Menu: stub, ProviderIcon: stub, WorktreePicker: stub,
-    }) as () => { tag: string; props: { class: string; classList?: Record<string, boolean> } };
-    const atLaunch = Home();
+    }, undefined, "Home") as (p: object) => { tag: string; props: { class: string; classList?: Record<string, boolean> } };
+    const atLaunch = Home({});
     expect(atLaunch.props.class).toBe("home");
     expect(atLaunch.props.classList).toEqual({ instant: true, "home-jumped": false, "home-held": false });
     shown = true;
-    expect(Home().props.classList).toEqual({ instant: false, "home-jumped": false, "home-held": false });
+    expect(Home({}).props.classList).toEqual({ instant: false, "home-jumped": false, "home-held": false });
 });
