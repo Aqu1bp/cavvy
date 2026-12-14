@@ -31,11 +31,15 @@
 }
 
 .panel-choices {
+    align-self: center;
+    justify-content: safe center;
+    width: fit-content;
     padding: calc(16 * var(--sp));
     gap: calc(4 * var(--sp));
 }
 
 .panel-choices h2 {
+    text-align: center;
     margin: calc(8 * var(--sp));
     color: var(--text-2);
     font-size: calc(13 * var(--sp));
@@ -46,6 +50,8 @@
 }
 
 .panel-tabs {
+    gap: calc(4 * var(--sp));
+    margin-right: calc(6 * var(--sp));
     display: flex;
     align-items: center;
     height: 100%;
@@ -60,7 +66,7 @@
     display: flex;
     align-items: center;
     width: calc(144 * var(--sp));
-    min-width: calc(32 * var(--sp));
+    min-width: calc(27 * var(--sp));
     height: calc(32 * var(--sp));
     color: var(--text-2);
     border-radius: var(--radius-m);
