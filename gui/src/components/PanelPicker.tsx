@@ -15,16 +15,16 @@ export default function PanelPicker(p: { show: (id: "browser" | "changes") => vo
     return (
         <div class="panel-choices insp-body" role="group" aria-label="Open a tab">
             <button onClick={() => p.show("changes")}>
-                <FileDiff size={17} /> Changes <kbd>{shortcutHint("app:toggleReview")}</kbd>
+                <FileDiff size={15} /> Changes <kbd>{shortcutHint("app:toggleReview")}</kbd>
             </button>
             <button onClick={() => p.show("browser")}>
-                <Globe size={17} /> Browser
+                <Globe size={15} /> Browser
             </button>
             <button onClick={files}>
-                <Folder size={17} /> Files <kbd>{shortcutHint("app:goToFile")}</kbd>
+                <Folder size={15} /> Files <kbd>{shortcutHint("app:goToFile")}</kbd>
             </button>
             <button onClick={terminal}>
-                <Terminal size={17} /> Terminal <kbd>{shortcutHint("app:toggleTerminal")}</kbd>
+                <Terminal size={15} /> Terminal <kbd>{shortcutHint("app:toggleTerminal")}</kbd>
             </button>
         </div>
     );

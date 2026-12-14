@@ -226,7 +226,6 @@
     padding: 0 calc(10 * var(--sp));
     border-radius: var(--radius-m);
     color: var(--text-2);
-    font-weight: 500;
     transition: background 0.1s, color 0.1s;
 }
 

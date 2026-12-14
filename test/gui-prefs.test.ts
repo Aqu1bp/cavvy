@@ -72,6 +72,7 @@ function app(stored: string | null | undefined, dark: boolean, storageThrows = f
         createRoot: solid.createRoot,
         createSignal: solid.createSignal,
         createStore,
+        noteCodeMetrics() {},
         setNativeTheme: async (scheme: string) => { native.push(scheme); },
         appearanceOf,
         showAppearance,
@@ -139,6 +140,8 @@ describe("first paint and the app agree", () => {
     const cases: [string, unknown][] = [
         ...LEGACY.map(([theme]): [string, unknown] => [`legacy ${theme}`, { theme, lightTheme: "paper", darkTheme: "contrast", fontSize: 16, sidebarWidth: 300, reviewWidth: 800, chatWidth: "narrow", motion: "smooth", density: "compact" }]),
         ["empty", {}],
+        ["old default", { fontSize: 14 }],
+        ["chosen 14", { fontSize: 14, sizeDefault16: true }],
         ["unknown values", { scheme: "bad", glass: "bad", tint: "bad", contrast: "bad", accent: "bad", chatWidth: "bad" }],
         ...ACCENTS.map((a): [string, unknown] => [`accent ${a.id}`, { scheme: "dark", accent: a.id }]),
         ...(["glass", "tinted", "solid"] as const).flatMap((glass) => (["standard", "high"] as const).map((contrast): [string, unknown] => [`${glass}/${contrast}`, { scheme: "light", glass, contrast }])),
@@ -175,6 +178,15 @@ describe("first paint and the app agree", () => {
 const settled = () => Promise.resolve();
 
 describe("the app's preferences", () => {
+    test("move the old default once, retaining other sizes and a later choice of 14", async () => {
+        const later = app(JSON.stringify({ fontSize: 14 }), false);
+        expect(later.prefs.fontSize).toBe(16);
+        later.setPrefs("fontSize", 14);
+        await settled();
+        expect(app(JSON.stringify(later.saved()), false).prefs.fontSize).toBe(14);
+        for (const fontSize of [12, 13, 15, 16, 17, 18]) expect(app(JSON.stringify({ fontSize }), false).prefs.fontSize).toBe(fontSize);
+    });
+
     test("a migrated theme is saved back in today's shape", async () => {
         const later = app(JSON.stringify({ theme: "contrast", lightTheme: "paper", darkTheme: "dusk", sidebar: false }), false);
         await settled();

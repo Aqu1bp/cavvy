@@ -1,5 +1,4 @@
-/* Model replies, in the remix's prose rules (its conversation.css .md): the reading size (14.5px at the default text
-   size), airy lines, 11px between blocks. Each block is its own .md-block (lib/markdown.ts). */
+/* Model replies, in the remix's prose rules (its conversation.css .md): the reading size (14.5px at text size 14), airy lines, 11px between blocks. Each block is its own .md-block (lib/markdown.ts). */
 
 .md {
     font-size: var(--chat-size);

@@ -5,7 +5,7 @@
 // that both give <html> the same attributes and properties.
 (function () {
     var ACCENTS = ["blue", "indigo", "violet", "pink", "red", "orange", "green", "teal", "graphite"];
-    var DEFAULTS = { scheme: "system", glass: "solid", tint: "clear", contrast: "standard", density: "comfortable", motion: "quick", fontSize: 14, sidebarWidth: 280, reviewWidth: 704, chatWidth: "default" };
+    var DEFAULTS = { scheme: "system", glass: "solid", tint: "clear", contrast: "standard", density: "comfortable", motion: "quick", fontSize: 16, sidebarWidth: 280, reviewWidth: 704, chatWidth: "default" };
     var COLUMNS = { narrow: 640, default: 736, wide: 880 };
 
     function migrate(saved) {
@@ -13,6 +13,7 @@
         var theme = p.theme;
         var out = {};
         for (var k in p) if (Object.prototype.hasOwnProperty.call(p, k) && k !== "__proto__" && k !== "theme" && k !== "lightTheme" && k !== "darkTheme") out[k] = p[k];
+        if (!out.sizeDefault16 && out.fontSize === 14) delete out.fontSize;
         if (["system", "light", "dark"].indexOf(out.scheme) < 0) {
             delete out.scheme;
             if (theme === "light" || theme === "paper") out.scheme = "light";

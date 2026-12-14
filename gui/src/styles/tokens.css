@@ -34,7 +34,7 @@
     --font: var(--font-ui);
     --mono: var(--font-mono);
     --font-scale: 1;
-    /* A pixel at Settings → Appearance → Text size: 1px at 14 (the default),
+    /* A pixel at Settings → Appearance → Text size: 1px at 14,
        more or less with the text (prefs-core.ts sets --font-scale, which also
        sizes 1rem, base.css). Sizes that sit with text are calc(N * var(--sp)):
        rows, controls, icons, padding, gaps, radii, the column's width. Not rem

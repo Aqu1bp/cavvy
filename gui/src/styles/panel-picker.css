@@ -1,7 +1,7 @@
 .panel-choices {
     align-self: center;
     justify-content: safe center;
-    width: min(100%, calc(304 * var(--sp)));
+    width: min(100%, calc(266 * var(--sp)));
     padding: calc(12 * var(--sp));
 }
 
@@ -10,11 +10,10 @@
     flex: none;
     align-items: center;
     gap: calc(6 * var(--sp));
-    height: calc(40 * var(--sp));
+    height: calc(35 * var(--sp));
     padding: 0 calc(12 * var(--sp));
     border-radius: calc(10 * var(--sp));
     color: var(--text);
-    font-size: calc(15 * var(--sp));
 }
 
 .panel-choices button:is(:hover, :focus-visible) {
@@ -25,6 +24,6 @@
     all: unset;
     margin-left: auto;
     color: var(--text-2);
-    font-size: calc(12 * var(--sp));
+    font-size: calc(10.5 * var(--sp));
     letter-spacing: 0.08em;
 }

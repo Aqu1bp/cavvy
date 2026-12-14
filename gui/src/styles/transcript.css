@@ -1,6 +1,6 @@
 /* The conversation, in the glass redesign's transcript language
    (design/glass/styles.css "Transcript"). Sizes are in rem so Settings →
-   Text size scales them: 1rem is 14px, the mockup's --fs (14.5px) is 1.036rem. */
+   Text size scales them from the 14px design baseline. */
 
 /* ---- Scroll container ----------------------------------------------- */
 

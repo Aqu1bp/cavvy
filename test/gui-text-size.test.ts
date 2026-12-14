@@ -1,4 +1,4 @@
-// Settings → Appearance → Text size (12–18, default 14) scales the interface, not only the prose (#350).
+// Settings → Appearance → Text size (12–18, default 16) scales the interface, not only the prose (#350).
 // Sizes that sit with text are written calc(N * var(--sp)) (gui/src/styles/tokens.css): N px at 14,
 // N × size / 14 px at another size. The window's frame (the traffic lights' line and the title bar on it,
 // the rail's top row, the window's inset, resize handles, scrollbars) stays in px.
@@ -43,8 +43,17 @@ const KEY: [file: string, selector: string, property: string, at14: string][] = 
 test("--sp is a pixel at the text size: exactly 1px at 14", () => {
     expect(decl("tokens.css", ":root", "--sp")).toBe("calc(1px * var(--font-scale))");
     expect(decl("base.css", "html", "font-size")).toBe("calc(14px * var(--font-scale))");
-    expect(appearanceOf(PREF_DEFAULTS, false).style["--font-scale"]).toBe("1");
+    expect(appearanceOf({ ...PREF_DEFAULTS, fontSize: 14 }, false).style["--font-scale"]).toBe("1");
     expect(Number(appearanceOf({ ...PREF_DEFAULTS, fontSize: 18 }, false).style["--font-scale"])).toBeCloseTo(18 / 14, 12);
+});
+
+test("the default scales labels, icons and controls together", () => {
+    const size = PREF_DEFAULTS.fontSize;
+    expect(size).toBe(16);
+    expect(Number(appearanceOf(PREF_DEFAULTS, false).style["--font-scale"])).toBeCloseTo(16 / 14, 12);
+    expect(at(decl("base.css", "body", "font-size"), size)).toBe("14.857px");
+    expect(at(decl("sidebar.css", ".nav-row > svg", "width"), size)).toBe("18.286px");
+    expect(at(decl("panel-picker.css", ".panel-choices button", "height"), size)).toBe("40px");
 });
 
 for (const [file, selector, property, at14] of KEY) {
