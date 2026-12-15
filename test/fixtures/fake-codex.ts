@@ -952,6 +952,11 @@ async function handle(m: any) {
             return reply({ thread: { id: fresh }, model: projectModel() ?? p.model ?? "gpt-test", serviceTier: tiers.get(fresh) ?? "default" });
         case "thread/resume":
             if (process.env.FAKE_SLOW_RESUME) await Bun.sleep(Number(process.env.FAKE_SLOW_RESUME));
+            if (process.env.FAKE_ROLLOUT_ERROR) {
+                const path = `/folder with spaces/${"nested/".repeat(28)}rollout-2026-01-01T00-00-00-${p.threadId}.jsonl`;
+                const message = `failed to read thread: thread-store internal error: failed to read session metadata ${path}: rollout at ${path} ${process.env.FAKE_ROLLOUT_ERROR}`;
+                return out({ id: m.id, error: { code: -32603, message } });
+            }
             if (String(p.threadId).startsWith("gone") || p.threadId === process.env.FAKE_GONE_ID) return fail(`thread not found: ${p.threadId}`);
             if (!rollout(String(p.threadId))) return fail(`no rollout found for thread id ${p.threadId}`);
             threadPolicy(p);

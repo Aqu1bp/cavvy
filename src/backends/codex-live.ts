@@ -428,8 +428,7 @@ export class CodexLiveConnection extends CodexTurn {
                 if (typeof r?.model === "string") this.threadModels.set(this.threadId, r.model);
                 this.tierNow = r?.serviceTier;
             } catch (e) {
-                // Only an explicit missing-thread answer can retire the saved id. A busy server or a failed
-                // fork leaves the thread in place for the next attempt.
+                // Keep the thread through temporary failures, including an active writer.
                 if (threadGone(e, o.resumeId)) throw new SessionUnavailable(`Couldn't ${o.fork ? "fork" : "resume"} the Codex thread: ${redact((e as Error).message)}`);
                 throw e;
             }

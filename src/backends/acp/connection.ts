@@ -513,7 +513,7 @@ export class AcpConnection implements CliConnection {
     private warnUnconfirmed(turn: Turn) {
         if (turn.warnedUnconfirmed) return;
         turn.warnedUnconfirmed = true;
-        this.emit({ type: "notice", level: "warn", message: `${this.def.name} didn't confirm the message sent during this turn.` });
+        this.emit({ type: "notice", level: "warn", message: `${this.def.name} didn't confirm your steering message. Resend it if it was missed.` });
     }
 
     /** Whether a message can still join the turn: it runs, isn't being stopped, and its prompt hasn't answered. */

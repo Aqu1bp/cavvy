@@ -274,6 +274,11 @@ export class JsonLinesProcess {
         }
     }
 
+    /** Cavvy called end(), so a late write failure is expected. */
+    get inputEnded(): boolean {
+        return this.closed;
+    }
+
     /** Close stdin: the CLI finishes and exits. */
     end() {
         if (this.closed) return;

@@ -56,8 +56,16 @@ import { EXIT_DRAIN_MS } from "./live/session";
  * turn). Not a request that failed because Codex went away before answering: what it did with that isn't known.
  */
 export class CodexAnswerError extends ProviderError {
+    readonly unreadableThread?: string;
+
     constructor(message: string, readonly code?: number) {
-        super(message);
+        // Codex 0.177.4 repeats the rollout path before the cause, often past cliMessage's
+        // cutoff. A lock or permission error can have the same prefix. Keep only the id.
+        const corrupt = code === -32603 && message.startsWith("failed to read thread: thread-store internal error: failed to read session metadata ")
+            && / (?:is empty|does not start with session metadata|stream did not contain valid UTF-8)$/.test(message);
+        const id = corrupt ? /[\\/]rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-([\w-]+)\.jsonl: /.exec(message)?.[1] : undefined;
+        super(id ? "Codex couldn't read the saved conversation." : `Codex: ${cliMessage(message)}`);
+        this.unreadableThread = id;
     }
 }
 
@@ -104,7 +112,7 @@ export class Rpc {
                 } else if (m.id !== undefined) {
                     const p = this.pending.take(m.id);
                     if (!p) continue;
-                    if (m.error) p.reject(new CodexAnswerError(`Codex: ${cliMessage(String(m.error.message ?? "request failed"))}`, m.error.code));
+                    if (m.error) p.reject(new CodexAnswerError(String(m.error.message ?? "request failed"), m.error.code));
                     else p.resolve(m.result);
                 }
             }
@@ -150,6 +158,7 @@ export class Rpc {
             // A closed input with stdout still open can't answer this request or receive an approval response.
             // Earlier requests may have reached it. Only the failed write is known not to have gone.
             if (request) this.pending.take(request.id)?.reject(new CodexNotSent(`Codex closed its input before ${request.method} could be sent.`));
+            if (this.proc.inputEnded) return; // Cavvy requested a graceful shutdown. Let it finish.
             this.closedWith = new ProviderError("Codex closed its input.");
             this.pending.close(this.closedWith);
             void this.proc.kill();
@@ -2485,9 +2494,10 @@ export interface Origin {
     sub?: SubAgent;
 }
 
-/** Codex has no such thread (gone, or another account's): taking Cavvy's server out of the config won't change that. */
+/** Only a missing or unreadable rollout for this thread can retire its saved id. */
 export function threadGone(e: unknown, id: string | undefined): boolean {
-    return !!id && e instanceof CodexAnswerError && /^Codex: (?:no rollout found for thread id|thread not found:)\s*(\S+)/i.exec(e.message)?.[1] === id;
+    if (!id || !(e instanceof CodexAnswerError)) return false;
+    return e.unreadableThread === id || /^Codex: (?:no rollout found for thread id|thread not found:)\s*(\S+)/i.exec(e.message)?.[1] === id;
 }
 
 /** Retry without our server only on a rejection of its config. Other errors may have come after the thread opened. */

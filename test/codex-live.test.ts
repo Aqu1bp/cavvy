@@ -151,6 +151,23 @@ describe("one app-server per session", () => {
             expect(turnTexts().at(-1)).not.toContain("already answered");
         });
 
+        test(`an unreadable Codex rollout starts a new thread with the saved conversation once (live ${liveSessions})`, async () => {
+            process.env.FAKE_UNIQUE_THREADS = "1";
+            const a = await makeAgent({ settings: { agentCli: { liveSessions } } });
+            expect(await a.run("prior message")).toBe("done");
+            const before = a.session.backends.get("codex")!.id;
+            await stopLiveCodex();
+            process.env.FAKE_ROLLOUT_ERROR = liveSessions ? "does not start with session metadata" : "is empty";
+            expect(await a.run("new request")).toBe("done");
+            expect(calls("thread/resume").map((x) => x.threadId)).toEqual([before]);
+            expect(calls("thread/start")).toHaveLength(2);
+            expect(a.session.backends.get("codex")!.id).not.toBe(before);
+            expect(turnTexts()).toHaveLength(2);
+            expect(turnTexts()[1]).toContain("prior message");
+            expect(turnTexts()[1]!.split("new request")).toHaveLength(2);
+            expect(a.notices().filter((m) => m.includes("Starting a new one"))).toHaveLength(1);
+        });
+
         test(`a failed new thread doesn't retry without tools (live ${liveSessions})`, async () => {
             const a = await makeAgent({ settings: { agentCli: { liveSessions } } });
             process.env.FAKE_THREAD_ERROR = "invalid model";
@@ -169,6 +186,19 @@ describe("one app-server per session", () => {
         expect(await a.run("two")).toBe("error");
         expect(a.session.backends.get("codex")).toEqual(before);
         expect(calls("thread/start")).toHaveLength(1);
+    });
+
+    test("a repeated lock error reading metadata keeps the thread", async () => {
+        const a = await makeAgent();
+        expect(await a.run("one")).toBe("done");
+        const before = { ...a.session.backends.get("codex")! };
+        await stopLiveCodex();
+        process.env.FAKE_ROLLOUT_ERROR = "already has an active writer";
+        expect(await a.run("two")).toBe("error");
+        expect(await a.run("three")).toBe("error");
+        expect(a.session.backends.get("codex")).toEqual(before);
+        expect(calls("thread/start")).toHaveLength(1);
+        expect(calls("thread/resume").map((x) => x.threadId)).toEqual([before.id, before.id]);
     });
 
     test("no resume acknowledgement: keep the thread and retry only on the next user turn", async () => {

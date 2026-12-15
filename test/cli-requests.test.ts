@@ -2,10 +2,18 @@ import { expect, test } from "bun:test";
 import { JsonLinesProcess } from "../src/backends/cli";
 import { AcpNotSent, AcpRpc } from "../src/backends/acp/rpc";
 import { ClaudeConnection } from "../src/backends/claude-live";
-import { CodexNotSent, Rpc } from "../src/backends/codex";
+import { CodexAnswerError, CodexNotSent, Rpc, threadGone } from "../src/backends/codex";
 import { agentCli } from "../src/backends/defs";
 import { ControlTimeout, requestTiming } from "../src/backends/live/requests";
 import type { BackendTurn, SessionHost } from "../src/backends/types";
+
+test("only the named thread can be replaced after a Codex metadata read failure", () => {
+    const prefix = "failed to read thread: thread-store internal error: failed to read session metadata C:\\Test\\rollout-2026-01-01T00-00-00-thr-a.jsonl: ";
+    const invalid = new CodexAnswerError(prefix + "stream did not contain valid UTF-8", -32603);
+    expect(threadGone(invalid, "thr-a")).toBe(true);
+    expect(threadGone(invalid, "a")).toBe(false);
+    expect(threadGone(new CodexAnswerError(prefix + "Permission denied", -32603), "thr-a")).toBe(false);
+});
 
 // A CLI can lose its input before its output closes. Waiting for output would strand a prompt or
 // approval response. Keep the process alive until Cavvy notices that the write failed.
@@ -27,6 +35,22 @@ for (const protocol of ["Codex", "ACP"]) {
         }
     });
 }
+
+test("a late reply after Cavvy closes stdin lets Codex finish shutting down", async () => {
+    const proc = new JsonLinesProcess("/bin/sh", ["-c", `echo '{"id":1,"method":"item/commandExecution/requestApproval"}'; cat >/dev/null; sleep 0.2; exit 0`], { cwd: process.cwd() });
+    try {
+        let replied = false;
+        const rpc = new Rpc(proc, () => {}, async () => {
+            proc.end();
+            return { decision: "decline" };
+        }, (dir) => { if (dir === "out") replied = true; });
+        await rpc.done;
+        expect(replied).toBe(true);
+        expect(await proc.exited).toBe(0);
+    } finally {
+        await proc.kill();
+    }
+});
 
 for (const protocol of ["Codex", "ACP", "Claude"]) {
     test(`${protocol} ends a process that can't receive the answer to a permission request`, async () => {

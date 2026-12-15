@@ -526,7 +526,9 @@ for (const cli of ["opencode", "grok"] as const) {
                         if (record === "missing") process.env.GROK_HOME = tempDir("acp-steer-grok-empty-");
                     });
                     expect(a.undelivered).toEqual([]);
-                    expect(a.events.some((e) => e.type === "notice" && e.message.includes("didn't confirm"))).toBe(record === "missing");
+                    const warnings = a.events.flatMap((e) => e.type === "notice" && e.message.includes("didn't confirm") ? [e.message] : []);
+                    expect(warnings).toHaveLength(record === "missing" ? 1 : 0);
+                    if (record === "missing") expect(warnings[0]).toContain("Resend");
                 } finally {
                     delete process.env.FAKE_GROK_SILENT_ACK;
                 }
