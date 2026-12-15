@@ -45,7 +45,7 @@ test("the new-session screen's Changes rows open, and a floating panel stays off
     expect(changes).toContain("<For each={c().files.map((f) => f.path)}>");
     expect(changes).toContain('<button type="button" class="pc-row" aria-expanded={open()}');
     // Arriving there closes a floating panel; opened there, it ends above the composer, as over a conversation.
-    expect(read("App.tsx")).toContain('createEffect(on(() => !app.activeId && !!app.homeCwd, (home) => home && layout().inspector.mode === "float" && prefs.panel && setPrefs("panel", false)));');
+    expect(read("App.tsx")).toContain('createEffect(on(() => !app.activeId, (home) => home && layout().inspector.mode === "float" && prefs.panel && setPrefs("panel", false)));');
     const home = read("components/Home.tsx");
     expect(home).toContain("paneDock(el, box.parentElement!.clientHeight - box.offsetHeight);");
     expect(home).toContain("onCleanup(() => (ro.disconnect(), paneDock(el, undefined)));");
