@@ -1,4 +1,4 @@
-// Settings → Appearance → Text size (12–18, default 14) scales the interface, not only the prose (#350).
+// Settings → Appearance → Text size (12–18, default 16) scales the interface, not only the prose (#350).
 // Sizes that sit with text are written calc(N * var(--sp)) (gui/src/styles/tokens.css): N px at 14,
 // N × size / 14 px at another size. The window's frame (the traffic lights' line and the title bar on it,
 // the rail's top row, the window's inset, resize handles, scrollbars) stays in px.
@@ -43,8 +43,17 @@ const KEY: [file: string, selector: string, property: string, at14: string][] = 
 test("--sp is a pixel at the text size: exactly 1px at 14", () => {
     expect(decl("tokens.css", ":root", "--sp")).toBe("calc(1px * var(--font-scale))");
     expect(decl("base.css", "html", "font-size")).toBe("calc(14px * var(--font-scale))");
-    expect(appearanceOf(PREF_DEFAULTS, false).style["--font-scale"]).toBe("1");
+    expect(appearanceOf({ ...PREF_DEFAULTS, fontSize: 14 }, false).style["--font-scale"]).toBe("1");
     expect(Number(appearanceOf({ ...PREF_DEFAULTS, fontSize: 18 }, false).style["--font-scale"])).toBeCloseTo(18 / 14, 12);
+});
+
+test("the default scales labels, icons and controls together", () => {
+    const size = PREF_DEFAULTS.fontSize;
+    expect(size).toBe(16);
+    expect(Number(appearanceOf(PREF_DEFAULTS, false).style["--font-scale"])).toBeCloseTo(16 / 14, 12);
+    expect(at(decl("base.css", "body", "font-size"), size)).toBe("14.857px");
+    expect(at(decl("base.css", ".nav-row > svg", "width"), size)).toBe("18.286px");
+    expect(at(decl("panel-picker.css", ".panel-choices button", "height"), size)).toBe("40px");
 });
 
 for (const [file, selector, property, at14] of KEY) {
@@ -58,11 +67,29 @@ for (const [file, selector, property, at14] of KEY) {
 }
 
 test("an icon drawn at size={14} is 14px at 14 and 18px at 18, but not on the window's top line", () => {
-    // parseRules splits the selector at the comma inside :not().
-    const rule = sheets["base.css"]!.find((r) => r.selectors[0] === ':where(svg[width="14"]:not(.side-top *');
-    expect(rule?.selectors).toEqual([':where(svg[width="14"]:not(.side-top *', ".header .icon-btn *))"]);
-    expect([14, 18].map((size) => at(rule!.decls.get("width"), size))).toEqual(["14px", "18px"]);
-    expect(at(rule!.decls.get("height"), 18)).toBe("18px");
+    const icon = ':where(svg[width="14"])';
+    for (const axis of ["width", "height"]) {
+        expect([14, 18].map((size) => at(decl("base.css", icon, axis), size))).toEqual(["14px", "18px"]);
+    }
+    for (const frame of [".side-top", ".header", ".insp-lead"]) {
+        expect(decl("base.css", frame === ".side-top" ? ".side-top svg" : frame + " .icon-btn svg", "--sp")).toBe("1px");
+        for (const axis of ["width", "height"]) expect(decl("base.css", frame + " .icon-btn > .lucide", axis)).toBe("var(--frame-icon)");
+    }
+    expect(decl("tokens.css", ":root", "--frame-icon")).toBe("18px");
+});
+
+test("navigation, toolbars and tabs share one icon size, with a matched pair of add buttons", () => {
+    for (const axis of ["width", "height"]) {
+        const standard = decl("base.css", ".nav-row > svg", axis);
+        for (const selector of [".settings-tab > .lucide", ".icon-btn > .lucide", ".rail-tab > .lucide", ".panel-tab-icon > .lucide", ".panel-choices button > .lucide", ".select > .lucide:first-child"]) {
+            expect(decl("base.css", selector, axis)).toBe(standard);
+        }
+        expect(decl("base.css", ".icon-btn-sm > .lucide", axis)).toBe("calc(14 * var(--sp))");
+        for (const selector of [".scripts-add > .lucide-plus", ".rail-tab > .lucide-plus", ".bar-attach > .lucide-plus"]) {
+            expect(decl("base.css", selector, axis)).toBe("calc(18 * var(--sp))");
+        }
+        expect(decl("panel.css", ".rail-tab", axis)).toBe(decl("panel.css", ".panel-tab", "height"));
+    }
 });
 
 test("the column is as wide at 14 as before and as many characters wide at 18", () => {

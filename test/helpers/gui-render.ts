@@ -40,7 +40,7 @@ export const text = (n: Node): string => (n.text ?? "") + n.children.map(text).j
 
 /** App.tsx's terminal, one panel per machine (components/TerminalPanel.tsx): closed, on the window's own machine. */
 export const noTerminal = {
-    terminalOpen: () => false, setTerminalOpen() {}, setTerminalShown() {}, terminalLogin: () => false, setTerminalLogin() {}, terminalOpenedEarly() {},
+    inspectorPane: () => "picker", setInspectorPane() {}, terminalOpen: () => false, setTerminalOpen() {}, setTerminalShown() {}, terminalLogin: () => false, setTerminalLogin() {}, terminalOpenedEarly() {},
     homeOn: () => undefined, linkedMachine: () => undefined, awayUnopened: () => false, machineLink: () => new Promise(() => {}), tabMachines: () => [], rpc: {},
 };
 

@@ -551,7 +551,7 @@ input:is([type="checkbox"], [type="radio"]):focus-visible {
     align-items: center;
     gap: calc(9 * var(--sp));
     width: 100%;
-    min-height: calc(30 * var(--sp));
+    min-height: calc(32 * var(--sp));
     padding: calc(5 * var(--sp)) calc(9 * var(--sp));
     border-radius: calc(6 * var(--sp));
     color: var(--text);

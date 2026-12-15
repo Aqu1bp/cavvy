@@ -2,13 +2,15 @@
 // (src/browser); the page arrives as frames drawn on a canvas, and clicks, keys and scrolls on the canvas go back to
 // it. A person using the page takes the tab from the agent (until they hand it back). The page is sized to the pane.
 
-import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { batch, createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { ArrowLeft, ArrowRight, Check, Laptop, Plus, RotateCw, X } from "lucide-solid";
 import type { BrowserCommand, BrowserInput } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, awayMachine, connOn, reportError, rpcFor } from "../state/app";
+import { app, awayMachine, connOn, homeOn, reportError, rpc, rpcFor } from "../state/app";
 import { adoptBrowserState, br, browserState, loadBrowserState, setBrowserShown, type BrowserFrame } from "../state/browser";
+import { handOver } from "../state/actions";
 import { panelHold, settingsTab } from "../state/ui";
+import { electron, machine } from "../lib/platform";
 import type { Follow } from "../lib/follow-box";
 import { addressOf, currentTab, isPasteKey, isReleaseKey, keyInput, mouseInput, pagePoint, paneSize, paneStatus, placeFrame, resized, tabLabel, wheelInput, wheelPixels, type Point, type Size } from "../lib/browser";
 import type { BrowserImageFrame } from "@shared/browser-wire";
@@ -38,7 +40,67 @@ function decode(data: string | Uint8Array<ArrayBuffer>): Promise<ImageBitmap> {
 const [lentLoaded, setLentLoaded] = createSignal(false);
 
 /** A server's session: what this computer lends it is loaded first (lib/lent.ts), so the pane asks the right machine. */
-export function BrowserPane(p: { handle: SessionHandle }) {
+export function BrowserPane(p: { handle?: SessionHandle }) {
+    return <Show when={p.handle} fallback={<ProjectBrowser />}>{(handle) => <SessionBrowser handle={handle()} />}</Show>;
+}
+
+/** How long a first message waits for the new-session screen's pages to open in its session's browser: they go on opening after that. */
+const CARRY_MS = 2000;
+
+/** The new-session screen's browser, its folder and machine, and the connection it was asked for over: its pages follow the first message from there. */
+let projectAt: { id: string; cwd: string; on?: string; link: ReturnType<typeof rpcFor> } | undefined;
+
+/**
+ * The first message made session `id`: the pages open on the new-session screen open in its browser instead. One on a
+ * server gets them in this computer's browser, where they already were when it lends one (lib/lent.ts hears of them).
+ */
+async function carryProjectPages(id: string, cwd: string, on?: string): Promise<void> {
+    const from = projectAt;
+    if (!from || from.cwd !== cwd || from.on !== on || !browserState(from.id)?.tabs.length) return;
+    projectAt = undefined;
+    try {
+        const moved = await from.link.call("projects.browserMove", { sessionId: id });
+        if (!moved) return;
+        if (awayMachine(id) === undefined) return adoptBrowserState(id, moved.state);
+        await import("../lib/lent");
+        await loadBrowserState(id);
+    } catch (e) {
+        reportError(e);
+    }
+}
+
+function ProjectBrowser() {
+    const [browser, { refetch }] = createResource(
+        () => {
+            const cwd = app.homeCwd;
+            const on = homeOn();
+            return !!cwd && connOn(on) === "open" && { cwd, on, link: rpcFor(undefined) };
+        },
+        async ({ cwd, on, link }) => {
+            // A server's folder in this computer's window: its pages open here, as that server's sessions' do, when
+            // this computer lends its browser. Otherwise (lending off, or a window on the server) in the server's own.
+            const here = on && electron && !machine ? await rpc.call("projects.browser", { cwd, server: on }).catch(() => undefined) : undefined;
+            const at = here ? { id: here.id, on: undefined, link: rpc } : { id: (await link.call("projects.browser", { cwd })).id, on, link };
+            projectAt = { id: at.id, cwd, on, link: at.link };
+            handOver.pages = (session, from, there) => Promise.race([carryProjectPages(session, from, there), new Promise((r) => setTimeout(r, CARRY_MS))]);
+            return at;
+        },
+    );
+    return (
+        <Show when={!browser.error} fallback={
+            <div class="blank" role="alert">
+                <p class="blank-title">{browser.error?.message || "Couldn't open browser"}</p>
+                <button class="btn btn-sm" onClick={() => void refetch()}>Try again</button>
+            </div>
+        }>
+            <Show when={!browser.loading && browser()} keyed fallback={<div class="blank">Connecting…</div>}>
+                {(project) => <Pane handle={{ id: project.id, ready: () => true }} project={project} />}
+            </Show>
+        </Show>
+    );
+}
+
+function SessionBrowser(p: { handle: SessionHandle }) {
     const away = () => awayMachine(p.handle.id) !== undefined;
     createEffect(() => away() && !lentLoaded() && void import("../lib/lent").then(() => setLentLoaded(true), reportError));
     return (
@@ -48,12 +110,12 @@ export function BrowserPane(p: { handle: SessionHandle }) {
     );
 }
 
-function Pane(p: { handle: SessionHandle }) {
+function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?: string; link: ReturnType<typeof rpcFor> } }) {
     const id = () => p.handle.id;
-    const its = awayMachine(p.handle.id);
+    const its = p.project ? p.project.on : awayMachine(p.handle.id);
     // Real Chromium view on this Mac (local session, or a server session lent this Mac's browser); else streamed pictures.
-    const native = () => br.native(id());
-    const stream = br.stream?.(id) ?? rpcFor(id()).browserStream();
+    const native = () => (!p.project || its === undefined) && br.native(id());
+    const stream = p.project?.link.browserStream() ?? br.stream?.(id) ?? rpcFor(id()).browserStream();
     const [connected, setConnected] = createSignal(stream.state === "open");
     const state = () => browserState(id());
     const tab = () => currentTab(state());
@@ -168,10 +230,13 @@ function Pane(p: { handle: SessionHandle }) {
             if (e.type === "browser.frame") onFrame(e);
             else if (e.type === "browser.state" && e.sessionId === id()) adoptBrowserState(id(), e.state);
         });
+        // A folder's browser on another machine: how it changes is said on the connection it was asked for over.
+        const unlink = p.project && p.project.link !== rpc ? p.project.link.onEvent((e) => e.type === "browser.state" && e.sessionId === id() && adoptBrowserState(id(), e.state)) : undefined;
         const unstate = stream.onState(s => setConnected(s === "open"));
         void stream.connect();
         setBrowserShown(id(), true);
-        void loadBrowserState(id()).catch(() => undefined);
+        if (p.project) void p.project.link.call("browser.state", { id: id() }).then((s) => adoptBrowserState(id(), s), reportError);
+        else void loadBrowserState(id()).catch(() => undefined);
         const observer = new ResizeObserver(() => {
             fit();
             setPaneBox(boxSize());
@@ -187,6 +252,7 @@ function Pane(p: { handle: SessionHandle }) {
         stop = () => {
             unframe();
             unevent();
+            unlink?.();
             unstate();
             observer.disconnect();
             document.removeEventListener("visibilitychange", seen);
@@ -284,7 +350,7 @@ function Pane(p: { handle: SessionHandle }) {
         }));
     };
 
-    const tools = paneTools({ id, native, tab, view, setView, box: paneBox, giveBack, root: () => root, address: () => address, keyboard: () => keyboard, status, reload: () => command("reload", { tab: tab()?.id }), dropDraft: () => setDraft(undefined) });
+    const tools = paneTools({ id, link: p.project?.link, native, tab, view, setView, box: paneBox, giveBack, root: () => root, address: () => address, keyboard: () => keyboard, status, reload: () => command("reload", { tab: tab()?.id }), dropDraft: () => setDraft(undefined) });
 
     // The tab changed: what was drawn belongs to the one before. Its id alone, kept: `on` runs again whenever what it
     // read changes, and finding the tab reads the whole list, so another tab opening or closing would clear this one's

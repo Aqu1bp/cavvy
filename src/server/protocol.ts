@@ -2977,6 +2977,8 @@ export interface Methods {
     /** The branch of the folder against its upstream, from local refs (no network). */
     "git.sync": { params: { cwd: string; sessionId?: string }; result: GitSyncInfo };
     "git.branches": { params: { cwd: string; sessionId?: string }; result: GitBranchList };
+    /** The folder's uncommitted files and their counts, no lines: what a window lists before a session is there. */
+    "git.changes": { params: { cwd: string }; result: GitChangesInfo };
     /** Fetch the branch's remote (or origin). */
     "git.fetch": { params: { cwd: string; sessionId?: string }; result: GitSyncInfo & { remote: string } };
     /** Fetch, then fast-forward only; refused while a session works in the folder. */
@@ -3104,6 +3106,14 @@ export interface Methods {
     /** Import one into a Cavvy session (or open the one that already holds it). */
     "cliSessions.import": { params: { cwd: string; source: string; id: string }; result: SessionSnapshot };
     "projects.recent": { params: Record<string, never>; result: ProjectInfo[] };
+    /** This window's browser before a session is started. No chat or worktree is created. */
+    /** `server`: the folder is on that server of this machine's, so its pages open here as that server's sessions' do (lent). */
+    "projects.browser": { params: { cwd: string; server?: string }; result: { id: string } };
+    /**
+     * The first message was sent: the window's new-session pages open in `sessionId`'s browser instead (the same
+     * addresses and tab). Null when it had none. `id`: the session here that lends its browser, for a server's.
+     */
+    "projects.browserMove": { params: { sessionId: string; title?: string }; result: { state: BrowserState; id?: string } | null };
     "projects.inspect": { params: { path: string }; result: ProjectInfo };
     "projects.worktrees": { params: { path: string }; result: WorktreeInfo[] };
     /** `git worktree add -b`, with the repository's hooks off. */

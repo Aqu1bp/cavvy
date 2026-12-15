@@ -17,6 +17,15 @@
     font-size: 1rem;
 }
 
+.sc-head {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: calc(6 * var(--sp));
+    padding: calc(6 * var(--sp)) calc(10 * var(--sp));
+    border-bottom: 1px solid var(--line);
+}
+
 /* At its narrowest, Bring back is its arrow. */
 .side-chat[data-narrow~="240"] .sc-back-l {
     display: none;

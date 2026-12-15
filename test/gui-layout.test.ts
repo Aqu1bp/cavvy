@@ -3,7 +3,7 @@ import { readFileSync } from "fs";
 import { join } from "path";
 import {
     clampInspectorWidth, clampTerminalHeight, closesOnShrink, coversComposer, coversConversation, docksInPlace, floatBottom, floatShort, inspectorMode, railMode,
-    requestCloses, reviewWidth, sheetSize, terminalHeight, WINDOW_PAD, windowLayout,
+    requestCloses, sheetSize, terminalHeight, WINDOW_PAD, windowLayout,
 } from "../gui/src/lib/layout";
 
 const base = {
@@ -48,27 +48,17 @@ test("the inspector docks while the conversation keeps 480px, else floats", () =
     expect(windowLayout({ ...base, win: { w: 1090, h: 700 }, panel: true, rail: false }).inspector.mode).toBe("dock");
 });
 
-test("the diff reader widens the inspector: 55% of the sheet up to 860px", () => {
-    expect(reviewWidth(360, 1400)).toBe(770);
-    expect(reviewWidth(360, 2000)).toBe(860);
-    // Short of that share beside 480px of conversation, it takes what's left rather than cover it, down to 480px.
-    expect(reviewWidth(360, 1000)).toBe(520);
-    expect(reviewWidth(360, 960)).toBe(480);
-    expect(reviewWidth(360, 959)).toBe(527);
-    // Never narrower than the inspector it replaces.
-    expect(reviewWidth(360, 600, 400)).toBe(400);
-    // Its own handle widens it, as far as the conversation keeps 480px, and past the cap.
-    expect(reviewWidth(720, 1000)).toBe(520);
-    expect(reviewWidth(720, 1300)).toBe(720);
-    expect(reviewWidth(900, 1300)).toBe(820);
-    expect(reviewWidth(1000, 2000)).toBe(1000);
-    // At 1360×880 the default (720) docks at what's left beside 480px of conversation.
-    expect(windowLayout({ ...base, review: true }).inspector).toMatchObject({ open: true, width: 620, mode: "dock" });
-    expect(windowLayout({ ...base, review: true, reviewBase: 420 }).inspector).toMatchObject({ width: 605, mode: "dock" });
-    // Full screen: it fills the sheet over the conversation, though it would dock.
-    expect(windowLayout({ ...base, review: true, full: true }).inspector).toMatchObject({ open: true, mode: "fill" });
-    // 1024 wide: 55% of the sheet, too wide to dock.
-    expect(windowLayout({ ...base, win: { w: 1024, h: 700 }, review: true }).inspector).toMatchObject({ width: 420, mode: "fill" });
+test("opening Changes preserves the panel width and position, including a custom width and a split", () => {
+    for (const w of [720, 1024, 1360, 2000]) {
+        for (const inspectorWidth of [360, 640, 900]) {
+            for (const split of [false, true]) {
+                const opts = { ...base, win: { w, h: 700 }, inspectorWidth, split };
+                const panel = windowLayout({ ...opts, panel: true });
+                expect(windowLayout({ ...opts, review: true })).toEqual(panel);
+                expect(windowLayout({ ...opts, panel: true, review: true })).toEqual(panel);
+            }
+        }
+    }
 });
 
 test("full screen: the open panel or reader fills the sheet over the conversation, at any width", () => {
@@ -83,34 +73,14 @@ test("full screen: the open panel or reader fills the sheet over the conversatio
     expect(coversComposer(windowLayout({ ...base, panel: true }))).toBe(false);
 });
 
-test("a diff reader that can't dock fills the sheet; the side panel floats", () => {
-    // Wide: both dock.
-    expect(windowLayout({ ...base, review: true }).inspector).toMatchObject({ open: true, mode: "dock" });
-    expect(windowLayout({ ...base, panel: true }).inspector).toMatchObject({ open: true, mode: "dock" });
-    // 1024×700: the panel floats; the reader, with or without the panel under it, fills.
-    const mid = { ...base, win: { w: 1024, h: 700 } };
-    expect(windowLayout({ ...mid, panel: true }).inspector).toMatchObject({ mode: "float", short: false, bottom: 148 });
-    expect(windowLayout({ ...mid, review: true }).inspector).toMatchObject({ open: true, mode: "fill", short: false, bottom: 148 });
-    expect(windowLayout({ ...mid, panel: true, review: true }).inspector.mode).toBe("fill");
-    // It covers the conversation rather than taking a column from it.
-    expect(windowLayout({ ...mid, review: true }).column.w).toBe(764);
-    // 720×480 with the terminal: short, so it takes the height down to the terminal's row.
-    const small = { ...base, win: { w: 720, h: 480 }, terminalShown: true };
-    expect(windowLayout({ ...small, panel: true }).inspector).toMatchObject({ mode: "float", short: true, bottom: 188 });
-    expect(windowLayout({ ...small, review: true }).inspector).toMatchObject({ mode: "fill", short: true, bottom: 188 });
-    // Closed, a narrow sheet's inspector waits as a float, off its edge.
-    expect(windowLayout({ ...small }).inspector).toMatchObject({ open: false, mode: "float" });
-});
-
-test("only a diff reader filling the sheet covers the conversation (Find and a jump close it)", () => {
-    const mid = { ...base, win: { w: 1024, h: 700 } };
-    expect(coversConversation(windowLayout({ ...mid, review: true }))).toBe(true);
-    expect(coversConversation(windowLayout({ ...mid, panel: true, review: true }))).toBe(true);
-    expect(coversConversation(windowLayout({ ...base, win: { w: 720, h: 480 }, review: true, terminalShown: true }))).toBe(true);
-    // Docked beside it, floating over a part of it, or closed: it stays.
+test("a narrow Changes tab floats until explicitly expanded", () => {
+    const mid = { ...base, win: { w: 1024, h: 700 }, review: true };
+    const review = windowLayout(mid);
+    expect(review.inspector).toMatchObject({ mode: "float", width: 360, short: false, bottom: 148 });
+    expect(review.column.w).toBe(764);
+    expect(coversConversation(review)).toBe(false);
+    expect(coversConversation(windowLayout({ ...mid, full: true }))).toBe(true);
     expect(coversConversation(windowLayout({ ...base, review: true }))).toBe(false);
-    expect(coversConversation(windowLayout({ ...mid, panel: true }))).toBe(false);
-    expect(coversConversation(windowLayout(mid))).toBe(false);
 });
 
 test("the composer is covered by a maximized terminal, or a short floating or filling inspector", () => {

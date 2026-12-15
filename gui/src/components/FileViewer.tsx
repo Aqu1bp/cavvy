@@ -10,7 +10,7 @@ import type { SessionHandle } from "../state/app";
 import { rpc, toast } from "../state/app";
 import { RpcError } from "../lib/rpc";
 import { prefs } from "../state/prefs";
-import { closeReview, review, setViewedImage, shellLayout } from "../state/ui";
+import { closeReview, review, setViewedImage } from "../state/ui";
 import { openInEditor } from "../state/actions";
 import { highlightLineStream } from "../lib/highlight";
 import { escapeHtml } from "../lib/markdown";
@@ -21,7 +21,6 @@ import { copyText } from "../lib/platform";
 import { dirOf, nameOf } from "../lib/inspector";
 import { addToChat, viewFile } from "../lib/file-view";
 import { Markdown } from "./blocks/Markdown";
-import { ReviewResizer } from "./ReviewPane";
 import { Segmented, Spinner } from "./ui/bits";
 import "../styles/files.css";
 import "../styles/review.css";
@@ -189,9 +188,6 @@ export function FileViewer(p: { handle: SessionHandle }) {
     };
     return (
         <section class="rv review fv" aria-label="File viewer" onKeyDown={onKey}>
-            <Show when={shellLayout().inspector.mode === "dock"}>
-                <ReviewResizer />
-            </Show>
             <header class="rv-bar">
                 <button class="icon-btn rv-back" title={review()?.back ? "Back to the changes (Esc)" : prefs.panel ? "Back to the side panel (Esc)" : "Close (Esc)"} aria-label="Close file" onClick={closeReview}>
                     <Show when={prefs.panel || review()?.back} fallback={<X size={16} />}>

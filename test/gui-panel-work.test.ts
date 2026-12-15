@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { agentRows, clearKey, commandRows, endedAllCleared, rowMeta, rowProvider, rowTone, stopAllOf, stopTarget, tabOf, workSection, workTabFor, type WorkRow } from "../gui/src/lib/background";
+import { agentRows, clearKey, commandRows, endedAllCleared, rowMeta, rowProvider, rowTone, stopAllOf, stopTarget, tabOf, workSection, type WorkRow } from "../gui/src/lib/background";
 import type { AgentRun, BackgroundTaskInfo } from "../src/server/protocol";
 
 // The side panel's Agents and Commands tabs (gui/src/lib/background.ts): background tasks and sub-agents as rows, each agent once.
@@ -126,13 +126,6 @@ test("while the pointer is on the list, a row that ends stays in Running and a f
     // Once it leaves, the list catches up.
     expect(keys(workSection(after).running)).toEqual(["b"]);
     expect(keys(workSection(after).finished)).toEqual(["n", "a", "z"]);
-});
-
-test("the composer's count and /tasks open Agents while a sub-agent runs, else Commands", () => {
-    expect(workTabFor([task({ id: "sh", kind: "shell" })], [run()])).toBe("agents");
-    expect(workTabFor([task({ id: "sh", kind: "shell" })], [run({ status: "done" })])).toBe("commands");
-    expect(workTabFor([task()], [])).toBe("agents");
-    expect(workTabFor([], [])).toBe("commands");
 });
 
 test("a row's time, its end, and their colour", () => {

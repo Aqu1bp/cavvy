@@ -14,7 +14,7 @@ const decl = (selector: string, property: string) => rules.findLast((r) => r.sel
 
 test("the sizes App.tsx sets are registered as not inherited", () => {
     const set = new Set([...read("App.tsx").matchAll(/"(--[\w-]+)":/g)].map((m) => m[1]!));
-    expect(set).toEqual(new Set(["--rail-w", "--insp-col", "--term-h", "--insp-w", "--insp-bottom"]));
+    expect(set).toEqual(new Set(["--rail-w", "--insp-col", "--insp-w", "--insp-bottom"]));
     for (const name of set) {
         expect({ name, inherits: decl(`@property ${name}`, "inherits") }).toEqual({ name, inherits: "false" });
         expect(decl(`@property ${name}`, "syntax")).toBe('"<length>"');

@@ -267,6 +267,7 @@ export function Home() {
                         <div class="home-row">
                             <span class="home-label">Project</span>
                             <button class="select home-select" title={app.homeCwd ? "Choose another folder" : undefined} aria-haspopup="menu" aria-expanded={pickerOpen()} onClick={togglePicker}>
+                                <FolderOpen size={16} />
                                 <span class="select-value">{app.homeCwd ? basename(app.homeCwd) : "Choose a project"}</span>
                                 <ChevronDown size={13} class="select-caret" />
                             </button>

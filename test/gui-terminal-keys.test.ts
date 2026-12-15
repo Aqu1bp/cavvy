@@ -15,7 +15,7 @@ function screen() {
         setAttribute: (name: string, value: string) => void attrs.set(name, value),
         getAttribute: (name: string) => attrs.get(name) ?? null,
         removeAttribute: (name: string) => void attrs.delete(name),
-        closest: (selector: string) => (selector === ".terminal-panel.max" ? (el.max ? {} : null) : attrs.has(selector.slice(1, -1)) ? el : null),
+        closest: (selector: string) => (selector === '[data-inspfull="on"] .insp' ? (el.max ? {} : null) : attrs.has(selector.slice(1, -1)) ? el : null),
         blur: () => {
             el.blurred++;
             page.activeElement = null;
