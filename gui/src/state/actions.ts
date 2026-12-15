@@ -327,7 +327,10 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
     let created = false;
     // Still on that Home (the same folder on the same machine): the session made from it is shown.
     const stillHome = () => app.activeId === undefined && app.homeCwd === cwd && homeOn() === at?.there?.on;
-    // The pages open on the new-session screen are the session's, once it has its first message.
+    // The pages open on the new-session screen are the session's with its first message: before one the server takes
+    // as it is, so the agent finds them there; after one it may still refuse (a command, what's attached), which
+    // leaves Home as it was.
+    const plain = !attachments.length && !text.startsWith("/");
     const carry = (to: string) => created && cwd && handOver.pages?.(to, cwd, at?.there?.on);
     if (!opts.literal && text.startsWith("/") && clientCommand(id, text)) return "command";
     const unknown = (name: string) => {
@@ -336,7 +339,7 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
         toast(`Unknown command /${name}`, "warn", { label: "Send as message", run: async () => {
             // A failure is shown once, in this toast, with its retry.
             if (!(await send(text, attachments, { literal: true, to, throwErrors: true, accepted: opts.accepted }))) return false;
-            carry(to.id!);
+            void carry(to.id!);
             if (created && stillHome()) setApp("activeId", to.id);
             opts.sent?.();
         } });
@@ -366,6 +369,7 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
         const wire = toWire(attachments);
         // To a fork still being made (it waits for it): if making it fails, the message goes back to where it was forked from.
         const forkOf = forkMakingOf(id);
+        if (plain) await carry(id);
         try {
             await rpc.call("session.send", { id, text, ...wire, literal: opts.literal || undefined, ...(opts.followUp ? { mode: opts.followUp } : {}) });
         } catch (e) {
@@ -375,7 +379,7 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
             return false;
         }
         opts.accepted?.(id);
-        carry(id);
+        if (!plain) void carry(id);
         // /btw from Home (the one client command that gets this far): asked in the new session's side chat, shown.
         if (created && !opts.literal && clientAction(text)) void openSideChat(id);
         // A final server refusal leaves the original Home composer and its draft in place.
@@ -399,8 +403,11 @@ function agentTrustReason(message: string): string {
     return message.replace(/\s*\(\/trust\)/, "");
 }
 
-/** What the new-session screen of folder `cwd` on machine `on` hands the session its first message makes: its browser's pages, once it has one (BrowserPane). */
-export const handOver: { pages?: (sessionId: string, cwd: string, on?: string) => void } = {};
+/**
+ * What the new-session screen of folder `cwd` on machine `on` hands the session its first message makes: its browser's
+ * pages, once it has one (BrowserPane). Done when they're there, or it has waited long enough for them.
+ */
+export const handOver: { pages?: (sessionId: string, cwd: string, on?: string) => Promise<unknown> } = {};
 
 async function createIn(cwd: string, at: HomeAt, own?: { about: string }) {
     const link = at.there?.link ?? rpc;

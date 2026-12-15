@@ -71,7 +71,7 @@ mock.module("../../gui/src/state/ui", () => ({
 const { send, handOver } = await import("../../gui/src/state/actions");
 /** Each hand-over of the new-session screen's pages (BrowserPane's hook). */
 const carried: unknown[][] = [];
-handOver.pages = (...a) => void carried.push(a);
+handOver.pages = async (...a) => void carried.push(a);
 const textFile = "# attached notes\n";
 const pdf = "%PDF-1.4\n%%EOF\n";
 const longPaste = "pasted line\n".repeat(101);
@@ -206,6 +206,20 @@ for (const model of ["claude-code:default", undefined, "mock:model"]) {
     assert.deepEqual(calls.map((c) => c.method), ["commands.list", "session.send"]);
     assert.deepEqual(calls[0]!.params, { cwd: "/project", command: "project-skill" });
 }
+
+// A plain first message can't be refused once its session is made: Home's pages are in the session's browser before
+// the turn starts, so the agent finds them there. A command's go once it's accepted (above).
+app.activeId = undefined;
+calls.length = 0;
+carried.length = 0;
+handOver.pages = async (...a) => void carried.push([...a, calls.map((c) => c.method)]);
+assert.equal(await send("read the page I have open"), true);
+assert.deepEqual(carried, [["created", "/project", undefined, []]]);
+assert.deepEqual(calls.map((c) => c.method), ["session.send"]);
+carried.length = 0;
+app.activeId = undefined;
+assert.equal(await send("/project-skill"), true);
+assert.deepEqual(carried.map((c) => c[3]), [["session.send", "commands.list", "session.send"]]);
 
 // A failed preflight retains Home without starting a session or hiding the error.
 app.activeId = undefined;

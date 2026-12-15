@@ -44,6 +44,9 @@ export function BrowserPane(p: { handle?: SessionHandle }) {
     return <Show when={p.handle} fallback={<ProjectBrowser />}>{(handle) => <SessionBrowser handle={handle()} />}</Show>;
 }
 
+/** How long a first message waits for the new-session screen's pages to open in its session's browser: they go on opening after that. */
+const CARRY_MS = 2000;
+
 /** The new-session screen's browser, its folder and machine, and the connection it was asked for over: its pages follow the first message from there. */
 let projectAt: { id: string; cwd: string; on?: string; link: ReturnType<typeof rpcFor> } | undefined;
 
@@ -79,7 +82,7 @@ function ProjectBrowser() {
             const here = on && electron && !machine ? await rpc.call("projects.browser", { cwd, server: on }).catch(() => undefined) : undefined;
             const at = here ? { id: here.id, on: undefined, link: rpc } : { id: (await link.call("projects.browser", { cwd })).id, on, link };
             projectAt = { id: at.id, cwd, on, link: at.link };
-            handOver.pages = (session, from, there) => void carryProjectPages(session, from, there);
+            handOver.pages = (session, from, there) => Promise.race([carryProjectPages(session, from, there), new Promise((r) => setTimeout(r, CARRY_MS))]);
             return at;
         },
     );
