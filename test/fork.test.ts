@@ -64,6 +64,26 @@ function original(cwd = realpathSync(tempDir())) {
 const filesIn = (dir: string) => readdirSync(dir).sort();
 
 describe("the fork's file", () => {
+    test("an ACP fork shares only sessions that advertised native forks, including after a reload", () => {
+        const s = original();
+        s.setBackendSession("opencode", "supported", 4, undefined, undefined, true);
+        s.setBackendSession("opencode", "supported", 6);
+        s.setBackendSession("antigravity", "older", 6, undefined, undefined, false);
+        s.setBackendSession("grok", "original", 6);
+        s.release();
+        const source = Session.load(s.path);
+        const fork = forkSession(source, { cut: 6 });
+        expect(fork.backends.get("opencode")).toMatchObject({ id: "supported", canFork: true, fork: true });
+        expect(source.backends.get("opencode")?.fork).toBe(true);
+        for (const id of ["grok", "antigravity"]) {
+            expect(fork.backends.has(id)).toBe(false);
+            expect(source.backends.get(id)?.fork).toBeUndefined();
+        }
+        expect(fork.messages).toEqual(source.messages);
+        fork.release();
+        source.release();
+    });
+
     test.each([4, 6])("copies the current account for each provider even at cut %i", (cut) => {
         const s = original();
         // Selected after the earlier turn: settings follow the source now, not the cut.

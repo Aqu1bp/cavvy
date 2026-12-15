@@ -14,6 +14,7 @@ const { cleanup } = isolate();
 const registry = await import("../src/providers/registry");
 const { forgetClient } = await import("../src/providers/models");
 const { AcpConnection } = await import("../src/backends/acp/connection");
+const { requestTiming } = await import("../src/backends/live/requests");
 const { AcpBackend } = await import("../src/backends/acp/backend");
 const { acpAgent } = await import("../src/backends/acp/agents");
 const { agentCli } = await import("../src/backends/defs");
@@ -515,6 +516,47 @@ for (const cli of ["opencode", "grok"] as const) {
             });
 
         if (cli === "grok")
+            for (const record of ["present", "missing"]) test(`Esc after a lost interjection answer with the record ${record} doesn't send a second copy`, async () => {
+                process.env.FAKE_GROK_SILENT_ACK = "1";
+                try {
+                    // Leave the control deadline as in the app. The stop's answer has to settle the steer first.
+                    await backend.shutdown();
+                    backend = new AcpBackend(registry.getProvider(cli)!, { interruptMs: 1000 });
+                    const { a } = await takenLate(() => {
+                        if (record === "missing") process.env.GROK_HOME = tempDir("acp-steer-grok-empty-");
+                    });
+                    expect(a.undelivered).toEqual([]);
+                    expect(a.events.some((e) => e.type === "notice" && e.message.includes("didn't confirm"))).toBe(record === "missing");
+                } finally {
+                    delete process.env.FAKE_GROK_SILENT_ACK;
+                }
+            });
+
+        if (cli === "grok")
+            test("a steer that times out before Esc warns once and isn't duplicated with no record", async () => {
+                const ms = requestTiming.controlMs;
+                process.env.FAKE_GROK_SILENT_ACK = "1";
+                const stop = new AbortController();
+                try {
+                    const a = turn("[[take-late]]", { signal: stop.signal });
+                    const warnings = () => a.events.filter((e) => e.type === "notice" && e.message.includes("didn't confirm"));
+                    await until(() => texts(a.events).includes("alpha"));
+                    requestTiming.controlMs = 150;
+                    a.send({ text: "hello" });
+                    await until(() => warnings().length > 0);
+                    process.env.GROK_HOME = tempDir("acp-steer-grok-empty-");
+                    stop.abort();
+                    expect((await a.run).reason).toBe("aborted");
+                    expect(a.undelivered).toEqual([]);
+                    expect(warnings()).toHaveLength(1);
+                } finally {
+                    stop.abort();
+                    requestTiming.controlMs = ms;
+                    delete process.env.FAKE_GROK_SILENT_ACK;
+                }
+            });
+
+        if (cli === "grok")
             test("Esc after Grok dropped one, though a tool ended and it spoke since: its record has no line, it's handed back once", async () => {
                 process.env.FAKE_GROK_STEPS_DROP = "1";
                 process.env.FAKE_ACP_STEP_MS = "400";
@@ -548,15 +590,15 @@ for (const cli of ["opencode", "grok"] as const) {
 
         for (const broken of ["garbled", "gone", "never says the prompt ended"] as const)
             if (cli === "grok")
-                test(`its record ${broken}: what it took is guessed, as before`, async () => {
+                test(`its record ${broken}: don't resend an interjection recorded as taken`, async () => {
                     if (broken === "never says the prompt ended") process.env.FAKE_GROK_NO_MARKER = "1";
                     const { a, ms } = await takenLate(() => {
                         if (broken === "garbled") appendFileSync(recordFile(), "not json\n");
                         // Cavvy looks for it elsewhere from now on.
                         if (broken === "gone") process.env.GROK_HOME = tempDir("acp-steer-grok-empty-");
                     });
-                    // No tool ended since it went: guessed not taken.
-                    expect(a.undelivered.map((m) => m.text)).toEqual(["hello"]);
+                    // No tool ended since it went. Only a completely missing record leaves no evidence it was taken.
+                    expect(a.undelivered.map((m) => m.text)).toEqual(broken === "gone" ? ["hello"] : []);
                     // Waited (a second at most) for it to say so.
                     if (broken === "never says the prompt ended") expect(ms).toBeGreaterThanOrEqual(900);
                 });

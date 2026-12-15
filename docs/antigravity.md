@@ -32,7 +32,7 @@ Cavvy can run Google's Antigravity CLI (`agy`) with your Antigravity plan, the w
 - **Steer** (a message you send while the turn runs) goes to `agy` at once, as a second prompt: it ends what it was doing there and goes on with the work and your message, as one Cavvy turn. While it waits for your answer to a question or a permission prompt, `agy` takes no message: one you send then waits in the queue and goes once you've answered.
 - **Images and PDFs.** Images go in the message. A PDF is written to a folder only you can read and linked in the message, and `agy` reads it there without asking. Only its Gemini models read PDFs: with another, a message with a PDF can't be sent until you remove it. The files are kept while the session is open and deleted when it closes or Cavvy quits. Steering messages carry them the same way.
 - Changing the model switches it in the running conversation.
-- **Fork and rewind.** `agy` can't fork or rewind a conversation of its own, so a fork, or a rewind, starts a new one with the conversation so far as context.
+- **Fork and rewind.** Cavvy uses [native forks](acp-agents.md) when `agy` offers them and the fork point matches its conversation. Rewinding starts a new conversation with the history up to that point.
 - **Titles.** `agy` can't answer a one-off request, so with no `smallModel` set, a session is named after its first prompt.
 - Usage is recorded in tokens only. It's covered by your plan, so no dollar cost is recorded.
 

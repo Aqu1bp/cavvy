@@ -881,6 +881,8 @@ async function handle(m: any) {
     const reply = (result: unknown) => out({ id: m.id, result });
     const fail = (message: string) => out({ id: m.id, error: { code: -32600, message } });
     const p = m.params ?? {};
+    if (process.env.FAKE_CODEX_SILENT === m.method && m.method) return;
+    if (process.env.FAKE_THREAD_ERROR && ["thread/start", "thread/resume", "thread/fork"].includes(m.method)) return fail(process.env.FAKE_THREAD_ERROR);
     if ((m.method === "thread/start" || m.method === "thread/resume") && p.config?.mcp_servers?.cavvy?.url && process.env.FAKE_REJECT_CONFIG === "1") return fail("invalid config: unknown field `default_tools_approval_mode`");
     switch (m.method) {
         case "initialize":
@@ -908,6 +910,13 @@ async function handle(m: any) {
             });
         case "initialized":
             return;
+        case "getAuthStatus": {
+            if (process.env.FAKE_AUTH_STATUS === "unsupported") return out({ id: m.id, error: { code: -32601, message: "Method not found" } });
+            if (process.env.FAKE_AUTH_STATUS === "malformed") return reply({});
+            if (process.env.FAKE_AUTH_STATUS === "busy") return fail("server busy");
+            const a = process.env.FAKE_ACCOUNT ?? "chatgpt";
+            return reply({ authMethod: a === "none" ? null : a === "apikey" ? "apiKey" : "chatgpt", requiresOpenaiAuth: true });
+        }
         case "account/read": {
             const a = process.env.FAKE_ACCOUNT ?? "chatgpt";
             return reply(a === "none" ? { account: null, requiresOpenaiAuth: true } : a === "apikey" ? { account: { type: "apiKey" }, requiresOpenaiAuth: true } : { account: { type: "chatgpt", email: process.env.FAKE_EMAIL ?? "me@example.com", planType: process.env.FAKE_PLAN ?? "plus" }, requiresOpenaiAuth: true });
@@ -1021,7 +1030,7 @@ async function handle(m: any) {
                 await runTurn(p.threadId, turnId, p, p.input, typeof p.clientUserMessageId === "string" ? p.clientUserMessageId : null);
                 return reply({ turn: { id: turnId, status: "inProgress" } });
             }
-            reply({ turn: { id: turnId, status: "inProgress" } });
+            if (!process.env.FAKE_PROMPT_NO_ACK) reply({ turn: { id: turnId, status: "inProgress" } });
             // FAKE_STARTED_LATE_MS=n: as Codex 0.163 does, the turn is active only n ms after turn/start answered (#439).
             const late = Number(process.env.FAKE_STARTED_LATE_MS ?? 0);
             if (late > 0 && !startedEarly.has(turnId)) {
@@ -1109,14 +1118,14 @@ async function handle(m: any) {
                     if (!t) return fail("no active turn to steer");
                     (t.pending ??= []).push({ input: p.input, clientId });
                     log({ steerPending: { turnId: t.turnId, text: textOf(p.input) } });
-                    reply({ turnId: p.expectedTurnId });
+                    if (!process.env.FAKE_STEER_NO_ACK) reply({ turnId: p.expectedTurnId });
                     if (process.env.FAKE_STEER_WAKES === "1") t.wake?.();
                     // FAKE_STEER_TAKE_MS=n: taken n ms after it was accepted, whatever the turn is doing.
                     if (process.env.FAKE_STEER_TAKE_MS) setTimeout(() => !t.done && !t.interrupted && takePending(t), Number(process.env.FAKE_STEER_TAKE_MS));
                     return;
                 }
                 recordSent(String(p.threadId), p.input);
-                reply({ turnId: p.expectedTurnId });
+                if (!process.env.FAKE_STEER_NO_ACK) reply({ turnId: p.expectedTurnId });
                 if (t) userMessage(t.threadId, t.turnId, p.input, clientId);
             };
             // FAKE_STEER_MS: answered that late (as FAKE_STEER_FAIL says), and other requests go on meanwhile.

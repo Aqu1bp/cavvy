@@ -17,6 +17,8 @@ const { Agent } = await import("../src/agent/agent");
 const { Session } = await import("../src/agent/session");
 const { SessionBackground } = await import("../src/agent/background");
 const { forkSession } = await import("../src/agent/fork");
+const { requestTiming } = await import("../src/backends/live/requests");
+const controlMs = requestTiming.controlMs;
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { BUILTIN_TOOLS } = await import("../src/tools/index");
 const trust = await import("../src/config/trust");
@@ -48,6 +50,7 @@ beforeEach(() => {
     forgetClient("codex");
 });
 afterEach(async () => {
+    requestTiming.controlMs = controlMs;
     await Promise.all(agents.splice(0).map((a) => a.dispose(500)));
     await stopLiveCodex();
 });
@@ -117,6 +120,151 @@ async function makeAgent(o: { session?: Session; settings?: Record<string, unkno
 }
 
 describe("one app-server per session", () => {
+    for (const liveSessions of [true, false]) {
+        test(`the matching user item identifies our prompt even without a start acknowledgement (live ${liveSessions})`, async () => {
+            process.env.FAKE_PROMPT_NO_ACK = "1";
+            const a = await makeAgent({ settings: { agentCli: { liveSessions } } });
+            expect(await a.run("answer here")).toBe("done");
+            expect(a.wakes).toHaveLength(0);
+            expect(calls("turn/start")).toHaveLength(1);
+            expect(calls("turn/steer")).toHaveLength(0);
+            expect(a.events.some((e) => e.type === "text")).toBe(true);
+        });
+
+        test(`a temporary failure opening a thread preserves tools, history and unsent input (live ${liveSessions})`, async () => {
+            const a = await makeAgent({ settings: { agentCli: { liveSessions } } });
+            expect(await a.run("already answered")).toBe("done");
+            const before = { ...a.session.backends.get("codex")! };
+            await stopLiveCodex();
+            process.env.FAKE_THREAD_ERROR = "session temporarily busy";
+            expect(await a.run("not received")).toBe("error");
+            expect(calls("thread/resume")).toHaveLength(1);
+            expect(calls("thread/resume")[0].config.mcp_servers.cavvy).toBeDefined();
+            expect(calls("thread/start")).toHaveLength(1);
+            expect(a.session.backends.get("codex")).toEqual(before);
+            expect(a.notices().join(" ")).toContain("temporarily busy");
+            delete process.env.FAKE_THREAD_ERROR;
+            expect(await a.run("continue")).toBe("done");
+            expect(calls("thread/resume").map((x) => x.threadId)).toEqual([before.id, before.id]);
+            expect(turnTexts()).toHaveLength(2);
+            expect(turnTexts().at(-1)).toContain("not received");
+            expect(turnTexts().at(-1)).not.toContain("already answered");
+        });
+
+        test(`a failed new thread doesn't retry without tools (live ${liveSessions})`, async () => {
+            const a = await makeAgent({ settings: { agentCli: { liveSessions } } });
+            process.env.FAKE_THREAD_ERROR = "invalid model";
+            expect(await a.run("never sent")).toBe("error");
+            expect(calls("thread/start")).toHaveLength(1);
+            expect(calls("turn/start")).toHaveLength(0);
+        });
+    }
+
+    test("an error naming a different missing thread keeps our own thread", async () => {
+        const a = await makeAgent();
+        expect(await a.run("one")).toBe("done");
+        const before = { ...a.session.backends.get("codex")! };
+        await stopLiveCodex();
+        process.env.FAKE_THREAD_ERROR = "no rollout found for thread id different";
+        expect(await a.run("two")).toBe("error");
+        expect(a.session.backends.get("codex")).toEqual(before);
+        expect(calls("thread/start")).toHaveLength(1);
+    });
+
+    test("no resume acknowledgement: keep the thread and retry only on the next user turn", async () => {
+        const a = await makeAgent();
+        expect(await a.run("one")).toBe("done");
+        const before = { ...a.session.backends.get("codex")! };
+        await stopLiveCodex();
+        requestTiming.controlMs = 350;
+        process.env.FAKE_CODEX_SILENT = "thread/resume";
+        expect(await a.run("two")).toBe("error");
+        expect(a.session.backends.get("codex")).toEqual(before);
+        expect(calls("thread/resume")).toHaveLength(1);
+        expect(a.notices().join(" ")).toContain("thread/resume");
+        delete process.env.FAKE_CODEX_SILENT;
+        expect(await a.run("three")).toBe("done");
+        expect(turnTexts().at(-1)).toContain("two");
+    });
+
+    test("a lost turn/start acknowledgement after turn/started never steers a duplicate copy", async () => {
+        requestTiming.controlMs = 350;
+        process.env.FAKE_STARTED_FIRST_AT = "1:700";
+        const a = await makeAgent();
+        expect(await a.run("only once")).toBe("error");
+        expect(a.notices().join(" ")).toContain("turn/start");
+        expect(calls("turn/steer")).toHaveLength(0);
+        expect(calls("turn/start")).toHaveLength(1);
+        await until(() => a.wakes.length > 0, "the turn that did start");
+        expect(await a.adopt(a.wakes.shift()!)).toBe("done");
+        expect(await a.run("go on")).toBe("done");
+        expect(turnTexts().at(-1)).not.toContain("only once");
+    });
+
+    test("Codex confirms delivery with the user item but loses the steer acknowledgement: the next input goes at once", async () => {
+        process.env.FAKE_SCENARIO = "hang";
+        process.env.FAKE_STEER_NO_ACK = "1";
+        const a = await makeAgent();
+        const stop = new AbortController();
+        const running = a.run("first", stop.signal);
+        try {
+            await until(() => JSON.stringify(a.events).includes("sleep 60"), "the command");
+            for (const [i, message] of ["steer one", "steer two"].entries()) {
+                a.queue.push(message);
+                a.agent.queueChanged();
+                await until(() => calls("turn/steer").length === i + 1, message, 2000);
+            }
+        } finally {
+            stop.abort();
+        }
+        expect(await running).toBe("aborted");
+        process.env.FAKE_SCENARIO = "steps";
+        expect(await a.run("go on")).toBe("done");
+        expect(turnTexts().at(-1)).not.toContain("steer");
+        expect(calls("turn/steer")).toHaveLength(2);
+    });
+
+    for (const method of ["getAuthStatus", "skills/extraRoots/set", "skills/list"]) test(`Esc during a stalled warm ${method} keeps the cancelled prompt as history only`, async () => {
+        const a = await makeAgent();
+        expect(await a.run("one")).toBe("done");
+        process.env.FAKE_CODEX_SILENT = method;
+        const stop = new AbortController();
+        const next = a.run("second", stop.signal);
+        await until(() => calls(method).length === 2, "the warm check");
+        stop.abort();
+        expect(await next).toBe("aborted");
+        expect(calls("turn/start")).toHaveLength(1);
+        expect(calls("turn/interrupt")).toHaveLength(0);
+        delete process.env.FAKE_CODEX_SILENT;
+        expect(await a.run("third")).toBe("done");
+        expect(turnTexts()).toHaveLength(2);
+        expect(turnTexts().at(-1)).toMatch(/Treat interrupted requests as context only.*second.*Request interrupted by user.*<\/conversation-so-far>.*third/s);
+        expect(pids()).toHaveLength(1);
+    });
+
+    test("checks the billing method without requesting a token or waiting on a full profile, every turn", async () => {
+        const a = await makeAgent();
+        expect(await a.run("first")).toBe("done");
+        process.env.FAKE_ACCOUNT = "apikey";
+        expect(await a.run("changed sign-in")).toBe("done");
+        process.env.FAKE_ACCOUNT = "none";
+        expect(await a.run("signed out")).toBe("error");
+        expect(calls("getAuthStatus")).toEqual(Array(3).fill({ includeToken: false, refreshToken: false }));
+        expect(calls("account/read")).toHaveLength(0);
+        expect(calls("turn/start")).toHaveLength(2);
+        expect(calls("account/rateLimits/read")).toHaveLength(1);
+        expect(a.notices().join(" ")).toContain("isn't signed in");
+    });
+
+    for (const reply of ["unsupported", "malformed", "busy"]) test(`getAuthStatus ${reply}: use the full profile only for compatibility`, async () => {
+        process.env.FAKE_AUTH_STATUS = reply;
+        const a = await makeAgent();
+        const busy = reply === "busy";
+        expect(await a.run("first")).toBe(busy ? "error" : "done");
+        expect(calls("account/read")).toHaveLength(busy ? 0 : 1);
+        expect(calls("turn/start")).toHaveLength(busy ? 0 : 1);
+    });
+
     test("the session's turns go to one app-server, on one thread", async () => {
         const a = await makeAgent();
         expect(await a.run("one")).toBe("done");
@@ -815,6 +963,31 @@ describe("forks, rewinds and compactions across a wake", () => {
         expect(a.task("exec-turn-1-1")?.status).toBe("stopped");
     });
 
+    test("a temporary fork failure leaves the original app-server and its background command available", async () => {
+        process.env.FAKE_CODEX_SCENARIOS = "bg,cmd";
+        process.env.FAKE_BG_MS = "10000";
+        const session = Session.create(cwd, {});
+        const a = await makeAgent({ session });
+        expect(await a.run("start it")).toBe("done");
+        const fork = forkSession(session, { cut: session.messages.length });
+        try {
+            process.env.FAKE_THREAD_ERROR = "temporarily busy";
+            expect(await a.run("not yet sent")).toBe("error");
+            expect(calls("thread/fork")).toHaveLength(1);
+            expect(calls("turn/start")).toHaveLength(1);
+            expect(a.task("exec-turn-1-1")?.status).toBe("running");
+            delete process.env.FAKE_THREAD_ERROR;
+            expect(await a.run("continue")).toBe("done");
+            expect(calls("thread/fork").map((p) => p.threadId)).toEqual(["thr-new", "thr-new"]);
+            expect(calls("turn/start")[1].threadId).toStartWith("thr-fork-");
+            expect(turnTexts().at(-1)).toContain("not yet sent");
+            expect(pids()).toHaveLength(1);
+        } finally {
+            fork.release();
+            session.release();
+        }
+    });
+
     test("the original of a fork goes on in a copy of its thread on the same app-server; the command's end wakes it there", async () => {
         process.env.FAKE_CODEX_SCENARIOS = "bg,cmd,cmd";
         process.env.FAKE_BG_MS = "800";
@@ -1209,6 +1382,19 @@ describe("#438: a steer Codex accepted but hadn't taken when Esc came", () => {
 
     for (const live of [true, false]) {
         const how = live ? "live" : "per run";
+        test(`${how}: Esc with no steer acknowledgement uses the turn's end to return the dropped message once`, async () => {
+            const word = `grapefruit-${live ? "live" : "run"}`;
+            const { a, stop, running } = await steered(live, word, { FAKE_STEER_NO_ACK: "1" });
+            await until(() => logLines().some((l) => l.steerPending), "Codex to hold it");
+            stop.abort();
+            expect(await running).toBe("aborted");
+            expect(inRollout(word)).toBe(0);
+            const { next, last } = await after(a);
+            expect(count(next, word)).toBe(1);
+            expect(count(last, word)).toBe(0);
+            expect(inRollout(word)).toBe(1);
+        }, 15_000);
+
         test(`${how}: accepted while a command runs, then Esc before Codex's next step: it goes with the next prompt, once`, async () => {
             const word = `kumquat-${live ? "live" : "run"}`;
             const { a, stop, running } = await steered(live, word);
@@ -1293,7 +1479,7 @@ describe("#451 review: delivered only once Codex takes it, and back whole when i
 
     test("one userMessage item (no clientId) takes one steer, though its started and completed both come and two wait with its words", async () => {
         const { CodexTurn } = await import("../src/backends/codex");
-        const turn = new CodexTurn(registry.getProvider("codex")!, {} as never) as any;
+        const turn = new CodexTurn(registry.getProvider("codex")!, { signal: new AbortController().signal } as never) as any;
         turn.threadId = "thr";
         turn.rpc = { closed: false, request: async () => ({}) };
         const taken: number[] = [];

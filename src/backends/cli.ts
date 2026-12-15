@@ -245,7 +245,7 @@ export class JsonLinesProcess {
      * process is still there a moment later (EXIT_SEEN_MS). Calls stay in order: each line is buffered whole
      * when it's called.
      */
-    async send(obj: unknown): Promise<boolean> {
+    async send(obj: unknown, opts?: { required?: boolean }): Promise<boolean> {
         if (this.closed || this.gone) return false;
         const sink = this.proc.stdin;
         const written = (async () => {
@@ -265,7 +265,9 @@ export class JsonLinesProcess {
             // Its exit settles it too, should the pipe's promises never.
             return await Promise.race([written, this.exited.then(() => false)]);
         } catch {
-            // it exited; reading its output says why
+            // A CLI waiting for a prompt or approval can't continue if only its input closed.
+            // When Cavvy closed it, the caller in charge of shutdown decides how long to let it finish.
+            if (opts?.required && !this.closed && !this.gone) void this.kill();
             return false;
         } finally {
             written.catch(() => {});

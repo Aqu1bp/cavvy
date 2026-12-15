@@ -13,6 +13,8 @@ const { cleanup } = isolate();
 const registry = await import("../src/providers/registry");
 const { forgetClient, clientFor } = await import("../src/providers/models");
 const { AcpRpc, AcpError } = await import("../src/backends/acp/rpc");
+const { requestTiming } = await import("../src/backends/live/requests");
+const controlMs = requestTiming.controlMs;
 const { AcpConnection, permissionFor } = await import("../src/backends/acp/connection");
 const { AcpBackend, acpStatus, acpModels } = await import("../src/backends/acp/backend");
 const { acpAgent, opencodeEnv } = await import("../src/backends/acp/agents");
@@ -361,6 +363,8 @@ describe("the backend, on the live pool, against a fake agent", () => {
         process.env.FAKE_LOG = LOG;
         delete process.env.FAKE_ACP_INIT;
         delete process.env.FAKE_ACP_RESUME;
+        delete process.env.FAKE_ACP_FORK;
+        delete process.env.FAKE_ACP_SILENT;
         delete process.env.FAKE_ACP_IMAGES;
         delete process.env.FAKE_ACP_IGNORE_CANCEL;
         registry.saveAgentConfig("opencode", { path: fake });
@@ -368,6 +372,9 @@ describe("the backend, on the live pool, against a fake agent", () => {
         backend = new AcpBackend(registry.getProvider("opencode")!);
     });
     afterEach(async () => {
+        requestTiming.controlMs = controlMs;
+        delete process.env.FAKE_ACP_FOLDERS;
+        delete process.env.FAKE_ACP_LIST;
         await backend.shutdown();
     });
 
@@ -395,6 +402,28 @@ describe("the backend, on the live pool, against a fake agent", () => {
         return { run, events, asked, usage, ids };
     }
     const starts = () => logLines().filter((l) => l.argv);
+
+    for (const listing of ["loop", "busy", "malformed", "deep"]) test(`a ${listing} session list never discards an existing conversation`, async () => {
+        process.env.FAKE_ACP_FOLDERS = join(cwd, "folders.json");
+        process.env.FAKE_ACP_LIST = listing;
+        writeFileSync(process.env.FAKE_ACP_FOLDERS, JSON.stringify({ ses_saved: cwd }));
+        const r = await turn("hi", { resumeId: "ses_saved" }).run;
+        if (listing === "deep") expect(r.reason).toBe("done");
+        else expect(r).toMatchObject({ reason: "error", refused: true, resumeFailed: false });
+        expect(received().filter((m) => m.method === "session/resume")).toHaveLength(listing === "deep" ? 1 : 0);
+        expect(received().some((m) => m.method === "session/new")).toBe(false);
+    });
+
+    for (const method of ["initialize", "session/resume", "session/set_config_option"]) test(`a silent ${method} ends startup without discarding the session`, async () => {
+        requestTiming.controlMs = 350;
+        process.env.FAKE_ACP_SILENT = method;
+        const r = await turn("hi", { resumeId: "ses_saved", mode: "plan" }).run;
+        expect(r).toMatchObject({ reason: "error", refused: true, resumeFailed: false });
+        expect(r.error).toContain(method);
+        expect(received().some((m) => m.method === "session/prompt")).toBe(false);
+        delete process.env.FAKE_ACP_SILENT;
+        expect((await turn("retry", { resumeId: "ses_saved", mode: "plan" }).run).reason).toBe("done");
+    });
 
     test("turns share one process; settings change on it; the spawn is OpenCode's", async () => {
         const a = turn("hi");
@@ -539,6 +568,47 @@ describe("the backend, on the live pool, against a fake agent", () => {
         const r = await turn("hi").run;
         expect(r).toMatchObject({ reason: "error", refused: true });
         expect(r.error).toMatch(/fatal: can't start/);
+    });
+
+    for (const failure of ["busy", "signed-out", "another", "missing-file"]) test(`resume ${failure} preserves the native session for a retry`, async () => {
+        process.env.FAKE_ACP_RESUME = failure;
+        const r = await turn("hi", { resumeId: "ses_old" }).run;
+        expect(r).toMatchObject({ reason: "error", resumeFailed: false, refused: true });
+        expect(received().map((m) => m.method)).toEqual(["initialize", "session/resume"]);
+        delete process.env.FAKE_ACP_RESUME;
+        expect((await turn("again", { resumeId: "ses_old" }).run).reason).toBe("done");
+        expect(received().filter((m) => m.method === "session/prompt").map((m) => m.params.sessionId)).toEqual(["ses_old"]);
+    });
+
+    test("an explicit request to load instead of resume uses that same session and drops the replay", async () => {
+        process.env.FAKE_ACP_RESUME = "suggest-load";
+        expect((await turn("hi", { resumeId: "ses_old" }).run).text).toBe("Hello there");
+        expect(received().filter((m) => m.method.startsWith("session/")).map((m) => [m.method, m.params.sessionId])).toEqual([
+            ["session/resume", "ses_old"], ["session/load", "ses_old"], ["session/prompt", "ses_old"],
+        ]);
+    });
+
+    test("both branches continue distinct copies of the same saved session, even with its original process open", async () => {
+        process.env.FAKE_ACP_FORK = "yes";
+        const a = turn("first");
+        expect((await a.run).reason).toBe("done");
+        const source = a.ids[0]!;
+        const b = turn("original", { resumeId: source, fork: true, mode: "plan" });
+        expect((await b.run).reason).toBe("done");
+        const c = turn("copy", { resumeId: source, fork: true, key: "copy" });
+        expect((await c.run).reason).toBe("done");
+        expect(new Set([source, b.ids[0], c.ids[0]]).size).toBe(3);
+        expect(received().filter((m) => m.method === "session/fork").map((m) => m.params.sessionId)).toEqual([source, source]);
+        expect(received().filter((m) => m.method === "session/prompt").map((m) => m.params.sessionId)).toEqual([source, b.ids[0], c.ids[0]]);
+        expect(received().find((m) => m.method === "session/set_config_option").params).toMatchObject({ sessionId: b.ids[0], value: "plan" });
+    });
+
+    for (const reply of ["same", "busy", "unsupported"]) test(`fork ${reply}: never prompt the source, only unsupported permits a fresh copy`, async () => {
+        process.env.FAKE_ACP_FORK = reply;
+        const r = await turn("hi", { resumeId: "ses_old", fork: true }).run;
+        expect(r).toMatchObject({ reason: "error", refused: true, resumeFailed: reply === "unsupported" });
+        expect(Boolean(r.forkUnsupported)).toBe(reply === "unsupported");
+        expect(received().map((m) => m.method)).toEqual(["initialize", "session/fork"]);
     });
 
     test("resume: session/resume, else session/load with its replay dropped; a lost one is resumeFailed; a fork starts its own", async () => {
