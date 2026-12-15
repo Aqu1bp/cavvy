@@ -300,6 +300,8 @@ function useProjectChanges() {
 /** The selected folder is available before the first message creates a session. */
 export function ProjectPanel() {
     const { changes, refetch } = useProjectChanges();
+    // Read again when its tab is chosen: a server's terminal changing the folder isn't heard of here (changedOutside).
+    createEffect(on(() => projectPane() === "changes", (shown) => shown && void refetch(), { defer: true }));
     const work: PanelWork = { changes, agents: () => [], commands: () => [] };
     return (
         <aside class="panel" aria-label="Project tools">

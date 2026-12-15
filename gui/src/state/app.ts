@@ -2130,10 +2130,14 @@ function desktopEnded(sessionId: string, title: string, body: string, tag: strin
     g.tags.push(tag);
 }
 
+/** Counts each time the list is asked for: all of it shows again, whatever was filtered (TasksPane). */
+export const [backgroundAsked, setBackgroundAsked] = createSignal(0);
+
 /** Notifications, /tasks and the composer open the same combined list. */
 export function revealBackground(sessionId = app.activeId) {
     if (!sessionId) return;
     batch(() => {
+        setBackgroundAsked((n) => n + 1);
         setAgentFocus(undefined);
         setReview(undefined);
         setInspectorPane("tasks");

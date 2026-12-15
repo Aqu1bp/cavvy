@@ -5893,7 +5893,7 @@ export class Engine {
                 } else rt = this.runtime(sessionId);
                 // All of them or none (openTabs): refused, they stay where they are.
                 await browserCall(() => rt.browser.openTabs(urls, active));
-                this.projectBrowsers.delete(client);
+                if (this.projectBrowsers.get(client) === project) this.projectBrowsers.delete(client);
                 void project.browser.dispose();
                 if (project.server !== undefined) this.lentChanged(rt);
                 return { state: rt.browser.state(), ...(project.server !== undefined ? { id: rt.id } : {}) };

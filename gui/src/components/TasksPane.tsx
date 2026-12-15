@@ -1,8 +1,8 @@
 import "../styles/tasks.css";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js";
 import { Bot, GalleryVerticalEnd, GitPullRequest, KeyRound, Plug, SquareTerminal } from "lucide-solid";
 import type { SessionHandle } from "../state/app";
-import { reportError, rpc } from "../state/app";
+import { backgroundAsked, reportError, rpc } from "../state/app";
 import { setMcpOpen } from "../state/ui";
 import { needsAttention, shownName, statusLabel } from "../lib/mcp";
 import { openExternal } from "../lib/platform";
@@ -118,6 +118,8 @@ const names = { all: "All", agents: "Agents", commands: "Commands" };
 
 export default function TasksPane(p: { handle: SessionHandle; agents: WorkRow[]; commands: WorkRow[] }) {
     const [filter, setFilter] = createSignal<typeof filters[number]>("all");
+    // Asked for from a notification, /tasks or the composer: what it's about may be filtered out.
+    createEffect(on(backgroundAsked, () => setFilter("all"), { defer: true }));
     const st = () => p.handle.view.state;
     const rows = createMemo(() => filter() === "all" ? [...p.agents, ...p.commands] : filter() === "agents" ? p.agents : p.commands);
     const counts = createMemo(() => {

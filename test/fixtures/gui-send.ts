@@ -68,7 +68,10 @@ mock.module("../../gui/src/state/ui", () => ({
     shellLayout: () => ({ railMode: "dock" }),
     splitActions: {},
 }));
-const { send } = await import("../../gui/src/state/actions");
+const { send, handOver } = await import("../../gui/src/state/actions");
+/** Each hand-over of the new-session screen's pages (BrowserPane's hook). */
+const carried: unknown[][] = [];
+handOver.pages = (...a) => void carried.push(a);
 const textFile = "# attached notes\n";
 const pdf = "%PDF-1.4\n%%EOF\n";
 const longPaste = "pasted line\n".repeat(101);
@@ -169,8 +172,11 @@ composer.setAttachments(attachments);
 commandFailure = undefined;
 failure = new RpcError("Unknown command /oops", "unknown_command");
 const before = created;
+carried.length = 0;
 assert.equal(await submit(), false);
 assert.equal(created, before + 1);
+// The session is made but its message refused: Home keeps its pages with its draft.
+assert.deepEqual(carried, []);
 // Asked for in the mode Home shows (homeShownMode), not left to the server: it starts in it.
 assert.equal(createdAt?.mode, "plan");
 assert.equal(app.activeId, undefined);
@@ -181,6 +187,8 @@ notices.at(-1)!.action!.run();
 await Bun.sleep(0);
 assert.equal(created, before + 1);
 assert.equal(app.activeId, "created");
+// Accepted: the pages go with it, from the folder it was sent from.
+assert.deepEqual(carried, [["created", "/project", undefined]]);
 composer.dispose();
 composer = mount("home");
 assert.equal(composer.text(), "");

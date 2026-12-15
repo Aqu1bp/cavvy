@@ -327,6 +327,8 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
     let created = false;
     // Still on that Home (the same folder on the same machine): the session made from it is shown.
     const stillHome = () => app.activeId === undefined && app.homeCwd === cwd && homeOn() === at?.there?.on;
+    // The pages open on the new-session screen are the session's, once it has its first message.
+    const carry = (to: string) => created && cwd && handOver.pages?.(to, cwd, at?.there?.on);
     if (!opts.literal && text.startsWith("/") && clientCommand(id, text)) return "command";
     const unknown = (name: string) => {
         const to = { id, cwd, at, own };
@@ -334,6 +336,7 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
         toast(`Unknown command /${name}`, "warn", { label: "Send as message", run: async () => {
             // A failure is shown once, in this toast, with its retry.
             if (!(await send(text, attachments, { literal: true, to, throwErrors: true, accepted: opts.accepted }))) return false;
+            carry(to.id!);
             if (created && stillHome()) setApp("activeId", to.id);
             opts.sent?.();
         } });
@@ -372,6 +375,7 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
             return false;
         }
         opts.accepted?.(id);
+        carry(id);
         // /btw from Home (the one client command that gets this far): asked in the new session's side chat, shown.
         if (created && !opts.literal && clientAction(text)) void openSideChat(id);
         // A final server refusal leaves the original Home composer and its draft in place.
@@ -395,17 +399,14 @@ function agentTrustReason(message: string): string {
     return message.replace(/\s*\(\/trust\)/, "");
 }
 
-/** What the new-session screen hands the session its first message makes: its browser's pages, once it has one (BrowserPane). */
-export const handOver: { pages?: (sessionId: string) => void } = {};
+/** What the new-session screen of folder `cwd` on machine `on` hands the session its first message makes: its browser's pages, once it has one (BrowserPane). */
+export const handOver: { pages?: (sessionId: string, cwd: string, on?: string) => void } = {};
 
 async function createIn(cwd: string, at: HomeAt, own?: { about: string }) {
     const link = at.there?.link ?? rpc;
     if (own) setHomeMaking(true);
     try {
-        const made = await createSession(cwd, at, own);
-        // The pages open on the new-session screen are the session's now (not waited for: the message goes first).
-        handOver.pages?.(made.id);
-        return made;
+        return await createSession(cwd, at, own);
     } catch (e) {
         if (e instanceof RpcError && e.code === "needs_trust") {
             // The message stays in the input box; send it again once the folder is trusted (the one that needs it: the

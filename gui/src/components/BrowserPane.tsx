@@ -44,16 +44,16 @@ export function BrowserPane(p: { handle?: SessionHandle }) {
     return <Show when={p.handle} fallback={<ProjectBrowser />}>{(handle) => <SessionBrowser handle={handle()} />}</Show>;
 }
 
-/** The new-session screen's browser, and the connection it was asked for over: its pages follow the first message. */
-let projectAt: { id: string; link: ReturnType<typeof rpcFor> } | undefined;
+/** The new-session screen's browser, its folder and machine, and the connection it was asked for over: its pages follow the first message from there. */
+let projectAt: { id: string; cwd: string; on?: string; link: ReturnType<typeof rpcFor> } | undefined;
 
 /**
  * The first message made session `id`: the pages open on the new-session screen open in its browser instead. One on a
  * server gets them in this computer's browser, where they already were when it lends one (lib/lent.ts hears of them).
  */
-async function carryProjectPages(id: string): Promise<void> {
+async function carryProjectPages(id: string, cwd: string, on?: string): Promise<void> {
     const from = projectAt;
-    if (!from || !browserState(from.id)?.tabs.length) return;
+    if (!from || from.cwd !== cwd || from.on !== on || !browserState(from.id)?.tabs.length) return;
     projectAt = undefined;
     try {
         const moved = await from.link.call("projects.browserMove", { sessionId: id });
@@ -78,8 +78,8 @@ function ProjectBrowser() {
             // this computer lends its browser. Otherwise (lending off, or a window on the server) in the server's own.
             const here = on && electron && !machine ? await rpc.call("projects.browser", { cwd, server: on }).catch(() => undefined) : undefined;
             const at = here ? { id: here.id, on: undefined, link: rpc } : { id: (await link.call("projects.browser", { cwd })).id, on, link };
-            projectAt = { id: at.id, link: at.link };
-            handOver.pages = (session) => void carryProjectPages(session);
+            projectAt = { id: at.id, cwd, on, link: at.link };
+            handOver.pages = (session, from, there) => void carryProjectPages(session, from, there);
             return at;
         },
     );
@@ -227,6 +227,8 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
             if (e.type === "browser.frame") onFrame(e);
             else if (e.type === "browser.state" && e.sessionId === id()) adoptBrowserState(id(), e.state);
         });
+        // A folder's browser on another machine: how it changes is said on the connection it was asked for over.
+        const unlink = p.project && p.project.link !== rpc ? p.project.link.onEvent((e) => e.type === "browser.state" && e.sessionId === id() && adoptBrowserState(id(), e.state)) : undefined;
         const unstate = stream.onState(s => setConnected(s === "open"));
         void stream.connect();
         setBrowserShown(id(), true);
@@ -247,6 +249,7 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
         stop = () => {
             unframe();
             unevent();
+            unlink?.();
             unstate();
             observer.disconnect();
             document.removeEventListener("visibilitychange", seen);
