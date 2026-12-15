@@ -330,7 +330,7 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
     // The pages open on the new-session screen are the session's with its first message: before one the server takes
     // as it is, so the agent finds them there; after one it may still refuse (a command, what's attached), which
     // leaves Home as it was.
-    const plain = !attachments.length && !text.startsWith("/");
+    const plain = !attachments.length && !slashName(text);
     const carry = (to: string) => created && cwd && handOver.pages?.(to, cwd, at?.there?.on);
     if (!opts.literal && text.startsWith("/") && clientCommand(id, text)) return "command";
     const unknown = (name: string) => {

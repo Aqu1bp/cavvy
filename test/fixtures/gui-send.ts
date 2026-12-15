@@ -216,6 +216,12 @@ handOver.pages = async (...a) => void carried.push([...a, calls.map((c) => c.met
 assert.equal(await send("read the page I have open"), true);
 assert.deepEqual(carried, [["created", "/project", undefined, []]]);
 assert.deepEqual(calls.map((c) => c.method), ["session.send"]);
+// A path is a message too, read as the server reads it (slashName).
+carried.length = 0;
+calls.length = 0;
+app.activeId = undefined;
+assert.equal(await send("/docs/setup.md matches the page I have open?"), true);
+assert.deepEqual(carried.map((c) => c[3]), [[]]);
 carried.length = 0;
 app.activeId = undefined;
 assert.equal(await send("/project-skill"), true);
