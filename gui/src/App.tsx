@@ -245,6 +245,8 @@ function LayoutKeeper(p: { panel: boolean; review: boolean }) {
     createEffect(on([() => layout().inspector.mode, () => Boolean(split())] as const, ([mode, splitNow], was) => {
         if (was && was[1] === splitNow && closesOnShrink(was[0], mode, prefs.panel, p.review)) setPrefs("panel", false);
     }));
+    // A panel that would float over the new-session screen isn't brought to it: opened there, it floats.
+    createEffect(on(() => !app.activeId && !!app.homeCwd, (home) => home && layout().inspector.mode === "float" && prefs.panel && setPrefs("panel", false)));
     // A request arriving closes a floating inspector too short to sit above it.
     let cleared: string | undefined;
     let wasOpen = false;

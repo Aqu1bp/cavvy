@@ -5914,9 +5914,12 @@ export class Engine {
             }
             case "git.changes": {
                 const cwd = this.gitFolder(p.cwd);
+                if (p.path !== undefined && (typeof p.path !== "string" || !p.path)) throw new RpcError("path must be a string", "invalid");
                 try {
                     // Names are redacted as a session's are; nothing here is opened by its handle.
-                    return new GitHandles().shown(replyLines(await gitChanges(cwd, { scope: "uncommitted" }), { summary: true }), cwd);
+                    // `path`: that file's lines, when its row is opened.
+                    const info = await gitChanges(cwd, { scope: "uncommitted", path: p.path });
+                    return new GitHandles().shown(p.path === undefined ? replyLines(info, { summary: true }) : info, cwd);
                 } catch (e) {
                     throw redactedError(e);
                 }
