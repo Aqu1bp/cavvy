@@ -610,6 +610,13 @@ span.tool-target {
     margin: calc(-4 * var(--sp)) calc(-7 * var(--sp)) 0 0;
 }
 
+/* Under a message and a reply the glyphs are the text's size (14), not a toolbar's (base.css gives icon buttons 16). */
+.msg-actions .icon-btn > .lucide,
+.turn-foot .icon-btn > .lucide {
+    width: calc(14 * var(--sp));
+    height: calc(14 * var(--sp));
+}
+
 /* A sub-agent's task (Agents.tsx): when it was handed over, its text on the bubble's edge. */
 .msg-time {
     margin-right: calc(7 * var(--sp));
