@@ -647,6 +647,15 @@ export interface SubAgent {
 /** Notifications from a thread not known yet to be a sub-agent's: what it would show. */
 const SHOWN_FROM_SUBAGENTS = new Set(["turn/started", "turn/completed", "item/started", "item/completed", "item/commandExecution/outputDelta", "item/fileChange/patchUpdated", "error", "warning", "configWarning"]);
 
+interface PendingSteer {
+    turnId: string;
+    text: string;
+    taken?: () => Promise<void>;
+    dropped: () => Promise<void> | void;
+    waiting?: AbortController;
+    timer?: ReturnType<typeof setTimeout>;
+}
+
 export class CodexTurn {
     protected rpc!: Rpc;
     /** Running the compaction Cavvy asked for. */
@@ -755,7 +764,7 @@ export class CodexTurn {
     /** Interrupts Codex refused because their turn wasn't active yet, with how many more tries each has (sendInterrupt). */
     private interruptRetries = new Map<string, number>();
     /** Steers sent that Codex hasn't taken into their turn yet, by the clientUserMessageId each went with (steerTurn). */
-    private pendingSteers = new Map<string, { turnId: string; text: string; taken?: () => Promise<void>; dropped: () => Promise<void> | void }>();
+    private pendingSteers = new Map<string, PendingSteer>();
     /** userMessage items that took a steer of ours (the last 64): its other event doesn't take another. */
     private takenItems = new Set<string>();
 
@@ -2350,17 +2359,12 @@ export class CodexTurn {
      */
     protected async steerTurn(turnId: string, input: unknown[], text: string, on: { taken?: () => Promise<void>; dropped: () => Promise<void> | void }): Promise<boolean> {
         const id = clientMessageId("steer");
-        // A matching userMessage is stronger evidence than a turn/steer acknowledgement. Once
-        // it arrives, a lost acknowledgement mustn't hold up the next input or the end of the turn.
-        const confirmed = new AbortController();
-        const signal = AbortSignal.any([confirmed.signal, this.t.signal]);
-        this.pendingSteers.set(id, {
-            turnId, text, dropped: on.dropped,
-            taken: async () => {
-                confirmed.abort();
-                await on.taken?.();
-            },
-        });
+        // Once the user item or the turn's end settles delivery, waiting for a lost acknowledgement
+        // would hold up the next input, including the dropped message's own follow-up turn.
+        const waiting = new AbortController();
+        const signal = AbortSignal.any([waiting.signal, this.t.signal]);
+        const pending: PendingSteer = { turnId, text, waiting, ...on };
+        this.pendingSteers.set(id, pending);
         try {
             await this.rpc.request("turn/steer", { threadId: this.threadId, expectedTurnId: turnId, input, clientUserMessageId: id }, signal);
             return true;
@@ -2369,6 +2373,9 @@ export class CodexTurn {
             if ((signal.aborted && !(e instanceof CodexNotSent)) || (e instanceof ControlTimeout && this.pendingSteers.has(id))) return true;
             if (this.pendingSteers.delete(id)) await on.dropped();
             return false;
+        } finally {
+            pending.waiting = undefined;
+            clearTimeout(pending.timer);
         }
     }
 
@@ -2386,6 +2393,7 @@ export class CodexTurn {
         const s = id !== undefined ? this.pendingSteers.get(id) : undefined;
         if (!s) return;
         this.pendingSteers.delete(id!);
+        s.waiting?.abort();
         if (itemId !== undefined) {
             this.takenItems.add(itemId);
             if (this.takenItems.size > 64) this.takenItems.delete(this.takenItems.keys().next().value!);
@@ -2398,6 +2406,10 @@ export class CodexTurn {
         for (const [id, s] of [...this.pendingSteers]) {
             if (turnId !== undefined && s.turnId !== turnId) continue;
             this.pendingSteers.delete(id);
+            // When the turn ends while Codex is still answering, let a late refusal or Esc win
+            // before starting a replacement turn. No wait once it has answered or the run is over.
+            if (s.waiting && turnId !== undefined) s.timer = setTimeout(() => s.waiting?.abort(), STEER_END_GRACE_MS);
+            else s.waiting?.abort();
             liveDebug("codex", "steer dropped: its turn ended before Codex took it", { thread: this.threadId, turn: s.turnId });
             this.steering = this.steering.then(() => s.dropped()).catch(() => {});
         }
@@ -2761,6 +2773,8 @@ export const clientMessageId = (kind: "turn" | "steer") => `${CODEX_CLIENT_NAME}
 const NO_ACTIVE_TURN = /no active turn/i;
 /** How many times an interrupt refused before its turn was active goes again (sendInterrupt). */
 const INTERRUPT_RETRIES = 2;
+/** A steer still unanswered after its turn ended needn't hold up the next turn for the full request timeout. */
+const STEER_END_GRACE_MS = 500;
 
 /** How long a run waits for Codex to start the goal's next turn itself before it gives up on it. */
 const GOAL_TURN_WAIT_MS = 60_000;

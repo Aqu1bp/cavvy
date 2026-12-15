@@ -1382,6 +1382,20 @@ describe("#438: a steer Codex accepted but hadn't taken when Esc came", () => {
 
     for (const live of [true, false]) {
         const how = live ? "live" : "per run";
+        test(`${how}: the turn ends before Codex answers or takes a steer, so it starts the next turn without waiting for the missing answer`, async () => {
+            const word = `lychee-${live ? "live" : "run"}`;
+            const { running, stop } = await steered(live, word, { FAKE_HANG_MS: "800", FAKE_CODEX_SILENT: "turn/steer" });
+            process.env.FAKE_SCENARIO = "steps";
+            try {
+                await until(() => calls("turn/start").length === 3, "the steer's next turn");
+                expect(await running).toBe("done");
+                expect(count(turnTexts().at(-1), word)).toBe(1);
+                expect(inRollout(word)).toBe(1);
+            } finally {
+                stop.abort();
+            }
+        }, 15_000);
+
         test(`${how}: Esc with no steer acknowledgement uses the turn's end to return the dropped message once`, async () => {
             const word = `grapefruit-${live ? "live" : "run"}`;
             const { a, stop, running } = await steered(live, word, { FAKE_STEER_NO_ACK: "1" });
