@@ -273,6 +273,10 @@ test("engine: a folder's uncommitted files are listed with their counts and no l
         const listed = await engine.handle(client, "git.changes", { cwd: mine });
         expect(listed.files.map((f) => [f.path, f.change, f.added, f.removed, f.hunks.length])).toEqual([[tracked, "modified", 1, 0, 0], ["notes.txt", "untracked", 2, 0, 0]]);
         expect([listed.added, listed.removed]).toEqual([3, 0]);
+        // A row opened: that one file, with its lines.
+        const one = await engine.handle(client, "git.changes", { cwd: mine, path: "notes.txt" });
+        expect(one.files.map((f) => [f.path, f.hunks.flatMap((h) => h.lines.map((l) => `${l.t} ${l.text}`))])).toEqual([["notes.txt", ["add a", "add b"]]]);
+        await expect(engine.handle(client, "git.changes", { cwd: mine, path: "" })).rejects.toMatchObject({ code: "invalid" });
         // Outside a repository it says so, rather than "no changes".
         const plain = join(mine, "..", "plain-folder");
         mkdirSync(plain, { recursive: true });
