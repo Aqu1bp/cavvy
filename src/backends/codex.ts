@@ -48,17 +48,35 @@ import type { AgentEvent, TurnEndReason } from "../agent/agent";
 import { parseGoalCommand, type GoalCommand, type NativeGoal } from "../agent/goal";
 import type { CodexLive } from "./codex-live";
 import { liveDebug } from "./live/debug";
+import { ControlTimeout, PendingRequests } from "./live/requests";
+import { EXIT_DRAIN_MS } from "./live/session";
 
 /**
  * Codex answered a request with an error: it got the request and declined it (a turn/start it refused started no
  * turn). Not a request that failed because Codex went away before answering: what it did with that isn't known.
  */
-export class CodexAnswerError extends ProviderError {}
+export class CodexAnswerError extends ProviderError {
+    readonly unreadableThread?: string;
+
+    constructor(message: string, readonly code?: number) {
+        // Codex 0.177.4 repeats the rollout path before the cause, often past cliMessage's
+        // cutoff. A lock or permission error can have the same prefix. Keep only the id.
+        const corrupt = code === -32603 && message.startsWith("failed to read thread: thread-store internal error: failed to read session metadata ")
+            && / (?:is empty|does not start with session metadata|stream did not contain valid UTF-8)$/.test(message);
+        const id = corrupt ? /[\\/]rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-([\w-]+)\.jsonl: /.exec(message)?.[1] : undefined;
+        super(id ? "Codex couldn't read the saved conversation." : `Codex: ${cliMessage(message)}`);
+        this.unreadableThread = id;
+    }
+}
+
+/** Its input closed before the request could be written. No turn started from that request. */
+export class CodexNotSent extends ProviderError {}
 
 /** A JSON-RPC peer over a JsonLinesProcess: our requests, its notifications and requests. */
 export class Rpc {
     private seq = 0;
-    private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+    private pending = new PendingRequests();
+    private starts = new Map<string, { id: number; threadId: string }>();
     private closedWith?: Error;
     readonly done: Promise<void>;
 
@@ -74,7 +92,7 @@ export class Rpc {
 
     private async pump() {
         try {
-            for await (const m of this.proc.messages()) {
+            for await (const m of this.proc.messages({ quietAfterExitMs: EXIT_DRAIN_MS })) {
                 this.tap?.("in", m);
                 if (typeof m.method === "string" && m.id !== undefined) {
                     const id = m.id;
@@ -82,12 +100,19 @@ export class Rpc {
                         (result) => this.send({ id, result }),
                         (e) => this.send({ id, error: { code: -32603, message: redact((e as Error).message ?? String(e)) } }),
                     );
-                } else if (typeof m.method === "string") this.onNotification(m.method, m.params ?? {});
-                else if (m.id !== undefined) {
-                    const p = this.pending.get(m.id);
+                } else if (typeof m.method === "string") {
+                    const p = m.params ?? {};
+                    // A turn/started could be the goal's. Only our exact client id on this thread's user
+                    // item identifies our turn if its acknowledgement is late or never arrives.
+                    if (this.starts.size && (m.method === "item/started" || m.method === "item/completed") && p.item?.type === "userMessage") {
+                        const start = this.starts.get(p.item.clientId);
+                        if (start && start.threadId === p.threadId && typeof p.turnId === "string" && p.turnId) this.pending.take(start.id)?.resolve({ turn: { id: p.turnId } });
+                    }
+                    this.onNotification(m.method, p);
+                } else if (m.id !== undefined) {
+                    const p = this.pending.take(m.id);
                     if (!p) continue;
-                    this.pending.delete(m.id);
-                    if (m.error) p.reject(new CodexAnswerError(`Codex: ${cliMessage(String(m.error.message ?? "request failed"))}`));
+                    if (m.error) p.reject(new CodexAnswerError(String(m.error.message ?? "request failed"), m.error.code));
                     else p.resolve(m.result);
                 }
             }
@@ -95,18 +120,26 @@ export class Rpc {
             const code = await Promise.race([this.proc.exited, Bun.sleep(500).then(() => undefined)]);
             const why = cliMessage(this.proc.stderr());
             this.closedWith = new ProviderError(`Codex stopped${why ? `: ${why}` : code !== undefined ? ` (exit ${code})` : ""}`);
-            for (const p of this.pending.values()) p.reject(this.closedWith);
-            this.pending.clear();
+            this.pending.close(this.closedWith);
         }
     }
 
-    request<T = any>(method: string, params: unknown): Promise<T> {
-        if (this.closedWith) return Promise.reject(this.closedWith);
+    request<T = any>(method: string, params: unknown, signal?: AbortSignal): Promise<T> {
+        if (signal?.aborted) return Promise.reject(new CodexNotSent(`Stopped before ${method} could be sent.`));
+        if (this.closedWith || this.proc.hasExited) return Promise.reject(new CodexNotSent(this.closedWith?.message ?? `Codex stopped before ${method} could be sent.`));
         const id = ++this.seq;
-        return new Promise<T>((resolve, reject) => {
-            this.pending.set(id, { resolve, reject });
-            this.send({ id, method, params });
-        });
+        // Even turn/start only acknowledges starting a turn. Its streamed reply has no deadline.
+        const result = this.pending.wait(id, `Codex ${method}`, undefined, signal);
+        if (method === "turn/start") {
+            const { clientUserMessageId: client, threadId } = params as { clientUserMessageId?: string; threadId?: string };
+            if (client && threadId) {
+                this.starts.set(client, { id, threadId });
+                const forget = () => this.starts.delete(client);
+                void result.then(forget, forget);
+            }
+        }
+        this.send({ id, method, params }, { id, method });
+        return result;
     }
 
     notify(method: string, params?: unknown) {
@@ -118,9 +151,18 @@ export class Rpc {
         return this.closedWith !== undefined;
     }
 
-    private send(m: unknown) {
+    private send(m: unknown, request?: { id: number; method: string }) {
         this.tap?.("out", m);
-        this.proc.send(m);
+        void this.proc.send(m).then((ok) => {
+            if (ok || this.proc.hasExited || this.closedWith) return;
+            // A closed input with stdout still open can't answer this request or receive an approval response.
+            // Earlier requests may have reached it. Only the failed write is known not to have gone.
+            if (request) this.pending.take(request.id)?.reject(new CodexNotSent(`Codex closed its input before ${request.method} could be sent.`));
+            if (this.proc.inputEnded) return; // Cavvy requested a graceful shutdown. Let it finish.
+            this.closedWith = new ProviderError("Codex closed its input.");
+            this.pending.close(this.closedWith);
+            void this.proc.kill();
+        });
     }
 }
 
@@ -183,6 +225,24 @@ export interface CodexAccount {
 export function parseAccount(r: any): CodexAccount {
     const a = r?.account;
     return { type: cliStatusString(a?.type), email: cliStatusString(a?.email), planType: cliStatusString(a?.planType), requiresAuth: r?.requiresOpenaiAuth === true };
+}
+
+/**
+ * The turn needs just the billing method and whether a sign-in is required. On 0.177.4, in four fresh app-servers
+ * getAuthStatus took 2–3 ms and account/read 1.2–1.5 s. Check every turn, including after a change of sign-in.
+ * Older or unfamiliar replies go through account/read, as do the settings and plan displays that need the details.
+ */
+export async function turnAccount(rpc: Rpc, signal?: AbortSignal): Promise<CodexAccount> {
+    try {
+        const status = await withTimeout(rpc.request("getAuthStatus", { includeToken: false, refreshToken: false }, signal), 20_000, "Codex didn't answer getAuthStatus");
+        const type = status?.authMethod;
+        if (typeof status?.requiresOpenaiAuth === "boolean" && (type === "chatgpt" || type === "apiKey" || type === null)) {
+            return { type: type ?? undefined, requiresAuth: status.requiresOpenaiAuth };
+        }
+    } catch (e) {
+        if (!(e instanceof CodexAnswerError) || (e.code !== -32601 && !/unknown method|method not found/i.test(e.message))) throw e;
+    }
+    return parseAccount(await withTimeout(rpc.request("account/read", {}, signal), 20_000, "Codex didn't answer account/read"));
 }
 
 export function describeCodexAuth(a: CodexAccount): string {
@@ -596,6 +656,15 @@ export interface SubAgent {
 /** Notifications from a thread not known yet to be a sub-agent's: what it would show. */
 const SHOWN_FROM_SUBAGENTS = new Set(["turn/started", "turn/completed", "item/started", "item/completed", "item/commandExecution/outputDelta", "item/fileChange/patchUpdated", "error", "warning", "configWarning"]);
 
+interface PendingSteer {
+    turnId: string;
+    text: string;
+    taken?: () => Promise<void>;
+    dropped: () => Promise<void> | void;
+    waiting?: AbortController;
+    timer?: ReturnType<typeof setTimeout>;
+}
+
 export class CodexTurn {
     protected rpc!: Rpc;
     /** Running the compaction Cavvy asked for. */
@@ -704,7 +773,7 @@ export class CodexTurn {
     /** Interrupts Codex refused because their turn wasn't active yet, with how many more tries each has (sendInterrupt). */
     private interruptRetries = new Map<string, number>();
     /** Steers sent that Codex hasn't taken into their turn yet, by the clientUserMessageId each went with (steerTurn). */
-    private pendingSteers = new Map<string, { turnId: string; text: string; taken?: () => Promise<void>; dropped: () => Promise<void> | void }>();
+    private pendingSteers = new Map<string, PendingSteer>();
     /** userMessage items that took a steer of ours (the last 64): its other event doesn't take another. */
     private takenItems = new Set<string>();
 
@@ -867,7 +936,7 @@ export class CodexTurn {
         const stopSteering = opts.compact ? undefined : this.sink.onQueued?.(() => this.steerQueued());
         try {
             await withTimeout(handshake(this.rpc), 30_000, "Codex didn't start (no answer to initialize)");
-            const account = parseAccount(await this.rpc.request("account/read", {}));
+            const account = await turnAccount(this.rpc, t.signal);
             if (!account.type && account.requiresAuth) {
                 return { reason: "error", text: "", actions: [], error: `Codex isn't signed in. ${signInAdvice(this.def.id, this.t.accountId)}`, refused: true };
             }
@@ -909,7 +978,7 @@ export class CodexTurn {
                 try {
                     return await this.rpc.request(method, params);
                 } catch (e) {
-                    if (this.aborted || !o || threadGone(e)) throw e;
+                    if (this.aborted || !o || t.readOnly || !toolsRejected(e, o.name)) throw e;
                     const kept = this.nativeHooks && this.hookServer ? { ...off, mcp_servers: { ...off?.mcp_servers, ...hookServerConfig(this.hookServer) } } : off;
                     const r = await this.rpc.request(method, { ...params, config: kept, developerInstructions: baseInstructions });
                     this.sink.emit({ type: "notice", level: "warn", message: `Codex didn't accept ${APP_TITLE}'s tools (${redact((e as Error).message).replace(/^Codex:\s*/, "")}); this turn runs without them, preserving MCP restrictions.` });
@@ -929,7 +998,7 @@ export class CodexTurn {
                 } catch (e) {
                     // Stopped by esc: the thread is fine and is resumed next time.
                     if (this.aborted) throw e;
-                    return { reason: "error", text: "", actions: [], error: `Couldn't ${t.forkSession ? "fork" : "resume"} the Codex thread: ${(e as Error).message}`, resumeFailed: true };
+                    return { reason: "error", text: "", actions: [], error: `Couldn't ${t.forkSession ? "fork" : "resume"} the Codex thread: ${(e as Error).message}`, refused: true, resumeFailed: threadGone(e, t.resumeId) };
                 }
             } else {
                 const r = await thread("thread/start", threadParams);
@@ -1004,6 +1073,13 @@ export class CodexTurn {
                             } catch (e) {
                                 // Any turn that started meanwhile was Codex's own.
                                 this.settleStarted(undefined);
+                                if (!(e instanceof CodexAnswerError)) {
+                                    if (e instanceof CodexNotSent) {
+                                        if (queued) this.unsteered.push(...queued);
+                                        if (this.promptDelivery !== "taken") this.promptDelivery = "refused";
+                                    }
+                                    throw e;
+                                }
                                 // Refused for a turn of Codex's that's being stopped for the mode: again once it has ended.
                                 if (attempt === 0 && !this.aborted && [...this.stoppedForMode].some((id) => this.running.has(id))) continue;
                                 // Codex started the goal's next turn first (and so refused this one): the user's messages go into that one.
@@ -1011,7 +1087,7 @@ export class CodexTurn {
                                 if (!id) {
                                     // The messages this turn was for aren't lost with it: saved for the next turn.
                                     if (queued) this.unsteered.push(...queued);
-                                    if (this.promptDelivery !== "taken" && e instanceof CodexAnswerError) this.promptDelivery = "refused";
+                                    if (this.promptDelivery !== "taken") this.promptDelivery = "refused";
                                     throw e;
                                 }
                                 // Under the thread's policy, as any turn Codex starts itself, not this one's mode.
@@ -1286,14 +1362,14 @@ export class CodexTurn {
         const folder = skillFolder((t.skills ?? []).filter((s) => t.trusted || s.source !== "project"));
         try {
             // Every turn, an empty list too: Cavvy's skills are the session's as they are now.
-            await withTimeout(this.rpc.request("skills/extraRoots/set", { extraRoots: folder ? [join(folder, "skills")] : [] }), 10_000, "Codex didn't answer skills/extraRoots/set");
-            const r: any = await withTimeout(this.rpc.request("skills/list", { cwds: [t.cwd] }), 10_000, "Codex didn't answer skills/list");
+            await withTimeout(this.rpc.request("skills/extraRoots/set", { extraRoots: folder ? [join(folder, "skills")] : [] }, t.signal), 10_000, "Codex didn't answer skills/extraRoots/set");
+            const r: any = await withTimeout(this.rpc.request("skills/list", { cwds: [t.cwd] }, t.signal), 10_000, "Codex didn't answer skills/list");
             const listed: CodexSkill[] = (Array.isArray(r?.data) ? r.data : []).flatMap((e: any) => (Array.isArray(e?.skills) ? e.skills : [])).filter((x: any) => typeof x?.name === "string" && typeof x?.path === "string");
             const { skills, own } = codexSkills(listed, t.skills ?? [], folder);
             this.sink.emit({ type: "cli_commands", provider: this.def.id, names: own.map((n) => n.toLowerCase()) });
             return skills;
         } catch (e) {
-            if (this.aborted) throw e;
+            if (t.signal.aborted || this.aborted) throw e;
             return t.skills?.length ? undefined : [];
         }
     }
@@ -2292,13 +2368,23 @@ export class CodexTurn {
      */
     protected async steerTurn(turnId: string, input: unknown[], text: string, on: { taken?: () => Promise<void>; dropped: () => Promise<void> | void }): Promise<boolean> {
         const id = clientMessageId("steer");
-        this.pendingSteers.set(id, { turnId, text, taken: on.taken, dropped: on.dropped });
+        // Once the user item or the turn's end settles delivery, waiting for a lost acknowledgement
+        // would hold up the next input, including the dropped message's own follow-up turn.
+        const waiting = new AbortController();
+        const signal = AbortSignal.any([waiting.signal, this.t.signal]);
+        const pending: PendingSteer = { turnId, text, waiting, ...on };
+        this.pendingSteers.set(id, pending);
         try {
-            await this.rpc.request("turn/steer", { threadId: this.threadId, expectedTurnId: turnId, input, clientUserMessageId: id });
+            await this.rpc.request("turn/steer", { threadId: this.threadId, expectedTurnId: turnId, input, clientUserMessageId: id }, signal);
             return true;
-        } catch {
+        } catch (e) {
+            // Esc stops waiting on the acknowledgement. The user item or turn end still decides delivery.
+            if ((signal.aborted && !(e instanceof CodexNotSent)) || (e instanceof ControlTimeout && this.pendingSteers.has(id))) return true;
             if (this.pendingSteers.delete(id)) await on.dropped();
             return false;
+        } finally {
+            pending.waiting = undefined;
+            clearTimeout(pending.timer);
         }
     }
 
@@ -2316,6 +2402,7 @@ export class CodexTurn {
         const s = id !== undefined ? this.pendingSteers.get(id) : undefined;
         if (!s) return;
         this.pendingSteers.delete(id!);
+        s.waiting?.abort();
         if (itemId !== undefined) {
             this.takenItems.add(itemId);
             if (this.takenItems.size > 64) this.takenItems.delete(this.takenItems.keys().next().value!);
@@ -2328,6 +2415,10 @@ export class CodexTurn {
         for (const [id, s] of [...this.pendingSteers]) {
             if (turnId !== undefined && s.turnId !== turnId) continue;
             this.pendingSteers.delete(id);
+            // When the turn ends while Codex is still answering, let a late refusal or Esc win
+            // before starting a replacement turn. No wait once it has answered or the run is over.
+            if (s.waiting && turnId !== undefined) s.timer = setTimeout(() => s.waiting?.abort(), STEER_END_GRACE_MS);
+            else s.waiting?.abort();
             liveDebug("codex", "steer dropped: its turn ended before Codex took it", { thread: this.threadId, turn: s.turnId });
             this.steering = this.steering.then(() => s.dropped()).catch(() => {});
         }
@@ -2403,8 +2494,18 @@ export interface Origin {
     sub?: SubAgent;
 }
 
-/** Codex has no such thread (gone, or another account's): taking Cavvy's server out of the config won't change that. */
-export const threadGone = (e: unknown): boolean => /no rollout found|thread not found/i.test(e instanceof Error ? e.message : String(e));
+/** Only a missing or unreadable rollout for this thread can retire its saved id. */
+export function threadGone(e: unknown, id: string | undefined): boolean {
+    if (!id || !(e instanceof CodexAnswerError)) return false;
+    return e.unreadableThread === id || /^Codex: (?:no rollout found for thread id|thread not found:)\s*(\S+)/i.exec(e.message)?.[1] === id;
+}
+
+/** Retry without our server only on a rejection of its config. Other errors may have come after the thread opened. */
+export function toolsRejected(e: unknown, name: string): boolean {
+    if (!(e instanceof CodexAnswerError)) return false;
+    if (/unknown field .?(?:default_tools_approval_mode|supports_parallel_tool_calls)\b/i.test(e.message)) return true;
+    return /invalid|unknown field|unsupported|failed to parse/i.test(e.message) && e.message.includes(`mcp_servers.${name}.`);
+}
 
 /**
  * Cavvy's MCP server as Codex config for the thread (sent over the
@@ -2682,6 +2783,8 @@ export const clientMessageId = (kind: "turn" | "steer") => `${CODEX_CLIENT_NAME}
 const NO_ACTIVE_TURN = /no active turn/i;
 /** How many times an interrupt refused before its turn was active goes again (sendInterrupt). */
 const INTERRUPT_RETRIES = 2;
+/** A steer still unanswered after its turn ended needn't hold up the next turn for the full request timeout. */
+const STEER_END_GRACE_MS = 500;
 
 /** How long a run waits for Codex to start the goal's next turn itself before it gives up on it. */
 const GOAL_TURN_WAIT_MS = 60_000;

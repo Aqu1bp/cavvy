@@ -374,16 +374,26 @@ const GROK_RECORD: NonNullable<Interject["record"]> = {
         const lines = (since > 0 ? text.slice(text.indexOf("\n") + 1) : text).split("\n").slice(0, -1);
         let taken: string[] = [];
         let last: string[] = [];
+        let incomplete = false;
         for (const line of lines) {
-            const u = line.trim() ? JSON.parse(line)?.params?.update : undefined;
+            if (!line.trim()) continue;
+            let u: any;
+            try {
+                u = JSON.parse(line)?.params?.update;
+            } catch {
+                // Keep positive evidence on either side of a damaged line. Absence is no longer conclusive.
+                incomplete = true;
+                continue;
+            }
             if (u?.sessionUpdate === "turn_completed") {
-                if (promptId && u.prompt_id === promptId) return { texts: taken, ended: true };
+                if (promptId && u.prompt_id === promptId) return { texts: taken, ended: !incomplete };
                 // Another prompt's end: what came before was its, but for the last one's with no id to tell.
                 [last, taken] = [taken, []];
+                incomplete = false;
             } else if (u?.sessionUpdate === "user_message_chunk" && u._meta?.interjection === true) {
                 const t = u.content?._meta?.displayText ?? String(u.content?.text ?? "").match(/<user_query>\n([\s\S]*?)\n<\/user_query>/)?.[1];
-                if (typeof t !== "string") throw new Error("an interjection without its text");
-                taken.push(t);
+                if (typeof t === "string") taken.push(t);
+                else incomplete = true;
             }
         }
         return { texts: promptId ? taken : [...last, ...taken], ended: false };

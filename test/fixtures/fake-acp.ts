@@ -354,6 +354,7 @@ function handle(msg: any) {
         return w?.(msg);
     }
     const { id, method, params: p } = msg;
+    if (method === process.env.FAKE_ACP_SILENT) return;
     switch (method) {
         case "initialize":
             return out({
@@ -363,12 +364,17 @@ function handle(msg: any) {
                     agentCapabilities: {
                         loadSession: true,
                         promptCapabilities: { image: process.env.FAKE_ACP_IMAGES !== "0", embeddedContext: true },
-                        sessionCapabilities: { ...(process.env.FAKE_ACP_RESUME === "load" ? { close: {} } : { close: {}, resume: {} }), ...(FOLDERS ? { list: {} } : {}) },
+                        sessionCapabilities: { ...(process.env.FAKE_ACP_RESUME === "load" ? { close: {} } : { close: {}, resume: {} }), ...(FOLDERS ? { list: {} } : {}), ...(process.env.FAKE_ACP_FORK ? { fork: {} } : {}) },
                         mcpCapabilities: { http: true, sse: true },
                     },
                     agentInfo: { name: "OpenCode", version: "0.0.0-fake" },
                 },
             });
+        case "session/fork":
+            if (process.env.FAKE_ACP_FORK === "same") return out({ id, result: { sessionId: p.sessionId } });
+            if (process.env.FAKE_ACP_FORK === "busy") return out({ id, error: { code: -32603, message: "session busy" } });
+            if (process.env.FAKE_ACP_FORK === "unsupported") return out({ id, error: { code: -32601, message: "Method not found" } });
+            // A fork opens like a new session, with the same MCP and folder settings.
         case "session/new": {
             cwd = p.cwd;
             noteMcp(p);
@@ -377,9 +383,18 @@ function handle(msg: any) {
             return out({ id, result: { sessionId: sid, configOptions: configOptions() } });
         }
         case "session/list":
+            if (process.env.FAKE_ACP_LIST === "busy") return out({ id, error: { code: -32603, message: "service busy" } });
+            if (process.env.FAKE_ACP_LIST === "malformed") return out({ id, result: { sessions: [{ cwd: p.cwd }] } });
+            if (process.env.FAKE_ACP_LIST === "loop") return out({ id, result: { sessions: [], nextCursor: "same" } });
+            if (process.env.FAKE_ACP_LIST === "deep" && Number(p.cursor ?? 0) < 21) return out({ id, result: { sessions: [], nextCursor: String(Number(p.cursor ?? 0) + 1) } });
             return out({ id, result: { sessions: Object.entries(folders()).flatMap(([sessionId, dir]) => (dir === p.cwd ? [{ sessionId, cwd: dir }] : [])) } });
         case "session/resume":
         case "session/load":
+            if (process.env.FAKE_ACP_RESUME === "busy") return out({ id, error: { code: -32603, message: "session busy" } });
+            if (process.env.FAKE_ACP_RESUME === "another") return out({ id, error: { code: -32002, message: "Session not found: different" } });
+            if (process.env.FAKE_ACP_RESUME === "missing-file") return out({ id, error: { code: -32603, message: "Extension unavailable", data: { code: "FS_NOT_FOUND" } } });
+            if (process.env.FAKE_ACP_RESUME === "signed-out") return out({ id, error: { code: -32000, message: "Authentication required" } });
+            if (method === "session/resume" && process.env.FAKE_ACP_RESUME === "suggest-load") return out({ id, error: { code: -32603, message: "Failed to read session. Retry, or load it with session/load" } });
             if (String(p.sessionId).startsWith("gone")) return out({ id, error: { code: -32602, message: `Invalid params: session not found: ${p.sessionId}` } });
             cwd = folders()[p.sessionId] ?? p.cwd;
             if (cwd !== p.cwd) log({ keptIn: cwd });
@@ -774,7 +789,7 @@ function grokHandle(msg: any) {
         case "_x.ai/interject": {
             if (typeof p?.text !== "string") return out({ id, error: { code: -32602, message: "Invalid params", data: "invalid params: missing field `text`" } });
             const take = () => {
-                out({ id, result: { status: "queued" } });
+                if (!process.env.FAKE_GROK_SILENT_ACK) out({ id, result: { status: "queued" } });
                 xai("session/interjection", { sessionId: p.sessionId, text: p.text });
                 // Taken late, it starts a moment after its answer.
                 if (!grokRunning) return void (later ? setTimeout(() => grokFallback(p.sessionId, p.text), 50) : grokFallback(p.sessionId, p.text));

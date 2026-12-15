@@ -450,6 +450,7 @@ describe("what the window shows that isn't so", () => {
 describe("the desktop app's own process", () => {
     test("its failures, the window's, and the console's word only where the page hasn't told it itself", async () => {
         const home = join(tempDir("cavvy-problems-app-"), "home");
+        const token = "f".repeat(64);
         const was = process.env.CAVVY_HOME;
         process.env.CAVVY_HOME = home;
         const printed: string[] = [];
@@ -463,7 +464,6 @@ describe("the desktop app's own process", () => {
             expect(existsSync(home)).toBe(false);
             mkdirSync(home);
             // The server is up: what waited is written, and from here on which build this is and what the window signs in with are known.
-            const token = "f".repeat(64);
             app.problemsReady(token, "abc123def456");
             expect(readProblems(logs).map((e) => e.message)).toEqual(["the server keeps stopping; not restarting it again"]);
             app.problemsReady(token, "not a build!");
@@ -502,6 +502,7 @@ describe("the desktop app's own process", () => {
             expect(printed.filter((l) => l.startsWith("[cavvy] "))).toHaveLength(2);
             expect(printed[0]).toBe("[cavvy] the server keeps stopping; not restarting it again");
         } finally {
+            unregisterSecret(token);
             console.error = error;
             if (was === undefined) delete process.env.CAVVY_HOME;
             else process.env.CAVVY_HOME = was;
