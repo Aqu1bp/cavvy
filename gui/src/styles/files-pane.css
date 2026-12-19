@@ -50,7 +50,7 @@
 .ft-tree {
     display: flex;
     flex-direction: column;
-    width: clamp(145px, 32%, calc(245 * var(--sp)));
+    width: clamp(calc(145 * var(--sp)), 32%, calc(245 * var(--sp)));
     border-left: 1px solid var(--line);
     font-size: calc(12.5 * var(--sp));
 }
