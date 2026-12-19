@@ -28,7 +28,7 @@ import { RpcError } from "./rpc-error";
 export { RpcError };
 import { randomUUID } from "crypto";
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "fs";
-import { lstat } from "fs/promises";
+import { lstat, readdir, realpath, stat } from "fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { homedir, hostname, userInfo } from "os";
 import { APP_TITLE, APP_VERSION, cavvyHome, paths } from "../config/paths";
@@ -5999,6 +5999,8 @@ export class Engine {
                 }
                 return await index.searchSoon(query, 12);
             }
+            case "fs.children":
+                return await projectChildren(str(p.cwd, "cwd"), str(p.dir, "dir"));
             case "fs.dirs":
                 return listDirs(str(p.path, "path"));
             case "fs.mkdir":
@@ -6199,6 +6201,38 @@ function isDir(p: string): boolean {
         return statSync(p).isDirectory();
     } catch {
         return false;
+    }
+}
+
+/** Browse one level, including empty folders that the recursive mention index doesn't have. */
+async function projectChildren(cwd: string, dir: string): Promise<string[]> {
+    try {
+        const root = await realpath(cwd);
+        const path = await realpath(resolve(root, dir));
+        if (!isInside(path, root)) throw new RpcError("Choose a folder in this project.");
+        const folders: string[] = [];
+        const files: string[] = [];
+        for (const entry of await readdir(path, { withFileTypes: true })) {
+            let kind: Pick<typeof entry, "isDirectory" | "isFile"> = entry;
+            if (entry.isSymbolicLink()) {
+                try {
+                    const target = await realpath(join(path, entry.name));
+                    if (!isInside(target, root)) continue;
+                    kind = await stat(target);
+                } catch {
+                    continue; // A broken link doesn't hide the rest of the folder.
+                }
+            }
+            if (kind.isDirectory()) folders.push(entry.name + "/");
+            else if (kind.isFile()) files.push(entry.name);
+        }
+        // Put ordinary folders before dot folders so .git isn't the default selection.
+        const byName = (a: string, b: string) => Number(a.startsWith(".")) - Number(b.startsWith(".")) || a.localeCompare(b);
+        const prefix = dir && !dir.endsWith("/") ? dir + "/" : dir;
+        return [...folders.sort(byName), ...files.sort(byName)].map((name) => prefix + name);
+    } catch (e) {
+        if (e instanceof RpcError) throw e;
+        throw new RpcError("Couldn’t open this folder.");
     }
 }
 

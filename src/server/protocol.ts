@@ -3132,6 +3132,8 @@ export interface Methods {
     "projects.trust": { params: { path: string; trust: boolean }; result: ProjectInfo };
     "projects.forget": { params: { path: string }; result: null };
     "fs.mentions": { params: { cwd: string; query: string }; result: string[] };
+    /** Direct children for Add to chat, relative to the project. Folders end in /. */
+    "fs.children": { params: { cwd: string; dir: string }; result: string[] };
     "fs.dirs": { params: { path: string }; result: { path: string; parent?: string; dirs: string[] } };
     /** A new, empty folder `name` in the folder `path` (Open a project folder's New folder): its absolute path. */
     "fs.mkdir": { params: { path: string; name: string }; result: { path: string } };
