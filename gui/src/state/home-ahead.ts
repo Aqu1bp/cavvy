@@ -17,7 +17,7 @@ export const inspectedBefore = (on: string | undefined, path: string) => inspect
 export const cliListedBefore = (path: string) => clis.get(path);
 
 export function inspect(link: Rpc, on: string | undefined, path: string): Promise<ProjectInfo> {
-    return link.call("projects.inspect", { path }).then((r) => (inspects.set(key(on, path), r), r));
+    return link.call("projects.inspect", { path, home: true }).then((r) => (inspects.set(key(on, path), r), r));
 }
 
 export function listCli(link: Rpc, path: string): Promise<CliSessionsList> {

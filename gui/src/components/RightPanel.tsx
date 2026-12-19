@@ -20,6 +20,7 @@ import { loadSimulatorState, simulatorOffered, simulatorState, simulatorUnseen }
 
 const PanelActions = lazy(() => import("./PanelActions"));
 const PanelPicker = lazy(() => import("./PanelPicker"));
+const FilesPane = lazy(() => import("./FilesPane"));
 const ProjectChanges = lazy(() => import("./ProjectChanges"));
 
 /** `pathToken`: the name hides a registered value (GitFileDiff.pathToken): the reader opens it by that. */
@@ -61,7 +62,7 @@ function useFolderChanges(handle: () => SessionHandle) {
 }
 
 /** Each view's name, at the head of its pane. */
-const TITLES: Record<InspectorPane, string> = { changes: "Changes", tasks: "Background tasks", terminal: "Terminal", sidechat: "Side chat", browser: "Browser", simulator: "Simulator" };
+const TITLES: Record<InspectorPane, string> = { files: "Files", changes: "Changes", tasks: "Background tasks", terminal: "Terminal", sidechat: "Side chat", browser: "Browser", simulator: "Simulator" };
 
 const TasksPane = lazy(() => import("./TasksPane"));
 
@@ -89,7 +90,7 @@ function usePanelWork(handle: () => SessionHandle) {
 // remounts (including the diff reader), never retaining session handles or pane contents.
 const [openTabs, setOpenTabs] = createSignal<InspectorPane[]>([]);
 const tools = Object.keys(TITLES) as InspectorPane[];
-const icons = { changes: FileDiff, tasks: GalleryVerticalEnd, terminal: SquareTerminal, sidechat: MessageSquareText, browser: Globe, simulator: Smartphone };
+const icons = { files: Folder, changes: FileDiff, tasks: GalleryVerticalEnd, terminal: SquareTerminal, sidechat: MessageSquareText, browser: Globe, simulator: Smartphone };
 
 /** What the tabs count: a session's work, or (before one) the chosen folder's changes alone. */
 type PanelWork = Pick<ReturnType<typeof usePanelWork>, "agents" | "commands"> & { changes: () => { count: number; atLeast: boolean; added: number; removed: number } | undefined };
@@ -131,7 +132,6 @@ function PanelTabs(p: { handle?: SessionHandle; work?: PanelWork; reviewing?: bo
         setInspectorPane(id);
         setPrefs("panel", true);
     });
-    const openFiles = () => void import("./ReviewPane").then((m) => m.openFinder("files")).catch(reportError);
     const focusTab = () => queueMicrotask(() => document.querySelector<HTMLButtonElement>('.panel-tabs [aria-selected="true"]')?.focus());
     function close(id: InspectorPane) {
         const next = neighborTab(tabs(), id);
@@ -241,9 +241,6 @@ function PanelTabs(p: { handle?: SessionHandle; work?: PanelWork; reviewing?: bo
                     <Show when={behind()}>{(m) => <span class="rail-dot" data-tone={m().tone} title={m().text} />}</Show>
                 </button>
                 <Menu label="Add tab" open={menu()} anchor={() => add} onClose={() => setMenu(false)} placement="bottom" align="start" width={244}>
-                    <button class="menu-item" role="menuitem" onClick={() => { setMenu(false); openFiles(); }}>
-                        <Folder size={15} /><span class="menu-item-name">Files</span>
-                    </button>
                     <For each={tools.filter(offered)}>{(id) => (
                         <button class="menu-item" role="menuitem" aria-label={name(id)} title={name(id)} onClick={() => show(id)}>
                             <Label id={id} />
@@ -261,7 +258,7 @@ function PanelTabs(p: { handle?: SessionHandle; work?: PanelWork; reviewing?: bo
             </header>
             <Show when={picking()}>
                 {/* The keyboard follows the pick to its tab; the terminal takes it itself. */}
-                <PanelPicker show={(id) => (show(id), id !== "terminal" && focusTab())} files={openFiles} />
+                <PanelPicker show={(id) => (show(id), id !== "terminal" && focusTab())} />
             </Show>
         </>
     );
@@ -307,6 +304,9 @@ export function ProjectPanel() {
         <aside class="panel" aria-label="Project tools">
             <PanelTabs work={work} />
             <Switch>
+                <Match when={projectPane() === "files"}>
+                    <FilesPane />
+                </Match>
                 <Match when={projectPane() === "changes"}>
                     <ProjectChanges changes={changes()} retry={() => void refetch()} />
                 </Match>
@@ -350,7 +350,8 @@ export function RightPanel(p: { handle: SessionHandle }) {
                 <div class="insp-loading" aria-busy="true" hidden />
             </Show>
             <PanelTabs handle={p.handle} work={work} />
-            <Show when={title() && inspectorPane() !== "terminal"}>
+            <Show when={inspectorPane() === "files"}><FilesPane handle={p.handle} /></Show>
+            <Show when={title() && inspectorPane() !== "terminal" && inspectorPane() !== "files"}>
                 <div class="inspector-body insp-body" classList={{ "br-body": inspectorPane() === "browser" || inspectorPane() === "simulator" || inspectorPane() === "sidechat" }} role="tabpanel" aria-label={title() || undefined}>
                     {/* A pane is made when its tab is chosen: not when what's in it changes. */}
                     <Switch>

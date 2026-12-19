@@ -1,0 +1,147 @@
+.ft-panel {
+    overflow: hidden;
+    container-type: inline-size;
+}
+
+.ft-bar {
+    display: flex;
+    align-items: center;
+    gap: calc(4 * var(--sp));
+    padding: calc(5 * var(--sp)) calc(9 * var(--sp));
+    border-bottom: 1px solid var(--line);
+    color: var(--text-2);
+    font-size: calc(12 * var(--sp));
+}
+
+.ft-bar > span {
+    flex: 1;
+    min-width: 0;
+    padding-left: calc(4 * var(--sp));
+    text-align: left;
+    direction: rtl;
+}
+
+.ft-main {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+}
+
+.ft-main .fv-body {
+    min-width: 0;
+    background: var(--bg);
+}
+
+.ft-main .blank p {
+    margin: 0;
+}
+
+.ft-main .blank {
+    padding: calc(14 * var(--sp));
+    text-align: center;
+}
+
+.ft-bar button[aria-pressed="true"],
+.ft-entry[aria-current] {
+    color: var(--text);
+    background: var(--fill-2);
+}
+
+.ft-tree {
+    display: flex;
+    flex-direction: column;
+    width: clamp(145px, 32%, calc(245 * var(--sp)));
+    border-left: 1px solid var(--line);
+    font-size: calc(12.5 * var(--sp));
+}
+
+.ft-tree label {
+    display: flex;
+    align-items: center;
+    gap: calc(6 * var(--sp));
+    margin: calc(8 * var(--sp));
+    padding: 0 calc(7 * var(--sp));
+    color: var(--text-3);
+    background: var(--fill-1);
+    border-radius: var(--radius-s);
+}
+
+.ft-tree label:focus-within {
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.ft-tree input {
+    min-width: 0;
+    flex: 1;
+    height: calc(28 * var(--sp));
+    color: var(--text);
+    background: none;
+    border: none;
+    outline: none;
+}
+
+.ft-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 0 calc(6 * var(--sp)) calc(10 * var(--sp));
+}
+
+.ft-entry {
+    display: flex;
+    align-items: center;
+    gap: calc(5 * var(--sp));
+    width: 100%;
+    min-height: calc(27 * var(--sp));
+    padding: 0 calc(6 * var(--sp));
+    padding-left: calc((6 + 13 * var(--depth)) * var(--sp));
+    border-radius: var(--radius-s);
+    text-align: left;
+    color: var(--text-2);
+}
+
+.ft-entry svg {
+    flex: none;
+}
+
+.ft-entry:hover {
+    background-color: var(--fill-2);
+}
+
+.ft-note {
+    font-size: calc(12 * var(--sp));
+    padding: calc(8 * var(--sp));
+    color: var(--text-3);
+    overflow-wrap: anywhere;
+}
+
+.ft-note[role="alert"] {
+    color: var(--red);
+}
+
+.ft-editor {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    resize: none;
+    border: none;
+    outline: none;
+    padding: calc(10 * var(--sp));
+    font: calc(12 * var(--sp))/calc(20 * var(--sp)) var(--font-mono);
+    tab-size: 2;
+    color: var(--text);
+    background: var(--code-bg);
+}
+
+@container (max-width: 380px) {
+    .ft-main {
+        flex-direction: column-reverse;
+    }
+
+    .ft-tree {
+        border: 0;
+        border-bottom: 1px solid var(--line);
+        width: 100%;
+        height: 38%;
+    }
+}

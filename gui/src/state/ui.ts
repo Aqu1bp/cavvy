@@ -62,7 +62,7 @@ function carriedPane(): InspectorPane | "picker" {
         const was = sessionStorage.getItem(PANE_KEY);
         sessionStorage.removeItem(PANE_KEY);
         if (was === "agents" || was === "commands") return "tasks";
-        return was === "tasks" || was === "browser" || was === "simulator" ? was : "picker";
+        return was === "files" || was === "tasks" || was === "browser" || was === "simulator" ? was : "picker";
     } catch {
         return "picker";
     }

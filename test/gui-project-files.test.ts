@@ -3,7 +3,7 @@
 // folders, links out of it, traversal), in a git project and a plain folder.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "fs";
+import { mkdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
@@ -276,5 +276,48 @@ describe("previews", () => {
         expect(queryRegExp({ query: "need", wholeWord: true })!.test("needle")).toBe(false);
         expect(queryRegExp({ query: "Need", caseSensitive: true })!.test("need")).toBe(false);
         expect(queryRegExp({ query: "(", regex: true })).toBeUndefined();
+    });
+});
+
+describe("Files panel", () => {
+    test("Home edits only the inspected project and keeps line endings, signature and executable mode", async () => {
+        const cwd = realpathSync(tempDir("panel-project-"));
+        const target = { cwd, path: "run script" };
+        const path = join(cwd, target.path);
+        writeFileSync(path, "\ufeffone\r\ntwo\r\n", { mode: 0o755 });
+        await rejects(call("fs.document", target), "not_open");
+        await call("projects.inspect", { path: cwd, home: true });
+        const { version } = await call<{ version: string }>("fs.document", target);
+        expect(version).toBeTruthy();
+        await call("fs.save", { ...target, version, text: "one\nnew\n" });
+        expect(readFileSync(path, "utf8")).toBe("\ufeffone\r\nnew\r\n");
+        expect(statSync(path).mode & 0o111).toBe(0o111);
+        await rejects(call("fs.save", { ...target, version, text: "old tab" }), "conflict");
+        await call("projects.inspect", { path: plain, home: true });
+        await rejects(call("fs.save", { ...target, version, text: "wrong project" }), "not_open");
+        expect(readFileSync(path, "utf8")).toBe("\ufeffone\r\nnew\r\n");
+    });
+
+    test("session saves check the selected folder, current contents and file type", async () => {
+        const target = { cwd: repo, sessionId: repoId, path: "notes.txt" };
+        const path = join(repo, target.path);
+        writeFileSync(path, "first");
+        const { version } = await call<{ version: string }>("fs.document", target);
+        await call("fs.save", { ...target, version, text: "second" });
+        expect(readFileSync(path, "utf8")).toBe("second");
+        const current = await call<{ version: string }>("fs.document", target);
+        const save = { ...target, version: current.version, text: "third" };
+        writeFileSync(path, "someone else");
+        await rejects(call("fs.save", save), "conflict");
+        expect(readFileSync(path, "utf8")).toBe("someone else");
+        await rejects(call("fs.save", { ...save, cwd: plain }), "not_open");
+        await rejects(call("fs.save", { ...save, text: "a".repeat(MAX_VIEW_TEXT + 1) }), "invalid");
+        for (const path of ["leak.txt", "out-dir/secret.txt", "../secret.txt"]) {
+            await rejects(call("fs.document", { ...target, path }), "outside");
+            await rejects(call("fs.save", { ...save, path }), "outside");
+        }
+        for (const path of ["blob.bin", "big.txt", "dot.png"]) {
+            expect(await call("fs.document", { ...target, path })).not.toHaveProperty("version");
+        }
     });
 });

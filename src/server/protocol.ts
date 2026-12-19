@@ -2204,7 +2204,7 @@ export interface ProjectSearchResult {
  * comes whole up to a cap (`large` past it), an image as its bytes, anything else that isn't text as `binary`.
  */
 export type FileContent = { path: string; rel: string; size: number } & (
-    | { kind: "text"; text: string }
+    | { kind: "text"; text: string; version?: string }
     | { kind: "image"; mediaType: string; data: string }
     | { kind: "binary" }
     | { kind: "large" }
@@ -3114,7 +3114,7 @@ export interface Methods {
      * addresses and tab). Null when it had none. `id`: the session here that lends its browser, for a server's.
      */
     "projects.browserMove": { params: { sessionId: string; title?: string }; result: { state: BrowserState; id?: string } | null };
-    "projects.inspect": { params: { path: string }; result: ProjectInfo };
+    "projects.inspect": { params: { path: string; home?: boolean }; result: ProjectInfo };
     "projects.worktrees": { params: { path: string }; result: WorktreeInfo[] };
     /** `git worktree add -b`, with the repository's hooks off. */
     "projects.createWorktree": { params: CreateWorktreeParams; result: CreateWorktreeResult };
@@ -3159,6 +3159,9 @@ export interface Methods {
     "fs.search": { params: { sessionId?: string; cwd?: string; query: string; caseSensitive?: boolean; wholeWord?: boolean; regex?: boolean }; result: ProjectSearchResult };
     /** Stop this window's search under way, if any (`sessionId`: the session it was for, so it goes to that session's machine). */
     "fs.searchCancel": { params: { sessionId?: string }; result: null };
+    /** The Files tab works in the inspected project before a session, or the session's own folder. */
+    "fs.document": { params: { cwd: string; sessionId?: string; path: string }; result: FileContent };
+    "fs.save": { params: { cwd: string; sessionId?: string; path: string; version: string; text: string }; result: null };
     /** A file inside the session's folders, for the file viewer: refused ("outside") past them, links followed included. */
     "fs.read": { params: { sessionId?: string; cwd?: string; path: string }; result: FileContent };
     /** Uses the cwd's default provider unless given; an optional command name is checked before creating a session. */

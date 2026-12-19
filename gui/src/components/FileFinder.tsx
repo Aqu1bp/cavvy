@@ -9,9 +9,10 @@ import { batch, createEffect, createMemo, createRoot, createSignal, For, on, onC
 import { render } from "solid-js/web";
 import { CaseSensitive, ChevronRight, File, Folder, Regex, Search, WholeWord } from "lucide-solid";
 import type { ProjectSearchResult, SearchHit } from "@shared/protocol";
-import { app, homeOn, rpc, rpcFor } from "../state/app";
+import { app, handleFor, homeOn, rpc, rpcFor } from "../state/app";
 import { openInEditor } from "../state/actions";
-import { settingsTab } from "../state/ui";
+import { openPanelFile, projectKey } from "../state/file-panel";
+import { inspectorPane, settingsTab } from "../state/ui";
 import { actionOf } from "../state/keybindings";
 import { basename } from "../lib/format";
 import { dirOf, nameOf } from "../lib/inspector";
@@ -91,7 +92,7 @@ function Preview(p: { hit: SearchHit }) {
 function FileFinder() {
     const sessionId = () => app.activeId;
     const mode = () => finderOpen();
-    const title = () => !sessionId() ? "Add to chat" : mode() === "files" ? "Go to file" : "Search in project";
+    const title = () => mode() === "files" ? "Go to file" : "Search in project";
     const close = () => setFinderOpen(undefined);
     const [q, setQ] = createSignal("");
     // Before the first message, browse one folder at a time. A query searches the whole project.
@@ -161,7 +162,7 @@ function FileFinder() {
         const id = sessionId();
         if (!m || (!id && !app.homeCwd)) return;
         if (m === "files") {
-            const query = id ? withLine(raw.trim()).query : raw.trim();
+            const query = withLine(raw.trim()).query;
             const cwd = app.homeCwd!;
             if (!id) {
                 setPaths([]);
@@ -172,7 +173,7 @@ function FileFinder() {
             setBusy(true);
             // Typed quickly: asked once per pause. Empty: at once.
             wait = setTimeout(() => {
-                // Before the first message the project offers names for the draft, without reading files.
+                // Only names are needed until the user chooses a file.
                 const files = id
                     ? rpc.call("fs.files", { sessionId: id, query, limit: FILES })
                     : (query
@@ -221,7 +222,7 @@ function FileFinder() {
     /** The rows the keys go through, in order. */
     const rows = createMemo<Row[]>(() => {
         if (mode() === "files") {
-            const line = sessionId() ? withLine(q().trim()).line : undefined;
+            const line = withLine(q().trim()).line;
             return paths().slice(0, limit()).map((path) => ({ path, line }));
         }
         return (found()?.files ?? []).flatMap((f) => f.hits.map((hit) => ({ path: f.path, line: hit.line, hit })));
@@ -230,9 +231,13 @@ function FileFinder() {
         const r = rows()[i];
         const id = sessionId();
         if (!r) return;
-        if (id) return act(id, r, how);
-        if (r.path.endsWith("/") && how !== "chat") return go(r.path);
-        attach(r.path);
+        if (id && (how !== "view" || mode() === "search" || inspectorPane() !== "files")) return act(id, r, how);
+        if (how === "chat") return attach(r.path);
+        if (r.path.endsWith("/")) return go(r.path);
+        const cwd = id ? handleFor(id)?.view.state.cwd : app.homeCwd;
+        if (!cwd) return;
+        close();
+        openPanelFile(projectKey(cwd, id), { path: r.path, line: r.line });
     };
     const onKey = (e: KeyboardEvent) => {
         // ⌘P and ⌘⇧F go from one to the other while it's open (the window's keys don't reach past a dialog).
@@ -338,7 +343,7 @@ function FileFinder() {
                             </>
                         )}</For>
                     </nav>
-                    <button class="btn btn-sm" disabled={busy() || !!error()} onClick={() => attach(dir())}>Add this folder</button>
+                    <button class="btn btn-sm" disabled={busy() || !!error()} onClick={() => attach(dir())}>Add folder to chat</button>
                 </div>
             </Show>
             <div class="pal-list" ref={list} role="listbox" aria-label={mode() === "files" ? "Files" : "Results"}>
@@ -406,9 +411,12 @@ function FileFinder() {
                     </Show>
                     <span class="ff-keys" aria-hidden="true">
                         <Show when={sessionId()} fallback={
-                            <Show when={rows()[sel()]?.path.endsWith("/")} fallback={<span><kbd class="kbd">↵</kbd> Add to chat</span>}>
+                            <Show when={rows()[sel()]?.path.endsWith("/")} fallback={<>
+                                <span><kbd class="kbd">↵</kbd> Open</span>
+                                <span><span class="kbd-group"><kbd class="kbd">{mod}</kbd><kbd class="kbd">↵</kbd></span> Add to chat</span>
+                            </>}>
                                 <span><kbd class="kbd">↵</kbd> Open folder</span>
-                                <span><span class="kbd-group"><kbd class="kbd">{mod}</kbd><kbd class="kbd">↵</kbd></span> Add selected folder</span>
+                                <span><span class="kbd-group"><kbd class="kbd">{mod}</kbd><kbd class="kbd">↵</kbd></span> Add to chat</span>
                             </Show>
                         }>
                             <span><kbd class="kbd">↵</kbd> Open</span>

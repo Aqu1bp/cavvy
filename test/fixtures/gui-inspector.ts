@@ -115,8 +115,13 @@ test("panel tabs follow external selections, reuse tools, and close to a neighbo
     try {
         expect(names("tab")).toEqual([]);
         const choices = all(root).find((n) => n.props.class === "panel-choices insp-body")!;
-        expect(choices.children.map((row) => text(row).trim())).toEqual(["Changes app:toggleReview", "Browser", "Files app:goToFile", "Background tasks", "Terminal app:toggleTerminal"]);
-        choices.children[1]!.props.onClick();
+        expect(choices.children.map((row) => text(row).trim())).toEqual(["Changes app:toggleReview", "Browser", "Files", "Background tasks", "Terminal app:toggleTerminal"]);
+        choices.children[2]!.props.onClick();
+        expect(pane()).toBe("files");
+        expect(names("tab")).toEqual(["Files"]);
+        click("Add tab");
+        click("Browser");
+        click("Close Files tab");
         expect(names("tab")).toEqual(["Browser"]);
         click("Add tab");
         click("Background tasks, 1 running");

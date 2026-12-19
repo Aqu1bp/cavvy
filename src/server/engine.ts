@@ -172,7 +172,7 @@ import { Alarm, checkSnoozeUntil, dueWakes, forget, nextWake, woken, type Snooze
 import { WorkingIndex } from "./working";
 import { keepAwake } from "../agent/keep-awake";
 import { searchProject } from "./project-search";
-import { readProjectFile } from "./file-view";
+import { readProjectFile, saveProjectFile } from "./file-view";
 import { thumbOf } from "./tool-images";
 
 export interface EngineOptions {
@@ -303,6 +303,8 @@ async function lentTitle(title: string): Promise<string> {
 const GUEST_IDLE_MS = 30 * 60_000;
 
 export interface EngineClient {
+    /** The project this window inspected on Home, before opening a session. */
+    homeProject?: string;
     send(ev: ServerEvent): void;
     /** Sessions this client has open. */
     subs: Set<string>;
@@ -5898,8 +5900,11 @@ export class Engine {
                 if (project.server !== undefined) this.lentChanged(rt);
                 return { state: rt.browser.state(), ...(project.server !== undefined ? { id: rt.id } : {}) };
             }
-            case "projects.inspect":
-                return this.inspectProject(str(p.path, "path"), true);
+            case "projects.inspect": {
+                const info = this.inspectProject(str(p.path, "path"), true);
+                if (p.home === true) client.homeProject = info.exists ? info.path : undefined;
+                return info;
+            }
             case "git.sync": {
                 const cwd = this.gitFolder(p.cwd);
                 const info = await gitSyncInfo(cwd);
@@ -6021,6 +6026,19 @@ export class Engine {
                 this.fileSearches.get(client)?.abort();
                 this.fileSearches.delete(client);
                 return null;
+            case "fs.document":
+            case "fs.save": {
+                const cwd = resolve(str(p.cwd, "cwd"));
+                const root = p.sessionId === undefined ? client.homeProject : this.openScope(p).cwd;
+                if (cwd !== root) throw new RpcError("Reopen this project to access its files.", "not_open");
+                const path = str(p.path, "path");
+                if (isAbsolute(path) || path !== path.trim()) throw new RpcError("Invalid project path.", "invalid");
+                const abs = resolve(cwd, path);
+                if (!isInside(abs, cwd)) throw new RpcError("Choose a file in this project.", "outside");
+                if (method === "fs.document") return readProjectFile(abs, cwd, [cwd], true);
+                await saveProjectFile(abs, cwd, str(p.version, "version"), str(p.text, "text"));
+                return null;
+            }
             case "fs.read": {
                 const { cwd, roots } = this.openScope(p);
                 return readProjectFile(checkPathInput(p.path), cwd, roots);

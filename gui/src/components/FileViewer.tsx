@@ -33,7 +33,7 @@ const TAB = 4;
 const sizeText = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 /** The lines of a text file, drawn where they're in view; `line` (1-based) scrolled to and marked, each time `jump` changes. */
-function Lines(p: { text: string; path: string; line?: number; jump: number }) {
+export function Lines(p: { text: string; path: string; line?: number; jump: number }) {
     const lines = createMemo(() => {
         const all = p.text.split("\n");
         if (all.length > 1 && all[all.length - 1] === "") all.pop();
@@ -120,7 +120,7 @@ function Lines(p: { text: string; path: string; line?: number; jump: number }) {
 }
 
 /** An image file: shown fitted, a click opens it full size. */
-function ImageFile(p: { file: FileContent & { kind: "image" } }) {
+export function ImageFile(p: { file: FileContent & { kind: "image" } }) {
     const url = createMemo(() => {
         const u = URL.createObjectURL(new Blob([fromBase64(p.file.data) as BlobPart], { type: p.file.mediaType }));
         onCleanup(() => URL.revokeObjectURL(u));
