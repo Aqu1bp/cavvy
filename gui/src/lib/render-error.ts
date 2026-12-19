@@ -1,8 +1,9 @@
 import { redact } from "../../../src/util/redact";
+import { scrubPaths } from "../../../src/util/scrub";
 
 /** Shared redaction for fallback text, copied diagnostics, and console output. */
 export function safeRenderText(text: string): string {
-    return redact(text).replace(/\/(?:Users|home)\/[^/\s]+/g, "~").replace(/[A-Z]:\\Users\\[^\\\s]+/gi, "~");
+    return scrubPaths(redact(text));
 }
 
 export function renderDetails(error: unknown): string {

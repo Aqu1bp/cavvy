@@ -2,6 +2,7 @@
 import { machine as windowMachine } from "../lib/platform";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { Info, KeyRound, RotateCw } from "lucide-solid";
+import { creditLabel } from "@shared/plan-credits";
 import { planLimitKey, type UsageBucket, type UsageDays, type UsageSource, type UsageSummary, type UsageTotals } from "@shared/protocol";
 import { app, checkLimits, noModel, refreshLimits, rpc } from "../state/app";
 import { setSettingsTab } from "../state/ui";
@@ -16,6 +17,7 @@ import { ProviderIcon } from "./ui/ProviderIcon";
 const RANGES = [1, 7, 30, 90].map(v => ({ value: String(v), label: v === 1 ? "24h" : `${v}d` }));
 const VIEWS = [{ value: "cost", label: "Cost" }, { value: "tokens", label: "Tokens" }, { value: "limits", label: "Limits" }];
 const [days, setDays] = createSignal<UsageDays>(7);
+const lastSummary = new Map<UsageDays, UsageSummary>();
 
 /** How full a window's bar is: all of it at its limit, else its share. */
 const barShare = (w: { pct?: number; reached: boolean }) => (w.reached ? 100 : Math.max(0, Math.min(100, w.pct ?? 0)));
@@ -65,7 +67,7 @@ function PlanLimitsGroup() {
                                 <span>{planTitle(name(l.provider), l.accountId, l.provider).title}</span>
                                 <Show when={m!.reached}>
                                     <span class="tag plan-reached" data-tone={m!.usingCredits ? "amber" : "red"}>
-                                        {m!.usingCredits ? "Limit reached · using credits" : "Limit reached"}
+                                        Limit reached
                                         <Show when={liftsAt(m!)}>{(at) => <> · resets {at()}</>}</Show>
                                     </span>
                                 </Show>
@@ -78,6 +80,7 @@ function PlanLimitsGroup() {
                                     <span class="limit-asof">{m!.asOf}</span>
                                 </Show>
                             </div>
+                            <Show when={creditLabel(l)}>{(b) => <div class="row limit-row num">{b()}</div>}</Show>
                             <For each={m!.windows}>
                                 {(w, i) => (<>
                                     <Show when={windowRow(w).group && windowRow(w).group !== windowRow(m!.windows[i() - 1] ?? { label: "" }).group}>
@@ -319,37 +322,59 @@ function UsageTable(p: { data: UsageSummary; metric: Metric; by: string; hl: (s?
 }
 
 export function UsageView() {
-    const [data, setData] = createSignal<UsageSummary>();
+    const [data, setData] = createSignal<UsageSummary | undefined>(lastSummary.get(days()));
     const [view, setView] = createSignal("cost");
-    const [loading, setLoading] = createSignal(false);
-    const [error, setError] = createSignal("");
-    let seq = 0;
-    onCleanup(() => { seq++; });
-    const load = async (force = false) => {
-        const mine = ++seq;
-        setLoading(true); setError("");
+    const [loadingSummary, setLoadingSummary] = createSignal(false);
+    const [loadingLimits, setLoadingLimits] = createSignal(false);
+    const [summaryError, setSummaryError] = createSignal("");
+    const [limitsError, setLimitsError] = createSignal("");
+    let summarySeq = 0;
+    let limitsSeq = 0;
+    onCleanup(() => { summarySeq++; limitsSeq++; });
+    const loadSummary = async () => {
+        const mine = ++summarySeq;
+        const asked = days();
+        const cached = lastSummary.get(asked);
+        if (cached && data()?.days !== asked) setData(cached);
+        setLoadingSummary(true); setSummaryError("");
+        try {
+            const r = await rpc.call("usage.summary", { days: asked, first: true, brief: true });
+            if (mine !== summarySeq) return;
+            setData(r);
+            if (!r.waiting?.length) lastSummary.set(r.days, r);
+            // This computer's own so far: the servers' are added when they've answered. If that can't be asked
+            // for, what's shown stays, and says which weren't counted.
+            if (r.waiting?.length) {
+                const all = await rpc.call("usage.summary", { days: asked, rest: true, brief: true }).catch(() => ({ ...r, waiting: undefined, uncounted: [...(r.uncounted ?? []), ...r.waiting!] }));
+                if (mine !== summarySeq) return;
+                setData(all);
+                lastSummary.set(all.days, all);
+            }
+        } catch (e) { if (mine === summarySeq) setSummaryError(e instanceof Error ? e.message : String(e)); }
+        finally { if (mine === summarySeq) setLoadingSummary(false); }
+    };
+    const loadLimits = async (force = false) => {
+        const mine = ++limitsSeq;
+        setLoadingLimits(true); setLimitsError("");
         try {
             // Where the plans stand now: the CLIs are asked (the server skips what was just reported, unless Refresh asks), then shown.
-            if (view() === "limits") await checkLimits(undefined, undefined, force).then(refreshLimits);
-            else {
-                const asked = days();
-                const r = await rpc.call("usage.summary", { days: asked, first: true });
-                if (mine === seq) setData(r);
-                // This computer's own so far: the servers' are added when they've answered. If that can't be asked
-                // for, what's shown stays, and says which weren't counted.
-                if (mine === seq && r.waiting?.length) {
-                    const all = await rpc.call("usage.summary", { days: asked, rest: true }).catch(() => ({ ...r, waiting: undefined, uncounted: [...(r.uncounted ?? []), ...r.waiting!] }));
-                    if (mine === seq) setData(all);
-                }
-            }
-        } catch (e) { if (mine === seq) setError(e instanceof Error ? e.message : String(e)); }
-        finally { if (mine === seq) setLoading(false); }
+            await checkLimits(undefined, undefined, force).then(refreshLimits);
+        } catch (e) { if (mine === limitsSeq) setLimitsError(e instanceof Error ? e.message : String(e)); }
+        finally { if (mine === limitsSeq) setLoadingLimits(false); }
     };
-    createEffect(on([days, view], () => void load()));
+    const load = (force = false) => (view() === "limits" ? loadLimits(force) : loadSummary());
+    createEffect(on(days, () => { if (view() !== "limits") void loadSummary(); }));
+    createEffect(on(view, (v, prev) => {
+        if (v === "limits") void loadLimits(false);
+        else if (prev === "limits" && !loadingSummary() && (!data() || data()!.days !== days() || summaryError())) void loadSummary();
+        else if (v !== "limits" && summaryError() && !loadingSummary()) void loadSummary();
+    }));
     // Opened: the plans' limits (Limits, and By account's weekly figure) are asked for once, whichever view shows first.
     onMount(() => void checkLimits());
+    const loading = () => (view() === "limits" ? loadingLimits() : loadingSummary());
+    const error = () => (view() === "limits" ? limitsError() : summaryError());
     // Another range keeps the last one on screen, dimmed, until its own arrives: no flash, no jump.
-    const stale = () => loading() && data()?.days !== days();
+    const stale = () => loadingSummary() && data()?.days !== days();
     return <div class="usage" aria-busy={loading()} data-stale={stale() ? "" : undefined}>
         <div class="usage-bar">
             <Segmented label="Usage view" value={view()} options={VIEWS} onChange={setView} />

@@ -9,7 +9,7 @@ import { homedir } from "os";
 import { join } from "path";
 import { randomUUID } from "crypto";
 import { isolate, tempDir, FAKE } from "./helpers/isolate";
-import { claudeFolder, claudeSession, codexSession, snapshotTree, type FixtureTurn } from "./helpers/cli-stores";
+import { claudeFolder, claudeSession, codexSession, continueCodexSession, snapshotTree, type FixtureTurn } from "./helpers/cli-stores";
 
 const iso = isolate();
 const { listCliSessions, readCliTranscript, findCliSession } = await import("../src/server/cli-sessions");
@@ -542,6 +542,37 @@ describe("importing", () => {
             for (const [source, id] of [["claude-code", subClaude.id], ["codex", subCodex.id], ["codex", orphan.id]]) {
                 await expect(e.handle(c, "cliSessions.import", { cwd, source, id })).rejects.toMatchObject({ code: "not_found" });
             }
+        } finally {
+            await e.stop();
+        }
+    });
+
+    test("ones a program ran aren't offered, nor Codex Desktop's copies of Claude Code conversations until continued in Codex", async () => {
+        turnOn();
+        const terminal = claudeSession(CLAUDE, { cwd: real, turns: TURNS });
+        const desktop = claudeSession(CLAUDE, { cwd: real, turns: TURNS, entrypoint: "claude-desktop" });
+        // Run by a program: Cavvy (from another Cavvy home, or deleted before its runs were recorded), or an SDK app.
+        const program = claudeSession(CLAUDE, { cwd: real, turns: TURNS, entrypoint: "sdk-cli" });
+        const sdk = claudeSession(CLAUDE, { cwd: real, turns: TURNS, entrypoint: "sdk-ts" });
+        // A program's, but a Cavvy session holds it: listed as in Cavvy.
+        const held = claudeSession(CLAUDE, { cwd: real, turns: TURNS, entrypoint: "sdk-cli" });
+        const copy = codexSession(CODEX, { cwd: real, turns: CODEX_TURNS, originator: "Codex Desktop", imported: true });
+        // Past the first MB read, so the turn Codex ran is found across reads.
+        const big = { prompt: "go on", reply: "x".repeat(1_500_000) };
+        const continued = codexSession(CODEX, { cwd: real, turns: [...CODEX_TURNS, big], originator: "Codex Desktop", imported: true });
+        const s = Session.create(real);
+        s.push({ role: "user", content: [{ type: "text", text: "hello" }], meta: { kind: "prompt" } });
+        s.setBackendSession("claude-code", held.id, 1);
+        s.release();
+        const { e, c } = await engine();
+        try {
+            const ids = async () => ((await e.handle(c, "cliSessions.list", { cwd })) as CliSessionsList).sessions.map((x) => [x.id, x.cavvyId]).sort();
+            expect(await ids()).toEqual([[terminal.id, undefined], [desktop.id, undefined], [held.id, s.meta.id]].sort());
+            for (const [source, id] of [["claude-code", program.id], ["claude-code", sdk.id], ["codex", copy.id]]) {
+                await expect(e.handle(c, "cliSessions.import", { cwd, source, id })).rejects.toMatchObject({ code: "not_found" });
+            }
+            continueCodexSession(continued.file, real, { prompt: "and now?", reply: "Done." });
+            expect(await ids()).toEqual([[terminal.id, undefined], [desktop.id, undefined], [held.id, s.meta.id], [continued.id, undefined]].sort());
         } finally {
             await e.stop();
         }

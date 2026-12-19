@@ -4,18 +4,18 @@ import { batch, createSignal } from "solid-js";
 import { onAnother, adjacentSession, sidebarEntries, sidebarIds, SESSION_PAGE } from "../lib/session-order";
 import { sidebarOrder, unselect } from "./sidebar";
 import { sessionCount, sessionNames } from "../lib/rail-select";
-import type { ArchiveResult, CliSessionInfo, EditorInfo, EffortLevel, FollowUpMode, GitCommitHead, Interaction, InteractionResponse, PermissionModeId, ProviderInfo } from "@shared/protocol";
+import type { ArchiveResult, CliSessionInfo, EditorInfo, EffortLevel, FollowUpMode, GitCommitHead, Interaction, InteractionResponse, Methods, PermissionModeId, ProviderInfo } from "@shared/protocol";
 import { RpcError, type Rpc } from "../lib/rpc";
 import { UNDO_DELETE_MS } from "../lib/toasts";
 import { copyText, machine } from "../lib/platform";
 import { toWire, type Attachment } from "../lib/attachments";
-import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeCwdAfter, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshModels, refreshProjects, refreshProviders, refreshSessions, refreshSettings, reportError, requestTrust, rpc, serversUi, setApp, toast } from "./app";
+import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, setHomeDirect, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshModels, refreshProjects, refreshProviders, refreshSessions, refreshSettings, reportError, requestTrust, rpc, serversUi, setApp, toast } from "./app";
 import type { ReviewScope } from "./changes";
 import { refreshGitChanges } from "./changes";
-import { plural } from "../lib/format";
+import { basename, plural } from "../lib/format";
 import { keepSentImages } from "./images";
 import { prefs, setPrefs } from "./prefs";
-import { freeRail, railOpen, requestComposerFocus, setAgentFocus, setArchiveRequest, setContextCardOpen, setFolderPickerOpen, setAskSideChat, setInspectorPane, setMcpOpen, setModePickerOpen, setModelPickerOpen, setRailOpen, review, setReview, setRewindOpen, setSettingsTab, setTerminalMax, shellLayout, splitActions } from "./ui";
+import { focusOutOfPanel, freeRail, railOpen, requestComposerFocus, setAgentFocus, setArchiveRequest, setContextCardOpen, setFolderPickerOpen, setAskSideChat, setInspectorPane, setMcpOpen, setModePickerOpen, setModelPickerOpen, setRailOpen, review, setReview, setRewindOpen, setSettingsTab, setPanelFull, shellLayout, splitActions } from "./ui";
 import { clientAction, slashName } from "../lib/commands";
 import { forkAnchor } from "../lib/fork";
 import { backgroundOf, stopOutcome, stopTasks } from "../lib/background";
@@ -237,8 +237,7 @@ export async function fork(id: string, at?: { index: number; text: string; turn:
 /** Show a sub-agent's own view, or (with none) the session's lineage in the panel. */
 export function openAgents(agentId?: string) {
     if (agentId) return void agentReady(agentId).then(() => setAgentFocus(agentId));
-    setAgentFocus(undefined);
-    setPrefs("panel", true);
+    revealBackground();
 }
 
 /**
@@ -253,7 +252,7 @@ export function openWaiting(id: string) {
     if (shellLayout().inspector.mode !== "dock") setPrefs("panel", false);
     setSettingsTab(undefined);
     setAgentFocus(undefined);
-    setTerminalMax(false);
+    setPanelFull(false);
     setRailOpen(false);
     return activate(id);
 }
@@ -316,29 +315,31 @@ export async function exportSession(id: string) {
  * in the box); the toast offers to send it as a message, and `sent` runs if it is.
  * `accepted` identifies the receiving session, including one just created from Home.
  */
-export async function send(text: string, attachments: Attachment[] = [], opts: { literal?: boolean; /** What it does if a turn is running (default: the setting). */ followUp?: FollowUpMode; sent?: () => void; accepted?: (id: string) => void; to?: { id?: string; cwd?: string; at?: HomeAt }; throwErrors?: boolean } = {}): Promise<boolean | "command"> {
+export async function send(text: string, attachments: Attachment[] = [], opts: { literal?: boolean; /** What it does if a turn is running (default: the setting). */ followUp?: FollowUpMode; sent?: () => void; accepted?: (id: string) => void; to?: { id?: string; cwd?: string; at?: HomeAt; own?: boolean }; throwErrors?: boolean } = {}): Promise<boolean | "command"> {
     // Where it was typed, even if the user has moved on by the time the toast is clicked.
     let id = opts.to ? opts.to.id : app.activeId;
     const cwd = opts.to ? opts.to.cwd : app.homeCwd;
     // Home's machine as it is now: checked, made and trusted there, wherever the user goes meanwhile.
-    const at = opts.to ? opts.to.at : id ? undefined : homeAt();
+    // With the mode Home shows for its folder: the session starts in it.
+    const at = opts.to ? opts.to.at : id ? undefined : { ...homeAt(), mode: homeShownMode() };
+    // In a worktree of its own (Home's Branch choice), as it was when it was sent: once Home knows whether it can be.
+    let own = opts.to?.own;
     let created = false;
     // Still on that Home (the same folder on the same machine): the session made from it is shown.
     const stillHome = () => app.activeId === undefined && app.homeCwd === cwd && homeOn() === at?.there?.on;
-    // A side chat is shown only for this window's own sessions (SideChatPane): another machine's would work there
-    // unseen. The message stays in the box.
-    const away = awayMachine(id);
-    if (!opts.literal && away !== undefined && clientAction(text)?.action === "sidechat") {
-        toast(`Side chats aren't available on ${away || "this computer"}.`, "warn");
-        return false;
-    }
+    // The pages open on the new-session screen are the session's with its first message: before one the server takes
+    // as it is, so the agent finds them there; after one it may still refuse (a command, what's attached), which
+    // leaves Home as it was.
+    const plain = !attachments.length && !slashName(text);
+    const carry = (to: string) => created && cwd && handOver.pages?.(to, cwd, at?.there?.on);
     if (!opts.literal && text.startsWith("/") && clientCommand(id, text)) return "command";
     const unknown = (name: string) => {
-        const to = { id, cwd, at };
+        const to = { id, cwd, at, own };
         // The toast stays, with its action, until the send succeeds.
         toast(`Unknown command /${name}`, "warn", { label: "Send as message", run: async () => {
             // A failure is shown once, in this toast, with its retry.
             if (!(await send(text, attachments, { literal: true, to, throwErrors: true, accepted: opts.accepted }))) return false;
+            void carry(to.id!);
             if (created && stillHome()) setApp("activeId", to.id);
             opts.sent?.();
         } });
@@ -350,14 +351,17 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
                 toast("Choose a project folder first", "warn");
                 return false;
             }
+            if (!opts.to) own = asksOwnWorktree(cwd, at?.there?.on);
             // Check before creating a session, so a typo on Home doesn't start one.
             const command = opts.literal ? undefined : slashName(text);
             const home = at ?? {};
             if (command) await (home.there?.link ?? rpc).call("commands.list", { cwd, command });
-            const h = await createIn(cwd, home);
+            const h = await createIn(cwd, home, own ? { about: text } : undefined);
             if (!h) return false;
             id = h.id;
             created = true;
+            // The next session from Home is in a worktree of its own again, unless the folder is picked again.
+            if (own === false) setHomeDirect(undefined);
         }
         const images = attachments.flatMap((a) => (a.kind === "image" ? [a] : []));
         // Hashed while the message uploads: done long before the turn asks (and if not, it asks the server as before).
@@ -365,6 +369,7 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
         const wire = toWire(attachments);
         // To a fork still being made (it waits for it): if making it fails, the message goes back to where it was forked from.
         const forkOf = forkMakingOf(id);
+        if (plain) await carry(id);
         try {
             await rpc.call("session.send", { id, text, ...wire, literal: opts.literal || undefined, ...(opts.followUp ? { mode: opts.followUp } : {}) });
         } catch (e) {
@@ -374,6 +379,7 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
             return false;
         }
         opts.accepted?.(id);
+        if (!plain) void carry(id);
         // /btw from Home (the one client command that gets this far): asked in the new session's side chat, shown.
         if (created && !opts.literal && clientAction(text)) void openSideChat(id);
         // A final server refusal leaves the original Home composer and its draft in place.
@@ -397,17 +403,34 @@ function agentTrustReason(message: string): string {
     return message.replace(/\s*\(\/trust\)/, "");
 }
 
-async function createIn(cwd: string, at: HomeAt) {
+/**
+ * What the new-session screen of folder `cwd` on machine `on` hands the session its first message makes: its browser's
+ * pages, once it has one (BrowserPane). Done when they're there, or it has waited long enough for them.
+ */
+export const handOver: { pages?: (sessionId: string, cwd: string, on?: string) => Promise<unknown> } = {};
+
+async function createIn(cwd: string, at: HomeAt, own?: { about: string }) {
     const link = at.there?.link ?? rpc;
+    if (own) setHomeMaking(true);
     try {
-        return await createSession(cwd, at);
+        return await createSession(cwd, at, own);
     } catch (e) {
         if (e instanceof RpcError && e.code === "needs_trust") {
-            // The message stays in the input box; send it again once the folder is trusted.
-            requestTrust(cwd, requestComposerFocus, undefined, undefined, link, at.there?.on);
+            // The message stays in the input box; send it again once the folder is trusted (the one that needs it: the
+            // repository's main checkout, say, for the Git configuration a new worktree's checkout runs).
+            // Named (Git's configuration): only trusting it lets Git go on, so not offered to ignore, as activate() asks.
+            requestTrust(e.folder ?? cwd, requestComposerFocus, e.folder ? "agent" : undefined, e.folder ? agentTrustReason(e.message) : undefined, link, at.there?.on);
+            return undefined;
+        }
+        // The message stays in the box too: sent again, it goes to the folder itself if that's picked.
+        if (own && e instanceof RpcError && e.code === "worktree_failed") {
+            const key = homeKey(cwd, at.there?.on);
+            toast(e.message, "error", { label: `Work in ${basename(cwd)} instead`, run: () => void setHomeDirect(key) });
             return undefined;
         }
         throw e;
+    } finally {
+        if (own) setHomeMaking(false);
     }
 }
 
@@ -755,6 +778,17 @@ export async function archive(id: string, archived: boolean) {
             const away = awayMachine(id);
             if ((row && row.machine !== machine) || away !== undefined) return setArchived(id, archived, `Archived. Its worktree stays on ${(row ? row.machine : away) || "this computer"}.`);
             const title = row?.title ?? handleFor(id)?.view.state.title ?? "this session";
+            // Nothing in it to lose: removed with it, without asking. Anything changed since it was looked at: asked.
+            if (offer.unused && offer.removable) {
+                const r = await rpc.call("session.archive", { id, archived: true, removeWorktree: true, unused: true }).catch((e) => (e instanceof RpcError && e.code === "not_unused" ? undefined : (reportError(e), null)));
+                if (r === null) return false;
+                if (r?.archived) return archivedWithWorktree(id, r);
+                // Changed since: asked, with what's in it now.
+                const now = await rpc.call("session.archiveOffer", { id }).catch(() => offer);
+                if (!now.worktree) return setArchived(id, archived);
+                setArchiveRequest({ id, title, offer: now });
+                return;
+            }
             setArchiveRequest({ id, title, offer });
             return;
         }
@@ -762,7 +796,7 @@ export async function archive(id: string, archived: boolean) {
     return setArchived(id, archived);
 }
 
-/** Undo brings the session back, never a removed worktree. */
+/** Undo brings the session back. A worktree removed with nothing in it is made again as the session opens (the server's putBackWorktree); one removed with the user's go-ahead stays removed. */
 export async function setArchived(id: string, archived: boolean, said = "Session archived") {
     try {
         await rpc.call("session.archive", { id, archived });
@@ -807,11 +841,26 @@ export function archivedWithWorktree(id: string, r: Extract<ArchiveResult, { arc
 }
 
 /** The side panel's button and key. The diff reader is one of the panel's views: closing the panel closes it too. */
+export function openPanel() {
+    batch(() => {
+        setInspectorPane("picker");
+        setPrefs("panel", true);
+    });
+}
+
+export function collapsePanel() {
+    focusOutOfPanel();
+    batch(() => {
+        setPanelFull(false);
+        setReview(undefined);
+        splitActions.closeBesideReader?.();
+        setPrefs("panel", false);
+    });
+}
+
 export function togglePanel() {
-    if (review()) return batch(() => (setReview(undefined), setPrefs("panel", false)));
-    // Held open by the other session's diff reader (state/split.ts): closing it closes that too.
-    if (!prefs.panel && splitActions.closeBesideReader?.()) return;
-    setPrefs("panel", !prefs.panel);
+    if (shellLayout().inspector.open) collapsePanel();
+    else openPanel();
 }
 
 export function toggleSidebar() {
@@ -886,12 +935,12 @@ export function editorName(): string | undefined {
  * only what's inside its folders.
  */
 /** `gitToken`: a file a Git listing showed redacted (GitFileDiff.pathToken): the server opens it, `path` unused. `editor`: "finder" reveals it. */
-/** `cwd`: a folder open in Cavvy (a terminal's) the path is in, instead of a session's. */
-export async function openInEditor(path: string, line?: number, o: { col?: number; folder?: boolean; sessionId?: string; cwd?: string; gitToken?: string; editor?: string } = {}) {
+/** `cwd`: a folder open in Cavvy (a terminal's) the path is in, instead of a session's. `via`: who asks, when not the window's own connection. */
+export async function openInEditor(path: string, line?: number, o: { col?: number; folder?: boolean; sessionId?: string; cwd?: string; gitToken?: string; editor?: string; via?: (params: Methods["fs.open"]["params"]) => Promise<unknown> } = {}) {
     const sessionId = o.sessionId ?? app.activeId;
     if (!sessionId && !o.cwd) return;
     try {
-        await rpc.call("fs.open", { ...(o.cwd ? { cwd: o.cwd } : { sessionId }), ...(o.gitToken !== undefined ? { gitToken: o.gitToken } : { path }), line, col: o.col, folder: o.folder, ...(o.editor ? { editor: o.editor } : {}) });
+        await (o.via ?? ((params) => rpc.call("fs.open", params)))({ ...(o.cwd ? { cwd: o.cwd } : { sessionId }), ...(o.gitToken !== undefined ? { gitToken: o.gitToken } : { path }), line, col: o.col, folder: o.folder, ...(o.editor ? { editor: o.editor } : {}) });
     } catch (e) {
         const code = e instanceof RpcError ? e.code : undefined;
         if (code === "no_editor" || code === "not_installed")

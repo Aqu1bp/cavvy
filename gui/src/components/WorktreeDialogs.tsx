@@ -11,7 +11,7 @@ import { RpcError } from "../lib/rpc";
 import { tildify } from "../lib/format";
 import { draftedBy } from "../lib/model-name";
 import { asksForSetup, setupNote, setupTabLabel } from "../lib/setup";
-import { app, homeDraftKey, homeOn, reportError, rpcFor, toast, trustRequest } from "../state/app";
+import { app, homeDraftKey, homeKey, homeOn, reportError, rpcFor, setHomeDirect, toast, trustRequest } from "../state/app";
 import { composerStorage } from "../lib/drafts";
 import { chooseFolder, openProject } from "../state/actions";
 import { requestComposerFocus, setFolderPickerOpen, setupObscured, terminalActions } from "../state/ui";
@@ -176,6 +176,8 @@ export function NewWorktreeDialog(p: { request: NewWorktreeRequest; onClose: () 
             // Home went to another machine meanwhile (a session opened from the palette): the path isn't that one's.
             if (homeOn() === on) {
                 await openProject(made.path, true);
+                // Made to work in: the next chat goes there as it is, not to a worktree of its own from it.
+                if (app.homeCwd === made.path && homeOn() === on) setHomeDirect(homeKey(made.path, on));
                 requestComposerFocus();
             }
             // Not opened: says the setup script didn't run.

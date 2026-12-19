@@ -21,6 +21,7 @@ class ServerSocket extends Socket {
         else if (method === "settings.get") reply({});
         else if (method === "projects.recent") release = () => reply([{ path: "/project" }]);
         else if (method === "keybindings.get") reply({ bindings: [] });
+        else if (method === "sessions.lists") reply({ sessions: [], archived: [], seq: 0 });
         else reply([]);
     }
 }

@@ -87,6 +87,28 @@ test("find counts a plan's card by its title, not the faded glimpse under it", (
     expect(result.exitCode, result.stderr.toString()).toBe(0);
 });
 
+test("find counts a wake's text only where it's drawn: the quiet line over its turn's work or reply", () => {
+    const result = Bun.spawnSync([process.execPath, "--no-env-file", "-e", String.raw`
+        import { expect, mock } from "bun:test";
+        mock.module("./src/components/blocks/Activity", () => ({ cardOf: () => undefined }));
+        const { findParts } = await import("./src/lib/find");
+        const reply = { t: "text", id: "r", text: "CI passed." };
+        const thought = { t: "thinking", id: "th", text: "Checking the run.", durationMs: 2000 };
+        const turn = (prompt, blocks) => ({ id: "turn", status: "done", prompt, blocks });
+        const wake = { text: "PR #12: checks passed", wake: true };
+        // A reply alone: the wake's quiet line is over it.
+        expect(findParts(turn(wake, [reply])).map((p) => p.part)).toEqual(["prompt", "r"]);
+        // Nothing drawn (stopped by a limit before anything came): no line for it either.
+        expect(findParts(turn(wake, [])).map((p) => p.part)).toEqual([]);
+        // With a step, it's the work log's first line (opened by a match there).
+        expect(findParts(turn(wake, [thought, reply])).map((p) => p.part)).toEqual(["prompt", "r"]);
+        // Another session's message and the user's own prompt are drawn as themselves.
+        expect(findParts(turn({ ...wake, from: { id: "s", title: "Other" } }, [reply])).map((p) => p.part)).toEqual(["prompt", "r"]);
+        expect(findParts(turn({ text: "fix it" }, [reply])).map((p) => p.part)).toEqual(["prompt", "r"]);
+    `], { cwd: resolve(import.meta.dir, "../gui"), stdout: "pipe", stderr: "pipe" });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+});
+
 test("find counts the same call made again in a row once, as its one counted row reads", () => {
     const result = Bun.spawnSync([process.execPath, "--no-env-file", "-e", String.raw`
         import { expect, mock } from "bun:test";

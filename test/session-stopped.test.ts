@@ -1,7 +1,7 @@
 // A session whose last turn didn't finish (stopped, or cut off when Cavvy quit or died while it worked) is listed as
 // stopped, not done: the sidebar says "Stopped" where it would say "Done" (gui/src/components/Sidebar.tsx RowEnd).
 import { afterAll, expect, test } from "bun:test";
-import { appendFileSync, realpathSync } from "fs";
+import { appendFileSync, readFileSync, realpathSync } from "fs";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
@@ -23,6 +23,18 @@ function session(...messages: never[]) {
     const s = Session.create(cwd);
     for (const m of messages) s.push(m);
     return s;
+}
+/** True where it's listed as stopped. Else what was found, for the failure to show: whether it was listed at all, as what, and what its file ends with. */
+function stopped(s: InstanceType<typeof Session>) {
+    const l = listed(s.meta.id);
+    if (l?.stopped === true) return true;
+    let fileEnds: string | undefined;
+    try {
+        fileEnds = readFileSync(s.path, "utf-8").trimEnd().split("\n").at(-1);
+    } catch (e) {
+        fileEnds = `unreadable: ${(e as Error).message}`;
+    }
+    return { listed: !!l, stopped: l?.stopped, messages: l?.messages, fileEnds };
 }
 
 test("a reply ends it: done", () => {
@@ -49,11 +61,11 @@ test("stopped, before or during its tools: stopped", () => {
 
 test("cut off (the server died mid-turn, nothing written after): stopped", () => {
     // Before a reply.
-    expect(listed(session(prompt("hangforever")).meta.id)?.stopped).toBe(true);
+    expect(stopped(session(prompt("hangforever")))).toBe(true);
     // Tools called, none answered.
-    expect(listed(session(prompt("hi"), calling).meta.id)?.stopped).toBe(true);
+    expect(stopped(session(prompt("hi"), calling))).toBe(true);
     // Tools answered, the next reply never came.
-    expect(listed(session(prompt("hi"), reply("Sure."), prompt("more"), calling, results).meta.id)?.stopped).toBe(true);
+    expect(stopped(session(prompt("hi"), reply("Sure."), prompt("more"), calling, results))).toBe(true);
 });
 
 test("a later turn that finished: done again; and a session read again from where it was, as it grows", () => {

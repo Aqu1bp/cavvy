@@ -44,5 +44,5 @@ real Chromium page in the window, which you use directly and the agent drives to
 `bench.ts` (memory and CPU while idle, browsing, with the pane open, under three sessions at once, and with busy
 pages in unseen tabs), `bench-startup.ts` (launch to a usable composer) and `bench-ux.ts` (a person's clicks and keys
 to the frame that shows the result) run the app against the demo, in a data folder of their own. Each takes
-`--app <packaged executable>` to measure a build. Results go to `bench-results/` (not kept in the repo); `PERF.md` has
+`--app <packaged executable>` to measure a build. Results go to `bench-results/` (`bench.ts`: `bench-<label>.json` in this folder, or `--out <dir>`), not kept in the repo; `PERF.md` has
 the numbers from the move to Electron.

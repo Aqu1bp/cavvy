@@ -170,6 +170,15 @@ export function transcriptCompactRequest(transcript: string, extra?: string): Us
     return { ...req, content: [{ type: "text", text: intro }, ...req.content] };
 }
 
+/**
+ * A compaction's summary as people read it: empty when there's none to show. A CLI that compacts by itself returns no
+ * summary; sessions saved before that was recorded as "" hold a placeholder ("Claude Code compacted its own context.").
+ */
+export function shownCompactSummary(summary: string | undefined): string {
+    const s = (summary ?? "").trim();
+    return /^.+ compacted its own context\.$/.test(s) ? "" : s;
+}
+
 /** The message that replaces history after compaction. */
 export function summaryMessage(summary: string, continuing: boolean, state?: NonNullable<UserMessage["meta"]>["compactedState"]): UserMessage {
     // Own a redacted snapshot: later tool updates must not change this rewind boundary.

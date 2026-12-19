@@ -20,6 +20,7 @@ import { cardArrived } from "../lib/terminal-keys";
 import { DiffView } from "./blocks/DiffView";
 import { Markdown } from "./blocks/Markdown";
 import { keysHere, usePane } from "../state/split";
+import { useComposerBox } from "../lib/card-answer";
 
 const typing = () => typingIn(document.activeElement as HTMLElement | null);
 
@@ -156,7 +157,9 @@ export function Key(p: { k: string }) {
 }
 
 function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
-    const [feedback, setFeedback] = createSignal<string | undefined>();
+    // What to do instead is typed in the message box (lib/card-answer.ts): a Deny then goes with it.
+    const box = useComposerBox();
+    const noted = () => Boolean(box?.text().trim());
     /** Who runs the sub-agent asking, as its row in the sub-agent card says; not known without its run. */
     const askerProvider = () => {
         const h = handleFor(p.sessionId);
@@ -166,12 +169,20 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
     // Its task, without the model's id after it ("(anthropic:claude-…)"): its mark says whose it is.
     const asker = () => p.it.agentLabel?.replace(/ \([^()\s]+:[^()\s]+\)$/, "");
     const [busy, setBusy] = createSignal(false);
-    const answer = async (choice: PermissionInteraction["options"][number]["id"]) => {
-        if (busy()) return;
+    const answer = async (choice: PermissionInteraction["options"][number]["id"], feedback?: string): Promise<boolean> => {
+        if (busy()) return false;
         setBusy(true);
         // Answered, the card goes away; if the answer didn't go through, it can be given again.
-        if (!(await respond(p.sessionId, p.it.id, { kind: "permission", choice, feedback: choice === "no" ? feedback() : undefined }))) setBusy(false);
+        const ok = await respond(p.sessionId, p.it.id, { kind: "permission", choice, feedback: choice === "no" ? feedback : undefined });
+        if (!ok) setBusy(false);
+        return ok;
     };
+    /** Deny: with what's in the box, which then goes as what to do instead (and the box is cleared). */
+    const deny = () => (box && noted() ? box.send() : answer("no"));
+    onMount(() => {
+        if (!box) return;
+        onCleanup(box.offer({ id: p.it.id, placeholder: "Tell it what to do instead…", send: "Deny, with this", attach: false, answer: (text) => answer("no", text || undefined) }));
+    });
     const choices = () => approvalChoices(p.it.options);
     const question = () => approvalQuestion(p.it);
     useKeys((k) => {
@@ -191,12 +202,9 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
             class={`btn ${c.o.id === "yes" ? "btn-primary" : c.o.id === "no" ? "btn-danger" : ""}`}
             disabled={busy()}
             title={c.o.label.replaceAll("`", "")}
-            onClick={() => {
-                if (c.o.id === "no" && feedback() === undefined) setFeedback("");
-                else void answer(c.o.id);
-            }}
+            onClick={() => void (c.o.id === "no" ? deny() : answer(c.o.id))}
         >
-            <FitLabel text={c.o.id === "no" && feedback() !== undefined ? "Deny" : c.o.short ?? c.o.label} />
+            <FitLabel text={c.o.short ?? c.o.label} />
             <Key k={c.o.id === "no" ? "Esc" : String(c.key)} />
         </button>
     );
@@ -293,27 +301,6 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
             </Show>
             <Show when={!p.it.dangerous && p.it.reason && p.it.toolName !== "Bash" && p.it.toolName !== "Monitor"}>
                 <p class="dock-line selectable">{p.it.reason}</p>
-            </Show>
-            <Show when={feedback() !== undefined}>
-                <textarea
-                    class="input dock-input"
-                    rows={1}
-                    placeholder="Tell it what to do instead (optional), then press Enter"
-                    aria-label="What to do instead"
-                    value={feedback()}
-                    onInput={(e) => setFeedback(e.currentTarget.value)}
-                    onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.shiftKey) {
-                            e.preventDefault();
-                            void answer("no");
-                        } else if (e.key === "Escape") {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            setFeedback(undefined);
-                        }
-                    }}
-                    ref={(el) => requestAnimationFrame(() => el.focus())}
-                />
             </Show>
             <div class="dock-actions">
                 <For each={choices().row}>{Choice}</For>
@@ -419,9 +406,17 @@ function SecretCard(p: { sessionId: string; it: SecretInteraction }) {
 }
 
 function PlanCard(p: { sessionId: string; it: PlanInteraction }) {
-    const [feedback, setFeedback] = createSignal<string | undefined>();
+    // What should change is typed in the message box (lib/card-answer.ts): Keep planning then sends it.
+    const box = useComposerBox();
+    const noted = () => Boolean(box?.text().trim());
     const approve = (mode: "acceptEdits" | "default" | "auto") => respond(p.sessionId, p.it.id, { kind: "plan", approved: true, mode });
-    const reject = () => respond(p.sessionId, p.it.id, { kind: "plan", approved: false, feedback: feedback()?.trim() || undefined });
+    const reject = (feedback?: string) => respond(p.sessionId, p.it.id, { kind: "plan", approved: false, feedback: feedback?.trim() || undefined });
+    /** Keep planning: with what's in the box as what should change (and the box is cleared). */
+    const keepPlanning = () => (box && noted() ? box.send() : reject());
+    onMount(() => {
+        if (!box) return;
+        onCleanup(box.offer({ id: p.it.id, placeholder: "What should change in the plan?", send: "Send feedback", attach: false, answer: (text) => reject(text) }));
+    });
     let body: HTMLDivElement | undefined;
     // The plan's first heading is its title, over the rest.
     const planParts = () => {
@@ -438,7 +433,9 @@ function PlanCard(p: { sessionId: string; it: PlanInteraction }) {
         if (k === "1") return void approve("acceptEdits"), true;
         if (k === "2") return void approve("default"), true;
         if (k === "3") return void approve("auto"), true;
-        if (k === "4" || k === "Escape") return setFeedback((f) => f ?? ""), true;
+        if (k === "4") return void keepPlanning(), true;
+        // Not a way to reject it by mistake: to the box, to say what should change.
+        if (k === "Escape") return box?.focus(), true;
         if (k === "5") return worktree(), true;
         if (k === "6") return save(), true;
         return false;
@@ -450,28 +447,6 @@ function PlanCard(p: { sessionId: string; it: PlanInteraction }) {
                 <Show when={planParts().title}>{(t) => <h4 class="dock-plan-title">{t()}</h4>}</Show>
                 <Markdown text={planParts().body} />
             </div>
-            <Show when={feedback() !== undefined}>
-                <textarea
-                    class="input dock-input"
-                    rows={1}
-                    placeholder="What should change? Enter sends, Esc cancels"
-                    aria-label="What should change in the plan"
-                    value={feedback()}
-                    onInput={(e) => setFeedback(e.currentTarget.value)}
-                    onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.shiftKey) {
-                            e.preventDefault();
-                            void reject();
-                        } else if (e.key === "Escape") {
-                            // Like the permission card's: closes the field, without stopping the turn.
-                            e.preventDefault();
-                            e.stopPropagation();
-                            setFeedback(undefined);
-                        }
-                    }}
-                    ref={(el) => requestAnimationFrame(() => el.focus())}
-                />
-            </Show>
             <div class="dock-actions">
                 <button class="btn btn-primary" onClick={() => void approve("acceptEdits")}>
                     <span class="dock-btn-label">Approve, auto-accept edits</span>
@@ -485,8 +460,8 @@ function PlanCard(p: { sessionId: string; it: PlanInteraction }) {
                     <span class="dock-btn-label">Auto mode</span>
                     <Key k="3" />
                 </button>
-                <button class="btn" onClick={() => (feedback() === undefined ? setFeedback("") : void reject())}>
-                    <span class="dock-btn-label">{feedback() === undefined ? "Keep planning" : "Send feedback"}</span>
+                <button class="btn" onClick={() => void keepPlanning()}>
+                    <span class="dock-btn-label">{noted() ? "Send feedback" : "Keep planning"}</span>
                     <Key k="4" />
                 </button>
                 <span class="grow" />

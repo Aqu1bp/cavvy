@@ -26,7 +26,8 @@ class ServerSocket extends Socket {
         const { id, method, params } = JSON.parse(raw);
         const reply = (result: unknown) => queueMicrotask(() => this.message({ id, result }));
         if (method === "hello" || method === "settings.get") reply({});
-        else if (["sessions.list", "projects.recent", "providers.list", "models.list"].includes(method)) reply([]);
+        else if (method === "sessions.lists") reply({ sessions: [], archived: [], seq: 0 });
+        else if (["projects.recent", "providers.list", "models.list"].includes(method)) reply([]);
         else if (method === "session.open") reply(structuredClone(snapshot));
         else if (method === "session.gitChanges") {
             asked.push(params);

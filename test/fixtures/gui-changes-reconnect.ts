@@ -35,7 +35,9 @@ class ServerSocket extends Socket {
         if (method === "hello") {
             if (reconnecting) releaseHello = () => reply({});
             else reply({});
-        } else if (["sessions.list", "projects.recent", "providers.list", "models.list"].includes(method)) {
+        } else if (method === "sessions.lists") {
+            reply({ sessions: [], archived: [], seq: 0 });
+        } else if (["projects.recent", "providers.list", "models.list"].includes(method)) {
             // Leave the first bootstrap unfinished while a session is already open.
             if (method === "providers.list" && interruptedBootstrap && !reconnecting) return;
             reply([]);

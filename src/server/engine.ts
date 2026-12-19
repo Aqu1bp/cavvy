@@ -14,11 +14,11 @@ import type { ServerSetup } from "../tools/server-tools";
 import { findRecipe, signInRecipes } from "../agent/sign-in-recipes";
 import { ACCOUNT_PROVIDERS, account, accountProvider, cliAccounts, accountSharingWarning, addAccount, defaultAccount, holdLogin, listAccounts, removeAccount, renameAccount, setDefaultAccount, registerAccountRoots, validAccountId } from "../providers/accounts";
 import { loginCommand } from "../backends/account-login";
-import { redactedError } from "./git-handles";
+import { GitHandles, redactedError } from "./git-handles";
 import { sessionWorktree } from "./session-worktrees";
 import { gitBranches, gitCreateBranch, gitFetch, gitPull, gitSwitch, gitSyncInfo, worktreeTop } from "./git-sync";
 import { gitPrWorktree, gitPullRequests } from "./git-pr";
-import { planLimitKey, type AccountInfo, type BackgroundTaskInfo, type GitBranchNameInfo, type OthersIn, type TurnOther } from "./protocol";
+import { planLimitKey, type AccountInfo, type BackgroundTaskInfo, type GitBranchNameInfo, type OthersIn, type StartTaskResult, type SuggestedBy, type SuggestionAction, type TurnOther } from "./protocol";
 import { endedText } from "../agent/background";
 import { FileHistory } from "../agent/checkpoints";
 import { limitAccountLabel, mergeLimits, type MergeHow } from "../backends/limits";
@@ -29,14 +29,15 @@ import { RpcError } from "./rpc-error";
 export { RpcError };
 import { randomUUID } from "crypto";
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "fs";
+import { lstat, readdir, realpath, stat } from "fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { homedir, hostname, userInfo } from "os";
 import { APP_TITLE, APP_VERSION, cavvyHome, paths } from "../config/paths";
 import { LEGACY } from "../config/legacy";
-import { JsonFileError, loadedUnreadable, loadScope, loadScopeChecked, loadSettings, readJson, readJsonCached, updateSettings, worktreeSettings, writeJson, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
-import { forgetTrustInside, isTrusted, projectConfigSummary, trustedByUser, trustFolder, trustForSession } from "../config/trust";
-import { fireHooks } from "../agent/hooks";
-import { findSessionAnywhere, heldSessionFolders, listAllSessions, Session, SessionInUseError, sessionFolder, sessionHolder, newSessionId, type Line } from "../agent/session";
+import { JsonFileError, loadedUnreadable, loadScope, loadScopeChecked, loadSettings, readJson, readJsonCached, settingsPath, unreadableSettings, updateSettings, worktreeSettings, writeJson, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
+import { forgetTrustInside, isTrusted, projectConfigSummary, trustedByUser, trustFolder, trustForSession, trustIsOwn, trustUntilExit } from "../config/trust";
+import { fireHooks, hooksFor } from "../agent/hooks";
+import { findSessionAnywhere, heldSessionFolders, listAllSessions, Session, SessionInUseError, sessionFolder, sessionHolder, sessionLabel, newSessionId, type Line } from "../agent/session";
 import { forkSessionSoon, forkTitle, readForkSource } from "../agent/fork";
 import { isFollowUp } from "../agent/queue-store";
 import { loadCustomCommands, pluginCommandFor, type CustomCommand } from "../commands/custom";
@@ -45,7 +46,7 @@ import { McpManager, SignInReplaced } from "../mcp/manager";
 import { deliverCallback } from "../mcp/oauth";
 import { APP_NAME } from "../config/name";
 import { approvalMeaning, McpApprovalError, visible } from "../mcp/approval";
-import { defaultMode, lendingMode, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
+import { defaultMode, lendingMode, modeAllowed, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
 import { cachedListings, clientFor, defaultModelFrom, forgetClient, listAllModels, resolveModelInfo, smallModelFor, type ProviderListing } from "../providers/models";
 import { clearModelSettings, type ModelSetting } from "../providers/model-refs";
@@ -64,18 +65,21 @@ import { forgetCachedKeys, getKey, removeKey, setKey } from "../auth/credentials
 import { detectKeyProvider, validateKey } from "../auth/detect";
 import { FileIndex } from "../ui/mentions";
 import { gitRoot, gitBranch } from "../util/git";
-import { createWorktreeWithHooks, currentBase, ignoredWaiting, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, planRemoval, runRemoval, suggestBranch, unpushedReason, type Removal } from "./worktrees";
+import { createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
 import { defaultPlanPath, implementPrompt, planTitle, slugify, writePlanFile } from "./plans";
-import { billingOf, parseRunRequest, startRun, type RunHost, type RunRecord } from "./runs";
-import { readRegular } from "./git-changes";
+import { billingOf, parseRunRequest, sessionWorktreeName, startRun, type RunHost, type RunRecord } from "./runs";
+import { gitChanges, readRegular, replyLines } from "./git-changes";
 import { agentsByWorktree } from "./worktree-agents";
 import { holderOf } from "../agent/turn-places";
+import { madeWorktrees, type MadeWorktree } from "../agent/worktree-owners";
 import { checkPathInput, confinePath, defaultDetectEnv, opensAsProject, opensInside, detectEditor, editorArgv, editorById, EDITOR_IDS, EDITORS, MAX_COL, MAX_LINE, position, takesLines, type DetectEnv } from "./editors";
 import { childEnv, pathSettling } from "../util/env";
 import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage } from "../util/files";
-import { maskKey, redact } from "../util/redact";
+import { maskKey, redact, redactPrefix } from "../util/redact";
+import { errorProblem, type Problem } from "../util/problems";
+import { whole } from "../util/scrub";
 import { searchResources } from "../mcp/mentions";
-import { cleanTitle, modelSummary, promptTitle, Runtime } from "./runtime";
+import { cleanTitle, lentProfile, modelSummary, promptTitle, Runtime } from "./runtime";
 import { LENDABLE, lendKind, setLent, type Lendable } from "../tools/lent";
 import { browserToLend, macBrowserGoneMessage, OWN_BROWSER_TOOLS } from "../tools/browser-tools";
 import { OWN_SIMULATOR_TOOLS, simulatorsToLend } from "../tools/simulator-tools";
@@ -83,16 +87,18 @@ import { onDesktopHostChange } from "../browser/host";
 import { SocksForward, type BrowserProxy } from "../servers/socks";
 import { isReadOnly, type ToolResult } from "../tools/types";
 import type { LentCall, LentResult } from "../servers/watch";
-import { peerOps, type PeerHost } from "./session-peers";
-import { checkMessage, narrowerMode, PeerError, type FarPeers } from "../agent/peers";
+import { askedModel, peerOps, type PeerHost } from "./session-peers";
+import type { TurnEndReason } from "../agent/agent";
+import { knownOf, quotedTitle, SUGGEST_LIMITS, taskSlug, type KnownSuggestion } from "../agent/suggestions";
+import { checkMessage, narrowerMode, PeerError, projectOf, type FarPeers } from "../agent/peers";
 import { findMatch } from "../permissions/rules";
-import { getServer, listServers, requireServer } from "../servers/store";
+import { getServer, listServers, requireServer, SERVER_NAME } from "../servers/store";
 import type { WakeMemory } from "../agent/wakes";
 import { forkUiLogSoon, readSegments, readUiLogSoon, type UiLog } from "./history";
-import { CLI_SOURCES, findCliSession, listCliSessions, readCliTranscript, validCliId, type CliSource } from "./cli-sessions";
+import { CLI_SOURCES, findCliSession, listCliSessions, readCliTranscript, validCliId, type CliOrigin, type CliSource } from "./cli-sessions";
 import { cavvyLinks, importModel, keepCliLinks, keepSideChatLinks, linkKey, writeImportedSession, type CavvyLinks } from "./cli-import";
 import { CODEX_CLIENT_NAME } from "../backends/codex";
-import { checkId, claimForDelete, listTrash, locateSession, purgeTrash, restoreSession, trashSession, type SessionFlags } from "./session-delete";
+import { checkId, claimForDelete, listTrash, locateSession, purgeTrash, removeUnsavedSession, restoreSession, trashSession, type SessionFlags } from "./session-delete";
 import { searchSessions, warmSearch } from "./search";
 import { usageDays, usageSummary } from "./usage";
 import { askMachines, USAGE_GRACE_MS, withMachines, type Asked } from "./usage-machines";
@@ -156,6 +162,8 @@ import { isAgentBackend } from "../backends/types";
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED } from "./git-generate";
 import { attachmentsDir, checkFiles, checkMedia, fileSaver, toWire, validImage } from "./attachments";
 import { sideChatCut, sideChatDir, sideChatsDir } from "../agent/side-chat";
+import { BrowserSession } from "../browser/session";
+import { PermissionChecker } from "../permissions/checker";
 import { BrowserError } from "../browser/page";
 import { SimulatorError } from "../simulator/simctl";
 import { simulatorOutlook } from "../simulator/session";
@@ -165,7 +173,7 @@ import { Alarm, checkSnoozeUntil, dueWakes, forget, nextWake, woken, type Snooze
 import { WorkingIndex } from "./working";
 import { keepAwake } from "../agent/keep-awake";
 import { searchProject } from "./project-search";
-import { readProjectFile } from "./file-view";
+import { readProjectFile, saveProjectFile } from "./file-view";
 import { thumbOf } from "./tool-images";
 
 export interface EngineOptions {
@@ -183,14 +191,20 @@ export interface EngineOptions {
     listModels?: typeof listAllModels;
     /** How long a session no window shows waits to be closed once it has nothing to do (tests shorten it). */
     unloadAfterMs?: number;
+    /** For tests: TASK_VERDICT_MAX_MS. */
+    taskVerdictMaxMs?: number;
     /** For tests: GUEST_IDLE_MS. */
     guestIdleMs?: number;
     /** For tests: SIDE_CHAT_UNDO_MS. */
     sideChatUndoMs?: number;
+    /** For tests: SIDE_CHAT_KEEP_MS. */
+    sideChatKeepMs?: number;
     /** How long a window that went away has to come back to its terminals before they're stopped (tests shorten it). */
     terminalGraceMs?: number;
     /** The server's log (stderr), for details the GUI isn't shown. */
     log?: (message: string) => void;
+    /** Something of Cavvy's own went wrong: kept in the problems log (src/util/problems.ts). */
+    problem?: (problem: Problem) => void;
     /** Where to look for editors (tests point it at fake launchers). */
     editorEnv?: () => DetectEnv;
     /** Starts an editor (tests record the argv instead). */
@@ -212,15 +226,20 @@ export interface EngineOptions {
 
 /**
  * A CLI session in the list: one Cavvy holds is listed apart; one Cavvy's
- * sub-agents ran on is left out, as is a Codex thread started by Cavvy's
- * client that no session holds (sub-agent runs from before they were recorded).
+ * sub-agents ran on is left out, as is one a program started that no session
+ * holds (Cavvy's from before its runs were recorded, or from another Cavvy
+ * home), and Codex Desktop's copy of a Claude Code conversation.
  */
-function sortCliSession(links: CavvyLinks, source: CliSource, id: string, originator: string | undefined): "new" | "held" | "hidden" {
+function sortCliSession(links: CavvyLinks, source: CliSource, id: string, origin: CliOrigin): "new" | "held" | "hidden" {
     const k = linkKey(source, id);
     if (links.held.has(k)) return "held";
     if (links.subagent.has(k)) return "hidden";
     // Threads Cavvy started, or Harness did under its own name, are its own sessions already.
-    if (source === "codex" && (originator === CODEX_CLIENT_NAME || originator === LEGACY.codexClient)) return "hidden";
+    if (source === "codex" && (origin.originator === CODEX_CLIENT_NAME || origin.originator === LEGACY.codexClient)) return "hidden";
+    // Claude Code says a program drove it ("sdk-cli": Cavvy, or another app on Claude Code's SDK), not a person.
+    if (source === "claude-code" && origin.entrypoint?.startsWith("sdk-")) return "hidden";
+    // Imported from Claude Code and not continued in Codex: the conversation is Claude Code's.
+    if (source === "codex" && origin.copy) return "hidden";
     return "new";
 }
 
@@ -231,6 +250,12 @@ const RECENT_CLI_MS = 2 * 60_000;
 const UNLOAD_AFTER_MS = 30_000;
 /** How long a closed side chat can be brought back (the toast's Undo, which waits while it's pointed at). */
 const SIDE_CHAT_UNDO_MS = 60_000;
+/**
+ * How long a session with a side chat waits for a window that went away (a server's, whose network dropped, or whose
+ * laptop slept) before it's closed, and its side chat with it: longer than a reload's UNLOAD_AFTER_MS. Never while the
+ * side chat works: its answer is there when the window is back.
+ */
+const SIDE_CHAT_KEEP_MS = 10 * 60_000;
 /**
  * When plans are asked where they stand (refreshLimits): a check costs Claude Code a process of its own for a few
  * seconds. `freshMs`: one reported or checked this recently isn't asked again when its usage is opened. While a
@@ -283,6 +308,8 @@ async function lentTitle(title: string): Promise<string> {
 const GUEST_IDLE_MS = 30 * 60_000;
 
 export interface EngineClient {
+    /** The project this window inspected on Home, before opening a session. */
+    homeProject?: string;
     send(ev: ServerEvent): void;
     /** Sessions this client has open. */
     subs: Set<string>;
@@ -292,6 +319,8 @@ export interface EngineClient {
     signedInAs?: string;
     /** The session on its screen (null: none). Undefined until it says, and then all count. */
     shown?: string | null;
+    /** Those on its screen that can be read there (session.shown's `reading`): what they have to see is seen. */
+    reading?: ReadonlySet<string>;
     /** The theme its window shows (null: none), as it last said, and when. */
     theme?: { id: string | null; scheme: "light" | "dark"; at: number };
     /** The server its window is on (it asked this Cavvy to connect it there): what that server says, it hears itself. */
@@ -315,7 +344,43 @@ interface GuiStore extends SnoozeStore, SettleStore {
     settled?: string[];
     /** Sessions started together from one prompt (runs.start), newest first. */
     runs?: RunRecord[];
+    /** Worktrees removed with nothing in them as their sessions were archived (archiveAndRemove), by session, oldest first: made again as the session's opened. */
+    unusedRemoved?: Record<string, UnusedRemoved>;
+    /** Sessions started from suggested tasks (tasks.start), by their origin key, newest first: a repeat start finds its session. */
+    suggestedTasks?: { key: string; session: string; at: number }[];
+    /**
+     * Suggested tasks' sessions whose first prompt a hook refused after the start was answered: listed while nothing is
+     * said in them, and `text`, that prompt, put back in a window's composer until one has it (then dropped).
+     */
+    taskDrafts?: { session: string; text?: string; at: number }[];
+    /** Worktrees a suggested task's start made and then failed, by origin key, with the commit each was left at. */
+    taskWorktrees?: { key: string; path: string; branch: string; commit: string; at: number }[];
+    /** What sessions have suggested, by repository, newest sessions first: what the other sessions there are told (suggestionsKept). */
+    suggested?: KnownSuggestion[];
+    /** When each session was last on a window's screen with something new to see (noteSeen): read and unread, for every window. */
+    seen?: Record<string, number>;
 }
+
+/** `restoredAt`: its Git entry's time once it's made again (putBackWorktree), till its session's opened. */
+/** `ownTrust`: its trust was its own (someone else's code: trustOwnOnly), and is again once it's made again. */
+interface UnusedRemoved { main: string; path: string; marker: WorktreeMarker; restoredAt?: number; ownTrust?: true }
+
+/** Worktrees removed as unused remembered; an older one's session can't be opened again (its folder's gone), as before. */
+const MAX_UNUSED_REMOVED = 500;
+
+/** Started suggested tasks remembered (each one's session also says so, in its file). */
+const MAX_SUGGESTED_TASKS = 500;
+/** Refused first prompts kept for their sessions (GuiStore.taskDrafts). */
+const MAX_TASK_DRAFTS = 20;
+/** Failed starts' worktrees remembered (GuiStore.taskWorktrees). */
+const MAX_TASK_WORKTREES = 50;
+/** How long a suggested task's start waits past its longest UserPromptSubmit hook timeout for their verdict (startTaskOnce). */
+const TASK_VERDICT_MARGIN_MS = 3_000;
+/** And at most: a hook with no timeout set has a longer default (60 s for a command). */
+const TASK_VERDICT_MAX_MS = 30_000;
+
+/** Sessions whose read state is kept (GuiStore.seen). */
+const MAX_SEEN = 2000;
 
 /** Runs remembered; an older run's sessions are listed on their own. */
 const MAX_RUNS = 50;
@@ -332,12 +397,20 @@ function runOutcome(rt: Runtime): RunOutcome {
     return rt.lastTurnStatus === "done" ? "done" : "stopped";
 }
 
+/** How many suggestions wait for the user in each session, as last kept (suggestionsKept) and while they still count. */
+function waitingBySession(store: GuiStore): Map<string, number> {
+    const out = new Map<string, number>();
+    const since = Date.now() - SUGGEST_LIMITS.knownMs;
+    for (const k of store.suggested ?? []) if (k.state === "pending" && k.at >= since && !k.trashed) out.set(k.session, (out.get(k.session) ?? 0) + 1);
+    return out;
+}
+
 /** The store's lists as sets, for asking about many sessions at once. */
-type StoreLists = { pinned: Set<string>; archived: Set<string>; settled: Set<string>; runs: Map<string, RunMember>; woke: Set<string>; snoozed: Record<string, SnoozeEntry>; neverSettle: Set<string> };
+type StoreLists = { pinned: Set<string>; archived: Set<string>; settled: Set<string>; runs: Map<string, RunMember>; woke: Set<string>; snoozed: Record<string, SnoozeEntry>; neverSettle: Set<string>; /** Suggestions waiting for the user, by session (GuiStore.suggested): a row's count while its session isn't open. */ waiting: Map<string, number>; seen: Record<string, number> };
 let listsOf: { store: GuiStore; lists: StoreLists } | undefined;
 function storeLists(store: GuiStore): StoreLists {
     // The store read is frozen and kept until the file changes: so are these.
-    if (listsOf?.store !== store) listsOf = { store, lists: { pinned: new Set(store.pinned ?? []), archived: new Set(store.archived ?? []), settled: new Set(store.settled ?? []), runs: runMembers(store), woke: new Set(store.woke ?? []), snoozed: store.snoozed ?? {}, neverSettle: new Set(store.neverSettle ?? []) } };
+    if (listsOf?.store !== store) listsOf = { store, lists: { pinned: new Set(store.pinned ?? []), archived: new Set(store.archived ?? []), settled: new Set(store.settled ?? []), runs: runMembers(store), woke: new Set(store.woke ?? []), snoozed: store.snoozed ?? {}, neverSettle: new Set(store.neverSettle ?? []), waiting: waitingBySession(store), seen: store.seen ?? {} } };
     return listsOf.lists;
 }
 
@@ -363,9 +436,10 @@ function updateStore(fn: (s: GuiStore) => void): boolean {
 }
 
 /** A row's snooze (snooze.ts): when it wakes, or that it woke and hasn't been opened since. */
-function snoozeOf(id: string, lists: StoreLists): Pick<SessionSummary, "snoozedUntil" | "woke" | "neverSettle"> {
+function snoozeOf(id: string, lists: StoreLists): Pick<SessionSummary, "snoozedUntil" | "woke" | "neverSettle" | "seenAt"> {
     const until = lists.snoozed[id]?.until;
-    return { ...(until !== undefined ? { snoozedUntil: until } : {}), ...(lists.woke.has(id) ? { woke: true as const } : {}), ...(lists.neverSettle.has(id) ? { neverSettle: true as const } : {}) };
+    const seen = lists.seen[id];
+    return { ...(until !== undefined ? { snoozedUntil: until } : {}), ...(lists.woke.has(id) ? { woke: true as const } : {}), ...(lists.neverSettle.has(id) ? { neverSettle: true as const } : {}), ...(typeof seen === "number" ? { seenAt: seen } : {}) };
 }
 
 /** How often a far-off wake is checked again: a laptop's sleep holds timers back (snooze.ts Alarm). */
@@ -515,6 +589,12 @@ export class Engine {
     readonly titles = new TitleQueue();
     readonly clients = new Set<EngineClient>();
     readonly workspaces = new Map<string, Workspace>();
+
+    /** `cwd`'s settings changed: each open folder that reads its local file (a worktree made for a session shares its main checkout's) again. */
+    localSettingsChanged(cwd: string) {
+        const file = paths.localSettings(cwd);
+        for (const ws of this.workspaces.values()) if (ws.cwd === cwd || paths.localSettings(ws.cwd) === file) ws.reload();
+    }
     readonly runtimes = new Map<string, Runtime>();
     /** Forks being made (forkSession): a call on one waits until it's made, and fails as making it did. */
     private forking = new Map<string, Promise<Runtime>>();
@@ -522,7 +602,7 @@ export class Engine {
     private searches = new WeakMap<EngineClient, number>();
     /** What a window's latest search asked the servers (searchSessions), until it's answered with. */
     /** What a window's latest usage summary asked the servers (usage.summary), until it's answered with. */
-    private usageAsks = new WeakMap<EngineClient, { days: number; own: Promise<Awaited<ReturnType<typeof usageSummary>>>; there: Promise<Asked> }>();
+    private usageAsks = new WeakMap<EngineClient, { days: number; brief: boolean; own: Promise<Awaited<ReturnType<typeof usageSummary>>>; there: Promise<Asked> }>();
     private farSearches = new WeakMap<EngineClient, { key: string; there: ReturnType<typeof searchServers> }>();
     listings: ProviderListing[] = cachedListings();
     readonly fallbackModel?: string;
@@ -575,6 +655,27 @@ export class Engine {
         return out;
     }
 
+    /** A worktree says `by` made it: the other sessions that thought they had read where their work is again. */
+    worktreeClaimed(by: Runtime) {
+        for (const rt of this.runtimes.values()) if (rt !== by) rt.ownershipChanged();
+    }
+
+    /** Session `id` is a side chat of session `of`, open now. */
+    sideChatOf(id: string, of: string): boolean {
+        return this.runtimes.get(id)?.side?.of === of;
+    }
+
+    /**
+     * Session `id` is one of this Cavvy home's: open now, or saved in the folder named `keptIn` (as a worktree's note
+     * of who made it says, worktree-owners.ts claim). Not one deleted since, or another Cavvy home's. One file is
+     * looked for (as it is now: a session deleted since isn't remembered); no folder is listed.
+     */
+    async sessionHere(id: string, keptIn: string): Promise<boolean> {
+        if (this.runtimes.has(id)) return true;
+        if (!/^[A-Za-z0-9_-]+$/.test(id) || !/^[A-Za-z0-9-]{1,120}$/.test(keptIn)) return false;
+        return lstat(join(paths.projectsDir(), keptIn, `${id}.jsonl`)).then((st) => st.isFile(), () => false);
+    }
+
     /** Worktrees being removed (real paths): no session opens in them meanwhile. */
     private removing = new Set<string>();
     /** File names of folders Home's @ searches before a session opens there (the last few, newest last). */
@@ -586,6 +687,8 @@ export class Engine {
     /** Sessions whose plan is being taken to a worktree, and sessions being archived with theirs: one at a time each. */
     private implementing = new Set<string>();
     private archiving = new Set<string>();
+    /** Worktrees being made again as their sessions open (putBackWorktree), by session. */
+    private puttingBack = new Map<string, Promise<{ path: string; at?: number }>>();
     private purgeTimer?: ReturnType<typeof setInterval>;
     private limitTimer?: ReturnType<typeof setInterval>;
     /** Wakes snoozed sessions: the one timer, set for the next one due (snooze.ts). */
@@ -631,6 +734,12 @@ export class Engine {
 
     log(msg: string) {
         this.o.log?.(redact(msg));
+    }
+
+    /** Something that failed and that nobody is shown: said in the log, and kept as a problem with where `e` was thrown. */
+    failed(msg: string, e?: unknown) {
+        this.log(msg);
+        this.o.problem?.({ message: msg, stack: e instanceof Error ? errorProblem(e).stack : undefined });
     }
 
     async start() {
@@ -679,7 +788,7 @@ export class Engine {
             } catch (err) {
                 const gone = err instanceof RpcError && err.code === "not_found";
                 if (gone) noteScheduleIndex(id, e.cwd, false);
-                this.log(`Schedules: couldn't reopen session ${id}: ${(err as Error).message}`);
+                this.failed(`Schedules: couldn't reopen session ${id}: ${(err as Error).message}`, err);
             }
         }
     }
@@ -768,7 +877,7 @@ export class Engine {
                 this.unloadLater(id);
             } catch (err) {
                 this.working.ended(id);
-                this.log(`Couldn't carry session ${id} on after the restart: ${(err as Error).message}`);
+                this.failed(`Couldn't carry session ${id} on after the restart: ${(err as Error).message}`, err);
             }
             await new Promise((r) => setTimeout(r, 250));
         }
@@ -801,6 +910,8 @@ export class Engine {
         await Promise.all([...this.runtimes.values()].map((r) => r.close().catch(() => undefined)).concat([...this.closing.values()]));
         keepAwake.releaseAll(this.runtimes.values());
         await terminalsStopped;
+        await Promise.all([...this.projectBrowsers.values()].map(({ browser }) => browser.dispose()));
+        this.projectBrowsers.clear();
         // What this Cavvy signed in on its servers ends with it.
         await Promise.race([this.serverLinks?.stopAll(), new Promise((r) => setTimeout(r, 3000))]);
         await Promise.race([Promise.all([...this.workspaces.values()].map((w) => w.mcp.closeAll().catch(() => undefined))), new Promise((r) => setTimeout(r, 1500))]);
@@ -814,7 +925,21 @@ export class Engine {
 
     broadcast(ev: ServerEvent) {
         if (ev.type === "sessions.remove") this.summarySent.delete(ev.id);
-        for (const c of this.clients) c.send(ev);
+        const out = this.numbered(ev);
+        for (const c of this.clients) c.send(out);
+    }
+
+    /**
+     * The last change sent to the lists a window keeps: its sessions (sessions.upsert, sessions.remove) and the other
+     * machines' (servers.overview, servers.session). A list is made with the number it was made at (sessions.lists,
+     * servers.overview), and a window that heard changes while it waited for one puts back those after it: they can
+     * reach it before the list does, and the list doesn't have them.
+     */
+    private listSeq = 0;
+
+    /** A change to a window's lists, numbered (listSeq); any other event as it is. */
+    private numbered<E extends ServerEvent>(ev: E): E {
+        return ev.type === "sessions.upsert" || ev.type === "sessions.remove" || ev.type === "servers.overview" || ev.type === "servers.session" ? { ...ev, seq: ++this.listSeq } : ev;
     }
 
     cliCommandsReported(provider: string, cwd: string, names: string[]) {
@@ -869,6 +994,66 @@ export class Engine {
     private isBrowsingOnMac(sessionId: string): boolean {
         for (const set of this.macBrowsing.values()) if (set.has(sessionId)) return true;
         return false;
+    }
+
+    // One browser for the window's new-session screen. The window and its separate picture
+    // connection present the same key. A different project gets a fresh set of tabs.
+    // `server`: the project is a folder on that server: its pages open here, as its sessions' do.
+    private projectBrowsers = new Map<EngineClient, { id: string; key: string; server?: string; browser: BrowserSession }>();
+
+    private async projectBrowser(client: EngineClient, cwd: string, server?: string) {
+        // A server's folder: this machine's browser, set up as the one it lends that server's sessions (Runtime).
+        const root = server !== undefined ? await this.lendingFolder(client, server) : resolve(expandHome(cwd));
+        if (server === undefined && !isDir(root)) throw new RpcError("Project folder not found", "not_found");
+        const key = server !== undefined ? `${server}\0${cwd}` : root;
+        const old = this.projectBrowsers.get(client);
+        if (old?.key === key) return { id: old.id };
+        if (old) void old.browser.dispose();
+        const id = "project-" + randomUUID();
+        const config = loadSettings(root, { trusted: server === undefined && isTrusted(root) });
+        const settings = () => this.workspaces.get(root)?.settings ?? config;
+        const checker = new PermissionChecker(settings, root);
+        const browser = new BrowserSession({
+            root, settings, allowFile: false, far: this.away,
+            refuse: (url, approved) => checker.urlRefusal(url, approved),
+            ...(server !== undefined ? { profile: lentProfile(server), proxy: this.serverProxy(server) } : {}),
+        });
+        browser.onChange(() => client.send({ type: "browser.state", sessionId: id, state: browser.state() }));
+        this.projectBrowsers.set(client, { id, key, ...(server !== undefined ? { server } : {}), browser });
+        return { id };
+    }
+
+    /** The folder this machine's sessions for `name`'s are made in, once it's known that it lends that server its browser. */
+    private async lendingFolder(client: EngineClient, name: string): Promise<string> {
+        if (this.o.away) throw new RpcError("This machine lends nothing.", "unsupported");
+        if (!(await this.servers(client)).list().some((s) => s.name === name)) throw new RpcError(`No server is called ${name}.`, "invalid");
+        if (!browserToLend(loadSettings(homedir(), { trusted: false }))) throw new RpcError("This Mac's browser isn't available to lend right now.", "unavailable");
+        const folder = join(cavvyHome(), "guests", name);
+        mkdirSync(folder, { recursive: true });
+        return folder;
+    }
+
+    private browserFor(client: EngineClient, id: string, touch = false) {
+        const rt = this.runtimes.get(id);
+        if (rt) {
+            if (touch) this.guestTouched(rt);
+            return rt.browser;
+        }
+        for (const [owner, project] of this.projectBrowsers) {
+            if (project.id === id && (owner === client || (owner.window && owner.window === client.window && owner.signedInAs === client.signedInAs))) return project.browser;
+        }
+        return undefined;
+    }
+
+    private requireBrowser(client: EngineClient, id: unknown, touch = false) {
+        const browser = this.browserFor(client, str(id, "id"), touch);
+        if (!browser) throw new RpcError("That session isn't open", "not_open");
+        return browser;
+    }
+
+    private browserState(id: string, browser: BrowserSession) {
+        const rt = this.runtimes.get(id);
+        return rt ? this.browserStateFor(rt) : browser.state();
     }
 
     /** BrowserState for a session, adding `onMac: true` on a server when its pages are open on the lending Mac. */
@@ -976,6 +1161,7 @@ export class Engine {
     }
 
     notify(rt: Runtime, kind: "done" | "permission" | "question" | "plan" | "error", body: string) {
+        if (this.decidingTasks.has(rt.id)) return;
         if (rt.guestOf !== undefined) return this.notifyLent(rt, rt.guestOf, kind, body);
         // A side chat is shown in its parent's panel: its tab says it's waiting, not a notification.
         if (rt.side) return this.sessionChanged(rt);
@@ -992,9 +1178,11 @@ export class Engine {
         void fireHooks(rt.settings(), "Notification", { session_id: rt.id, message, kind, notification_type: kind }, rt.ws.cwd, () => {});
     }
 
-    sessionChanged(rt: Runtime) {
+    /** `listed`: its row is in the windows whatever it holds now (a rewind emptied it). */
+    sessionChanged(rt: Runtime, listed = false) {
         // Working (a turn running, not waiting for the user): the computer stays awake (src/agent/keep-awake.ts).
         keepAwake.set(rt, rt.status === "running");
+        if (this.decidingTasks.has(rt.id)) return;
         // One that lends to a session on a server is never listed: what it asks shows in that session (lentChanged).
         if (rt.guest) return this.lentChanged(rt);
         // A side chat isn't listed: its parent's tab shows how it is.
@@ -1004,13 +1192,21 @@ export class Engine {
             return parent?.sideChat === rt.id ? parent.sideChatChanged(rt.id, rt.status) : undefined;
         }
         // An empty new session isn't listed. A turn can end with nothing in the history (a !command, a prompt a hook blocked): its row has to hear that it ended.
-        if (!rt.session.messageCount && !rt.busy && rt.firstPrompt() === undefined) return;
+        // So does one emptied by a rewind (its suggested count goes), and a suggested task's, whose card opens it.
+        if (!listed && !rt.session.messageCount && !rt.busy && rt.firstPrompt() === undefined && !this.summarySent.has(rt.id) && !rt.session.meta.suggestedBy) return;
         const member = readStore().runs?.flatMap((r) => r.sessions).find((s) => s.id === rt.id);
         const outcome = runOutcome(rt);
         if (member && member.outcome !== outcome) updateStore((s) => {
             const saved = s.runs?.flatMap((r) => r.sessions).find((m) => m.id === rt.id);
             if (saved) saved.outcome = outcome;
         });
+        // A turn begins in one nothing's kept of yet (made, or last worked before seenAt): what came before is seen as of
+        // now, so the turn's end is new to every window alike. On a window's screen with something new to see (its turn
+        // ended, it asks): seen.
+        if (rt.status === "running") {
+            // Past the slack a window allows a row's time (isUnread: 1.5 s), so a quick turn's end is new too.
+            if (storeLists(readStore()).seen[rt.id] === undefined) this.recordSeen(rt.id, (rt.sidebarTurnStartedAt ?? this.now()) - 1501);
+        } else if (this.seenOn(rt.id)) this.noteSeen(rt, false);
         // Not again as it was last sent (a turn's end told twice: its status, then its notice).
         const session = this.summaryOf(rt);
         const said = JSON.stringify(session);
@@ -1165,9 +1361,10 @@ export class Engine {
         return { ...this.pluginsInfo(cwd), message };
     }
 
-    bypassAllowed(cwd: string): boolean {
+    /** `user`: the user's own settings, when the caller has just read them. */
+    bypassAllowed(cwd: string, user?: Settings): boolean {
         // One of the user's servers runs without asking by default (servers/role.ts).
-        return Boolean(this.o.allowBypass) || onServer() || Boolean(loadScope("user", cwd).permissions?.allowBypass);
+        return Boolean(this.o.allowBypass) || onServer() || Boolean((user ?? loadScope("user", cwd)).permissions?.allowBypass);
     }
 
     // -----------------------------------------------------------------------
@@ -1227,7 +1424,17 @@ export class Engine {
     // -----------------------------------------------------------------------
     // Projects
 
-    inspectProject(path: string): ProjectInfo {
+    /**
+     * The mode a session made in `p` starts in when none is asked for: its settings' default (the project's and the
+     * local file's count in a folder that's trusted, as workspaceFor opens it), as Runtime takes it.
+     */
+    private startModeIn(p: string, found = projectConfigSummary(p)): PermissionMode {
+        const settings = this.workspaces.get(p)?.settings ?? loadSettings(p, { trusted: isTrusted(p) || !found.length });
+        return modeAllowed(defaultMode(settings, p).mode, this.bypassAllowed(p));
+    }
+
+    /** `withMode`: with the mode a session there starts in (Home's folder; not each of the recent ones). */
+    inspectProject(path: string, withMode = false): ProjectInfo {
         const p = resolve(expandHome(path));
         const exists = isDir(p);
         const trusted = exists && isTrusted(p);
@@ -1243,6 +1450,8 @@ export class Engine {
             askTrust: exists && !found.length && !this.declined.has(p) && !trustedByUser(p),
             branch: git ? gitBranch(p) : undefined,
             git,
+            ...(git ? { ownWorktree: true as const } : {}),
+            ...(withMode && exists ? { startMode: this.startModeIn(p, found) } : {}),
             openedAt: readStore().recent?.find((r) => r.path === p)?.at,
         };
     }
@@ -1260,7 +1469,16 @@ export class Engine {
             }
             await this.workspaces.get(p)?.trust();
         } else this.declined.add(p);
-        return this.inspectProject(p);
+        return this.inspectProject(p, true);
+    }
+
+    /** What in the folder can run commands; refused (needs_trust) while the user hasn't trusted it or opened it without. */
+    private checkTrust(p: string): string[] {
+        const found = projectConfigSummary(p);
+        if (!isTrusted(p) && found.length && !this.declined.has(p)) {
+            throw new RpcError(`${p} has configuration (${found.join(", ")}) that can run commands. Trust the folder, or open it without its configuration.`, "needs_trust");
+        }
+        return found;
     }
 
     workspaceFor(cwd: string): Workspace {
@@ -1269,10 +1487,7 @@ export class Engine {
         const existing = this.workspaces.get(p);
         if (existing) return existing;
         let trusted = isTrusted(p);
-        const found = projectConfigSummary(p);
-        if (!trusted && found.length && !this.declined.has(p)) {
-            throw new RpcError(`${p} has configuration (${found.join(", ")}) that can run commands. Trust the folder, or open it without its configuration.`, "needs_trust");
-        }
+        const found = this.checkTrust(p);
         if (!trusted && !found.length) {
             // Nothing to protect yet; rules the user adds later this run come from them.
             trustForSession(p);
@@ -1354,7 +1569,8 @@ export class Engine {
         for (const r of readStore().recent ?? []) seen.set(r.path, Math.max(seen.get(r.path) ?? 0, r.at));
         for (const [path, at] of this.usedAt) seen.set(path, Math.max(seen.get(path) ?? 0, at));
         // Projects you've used from the terminal show up too.
-        for (const s of listAllSessions(60)) if (!seen.has(s.cwd)) seen.set(s.cwd, s.updatedAt);
+        // A session in a worktree of its own counts for the project it was started from.
+        for (const s of listAllSessions(60)) if (!seen.has(s.from ?? s.cwd)) seen.set(s.from ?? s.cwd, s.updatedAt);
         return [...seen]
             .sort((a, b) => b[1] - a[1])
             .slice(0, 16)
@@ -1387,7 +1603,7 @@ export class Engine {
         return {
             id: rt.id,
             cwd: rt.ws.cwd,
-            projectName: basename(rt.ws.cwd) || rt.ws.cwd,
+            projectName: basename(rt.session.meta.from ?? rt.ws.cwd) || rt.ws.cwd,
             title: rt.title ?? rt.firstPrompt()?.replace(/\s+/g, " ").slice(0, 120) ?? "New session",
             createdAt: rt.session.meta.createdAt,
             // Its file's time can be a moment later (a turn's end, saved once the turn is put away).
@@ -1403,6 +1619,8 @@ export class Engine {
             settled: lists.settled.has(rt.id),
             model: rt.session.model,
             live: true,
+            ...(rt.session.meta.from ? { from: rt.session.meta.from } : {}),
+            ...(rt.suggestedCount ? { suggested: rt.suggestedCount } : {}),
             run: run ? { ...run, outcome: runOutcome(rt) } : undefined,
             ...snoozeOf(rt.id, lists),
         };
@@ -1414,11 +1632,30 @@ export class Engine {
         const arch = lists.archived;
         const out = new Map<string, SessionSummary>();
         // Only the list asked for is read: the other side of `archived` grows with history.
-        for (const s of listAllSessions(limit, { match: (s) => arch.has(s.id) === archived })) {
-            out.set(s.id, { id: s.id, cwd: s.cwd, projectName: basename(s.cwd) || s.cwd, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, messages: s.messages, status: "idle", ...(s.stopped ? { stopped: true as const } : {}), pinned: pinned.has(s.id), archived: arch.has(s.id), settled: settled.has(s.id), model: s.model, live: false, run: runs.get(s.id), ...snoozeOf(s.id, lists) });
+        for (const s of listAllSessions(limit, { match: (s) => arch.has(s.id) === archived && !this.decidingTasks.has(s.id) })) {
+            out.set(s.id, { id: s.id, cwd: s.cwd, projectName: basename(s.from ?? s.cwd) || s.cwd, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, messages: s.messages, status: "idle", ...(s.stopped ? { stopped: true as const } : {}), pinned: pinned.has(s.id), archived: arch.has(s.id), settled: settled.has(s.id), model: s.model, live: false, ...(s.from ? { from: s.from } : {}), run: runs.get(s.id), ...(lists.waiting.get(s.id) ? { suggested: lists.waiting.get(s.id) } : {}), ...snoozeOf(s.id, lists) });
         }
+        // A suggested task's session with only its refused prompt (in its composer): listed, though nothing's said in it
+        // (the list is cut to `limit` below, as the rest are). One deleted since, or listed as any other now (something
+        // was said in it), is forgotten.
+        const gone: string[] = [];
+        for (const d of readStore().taskDrafts ?? []) {
+            if (out.has(d.session)) gone.push(d.session);
+            if (out.has(d.session) || this.runtimes.has(d.session) || arch.has(d.session) !== archived) continue;
+            const file = findSessionAnywhere(d.session);
+            const label = file && sessionLabel(file);
+            if (!label || !label.cwd) {
+                if (!file) gone.push(d.session);
+                continue;
+            }
+            out.set(d.session, { id: d.session, cwd: label.cwd, projectName: basename(label.cwd) || label.cwd, title: label.title, createdAt: d.at, updatedAt: d.at, messages: 0, status: "idle", pinned: pinned.has(d.session), archived: arch.has(d.session), settled: settled.has(d.session), live: false });
+        }
+        if (gone.length) updateStore((s) => {
+            s.taskDrafts = (s.taskDrafts ?? []).filter((d) => !gone.includes(d.session));
+        });
         for (const rt of this.runtimes.values()) {
-            if (rt.guest || rt.side || (!rt.session.messageCount && !rt.busy) || arch.has(rt.id) !== archived) continue;
+            // A suggested task's session is listed while it's loaded, empty too (a refused prompt back in its composer): its card opens it.
+            if (rt.guest || rt.side || this.decidingTasks.has(rt.id) || (!rt.session.messageCount && !rt.busy && !rt.session.meta.suggestedBy) || arch.has(rt.id) !== archived) continue;
             // By when it last worked, which its file can't say yet while it works (Session.worked writes a line a minute).
             out.set(rt.id, this.summaryOf(rt, lists));
         }
@@ -1482,22 +1719,71 @@ export class Engine {
     }
 
     /** `unlisted`: its folder isn't one of the user's projects (a session that lends to one on a server: guestFor). */
-    async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string } = {}): Promise<Runtime> {
+    async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string; from?: string; suggestedBy?: SuggestedBy } = {}): Promise<Runtime> {
         const p = resolve(expandHome(cwd));
         if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
         const ws = this.workspaceFor(p);
         const session = Session.create(p);
         // Kept in its first line, so it lasts through compaction and restarts (StartSession's bound on chains).
         if (opts.startedBy) session.meta.startedBy = opts.startedBy;
+        if (opts.from) session.meta.from = opts.from;
+        if (opts.suggestedBy) session.meta.suggestedBy = opts.suggestedBy;
         // Apply inherited selections before Runtime starts model setup; native threads stay fresh.
         for (const [provider, id] of Object.entries(opts.accounts ?? {})) session.setAccount(provider, id);
         const mode = opts.mode && PERMISSION_MODES.includes(opts.mode) ? opts.mode : this.defaultMode(ws);
         const rt = new Runtime(this, ws, session, { mode, resumed: false, guestOf: opts.guestOf });
         this.runtimes.set(rt.id, rt);
-        if (!opts.unlisted) this.remember(p);
+        if (!opts.unlisted) this.remember(opts.from ?? p);
         await rt.ready.catch(() => undefined);
         if (opts.model) await rt.setModel(opts.model);
         return rt;
+    }
+
+    /**
+     * A new session in a worktree of its own: on no branch (its agent makes one, OWN_WORKTREE_NOTE), at the folder's
+     * commit (or origin/HEAD, as the `worktree.baseRef` setting says; always the folder's for one another session's
+     * agent started, `startedBy`: StartSession says so), named from `about` (its first message), where
+     * `cavvy --worktree` puts one.
+     * Outside a Git repository, in the folder itself. The folder's trust is asked first; a session that then can't
+     * start leaves no worktree behind.
+     */
+    private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string }): Promise<Runtime> {
+        const from = resolve(expandHome(cwd));
+        if (!isDir(from)) throw new RpcError(`${from} isn't a folder`);
+        this.checkTrust(from);
+        const settings = this.workspaces.get(from)?.settings ?? loadSettings(from, { trusted: isTrusted(from) });
+        const set = worktreeSettings(settings);
+        const branchPrefix = set.branchPrefix, baseRef = opts.startedBy ? "head" : set.baseRef;
+        let wt;
+        try {
+            // Not in the folder of one removed as unused: opened again, that one's made again there (putBackWorktree).
+            const removed = Object.values(readStore().unusedRemoved ?? {}).map((r) => r.path);
+            wt = await enterSessionWorktree({ cwd: from, like: sessionWorktreeName(about), branchPrefix, baseRef, detached: true, reserved: removed }, this.o.log);
+        } catch (e) {
+            // Trust is asked as for the folder itself.
+            if (e instanceof RpcError && e.code === "needs_trust") throw e;
+            // Not in a Git repository (as Git says now: one made there since it was looked at counts): the folder itself.
+            if (e instanceof RpcError && e.code === "not_git") return await this.createSession(from, opts);
+            // Anything else: the window offers to work in the folder instead.
+            throw new RpcError(`Couldn't make a worktree: ${redact((e as Error)?.message ?? String(e))}`, "worktree_failed");
+        }
+        // The folder as the user left it: opened without its configuration, or trusted (the same files, in a worktree
+        // that isn't inside it), for this run, as the terminal carries it.
+        if (this.declined.has(from)) this.declined.add(wt.cwd);
+        else if (trustedByUser(from) && !isTrusted(wt.cwd) && wt.sameFolder && baseRef === "head") trustUntilExit(wt.cwd);
+        try {
+            const rt = await this.createSession(wt.cwd, { ...opts, from });
+            // Its own, as a worktree one of its calls made is: the header counts its branch.
+            const made = (await madeWorktrees(wt.path)).find((w) => w.path === wt.path || realPath(w.path) === realPath(wt.path));
+            if (made) rt.addOwnWorktree(made.path, made.at);
+            return rt;
+        } catch (e) {
+            await removeIfPristine({ main: wt.main, path: wt.path, ignoredIsWork: false }, this.o.log).catch(() => undefined);
+            // Trust in the folder it was asked from didn't reach the new checkout (one outside it, from another commit):
+            // trusting that folder again wouldn't help, working in it would.
+            if (e instanceof RpcError && e.code === "needs_trust") throw new RpcError(`Couldn't make a worktree: ${e.message}`, "worktree_failed");
+            throw e;
+        }
     }
 
     /** Each session's wake memory (wakes.ts WakeMemory), kept while the server runs: closing a session doesn't lift Esc or the hourly limit. */
@@ -1528,14 +1814,15 @@ export class Engine {
             },
             create: (cwd, o) => {
                 if (this.stopping) throw new RpcError("Cavvy server is stopping.", "stopping");
-                return this.createSession(cwd, { mode: o.mode, accounts: o.accounts, startedBy: o.startedBy });
+                const opts = { mode: o.mode, accounts: o.accounts, startedBy: o.startedBy };
+                return o.ownWorktree ? this.createInOwnWorktree(cwd, o.ownWorktree.about, opts) : this.createSession(cwd, opts);
             },
             defaultMode: (ws) => this.defaultMode(ws),
             defaultModeIn: (cwd) => {
                 const p = resolve(expandHome(cwd));
                 if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
                 // Each as a session made here would come out: Manual for what isn't a mode, and for Bypass where it isn't turned on (Runtime).
-                const real = (m: PermissionMode): PermissionMode => (!PERMISSION_MODES.includes(m) || (m === "bypassPermissions" && !this.bypassAllowed(p)) ? "default" : m);
+                const real = (m: PermissionMode): PermissionMode => (PERMISSION_MODES.includes(m) ? modeAllowed(m, this.bypassAllowed(p)) : "default");
                 const folder = real(this.defaultMode(this.workspaceFor(p)));
                 // On the user's own computer, no freer than their own settings file says: the folder's file can ask
                 // for more of the user (Manual, Plan), but isn't their word on what another machine's session gets.
@@ -1741,7 +2028,7 @@ export class Engine {
         if (!rt.side) return;
         const parent = this.runtimes.get(rt.side.of);
         if (parent?.sideChat === rt.id) parent.sideChatChanged(undefined);
-        for (const c of this.clients) if (c.subs.delete(rt.id)) c.send({ type: "sessions.remove", id: rt.id });
+        for (const c of this.clients) if (c.subs.delete(rt.id)) c.send(this.numbered({ type: "sessions.remove", id: rt.id }));
         if (this.runtimes.get(rt.id) === rt) {
             rt.interrupt();
             await this.unload(rt);
@@ -1758,7 +2045,7 @@ export class Engine {
         if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
         const now = Date.now();
         const links = cavvyLinks(this.aliasesOf(p, []));
-        const listings = CLI_SOURCES.map((source) => ({ source, ...listCliSessions(source, p, { sort: (id, originator) => sortCliSession(links, source, id, originator) }) }));
+        const listings = CLI_SOURCES.map((source) => ({ source, ...listCliSessions(source, p, { sort: (id, origin) => sortCliSession(links, source, id, origin) }) }));
         const sessions: CliSessionInfo[] = listings
             .flatMap((l) => [...l.sessions, ...l.held])
             .map((s) => ({
@@ -1828,8 +2115,8 @@ export class Engine {
         const entry = findCliSession(source, p, id);
         if (!entry) throw new RpcError(`No ${name} session ${id} in ${p}`, "not_found");
         const links = cavvyLinks(this.aliasesOf(p, [entry.cwd]));
-        // A run of Cavvy's own sub-agents isn't offered, so it isn't imported either.
-        if (sortCliSession(links, source, entry.id, entry.originator) === "hidden") throw new RpcError(`No ${name} session ${id} in ${p}`, "not_found");
+        // One that isn't offered (a run of Cavvy's own, another program's, a copy) isn't imported either.
+        if (sortCliSession(links, source, entry.id, entry) === "hidden") throw new RpcError(`No ${name} session ${id} in ${p}`, "not_found");
         const existing = links.held.get(linkKey(source, entry.id));
         if (existing) {
             while (this.closing.has(existing)) await this.afterClosing(existing);
@@ -1872,7 +2159,7 @@ export class Engine {
         let rt: Runtime;
         try {
             // Its worktree removed, say: its tools, shells and hooks would all fail there.
-            if (!isDir(session.meta.cwd)) throw new RpcError(`This session's folder, ${session.meta.cwd}, no longer exists (if it was a worktree, it was removed; its branch is still in the repository). The conversation is saved, but it can't be opened without its folder.`, "folder_missing");
+            if (!isDir(session.meta.cwd)) throw new RpcError(`This session's folder, ${session.meta.cwd}, no longer exists. The conversation is saved, but it can't be opened without its folder.`, "folder_missing");
             const ws = this.workspaceFor(session.meta.cwd);
             rt = new Runtime(this, ws, session, { mode: this.defaultMode(ws), resumed: true });
         } catch (e) {
@@ -1881,6 +2168,10 @@ export class Engine {
             throw e;
         }
         this.runtimes.set(rt.id, rt);
+        // A start of one of its suggestions left halfway: started, if a session here took it, or waiting again.
+        rt.settleStarting((key) => (this.startingTasks.has(key) ? "running" : this.taskStartedFor(key)));
+        // What it suggested, as it is now: for the other sessions in its repository, and for its row while it isn't open.
+        this.suggestionsKept(rt);
         // Deleted a moment ago and put back: its side chat comes back with it.
         const kept = this.closedSideChats.get(id);
         if (kept?.deleted && this.runtimes.get(kept.rt.id) === kept.rt) {
@@ -1923,15 +2214,27 @@ export class Engine {
         const timer = this.unloadTimers.get(id);
         if (timer) clearTimeout(timer);
         this.unloadTimers.delete(id);
+        this.keptSince.delete(id);
         this.runtimes.delete(id);
         keepAwake.set(rt, false);
         this.summarySent.delete(id);
         if (this.turnsRunning.has(id)) this.idleNow(id);
         // Nothing of it was ever saved (only a ! command ran in it, say): there's no file to open it from again,
-        // so the windows that list it are told it's gone, not left with a row that opens nothing.
-        if (!existsSync(rt.session.path)) this.broadcast({ type: "sessions.remove", id });
+        // so the windows that list it are told it's gone, not left with a row that opens nothing. None was told of
+        // one a suggested start discards.
+        if (!existsSync(rt.session.path) && !this.decidingTasks.has(id)) this.broadcast({ type: "sessions.remove", id });
+        // What follows the close doesn't name `rt`: a function that ran stays within the collector's reach for a
+        // while after (a word on the stack it takes for a pointer), and one that held the session kept all of it.
+        const file = rt.session.path, cwd = rt.ws.cwd;
+        const own = rt.session.meta.from && !rt.session.messages.length && rt.session.made.some((m) => within(m.path)(cwd));
         const done: Promise<void> = Promise.all([rt.close().catch(() => undefined), ...sides])
-            .then(() => undefined)
+            .then(async () => {
+                if (!own) return;
+                // Closed: its folders no longer hold the worktree (removeWorktree's check), while opening it again
+                // still waits for this.
+                if (this.closing.get(id) === done) this.closingIn.delete(id);
+                await this.removeOrphan(id, file, cwd).catch(() => undefined);
+            })
             .finally(() => {
                 this.closedNow();
                 if (this.closing.get(id) === done) {
@@ -1947,14 +2250,50 @@ export class Engine {
         return done;
     }
 
+    /**
+     * Made in a worktree of its own and never saved (its window went away as it was made): nothing lists it or can
+     * open it again, so once it's closed its worktree goes, as an unused one does when archived (unusedWorktree).
+     */
+    private async removeOrphan(id: string, file: string, cwd: string): Promise<void> {
+        const found = managedWorktreeOf(cwd);
+        const unused = async () => !existsSync(file) && found !== undefined && (await this.unusedWorktree(id, cwd, found)) !== undefined;
+        if (!found || !(await unused())) return;
+        await this.removeWorktree(cwd, found.worktree.path, undefined, async () => {
+            if (!(await unused())) throw new RpcError("Something changed in this session's worktree, so it stays.", "not_unused");
+        });
+    }
+
     private unloadLater(id: string) {
         if (this.stopping || this.unloadTimers.has(id)) return;
         const t = setTimeout(() => {
             this.unloadTimers.delete(id);
+            if (this.keptForSideChat(id)) return this.unloadLater(id);
             this.unloadIfUnused(id);
         }, this.o.unloadAfterMs ?? UNLOAD_AFTER_MS);
         t.unref?.();
         this.unloadTimers.set(id, t);
+    }
+
+    /** Sessions whose window went away (dropClient), and since when none has shown them or their side chat worked. */
+    private keptSince = new Map<string, number>();
+    /**
+     * A session whose window went away, kept open for its side chat (closing it would discard that): while that works,
+     * and for SIDE_CHAT_KEEP_MS after. Not one a window closed (session.close).
+     */
+    private keptForSideChat(id: string): boolean {
+        const rt = this.runtimes.get(id);
+        const side = rt?.sideChat ? this.runtimes.get(rt.sideChat) : undefined;
+        const since = this.keptSince.get(id);
+        if (since === undefined || !side || [...this.clients].some((c) => c.subs.has(id))) {
+            this.keptSince.delete(id);
+            return false;
+        }
+        if (!side.idle) this.keptSince.set(id, Date.now());
+        else if (Date.now() - since >= (this.o.sideChatKeepMs ?? SIDE_CHAT_KEEP_MS)) {
+            this.keptSince.delete(id);
+            return false;
+        }
+        return true;
     }
 
     /** Ports of a server brought here for a window's sign-in card (servers.forward): closed with the card, or with the window. */
@@ -2051,6 +2390,12 @@ export class Engine {
         this.dropHub(client);
         for (const [name, asker] of this.serverAskers) if (asker === client) this.serverAskers.delete(name);
         this.terminals.drop(client);
+        const project = this.projectBrowsers.get(client);
+        if (project) {
+            this.projectBrowsers.delete(client);
+            void project.browser.dispose();
+        }
+        for (const { browser } of this.projectBrowsers.values()) browser.unwatch(client);
         for (const rt of this.runtimes.values()) rt.browser.unwatch(client);
         for (const rt of this.runtimes.values()) rt.simulator.unwatch(client);
         this.setups.drop(client);
@@ -2058,12 +2403,17 @@ export class Engine {
             rt.setDrafting(client, false);
             rt.setDrafting(dialogOf(client), false);
         }
-        for (const id of client.subs) this.unloadLater(id);
+        for (const id of client.subs) {
+            this.keptSince.set(id, Date.now());
+            this.unloadLater(id);
+        }
     }
 
     /** The window shows the session from now on. If it went away while the session was being set up, it's closed later. */
     private watch(client: EngineClient, id: string) {
         client.subs.add(id);
+        // Back on screen: a later wait for it starts afresh.
+        this.keptSince.delete(id);
         if (!this.clients.has(client)) this.unloadLater(id);
     }
 
@@ -2119,6 +2469,7 @@ export class Engine {
                     if (this.turnsRunning.has(id)) this.idleNow(id);
                     clearTimeout(this.unloadTimers.get(id));
                     this.unloadTimers.delete(id);
+                    this.keptSince.delete(id);
                     // One a server's session is lent tools through: the session there gets a new one for its next call.
                     if (rt.guest) this.guestGone(rt);
                     await rt.close().catch(() => undefined);
@@ -2130,6 +2481,11 @@ export class Engine {
                 keepCliLinks([file]);
                 trashSession(id, flags);
                 trashed = true;
+                // What it suggested doesn't count as suggested for the other sessions in its repository while it's in
+                // the trash: kept, for when it's put back (session.restore).
+                if (readStore().suggested?.some((k) => k.session === id)) updateStore((s) => {
+                    s.suggested = (s.suggested ?? []).map((k) => (k.session === id ? { ...k, trashed: true as const } : k));
+                });
             } finally {
                 release();
             }
@@ -2161,6 +2517,8 @@ export class Engine {
             for (const key of STORE_FLAGS) if (s[key]) s[key] = s[key]!.filter((x) => x !== id);
             forget(s, id);
             forgetPlay(s, id);
+            // Its read state stays while Undo can bring it back (MAX_SEEN bounds it); one never saved can't come back.
+            if (!trashed && s.seen?.[id] !== undefined) delete s.seen[id];
         });
         this.broadcast({ type: "sessions.remove", id });
         return trashed;
@@ -2191,6 +2549,35 @@ export class Engine {
         if (side) void this.discardSideChat(side);
         if (parent) this.dropClosedSideChat(id);
         this.upsertRow(id, { [key]: on });
+    }
+
+    /**
+     * A window shows the session: what it has to see is seen (SessionSummary.seenAt), for every window, unless it's at
+     * work (that's never unread, and its end is seen once it comes). Written only when there's something new since it
+     * was last seen. `tell`: its row is sent now (sessionChanged sends it itself).
+     */
+    private noteSeen(rt: Runtime, tell = true) {
+        if (rt.status === "running" || rt.side || rt.guest) return;
+        const summary = this.summaryOf(rt);
+        if (summary.seenAt !== undefined && summary.updatedAt <= summary.seenAt) return;
+        if (!this.recordSeen(rt.id, Math.max(this.now(), summary.updatedAt))) return;
+        if (tell) this.sessionChanged(rt);
+    }
+
+    /** A window shows session `id` where it can be read. */
+    private seenOn(id: string): boolean {
+        return [...this.clients].some((c) => c.reading?.has(id));
+    }
+
+    /** Session `id` seen as of `at` (GuiStore.seen). False when it couldn't be saved. */
+    private recordSeen(id: string, at: number): boolean {
+        return updateStore((s) => {
+            const seen = { ...s.seen, [id]: at };
+            // Only so many: the least lately seen go (their windows' own say, as before seenAt).
+            const ids = Object.keys(seen);
+            if (ids.length > MAX_SEEN) for (const old of ids.sort((x, y) => seen[x]! - seen[y]!).slice(0, ids.length - MAX_SEEN)) delete seen[old];
+            s.seen = seen;
+        });
     }
 
     /** Every window hears how a session's row is now. */
@@ -2472,6 +2859,368 @@ export class Engine {
     }
 
     // -----------------------------------------------------------------------
+    // Suggested tasks: a session started from another's suggestion, on this machine, as the user
+
+    /** Starts under way, by origin key: a second call for the same one waits for the first's session. */
+    private startingTasks = new Map<string, Promise<StartTaskResult>>();
+    /** Sessions a suggested task made whose first prompt a UserPromptSubmit hook refused: Start again makes another. */
+    private refusedTasks = new Set<string>();
+    /** Sessions a suggested task's start hasn't decided on yet (startTaskOnce): not listed, shown or notified of. */
+    private decidingTasks = new Set<string>();
+    /**
+     * A session's suggestions as they are now, kept for the other sessions in its repository: their agents are told of
+     * them (Runtime.tellSuggested) and a same-titled one from there is refused, so a problem every session meets (a
+     * test failing on the base branch) is one card, not one a session. Written only when they changed.
+     */
+    suggestionsKept(rt: Runtime) {
+        if (rt.side || rt.guest) return;
+        const had = (readStore().suggested ?? []).filter((k) => k.session === rt.id);
+        // Nothing suggested, nothing kept: the usual case, asked before every prompt.
+        if (!rt.session.suggestions.size && !had.length) return;
+        const now = knownOf(projectOf(rt.ws.cwd), rt.id, rt.session.suggestions.values(), rt.title);
+        if (JSON.stringify(had) === JSON.stringify(now)) return;
+        const since = Date.now() - SUGGEST_LIMITS.knownMs;
+        updateStore((s) => {
+            s.suggested = [...now, ...(s.suggested ?? []).filter((k) => k.session !== rt.id && k.at >= since)].slice(0, SUGGEST_LIMITS.known);
+        });
+    }
+
+    /** What's been suggested in `cwd`'s repository and still counts (SUGGEST_LIMITS.knownMs), by any session. */
+    suggestedIn(cwd: string): KnownSuggestion[] {
+        const all = readStore().suggested;
+        if (!all?.length) return [];
+        const project = projectOf(cwd);
+        const since = Date.now() - SUGGEST_LIMITS.knownMs;
+        return all.filter((k) => k.project === project && k.at >= since && !k.trashed);
+    }
+
+    /** The windows each kept refused prompt was sent to (keepRefusedPrompt): each is sent it once. */
+    private taskDraftSent = new Map<string, { clients: WeakSet<EngineClient>; windows: Set<string> }>();
+
+    /** The session a suggested task was started as here (loaded, or saved), by its origin key. */
+    taskStartedFor(key: string): { sessionId: string; title: string; cwd: string } | undefined {
+        for (const rt of this.runtimes.values()) {
+            // One whose first prompt a hook refused doesn't count: Start again makes another.
+            if (rt.session.meta.suggestedBy?.key === key && !this.refusedTasks.has(rt.id)) return { sessionId: rt.id, title: rt.title ?? "", cwd: rt.ws.cwd };
+        }
+        const known = readStore().suggestedTasks?.find((t) => t.key === key);
+        const file = known && findSessionAnywhere(known.session);
+        if (!known || !file) return undefined;
+        const label = sessionLabel(file);
+        return { sessionId: known.session, title: label.title, cwd: label.cwd ?? "" };
+    }
+
+    /**
+     * A suggested task's first prompt, refused once its start was answered, goes back in its composer and is kept: the
+     * session is put on disk (nothing else is in it yet) and listed, and opened again it has the prompt back, so the
+     * card's Open finds it after it's closed or Cavvy restarts.
+     */
+    private keepRefusedPrompt(rt: Runtime, prompt: string) {
+        if (!rt.session.keepFile()) this.failed(`suggested task ${rt.id}: couldn't keep its session on disk`);
+        // Kept as a transcript keeps what's said: redacted.
+        const text = redact(prompt);
+        updateStore((s) => {
+            s.taskDrafts = [{ session: rt.id, text, at: Date.now() }, ...(s.taskDrafts ?? []).filter((d) => d.session !== rt.id)].slice(0, MAX_TASK_DRAFTS);
+        });
+        const sent = { clients: new WeakSet<EngineClient>(), windows: new Set<string>() };
+        this.taskDraftSent.set(rt.id, sent);
+        for (const c of this.clients) {
+            if (!c.subs.has(rt.id)) continue;
+            sent.clients.add(c);
+            if (c.window) sent.windows.add(c.window);
+        }
+        this.draft(rt, text);
+        this.sessionChanged(rt);
+    }
+
+    /**
+     * The refused first prompt kept for `rt`, for `client` opening it: once to each window, until a window's box has it
+     * (the window keeps it from there: session.draft) or something is said in it. Opened afresh, a connection that
+     * wasn't sent it is (a reloaded window has lost what it held); `resumed`, a window back after its connection
+     * dropped still has what it was sent, so it's sent it only if it wasn't, on any of its connections.
+     */
+    private taskDraftFor(rt: Runtime, client: EngineClient, resumed = false): string | undefined {
+        const d = readStore().taskDrafts?.find((x) => x.session === rt.id);
+        if (!d) return undefined;
+        if (rt.session.messageCount) return void this.forgetTaskDraft(rt.id);
+        if (!d.text) return undefined;
+        const sent = this.taskDraftSent.get(rt.id) ?? { clients: new WeakSet<EngineClient>(), windows: new Set<string>() };
+        this.taskDraftSent.set(rt.id, sent);
+        if (sent.clients.has(client) || (resumed && client.window && sent.windows.has(client.window))) return undefined;
+        sent.clients.add(client);
+        if (client.window) sent.windows.add(client.window);
+        return d.text;
+    }
+
+    /** `delivered`: a window's box has the prompt; the session stays listed (nothing's said in it yet). */
+    private forgetTaskDraft(id: string, delivered = false) {
+        this.taskDraftSent.delete(id);
+        if (!readStore().taskDrafts?.some((x) => x.session === id && (!delivered || x.text !== undefined))) return;
+        updateStore((s) => {
+            s.taskDrafts = delivered ? (s.taskDrafts ?? []).map((x) => (x.session === id ? { session: x.session, at: x.at } : x)) : (s.taskDrafts ?? []).filter((x) => x.session !== id);
+        });
+    }
+
+    /**
+     * A worktree a failed start of `key` made, to go on in: the one at `path` (the window's, from that start's answer),
+     * or else the one remembered for `key` (the window lost it: a reload). Only one a start of this suggestion made and
+     * remembered (another's is never shared), while
+     * it's there at the commit it was left at (no commits since), with no changes in it and no session in it (open
+     * here, closing, or held by a terminal). Otherwise forgotten, and a start makes its own.
+     */
+    private async reusableTaskWorktree(key: string, path?: string): Promise<string | undefined> {
+        const all = readStore().taskWorktrees ?? [];
+        const w = all.find((x) => x.key === key && (!path || resolve(x.path) === resolve(path) || realPath(x.path) === realPath(path)));
+        if (!w) return undefined;
+        const folders = [...[...this.runtimes.values()].flatMap((r) => r.folders), ...[...this.closingIn.values()].flat(), ...heldSessionFolders()];
+        const clean =
+            isDir(w.path) &&
+            !folders.some(within(w.path)) &&
+            (await headOf(w.path)) === w.commit &&
+            (await runGitAsync(w.path, ["status", "--porcelain"], 10_000).catch(() => undefined).then((r) => r?.code === 0 && !r.timedOut && !r.stdout.trim()));
+        if (clean) return w.path;
+        updateStore((s) => {
+            s.taskWorktrees = (s.taskWorktrees ?? []).filter((x) => x !== w && x.path !== w.path);
+        });
+        return undefined;
+    }
+
+    /** A model this machine has, and an effort it takes: refused (model_unavailable, effort_unavailable) before anything is made. */
+    private async checkTaskModel(ref: string, effort: string | undefined): Promise<void> {
+        let asked: ReturnType<typeof askedModel>;
+        try {
+            asked = askedModel(this.peerHost(), ref);
+            await clientFor(asked.provider);
+        } catch (e) {
+            if (e instanceof PeerError || !(e instanceof RpcError)) throw new RpcError("That model isn't available here. Pick another.", "model_unavailable");
+            throw e;
+        }
+        if (effort && !(asked.efforts ?? []).includes(effort as Effort)) throw new RpcError(`That model doesn't take ${effort} effort. Pick another.`, "effort_unavailable");
+    }
+
+    /**
+     * tasks.start: a suggested task as a new session here, started by the user (the window that asks is theirs). Not a
+     * session's own start (session-peers.ts): no startedBy, no hourly bound. Never relayed, and never among what a
+     * server may ask the user's computer for (far-peers.ts). One with the same origin key started before is returned
+     * instead (`existing`). Checks first (folder, trust, model, effort), then as implementPlan does: a worktree when
+     * asked (on fix/<slug>, -2, -3 where taken), the session there in the folder's default mode (as session.create
+     * without one), its title, and the prompt as the user's message.
+     */
+    private async startTask(client: EngineClient, p: Record<string, any>): Promise<StartTaskResult> {
+        // What the window says of the suggesting session (another machine's word, when it's on a server) goes into the
+        // new session unseen: held to the shapes it has, shown as it is.
+        const o = (p.origin && typeof p.origin === "object" ? p.origin : {}) as Record<string, unknown>;
+        const session = text(o.session, "origin.session", 200);
+        const key = text(o.key, "origin.key", 400);
+        if (!/^(?:[\w.-]{1,40}\/)?[\w.-]{1,120}$/.test(session) || !key.startsWith(`${session}#`) || !/^[\w.:-]{1,200}$/.test(key.slice(session.length + 1))) throw new RpcError("That names no suggestion to start.", "invalid");
+        const machine = typeof o.machine === "string" ? o.machine.trim() : "";
+        if (machine && !SERVER_NAME.test(machine)) throw new RpcError("That names no machine.", "invalid");
+        const origin: SuggestedBy = {
+            key,
+            session,
+            title: visible((typeof o.title === "string" ? o.title : "").replace(/\s+/g, " ").trim().slice(0, 120)).text,
+            ...(machine ? { machine } : {}),
+        };
+        const running = this.startingTasks.get(origin.key);
+        if (running) return { ...(await running), existing: true };
+        const start = this.startTaskOnce(client, p, origin).finally(() => this.startingTasks.delete(origin.key));
+        this.startingTasks.set(origin.key, start);
+        return start;
+    }
+
+    private async startTaskOnce(client: EngineClient, p: Record<string, any>, origin: SuggestedBy): Promise<StartTaskResult> {
+        const before = this.taskStartedFor(origin.key);
+        if (before) return { ...before, existing: true };
+        if (this.stopping) throw new RpcError("Cavvy server is stopping.", "stopping");
+        const title = text(p.title, "title", 200).replace(/\s+/g, " ").trim().slice(0, SUGGEST_LIMITS.title);
+        // The user may have added to the agent's prompt: more than it may write, still bounded.
+        const prompt = text(p.prompt, "prompt", 20_000).trim();
+        if (!title || !prompt) throw new RpcError("Give it a title and a prompt.", "invalid");
+        const ref = text(p.model, "model", 300);
+        const effort = optText(p.effort, "effort", 20);
+        if (effort && !EFFORT_LEVELS.includes(effort as Effort)) throw new RpcError(`${effort} isn't an effort level.`, "effort_unavailable");
+        const cwd = resolve(expandHome(text(p.cwd, "cwd", 4096)));
+        if (!isDir(cwd)) throw new RpcError(`No folder ${cwd} here.`, "no_folder");
+        // A folder with configuration that runs commands needs the user's trust first (as opening it would).
+        try {
+            this.workspaceFor(cwd);
+        } catch (e) {
+            if (e instanceof RpcError && e.code === "needs_trust") throw new RpcError(e.message, "needs_trust", e.folder ?? cwd);
+            throw e;
+        }
+        await this.checkTaskModel(ref, effort);
+        const suggester = origin.machine ? undefined : this.runtimes.get(origin.session);
+        const asked = optText(p.resume, "resume", 4096);
+        // The worktree the window names (from an earlier failed start's answer), held to the same checks as one this
+        // machine remembers for when the window lost it (a reload while it ran).
+        const resume = asked || p.worktree === true ? await this.reusableTaskWorktree(origin.key, asked) : undefined;
+        let made: { path: string; branch: string; commit?: string } | undefined;
+        if (p.worktree === true || asked) {
+            const top = gitRoot(cwd);
+            if (!top) throw new RpcError("This folder isn't in a Git repository, so it can't have a worktree.", "not_git");
+            try {
+                const w = resume ? listWorktrees(cwd).find((x) => x.managed && x.exists && x.branch && (resolve(x.path) === resolve(resume) || realPath(x.path) === realPath(resume))) : undefined;
+                if (w) made = { path: w.path, branch: w.branch! };
+                else {
+                    // None asked for, or the one asked for or remembered is gone or can't be gone on in (see reusableTaskWorktree): a new one.
+                    const r = await createWorktreeWithHooks({ path: cwd, branch: taskBranch(cwd, taskSlug(title)) }, this.o.log);
+                    made = { path: r.path, branch: r.branch, commit: r.commit };
+                }
+            } catch (e) {
+                if (e instanceof RpcError && e.code === "needs_trust") throw e;
+                throw new RpcError(`The worktree couldn't be made: ${redact((e as Error).message)}`, "worktree_failed");
+            }
+        }
+        // Where the suggester worked, relative to its repository, in the new worktree too (as implementPlan does).
+        let there = cwd;
+        if (made) {
+            const top = gitRoot(cwd)!;
+            const sub = relative(realPath(top), realPath(cwd));
+            const candidate = sub && sub !== ".." && !sub.startsWith(`..${sep}`) && !isAbsolute(sub) ? join(made.path, sub) : "";
+            there = candidate && isDir(candidate) && isInside(realPath(candidate), realPath(made.path)) ? candidate : made.path;
+        }
+        // Opened without its configuration, at the user's word: so is the worktree made from it (as a run's are,
+        // runs.ts), not asked about again by its own path.
+        if (made && this.declined.has(cwd)) for (const dir of [made.path, there]) this.declined.add(resolve(dir));
+        const worktree = made ? { path: made.path, branch: made.branch } : undefined;
+        // Kept until a start of it succeeds, with the commit it's at (one gone on in is at the commit it was left at).
+        const commit = made && (made.commit ?? (await headOf(made.path)));
+        if (made && commit) {
+            const entry = { key: origin.key, path: made.path, branch: made.branch, commit, at: Date.now() };
+            updateStore((s) => {
+                s.taskWorktrees = [entry, ...(s.taskWorktrees ?? []).filter((x) => x.key !== origin.key && x.path !== entry.path)].slice(0, MAX_TASK_WORKTREES);
+            });
+        }
+        const failed = (e: unknown, sessionId?: string, code?: string): StartTaskResult => {
+            const c = code ?? (e instanceof RpcError ? e.code : undefined);
+            return { sessionId, title, cwd: there, ...(worktree ? { worktree } : {}), failed: { message: redact((e as Error).message), ...(c ? { code: c } : {}), ...(c === "needs_trust" ? { folder: (e as RpcError).folder ?? there } : {}) } };
+        };
+        let next: Runtime;
+        try {
+            // On the suggesting session's Claude Code and Codex accounts, when it's on this machine.
+            const accounts = suggester ? Object.fromEntries(ACCOUNT_PROVIDERS.map((provider) => [provider, suggester.session.accountId(provider)])) : undefined;
+            // No mode: the folder's default, as a session the user makes there gets (session.create).
+            next = await this.createSession(there, { accounts, suggestedBy: origin });
+        } catch (e) {
+            if (!made) throw e;
+            return failed(e);
+        }
+        // Not listed, shown or notified of until this start has decided on it: it may go (a refused prompt, below).
+        this.decidingTasks.add(next.id);
+        // Failed once it's made: it goes (nothing is in it), so Start again makes it afresh; a worktree stays, to resume.
+        const abandon = async (e: unknown, code: string): Promise<StartTaskResult> => {
+            this.runtimes.get(next.id) === next && (await this.unload(next).catch(() => undefined));
+            // What it left beside it (its ui log, file history) goes too: it never was a session of the user's.
+            try {
+                removeUnsavedSession(dirname(next.session.path), next.id);
+            } catch (err) {
+                this.failed(`suggested task ${next.id}: ${(err as Error).message}`, err);
+            }
+            this.refusedTasks.delete(next.id);
+            this.decidingTasks.delete(next.id);
+            const r = failed(e, undefined, code);
+            if (!made) throw new RpcError(r.failed!.message, code);
+            return r;
+        };
+        let modelSet: boolean;
+        try {
+            modelSet = await next.setModel(ref, { quiet: true });
+        } catch (e) {
+            return await abandon(e, "send_failed");
+        }
+        if (!modelSet) return await abandon(new Error("That model isn't available here. Pick another."), "model_unavailable");
+        /** The reason a UserPromptSubmit hook refused the prompt while this start waited for them. */
+        let blocked: string | undefined;
+        /** Refused, and its run ended with nothing kept or waiting in the session: it goes. */
+        let discard = false;
+        try {
+            if (effort) next.setEffort(effort as EffortLevel);
+            next.rename(title);
+            // The user's message as they sent it from the card; the agent is told where it came from, beside it (a
+            // reminder: nothing in it is read as the user's, its @mentions included).
+            // As this machine names that session: on another one, by that machine's name.
+            const from = origin.machine && !origin.session.includes("/") ? `${origin.machine}/${origin.session}` : origin.session;
+            const note = [`This task was suggested by the agent in session ${from} (“${quotedTitle(origin.title)}”) while it worked on something else; the user started it. To ask that agent what it saw, you can send a message to session ${from} (SendToSession, or send_to_session among Cavvy's tools); it may be refused.`];
+            // What that session has put to the user besides this one (waiting, started or dismissed): each has its card
+            // there, so it isn't suggested again from here. Known when that session is on this machine.
+            const own = origin.key.slice(origin.session.length + 1);
+            const listed = suggester ? [...suggester.session.suggestions.values()].filter((r) => r.id !== own && r.state !== "withdrawn").slice(-SUGGEST_LIMITS.pending) : [];
+            const said = (rs: typeof listed) => rs.map((r) => `“${quotedTitle(r.title)}”`).join(", ");
+            // One that was started may come up again once that work is done, as the tool allows: the others not.
+            const others = listed.filter((r) => r.state !== "started");
+            const begun = listed.filter((r) => r.state === "started");
+            // Told here: not again by what every session in the repository is told (Runtime.tellSuggested).
+            if (suggester) next.knowsSuggestions(suggester.id, listed.map((r) => r.id));
+            if (others.length) note.push(`That session has also suggested ${others.length === 1 ? "this" : "these"} to the user, each as its own card: ${said(others)}. Don't suggest ${others.length === 1 ? "it" : "them"} again from here.`);
+            if (begun.length) note.push(`Started from that session, and worked on in ${begun.length === 1 ? "its" : "their"} own ${begun.length === 1 ? "session" : "sessions"}: ${said(begun)}. Suggest ${begun.length === 1 ? "it" : "one"} again only if that work is finished and the problem is still there.`);
+            // The suggester's prompt names the checkout it worked in.
+            const top = made && gitRoot(cwd);
+            if (made && top) note.push(`You're working in a new worktree of ${top}, at ${made.path}: paths in ${top} outside this worktree mean the same files here.`);
+            next.agent?.addReminder(note.join("\n\n"));
+            // A UserPromptSubmit hook may refuse it before it's kept. With such hooks this start waits for them (up to
+            // a bound), and a refusal is its failure: the session goes, and the card says why. Refused after that (a
+            // slow hook), or once something else was sent to the session, it stays, with the prompt back in its
+            // composer, and the start doesn't count (Start again makes another). Held for the account the session
+            // needs, the prompt waits in its queue as a message of the user's does, and the start counts.
+            let waiting = false;
+            let runEnded!: (untouched: boolean) => void;
+            const ended = new Promise<boolean>((r) => (runEnded = r));
+            // Said as its own run ends, before anything queued after it runs.
+            const ran = (reason: TurnEndReason, kept: boolean): boolean => {
+                if (reason !== "blocked" || kept) return false;
+                this.refusedTasks.add(next.id);
+                updateStore((s) => {
+                    s.suggestedTasks = (s.suggestedTasks ?? []).filter((t) => t.session !== next.id);
+                });
+                // Nothing kept, queued (the user's) or to be delivered (another session's message, a watch's event).
+                if (waiting) runEnded(next.session.messageCount === 0 && !next.queuedCount && !next.toolState.wakes?.size);
+                else this.keepRefusedPrompt(next, prompt);
+                // Its turn comes off the transcript: the prompt is in the composer, the reason kept with the session.
+                return true;
+            };
+            let decided!: () => void;
+            const decision = new Promise<void>((r) => (decided = r));
+            const hooks = hooksFor(next.settings(), "UserPromptSubmit", { prompt }, there);
+            const turn = next.startTurn(prompt, { ran, ...(hooks.length ? { admission: (why?: string) => (waiting && (blocked = why), decided()) } : {}) });
+            waiting = hooks.length > 0 && next.busy;
+            // Not begun (a prompt held for the account the session needs is, its own way): what stopped it is the start's.
+            if (!next.busy) await turn;
+            else if (waiting) {
+                // A hook is stopped at its timeout (one that leaves a process holding its output can run past it), and
+                // before the hooks come the session's SessionStart hooks, MCP servers and the prompt's mentions: so
+                // the longest timeout and TASK_VERDICT_MARGIN_MS, never more than TASK_VERDICT_MAX_MS, since the
+                // window's call has no timeout of its own and the card shows Starting… until it's answered.
+                const longest = Math.max(...hooks.map((h) => (h.timeout === undefined ? Infinity : h.timeout * 1000)));
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                const bound = Math.min(this.o.taskVerdictMaxMs ?? TASK_VERDICT_MAX_MS, longest + TASK_VERDICT_MARGIN_MS);
+                const late = await Promise.race([decision.then(() => false), turn.then(() => false, () => false), new Promise<boolean>((r) => (timer = setTimeout(() => r(true), bound)))]);
+                clearTimeout(timer);
+                if (late) waiting = false;
+            }
+            void turn.catch((e) => this.failed(`suggested task ${next.id}: ${(e as Error).message}`, e));
+            // That run's end, not what was queued behind it.
+            // Ended without ran saying so (the run threw after the refusal): kept, as one used meanwhile is.
+            if (blocked !== undefined) discard = await Promise.race([ended, turn.then(() => false, () => false)]);
+        } catch (e) {
+            return await abandon(e, "send_failed");
+        }
+        if (discard) return await abandon(new Error(`Prompt blocked by hook: ${blocked!.trim().slice(0, 500)}`), "blocked");
+        this.watch(client, next.id);
+        this.decidingTasks.delete(next.id);
+        this.sessionChanged(next);
+        if (blocked !== undefined) this.keepRefusedPrompt(next, prompt);
+        if (!this.refusedTasks.has(next.id)) {
+            updateStore((s) => {
+                s.suggestedTasks = [{ key: origin.key, session: next.id, at: Date.now() }, ...(s.suggestedTasks ?? []).filter((t) => t.key !== origin.key)].slice(0, MAX_SUGGESTED_TASKS);
+            });
+        }
+        // A session is in it now: the next start of it is that session's to answer, or makes its own.
+        if (readStore().taskWorktrees?.some((x) => x.key === origin.key)) updateStore((s) => {
+            s.taskWorktrees = (s.taskWorktrees ?? []).filter((x) => x.key !== origin.key);
+        });
+        return { sessionId: next.id, title, cwd: there, ...(worktree ? { worktree } : {}) };
+    }
+
     // A folder's branch: fetch, pull, switch, create (git-sync.ts)
 
     /**
@@ -2523,6 +3272,41 @@ export class Engine {
     // Archiving a session in a managed worktree, and removing the worktree with it
 
     /** A session's folder, live or from its file, and the file (for whether another process has it open). */
+    /**
+     * A session whose worktree was removed with nothing in it as it was archived: its worktree made again, as it was,
+     * before it's opened (after Undo, say). Its folder and Git entry's time (for #395's records), until it's opened.
+     */
+    /** Nothing to put back: undefined at once, so an open with none goes on before anything else can (a delete). */
+    private putBackWorktree(id: string): Promise<{ path: string; at?: number }> | undefined {
+        let run = this.puttingBack.get(id);
+        if (!run) {
+            const removed = readStore().unusedRemoved?.[id];
+            if (!removed || !within(removed.path)(this.sessionWhere(id).cwd)) return undefined;
+            const entry = async () => (await madeWorktrees(removed.main).catch((): MadeWorktree[] => [])).find((w) => w.path === removed.path);
+            const back = async () => {
+                // Made again before (its session's open failed after, say): that one, not another made in its folder since.
+                if (isDir(removed.path)) {
+                    const at = (await entry())?.at;
+                    if (removed.restoredAt === undefined || at !== removed.restoredAt) throw new RpcError("Something else is in its folder now.", "path_exists");
+                    return { path: removed.path, at };
+                }
+                await restoreWorktree(removed, this.o.log);
+                const at = (await entry())?.at;
+                updateStore((s) => {
+                    const r = s.unusedRemoved?.[id];
+                    if (r) r.restoredAt = at;
+                });
+                return { path: removed.path, at };
+            };
+            run = back().finally(() => this.puttingBack.delete(id));
+            this.puttingBack.set(id, run);
+        }
+        return run.catch((e) => {
+            if (e instanceof RpcError && e.code === "needs_trust") throw e;
+            throw new RpcError(`This session's worktree was removed when it was archived, and couldn't be made again: ${(e as Error).message} The conversation is saved.`, "folder_missing");
+        });
+    }
+
     private sessionWhere(id: string): { cwd: string; file?: string } {
         const rt = this.runtimes.get(id);
         const file = findSessionAnywhere(id);
@@ -2538,7 +3322,8 @@ export class Engine {
      * still working or open elsewhere, a lock, and commits no remote branch has.
      * Changes in the worktree are Git's to refuse, at removal.
      */
-    private async keepReason(client: EngineClient, id: string, file: string | undefined, cwd: string, wt: WorktreeInfo): Promise<{ reason: string; code: string } | undefined> {
+    /** `unpushed: false`: commits aren't looked at (an unused worktree has none of its own). */
+    private async keepReason(client: EngineClient, id: string, file: string | undefined, cwd: string, wt: WorktreeInfo, o: { unpushed?: boolean } = {}): Promise<{ reason: string; code: string } | undefined> {
         const rt = this.runtimes.get(id);
         if (rt && !rt.idle) return { reason: "This session is still working, or waiting for you. Stop it, or let it finish, to remove its worktree.", code: "running" };
         if ([...this.clients].some((c) => c !== client && c.subs.has(id))) return { reason: "This session is open in another window. Close it there to remove its worktree.", code: "open_elsewhere" };
@@ -2549,6 +3334,11 @@ export class Engine {
         // Its own side chat (open, or closed and kept for Undo) goes with it: not another session.
         if ([...this.runtimes.values()].some((r) => r.id !== id && r.side?.of !== id && inside(r.ws.cwd))) return { reason: "Another open session works in this worktree, so it stays.", code: "shared" };
         if (wt.locked !== undefined) return { reason: `The worktree is locked${wt.locked ? ` (${wt.locked})` : ""}.`, code: "locked" };
+        return o.unpushed === false ? undefined : await this.unpushedKeep(cwd, wt);
+    }
+
+    /** Commits at the worktree's HEAD no remote branch has keep it. */
+    private async unpushedKeep(cwd: string, wt: WorktreeInfo): Promise<{ reason: string; code: string } | undefined> {
         try {
             const why = await unpushedReason({ path: cwd, worktree: wt.path });
             return why ? { reason: why, code: "unpushed" } : undefined;
@@ -2564,8 +3354,31 @@ export class Engine {
         const found = isDir(cwd) ? managedWorktreeOf(cwd) : undefined;
         if (!found) return { removable: false };
         const worktree = { path: found.worktree.path, branch: found.worktree.branch, main: found.main };
-        const keep = await this.keepReason(client, id, file, cwd, found.worktree);
+        const kept = await this.keepReason(client, id, file, cwd, found.worktree, { unpushed: false });
+        if (kept) return { worktree, removable: false, reason: kept.reason };
+        if (await this.unusedWorktree(id, cwd, found).catch(() => undefined)) return { worktree, removable: true, unused: true };
+        const keep = await this.unpushedKeep(cwd, found.worktree);
         return keep ? { worktree, removable: false, reason: keep.reason } : { worktree, removable: true };
+    }
+
+    /**
+     * The worktree the session works in, if nothing in it would be lost (no changes, no commits of its own, no ignored
+     * files, still at its base), Cavvy made it (its marker), and `worktree.cleanup` is "auto": its marker, to remove it and
+     * its branch without asking.
+     */
+    private async unusedWorktree(id: string, cwd: string, found: { worktree: WorktreeInfo; main: string }): Promise<WorktreeMarker | undefined> {
+        // As the setting is now, not as an open workspace last read it; asked, not assumed, while a file that could hold
+        // it can't be read.
+        if ((["user", "project", "local"] as const).some((scope) => unreadableSettings(settingsPath(scope, cwd)))) return undefined;
+        if (worktreeSettings(loadSettings(cwd, { trusted: isTrusted(cwd) })).cleanup !== "auto") return undefined;
+        const marker = readMarker(found.worktree.path);
+        if (!marker || marker.ownBranch === false || marker.branch !== found.worktree.branch) return undefined;
+        // Another session works there, an archived one too (opened again, it needs the folder): asked, not removed.
+        if (listAllSessions(Infinity, { match: (s) => s.id !== id && within(found.worktree.path)(s.cwd) }).length) return undefined;
+        const rt = this.runtimes.get(id);
+        const others = [...[...this.runtimes.values()].filter((r) => r !== rt && r.side?.of !== id).flatMap((r) => r.folders), ...[...this.closingIn.values()].flat(), ...heldSessionFolders()];
+        const { work } = await worktreeWork({ main: found.main, path: found.worktree.path, marker, inUse: (dir) => others.some(within(dir)) }, this.o.log);
+        return isPristine(work) ? marker : undefined;
     }
 
     /**
@@ -2578,7 +3391,8 @@ export class Engine {
      * the window that asked, is closed properly first: removal refuses while
      * one is open there.
      */
-    private async archiveAndRemove(client: EngineClient, id: string, deleteIgnored?: string): Promise<ArchiveResult> {
+    /** `unused`: only as archiveOffer's `unused` said, checked again: else nothing's done (`code` "not_unused"), and the window asks. */
+    private async archiveAndRemove(client: EngineClient, id: string, deleteIgnored?: string, unused?: boolean): Promise<ArchiveResult> {
         if (this.archiving.has(id)) throw new RpcError("This session is already being archived.", "busy");
         this.archiving.add(id);
         try {
@@ -2591,7 +3405,12 @@ export class Engine {
                 this.setFlag(id, "archived", true);
                 return { archived: true, removed, kept, code, worktree: wt, main: found.main, closed };
             };
-            const keep = await this.keepReason(client, id, file, cwd, found.worktree);
+            // Its branch goes too, only while it's still where it started (deleteBranchAtBase): nothing on it to lose, pushed or not.
+            const untouched = unused ? await this.unusedWorktree(id, cwd, found).catch(() => undefined) : undefined;
+            if (unused && !untouched) throw new RpcError("Something changed in this session's worktree.", "not_unused");
+            // Removing it forgets that its trust is its own: kept with it, for when it's made again.
+            const ownTrust = untouched && trustIsOwn(wt) ? { ownTrust: true as const } : {};
+            const keep = await this.keepReason(client, id, file, cwd, found.worktree, { unpushed: !untouched });
             if (keep) return done(false, keep.reason, keep.code);
             const rt = this.runtimes.get(id);
             // As removal will see it, but with this session not counting yet: it's still open, and only closed once nothing needs asking.
@@ -2621,7 +3440,9 @@ export class Engine {
             }
             try {
                 const r = await this.removeWorktree(cwd, wt, deleteIgnored, async () => {
-                    const why = await unpushedReason({ path: cwd, worktree: wt });
+                    // Unused: checked again here, with the folder reserved (worktreeWork's HEAD and branch at its base).
+                    if (untouched && !(await this.unusedWorktree(id, cwd, found).catch(() => undefined))) throw new RpcError("Something changed in this session's worktree, so it stays.", "not_unused");
+                    const why = untouched ? undefined : await unpushedReason({ path: cwd, worktree: wt });
                     if (why) throw new RpcError(why, "unpushed");
                     // Closing the runtime and checking Git both yield: another saved session may have
                     // been restored meanwhile. Check all sessions while new opens are reserved out.
@@ -2629,6 +3450,16 @@ export class Engine {
                     if (other) throw new RpcError(`“${other.title}” also works in this worktree, so it stays.`, "shared");
                 });
                 if (!r.removed) return done(false, "Its ignored files changed while you were deciding, so it was kept. Remove it from the worktree picker to see them again.", "ignored_changed");
+                if (untouched) {
+                    if (untouched.branch !== undefined) deleteBranchAtBase(found.main, untouched.branch, untouched.base);
+                    // Opened again, it's made again (putBackWorktree).
+                    updateStore((s) => {
+                        const list = { ...s.unusedRemoved };
+                        delete list[id];
+                        list[id] = { main: found.main, path: wt, marker: untouched, ...ownTrust };
+                        s.unusedRemoved = Object.fromEntries(Object.entries(list).slice(-MAX_UNUSED_REMOVED));
+                    });
+                }
                 return done(true);
             } catch (e) {
                 if (e instanceof RpcError) return done(false, e.message, e.code);
@@ -2688,7 +3519,7 @@ export class Engine {
         try {
             savePlanLimits([...this.limits.values()], [...this.served.values()]);
         } catch (e) {
-            this.log(`Couldn't save plan limits: ${(e as Error).message}`);
+            this.failed(`Couldn't save plan limits: ${(e as Error).message}`, e);
         }
     }
 
@@ -2829,6 +3660,8 @@ export class Engine {
         if (this.limitWhy.get(key) === why) return;
         this.limitWhy.set(key, why);
         this.log(`Plan limits of ${limitAccountLabel(provider, accountId)} weren't read: ${why.slice(0, 200)}`);
+        // Kept without which account: its name is the user's own word for it.
+        this.o.problem?.({ message: `Plan limits of ${providerLabel(provider)} weren't read: ${why.slice(0, 200)}` });
     }
 
     private hasAccount(provider: string, accountId: string): boolean {
@@ -3367,10 +4200,12 @@ export class Engine {
                 onProgress: (e) => this.serverAskers.get(e.name)?.send({ type: "servers.progress", ...e }),
                 onLink: (e) => this.broadcast({ type: "servers.link", ...e }),
                 onOverview: (machine) => {
-                    for (const c of this.clients) if (c.watching) c.send({ type: "servers.overview", machine });
+                    const ev = this.numbered({ type: "servers.overview", machine });
+                    for (const c of this.clients) if (c.watching) c.send(ev);
                 },
                 onSession: (name, change) => {
-                    for (const c of this.clients) if (c.watching) c.send({ type: "servers.session", name, ...change });
+                    const ev = this.numbered({ type: "servers.session", name, ...change });
+                    for (const c of this.clients) if (c.watching) c.send(ev);
                 },
                 lends: () => this.lendsNow(),
                 browsing: (name) => [...this.guestBrowsing].flatMap((k) => (k.startsWith(`${name}\0`) ? [k.slice(name.length + 1)] : [])),
@@ -3474,7 +4309,7 @@ export class Engine {
             if (reset.length) this.reloadSettings();
             return reset;
         } catch (e) {
-            this.o.log?.(`settings: couldn't reset models of a removed provider: ${(e as Error).message}`);
+            this.failed(`settings: couldn't reset models of a removed provider: ${(e as Error).message}`, e);
             return [];
         }
     }
@@ -3513,6 +4348,9 @@ export class Engine {
     private guiSettings(cwd?: string): GuiSettings {
         const s = loadScope("user", cwd ?? homedir());
         const auto = defaultModelFrom(this.listings);
+        const mode = s.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : undefined);
+        // As sessions are held to it (bypassAllowed): the settings' switch, the flag the server was started with, or a server.
+        const bypassOn = this.bypassAllowed(cwd ?? homedir(), s);
         return {
             model: s.model,
             ...(auto ? { autoModel: modelRef(auto) } : {}),
@@ -3521,15 +4359,19 @@ export class Engine {
             effort: s.effort,
             fastMode: s.fastMode,
             // On one of the user's servers: Bypass unless its settings say otherwise, and always there to choose.
-            defaultMode: s.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : undefined),
+            // As a new session starts in it: a Bypass that isn't turned on here is Manual (Runtime), so the composer
+            // doesn't name a mode the session won't run in.
+            defaultMode: mode && modeAllowed(mode, bypassOn),
             showThinking: s.showThinking,
             autoCompact: s.autoCompact,
             idleCompaction: s.idleCompaction,
+            suggestTasks: s.suggestTasks,
             webSearch: s.webSearch,
             browser: s.browser?.enabled,
             simulator: s.simulator?.enabled,
-            allowBypass: s.permissions?.allowBypass || onServer() || undefined,
-            bypassAlways: onServer() || undefined,
+            allowBypass: bypassOn || undefined,
+            // Not the switch's doing (a server, or the flag): there it has nothing to do.
+            bypassAlways: onServer() || Boolean(this.o.allowBypass) || undefined,
             followUpBehavior: s.followUpBehavior,
             editor: s.editor,
             autoSettleDays: autoSettleDays(s.autoSettleDays),
@@ -3552,6 +4394,7 @@ export class Engine {
             }
             if ("showThinking" in patch) s.showThinking = Boolean(patch.showThinking);
             if ("autoCompact" in patch) s.autoCompact = patch.autoCompact !== false;
+            if ("suggestTasks" in patch) s.suggestTasks = patch.suggestTasks === false ? false : undefined;
             if ("idleCompaction" in patch) s.idleCompaction = patch.idleCompaction === "always" ? "always" : patch.idleCompaction === false ? false : undefined;
             if ("webSearch" in patch && ["auto", "anthropic", "brave", "tavily", "duckduckgo", "off"].includes(String(patch.webSearch))) s.webSearch = patch.webSearch as Settings["webSearch"];
             if ("browser" in patch) {
@@ -3619,7 +4462,7 @@ export class Engine {
         return { cwd: ws.cwd, roots: [ws.cwd, ...extra.map((d) => expandPath(d, ws.cwd))] };
     }
 
-    private async openInEditor(p: Record<string, any>): Promise<{ editor: string }> {
+    private async openInEditor(p: Record<string, any>, client?: EngineClient): Promise<{ editor: string }> {
         // A server has no screen to open one on, and the editor chosen in Settings is the user's own computer's.
         if (this.o.away) throw new RpcError("Editors can't open a server's files yet.", "unsupported");
         const id = optStr(p.editor) ?? this.guiSettings().editor;
@@ -3633,7 +4476,9 @@ export class Engine {
         const line = position(p.line, "line", MAX_LINE);
         const col = position(p.col, "col", MAX_COL);
         const folder = p.folder === true;
-        let { cwd, roots } = this.openScope(p);
+        // Before a session, the Files tab's project (fs.document's scope) is open enough: Home makes no workspace.
+        const home = p.sessionId === undefined && typeof p.cwd === "string" && resolve(p.cwd) === client?.homeProject ? client.homeProject : undefined;
+        let { cwd, roots } = home !== undefined && !this.workspaces.has(home) ? { cwd: home, roots: [home] } : this.openScope(p);
         // A file a Git listing showed redacted: the server knows where it is; it's confined as any path is.
         let target: string;
         if (p.gitToken !== undefined) {
@@ -3646,7 +4491,17 @@ export class Engine {
                 const w = await sessionWorktree(rt.ws.cwd, where.root).catch(() => undefined);
                 if (w && !w.current && w.real === where.root) ({ cwd, roots } = { cwd: w.real, roots: [w.real] });
             }
-        } else target = str(p.path, "path");
+        } else {
+            target = str(p.path, "path");
+            // Space at a name's end is trimmed further down (expandPath), which would open its neighbour: "a " would
+            // open "a". Where a file is named exactly so (the Files tab's), it's the one meant: space at the start
+            // survives once the path is whole, and one that ends in it isn't opened.
+            const loose = target.trim();
+            if (loose !== target && !isAbsolute(loose) && !loose.startsWith("~") && existsSync(resolve(cwd, target))) {
+                if (target !== target.trimEnd()) throw new RpcError("Invalid project path.", "invalid");
+                target = resolve(cwd, target);
+            }
+        }
         const named = p.gitToken !== undefined ? "That file" : p.path;
         let t: ReturnType<typeof confinePath>;
         try {
@@ -3740,7 +4595,7 @@ export class Engine {
                 // It runs whole turns only (an ACP agent, Antigravity).
                 if (e instanceof WholeTurnsOnly) throw new RpcError(`${providerLabel(model.provider)} can't suggest branch names. Choose ${set === model ? "another" : "a"} small model in Settings.`, "no_model");
                 // The provider's own words (a timeout's "aborted") go to the log, as a session's drafts do (runtime.ts).
-                this.log(`Suggest a branch name: ${(e as Error)?.message ?? e}`);
+                this.failed(`Suggest a branch name: ${(e as Error)?.message ?? e}`, e);
                 throw new RpcError(DRAFT_FAILED["suggest branch names"], "draft_failed");
             });
         const branch = branchName(textOf(res), worktreeSettings(settings).branchPrefix);
@@ -3979,54 +4834,50 @@ export class Engine {
                 return await simulatorCall(() => this.runtime(p.id).simulator.command(command, typeof p.udid === "string" ? p.udid : undefined));
             }
             case "browser.state": {
-                const rt = this.runtime(p.id);
-                return this.browserStateFor(rt);
+                const browser = this.requireBrowser(client, p.id);
+                return this.browserState(p.id, browser);
             }
             case "browser.watch": {
-                const rt = this.runtime(p.id);
+                const browser = this.requireBrowser(client, p.id);
                 // The pane's size, its scale: the page is sized to it.
                 let shownTab: number | undefined;
-                rt.browser.watch(client, (f, frameId) => {
+                browser.watch(client, (f, frameId) => {
                     // The first picture can beat the debounced tab announcement. Publish its tab first.
                     if (shownTab !== f.tab) {
                         shownTab = f.tab;
-                        client.send({ type: "browser.state", sessionId: rt.id, state: this.browserStateFor(rt) });
+                        client.send({ type: "browser.state", sessionId: p.id, state: this.browserState(p.id, browser) });
                     }
-                    client.send({ type: "browser.frame", sessionId: rt.id, frameId, tab: f.tab, data: f.data, width: f.width, height: f.height });
+                    client.send({ type: "browser.frame", sessionId: p.id, frameId, tab: f.tab, data: f.data, width: f.width, height: f.height });
                 }, { width: num(p.width, 0), height: num(p.height, 0), scale: num(p.scale, 1) });
-                return this.browserStateFor(rt);
+                return this.browserState(p.id, browser);
             }
             case "browser.unwatch":
-                this.runtimes.get(str(p.id, "id"))?.browser.unwatch(client);
+                this.browserFor(client, str(p.id, "id"))?.unwatch(client);
                 return null;
             case "browser.ack":
-                this.runtimes.get(str(p.id, "id"))?.browser.ack(client, str(p.frameId, "frameId"));
+                this.browserFor(client, str(p.id, "id"))?.ack(client, str(p.frameId, "frameId"));
                 return null;
             case "browser.input": {
-                const rt = this.runtime(p.id);
-                this.guestTouched(rt);
-                await rt.browser.input(p.input, typeof p.tab === "number" ? p.tab : undefined);
+                const browser = this.requireBrowser(client, p.id, true);
+                await browser.input(p.input, typeof p.tab === "number" ? p.tab : undefined);
                 return null;
             }
             case "browser.command": {
-                const rt = this.runtime(p.id);
-                this.guestTouched(rt);
-                await browserCall(() => rt.browser.command({ command: str(p.command, "command"), url: typeof p.url === "string" ? p.url : undefined, tab: typeof p.tab === "number" ? p.tab : undefined }));
-                return rt.browser.state();
+                const browser = this.requireBrowser(client, p.id, true);
+                await browserCall(() => browser.command({ command: str(p.command, "command"), url: typeof p.url === "string" ? p.url : undefined, tab: typeof p.tab === "number" ? p.tab : undefined }));
+                return browser.state();
             }
             case "browser.choose": {
-                const rt = this.runtime(p.id);
-                this.guestTouched(rt);
-                await browserCall(() => rt.browser.choose(typeof p.index === "number" ? p.index : undefined, typeof p.tab === "number" ? p.tab : undefined, typeof p.list === "number" ? p.list : undefined));
+                const browser = this.requireBrowser(client, p.id, true);
+                await browserCall(() => browser.choose(typeof p.index === "number" ? p.index : undefined, typeof p.tab === "number" ? p.tab : undefined, typeof p.list === "number" ? p.list : undefined));
                 return null;
             }
             case "browser.find":
-                return await browserCall(() => this.runtime(p.id).browser.find(str(p.query, "query"), typeof p.step === "number" ? p.step : 0, typeof p.tab === "number" ? p.tab : undefined));
+                return await browserCall(() => this.requireBrowser(client, p.id).find(str(p.query, "query"), typeof p.step === "number" ? p.step : 0, typeof p.tab === "number" ? p.tab : undefined));
             case "browser.dialog": {
                 if (typeof p.accept !== "boolean") throw new RpcError("accept must be a boolean");
-                const rt = this.runtime(p.id);
-                this.guestTouched(rt);
-                await browserCall(() => rt.browser.answerDialog(p.accept, typeof p.text === "string" ? p.text : undefined, typeof p.tab === "number" ? p.tab : undefined));
+                const browser = this.requireBrowser(client, p.id, true);
+                await browserCall(() => browser.answerDialog(p.accept, typeof p.text === "string" ? p.text : undefined, typeof p.tab === "number" ? p.tab : undefined));
                 return null;
             }
             case "terminal.arm":
@@ -4143,6 +4994,11 @@ export class Engine {
                 // The timer held back by a laptop's sleep: what's due wakes before it's listed.
                 if (this.alarm.due()) this.sweep();
                 return this.listSessions(num(p.limit, 200), Boolean(p.archived));
+            case "sessions.lists": {
+                if (this.alarm.due()) this.sweep();
+                const seq = this.listSeq;
+                return { sessions: this.listSessions(num(p.limit, 200), false), archived: this.listSessions(num(p.limit, 200), true), seq };
+            }
             case "sessions.trash": {
                 // `servers`: what was deleted on the servers this machine is connected to instead (the user's own
                 // computer, for its windows). Asked apart, so a slow server doesn't hold this machine's own list.
@@ -4159,7 +5015,11 @@ export class Engine {
                 // Awaited: it can reject before its first await (see providers.setKey below).
                 return await this.searchSessions(client, str(p.query, "query"), num(p.limit, 50), typeof p.archived === "boolean" ? p.archived : undefined, p.rest === true, typeof p.others === "string" && p.others ? p.others.slice(0, 100) : undefined);
             case "session.create": {
-                const rt = await this.createSession(str(p.cwd, "cwd"), { model: optStr(p.model), mode: p.mode });
+                const opts = { model: optStr(p.model), mode: p.mode };
+                if (p.worktree !== undefined && (!p.worktree || typeof p.worktree !== "object")) throw new RpcError("worktree must be an object", "invalid");
+                // Redacted before it's cut: a key across the cut can't leave a piece of itself in the name.
+                const about = typeof p.worktree?.about === "string" ? redactPrefix(p.worktree.about, 20_000) : "";
+                const rt = p.worktree ? await this.createInOwnWorktree(str(p.cwd, "cwd"), about, opts) : await this.createSession(str(p.cwd, "cwd"), opts);
                 this.watch(client, rt.id);
                 return rt.snapshot() satisfies SessionSnapshot;
             }
@@ -4167,7 +5027,19 @@ export class Engine {
                 const id = str(p.id, "id");
                 while (this.closing.has(id)) await this.afterClosing(id);
                 const loaded = this.runtimes.has(id);
+                const putting = loaded ? undefined : this.putBackWorktree(id);
+                const back = putting && (await putting);
                 const rt = this.openSession(id);
+                if (back) {
+                    // Its own again (#395's records): the worktree made again is a new entry of Git's.
+                    if (back.at !== undefined && rt.session.made.some((m) => m.path === back.path)) {
+                        rt.session.addMade(back.path, back.at);
+                        void rt.claimMade();
+                    }
+                    updateStore((s) => {
+                        if (s.unusedRemoved) delete s.unusedRemoved[id];
+                    });
+                }
                 // What's waiting to go out goes to the windows that have it open now, before this one is among them: one
                 // back after a drop (since) is sent it in what it missed (resume), and would have it twice otherwise.
                 if (loaded) rt.flush();
@@ -4177,11 +5049,16 @@ export class Engine {
                     await Promise.race([rt.ready.catch(() => undefined), new Promise((r) => (timer = setTimeout(r, OPEN_MODEL_WAIT_MS)))]);
                     clearTimeout(timer);
                 }
+                // Shown before it was open (a window says what it shows as it goes to it): seen now, for every window.
+                if (this.seenOn(rt.id)) this.noteSeen(rt);
                 // Search can open a session beyond the sidebar list window. A side chat isn't listed.
-                if (!rt.side) client.send({ type: "sessions.upsert", session: this.summaryOf(rt) });
+                if (!rt.side) client.send(this.numbered({ type: "sessions.upsert", session: this.summaryOf(rt) }));
                 // Open in this window before its connection dropped: only what it missed, when that's all still here.
                 const since = p.since && typeof p.since === "object" ? (p.since as { epoch?: unknown; seq?: unknown }) : undefined;
                 const resumed = loaded && since && typeof since.epoch === "string" && typeof since.seq === "number" ? rt.resume(since.epoch, since.seq) : undefined;
+                // A refused first prompt kept for it goes back in its composer, in a window that wasn't sent it yet.
+                const kept = this.taskDraftFor(rt, client, Boolean(resumed));
+                if (kept !== undefined) client.send({ type: "draft", sessionId: rt.id, text: kept });
                 if (resumed) return resumed;
                 // Its earlier turns waited for only when what's asked for reaches them (a first open builds them after).
                 const last = typeof p.last === "number" && Number.isInteger(p.last) && p.last >= 0 ? p.last : undefined;
@@ -4250,6 +5127,8 @@ export class Engine {
                 client.subs.delete(id);
                 this.runtimes.get(id)?.browser.unwatch(client);
                 this.runtimes.get(id)?.simulator.unwatch(client);
+                // Closed by a window: not kept for its side chat.
+                this.keptSince.delete(id);
                 this.unloadIfUnused(id);
                 return null;
             }
@@ -4266,6 +5145,7 @@ export class Engine {
                 return { id: this.reopenSideChat(this.runtime(p.id)) };
             case "session.shown": {
                 client.shown = typeof p.id === "string" ? p.id : null;
+                client.reading = new Set(Array.isArray(p.reading) ? p.reading.filter((x): x is string => typeof x === "string").slice(0, 4) : client.shown ? [client.shown] : []);
                 // Opened: it no longer says it woke.
                 if (client.shown && readStore().woke?.includes(client.shown)) {
                     const id = client.shown;
@@ -4273,6 +5153,10 @@ export class Engine {
                     this.upsertRow(id);
                 }
                 const rt = client.shown ? this.runtimes.get(client.shown) : undefined;
+                for (const id of client.reading) {
+                    const read = this.runtimes.get(id);
+                    if (read) this.noteSeen(read);
+                }
                 rt?.flush();
                 // On screen, it's likely to be sent to: its folder's first snapshot taken now, not as the prompt waits.
                 rt?.warmSnapshots();
@@ -4286,7 +5170,7 @@ export class Engine {
                 }) : [];
                 const attached: AttachedPart[] = [...images, ...checkFiles(p.files, fileSaver(rt.ws.cwd, rt.id))];
                 checkMedia(attached);
-                this.remember(rt.ws.cwd);
+                this.remember(rt.session.meta.from ?? rt.ws.cwd);
                 // Set aside, it's back in play once you send to it.
                 // Snoozed, the same: it's being worked with now.
                 const store = readStore();
@@ -4325,6 +5209,8 @@ export class Engine {
             case "session.draft":
                 if (typeof p.present !== "boolean") throw new RpcError("present must be a boolean");
                 this.runtimes.get(str(p.id, "id"))?.setDrafting(p.dialog === true ? dialogOf(client) : client, p.present);
+                // A box has text: a refused prompt kept for it is the window's now (its composer keeps it), not sent again.
+                if (p.present && p.dialog !== true) this.forgetTaskDraft(str(p.id, "id"), true);
                 return null;
             case "session.setFastMode":
                 if (typeof p.enabled !== "boolean") throw new RpcError("enabled must be a boolean");
@@ -4363,6 +5249,7 @@ export class Engine {
                 const rt = this.runtime(p.id);
                 if (rt.compactingWhileIdle) await rt.yieldIdleCompaction();
                 await rt.allTurns();
+                await rt.rewindSettled();
                 return rt.rewindTargets();
             }
             case "session.rewindCanUndo":
@@ -4529,7 +5416,7 @@ export class Engine {
                     const { cwd } = this.sessionWhere(id);
                     if ([...this.removing].some((dir) => within(dir)(cwd))) throw new RpcError("This session's worktree is being removed. Wait for removal to finish before restoring it.", "busy");
                 }
-                if (key === "archived" && on && p.removeWorktree === true) return await this.archiveAndRemove(client, id, optText(p.deleteIgnored, "deleteIgnored", 128));
+                if (key === "archived" && on && p.removeWorktree === true) return await this.archiveAndRemove(client, id, optText(p.deleteIgnored, "deleteIgnored", 128), p.unused === true);
                 this.setFlag(id, key, on);
                 return null;
             }
@@ -4545,6 +5432,25 @@ export class Engine {
                 return await this.archiveOffer(client, text(p.id, "id", 200));
             case "session.planInfo":
                 return this.planInfo(this.runtime(text(p.id, "id", 200)), optText(p.toolId, "toolId", 200));
+            case "session.suggestion": {
+                const id = str(p.id, "id");
+                const sid = text(p.suggestionId, "suggestionId", 300);
+                const live = this.runtimes.get(id);
+                if (live) return live.suggestionAction(sid, p as unknown as SuggestionAction);
+                // A terminal has it open: its file is that process's while it does.
+                const file = findSessionAnywhere(id);
+                if (file && sessionHolder(file) !== undefined) throw new RpcError("Close this session in the terminal to start it.", "held");
+                // Closed meanwhile (a start outlasting its idle close): opened to take how it went, then let go again.
+                while (this.closing.has(id)) await this.afterClosing(id);
+                const rt = this.openSession(id);
+                try {
+                    return rt.suggestionAction(sid, p as unknown as SuggestionAction);
+                } finally {
+                    this.unloadIfUnused(id);
+                }
+            }
+            case "tasks.start":
+                return await this.startTask(client, p);
             case "session.implementPlan":
                 return await this.implementPlan(client, p);
             case "session.savePlan": {
@@ -4568,6 +5474,8 @@ export class Engine {
                     if (flags.snoozedUntil !== undefined && flags.snoozedUntil > this.now()) s.snoozed = { ...s.snoozed, [id]: { until: flags.snoozedUntil } };
                     // Brought back: not settled by itself straight away for having been idle.
                     notePlay(s, id, this.now());
+                    // What it suggested counts again, for its row and for the other sessions in its repository.
+                    if (s.suggested?.some((k) => k.session === id)) s.suggested = s.suggested.map(({ trashed, ...k }) => (k.session === id ? k : { ...k, ...(trashed ? { trashed } : {}) }));
                 });
                 if (flags.snoozedUntil !== undefined) this.armAlarm();
                 // In whichever list it's in: without its flags saved, it's back as an active one.
@@ -4897,7 +5805,9 @@ export class Engine {
             case "servers.overview": {
                 const servers = await this.servers(client);
                 client.watching = true;
-                return { machines: servers.watchAll() };
+                // Taken first: a change sent while the list is made is put back on top of it.
+                const seq = this.listSeq;
+                return { machines: servers.watchAll(), seq };
             }
             case "servers.add": {
                 const servers = await this.servers(client, str(p.name, "name"));
@@ -5007,8 +5917,38 @@ export class Engine {
             }
             case "projects.recent":
                 return this.recentProjects();
-            case "projects.inspect":
-                return this.inspectProject(str(p.path, "path"));
+            case "projects.browser":
+                return this.projectBrowser(client, str(p.cwd, "cwd"), optStr(p.server));
+            case "projects.browserMove": {
+                const sessionId = str(p.sessionId, "sessionId");
+                const project = this.projectBrowsers.get(client);
+                const from = project?.browser.state();
+                if (!project || !from?.tabs.length) return null;
+                const urls = from.tabs.map((t) => t.url);
+                const active = Math.max(0, from.tabs.findIndex((t) => t.id === from.active));
+                let rt: Runtime;
+                if (project.server !== undefined) {
+                    // A server's session: the session here that lends it this machine's browser, as offers.moveBrowser opens one.
+                    if (!/^[\w.-]{1,120}$/.test(sessionId)) throw new RpcError("That isn't a session's id.", "invalid");
+                    await this.lendingFolder(client, project.server);
+                    if (!client.machine) (client.lentShown ??= new Set()).add(`${project.server}\0${sessionId}`);
+                    const opening = this.guestFor(project.server, { id: sessionId, title: optStr(p.title) ?? "" });
+                    if (!opening) throw new RpcError(`This Mac's browser is already in use by ${MAX_GUESTS} sessions on ${project.server}.`, "busy");
+                    rt = await opening;
+                    this.guestTouched(rt);
+                } else rt = this.runtime(sessionId);
+                // All of them or none (openTabs): refused, they stay where they are.
+                await browserCall(() => rt.browser.openTabs(urls, active));
+                if (this.projectBrowsers.get(client) === project) this.projectBrowsers.delete(client);
+                void project.browser.dispose();
+                if (project.server !== undefined) this.lentChanged(rt);
+                return { state: rt.browser.state(), ...(project.server !== undefined ? { id: rt.id } : {}) };
+            }
+            case "projects.inspect": {
+                const info = this.inspectProject(str(p.path, "path"), true);
+                if (p.home === true) client.homeProject = info.exists ? info.path : undefined;
+                return info;
+            }
             case "git.sync": {
                 const cwd = this.gitFolder(p.cwd);
                 const info = await gitSyncInfo(cwd);
@@ -5020,6 +5960,18 @@ export class Engine {
                 const list = await gitBranches(this.gitFolder(p.cwd));
                 const suggested = typeof p.sessionId === "string" ? this.runtimes.get(p.sessionId)?.branchFromTitle() : undefined;
                 return suggested && !list.local.some((b) => b.name === suggested) ? { ...list, suggested } : list;
+            }
+            case "git.changes": {
+                const cwd = this.gitFolder(p.cwd);
+                if (p.path !== undefined && (typeof p.path !== "string" || !p.path)) throw new RpcError("path must be a string", "invalid");
+                try {
+                    // Names are redacted as a session's are; nothing here is opened by its handle.
+                    // `path`: that file's lines, when its row is opened.
+                    const info = await gitChanges(cwd, { scope: "uncommitted", path: p.path });
+                    return new GitHandles().shown(p.path === undefined ? replyLines(info, { summary: true }) : info, cwd);
+                } catch (e) {
+                    throw redactedError(e);
+                }
             }
             case "git.fetch":
                 return await this.gitAction(p.cwd, false, (cwd) => gitFetch(cwd));
@@ -5083,7 +6035,9 @@ export class Engine {
                 const cwd = resolve(str(p.cwd, "cwd"));
                 const query = str(p.query ?? "", "query");
                 const ws = this.workspaces.get(cwd);
-                if (ws) return await ws.files.searchSoon(query, 12);
+                // The composer's @ shows a dozen; the Files tab's filter and Go to file ask for more.
+                const limit = Math.min(Math.max(Math.floor(Number(p.limit)) || 12, 1), 200);
+                if (ws) return await ws.files.searchSoon(query, limit);
                 // Home, before a session opens there: the folder's file names (listed, as for a session, nothing read).
                 if (!isDir(cwd) || [...this.removing].some((dir) => within(dir)(cwd))) return [];
                 const index = this.homeFiles.get(cwd) ?? new FileIndex(cwd);
@@ -5094,8 +6048,10 @@ export class Engine {
                     this.homeFiles.delete(old);
                     dropped.dispose();
                 }
-                return await index.searchSoon(query, 12);
+                return await index.searchSoon(query, limit);
             }
+            case "fs.children":
+                return await projectChildren(str(p.cwd, "cwd"), str(p.dir, "dir"));
             case "fs.dirs":
                 return listDirs(str(p.path, "path"));
             case "fs.mkdir":
@@ -5103,7 +6059,7 @@ export class Engine {
             case "editors.list":
                 return this.editorsList();
             case "fs.open":
-                return this.openInEditor(p);
+                return this.openInEditor(p, client);
             case "fs.exists":
                 return this.pathsExist(p);
             case "fs.image":
@@ -5116,6 +6072,24 @@ export class Engine {
                 this.fileSearches.get(client)?.abort();
                 this.fileSearches.delete(client);
                 return null;
+            case "fs.document":
+            case "fs.save": {
+                const cwd = resolve(str(p.cwd, "cwd"));
+                const root = p.sessionId === undefined ? client.homeProject : this.openScope(p).cwd;
+                if (cwd !== root) throw new RpcError("Reopen this project to access its files.", "not_open");
+                const path = str(p.path, "path");
+                // Space at its end would be trimmed away (expandPath), naming another file: "a " would open "a".
+                if (isAbsolute(path) || path !== path.trimEnd()) throw new RpcError("Invalid project path.", "invalid");
+                const abs = resolve(cwd, path);
+                if (!isInside(abs, cwd)) throw new RpcError("Choose a file in this project.", "outside");
+                if (method === "fs.document") {
+                    const file = await readProjectFile(abs, cwd, [cwd], true);
+                    // Read again by a viewer that holds it: only said to be the same, not sent.
+                    return typeof p.have === "string" && "rev" in file && file.rev === p.have ? { kind: "same" } : file;
+                }
+                await saveProjectFile(abs, cwd, str(p.version, "version"), str(p.text, "text"));
+                return null;
+            }
             case "fs.read": {
                 const { cwd, roots } = this.openScope(p);
                 return readProjectFile(checkPathInput(p.path), cwd, roots);
@@ -5233,34 +6207,39 @@ export class Engine {
             }
             case "usage.summary": {
                 const days = usageDays(p.days);
-                const reading = usageSummary(days, Date.now(), [...this.limits.values()]).then((own) => {
-                    const who: Record<string, string> = {};
-                    for (const [key, s] of this.accountStatus) if (s.email) who[key] = s.email;
-                    own.who = who;
-                    own.names = Object.fromEntries(AGENT_CLIS.flatMap((d) => (d.account ? listAccounts(d.id) : []).filter((a) => a.id !== "default").map((a) => [`${d.id}:${a.id}`, a.name])));
-                    // Asked by the user's own computer, to add to its own (usage-machines.ts): the detail isn't added.
-                    if (p.brief === true) own.buckets = [];
-                    return own;
-                });
+                const brief = p.brief === true;
+                const readOwn = () =>
+                    usageSummary(days, Date.now(), [...this.limits.values()], { brief }).then((own) => {
+                        const who: Record<string, string> = {};
+                        for (const [key, s] of this.accountStatus) if (s.email) who[key] = s.email;
+                        own.who = who;
+                        own.names = Object.fromEntries(AGENT_CLIS.flatMap((d) => (d.account ? listAccounts(d.id) : []).filter((a) => a.id !== "default").map((a) => [`${d.id}:${a.id}`, a.name])));
+                        return own;
+                    });
                 // The user's own computer adds its servers' (a subscription is used on all of them); a server answers with its own.
                 // No servers reached from here yet (none, or no window has asked about them): this computer's alone.
                 const links = this.serverLinks;
-                if (this.o.away || !links) return reading;
+                if (this.o.away || !links) return readOwn();
                 const names = links.list().map((s) => s.name);
-                if (!names.length) return reading;
+                if (!names.length) return readOwn();
                 const connected = links.connectedServers();
                 // A window that shows this computer's own first (`first`) and asks for the rest (`rest`); any other
                 // asker (an older window) waits for the whole of it, as before.
-                if (p.first !== true && p.rest !== true) return withMachines(await reading, await askMachines(days, { names, connected }));
+                if (p.first !== true && p.rest !== true) return withMachines(await readOwn(), await askMachines(days, { names, connected }));
                 // Asked once for a summary, with this computer's own as read then: the rest is that same reading and
-                // that same asking, waited for.
+                // that same asking, waited for (without starting a second local scan).
                 let kept = p.rest === true ? this.usageAsks.get(client) : undefined;
-                const again = kept?.days === days;
-                if (!kept || !again) this.usageAsks.set(client, (kept = { days, own: reading, there: askMachines(days, { names, connected }) }));
+                const again = kept?.days === days && kept.brief === brief;
+                const started = Date.now();
+                if (!kept || !again) this.usageAsks.set(client, (kept = { days, brief, own: readOwn(), there: askMachines(days, { names, connected }) }));
                 const own = await kept.own;
-                // The servers get a moment past this computer's own reading. Slower than that, its own is answered
-                // now, said to be waiting for those it asked, and the window asks for the rest.
-                const there = await (again || p.rest === true ? kept.there : Promise.race([kept.there, new Promise<undefined>((r) => setTimeout(r, USAGE_GRACE_MS))]));
+                // Wait up to USAGE_GRACE_MS from when the request started. Slower than that, this computer's own is
+                // answered now, said to be waiting for those it asked, and the window asks for the rest.
+                const waitMs = Math.max(0, USAGE_GRACE_MS - (Date.now() - started));
+                let graceTimer: ReturnType<typeof setTimeout> | undefined;
+                const there = await (again || p.rest === true
+                    ? kept.there
+                    : Promise.race([kept.there, new Promise<undefined>((r) => { graceTimer = setTimeout(() => r(undefined), waitMs); })]).finally(() => clearTimeout(graceTimer)));
                 if (!there) return { ...own, waiting: names.filter((n) => connected.has(n)), ...(names.some((n) => !connected.has(n)) ? { uncounted: names.filter((n) => !connected.has(n)) } : {}) };
                 if (this.usageAsks.get(client) === kept) this.usageAsks.delete(client);
                 return withMachines(own, there);
@@ -5271,6 +6250,9 @@ export class Engine {
                 return await this.updates.check({ maxAgeMs: num(p.maxAgeMs, 0) });
             case "app.update.start":
                 return await this.updates.update();
+            case "problem.report":
+                this.o.problem?.({ source: "window", message: whole(redact(str(p.message, "message")), 16_000), stack: typeof p.stack === "string" ? whole(redact(p.stack), 16_000) : undefined, session: typeof p.session === "string" ? p.session.slice(0, 200) : undefined });
+                return null;
             default:
                 throw new RpcError(`Unknown method ${String(method)}`, "unknown_method");
         }
@@ -5288,6 +6270,38 @@ function isDir(p: string): boolean {
         return statSync(p).isDirectory();
     } catch {
         return false;
+    }
+}
+
+/** Browse one level, including empty folders that the recursive mention index doesn't have. */
+async function projectChildren(cwd: string, dir: string): Promise<string[]> {
+    try {
+        const root = await realpath(cwd);
+        const path = await realpath(resolve(root, dir));
+        if (!isInside(path, root)) throw new RpcError("Choose a folder in this project.");
+        const folders: string[] = [];
+        const files: string[] = [];
+        for (const entry of await readdir(path, { withFileTypes: true })) {
+            let kind: Pick<typeof entry, "isDirectory" | "isFile"> = entry;
+            if (entry.isSymbolicLink()) {
+                try {
+                    const target = await realpath(join(path, entry.name));
+                    if (!isInside(target, root)) continue;
+                    kind = await stat(target);
+                } catch {
+                    continue; // A broken link doesn't hide the rest of the folder.
+                }
+            }
+            if (kind.isDirectory()) folders.push(entry.name + "/");
+            else if (kind.isFile()) files.push(entry.name);
+        }
+        // Put ordinary folders before dot folders so .git isn't the default selection.
+        const byName = (a: string, b: string) => Number(a.startsWith(".")) - Number(b.startsWith(".")) || a.localeCompare(b);
+        const prefix = dir && !dir.endsWith("/") ? dir + "/" : dir;
+        return [...folders.sort(byName), ...files.sort(byName)].map((name) => prefix + name);
+    } catch (e) {
+        if (e instanceof RpcError) throw e;
+        throw new RpcError("Couldn’t open this folder.");
     }
 }
 
@@ -5365,6 +6379,12 @@ function optText(v: unknown, name: string, max: number): string | undefined {
 }
 
 /** `cwd` is `dir` or inside it, as written or with symlinks resolved. */
+/** The commit a checkout is at; undefined when Git can't say. */
+async function headOf(dir: string): Promise<string | undefined> {
+    const r = await runGitAsync(dir, ["rev-parse", "HEAD"], 10_000).catch(() => undefined);
+    return r?.code === 0 && !r.timedOut ? r.stdout.trim() || undefined : undefined;
+}
+
 function within(dir: string): (cwd: string) => boolean {
     return (cwd) => isInside(resolve(cwd), resolve(dir)) || isInside(realPath(cwd), realPath(dir));
 }

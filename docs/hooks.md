@@ -27,7 +27,7 @@ Every handler also takes `matcher`, `if` (a permission rule such as `Bash(git *)
 
 ## Events and matchers
 
-`matcher`: empty, `*` or absent matches everything. A name or a `|` list of names (`Edit|Write`) matches exactly. Anything else is a regular expression. What it's compared with is in the table's last column; events without one run every handler.
+`matcher`: empty, `*` or absent matches everything. A name, or a list of names separated by `|` or commas (`Edit|Write`), matches exactly. Anything else is a regular expression. What it's compared with is in the table's last column; events without one run every handler.
 
 | Event | When | Input | Can block | Matcher field |
 |---|---|---|---|---|
@@ -48,7 +48,7 @@ Every handler also takes `matcher`, `if` (a permission rule such as `Bash(git *)
 | `CwdChanged` | The working directory moved (`cd` in Bash or `!`) | `old_cwd`, `new_cwd` | — | — |
 | `FileChanged` | A watched file changed on disk, whatever changed it | `file_path`, `event`: `add`, `change` or `unlink` | — | the file's name |
 | `DirectoryAdded` | `/add-dir` added a folder | `directory`, `source` | — | `source` |
-| `WorktreeCreate` | A worktree is created (GUI, `/plan` handoff) | `name`, `branch`, `base` | Refuses it. When configured, the hook creates the worktree instead of Git and prints its path as its last line | — |
+| `WorktreeCreate` | A worktree is created (GUI, `/plan` handoff, a pull request's, the agent's `EnterWorktree`) | `name`, `branch`, `base` | Refuses it. When configured, the hook creates the worktree instead of Git and prints its path as its last line | — |
 | `WorktreeRemove` | A worktree is removed | `worktree_path` | — (when it deletes the folder, Git doesn't run) | — |
 | `Stop` | The model finishes its answer | `last_assistant_message`, `stop_hook_active` | The model keeps going (up to 3 times) | — |
 | `StopFailure` | A turn ended on an error | `error` (`rate_limit`, `overloaded`, `authentication_failed`, `billing_error`, `server_error`, `max_output_tokens` or `unknown`), `error_details` | — | `error` |
@@ -58,7 +58,7 @@ Every handler also takes `matcher`, `if` (a permission rule such as `Bash(git *)
 
 ## What a hook can answer
 
-Exit code 2 blocks where the table says it can, with stderr as the reason; elsewhere it's reported like any other failure. JSON on stdout follows Claude Code's format: `continue: false` (with `stopReason`) ends the turn from any event, `systemMessage` is shown to you, `decision: "block"` with `reason` blocks, and `hookSpecificOutput` carries `permissionDecision`, `updatedInput`, `additionalContext` (up to 10,000 characters), `updatedToolOutput`, `watchPaths` and, for PermissionRequest, `decision`. UserPromptSubmit and SessionStart also take plain text as context. SessionStart, SessionEnd and Notification hooks run in the background, except that Cavvy waits up to 5 seconds for SessionEnd hooks when it exits.
+Exit code 2 blocks where the table says it can, with stderr as the reason; elsewhere it's reported like any other failure. JSON on stdout follows Claude Code's format: `continue: false` (with `stopReason`) ends the turn from any event, `systemMessage` is shown to you, `decision: "block"` with `reason` blocks, and `hookSpecificOutput` carries `permissionDecision`, `updatedInput`, `additionalContext` (up to 10,000 characters), `updatedToolOutput`, `watchPaths` and, for PermissionRequest, `decision`. UserPromptSubmit, SessionStart and SubagentStart also take plain text as context. SessionStart, SessionEnd and Notification hooks run in the background, except that Cavvy waits up to 5 seconds for SessionEnd hooks when it exits.
 
 PostToolUse now runs only when the tool succeeded, as in Claude Code. A hook that should see failures goes in PostToolUseFailure too.
 

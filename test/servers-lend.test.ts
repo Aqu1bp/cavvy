@@ -404,8 +404,8 @@ test("a call this machine can't take now is answered, not left waiting: over fou
             message(ws, raw) {
                 const m = JSON.parse(String(raw));
                 if (m.method === "offers.result") return void results.push(m.params);
-                if (m.method !== "sessions.list") return;
-                ws.send(JSON.stringify({ id: m.id, result: [] }));
+                if (m.method !== "sessions.list" && m.method !== "sessions.lists") return;
+                ws.send(JSON.stringify({ id: m.id, result: m.method === "sessions.lists" ? { sessions: [], archived: [], seq: 0 } : [] }));
                 // Once, on the list of those in play (the archived are asked for after it).
                 if (m.params?.archived) return;
                 for (let i = 0; i < 6; i++) ws.send(JSON.stringify({ event: { type: "offers.call", callId: `c${i}`, tool: "SimulatorControl", input: { action: "boot" }, mode: "default", session: { id: `s${i}`, title: "t" } } }));
@@ -445,8 +445,8 @@ test("a call decided there under another mode than this machine's now is turned 
                 const m = JSON.parse(String(raw));
                 if (m.method === "offers.result") return void results.push(m.params);
                 if (m.method === "offers.set") return void told.push(m.params.mode);
-                if (m.method !== "sessions.list") return;
-                ws.send(JSON.stringify({ id: m.id, result: [] }));
+                if (m.method !== "sessions.list" && m.method !== "sessions.lists") return;
+                ws.send(JSON.stringify({ id: m.id, result: m.method === "sessions.lists" ? { sessions: [], archived: [], seq: 0 } : [] }));
                 if (m.params?.archived) return;
                 // On its way while the mode here went from Bypass to Manual: then one decided under Manual.
                 // And one from a server too old to say.
@@ -480,8 +480,8 @@ test("a server removed here, its connection still finishing up: what it asks of 
             message(ws, raw) {
                 const m = JSON.parse(String(raw));
                 if (m.method === "offers.result") return void results.push(m.params);
-                if (m.method !== "sessions.list") return;
-                ws.send(JSON.stringify({ id: m.id, result: [] }));
+                if (m.method !== "sessions.list" && m.method !== "sessions.lists") return;
+                ws.send(JSON.stringify({ id: m.id, result: m.method === "sessions.lists" ? { sessions: [], archived: [], seq: 0 } : [] }));
                 send = (callId) => ws.send(JSON.stringify({ event: { type: "offers.call", callId, tool: "SimulatorControl", input: { action: "list" }, mode: "default", session: { id: "s", title: "t" } } }));
             },
         },
@@ -515,7 +515,7 @@ test("what this machine lends changed without the app hearing (settings.json edi
             message(ws, raw) {
                 const m = JSON.parse(String(raw));
                 if (m.method === "offers.set") return void told.push(m.params.kinds);
-                if (m.method === "sessions.list") ws.send(JSON.stringify({ id: m.id, result: [] }));
+                if (m.method === "sessions.list" || m.method === "sessions.lists") ws.send(JSON.stringify({ id: m.id, result: m.method === "sessions.lists" ? { sessions: [], archived: [], seq: 0 } : [] }));
             },
         },
     });
@@ -625,7 +625,7 @@ test("the Simulator turned off on the Mac while it's connected: the session ther
             },
             async message(ws, raw) {
                 const m = JSON.parse(String(raw));
-                if (m.method === "sessions.list") return void ws.send(JSON.stringify({ id: m.id, result: [] }));
+                if (m.method === "sessions.list" || m.method === "sessions.lists") return void ws.send(JSON.stringify({ id: m.id, result: m.method === "sessions.lists" ? { sessions: [], archived: [], seq: 0 } : [] }));
                 ws.send(JSON.stringify({ id: m.id, result: (await engine.handle(ws.data.client, m.method, m.params).catch(() => null)) ?? null }));
             },
             close: (ws) => engine.dropClient(ws.data.client),

@@ -90,6 +90,7 @@ import { mergeLimits } from "../backends/limits";
 import { steersMidTurn } from "../backends/defs";
 import type { PlanLimits, StoppedTask } from "../server/protocol";
 import { keepAwake } from "../agent/keep-awake";
+import { localFolderOf } from "../config/shared-local";
 
 export interface AppInit {
     cwd: string;
@@ -1634,14 +1635,23 @@ export class App {
             case "compact_start":
                 this.verb = e.idle ? "Compacting while idle" : "Compacting conversation";
                 break;
-            case "compact_end":
-                this.screen.print(["", theme.muted(e.idle ? `✻ Compacted while idle, before the prompt cache expired · ${this.verbose ? "summary below" : "/summary to view"} · /config to turn off` : `✻ Conversation compacted · ${this.verbose ? "summary below" : "/summary to view the summary"}`)]);
-                if (this.verbose) {
+            case "compact_end": {
+                const hasSummary = Boolean(e.summary.trim());
+                this.screen.print([
+                    "",
+                    theme.muted(
+                        e.idle
+                            ? `✻ Compacted while idle, before the prompt cache expired${hasSummary ? ` · ${this.verbose ? "summary below" : "/summary to view"}` : ""} · /config to turn off`
+                            : `✻ Conversation compacted${hasSummary ? ` · ${this.verbose ? "summary below" : "/summary to view the summary"}` : ""}`,
+                    ),
+                ]);
+                if (this.verbose && hasSummary) {
                     const summary = e.summary;
                     this.screen.print((cols) => renderMarkdown(summary, cols - 4).map((l) => "  " + dim(l)));
                 }
                 this.verb = SPINNER_VERBS[Math.floor(Math.random() * SPINNER_VERBS.length)]!;
                 break;
+            }
             case "subagent":
                 this.onSubagentEvent(e.parentId, e.label, e.event);
                 break;
@@ -1788,7 +1798,8 @@ export class App {
         const cols = termCols();
         const header: string[] = [];
         let title = "Tool use";
-        const projectName = this.cwd.split("/").pop() || this.cwd;
+        // Where the rule is saved: a worktree made for a session shares its main checkout's (localFolderOf).
+        const projectName = localFolderOf(this.cwd).split("/").pop() || this.cwd;
         type Choice = "yes" | "session" | "always" | "session-edits" | "no";
         const items: SelectItem<Choice>[] = [{ label: "Yes", value: "yes" }];
         if (decision.grant) items.push({ label: `Yes, and allow ${bold(decision.grant.label)} for the session`, value: "session" });

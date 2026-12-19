@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, on, Show } from "solid-js";
 import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, Layers, Plus, RefreshCw, Search, Settings2, Star, Zap } from "lucide-solid";
-import { planLimitKey, type AccountInfo, type EffortLevel, type ModelSummary, type ProviderModels } from "@shared/protocol";
+import { planLimitKey, type AccountInfo, type EffortLevel, type ModelSummary, type PlanLimits, type ProviderInfo, type ProviderModels } from "@shared/protocol";
 import { app, awayMachine, handleFor, limitsFor, modelsFor, noModel, providersFor, refreshModels, refreshModelsFor, servedFor, toast } from "../state/app";
 import { setEffort, setModel, setFastMode, setAccount } from "../state/actions";
 import { prefs, setPrefs } from "../state/prefs";
@@ -15,6 +15,7 @@ import { offeredAccounts, sendsAccountPick } from "../lib/account-pick";
 import { limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, windowShort, type NearLimit } from "../lib/limits";
 import { covers } from "@shared/plan-meter";
 import { now } from "../lib/clock";
+import { pickerSlot } from "../lib/picker-slot";
 import "../styles/model-picker.css";
 
 function fuzzy(q: string, s: string): boolean {
@@ -97,6 +98,23 @@ export interface CompareOption {
     why?: string;
 }
 
+/**
+ * A model picked for something that isn't a session or Home (a suggested task's card): from machine `machine`'s lists
+ * (awayMachine's names; undefined: the window's own), which the target gives (`refresh` asks for them, as when the
+ * picker opens with none). What's picked goes to `model` and `effort`, not to any session. Its default account; no fast mode.
+ */
+export interface PickTarget {
+    machine: string | undefined;
+    model: (ref: string) => void;
+    effort: (level: EffortLevel) => void;
+    models: () => ProviderModels[];
+    providers: () => ProviderInfo[];
+    limits: () => Record<string, PlanLimits>;
+    served: () => Record<string, string>;
+    loading: () => boolean;
+    refresh: (again?: boolean) => Promise<void>;
+}
+
 const MAX_COMPARE = 4;
 const COMPARE_ON = "Each model gets a new worktree. Uncommitted changes aren't carried over.";
 const COMPARE_OFF = "Send one prompt to 2–4 models, each in its own worktree";
@@ -111,7 +129,10 @@ const FAST_BUSY = "Change after this reply";
  * account. A model with neither effort nor fast mode opens straight on the models. `effort`, `fast`: the session's,
  * or the next one's. `busy`: a reply is under way, when speed can't change.
  */
-export function ModelPicker(p: ComposerMenu & { /** The session it's for: its machine's models are offered. */ sessionId?: string; /** A side chat's: the model picked is for it alone, not the one new sessions start with. */ ownOnly?: boolean; current?: ModelSummary; currentRef?: string; compare?: CompareOption; effort?: EffortLevel; fast?: boolean; busy?: boolean }) {
+// For what loads after the window (lib/picker-slot.ts).
+pickerSlot.ModelPicker = ModelPicker;
+
+export function ModelPicker(p: ComposerMenu & { /** The session it's for: its machine's models are offered. */ sessionId?: string; /** A side chat's: the model picked is for it alone, not the one new sessions start with. */ ownOnly?: boolean; /** Not a session's: picked for this. */ pickTarget?: PickTarget; current?: ModelSummary; currentRef?: string; compare?: CompareOption; effort?: EffortLevel; fast?: boolean; busy?: boolean }) {
     let anchor: HTMLButtonElement | undefined;
     let sliderEl: HTMLDivElement | undefined;
     let modelRow: HTMLButtonElement | undefined;
@@ -132,30 +153,34 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     const [acctOpen, setAcctOpen] = createSignal(false);
     // The saved model, when nothing is connected, is no model: the chip doesn't name what can't run.
     // Nothing connected on this computer says nothing of another machine's (Home or a session there).
-    const currentRef = () => p.current?.ref ?? (noModel() && awayMachine(p.sessionId) === undefined ? undefined : p.currentRef);
+    /** The machine whose models are offered: the pick target's, or the session's (Home's). */
+    const machineOn = () => (p.pickTarget ? p.pickTarget.machine : awayMachine(p.sessionId));
+    const currentRef = () => p.current?.ref ?? (noModel() && machineOn() === undefined ? undefined : p.currentRef);
     const isCurrent = (ref: string) => ref === currentRef();
     // The machine's that the session is on (one of another machine's, opened in this window, has its own).
-    const models = () => modelsFor(p.sessionId);
+    const models = () => (p.pickTarget ? p.pickTarget.models() : modelsFor(p.sessionId));
+    const providers = () => (p.pickTarget ? p.pickTarget.providers() : providersFor(p.sessionId));
     const currentModel = createMemo(() => resolve(p.current, currentRef(), models()));
     const currentProvider = () => currentModel()?.provider ?? currentRef()?.split(":")[0];
 
     // The accounts of the machine the session is on: another machine's session opened here has that machine's.
-    const away = () => awayMachine(p.sessionId) !== undefined;
-    const accountInfo = (provider = currentProvider()) => providersFor(p.sessionId).find((p) => p.id === provider)?.agentCli;
+    const away = () => machineOn() !== undefined;
+    const accountInfo = (provider = currentProvider()) => providers().find((p) => p.id === provider)?.agentCli;
     /** The session whose model, effort, speed and account it sets: the one it's for, else the one shown (none on Home). */
-    const target = () => p.sessionId ?? app.activeId;
+    // A pick target has no session: nothing here is sent to one, and its accounts are the machine's defaults.
+    const target = () => (p.pickTarget ? undefined : (p.sessionId ?? app.activeId));
     const selectedAccount = (provider = currentProvider()) => target() ? handleFor(target()!)?.view.state.accounts?.[provider ?? ""] ?? "default" : accountInfo(provider)?.defaultAccount ?? "default";
     /** Every account the machine has for it. */
     const allAccounts = (provider = currentProvider()) => accountInfo(provider)?.accounts ?? [{ id: "default", name: "Default" }];
     /** The ones to offer (lib/account-pick.ts): not one that isn't signed in on this machine. */
     const accountChoices = (provider = currentProvider()) => offeredAccounts<Partial<AccountInfo> & { id: string; name: string }>(allAccounts(provider), selectedAccount(provider));
     const missingAccount = (provider = currentProvider()) => !allAccounts(provider).some((a) => a.id === selectedAccount(provider));
-    const showAccounts = (provider = currentProvider()) => !!accountInfo(provider) && (accountChoices(provider).length > 1 || missingAccount(provider));
+    const showAccounts = (provider = currentProvider()) => !p.pickTarget && !!accountInfo(provider) && (accountChoices(provider).length > 1 || missingAccount(provider));
     const accountName = (provider = currentProvider()) => accountChoices(provider).find((a) => a.id === selectedAccount(provider))?.name ?? "Removed account";
 
     // ---- Effort and speed, of the model in use ----
     const reasoning = () => takesEffort(currentModel());
-    const fastOk = () => Boolean(currentModel()?.supportsFastMode);
+    const fastOk = () => !p.pickTarget && Boolean(currentModel()?.supportsFastMode);
     const fastOn = () => fastOk() && Boolean(p.fast);
     const levels = () => effortLevels(currentModel());
     // Shown at once while the server takes it, so stepping through the levels doesn't lag behind the keys.
@@ -165,6 +190,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     const pickEffort = (id: EffortLevel) => {
         if (id === effort()) return;
         setShownEffort(() => id);
+        if (p.pickTarget) return p.pickTarget.effort(id);
         const n = ++effortPicks;
         // Refused (disconnected, say): back to the level in force, so picking it again sends again.
         void setEffort(id, target()).then((ok) => {
@@ -256,10 +282,10 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     }, { defer: true }));
 
     // The provider whose heading has its accounts: a CLI provider, in its own list.
-    const acctProvider = () => (!q() && filter() !== FAVORITES && accountInfo(filter()) && accountInfo(filter())!.multiAccount !== false ? filter() : undefined);
+    const acctProvider = () => (!p.pickTarget && !q() && filter() !== FAVORITES && accountInfo(filter()) && accountInfo(filter())!.multiAccount !== false ? filter() : undefined);
     /** A plan nearing or at its limit: its fullest window's percentage, from 80%; 100 once reached. */
     // The limits of the session's machine's accounts: another machine's "Default" isn't this computer's.
-    const limitOf = (provider: string, id: string) => limitsFor(p.sessionId)[planLimitKey(provider, id)];
+    const limitOf = (provider: string, id: string) => (p.pickTarget ? p.pickTarget.limits() : limitsFor(p.sessionId))[planLimitKey(provider, id)];
     const accountLimit = (provider: string, id: string) => {
         return nearLimit(meterOf(limitOf(provider, id), now()));
     };
@@ -267,7 +293,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
         const m = meterOf(limitOf(provider, a.id), now());
         const limits = m?.reached ? `Limit reached${m.resets ? `, resets ${m.resets}` : ""}` : m?.windows.map(windowShort).filter(Boolean).join(", ");
         // Named as every surface names a plan (planTitle), then its email and whether it can be used.
-        const title = planTitle(providersFor(p.sessionId).find((x) => x.id === provider), a.id).title;
+        const title = planTitle(providers().find((x) => x.id === provider), a.id).title;
         return [[title, accountDetail({ ...a, plan: undefined })].filter(Boolean).join(" · "), limits].filter(Boolean).join(". ") || undefined;
     };
     const pickAccount = (provider: string, a: { id: string }) => {
@@ -312,7 +338,8 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
                 setFilter(provider && groups().some((g) => g.provider === provider) ? provider : favorites().length || !groups().length ? FAVORITES : groups()[0]!.provider);
                 setSel(Math.max(0, rows().findIndex((r) => r.m.ref === currentRef())));
                 // None yet (their first asking failed, say): asked for again, from the session's machine.
-                if (!models().length) void refreshModelsFor(p.sessionId);
+                // A pick target on another machine: its models are asked for now, the first time they're wanted.
+                if (!models().length) void refresh();
                 requestAnimationFrame(() => {
                     if (!p.open) return;
                     list?.querySelector(".mp-item.sel")?.scrollIntoView({ block: "nearest" });
@@ -339,8 +366,13 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     const choose = (m: ModelSummary) => {
         if (multi()) return togglePick(m.ref);
         p.setOpen(false);
-        void setModel(m.ref, target(), !p.ownOnly);
+        if (p.pickTarget) p.pickTarget.model(m.ref);
+        else void setModel(m.ref, target(), !p.ownOnly);
     };
+    const refresh = (again = false) => (p.pickTarget ? p.pickTarget.refresh(again) : refreshModelsFor(p.sessionId, again));
+    const loading = () => (p.pickTarget ? p.pickTarget.loading() : app.modelsLoading);
+    /** The trigger's tooltip ends with the composer's shortcut, which opens a session's (Home's) picker, not a pick target's. */
+    const keyed = (text: string) => (p.pickTarget ? text : withShortcut(text, "chat:modelPicker"));
     const onKey = (e: KeyboardEvent) => {
         if (isMod(e) && /^[1-9]$/.test(e.key)) {
             const r = rows()[Number(e.key) - 1];
@@ -418,11 +450,11 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     /** What the list says when it has nothing to show, and the one thing to do about it. */
     const empty = (): { text: string; icon?: "loading" | "error" | "star" | "search"; action?: { label: string; run: () => void } } => {
         const providers = { label: "Set up providers", run: () => (p.setOpen(false), setSettingsTab("providers")) };
-        if (app.modelsLoading && !app.models.length) return { text: "Loading models…", icon: "loading" };
+        if (p.pickTarget ? loading() && !models().length : app.modelsLoading && !app.models.length) return { text: "Loading models…", icon: "loading" };
         if (q()) return { text: `No models match “${q()}”.`, icon: "search" };
         if (!groups().length) return { text: "No providers yet.", action: providers };
         if (filter() === FAVORITES) return { text: "Star a model to keep it here.", icon: "star" };
-        if (group()?.status === "error") return { text: group()?.error ?? "Couldn't load models.", icon: "error", action: { label: "Try again", run: () => void refreshModelsFor(p.sessionId, true) } };
+        if (group()?.status === "error") return { text: group()?.error ?? "Couldn't load models.", icon: "error", action: { label: "Try again", run: () => void refresh(true) } };
         return { text: "No models." };
     };
 
@@ -435,7 +467,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
         if (!accountInfo(m.provider)) return undefined;
         const meter = meterOf(limitOf(m.provider, selectedAccount(m.provider)), now());
         const account = selectedAccount(m.provider);
-        const served = (p.sessionId && isCurrent(m.ref) ? handleFor(p.sessionId)?.view.state.servedModel : undefined) ?? resolvedOn(m, account, servedFor(p.sessionId));
+        const served = (p.sessionId && isCurrent(m.ref) ? handleFor(p.sessionId)?.view.state.servedModel : undefined) ?? resolvedOn(m, account, p.pickTarget ? p.pickTarget.served() : servedFor(p.sessionId));
         const model = { id: m.id, resolved: served };
         const stop = limitFor(meter, model);
         if (!stop || (!stop.window?.scope && acctProvider() === m.provider)) return undefined;
@@ -572,7 +604,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     return (
         <>
             {/* Keep the trigger mounted when Compare changes so Menu can restore focus. */}
-            <button ref={anchor} class={`bar-btn model ${multi() ? "on" : ""}`} aria-haspopup="dialog" aria-expanded={p.open} onClick={() => p.setOpen(!p.open)} title={multi() ? picks().map((r) => refLabel(r, models()).name).join(", ") || "Pick 2 to 4 models" : withShortcut([chipName(), showAccounts() ? accountName() : undefined, reasoning() && effortOf(effort()) ? `${effortOf(effort())!.label} effort` : undefined, fastOn() ? "fast mode" : undefined].filter(Boolean).join(" · "), "chat:modelPicker")}>
+            <button ref={anchor} class={`bar-btn model ${multi() ? "on" : ""}`} aria-haspopup="dialog" aria-expanded={p.open} onClick={() => p.setOpen(!p.open)} title={multi() ? picks().map((r) => refLabel(r, models()).name).join(", ") || "Pick 2 to 4 models" : keyed([chipName(), showAccounts() ? accountName() : undefined, reasoning() && effortOf(effort()) ? `${effortOf(effort())!.label} effort` : undefined, fastOn() ? "fast mode" : undefined].filter(Boolean).join(" · "))}>
                 <Show when={multi()} fallback={
                     <>
                         {/* Fast mode: its bolt first, ahead of the provider's mark and the name. */}
@@ -659,7 +691,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
                         </Show>
                         <input ref={input} role="combobox" aria-expanded="true" aria-controls={listId} aria-autocomplete="list" aria-activedescendant={rows()[sel()] ? `${listId}-${sel()}` : undefined} value={q()} onInput={(e) => (setQ(e.currentTarget.value), setSel(0))} placeholder="Search models…" aria-label="Search models" spellcheck={false} />
                         {/* While the lists come in, the button rests (dimmed); the list itself says it's loading when it's empty. */}
-                        <button class="icon-btn icon-btn-sm" title={app.modelsLoading ? "Refreshing…" : "Refresh model lists"} aria-label="Refresh model lists" onClick={() => void refreshModelsFor(p.sessionId, true)} disabled={app.modelsLoading}>
+                        <button class="icon-btn icon-btn-sm" title={loading() ? "Refreshing…" : "Refresh model lists"} aria-label="Refresh model lists" onClick={() => void refresh(true)} disabled={loading()}>
                             <RefreshCw size={13} />
                         </button>
                         <button class="icon-btn icon-btn-sm" title="Providers…" aria-label="Set up providers" onClick={() => (p.setOpen(false), setSettingsTab("providers"))}>

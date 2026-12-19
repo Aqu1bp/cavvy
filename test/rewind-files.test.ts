@@ -221,6 +221,70 @@ describe("restoring files on rewind", () => {
         await s.snapshots.stop();
     });
 
+    test("a turn that begins where the one before ended (a sub-agent wrote after that): a rewind to before its prompt keeps what was there as the prompt was sent, after a restart too; and the turn after a restore begins from the folder as it is", async () => {
+        const { cwd, snapshots } = setup();
+        snapshots.backgroundSince = () => true;
+        await snapshots.begin(1, "start a sub-agent");
+        write(cwd, "a.txt", "a\nturn 1\n");
+        await snapshots.end();
+        write(cwd, "late.txt", "the sub-agent's\n");
+        await snapshots.begin(2, "its report");
+        write(cwd, "src/b.txt", "b\nturn 2\n");
+        await snapshots.end();
+        expect((await snapshots.changes({ scope: "turn", turnId: 2 })).files.map((f) => f.path)).toEqual(["late.txt", "src/b.txt"]);
+        for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) expect((await planFileRestore({ snapshots: s, checkpoint: 2 })).items.map((i) => i.path)).toEqual([join(cwd, "src/b.txt")]);
+        // The rewind's list counts for the prompt what a restore would put back, not the sub-agent's file with it.
+        expect(changedBy(snapshots, new FileHistory(snapshots.dir), 2)).toEqual({ tracked: true, whole: true, files: 1 });
+        const r = await restoreFiles(await planFileRestore({ snapshots, checkpoint: 2 }));
+        expect([r.failed, read(cwd, "src/b.txt"), read(cwd, "late.txt")]).toEqual([[], "b\n", "the sub-agent's\n"]);
+        // What the restore took out isn't the next turn's doing: opened again before that turn, too.
+        const again = new TurnSnapshots(snapshots.dir, cwd);
+        again.backgroundSince = () => true;
+        await again.begin(3, "after the restore");
+        write(cwd, "a.txt", "a\nturn 1\nturn 3\n");
+        await again.end();
+        expect((await again.changes({ scope: "turn", turnId: 3 })).files.map((f) => [f.path, f.added, f.removed])).toEqual([["a.txt", 1, 0]]);
+    });
+
+    test("a turn that begins where the one before ended, whose change since its prompt couldn't be read: its end is whole all the same, and the rewind's list counts all of its change", async () => {
+        const { cwd, snapshots } = setup();
+        snapshots.backgroundSince = () => true;
+        await snapshots.begin(1, "start a sub-agent");
+        await snapshots.end();
+        write(cwd, "late.txt", "the sub-agent's\n");
+        await snapshots.begin(2, "its report");
+        write(cwd, "src/b.txt", "b\nturn 2\n");
+        // (The count is the one comparison from another start than the turn's.)
+        const s = snapshots as unknown as { compare: (t: { start: { tree?: string } }, ...a: unknown[]) => Promise<unknown> };
+        const compare = s.compare.bind(snapshots);
+        let first: string | undefined, failed = 0;
+        s.compare = (t, ...a) => ((first ??= t.start.tree) !== t.start.tree ? (failed++, Promise.reject(new Error("gone"))) : compare(t, ...a));
+        await snapshots.end();
+        s.compare = compare;
+        expect([failed, !!snapshots.turn(2)?.end?.incomplete, snapshots.turn(2)?.end?.notes]).toEqual([1, false, []]);
+        expect(changedBy(snapshots, new FileHistory(snapshots.dir), 2)).toEqual({ tracked: true, whole: true, files: 2 });
+        // And the next turn still begins where this one ended.
+        write(cwd, "late2.txt", "the sub-agent's\n");
+        await snapshots.begin(3, "next");
+        await snapshots.end();
+        expect((await snapshots.changes({ scope: "turn", turnId: 3 })).files.map((f) => f.path)).toEqual(["late2.txt"]);
+    });
+
+    test("a restore from Cavvy's own copies, where the files as they are now couldn't be read: the turn after it still begins from the folder as it is", async () => {
+        const s = setup();
+        const { cwd } = s;
+        s.snapshots.backgroundSince = () => true;
+        const cp = await turn(s, () => s.history.write(join(cwd, "a.txt"), Buffer.from("a\nturn 1\n")));
+        const current = s.snapshots.current.bind(s.snapshots);
+        s.snapshots.current = async () => undefined;
+        const plan = await planFileRestore({ snapshots: s.snapshots, history: s.history, checkpoint: cp });
+        s.snapshots.current = current;
+        expect(plan.whole).toBe(false);
+        expect([(await restoreFiles(plan)).failed, read(cwd, "a.txt")]).toEqual([[], "a\n"]);
+        await turn(s, () => write(cwd, "src/b.txt", "b\nturn 2\n"));
+        expect((await s.snapshots.changes({ scope: "last-turn" })).files.map((f) => [f.path, f.added, f.removed])).toEqual([["src/b.txt", 1, 0]]);
+    });
+
     test("a symlink is put back as a link, and never written through", async () => {
         const s = setup();
         const { cwd } = s;

@@ -57,6 +57,6 @@ export function cardArrived(): void {
     const took = el?.closest(`[${UNASKED}]`);
     if (!el || !took) return;
     // Not for a card the terminal covers (maximized over the conversation): its keys are off while it can't be seen.
-    if (performance.now() - Number(took.getAttribute(UNASKED)) < UNASKED_MS && !took.closest(".terminal-panel.max")) el.blur();
+    if (performance.now() - Number(took.getAttribute(UNASKED)) < UNASKED_MS && !took.closest('[data-inspfull="on"] .insp')) el.blur();
     else took.removeAttribute(UNASKED);
 }

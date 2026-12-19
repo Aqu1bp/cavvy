@@ -1,15 +1,14 @@
 // Home (a new session): a card asking what to work on, with where the session will run (the
-// machine, the project, its folder and branch or worktree); a card to trust the folder when its
-// settings run commands; sessions from this project's terminal to carry on here. The cards are
-// centred in the column; the composer is at its foot, where a session has it.
+// machine, the project, its folder and branch or worktree) and the sessions from this project's
+// terminal to carry on here; a card to trust the folder when its settings run commands. The cards
+// are centred in the column; the composer is at its foot, where a session has it.
 
 import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Check, ChevronDown, FolderOpen, KeyRound, ShieldQuestion } from "lucide-solid";
 import type { ProviderInfo } from "@shared/protocol";
-import { app, homeOn, homeProjects, noModel, refreshProjects, reportError, rpcFor, serversUi } from "../state/app";
+import { app, homeKey, homeOn, homeProjects, homeSettings, noModel, refreshProjects, reportError, rpcFor, serversUi, setHomeInspected, trustRequest } from "../state/app";
 import { chooseProject, connectCli, homeJumped, openProject, trustAndContinue } from "../state/actions";
-import { homeHeld, requestComposerFocus, setHomeHeld, setSettingsTab, shellLayout } from "../state/ui";
-import { sp } from "../state/prefs";
+import { homeHeld, paneDock, requestComposerFocus, setHomeHeld, setSettingsTab } from "../state/ui";
 import { ago, basename, tildify } from "../lib/format";
 import { isElectron, isWindowShown, machine } from "../lib/platform";
 import { now } from "../lib/clock";
@@ -45,17 +44,6 @@ function typeInComposer(root: HTMLElement | undefined, text: string) {
         ta.setSelectionRange(at + ins.length, at + ins.length);
         ta.dispatchEvent(new Event("input", { bubbles: true }));
     }
-}
-
-// Heights (px at text size 14) that decide how many terminal rows fit above the composer: the title bar and the
-// composer at the foot, the card of rows, a card under it (taller in a narrow column), the list's heading, and a row.
-const FRAME_H = 220, GROUP_H = 240, CARD_H = 130, NARROW_CARD_H = 170, LIST_H = 52, ROW_H = 46;
-
-/** How many terminal rows fit in the column with `cards` cards above the composer: 3 at most, down to none. */
-function rowsFitting(column: { w: number; h: number }, cards: number): number {
-    if (!column.h) return 3;
-    const card = column.w && column.w <= 600 ? NARROW_CARD_H : CARD_H;
-    return Math.max(0, Math.min(3, Math.floor((column.h - sp(FRAME_H + GROUP_H + cards * card + LIST_H)) / sp(ROW_H))));
 }
 
 /** A plan's own name, short enough for the row of ways in: "Claude subscription" → "Claude". */
@@ -106,6 +94,24 @@ export function Home() {
     }
     // No folder (none chosen yet, or none on the machine Home came back to): what the last one was isn't this one's.
     const info = () => (app.homeCwd ? inspected() : undefined);
+    // Its server says a new session here can have a worktree of its own (an older one doesn't): the Branch row's default.
+    // Known once inspected (a first message waits for it: state/actions.ts send).
+    // Not known while the folder couldn't be inspected (asked again on reconnecting, or picking it again).
+    createEffect(() => {
+        const i = info();
+        if (inspected.loading || !app.homeCwd || !i) return;
+        setHomeInspected({ key: homeKey(app.homeCwd, homeOn()), own: Boolean(i.ownWorktree), mode: i.startMode });
+    });
+    // The default mode, or whether Bypass can be chosen, changed in Settings, or the trust dialog was answered (a
+    // message sent before the folder was trusted asks there): what the folder needs, and the mode a session here
+    // starts in, are asked for again. Not as Home moves to another machine: the folder is asked about then anyway.
+    let modeFrom: [string | undefined, string] | undefined;
+    createEffect(() => {
+        const s = homeSettings();
+        const now: typeof modeFrom = [homeOn(), `${s.defaultMode}${s.allowBypass}${Boolean(trustRequest())}`];
+        if (modeFrom && modeFrom[0] === now[0] && modeFrom[1] !== now[1]) void refetch();
+        modeFrom = now;
+    });
     // Claude Code / Codex on this computer that aren't turned on yet: the user's own plan, one click away.
     const clis = () => (homeOn() !== undefined ? [] : app.providers.filter((p) => p.agentCli?.installed && !p.configured));
     // Another machine's has its sessions' models (one is open here).
@@ -116,8 +122,6 @@ export function Home() {
     // Only the edits' checks wait on it, so it's asked in a row at the top of the message box, not a card; and only once
     // there's a model to make edits (the ways to connect one take that place first).
     const askHere = () => Boolean(app.homeCwd && !needsTrust().length && askTrust() && !modelMissing());
-    // The card for a folder whose settings run commands; the row of ways to connect a model is a third of one.
-    const cards = () => (needsTrust().length ? 1 : 0) + (modelMissing() ? 1 / 3 : 0);
     const trust = async (yes: boolean) => {
         await trustAndContinue(app.homeCwd!, yes);
         void refetch();
@@ -131,8 +135,11 @@ export function Home() {
     onMount(() => {
         if (!stack || !scroller || typeof ResizeObserver === "undefined") return;
         const el = stack;
+        const box = scroller;
         let last: number | undefined;
         const ro = new ResizeObserver((entries) => {
+            // A floating panel ends above the composer here too, as over a conversation.
+            paneDock(el, box.parentElement!.clientHeight - box.offsetHeight);
             const top = el.getBoundingClientRect().top;
             const moved = entries.some((e) => e.target === el) && last !== undefined && Math.abs(top - last) > 1;
             if (moved && isWindowShown() && !homeJumped()) {
@@ -142,8 +149,8 @@ export function Home() {
             last = top;
         });
         ro.observe(el);
-        ro.observe(scroller);
-        onCleanup(() => ro.disconnect());
+        ro.observe(box);
+        onCleanup(() => (ro.disconnect(), paneDock(el, undefined)));
     });
 
     const togglePicker = (e: MouseEvent) => {
@@ -263,6 +270,7 @@ export function Home() {
                         <div class="home-row">
                             <span class="home-label">Project</span>
                             <button class="select home-select" title={app.homeCwd ? "Choose another folder" : undefined} aria-haspopup="menu" aria-expanded={pickerOpen()} onClick={togglePicker}>
+                                <FolderOpen size={16} />
                                 <span class="select-value">{app.homeCwd ? basename(app.homeCwd) : "Choose a project"}</span>
                                 <ChevronDown size={13} class="select-caret" />
                             </button>
@@ -286,6 +294,10 @@ export function Home() {
                                 <WorktreePicker cwd={app.homeCwd!} branch={info()?.branch} />
                             </div>
                         </Show>
+                        {/* This computer's terminal sessions in the folder, to carry on here. */}
+                        <Show when={app.homeCwd && homeOn() === undefined ? app.homeCwd : undefined} keyed>
+                            {(cwd) => <CliSessions cwd={cwd} />}
+                        </Show>
                     </section>
 
                     {/* A folder whose settings run commands: asked before the first message. */}
@@ -308,9 +320,6 @@ export function Home() {
                         </section>
                     </Show>
 
-                    <Show when={app.homeCwd && homeOn() === undefined ? app.homeCwd : undefined} keyed>
-                        {(cwd) => <CliSessions cwd={cwd} rows={rowsFitting(shellLayout().column, cards())} />}
-                    </Show>
                 </div>
             </div>
 

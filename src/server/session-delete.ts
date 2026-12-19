@@ -123,6 +123,22 @@ function removeTree(p: string, depth = 0) {
 }
 
 /**
+ * What a session that never had a transcript left beside it (its ui log, file history and the like), removed: for one
+ * a suggested task's start made and then discarded (engine.ts). A session with a transcript is left alone.
+ */
+export function removeUnsavedSession(dir: string, id: string) {
+    checkId(id);
+    // As a delete is (locateSession): a project's folder, and each piece in a folder inside the home (not through a link).
+    if (dirname(dir) !== paths.projectsDir() || !SLUG.test(basename(dir))) throw new RpcError(`Unexpected session folder ${dir}, so nothing was removed.`);
+    const [transcript, ...rest] = pieces(dir, id);
+    if (present(transcript!.live)) return;
+    const gone = rest.filter((p) => present(p.live));
+    for (const p of gone) mustBeInHome(p.live);
+    for (const p of gone) removeTree(p.live);
+    forgetFileHistory(join(dir, "file-history", id));
+}
+
+/**
  * A session's files and its trash entry, checked to be inside the Cavvy
  * home. Called before its runtime is closed too, so a setup it would refuse
  * doesn't close anything.

@@ -39,6 +39,7 @@
 .side-top .hb {
     width: 28px;
     height: 28px;
+    color: var(--text);
 }
 
 /* The app's mark, where there are no traffic lights. */
@@ -70,18 +71,10 @@
     padding: 0 calc(10 * var(--sp)) 0 calc(9 * var(--sp));
     border-radius: var(--radius-m);
     color: var(--text);
-    font-weight: 500;
     text-align: left;
     transition: background 0.1s;
     /* Its width decides whether the shortcut shows (below). */
     container-type: inline-size;
-}
-
-.nav-row > svg {
-    flex: none;
-    width: calc(16 * var(--sp));
-    height: calc(16 * var(--sp));
-    color: var(--text-2);
 }
 
 .nav-row-label {
@@ -349,7 +342,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--text);
-    font-weight: 450;
     line-height: calc(18 * var(--sp));
 }
 
@@ -416,6 +408,13 @@
 
 .srow-meta[data-tone="needs"] {
     color: var(--amber);
+}
+
+/* Tasks its agent suggested, waiting for you: "1 suggested", where the row's time is. (Only .srow-meta has this tone:
+   the short selector keeps the startup styles within their budget.) */
+[data-tone="suggest"] {
+    color: var(--text-2);
+    font-weight: 500;
 }
 
 .srow-pin {
@@ -557,7 +556,8 @@
     color: var(--red);
 }
 
-.status-icon[data-status="stopped"] {
+.status-icon[data-status="stopped"],
+.status-icon[data-status="away"] {
     color: var(--text-3);
 }
 

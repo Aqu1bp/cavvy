@@ -5,7 +5,9 @@
 
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import type { AccountInfo, ProviderInfo } from "@shared/protocol";
+import { now } from "../lib/clock";
+import { providerCredits } from "@shared/plan-credits";
+import { planLimitKey, type AccountInfo, type PlanLimits, type ProviderInfo } from "@shared/protocol";
 import { app, linkFor, refreshProviders, reportError, rpc } from "../state/app";
 import { connectCli } from "../state/actions";
 import { addAccountFor, terminalActions } from "../state/ui";
@@ -29,6 +31,7 @@ interface Column {
 interface Far {
     link?: Rpc;
     list?: ProviderInfo[];
+    limits?: PlanLimits[];
     problem?: string;
 }
 
@@ -64,6 +67,10 @@ export default function SubscriptionGrid(p: { here: string; servers: readonly st
         const f = far[key];
         if (!f?.link || !f.list) return;
         await Promise.all(f.list.filter((pr) => pr.agentCli?.installed && pr.configured).map((pr) => f.link!.call("accounts.list", { provider: pr.id, refresh: true }).catch(() => undefined)));
+        if (f.list.some((pr) => pr.id === "codex" && pr.configured)) {
+            const limits = await f.link.call("limits.get", {}).catch(() => []);
+            setFar(key, "limits", limits);
+        }
         await read(key);
     };
     const open = (key: string) => {
@@ -191,6 +198,11 @@ export default function SubscriptionGrid(p: { here: string; servers: readonly st
             const all = cli()?.accounts ?? [];
             return all.find((a) => a.id === q.account) ?? (q.account === "default" && !all.length ? { id: "default", name: "Default", folder: "", managed: false } : undefined);
         };
+        const balance = () => {
+            const plan = own(q.c) ? app.limits[planLimitKey(q.id, q.account)]
+                : far[q.c.key]?.limits?.find((l) => l.provider === q.id && (l.accountId ?? "default") === q.account);
+            return plan?.creditBalance && providerCredits(account(), plan, now());
+        };
         const problem = () => (own(q.c) ? undefined : far[q.c.key]?.problem);
         return (
             <div class="sg-cell" role="cell">
@@ -247,7 +259,10 @@ export default function SubscriptionGrid(p: { here: string; servers: readonly st
                                         <button class="btn btn-sm" aria-label={`Sign in to ${pr()!.name} ${a().name} on ${q.c.label}`} onClick={() => signIn(q.c, pr()!, a())}>Sign in</button>
                                     </span>
                                 </Match>
-                                <Match when={a().signedIn === true}><span class="sg-in" role="img" aria-label="Signed in" data-tip={a().email ?? "Signed in"}><span class="dot" data-tone="green" /></span></Match>
+                                <Match when={a().signedIn === true}>
+                                    <span class="sg-in" role="img" aria-label="Signed in" data-tip={a().email ?? "Signed in"}><span class="dot" data-tone="green" /></span>
+                                    <Show when={balance()}>{(b) => <span class="sg-muted num truncate" data-tip={b()}>{b().replace(" remaining", "")}</span>}</Show>
+                                </Match>
                                 <Match when={a().signedIn === false}>
                                     <button class="btn btn-sm" aria-label={`Sign in to ${pr()!.name} ${a().name} on ${q.c.label}`} onClick={() => signIn(q.c, pr()!, a())}>Sign in</button>
                                 </Match>

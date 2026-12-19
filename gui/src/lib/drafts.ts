@@ -162,8 +162,14 @@ export function createComposerStorage(storage: () => Storage | undefined, now = 
             const e = entry(key);
             update(key, { ...e, history: [...e.history.filter((t) => t !== text), text].slice(-HISTORY_LIMIT) });
         },
-        delete(key: string) {
+        /**
+         * Clears it with an empty entry, so another tab's pending edit can't bring it back. `ifKept`: not when nothing is
+         * kept under it here (a request card's answer that wasn't typed), where that entry would only crowd out others.
+         */
+        delete(key: string, ifKept = false) {
             refresh();
+            const e = entries.get(key);
+            if (ifKept && (!e || (!e.draft && !e.history.length && !e.stash?.length))) return;
             update(key, { draft: "", history: [], updated: 0 });
             flush();
         },

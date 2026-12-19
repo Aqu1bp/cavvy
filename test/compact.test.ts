@@ -5,7 +5,7 @@ import type { AgentEvent } from "../src/agent/agent";
 import type { AssistantMessage, ChatRequest, Message, Usage } from "../src/providers/types";
 
 const iso = isolate();
-const { compactTranscriptText, handoffTranscript } = await import("../src/agent/compact");
+const { compactTranscriptText, handoffTranscript, shownCompactSummary } = await import("../src/agent/compact");
 const { Agent } = await import("../src/agent/agent");
 const { Session } = await import("../src/agent/session");
 const { PermissionChecker } = await import("../src/permissions/checker");
@@ -686,4 +686,12 @@ describe("the agent loop's compaction", () => {
         await expect(agent.compact({ auto: false, signal: new AbortController().signal })).rejects.toThrow("invalid x-api-key");
         expect(requests.length).toBe(1);
     });
+});
+
+test("a compaction with nothing to show reads as empty, the old CLI placeholder too", () => {
+    expect(shownCompactSummary(undefined)).toBe("");
+    expect(shownCompactSummary("  ")).toBe("");
+    expect(shownCompactSummary("Claude Code compacted its own context.")).toBe("");
+    expect(shownCompactSummary("Codex compacted its own context.")).toBe("");
+    expect(shownCompactSummary(" The user asked for SSO; tests pass. ")).toBe("The user asked for SSO; tests pass.");
 });

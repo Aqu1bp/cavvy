@@ -10,7 +10,14 @@
 | **Accept edits** | The above, plus file edits inside the workspace. On Claude Code, its own accept-edits mode, which also runs file commands (`rm`, `mv`, `sed`) inside the workspace ([Claude Code and Codex](subscriptions.md)). |
 | **Plan** | Read-only research. Edits and state-changing commands are refused until you approve the plan the model presents. |
 | **Auto** | Edits in the workspace and temp directories, shell commands inside a sandbox, and anything else a reviewer model judges routine and asked for. Risky actions are turned back to the model with the reason; after repeated blocks, or when the reviewer can't decide, they're shown to you. See [Auto mode](#auto-mode). |
-| **Bypass permissions** | Everything. Only available when started with `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`, or with `permissions.allowBypass` in your user settings. |
+| **Bypass permissions** | Everything. Only available when started with `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`, or with `permissions.allowBypass`, or a `defaultMode` of `bypassPermissions`, in your user settings. |
+
+With no mode picked, a session starts in `permissions.defaultMode`: yours, or the project's own (`.cavvy/settings.json`, `.cavvy/settings.local.json`) in a folder you've trusted. A project can't make that Bypass. In the desktop app:
+
+- The new-session screen shows the mode the session will start in for the folder it's on, and Settings shows your own default.
+- A default of Bypass counts only while Bypass is available (above); otherwise it's Manual, in both places.
+- A session starts in the mode the screen showed when you sent the message. That holds in a worktree of its own too, where the settings file is the committed one and may say another.
+- Started with `--dangerously-skip-permissions`, Bypass can be picked without the **Allow bypass mode** switch, which isn't shown then.
 
 Whatever the mode:
 
@@ -26,8 +33,8 @@ Each prompt offers the choices that fit what it asks about. The desktop app's la
 - **Allow `<command>` for the session** / **Allow `<host>`, `<file>` or `<tool>` this session** (**Yes, and allow … for the session**): runs it and, until the session ends, runs what the label names without asking: commands starting the same way, that host, that file, that tool. Nothing is saved; a new or resumed session asks again.
 - **Allow edits in `<folder>` this session**, **Allow reading `<folder>` this session**: the same, for edits or reads in that folder.
 - **Allow all edits this session** (**Yes, allow all edits during this session**): switches the session to Accept edits.
-- **Always allow …** (**Yes, and don't ask again for …**): saves an allow rule in `.cavvy/settings.local.json` for this project, so it isn't asked about again here, in this session or later. Remove it with `/permissions` or by editing the file.
-- **Deny** (**No, and tell Cavvy what to do differently**): it doesn't run; you can say what to do instead.
+- **Always allow …** (**Yes, and don't ask again for …**): saves an allow rule in `.cavvy/settings.local.json` for this project, so it isn't asked about again here, in this session or later. Remove it with `/permissions` or by editing the file. In a worktree Cavvy made for a session (a new chat's own, or `cavvy --worktree`'s), the rule is saved in the main checkout's file, in the same subfolder, and the main checkout's rules apply there: the project's rules hold in all its session worktrees. Other worktrees (**New worktree…**, a pull request's, and ones made before this) keep their own file, since they can hold other code. Cavvy notes the worktrees it makes for sessions in its home, where commands can't write, so a worktree can't make itself one.
+- **Deny** (**No, and tell Cavvy what to do differently**): it doesn't run. To say what to do instead, type it in the input before you deny.
 
 Some prompts offer only **Allow once** and **Deny** (a dangerous command, a change to Cavvy's own configuration). To be asked less elsewhere, choose **Always allow …** or a session choice where it's offered, or add a rule ([Rules](#rules)).
 

@@ -15,6 +15,11 @@ export function placeName(place: Pick<TurnPlace, "path" | "main">): string {
     return place.main ? "Main checkout" : place.path.split("/").filter(Boolean).pop() ?? place.path;
 }
 
+/** A place's second line: its branch, unless its folder is named after it (said once), and its commits. */
+export function placeSub(place: Pick<TurnPlace, "path" | "main" | "branch" | "commits">): string {
+    return [place.branch === placeName(place) ? "" : place.branch, place.commits ? `${place.commits} commit${place.commits === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
+}
+
 /** Where a place is, in a sentence: "the main checkout", or a worktree by its branch (its folder's name without one). */
 export function placeWhere(place: Pick<TurnPlace, "path" | "main" | "branch">): string {
     return place.main ? "the main checkout" : place.branch ?? placeName(place);
@@ -80,12 +85,12 @@ export function workers(places: readonly TurnPlace[], o: { turnId: string; agent
     return out;
 }
 
-/** An incomplete snapshot in one line: how many paths it left out, else that it's incomplete; the reasons go in its tooltip. */
-export function incompleteLine(notes: readonly string[] = []): { text: string; detail: string } {
+/** An incomplete snapshot (or warning note) in one line: how many paths it left out, else that it's incomplete (or the warning); the reasons go in its tooltip. */
+export function incompleteLine(notes: readonly string[] = [], incomplete = true): { text: string; detail: string } {
     const listed = notes.filter((n) => n.startsWith("Not captured: ")).length;
     const others = notes.map((n) => /^(\d+) other paths were not captured\.$/.exec(n)?.[1]).find(Boolean);
     const left = listed + (others ? Number(others) : 0);
-    return { text: left ? `${left === 1 ? "1 path" : `${left} paths`} not captured` : "Snapshot incomplete", detail: notes.join("\n") };
+    return { text: left ? `${left === 1 ? "1 path" : `${left} paths`} not captured` : incomplete ? "Snapshot incomplete" : notes[0]!, detail: notes.join("\n") };
 }
 
 /**

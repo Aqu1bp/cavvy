@@ -6,6 +6,21 @@ export interface QuitQuestion {
     detail: string;
 }
 
+/**
+ * What quitting would lose, and so what's asked first, if anything. `unsaved`: sessions whose latest work couldn't be
+ * saved; `edits`: files with unsaved edits in the window's Files tab; `working`: sessions on this computer at work,
+ * asked about once (`asked`), and not by an update's restart, which asked before it began (`forUpdate`).
+ */
+export function quitQuestion(c: { unsaved: number; edits: number; working: number; asked?: boolean; forUpdate?: boolean }): QuitQuestion | undefined {
+    const lost = [
+        ...(c.unsaved > 0 ? [c.unsaved === 1 ? "A session's latest work couldn't be saved." : `${c.unsaved} sessions' latest work couldn't be saved.`] : []),
+        ...(c.edits > 0 ? [c.edits === 1 ? "Your edits to a file will be lost." : `Your edits to ${c.edits} files will be lost.`] : []),
+    ];
+    if (lost.length) return { title: "Quit without saving?", detail: lost.join(" ") };
+    if (c.working > 0 && !c.asked && !c.forUpdate) return { title: c.working === 1 ? "Quit while a session is working?" : `Quit while ${c.working} sessions are working?`, detail: c.working === 1 ? "It stops where it is." : "They stop where they are." };
+    return undefined;
+}
+
 /** What of the window's page this needs (Electron's WebContents). */
 export interface AskPage {
     isDestroyed(): boolean;

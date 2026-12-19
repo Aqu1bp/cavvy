@@ -49,6 +49,7 @@ async function panel() {
         React: { Fragment: "Fragment" },
         For: "For", Show: "Show", Play: "Play", Plus: "Plus", RotateCw: "RotateCw", TerminalIcon: "TerminalIcon", X: "X", ChevronDown: "ChevronDown", PanelBottomClose: "PanelBottomClose", KeyRound: "KeyRound", Maximize2: "Maximize2", Minimize2: "Minimize2", MessageSquarePlus: "MessageSquarePlus", Copy: "Copy", ClipboardPaste: "ClipboardPaste", TextSelect: "TextSelect", Eraser: "Eraser",
         terminalMax: () => false, setTerminalMax() {}, setTerminalShown() {}, shellLayout: () => ({ terminal: { most: 560 } }), panelHold: () => undefined,
+        createMemo: (fn: () => unknown) => fn,
         createSignal: (initial: unknown) => {
             let value = initial;
             const read = () => value;
@@ -272,7 +273,7 @@ function worktreeDialog(options: { trusted?: boolean; unreadable?: boolean; open
         },
         onCleanup() {}, app, asksForSetup, setupNote, setupTabLabel, setupObscured, trustRequest: () => undefined,
         // Home on the window's own machine: its connection is the window's.
-        homeOn: () => undefined, rpcFor: (): unknown => dependencies.rpc, setFolderPickerOpen() {},
+        homeOn: () => undefined, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, setHomeDirect() {}, rpcFor: (): unknown => dependencies.rpc, setFolderPickerOpen() {},
         rpc: {
             onEvent: (callback: typeof event) => { event = callback; return () => {}; },
             call: async (method: string, params: any) => {

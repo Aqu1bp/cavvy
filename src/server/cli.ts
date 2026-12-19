@@ -15,6 +15,8 @@ import { startServer } from "./server";
 import { onConfigWarning } from "../config/settings";
 import { adoptLoginPath } from "./login-env";
 import { setQuitForUpdate, updateQuitCancelled } from "./app-update";
+import { keepRejections, processProblems } from "./problems";
+import { toldBuild } from "../servers/build";
 
 export interface ServeCliEnv {
     fallbackModel?: string;
@@ -90,8 +92,10 @@ export async function serveCommand(sub: "gui" | "serve", args: string[], env: Se
     if (host && !["127.0.0.1", "localhost", "::1"].includes(host)) process.stderr.write(`warning: listening on ${host}: anyone who can reach it and has the token can run commands as you.\n`);
 
     const log = (msg: string) => process.stderr.write(`[${APP_NAME} ${sub}] ${redact(msg)}\n`);
+    // Nobody reads stderr when the desktop app started this: what goes wrong is kept (`cavvy problems`).
+    const problems = processProblems("server");
     if (loginEnv) await adoptLoginPath(paths.loginPath());
-    const srv = await startServer({ host, port, token, origins, allowBypass, staticDir: defaultStatic(), startCwd: process.cwd(), fallbackModel: env.fallbackModel, log });
+    const srv = await startServer({ host, port, token, origins, allowBypass, staticDir: defaultStatic(), startCwd: process.cwd(), fallbackModel: env.fallbackModel, log, problem: (p) => problems.record(p) });
     for (const n of env.notes) log(`note: ${n}`);
     // Broken settings files show up in the GUI, not just on a terminal nobody may be watching.
     onConfigWarning((message) => {
@@ -111,10 +115,11 @@ export async function serveCommand(sub: "gui" | "serve", args: string[], env: Se
     process.on("SIGINT", () => void shutdown(0));
     process.on("SIGTERM", () => void shutdown(0));
     process.on("SIGHUP", () => void shutdown(0));
-    process.on("unhandledRejection", (e) => log(`internal error: ${(e as Error)?.stack ?? String(e)}`));
+    keepRejections(problems, log);
 
     if (handshake) {
-        process.stdout.write(JSON.stringify({ type: "ready", port: srv.port, token: srv.token, version: APP_VERSION }) + "\n");
+        // `build`: what the app says its own problems happened in (desktop-electron/src/problems.ts).
+        process.stdout.write(JSON.stringify({ type: "ready", port: srv.port, token: srv.token, version: APP_VERSION, build: toldBuild() }) + "\n");
         // A downloaded app's update asks the desktop app to quit (one line, {"type":"quit-for-update"}): if the quit
         // is cancelled, it says so with a line "restart-cancelled" (app-update.ts).
         setQuitForUpdate(() => process.stdout.write(JSON.stringify({ type: "quit-for-update" }) + "\n"));

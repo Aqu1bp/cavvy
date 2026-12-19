@@ -21,14 +21,14 @@ export function claudeFolder(root: string, cwd: string): string {
 }
 
 /** A Claude Code session file; `folderOf` is the cwd whose folder it's put in (a collision), `cwd` the one it records. */
-export function claudeSession(root: string, o: { cwd: string; folderOf?: string; id?: string; turns: FixtureTurn[]; title?: string; model?: string; at?: number; mtime?: number }): { id: string; file: string } {
+export function claudeSession(root: string, o: { cwd: string; folderOf?: string; id?: string; turns: FixtureTurn[]; title?: string; model?: string; at?: number; mtime?: number; entrypoint?: string }): { id: string; file: string } {
     const id = o.id ?? randomUUID();
     const dir = claudeFolder(root, o.folderOf ?? o.cwd);
     mkdirSync(dir, { recursive: true });
     const file = join(dir, `${id}.jsonl`);
     let t = o.at ?? Date.parse("2026-10-14T09:00:00Z");
     const ts = () => new Date((t += 1000)).toISOString();
-    const base = { isSidechain: false, userType: "external", entrypoint: "cli", cwd: o.cwd, sessionId: id, version: "2.1.301", gitBranch: "main" };
+    const base = { isSidechain: false, userType: "external", entrypoint: o.entrypoint ?? "cli", cwd: o.cwd, sessionId: id, version: "2.1.301", gitBranch: "main" };
     const rows: unknown[] = [];
     if (o.title) rows.push({ type: "custom-title", customTitle: o.title, sessionId: id });
     let parent: string | null = null;
@@ -57,8 +57,11 @@ export function claudeSession(root: string, o: { cwd: string; folderOf?: string;
     return { id, file };
 }
 
-/** A Codex rollout file (and its title in session_index.jsonl, when given). */
-export function codexSession(root: string, o: { cwd: string; id?: string; turns: FixtureTurn[]; title?: string; model?: string; day?: string; mtime?: number; subAgent?: boolean; originator?: string }): { id: string; file: string } {
+/**
+ * A Codex rollout file (and its title in session_index.jsonl, when given). `imported`: Codex Desktop's copy of a
+ * conversation it imported from Claude Code (its turns marked as the import's, no turn_context).
+ */
+export function codexSession(root: string, o: { cwd: string; id?: string; turns: FixtureTurn[]; title?: string; model?: string; day?: string; mtime?: number; subAgent?: boolean; originator?: string; imported?: boolean }): { id: string; file: string } {
     const id = o.id ?? randomUUID();
     const day = o.day ?? "2026/10/14";
     const dir = join(root, "sessions", ...day.split("/"));
@@ -71,10 +74,11 @@ export function codexSession(root: string, o: { cwd: string; id?: string; turns:
         { timestamp: ts(), type: "session_meta", payload: { session_id: id, id, timestamp: ts(), cwd: o.cwd, originator: o.originator ?? "codex_cli_rs", cli_version: "0.163.0", source: o.subAgent ? { subagent: { thread_spawn: {} } } : "cli", model_provider: "openai", base_instructions: { text: "You are Codex. ".repeat(3000) } } },
         { timestamp: ts(), type: "response_item", payload: { type: "message", role: "developer", content: [{ type: "input_text", text: "<permissions instructions>sandboxed</permissions instructions>" }] } },
         { timestamp: ts(), type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: `<environment_context>\n  <cwd>${o.cwd}</cwd>\n</environment_context>` }] } },
-        { timestamp: ts(), type: "turn_context", payload: { turn_id: "t0", cwd: o.cwd, model: o.model ?? "gpt-test" } },
     ];
+    if (!o.imported) rows.push({ timestamp: ts(), type: "turn_context", payload: { turn_id: "t0", cwd: o.cwd, model: o.model ?? "gpt-test" } });
+    const turnId = (n: number) => (o.imported ? `external-import-turn-${n + 1}` : `t${n}`);
     o.turns.forEach((turn, n) => {
-        rows.push({ timestamp: ts(), type: "event_msg", payload: { type: "task_started", turn_id: `t${n}` } });
+        rows.push({ timestamp: ts(), type: "event_msg", payload: { type: "task_started", turn_id: turnId(n) } });
         rows.push({ timestamp: ts(), type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: turn.prompt }] } });
         rows.push({ timestamp: ts(), type: "response_item", payload: { type: "reasoning", summary: [{ type: "summary_text", text: "THINKING_TEXT" }], encrypted_content: "xyz" } });
         for (const [i, [name, input]] of (turn.tools ?? []).entries()) {
@@ -82,12 +86,24 @@ export function codexSession(root: string, o: { cwd: string; id?: string; turns:
             rows.push({ timestamp: ts(), type: "response_item", payload: { type: "function_call_output", call_id: `c${n}_${i}`, output: "TOOL_OUTPUT" } });
         }
         for (const text of [turn.reply, ...(turn.more ?? [])]) rows.push({ timestamp: ts(), type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text }] } });
-        rows.push({ timestamp: ts(), type: "event_msg", payload: { type: "task_complete", turn_id: `t${n}` } });
+        rows.push({ timestamp: ts(), type: "event_msg", payload: { type: "task_complete", turn_id: turnId(n) } });
     });
     writeFileSync(file, lines(rows));
     if (o.mtime) utimesSync(file, o.mtime / 1000, o.mtime / 1000);
     if (o.title) appendFileSync(join(root, "session_index.jsonl"), JSON.stringify({ id, thread_name: o.title, updated_at: new Date(t).toISOString() }) + "\n");
     return { id, file };
+}
+
+/** A turn Codex runs itself, appended to a rollout (one continued in Codex after it was imported). */
+export function continueCodexSession(file: string, cwd: string, turn: FixtureTurn) {
+    const ts = new Date().toISOString();
+    appendFileSync(file, lines([
+        { timestamp: ts, type: "event_msg", payload: { type: "task_started", turn_id: "t-more" } },
+        { timestamp: ts, type: "turn_context", payload: { turn_id: "t-more", cwd, model: "gpt-test" } },
+        { timestamp: ts, type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: turn.prompt }] } },
+        { timestamp: ts, type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: turn.reply }] } },
+        { timestamp: ts, type: "event_msg", payload: { type: "task_complete", turn_id: "t-more" } },
+    ]));
 }
 
 /** Every path under a folder with its type, size, mtime and bytes: to check nothing was changed. */

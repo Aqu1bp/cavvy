@@ -1,17 +1,17 @@
 // The title bar over the conversation: the session's title (double-click
 // renames) and branch, the project before it when the rail is hidden, and at
 // the right one glass capsule of tools: the changes, the project's scripts,
-// the terminal, the side panel and the session's menu.
+// the side panel and the session's menu.
 
 import { createEffect, createMemo, createResource, createSignal, For, lazy, on, Show, Suspense, type JSX } from "solid-js";
-import { Archive, ChevronDown, ClipboardCopy, Code, Copy, Ellipsis, FileDiff, GitBranch, Hand, History, Minimize2, PanelBottom, PanelLeft, PanelRight, Pencil, Search, ShieldAlert, Sparkles, SquarePen, TerminalSquare, Trash2, X } from "lucide-solid";
+import { Archive, ChevronDown, ClipboardCopy, Code, Copy, Ellipsis, FileDiff, GitBranch, Hand, History, Minimize2, PanelLeft, PanelRight, Pencil, Search, ShieldAlert, Sparkles, SquarePen, TerminalSquare, Trash2, X } from "lucide-solid";
 import type { SessionSummary } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, machineFor, reportError, rpc, toast } from "../state/app";
-import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, togglePanel, toggleSidebar } from "../state/actions";
+import { app, homeFolderOf, machineFor, reportError, rpc, toast } from "../state/app";
+import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, openPanel, toggleSidebar } from "../state/actions";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
-import { prefs, setPrefs } from "../state/prefs";
-import { agentFocus, gitModule, homeHeld, terminalOpen, setTerminalOpen, setRewindOpen, openFind, review, setReview, setSettingsTab, settingsTab, shellLayout } from "../state/ui";
+import { prefs } from "../state/prefs";
+import { agentFocus, gitModule, homeHeld, setRewindOpen, openFind, review, setReview, setSettingsTab, settingsTab, shellLayout } from "../state/ui";
 import { copyText, isDesktop, machine, os } from "../lib/platform";
 import { basename, plural, tildify } from "../lib/format";
 import { asking, inFront, needsLine, needsPlace, needsYou } from "../lib/rail";
@@ -21,7 +21,7 @@ import { ProjectScripts } from "./ProjectScripts";
 import { keyText, shortcut, withShortcut } from "../state/keybindings";
 import { promptPreview } from "../lib/review-comments";
 import { whereWorks, workView } from "../lib/working-in";
-import { besideInFront, besideReads, closePane, usePane } from "../state/split";
+import { besideInFront, closePane, usePane } from "../state/split";
 
 /** The branch with its upstream counts, opening the branch dialog: a chunk of its own (GitBranches.tsx). */
 const BranchChip = lazy(() => gitModule().then((m) => ({ default: m.BranchChip })));
@@ -170,9 +170,9 @@ function resumeCommand(id: string, cwd: string | undefined): string {
 /**
  * What changed where the agent works, as the diff reader shows it when no view is picked: in the session's folder,
  * This session's count once a turn has finished, else Uncommitted's (or Cavvy's own record of its edits outside a
- * repository); in another worktree (whereWorks), that worktree's branch against the main branch where the session
- * made it (or nothing of it is recorded there), else what the session changed there (workView). Opens (and closes) the
- * diff reader there.
+ * repository); in another worktree (whereWorks), what the session changed there, or that worktree's branch against the
+ * main branch where the session made it and no turn recorded its work there (workView). Opens (and closes) the diff
+ * reader there.
  */
 function ChangesChip(p: { handle: SessionHandle }) {
     // The diff reader is the focused session's: the other pane's chip isn't pressed.
@@ -180,12 +180,13 @@ function ChangesChip(p: { handle: SessionHandle }) {
     const reading = () => pane.focused() && !!review();
     const workingIn = () => whereWorks(p.handle.view.state)?.path;
     // The view the reader opens on when none was picked: This session (there, or here), the worktree's branch, or Uncommitted.
-    const [git] = useGitChanges(() => p.handle, () => (workingIn() ? workView(p.handle.view.state) : defaultView(p.handle.id)), () => undefined, () => undefined, workingIn, undefined, { summary: true });
+    // In its own folder, a worktree it made on a branch of its own: that branch.
+    const [git] = useGitChanges(() => p.handle, () => (workingIn() ? workView(p.handle.view.state) : p.handle.view.state.ownBranch ? "branch" : defaultView(p.handle.id)), () => undefined, () => undefined, workingIn, undefined, { summary: true });
     // Only asked for outside a repository, where git has nothing to say.
     // On a yes or no, not on git's reply itself: each new reply would otherwise ask again for the same change.
     const notRepo = createMemo(() => git()?.repo === false);
     const [edits] = createResource(
-        () => notRepo() && sessionReadReady(p.handle) && { id: p.handle.id, n: p.handle.view.state.filesChanged, busy: p.handle.view.state.busy },
+        () => notRepo() && sessionReadReady(p.handle) && { id: p.handle.id, n: p.handle.view.state.filesChanged, edits: p.handle.view.state.edits, busy: p.handle.view.state.busy },
         ({ id }) => rpc.call("session.changes", { id }).catch(() => undefined),
     );
     const changes = () => {
@@ -210,8 +211,9 @@ function ChangesChip(p: { handle: SessionHandle }) {
                             // There: on what the session changed there.
                             // There, on the view counted there (the reader picks it).
                             else if (w) setReview({ worktree: w });
-                            // The view it counts: This session (Uncommitted until it has something to show).
-                            else openReview(undefined, "session");
+                            // The view it counts: its branch, in a worktree it made on a branch of its own (ownBranch); else This
+                            // session (Uncommitted until it has something to show).
+                            else openReview(undefined, p.handle.view.state.ownBranch ? "branch" : "session");
                         }}
                     >
                         <FileDiff size={15} />
@@ -252,8 +254,6 @@ export function Header(p: { handle?: SessionHandle; title?: string }) {
         close();
         if (await copyText(text)) toast(done, "success");
     };
-    // The side panel shows the focused session's: the other pane's button isn't pressed.
-    const panelOn = () => pane.focused() && (prefs.panel || !!review() || besideReads());
     // Another session in view: no rename carries over.
     createEffect(on(() => p.handle?.id, () => setEditing(false), { defer: true }));
 
@@ -269,13 +269,12 @@ export function Header(p: { handle?: SessionHandle; title?: string }) {
                                 <ProjectScripts cwd={cwd()} sessionId={st()?.id} />
                             )}
                         </Show>
-                        <button class="icon-btn head-win" data-active={terminalOpen() || undefined} title={withShortcut("Terminal", "app:toggleTerminal")} aria-label="Toggle terminal" aria-pressed={terminalOpen()} disabled={!st()?.cwd && !app.homeCwd} onClick={() => setTerminalOpen(!terminalOpen())}>
-                            <PanelBottom size={16} />
-                        </button>
-                        <Show when={st()}>
-                            <button class="icon-btn head-win" data-active={panelOn() || undefined} title={withShortcut("Side panel", "app:togglePanel")} aria-label="Toggle panel" aria-pressed={panelOn()} onClick={() => (pane.wasFocused() ? togglePanel() : setPrefs("panel", true))}>
+                        <Show when={(st() || app.homeCwd) && !shellLayout().inspector.open}>
+                            <button class="icon-btn head-win" title={withShortcut("Open side panel", "app:togglePanel")} aria-label="Open side panel" onClick={openPanel}>
                                 <PanelRight size={16} />
                             </button>
+                        </Show>
+                        <Show when={st()}>
                             <button ref={moreBtn} class="icon-btn" title="More" aria-label="Session actions" aria-haspopup="menu" aria-expanded={menuOpen()} onClick={() => (setMenuOpen(!menuOpen()), menuOpen() && void refreshEditors())}>
                                 <Ellipsis size={16} />
                             </button>
@@ -307,7 +306,7 @@ export function Header(p: { handle?: SessionHandle; title?: string }) {
                 {(s) => (
                     <>
                         {/* With the rail hidden, the project goes before the title (and starts a session in it). */}
-                        <button class="main-project" title={`New session in ${s().projectName}`} onClick={() => newSession(s().cwd, machineFor(p.handle?.id))}>
+                        <button class="main-project" title={`New session in ${s().projectName}`} onClick={() => newSession(p.handle ? homeFolderOf(p.handle.id, s().cwd) : s().cwd, machineFor(p.handle?.id))}>
                             {s().projectName}
                         </button>
                         <CrumbSep />

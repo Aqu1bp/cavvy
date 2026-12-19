@@ -46,10 +46,12 @@ function cliOf(id: string): CliInfo {
  * installer puts it, and setup installs it: a Mac app started from the Dock doesn't have it on PATH).
  */
 export function findCli(providerId: string, cli: CliInfo): string | undefined {
-    const PATH = [process.env.PATH, join(homedir(), ".local", "bin")].filter(Boolean).join(delimiter);
+    // HOME as it is now: Bun's homedir() is fixed at startup, and tests point HOME at an empty folder.
+    const home = process.env.HOME || homedir();
+    const PATH = [process.env.PATH, join(home, ".local", "bin")].filter(Boolean).join(delimiter);
     const configured = configuredPath(providerId);
     if (configured) {
-        const p = configured.startsWith("~/") ? homedir() + configured.slice(1) : configured;
+        const p = configured.startsWith("~/") ? home + configured.slice(1) : configured;
         if (isAbsolute(p)) return existsSync(p) && statSync(p).isFile() ? p : undefined;
         return Bun.which(p, { PATH }) ?? undefined;
     }

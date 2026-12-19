@@ -22,7 +22,8 @@ export interface PeerHost {
     get(id: string): Runtime | undefined;
     /** Open a session that isn't (throws when it can't be: its folder gone, untrusted). */
     open(id: string): Promise<Runtime>;
-    create(cwd: string, o: { mode: PermissionMode; accounts: Record<string, string>; startedBy: string }): Promise<Runtime>;
+    /** `ownWorktree`: in a worktree of its own made from `cwd`, named from `about` (in `cwd` itself outside a Git repository). */
+    create(cwd: string, o: { mode: PermissionMode; accounts: Record<string, string>; startedBy: string; ownWorktree?: { about: string } }): Promise<Runtime>;
     defaultMode(ws: Workspace): PermissionMode;
     /**
      * The mode a session another machine's starts in `cwd` gets (throws when the folder can't be opened: not one,
@@ -229,7 +230,7 @@ export function peerOps(host: PeerHost, server: boolean) {
 }
 
 /** A model another machine's session asked to start one on: one a provider set up here lists. Throws PeerError, with the models there are. */
-function askedModel(host: PeerHost, ref: string): { ref: string; provider: string; efforts?: Effort[] } {
+export function askedModel(host: PeerHost, ref: string): { ref: string; provider: string; efforts?: Effort[] } {
     const listings = host.listings();
     const shown = (t: string) => `"${redact(t).slice(0, 120)}"`;
     const refuse = (why: string, provider?: string, match?: string): never => {
@@ -350,7 +351,7 @@ export function appPeers(host: PeerHost, self: Runtime, far?: () => FarPeers | u
                 throw e;
             }
         },
-        start: async ({ prompt, title, model, effort }) => {
+        start: async ({ prompt, title, model, effort, here }) => {
             const uncount = reserve();
             // Checked again: the user may have changed providers since the call was.
             let chosen: Awaited<ReturnType<typeof choose>>;
@@ -364,7 +365,8 @@ export function appPeers(host: PeerHost, self: Runtime, far?: () => FarPeers | u
             try {
                 // On the starter's Claude Code and Codex accounts, as a plan taken to a worktree is.
                 const accounts = Object.fromEntries(ACCOUNT_PROVIDERS.map((p) => [p, self.session.accountId(p)]));
-                rt = await host.create(self.ws.cwd, { mode: narrowerMode(self.mode, host.defaultMode(self.ws)), accounts, startedBy: self.id });
+                // In a worktree of its own, as a new chat is: two sessions in one folder can't tell their changes apart.
+                rt = await host.create(self.ws.cwd, { mode: narrowerMode(self.mode, host.defaultMode(self.ws)), accounts, startedBy: self.id, ...(here ? {} : { ownWorktree: { about: title } }) });
             } catch (e) {
                 uncount();
                 throw new PeerError(`The session couldn't be started: ${redact((e as Error).message)}`);

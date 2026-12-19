@@ -1,6 +1,6 @@
 // Local-only history. CLI transcripts are authoritative for CLI providers;
 // Cavvy records supply API providers. No authentication or network requests.
-import { costOf, fastPriceGuessed, usageCostParts } from "../providers/pricing";
+import { fastPriceGuessed, usageCostParts } from "../providers/pricing";
 import { resolveModelInfo } from "../providers/models";
 import { anthropicPricing } from "../providers/anthropic-models";
 import { catalogPrice } from "../providers/price-catalog";
@@ -8,7 +8,7 @@ import { getProvider, readAgentConfig } from "../providers/registry";
 import type { ModelInfo } from "../providers/types";
 import { USAGE_DAYS, type UsageDays, type UsageSummary, type UsageTotals, type UsageRow, type UsageSource, type UsageSourceRow, type UsageBucket, type UsageAccountRow, type UsageDetailBucket, type PlanLimits } from "./protocol";
 import { RpcError } from "./rpc-error";
-import { scanUsage, usageBounds, type Source, type UsageRecord } from "./usage-reader";
+import { attributeUsage, scanUsage, usageBounds, type UsageRecord } from "./usage-reader";
 import { baseCli } from "../backends/defs";
 export { usageBounds, clearUsageCache } from "./usage-reader";
 
@@ -21,10 +21,21 @@ function empty(): UsageTotals {
         costByType: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, unallocated: 0 }, cacheSavings: 0 };
 }
 function add(a: UsageTotals, b: UsageTotals) {
-    for (const k of ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "cost", "planEquivalent", "cacheSavings"] as const) a[k] += b[k];
+    a.inputTokens += b.inputTokens;
+    a.outputTokens += b.outputTokens;
+    a.cacheReadTokens += b.cacheReadTokens;
+    a.cacheWriteTokens += b.cacheWriteTokens;
+    a.cost += b.cost;
+    a.planEquivalent += b.planEquivalent;
+    a.cacheSavings += b.cacheSavings;
     a.unknown ||= b.unknown;
     if (b.estimated) a.estimated = true;
-    for (const k of ["input", "cacheRead", "cacheWrite", "output", "unallocated"] as const) a.costByType[k] += b.costByType[k];
+    const ac = a.costByType, bc = b.costByType;
+    ac.input += bc.input;
+    ac.cacheRead += bc.cacheRead;
+    ac.cacheWrite += bc.cacheWrite;
+    ac.output += bc.output;
+    ac.unallocated += bc.unallocated;
 }
 const labels: Record<UsageSource, string> = { "claude-code": "Claude Code plan", codex: "Codex plan", plans: "Other plans", api: "API providers" };
 const ORDER = ["claude-code", "codex", "plans", "api"] as const;
@@ -51,26 +62,36 @@ function onPlan(provider: string): boolean {
     return !(cfg?.env || cfg?.secretEnv);
 }
 
-export async function usageSummary(days: UsageDays, now = Date.now(), limits: PlanLimits[] = []): Promise<UsageSummary> {
+export async function usageSummary(days: UsageDays, now = Date.now(), limits: PlanLimits[] = [], opts: { brief?: boolean } = {}): Promise<UsageSummary> {
     const since = now - days * 86_400_000;
+    const brief = opts.brief === true;
     const interval = days === 1 ? "hour" : "day";
     const width = interval === "hour" ? 3_600_000 : 86_400_000;
     const totals = empty();
     const sources: UsageSourceRow[] = ORDER.map(source => ({ ...empty(), source, label: labels[source], sessions: 0 }));
+    const sourceById: Record<UsageSource, UsageSourceRow> = { "claude-code": sources[0]!, codex: sources[1]!, plans: sources[2]!, api: sources[3]! };
     const series: UsageBucket[] = [];
     for (let at = Math.floor(since / width) * width; at <= now; at += width) series.push({ ...empty(), at, sessions: 0, sources: { "claude-code": empty(), codex: empty(), plans: empty(), api: empty() } });
+    const seriesStart = series[0]!.at;
     const rows = new Map<string, UsageRow & UsageTotals>();
     const accounts = new Map<string, UsageAccountRow & UsageTotals>();
-    const buckets = new Map<string, UsageDetailBucket & UsageTotals>();
+    const buckets = brief ? undefined : new Map<string, UsageDetailBucket & UsageTotals>();
     const sessions = new Map<object, Set<string>>();
     const seen = new Set<string>();
     const models = new Map<string, ModelInfo | undefined>();
+    const providerNames = new Map<string, string>();
+    const providerName = (provider: string) => {
+        let name = providerNames.get(provider);
+        if (name === undefined) providerNames.set(provider, name = getProvider(provider)?.name ?? provider);
+        return name;
+    };
     let approxDated = 0, approxPriced = 0;
     // Scanned until everything in the range is read: a figure for part of it would read as the whole. Each scan is
     // bounded, so another range's request isn't held up behind this one.
     const started = Date.now();
-    let scan = await scanUsage(since), note = scan.note;
-    while (scan.more && Date.now() - started < usageBounds.totalMs) { scan = await scanUsage(since); note ??= scan.note; }
+    let scan = await scanUsage(since, { deferFiles: true }), note = scan.note;
+    while (scan.more && Date.now() - started < usageBounds.totalMs) { scan = await scanUsage(since, { deferFiles: true }); note ??= scan.note; }
+    const scannedFiles = scan.more ? attributeUsage(since) : scan.files;
     let truncated = note ?? scan.truncated;
     const modelInfo = (provider: string, id: string): ModelInfo | undefined => {
         const key = `${provider}:${id}`;
@@ -97,26 +118,35 @@ export async function usageSummary(days: UsageDays, now = Date.now(), limits: Pl
         return models.get(key);
     };
     const priced = (r: UsageRecord, source: UsageSource, provider: string, id: string): UsageTotals => {
-        const v = { ...empty(), inputTokens: r.usage.inputTokens, outputTokens: r.usage.outputTokens, cacheReadTokens: r.usage.cacheReadTokens ?? 0, cacheWriteTokens: r.usage.cacheWriteTokens ?? 0 };
+        const v = empty();
+        v.inputTokens = r.usage.inputTokens;
+        v.outputTokens = r.usage.outputTokens;
+        v.cacheReadTokens = r.usage.cacheReadTokens ?? 0;
+        v.cacheWriteTokens = r.usage.cacheWriteTokens ?? 0;
         const info = modelInfo(provider, id);
         const parts = usageCostParts(r.usage, info);
-        const estimate = costOf(r.usage, info);
+        const partsSum = parts ? parts.input + parts.output + parts.cacheRead + parts.cacheWrite + parts.webSearch : 0;
+        const hasReported = typeof r.usage.cost === "number";
+        const estUsd = hasReported ? r.usage.cost! : parts ? partsSum : (r.usage.webSearchRequests ?? 0) * 0.01;
+        const estUnknown = hasReported ? false : !parts;
         // A plan CLI's turn saved by Cavvy has no cost of its own (its models had no price when it was saved): it's
         // priced here, as Claude Code's and Codex's own records are. One saved with a cost and a part unpriced keeps both.
         const unpriced = r.unknown && !(source === "plans" && !r.cost);
         const recorded = unpriced || (source === "api" && r.cost > 0);
-        v.cost = recorded ? r.cost : estimate.usd;
-        v.unknown = unpriced || (estimate.unknown && !r.cost);
+        v.cost = recorded ? r.cost : estUsd;
+        v.unknown = unpriced || (estUnknown && !r.cost);
         // Priced by Cavvy (now, or when the turn was saved) from a family's latest: the "~" in Usage. Not a provider's own figure.
         const guessed = ((baseCli(provider) === "claude-code" || provider === "anthropic") && info?.pricingEstimated) || (r.usage.fastMode && fastPriceGuessed(info));
-        if (guessed && !unpriced && v.cost > 0 && typeof r.usage.cost !== "number") v.estimated = true;
+        if (guessed && !unpriced && v.cost > 0 && !hasReported) v.estimated = true;
         v.planEquivalent = source === "api" ? 0 : v.cost;
         if (parts && !unpriced) {
-            const sum = parts.input + parts.output + parts.cacheRead + parts.cacheWrite + parts.webSearch;
-            const scale = sum > 0 ? v.cost / sum : 0;
-            for (const k of ["input", "output", "cacheRead", "cacheWrite"] as const) v.costByType[k] = parts[k] * scale;
+            const scale = partsSum > 0 ? v.cost / partsSum : 0;
+            v.costByType.input = parts.input * scale;
+            v.costByType.output = parts.output * scale;
+            v.costByType.cacheRead = parts.cacheRead * scale;
+            v.costByType.cacheWrite = parts.cacheWrite * scale;
             v.cacheSavings = parts.cacheSavings;
-            v.costByType.unallocated = sum ? parts.webSearch * scale : v.cost;
+            v.costByType.unallocated = partsSum ? parts.webSearch * scale : v.cost;
         } else v.costByType.unallocated = v.cost;
         return v;
     };
@@ -125,15 +155,19 @@ export async function usageSummary(days: UsageDays, now = Date.now(), limits: Pl
     const countSession = (obj: object, session: string) => { let set = sessions.get(obj); if (!set) sessions.set(obj, set = new Set()); set.add(session); };
     let aggregated = 0;
     const aggregationStart = Date.now();
-    outer: for (const f of scan.files) {
+    outer: for (const f of scannedFiles) {
+        const scopePrefix = `${f.source}\0${f.scope.length}:${f.scope}\0`;
+        const isCodex = f.source === "codex";
+        const isApi = f.source === "api";
         for (const r of f.records) {
             if (aggregated && aggregated % 2000 === 0) await new Promise<void>(resolve => setImmediate(resolve));
             if (aggregated++ % 1000 === 0 && Date.now() - aggregationStart > 4000) { truncated ??= "Aggregating the sessions took too long; some usage is left out."; break outer; }
             if (r.at < since || r.at > now) continue;
             // By the folder read (scope), not the account: one thread can be under two accounts sharing it (#428).
-            const session = JSON.stringify([f.source, f.scope, r.session]);
+            const session = `${scopePrefix}${r.session}`;
             if (r.dedupe) {
-                const key = JSON.stringify([f.source, f.scope, f.source === "codex" ? r.session : "", r.dedupe]);
+                const codexSess = isCodex ? r.session : "";
+                const key = `${scopePrefix}${codexSess.length}:${codexSess}\0${r.dedupe}`;
                 if (seen.has(key)) continue;
                 seen.add(key);
             }
@@ -141,29 +175,41 @@ export async function usageSummary(days: UsageDays, now = Date.now(), limits: Pl
             const provider = colon > 0 ? r.model.slice(0, colon) : "unknown";
             const id = colon > 0 ? r.model.slice(colon + 1) : r.model;
             // Saved by Cavvy for a CLI that runs on a plan: that plan's usage, not a key's.
-            const group: UsageSource = f.source === "api" && plan(provider) ? "plans" : f.source;
-            const source = sources.find(s => s.source === group)!;
+            const group: UsageSource = isApi && plan(provider) ? "plans" : f.source;
+            const source = sourceById[group];
             const val = priced(r, group, provider, id);
-            const makeRow = () => ({ ...empty(), provider, providerName: getProvider(provider)?.name ?? provider, model: id, plan: group !== "api", sessions: 0 });
             // No price exists for it: its own row says "No price", and nothing else is marked as missing one.
             const unlisted = val.unknown && baseCli(provider) === "codex" && UNLISTED.has(id);
             const quiet = unlisted ? { ...val, unknown: false } : val;
             let row = rows.get(r.model);
-            if (!row) rows.set(r.model, row = { ...makeRow(), ...(unlisted ? { unlisted: true } : {}) });
-            const accountKey = JSON.stringify([group, f.account, r.model]);
+            if (!row) rows.set(r.model, row = { ...empty(), provider, providerName: providerName(provider), model: id, plan: group !== "api", sessions: 0, ...(unlisted ? { unlisted: true } : {}) });
+            const accountKey = `${group}\0${f.account.length}:${f.account}\0${r.model}`;
             let account = accounts.get(accountKey);
-            if (!account) accounts.set(accountKey, account = { ...makeRow(), source: group, accountId: f.account });
+            if (!account) accounts.set(accountKey, account = { ...empty(), provider, providerName: providerName(provider), model: id, plan: group !== "api", sessions: 0, source: group, accountId: f.account });
             const at = Math.floor(r.at / width) * width;
-            const bucketKey = JSON.stringify([at, accountKey]);
-            let detail = buckets.get(bucketKey);
-            if (!detail) buckets.set(bucketKey, detail = { ...makeRow(), source: group, accountId: f.account, at });
-            const period = series[Math.round((at - series[0]!.at) / width)]!;
-            for (const obj of [totals, row, account, detail, source, period, period.sources[group]]) { add(obj, obj === row ? val : quiet); countSession(obj, session); }
+            const period = series[Math.round((at - seriesStart) / width)]!;
+            const periodSource = period.sources[group];
+            add(totals, quiet); countSession(totals, session);
+            add(row, val); countSession(row, session);
+            add(account, quiet); countSession(account, session);
+            add(source, quiet); countSession(source, session);
+            add(period, quiet); countSession(period, session);
+            add(periodSource, quiet); countSession(periodSource, session);
+            if (buckets) {
+                const bucketKey = `${at}\0${accountKey}`;
+                let detail = buckets.get(bucketKey);
+                if (!detail) buckets.set(bucketKey, detail = { ...empty(), provider, providerName: providerName(provider), model: id, plan: group !== "api", sessions: 0, source: group, accountId: f.account, at });
+                add(detail, quiet); countSession(detail, session);
+            }
             if (r.approx) approxDated++;
-            if (f.source !== "api" && (id === "default" || ["opus", "sonnet", "haiku"].includes(id))) approxPriced++;
+            if (!isApi && (id === "default" || id === "opus" || id === "sonnet" || id === "haiku")) approxPriced++;
         }
     }
-    for (const group of [rows.values(), accounts.values(), buckets.values(), sources.values(), series.values()]) for (const r of group) r.sessions = sessions.get(r)?.size ?? 0;
-    return { days, since, totals, rows: [...rows.values()].sort((a, b) => b.cost - a.cost), sources, accounts: [...accounts.values()], buckets: [...buckets.values()], series, interval, limits,
+    for (const r of rows.values()) r.sessions = sessions.get(r)?.size ?? 0;
+    for (const r of accounts.values()) r.sessions = sessions.get(r)?.size ?? 0;
+    if (buckets) for (const r of buckets.values()) r.sessions = sessions.get(r)?.size ?? 0;
+    for (const r of sources) r.sessions = sessions.get(r)?.size ?? 0;
+    for (const r of series) r.sessions = sessions.get(r)?.size ?? 0;
+    return { days, since, totals, rows: [...rows.values()].sort((a, b) => b.cost - a.cost), sources, accounts: [...accounts.values()], buckets: buckets ? [...buckets.values()] : [], series, interval, limits,
         sessions: sessions.get(totals)?.size ?? 0, approxDated, approxPriced, ...(truncated ? { truncated } : {}) };
 }

@@ -47,6 +47,8 @@ export function scrub<T>(v: T, sessions = new Map<string, string>()): T {
         .replace(/\b(sk|sess|ghp|gho|xox[a-z])-[A-Za-z0-9_-]{16,}/g, "<token>")
         .replace(/(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})/g, "<jwt>")
         .replace(/("(?:[A-Za-z]*(?:account|org|organization|user|workspace|chatgpt|tenant|installation|device|machine|agent|instance)_?(?:id|uuid))"\s*:\s*)"[^"]*"/gi, '$1"<id>"')
+        // Antigravity names a sub-agent it started by an id of its own (send_message's Recipient).
+        .replace(/("Recipient"\s*:\s*)"[0-9a-f]{8}-[0-9a-f-]{27}"/g, '$1"<agent-id>"')
         .replace(/("(?:email|name|display_?name)"\s*:\s*)"[^"]*@[^"]*"/gi, '$1"<email>"')
         .replace(/\/Users\/[^/"\s]+/g, "/Users/<user>")
         // macOS's per-user temporary folder (a probe's scratch folder from mkdtemp), and Claude Code's name for it.

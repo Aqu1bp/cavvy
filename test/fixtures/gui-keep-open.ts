@@ -28,7 +28,7 @@ class ServerSocket extends Socket {
         if (method === "hello") reply({ startCwd: "/p" });
         else if (method === "session.create") reply({ seq: 0, state: state(ids[made++]!, false), turns: [], agents: [] });
         else if (method === "session.close") closed.push(params.id), reply(null);
-        else if (method === "sessions.list") reply(ids.map(summary));
+        else if (method === "sessions.lists") reply({ sessions: ids.map(summary), archived: [], seq: 0 });
         else if (method === "settings.get") reply({});
         else if (method === "projects.recent") reply([]);
         else if (["providers.list", "models.list", "limits.get"].includes(method)) reply([]);

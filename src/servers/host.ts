@@ -354,6 +354,9 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
     writeState(0);
 
     const log = (msg: string) => process.stderr.write(`[${APP_NAME} host] ${redact(msg)}\n`);
+    // Read from the machines that use this server: `cavvy problems --server <name>`.
+    const { keepRejections, processProblems } = await import("../server/problems");
+    const problems = processProblems("host");
     if (loginEnv) {
         const { adoptLoginPath } = await import("../server/login-env");
         await adoptLoginPath(paths.loginPath());
@@ -369,7 +372,7 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
     // A Mac goes to sleep with nobody at it: not while a session here works (wake.ts).
     let busy: (() => boolean) | undefined;
     const wake = process.platform === "darwin" ? new (await import("./wake")).WakeLock({ working: () => busy?.() ?? false }) : undefined;
-    const srv = await startServer({ host: "127.0.0.1", port, signIns, run, staticDir, startCwd: homedir(), fallbackModel: env.fallbackModel, log, away: true, working: join(hostDir(), "working.json"), onTurns: wake && ((running) => wake.turnsRunning(running)) });
+    const srv = await startServer({ host: "127.0.0.1", port, signIns, run, staticDir, startCwd: homedir(), fallbackModel: env.fallbackModel, log, problem: (p) => problems.record(p), away: true, working: join(hostDir(), "working.json"), onTurns: wake && ((running) => wake.turnsRunning(running)) });
     busy = () => srv.engine.activity().working > 0;
     for (const n of env.notes) log(`note: ${n}`);
 
@@ -392,7 +395,7 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
     process.on("SIGINT", () => void shutdown(0));
     process.on("SIGTERM", () => void shutdown(0));
     process.on("SIGHUP", () => void shutdown(0));
-    process.on("unhandledRejection", (e) => log(`internal error: ${(e as Error)?.stack ?? String(e)}`));
+    keepRejections(problems, log);
 
     const status = (): HostStatus => {
         const labels = machineLabels();
@@ -683,6 +686,12 @@ export async function hostCommand(args: string[], env: HostRunEnv): Promise<numb
         const cliId = rest.find((a, i) => !a.startsWith("-") && rest[i - 1] !== "--account");
         return hostLogin(cliId, accountId);
     }
-    process.stderr.write(`Usage: ${APP_NAME} host <run|status|pair|revoke|stop|check|login|version>\n\nWhat a server runs for the machines that connect to it. \`${APP_NAME} servers\` on your own machine sets it up.\n`);
+    if (sub === "problems") {
+        // This server's problems log, as its lines (src/util/problems.ts): `cavvy problems --server <name>` asks for it.
+        const { readProblems } = await import("../util/problems");
+        for (const entry of readProblems(paths.logs())) print(entry);
+        return 0;
+    }
+    process.stderr.write(`Usage: ${APP_NAME} host <run|status|pair|revoke|stop|check|login|problems|version>\n\nWhat a server runs for the machines that connect to it. \`${APP_NAME} servers\` on your own machine sets it up.\n`);
     return sub === undefined || sub === "-h" || sub === "--help" ? 0 : 1;
 }

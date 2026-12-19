@@ -105,6 +105,10 @@ test("work only in another worktree: that's where the session's work is, counted
     // Back in its own folder: there.
     await turn(snapshots, 4, [join(cwd, "a.txt")]);
     expect(await snapshots.workedIn()).toBeUndefined();
+    // The turns that changed files in the worktree, by their number in the session (the review pane's list there):
+    // not the one that changed nothing, nor the one in its own folder.
+    expect((await snapshots.turnsIn((p) => p === wt)).map((t) => [t.n, t.id, t.prompt])).toEqual([[1, 1, "turn 1"], [2, 2, "turn 2"]]);
+    expect(await snapshots.turnsIn((p) => p === join(cwd, "elsewhere"))).toEqual([]);
     // Rewound to before that turn: the worktree again.
     snapshots.rewound(4);
     expect(await snapshots.workedIn()).toBe(wt);
@@ -246,6 +250,58 @@ test("a turn that merges another branch into its own folder: what the merge brou
     writeFileSync(join(cwd, "a.txt"), "one\ntwo\nmine\n");
     await snapshots.end();
     expect((await snapshots.changes({ scope: "session" })).files.map((f) => f.path)).toEqual(["a.txt"]);
+});
+
+/** A turn that fast-forwards its own worktree to another branch, then edits a file that came in and one that didn't: what each view lists. */
+async function fastForwardTurn(attributes: string) {
+    const { cwd } = setup();
+    git(cwd, ["checkout", "-q", "-b", "other"]);
+    write(cwd, "theirs.ts", "export const theirs = 1;\n");
+    write(cwd, "b.txt", "one\ntheirs\n");
+    // Checked out with other bytes than the commit has: not the turn's for that.
+    write(cwd, ".gitattributes", attributes);
+    write(cwd, "w.crlf", "theirs\n");
+    git(cwd, ["add", "theirs.ts", "b.txt", ".gitattributes", "w.crlf"]);
+    git(cwd, ["commit", "-q", "-m", "Their work"]);
+    git(cwd, ["checkout", "-q", "main"]);
+    // A new chat's own worktree: on no branch, at an older commit than the one it updates to.
+    const own = join(cwd, ".claude", "worktrees", "own");
+    git(cwd, ["worktree", "add", "-q", "--detach", own, "main"]);
+    const snapshots = new TurnSnapshots(join(dirname(cwd), "history-own"), own);
+    await Bun.sleep(1100);
+    await snapshots.begin(1, "update to main, then edit");
+    git(own, ["merge", "-q", "--ff-only", "other"]);
+    snapshots.reach([join(own, "a.txt"), join(own, "b.txt")], "file");
+    writeFileSync(join(own, "a.txt"), "one\ntwo\nmine\n");
+    // A file that came in, which the turn then changed: its own too.
+    writeFileSync(join(own, "b.txt"), "one\ntheirs\nmine\n");
+    await snapshots.end();
+    const paths = async (scope: "turn" | "session") => (await snapshots.changes({ scope, turnId: 1 })).files.map((f) => f.path);
+    return { turn: await paths("turn"), session: await paths("session") };
+}
+
+test("a turn that fast-forwards its own folder to main: its card lists its own edits, not what came in", async () => {
+    expect(await fastForwardTurn("*.crlf text eol=crlf\n")).toEqual({ turn: ["a.txt", "b.txt"], session: ["a.txt", "b.txt"] });
+});
+
+test("the same where Git converts every file's line endings: still its own edits only", async () => {
+    expect(await fastForwardTurn("* text=auto\n*.crlf text eol=crlf\n")).toEqual({ turn: ["a.txt", "b.txt"], session: ["a.txt", "b.txt"] });
+});
+
+test("a turn that commits a file and then merges in a change to it: still its own", async () => {
+    const { cwd, snapshots } = setup();
+    git(cwd, ["checkout", "-q", "-b", "other"]);
+    write(cwd, "a.txt", "theirs\none\ntwo\n");
+    git(cwd, ["commit", "-q", "-am", "Their work"]);
+    git(cwd, ["checkout", "-q", "main"]);
+    await Bun.sleep(1100);
+    await snapshots.begin(1, "commit, then merge");
+    snapshots.reach([join(cwd, "a.txt")], "file");
+    writeFileSync(join(cwd, "a.txt"), "one\ntwo\nmine\n");
+    git(cwd, ["commit", "-q", "-am", "Mine"]);
+    git(cwd, ["merge", "-q", "--no-edit", "other"]);
+    await snapshots.end();
+    expect((await snapshots.changes({ scope: "turn", turnId: 1 })).files.map((f) => f.path)).toEqual(["a.txt"]);
 });
 
 test("a command's uncommitted file counts however many uncommitted files sort before it there (not its)", async () => {

@@ -114,6 +114,17 @@ export class SessionBackground {
     }
 
     /**
+     * Whether a sub-agent or workflow of the session's went on running after `since` (ms), having begun by then: what
+     * it wrote after a turn that ended then is the session's work (TurnSnapshots.backgroundSince). By the session's
+     * log as well: one that ended, or was running, before the session was opened again. Not shells and monitors: one
+     * can run for as long as the session does, and every edit made by hand meanwhile would be taken for its work.
+     */
+    ranAfter(since: number, src: BackgroundSources = {}): boolean {
+        const went = (t: BackgroundTaskInfo) => (t.kind === "agent" || t.kind === "workflow") && t.startedAt <= since && (t.status === "running" || (t.endedAt ?? Infinity) > since);
+        return this.list(src).some(went) || [...(this.log?.backgroundTasks.values() ?? [])].some(went);
+    }
+
+    /**
      * What the session's views show: the tasks running now; those that ended since the session was opened,
      * until the user clears them; and (until the agent is told with the next prompt, or they're cleared)
      * those that stopped when Cavvy quit.

@@ -1,0 +1,347 @@
+/* ---- A task the agent suggested, as a card in its turn (blocks/SuggestCard.tsx) ---------------------------------- */
+/* Loaded with the first card, not with the window. */
+
+.sg {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+/* Just suggested: it comes in once. Opacity and transform only, and it ends. One drawn again doesn't. */
+.sg-enter {
+    animation: sg-in 0.26s var(--ease) both;
+}
+
+@keyframes sg-in {
+    from {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
+[data-motion="instant"] .sg-enter {
+    animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .sg-enter {
+        animation: none;
+    }
+}
+
+.sg-top {
+    display: flex;
+    align-items: center;
+    gap: calc(8 * var(--sp));
+    height: calc(34 * var(--sp));
+    padding: 0 calc(14 * var(--sp));
+    border-bottom: 1px solid var(--line);
+    font-size: calc(12 * var(--sp));
+}
+
+.sg-kicker {
+    font-weight: 600;
+}
+
+.sg-body {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    margin: 0;
+    padding: calc(8 * var(--sp)) calc(14 * var(--sp)) calc(6 * var(--sp));
+    border: 0;
+}
+
+/* The title, edited in place: it reads as a heading until the pointer or the caret is on it. */
+.sg-title {
+    width: calc(100% + 12 * var(--sp));
+    height: calc(30 * var(--sp));
+    margin: 0 calc(-6 * var(--sp));
+    padding: 0 calc(6 * var(--sp));
+    border: 0;
+    border-radius: var(--radius-s);
+    background: transparent;
+    outline: none;
+    color: var(--text);
+    font-size: calc(15 * var(--sp));
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    text-overflow: ellipsis;
+    transition: background 0.12s, box-shadow 0.12s;
+}
+
+.sg-title:hover:not(:disabled, :focus) {
+    background: var(--fill-1);
+}
+
+[data-theme="dark"] .sg-title:hover:not(:disabled, :focus) {
+    background: var(--fill-2);
+}
+
+.sg-title:focus {
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--focus), 0 0 0 3px color-mix(in srgb, var(--focus) 20%, transparent);
+}
+
+.sg-title::placeholder {
+    color: var(--text-4);
+    font-weight: 500;
+}
+
+.sg-why {
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-2);
+    font-size: calc(13 * var(--sp));
+    line-height: calc(20 * var(--sp));
+}
+
+/* The new session's first message, as sent. A long one scrolls, and fades on the edge that has more. */
+.sg-prompt-box {
+    position: relative;
+    margin-top: calc(10 * var(--sp));
+    padding: calc(8 * var(--sp)) 0;
+    border-radius: var(--radius-m);
+    cursor: text;
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.sg-prompt-box:focus-within {
+    box-shadow: inset 0 0 0 1px var(--focus), 0 0 0 3px color-mix(in srgb, var(--focus) 20%, transparent);
+}
+
+.sg-prompt-box::before,
+.sg-prompt-box::after {
+    content: "";
+    position: absolute;
+    left: 1px;
+    right: 1px;
+    height: calc(24 * var(--sp));
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.12s;
+}
+
+.sg-prompt-box::before {
+    top: calc(8 * var(--sp));
+    background: linear-gradient(to bottom, color-mix(in srgb, var(--surface) 86%, transparent), transparent);
+}
+
+.sg-prompt-box::after {
+    bottom: calc(8 * var(--sp));
+    background: linear-gradient(to top, color-mix(in srgb, var(--surface) 86%, transparent), transparent);
+}
+
+.sg-prompt-box[data-above]::before,
+.sg-prompt-box[data-below]::after {
+    opacity: 1;
+}
+
+.sg-prompt {
+    display: block;
+    width: 100%;
+    min-height: calc(40 * var(--sp));
+    padding: 0 calc(10 * var(--sp));
+    border: 0;
+    background: transparent;
+    outline: none;
+    box-shadow: none;
+    resize: none;
+    overflow-y: hidden;
+    color: var(--text);
+    font-size: calc(13.5 * var(--sp));
+    line-height: calc(20 * var(--sp));
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+}
+
+.sg-prompt[data-scrolls] {
+    overflow-y: auto;
+}
+
+.sg-prompt::placeholder {
+    color: var(--text-4);
+}
+
+.sg-title:disabled,
+.sg-prompt:disabled {
+    color: var(--text-2);
+    -webkit-text-fill-color: currentColor;
+    opacity: 1;
+}
+
+/* Model, machine, folder and worktree: the message box's own bar buttons. */
+.sg-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 calc(2 * var(--sp));
+    min-width: 0;
+    margin: calc(6 * var(--sp)) calc(-8 * var(--sp)) 0;
+}
+
+/* The card is a shade lighter than the message box in the dark theme, so its buttons light up one step further. */
+[data-theme="dark"] .sg-bar .bar-btn:hover,
+[data-theme="dark"] .sg-bar .bar-btn[aria-expanded="true"] {
+    background: var(--fill-2);
+}
+
+.sg-body:disabled .bar-btn {
+    opacity: 0.55;
+}
+
+.sg-body:disabled .bar-btn:hover {
+    background: none;
+    color: var(--text-2);
+}
+
+.sg-worktree {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(8 * var(--sp));
+    flex: none;
+    height: calc(28 * var(--sp));
+    margin-left: auto;
+    padding: 0 calc(8 * var(--sp));
+    color: var(--text-2);
+    font-size: calc(12.5 * var(--sp));
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.sg-body:disabled .sg-worktree {
+    color: var(--text-3);
+    cursor: default;
+}
+
+.sg-foot {
+    display: flex;
+    align-items: center;
+    gap: calc(6 * var(--sp));
+    min-height: calc(46 * var(--sp));
+    padding: 0 calc(14 * var(--sp));
+    border-top: 1px solid var(--line);
+}
+
+/* The one place for what stops Start, or what went wrong. */
+.sg-status {
+    display: flex;
+    align-items: center;
+    gap: calc(7 * var(--sp));
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    color: var(--text-2);
+    font-size: calc(12.5 * var(--sp));
+    line-height: calc(18 * var(--sp));
+}
+
+.sg-status svg {
+    flex: none;
+}
+
+.sg-status-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sg-status[data-tone="red"] {
+    color: var(--red);
+    font-weight: 500;
+}
+
+/* ---- Started, dismissed: one line ---- */
+
+.sg-line {
+    display: flex;
+    align-items: center;
+    gap: calc(8 * var(--sp));
+    min-width: 0;
+    margin: calc(-3 * var(--sp)) 0;
+    padding: calc(4 * var(--sp)) 0;
+    color: var(--text-2);
+    font-size: calc(13 * var(--sp));
+}
+
+.sg-line-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: calc(18 * var(--sp));
+    height: calc(18 * var(--sp));
+    border-radius: 50%;
+    background: var(--fill-2);
+    color: var(--text-3);
+}
+
+.sg-line[data-ok] .sg-line-icon {
+    background: var(--green-soft);
+    color: var(--green);
+}
+
+.sg-line[data-unsent] .sg-line-icon {
+    background: var(--amber-soft);
+    color: var(--amber);
+}
+
+.sg-line-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sg-line[data-ok] .sg-line-text {
+    color: var(--text);
+}
+
+.sg-line[data-decision="dismissed"] .sg-line-text {
+    color: var(--text-3);
+}
+
+.sg-line .link-btn {
+    flex: none;
+    margin-left: calc(6 * var(--sp));
+}
+
+/* "N suggested" (SuggestJump): to a waiting card that's out of sight. "Latest"'s pill (transcript.css .jump), at the
+   start of the composer's top edge: "Latest" has its middle and the stash tab its end, so none covers another. */
+.jump.jump-sg {
+    --w: min(var(--dock-w, 100%), 100% - var(--over, 0px) - 2 * var(--stage-x, 0px));
+    left: calc((100% - var(--over, 0px) - var(--w)) / 2);
+    transform: none;
+    padding: 0 calc(12 * var(--sp));
+    animation: none;
+}
+
+/* Gone to from it: ringed for a moment. */
+.sg.flash {
+    animation: sg-flash 1400ms var(--ease);
+}
+
+@keyframes sg-flash {
+    0%,
+    30% {
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 60%, transparent);
+    }
+    100% {
+        box-shadow: 0 0 0 2px transparent;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .sg.flash {
+        animation: none;
+    }
+}

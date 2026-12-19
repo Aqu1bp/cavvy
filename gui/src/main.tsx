@@ -1,5 +1,7 @@
 // First: other modules read their saved state as they load (legacy-storage.ts).
 import "./lib/legacy-storage";
+// Second: what fails from here on is kept (lib/problems.ts).
+import "./lib/problems-watch";
 import { render } from "solid-js/web";
 import "./styles/fonts.css";
 import "./styles/tokens.css";

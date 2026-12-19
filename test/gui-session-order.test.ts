@@ -252,3 +252,11 @@ test("a run's sessions keep the order its models were sent to, whatever time eac
     // An older server doesn't say: by time, then id.
     expect([of("z", undefined, 5), of("y", undefined, 5), of("x", undefined, 1)].sort(byRunOrder).map((s) => s.id)).toEqual(["x", "y", "z"]);
 });
+
+test("grouped by project, a session in a worktree of its own is listed under the folder it was started from", () => {
+    const own = session("own", { cwd: "/repo/.claude/worktrees/fix-login", projectName: "repo", from: "/repo", updatedAt: 3 });
+    const plain = session("plain", { cwd: "/repo", projectName: "repo", updatedAt: 2 });
+    const other = session("other", { cwd: "/elsewhere", projectName: "elsewhere", updatedAt: 1 });
+    const heads = sidebarEntries([own, plain, other], [], options({ groupBy: "project", needs: [] })).filter((e) => e.kind === "project") as { cwd: string; name: string }[];
+    expect(heads.map((h) => [h.cwd, h.name])).toEqual([["/repo", "repo"], ["/elsewhere", "elsewhere"]]);
+});

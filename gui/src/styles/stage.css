@@ -47,7 +47,7 @@
     /* The scrollbar's strip at the right edge (no text reaches it) isn't faded: a long thread's thumb at the top or
        the bottom would be gone. */
     mask-image: linear-gradient(
-        transparent calc(var(--bar-h, 52px) - 6px),
+        transparent var(--bar-h, 52px),
         #000 calc(var(--bar-h, 52px) + 18px),
         #000 calc(100% - var(--dock-h) - 24 * var(--sp) - var(--jump-room)),
         transparent calc(100% - var(--dock-h) + 2 * var(--sp) - var(--jump-room))

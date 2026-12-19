@@ -9,13 +9,15 @@
 // read more of it than Cavvy checks at startup, and `claude -p` shows
 // no trust prompt of its own.
 
-import { existsSync, realpathSync } from "fs";
+import { createHash } from "crypto";
+import { existsSync, lstatSync, realpathSync } from "fs";
 import { homedir } from "os";
-import { basename, dirname, join, resolve } from "path";
+import { basename, dirname, join, relative, resolve, sep } from "path";
 import { readJsonCached, readJsonForUpdate, writeJson } from "./settings";
 import { cavvyHome, paths } from "./paths";
 import { LEGACY } from "./legacy";
-import { isInside } from "../util/files";
+import { localFolderOf, sharedLocal } from "./shared-local";
+import { CASE_INSENSITIVE_FS, caselessFold, isInside } from "../util/files";
 import { readAgentConfig } from "../providers/registry";
 import { AGENT_CLIS, agentCli } from "../backends/defs";
 import { externalImports } from "../agent/memory";
@@ -59,22 +61,86 @@ export function isTrusted(dir: string): boolean {
     return emptyTrusted.has(d) || trustedByUser(d);
 }
 
+/**
+ * The path folded as a disk that ignores case compares names (a folder added as ~/desktop/app is the ~/Desktop/app
+ * Git reports); elsewhere as given. Wider than any one disk (files.ts caselessFold): it gives trust only where the
+ * disk says it's the same folder (insideByName), and otherwise errs towards less of it.
+ */
+const caseless = CASE_INSENSITIVE_FS ? (p: string) => folded.get(p) ?? fold(p) : (p: string) => p;
+/** Folded paths, kept: the trusted folders are folded on every check, and folding is slow. */
+const folded = new Map<string, string>();
+function fold(p: string): string {
+    if (folded.size >= 1000) folded.clear();
+    const f = caselessFold(p);
+    folded.set(p, f);
+    return f;
+}
+
+/** `p` is `t` or inside it, their names folded (caseless): compared name by name, as a folded name can read as `..`. */
+function insideFolded(p: string, t: string): boolean {
+    const names = caseless(p).split(sep).filter(Boolean);
+    return caseless(t)
+        .split(sep)
+        .filter(Boolean)
+        .every((n, i) => n === names[i]);
+}
+
+/** `real` (as the disk spells it) is in folder `o` whose trust is its own, as saved: however either's letters are cased. */
+const insideOwn = insideFolded;
+
+/** `a` and `b` are the same entry on the disk (not followed if it's a link): two spellings of one name where it ignores case. */
+function sameEntry(a: string, b: string): boolean {
+    try {
+        const x = lstatSync(a);
+        const y = lstatSync(b);
+        return x.dev === y.dev && x.ino === y.ino;
+    } catch {
+        return false;
+    }
+}
+
+/** `p` is inside `t` by name, with the letters of `t`'s part cased either way where the disk takes it for the same name. */
+function insideByName(p: string, t: string): boolean {
+    if (isInside(p, t)) return true;
+    if (!insideFolded(p, t)) return false;
+    return sameEntry(p.split(sep).slice(0, t.split(sep).length).join(sep), t);
+}
+
 /** The user said they trust this folder (now or before); a folder trusted only for having nothing to protect doesn't count. */
 export function trustedByUser(dir: string): boolean {
     const d = resolve(dir);
-    // Inside a folder whose trust is its own, trust from around it doesn't reach in, however either is spelled.
-    const all = ownOnly();
-    const own = all.length ? all.filter((o) => isInside(onDisk(d), o)) : all;
-    const counts = (t: string) => isInside(d, t) && own.every((o) => isInside(onDisk(t), o));
-    if ([...userTrusted].some(counts)) return true;
-    return saved().some(counts);
+    const all = [...userTrusted, ...saved()];
+    if (!all.length) return false;
+    // Trust reaches the folders inside the one trusted by the name it was trusted by, also when that's reached through
+    // a link (a link to a trusted folder leads into it) or spelled with other letter case. Only those that really
+    // are inside it: not through a link in it to somewhere else. Trust in a link reaches only what's reached by that
+    // name, not the rest of the folder it leads to. Inside a folder whose trust is its own, trust from around it
+    // doesn't reach in, however either is spelled.
+    const real = onDisk(d);
+    const names = real === d ? [d] : [d, real];
+    let own: readonly string[] | undefined;
+    return all.some((t) => {
+        if (!names.some((n) => insideByName(n, t))) return false;
+        const there = onDisk(t);
+        if (!isInside(real, there)) return false;
+        own ??= ownOnly()
+            .filter((o) => insideOwn(real, o))
+            .map(onDisk);
+        return own.every((o) => isInside(there, o));
+    });
+}
+
+/** The folder's trust is its own (trustOwnOnly: that folder itself, not one around it), whether or not the user has trusted it since. */
+export function trustIsOwn(dir: string): boolean {
+    const d = caseless(onDisk(resolve(dir)));
+    return ownOnly().some((o) => caseless(o) === d);
 }
 
 /** Inside a folder whose trust is its own (trustOwnOnly) that the user hasn't trusted: someone else's code. */
 export function othersCode(dir: string): boolean {
     const d = resolve(dir);
     const all = ownOnly();
-    return all.length > 0 && all.some((o) => isInside(onDisk(d), o)) && !trustedByUser(d);
+    return all.length > 0 && all.some((o) => insideOwn(onDisk(d), o)) && !trustedByUser(d);
 }
 
 /**
@@ -116,11 +182,14 @@ export function trustFolder(dir: string) {
  */
 export function forgetTrustInside(dir: string) {
     const d = resolve(dir);
-    for (const t of [...userTrusted]) if (isInside(t, d)) userTrusted.delete(t);
-    for (const t of [...emptyTrusted]) if (isInside(t, d)) emptyTrusted.delete(t);
+    // However it was spelled when it was trusted (gone by now, so not asked of the disk): forgetting too much asks again.
+    const real = onDisk(d);
+    const inside = (t: string) => insideFolded(resolve(t), d) || insideFolded(onDisk(resolve(t)), real);
+    for (const t of [...userTrusted]) if (inside(t)) userTrusted.delete(t);
+    for (const t of [...emptyTrusted]) if (inside(t)) emptyTrusted.delete(t);
     const cur = readJsonForUpdate<TrustFile>(file()) ?? {};
-    const dirs = (cur.dirs ?? []).filter((t) => !isInside(resolve(t), d));
-    const own = (cur.own ?? []).filter((t) => !isInside(t, onDisk(d)));
+    const dirs = (cur.dirs ?? []).filter((t) => !inside(t));
+    const own = (cur.own ?? []).filter((t) => !isInside(t, real));
     if (dirs.length !== (cur.dirs ?? []).length || own.length !== (cur.own ?? []).length) writeJson(file(), { ...cur, dirs, ...(cur.own ? { own } : {}) }, 0o600);
 }
 
@@ -143,6 +212,33 @@ export function agentProjectConfig(cwd: string, provider: string, has: (path: st
     return agentCli(provider)?.projectConfig?.(cwd, has) ?? [];
 }
 
+/**
+ * Whether `cwd`'s local settings count in full there: its own do wherever it's trusted; a worktree made for a session
+ * has its main checkout's (localFolderOf), which do only where that checkout is trusted, or the worktree by the user
+ * themselves. A file that turns up there later (a pull) isn't taken in a worktree trusted for having had nothing to protect.
+ */
+export function localTrusted(cwd: string, at = localFolderOf(cwd), text?: string): boolean {
+    if (at === cwd || isTrusted(at) || trustedByUser(cwd)) return true;
+    // Or it's exactly what the user's own saves wrote there this run (localSaved), as `text` (the copy being read) has it.
+    return text !== undefined && madeByUser.get(resolve(at)) === digest(text);
+}
+
+/** Main checkouts' places whose local file holds just what the user's own saves wrote this run, from a trusted session worktree: its digest. */
+const madeByUser = new Map<string, string>();
+const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+
+/**
+ * The user saved `cwd`'s local file (settings.ts updateSettings), from `before` (none: the save made it) to `after`. From
+ * a trusted worktree made for a session, where it's the main checkout's: what it holds now is theirs (localTrusted),
+ * when the save made it or was made over what their saves had written.
+ */
+export function localSaved(cwd: string, before: string | undefined, after: string) {
+    const at = localFolderOf(cwd);
+    if (at === cwd || !isTrusted(cwd)) return;
+    const key = resolve(at);
+    if (before === undefined || madeByUser.get(key) === digest(before)) madeByUser.set(key, digest(after));
+}
+
 /** Whether the folder has anything that trust would unlock. `has` says whether a path exists (a commit's tree, for a checkout yet to be made). */
 export function projectConfigSummary(cwd: string, has: (path: string) => boolean = existsSync): string[] {
     const found: string[] = [];
@@ -151,7 +247,14 @@ export function projectConfigSummary(cwd: string, has: (path: string) => boolean
         for (const dir of [".cavvy", LEGACY.dir]) if (has(join(cwd, dir, name))) return found.push(`${dir}/${name}${suffix}`);
     };
     own("settings.json");
-    own("settings.local.json");
+    // A worktree Cavvy made for a session reads the main checkout's (localFolderOf): protected as its own while the main
+    // checkout isn't trusted. Trusted, what's in it is what the user saved there (as a folder trusted for having
+    // nothing to protect has: rules added later come from the user).
+    const shared = localFolderOf(cwd);
+    const local = shared === cwd ? undefined : paths.localSettings(cwd);
+    if (!local) own("settings.local.json");
+    // Named from the main checkout's folder (alpha/.cavvy/…): it isn't in the worktree the prompt is for.
+    else if (!isTrusted(shared) && existsSync(local)) found.push(relative(dirname(sharedLocal(cwd)?.main ?? shared), local));
     if (has(paths.projectMcp(cwd))) found.push(".mcp.json");
     own("commands", "/");
     own("agents", "/");

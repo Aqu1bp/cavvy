@@ -1,6 +1,6 @@
 // Watching a GitHub pull request for the agent (WatchPullRequest): one GraphQL
 // read per poll through `gh`, compared with what the last poll saw, and a wake
-// when there's news: a check failed, the checks passed, someone commented or
+// when there's news: a check failed, the checks finished, someone commented or
 // reviewed, the branch conflicts with its base, or it merged or closed.
 //
 // After T3 Code's watch_pull_request: news only from after the watch started,
@@ -41,6 +41,8 @@ export interface PrSnapshot {
     head: string;
     mergeable: "mergeable" | "conflicting" | "unknown";
     checks: PrCheck[];
+    /** A workflow run with a required check in it is still going: it may yet add required checks (a job that waits on others). */
+    requiredOpen?: boolean;
     remarks: PrRemark[];
     viewer?: string;
     rateLimit?: { remaining: number; resetAt?: string };
@@ -50,8 +52,11 @@ export interface WatchState {
     headSha?: string;
     /** Names of the checks known to have failed on this head. */
     failed: string[];
-    /** The checks passed on this head (and the agent was told, or it was so when the watch started). */
-    passed: boolean;
+    /**
+     * The results the gate's checks finished with on this head (the agent was told, or it was so when the watch
+     * started). Other results on the same head (a draft's skipped run replaced by a real one) are news again.
+     */
+    done?: string;
     /**
      * Without required checks, a pass is told only once a second poll sees the same checks:
      * right after a push the fast ones can be green before the rest have registered.
@@ -65,7 +70,8 @@ export interface WatchState {
 
 export type PrChange =
     | { kind: "checks-failed"; failed: PrCheck[] }
-    | { kind: "checks-passed"; count: number; required: boolean }
+    /** The gate's checks all finished without failing; skipped and neutral ones are counted apart from passed. */
+    | { kind: "checks-done"; count: number; required: boolean; passed: number; skipped: number; neutral: number }
     | { kind: "remarks"; remarks: PrRemark[] }
     | { kind: "conflicting" }
     | { kind: "ended"; state: "merged" | "closed" };
@@ -82,23 +88,31 @@ const SNIPPET = 300;
 const FAILED = new Set<PrCheck["status"]>(["failure", "cancelled", "timed-out", "action-required"]);
 export const isFailed = (c: PrCheck) => FAILED.has(c.status);
 
-/** The gate for "checks passed": the required checks when there are any, else all. */
+/** The gate for "checks done": the required checks when there are any, else all. */
 function gate(checks: PrCheck[]): { gate: PrCheck[]; required: boolean } {
     const required = checks.filter((c) => c.required);
     return required.length ? { gate: required, required: true } : { gate: checks, required: false };
 }
 
-const allPassed = (checks: PrCheck[]) => {
-    const g = gate(checks).gate;
-    return g.length > 0 && g.every((c) => c.status !== "pending" && !isFailed(c));
+/** Each of the gate's checks finished and none failed (passed, skipped or neutral), and no more required ones can appear. */
+const allDone = (snap: PrSnapshot) => {
+    const g = gate(snap.checks);
+    return g.gate.length > 0 && g.gate.every((c) => c.status !== "pending" && !isFailed(c)) && !snap.requiredOpen;
 };
+
+/** The gate's checks and their results, to tell one finished set from another. */
+const resultKey = (snap: PrSnapshot) =>
+    gate(snap.checks)
+        .gate.map((c) => `${c.name}\0${c.status}`)
+        .sort()
+        .join("\n");
 
 /** What the watch starts from: everything already there is old news. */
 export function initialState(snap: PrSnapshot): WatchState {
     return {
         headSha: snap.headSha,
         failed: snap.checks.filter(isFailed).map((c) => c.name),
-        passed: allPassed(snap.checks),
+        ...(allDone(snap) ? { done: resultKey(snap) } : {}),
         seen: new Set(snap.remarks.map((r) => r.id)),
         conflicting: snap.mergeable === "conflicting",
         chatter: 0,
@@ -111,7 +125,7 @@ export function evaluate(prev: WatchState, snap: PrSnapshot): { changes: PrChang
     const moved = snap.headSha !== prev.headSha;
     // A new push starts the checks over.
     let failed = moved ? [] : prev.failed;
-    let passed = moved ? false : prev.passed;
+    let done = moved ? undefined : prev.done;
     let passing: string | undefined;
     if (snap.checks.length) {
         const nowFailed = snap.checks.filter(isFailed);
@@ -120,14 +134,14 @@ export function evaluate(prev: WatchState, snap: PrSnapshot): { changes: PrChang
         // A check that ran again and passed can fail again later: only failing ones stay remembered.
         failed = nowFailed.map((c) => c.name);
         const g = gate(snap.checks);
-        const key = g.gate.map((c) => c.name).sort().join("\0");
-        if (allPassed(snap.checks)) {
+        const key = resultKey(snap);
+        if (allDone(snap)) {
             // The confirmation must come from this commit: the last one's green poll says nothing about it.
-            if (!passed && (g.required || (!moved && prev.passing === key))) {
-                changes.push({ kind: "checks-passed", count: g.gate.length, required: g.required });
-                passed = true;
-            } else if (!passed) passing = key;
-        } else passed = false;
+            if (done !== key && (g.required || (!moved && prev.passing === key))) {
+                changes.push({ kind: "checks-done", count: g.gate.length, required: g.required, ...tally(g.gate) });
+                done = key;
+            } else if (done !== key) passing = key;
+        } else done = undefined;
     }
 
     const own = snap.viewer?.toLowerCase();
@@ -159,9 +173,15 @@ export function evaluate(prev: WatchState, snap: PrSnapshot): { changes: PrChang
     const chatter = (progress ? 0 : prev.chatter) + (commentsOnly ? 1 : 0);
     return {
         changes,
-        next: { headSha: snap.headSha, failed, passed, ...(passing ? { passing } : {}), seen, conflicting, chatter },
+        next: { headSha: snap.headSha, failed, ...(done ? { done } : {}), ...(passing ? { passing } : {}), seen, conflicting, chatter },
         exhausted: commentsOnly && chatter >= CHATTER_LIMIT,
     };
+}
+
+/** How many checks passed, were skipped (nothing ran) or ended neutral. */
+function tally(checks: PrCheck[]): { passed: number; skipped: number; neutral: number } {
+    const n = (s: PrCheck["status"]) => checks.filter((c) => c.status === s).length;
+    return { passed: n("success"), skipped: n("skipped"), neutral: n("neutral") };
 }
 
 const snippet = (body: string) => {
@@ -190,8 +210,12 @@ function changeLines(c: PrChange, snap: PrSnapshot): string[] {
     switch (c.kind) {
         case "checks-failed":
             return [`- Checks failed${commit}:`, ...listed(c.failed, (x) => `  - ${x.name}${STATUS_WORD[x.status] ? ` (${STATUS_WORD[x.status]})` : ""}${x.url ? ` ${x.url}` : ""}`)];
-        case "checks-passed":
-            return [`- All ${c.count} ${c.required ? "required " : ""}${c.count === 1 ? "check" : "checks"} passed${commit}.`];
+        case "checks-done": {
+            const all = `All ${c.count} ${c.required ? "required " : ""}${c.count === 1 ? "check" : "checks"}`;
+            if (c.passed === c.count) return [`- ${all} passed${commit}.`];
+            if (c.skipped === c.count) return [`- ${all} ${c.count === 1 ? "was" : "were"} skipped${commit}: nothing ran.`];
+            return [`- ${all} finished${commit}: ${c.passed} passed, ${c.skipped} skipped${c.neutral ? `, ${c.neutral} neutral` : ""}.`];
+        }
         case "remarks":
             return [`- ${c.remarks.length} new ${c.remarks.length === 1 ? "comment" : "comments"}:`, ...listed(c.remarks, remarkLine)];
         case "conflicting":
@@ -203,7 +227,7 @@ function changeLines(c: PrChange, snap: PrSnapshot): string[] {
 
 const SUMMARY: Record<PrChange["kind"], string> = {
     "checks-failed": "checks failed",
-    "checks-passed": "checks passed",
+    "checks-done": "checks finished",
     remarks: "new comments",
     conflicting: "merge conflict",
     ended: "",
@@ -212,7 +236,17 @@ const SUMMARY: Record<PrChange["kind"], string> = {
 /** The wake for some changes: a line for the transcript and what the model is told. */
 export function describeChanges(snap: PrSnapshot, changes: PrChange[], opts: { exhausted?: boolean } = {}): { label: string; text: string } {
     const ended = changes.find((c): c is Extract<PrChange, { kind: "ended" }> => c.kind === "ended");
-    const parts = changes.map((c) => (c.kind === "ended" ? c.state : c.kind === "remarks" && c.remarks.length === 1 ? "new comment" : SUMMARY[c.kind]));
+    const parts = changes.map((c) =>
+        c.kind === "ended"
+            ? c.state
+            : c.kind === "remarks" && c.remarks.length === 1
+              ? "new comment"
+              : c.kind === "checks-done" && c.passed === c.count
+                ? "checks passed"
+                : c.kind === "checks-done" && c.skipped === c.count
+                  ? "checks skipped"
+                  : SUMMARY[c.kind],
+    );
     if (opts.exhausted) parts.push("stopped watching");
     const label = `PR #${snap.number}: ${parts.join(", ")}`;
     const closing = ended
@@ -230,8 +264,9 @@ export function describeSnapshot(snap: PrSnapshot): string {
     if (snap.checks.length) {
         const failed = snap.checks.filter(isFailed);
         const pending = snap.checks.filter((c) => c.status === "pending");
-        const ok = snap.checks.length - failed.length - pending.length;
-        out.push(`Checks: ${ok} passed or skipped, ${pending.length} pending, ${failed.length} failed`);
+        const { passed, skipped, neutral } = tally(snap.checks);
+        out.push(`Checks: ${passed} passed, ${skipped} skipped${neutral ? `, ${neutral} neutral` : ""}, ${pending.length} pending, ${failed.length} failed`);
+        if (skipped === snap.checks.length) out.push("Every check was skipped: nothing ran.");
         out.push(...listed(failed, (c) => `  - failed: ${c.name}${c.url ? ` ${c.url}` : ""}`));
     } else out.push("Checks: none reported yet");
     if (snap.mergeable === "conflicting") out.push(`The branch conflicts with ${snap.base}.`);
@@ -248,7 +283,8 @@ export function describeSnapshot(snap: PrSnapshot): string {
 // Reading a pull request
 
 const CHECK_FIELDS = `__typename
-        ... on CheckRun { name status conclusion detailsUrl isRequired(pullRequestNumber: $number) }
+        ... on CheckRun { databaseId name status conclusion detailsUrl isRequired(pullRequestNumber: $number)
+          checkSuite { databaseId status app { slug } workflowRun { event workflow { databaseId } } } }
         ... on StatusContext { context state targetUrl isRequired(pullRequestNumber: $number) }`;
 const THREAD_FIELDS = "comments(last: 10) { nodes { id author { login } body createdAt path url } }";
 
@@ -261,8 +297,8 @@ const QUERY = `query($owner: String!, $name: String!, $number: Int!) {
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage endCursor } nodes {
         ${CHECK_FIELDS}
       } } } } } }
-      comments(last: 50) { nodes { id author { login } body createdAt url } }
-      reviews(last: 30) { nodes { id author { login } body state submittedAt url } }
+      comments(last: 100) { nodes { id author { login } body createdAt url } }
+      reviews(last: 100) { nodes { id author { login } body state submittedAt url } }
       reviewThreads(first: 100) { pageInfo { hasNextPage endCursor } nodes { ${THREAD_FIELDS} } }
     }
   }
@@ -311,6 +347,64 @@ function classify(text: string): PrReadError {
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
+/** A check and which run of its workflow (check suite) it came from. */
+interface Run {
+    check: PrCheck;
+    /** What a newer run replaces: one workflow for one kind of event, or one app's checks. */
+    group?: string;
+    suite?: string;
+    /** Creation order, from GitHub's ids: a run cancelled before it started has no start time. */
+    suiteOrder: number;
+    order: number;
+    /** Its workflow run hasn't finished: it can still add checks (a job that waits on others). */
+    open: boolean;
+}
+
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+
+function runOf(n: any): Run | undefined {
+    const check = checkOf(n);
+    if (!check) return undefined;
+    const s = n?.checkSuite;
+    const workflow = s?.workflowRun?.workflow?.databaseId;
+    const app = str(s?.app?.slug);
+    // A workflow's push run and its pull_request run on one commit are both current; an app's checks are told apart by name only.
+    const group = workflow != null ? `workflow:${workflow}:${str(s.workflowRun.event)}` : app ? `app:${app}` : undefined;
+    const suite = workflow != null && s?.databaseId != null ? String(s.databaseId) : group;
+    const open = workflow != null && Boolean(str(s?.status)) && str(s.status).toUpperCase() !== "COMPLETED";
+    return { check, group, suite, suiteOrder: workflow != null ? num(s?.databaseId) : 0, order: num(n?.databaseId), open };
+}
+
+/**
+ * GitHub lists every run of a check on the commit: a cancelled run and the one that replaced it, a draft's skipped
+ * run and the real one once it's marked ready, a failed job and its re-run. Only the newest run of each workflow
+ * counts, and within it the newest attempt of each check.
+ */
+function latestRuns(runs: Run[]): { checks: PrCheck[]; requiredOpen: boolean } {
+    const newest = new Map<string, Run>();
+    for (const r of runs) {
+        if (!r.group) continue;
+        const had = newest.get(r.group);
+        if (!had || r.suiteOrder > had.suiteOrder) newest.set(r.group, r);
+    }
+    const kept = new Map<string, Run>();
+    const out: PrCheck[] = [];
+    for (const r of runs) {
+        if (!r.group) {
+            out.push(r.check);
+            continue;
+        }
+        if (newest.get(r.group)!.suite !== r.suite) continue;
+        const key = `${r.group}\0${r.check.name}`;
+        const had = kept.get(key);
+        if (!had || r.order > had.order) kept.set(key, r);
+    }
+    const current = [...kept.values()];
+    // A new run may not have reached its required job yet: the workflow's earlier runs say it has one.
+    const requiring = new Set(runs.filter((r) => r.check.required && r.group).map((r) => r.group));
+    return { checks: [...out, ...current.map((r) => r.check)], requiredOpen: current.some((r) => r.open && requiring.has(r.group)) };
+}
+
 function checkOf(n: any): PrCheck | undefined {
     if (n?.__typename === "CheckRun") {
         const conclusion = str(n.conclusion).toUpperCase();
@@ -340,10 +434,10 @@ function checkOf(n: any): PrCheck | undefined {
     return undefined;
 }
 
-/** A check that ran more than once under one name (a re-run, a matrix leg) counts as failed if any run failed, pending if any is pending. */
+/** Different checks under one name (a workflow's push and pull_request runs) count as failed if any failed, pending if any is pending, then passed, neutral, skipped. */
 function mergeChecks(checks: PrCheck[]): PrCheck[] {
     const byName = new Map<string, PrCheck>();
-    const rank = (c: PrCheck) => (isFailed(c) ? 2 : c.status === "pending" ? 1 : 0);
+    const rank = (c: PrCheck) => (isFailed(c) ? 4 : c.status === "pending" ? 3 : c.status === "success" ? 2 : c.status === "neutral" ? 1 : 0);
     for (const c of checks) {
         const had = byName.get(c.name);
         if (!had || rank(c) > rank(had)) byName.set(c.name, { ...c, required: c.required || Boolean(had?.required) });
@@ -366,6 +460,7 @@ export function parseSnapshot(repo: string, json: string): PrSnapshot {
     const pr = data?.data?.repository?.pullRequest;
     if (!pr || !Number.isSafeInteger(pr.number)) throw new PrReadError("Pull request not found, or this gh account can't see it.", "missing");
     const contexts = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? [];
+    const latest = latestRuns(contexts.map(runOf).filter((c: Run | undefined): c is Run => Boolean(c)));
     const remarks: PrRemark[] = [];
     for (const c of pr.comments?.nodes ?? []) if (c?.id) remarks.push({ id: c.id, kind: "comment", author: str(c.author?.login) || "ghost", body: str(c.body), url: str(c.url) || undefined, at: str(c.createdAt) });
     for (const r of pr.reviews?.nodes ?? []) {
@@ -391,7 +486,8 @@ export function parseSnapshot(repo: string, json: string): PrSnapshot {
         head: str(pr.headRefName),
         base: str(pr.baseRefName),
         mergeable: mergeable === "CONFLICTING" ? "conflicting" : mergeable === "MERGEABLE" ? "mergeable" : "unknown",
-        checks: mergeChecks(contexts.map(checkOf).filter((c: PrCheck | undefined): c is PrCheck => Boolean(c))),
+        checks: mergeChecks(latest.checks),
+        ...(latest.requiredOpen ? { requiredOpen: true } : {}),
         remarks,
         viewer: str(data?.data?.viewer?.login) || undefined,
         rateLimit: typeof rl?.remaining === "number" ? { remaining: rl.remaining, resetAt: str(rl.resetAt) || undefined } : undefined,
@@ -530,8 +626,10 @@ export class PrWatch {
     get detail(): string {
         const s = this.last;
         const failed = s.checks.filter(isFailed).length;
-        const pending = s.checks.some((c) => c.status === "pending");
-        const parts = [failed ? `${failed} check${failed === 1 ? "" : "s"} failing` : pending ? "checks running" : s.checks.length ? "checks passed" : "no checks yet"];
+        const pending = s.checks.some((c) => c.status === "pending") || s.requiredOpen;
+        const t = tally(s.checks);
+        const done = t.passed === s.checks.length ? "checks passed" : t.skipped === s.checks.length ? "checks skipped" : "checks finished";
+        const parts = [failed ? `${failed} check${failed === 1 ? "" : "s"} failing` : pending ? "checks running" : s.checks.length ? done : "no checks yet"];
         if (s.mergeable === "conflicting") parts.push("conflicts");
         if (this.signedOut) parts.push("GitHub signed out");
         else if (this.failures) parts.push("can't reach GitHub, retrying");
@@ -575,7 +673,7 @@ export class PrWatch {
     }
 
     private interval(snap: PrSnapshot): number {
-        const busy = snap.checks.some((c) => c.status === "pending") || snap.mergeable === "unknown" || this.state.passing !== undefined;
+        const busy = snap.checks.some((c) => c.status === "pending") || snap.requiredOpen || snap.mergeable === "unknown" || this.state.passing !== undefined;
         return busy ? prWatchTiming.fastMs : prWatchTiming.slowMs;
     }
 

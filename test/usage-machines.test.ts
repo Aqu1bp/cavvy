@@ -114,7 +114,9 @@ test("a slow server doesn't hold this computer's own figures: they're answered a
     engine.clients.add(client as never);
     let asked = 0;
     let answer!: (v: unknown) => void;
-    const slow = { ask: () => (asked++, new Promise((r) => (answer = r))) };
+    // Each asking, as it happens: the engine asks a server only after reading this computer's own, which takes a while.
+    let onAsk = () => {};
+    const slow = { ask: () => (asked++, onAsk(), new Promise((r) => (answer = r))) };
     (engine as any).serverLinks = { stopWatching() {}, list: () => [{ name: "box" }], connectedServers: () => new Map([["box", slow]]) };
     try {
         const first = (await engine.handle(client as never, "usage.summary", { days: 1, first: true } as never)) as { waiting?: string[]; uncounted?: string[] };
@@ -124,8 +126,9 @@ test("a slow server doesn't hold this computer's own figures: they're answered a
         answer({ not: "a summary" });
         expect([(await rest).waiting, (await rest).uncounted, asked]).toEqual([undefined, ["box"], 1]);
         // Asked afresh, the server is asked again. A window that doesn't ask for its own first waits for the whole.
+        const askedAgain = new Promise<void>((r) => (onAsk = r));
         const whole = engine.handle(client as never, "usage.summary", { days: 1 }) as Promise<{ waiting?: string[]; uncounted?: string[] }>;
-        await Bun.sleep(20);
+        await askedAgain;
         expect(asked).toBe(2);
         answer({});
         expect([(await whole).waiting, (await whole).uncounted]).toEqual([undefined, ["box"]]);
@@ -151,4 +154,45 @@ test("a model with no price to find keeps that on its row when a server says it"
     Object.assign(box.rows[0]!, { provider: "codex", model: "codex-auto-review", unknown: true, unlisted: true });
     const all = await usageEverywhere(1, Promise.resolve(own), { names: ["box"], connected: new Map([["box", server(wire(box))]]) });
     expect(all.rows.find((r) => r.model === "codex-auto-review")).toMatchObject({ unknown: true, unlisted: true });
+});
+
+test("usage.summary rest:true reuses the first call's local scan without scanning again", async () => {
+    const { isolate } = await import("./helpers/isolate");
+    const { mkdirSync, writeFileSync } = await import("fs");
+    const { join } = await import("path");
+    const iso = isolate();
+    const { Engine } = await import("../src/server/engine");
+    const { clearUsageCache } = await import("../src/server/usage");
+    const { scanUsage } = await import("../src/server/usage-reader");
+    const engine = new Engine({});
+    const client = { subs: new Set<string>(), send() {} };
+    engine.clients.add(client as never);
+    let answer!: (v: unknown) => void;
+    const slow = { ask: () => new Promise((r) => (answer = r)) };
+    (engine as any).serverLinks = { stopWatching() {}, list: () => [{ name: "box" }], connectedServers: () => new Map([["box", slow]]) };
+    const dir = join(iso.home, "projects/p");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "s.jsonl");
+    writeFileSync(file, JSON.stringify({ t: "usage", at: Date.now() - 1000, model: "openrouter:m", cost: 1, usage: { inputTokens: 10, outputTokens: 5 } }) + "\n");
+    clearUsageCache();
+    try {
+        const first = (await engine.handle(client as never, "usage.summary", { days: 1, first: true, brief: true } as never)) as UsageSummary;
+        expect(first.waiting).toEqual(["box"]);
+        expect(first.buckets).toEqual([]);
+        expect(first.totals.cost).toBe(1);
+        // Write a new file on disk after `first`: `rest` must reuse `first`'s local summary rather than triggering a second scan.
+        writeFileSync(join(dir, "after.jsonl"), JSON.stringify({ t: "usage", at: Date.now() - 500, model: "openrouter:m", cost: 50, usage: { inputTokens: 10, outputTokens: 5 } }) + "\n");
+        const restP = engine.handle(client as never, "usage.summary", { days: 1, rest: true, brief: true } as never) as Promise<UsageSummary>;
+        answer(wire(summary(2, "default")));
+        const rest = await restP;
+        expect(rest.waiting).toBeUndefined();
+        expect(rest.totals.cost).toBe(3);
+        // `after.jsonl` must not have been scanned by a throwaway background scan during `rest`.
+        expect((await scanUsage(Date.now() - 86_400_000)).bytesRead).toBeGreaterThan(0);
+    } finally {
+        (engine as any).serverLinks = undefined;
+        await engine.stop();
+        clearUsageCache();
+        iso.cleanup();
+    }
 });

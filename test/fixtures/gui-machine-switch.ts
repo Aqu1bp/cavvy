@@ -38,7 +38,7 @@ const cli = (accounts: { id: string; name: string }[]) => [{ id: "claude-code", 
 /** Folders asked about (projects.inspect), and settings changed (settings.update): where each went. */
 const inspected: { url: string; path: string }[] = [];
 const updated: { url: string; patch: Record<string, unknown> }[] = [];
-/** Where each lookup by folder or path went (fs.*), and what it was. */
+/** Where each lookup by folder or path went (fs.*, and the hand-over of Home's pages), and what it was. */
 const looked: { url: string; method: string }[] = [];
 
 class ServerSocket extends Socket {
@@ -54,7 +54,7 @@ class ServerSocket extends Socket {
         const reply = (result: unknown) => queueMicrotask(() => this.message({ id, result }));
         const onBox = this.url.includes("box");
         if (method === "hello") reply({});
-        else if (method === "sessions.list") reply(params?.archived ? [] : onBox ? [summary("b1", { status: "running", live: true })] : [summary("l1")]);
+        else if (method === "sessions.lists") reply({ sessions: onBox ? [summary("b1", { status: "running", live: true })] : [summary("l1")], archived: [], seq: 0 });
         else if (method === "servers.overview") reply({ machines: [{ name: "box", state: "connected", sessions: [summary("b1", { status: "running", live: true })] }] });
         else if (method === "servers.connect") reply(params?.name === "gone" ? { status: "failed", problem: { message: "no route to gone" } } : { status: "connected", url: "ws://box.test/ws", token: "box-token" });
         else if (method === "session.open") {
@@ -66,7 +66,7 @@ class ServerSocket extends Socket {
         else if (method === "session.setAccount" || method === "accounts.setDefault") {
             picked.push({ url: this.url, method, accountId: params.accountId ?? params.id });
             reply(null);
-        } else if (method.startsWith("fs.")) {
+        } else if (method.startsWith("fs.") || method === "projects.browserMove") {
             looked.push({ url: this.url, method });
             reply(method === "fs.mentions" ? [] : {});
         } else if (method === "settings.get") reply(onBox ? { model: "boxp:only-on-box" } : {});
@@ -143,7 +143,9 @@ try {
     await rpcFor("b1").call("fs.mentions", { cwd: "/srv/app", query: "rea" });
     await rpc.call("fs.exists", { sessionId: "b1", paths: ["README.md"] } as never);
     await rpcFor("l1").call("fs.mentions", { cwd: "/srv/app", query: "rea" });
-    assert.deepEqual(looked.map((l) => [l.method, l.url.includes("box") ? "box" : "here"]), [["fs.mentions", "box"], ["fs.exists", "box"], ["fs.mentions", "here"]]);
+    // The pages this computer holds for a new session of box's are asked of this computer, though the call names box's session.
+    await rpc.call("projects.browserMove", { sessionId: "b1" });
+    assert.deepEqual(looked.map((l) => [l.method, l.url.includes("box") ? "box" : "here"]), [["fs.mentions", "box"], ["fs.exists", "box"], ["fs.mentions", "here"], ["projects.browserMove", "here"]]);
 
     // And back: the window's own, at once (its handle kept), and box's still there for next time.
     lost = [];

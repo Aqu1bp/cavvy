@@ -19,7 +19,7 @@ const { gitBranches, gitCreateBranch, gitFetch, gitPull, gitReason, gitSwitch, g
 
 const realGit = Bun.which("git")!;
 function git(cwd: string, ...args: string[]) {
-    const r = Bun.spawnSync([realGit, ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    const r = Bun.spawnSync([realGit, ...args], { cwd, env: process.env, stdout: "pipe", stderr: "pipe" });
     if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
     return r.stdout.toString().trim();
 }
@@ -254,6 +254,34 @@ test("engine: switching waits for the folder's sessions, and the header's branch
         expect(await engine.handle(client, "git.switch", { cwd: mine, branch: "other" })).toEqual({ branch: "other" });
         expect(rt.view.state.branch).toBe("other");
         expect(await engine.handle(client, "git.sync", { cwd: mine })).toEqual({ detached: false, branch: "other" });
+    } finally {
+        await engine.stop();
+    }
+});
+
+test("engine: a folder's uncommitted files are listed with their counts and no lines, before any session is there", async () => {
+    const { Engine } = await import("../src/server/engine");
+    const { mine } = setup();
+    const engine = new Engine({ listModels: async () => [] });
+    const client = { subs: new Set<string>(), send() {} };
+    engine.clients.add(client);
+    try {
+        expect(await engine.handle(client, "git.changes", { cwd: mine })).toMatchObject({ repo: true, scope: "uncommitted", files: [], more: 0 });
+        const tracked = git(mine, "ls-files").split("\n")[0]!;
+        writeFileSync(join(mine, tracked), readFileSync(join(mine, tracked), "utf8") + "one more line\n");
+        writeFileSync(join(mine, "notes.txt"), "a\nb\n");
+        const listed = await engine.handle(client, "git.changes", { cwd: mine });
+        expect(listed.files.map((f) => [f.path, f.change, f.added, f.removed, f.hunks.length])).toEqual([[tracked, "modified", 1, 0, 0], ["notes.txt", "untracked", 2, 0, 0]]);
+        expect([listed.added, listed.removed]).toEqual([3, 0]);
+        // A row opened: that one file, with its lines.
+        const one = await engine.handle(client, "git.changes", { cwd: mine, path: "notes.txt" });
+        expect(one.files.map((f) => [f.path, f.hunks.flatMap((h) => h.lines.map((l) => `${l.t} ${l.text}`))])).toEqual([["notes.txt", ["add a", "add b"]]]);
+        await expect(engine.handle(client, "git.changes", { cwd: mine, path: "" })).rejects.toMatchObject({ code: "invalid" });
+        // Outside a repository it says so, rather than "no changes".
+        const plain = join(mine, "..", "plain-folder");
+        mkdirSync(plain, { recursive: true });
+        expect(await engine.handle(client, "git.changes", { cwd: plain })).toMatchObject({ repo: false, files: [] });
+        await expect(engine.handle(client, "git.changes", { cwd: join(mine, "missing") })).rejects.toMatchObject({ code: "not_found" });
     } finally {
         await engine.stop();
     }

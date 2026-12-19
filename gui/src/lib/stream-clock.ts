@@ -5,7 +5,7 @@
 // waits is on the same grid (alignAnimations): each one out of step with the others is a window drawn again.
 
 import { batch } from "solid-js";
-import { renderDetails } from "./render-error";
+import { reportProblem } from "./problems";
 
 /** How often. A word out sooner can't be seen; each step lays the column out, paints and draws the window. */
 export const STEP_MS = 50;
@@ -33,7 +33,7 @@ function fire(now: number) {
                 try {
                     fn(now);
                 } catch (e) {
-                    console.error(renderDetails(e));
+                    reportProblem(e, "Animation step");
                 }
             }
         });

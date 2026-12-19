@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { EventEmitter } from "events";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { askInPage, type AskPage, type AskWindow } from "../desktop-electron/src/quit-ask";
+import { askInPage, quitQuestion, type AskPage, type AskWindow } from "../desktop-electron/src/quit-ask";
 
 const Q = { title: "Quit while a session is working?", detail: "It stops where it is." };
 
@@ -181,4 +181,19 @@ test("the page says it has the question before loading or drawing the dialog", (
     // Shown only when the app says so.
     expect(listener.indexOf("if (!q.show) return void")).toBeLessThan(listener.indexOf("QuitDialog.preload()"));
     expect(listener).toContain('quitReply?.(q.id, "unable")');
+});
+
+test("what's asked before quitting: work that would be lost first, then sessions at work, once", () => {
+    const none = { unsaved: 0, edits: 0, working: 0 };
+    expect(quitQuestion(none)).toBeUndefined();
+    expect(quitQuestion({ ...none, edits: 1 })).toEqual({ title: "Quit without saving?", detail: "Your edits to a file will be lost." });
+    expect(quitQuestion({ ...none, edits: 3, working: 2 })).toEqual({ title: "Quit without saving?", detail: "Your edits to 3 files will be lost." });
+    expect(quitQuestion({ ...none, unsaved: 1 })?.detail).toBe("A session's latest work couldn't be saved.");
+    expect(quitQuestion({ ...none, unsaved: 2, edits: 1 })?.detail).toBe("2 sessions' latest work couldn't be saved. Your edits to a file will be lost.");
+    expect(quitQuestion({ ...none, working: 1 })).toEqual({ title: "Quit while a session is working?", detail: "It stops where it is." });
+    expect(quitQuestion({ ...none, working: 2 })?.title).toBe("Quit while 2 sessions are working?");
+    // Asked about working sessions already, or an update's restart: not again. Unsaved edits are still asked about.
+    expect(quitQuestion({ ...none, working: 1, asked: true })).toBeUndefined();
+    expect(quitQuestion({ ...none, working: 1, forUpdate: true })).toBeUndefined();
+    expect(quitQuestion({ ...none, edits: 1, asked: true, forUpdate: true })?.title).toBe("Quit without saving?");
 });

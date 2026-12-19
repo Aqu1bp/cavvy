@@ -159,8 +159,8 @@ export function withMachines(own: UsageSummary, asked: Asked): UsageSummary {
     return { ...addMachines(own, counted), ...(uncounted.length ? { uncounted } : {}) };
 }
 
-/** How long this computer's own figures wait for the servers' before they're shown without them (the servers' follow). */
-export const USAGE_GRACE_MS = 1500;
+/** How long a request waits for connected servers before returning this computer's own figures (the servers' follow). */
+export const USAGE_GRACE_MS = 500;
 
 export async function usageEverywhere(days: UsageDays, reading: Promise<UsageSummary>, servers: { names: string[]; connected: Map<string, UsageAsk> }, ms = ASK_MS): Promise<UsageSummary> {
     if (!servers.names.length) return reading;

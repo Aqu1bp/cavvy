@@ -201,6 +201,30 @@ describe("Session persistence", () => {
         back.release();
     });
 
+    test("SessionBackground.ranAfter: a sub-agent or workflow that began by a time and went on past it, in this sitting or by the log; never a shell", async () => {
+        const { SessionBackground } = await import("../src/agent/background");
+        const task = (id: string, kind: string, startedAt: number, status: string, endedAt?: number) => ({ id, provider: "claude-code", kind, label: id, startedAt, status, stoppable: true, ...(endedAt === undefined ? {} : { endedAt }) }) as any;
+        const bg = new SessionBackground(undefined, () => 100);
+        expect(bg.ranAfter(50)).toBe(false);
+        bg.report(task("a", "agent", 10, "running"));
+        // Running still; one that began later wasn't yet.
+        expect([bg.ranAfter(50), bg.ranAfter(5)]).toEqual([true, false]);
+        bg.report(task("a", "agent", 10, "done", 60));
+        expect([bg.ranAfter(50), bg.ranAfter(60), bg.ranAfter(70)]).toEqual([true, false, false]);
+        bg.report(task("w", "workflow", 65, "running"));
+        expect(bg.ranAfter(70)).toBe(true);
+        // A shell or a monitor runs for as long as it likes: edits made by hand meanwhile aren't its work.
+        const shells = new SessionBackground(undefined, () => 100);
+        shells.report(task("s", "shell", 10, "running"));
+        shells.report(task("m", "monitor", 10, "running"));
+        expect(shells.ranAfter(50, { shells: new Map([["bash_1", { id: "bash_1", command: "npm run dev", startedAt: 10, exitCode: null } as any]]) })).toBe(false);
+        // Opened again: by what the log has (one running as Cavvy quit, one that had ended).
+        const log = (tasks: any[]) => ({ backgroundTasks: new Map(tasks.map((t) => [t.id, t])), recordBackgroundTask() {} });
+        expect(new SessionBackground(log([task("a", "agent", 10, "running")]), () => 100).ranAfter(50)).toBe(true);
+        expect(new SessionBackground(log([task("a", "agent", 10, "done", 60)]), () => 100).ranAfter(50)).toBe(true);
+        expect(new SessionBackground(log([task("a", "agent", 10, "done", 40)]), () => 100).ranAfter(50)).toBe(false);
+    });
+
     test("SessionBackground.sync says what ended on its own once, not the user's stops, and keeps the finished ones until cleared", async () => {
         const { SessionBackground, endedText } = await import("../src/agent/background");
         const bg = new SessionBackground(undefined, () => 100);

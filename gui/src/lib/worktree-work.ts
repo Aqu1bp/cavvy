@@ -6,12 +6,26 @@
 import type { SessionSummary, WorkingIn, WorktreeAgent } from "@shared/protocol";
 import { normalPath, worktreeOf } from "@shared/worktree-agents";
 import type { ReviewScope } from "../state/changes";
+import { plural } from "./format";
 
 export interface WorktreeWork {
     /** Cavvy sessions in it: running ones first, then the latest. */
     sessions: { id: string; title: string; running: boolean }[];
     /** Sub-agents working in it now. */
     agents: WorktreeAgent[];
+}
+
+/**
+ * Where its HEAD is against the main branch: "3 commits ahead of origin/main", "6 commits behind origin/main",
+ * "3 ahead, 6 behind origin/main" or "Even with origin/main". Nothing when neither side has commits to count and
+ * the other wasn't counted (a server that sends only `ahead`): "even" would be a guess.
+ */
+export function worktreeStanding(w: { base?: string; ahead?: number; behind?: number }): string {
+    if (!w.base) return "";
+    if (w.ahead && w.behind) return `${w.ahead} ahead, ${w.behind} behind ${w.base}`;
+    if (w.ahead) return `${plural(w.ahead, "commit")} ahead of ${w.base}`;
+    if (w.behind) return `${plural(w.behind, "commit")} behind ${w.base}`;
+    return w.ahead === 0 && w.behind === 0 ? `Even with ${w.base}` : "";
 }
 
 /**

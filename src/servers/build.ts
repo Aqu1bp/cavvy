@@ -80,6 +80,11 @@ export function thisBuildTime(): number | undefined {
     return (knownTime = Number.isSafeInteger(at) && at > 0 ? at : undefined);
 }
 
+/** The build a compiled Cavvy was told it is: nothing is run to find out, so it can be asked as the server starts. */
+export function toldBuild(): string | undefined {
+    return typeof CAVVY_BUILD_ID === "string" && BUILD_ID.test(CAVVY_BUILD_ID) ? CAVVY_BUILD_ID : undefined;
+}
+
 /** What thisBuild() says when it can't tell: a compiled Cavvy that wasn't told, with no checkout to ask. */
 export const UNKNOWN_BUILD = "unknown-build";
 

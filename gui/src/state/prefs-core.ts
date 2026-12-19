@@ -34,6 +34,8 @@ export interface Prefs {
     contrast: ContrastId;
     density: "comfortable" | "compact";
     fontSize: number;
+    /** The old default was saved even on devices where the size had never been set. */
+    sizeDefault16: boolean;
     sidebar: boolean;
     panel: boolean;
     groupBy: "date" | "project";
@@ -53,8 +55,6 @@ export interface Prefs {
     showThinking: boolean;
     sidebarWidth: number;
     terminalHeight: number;
-    /** The docked review pane. */
-    reviewWidth: number;
     /** The review pane's diffs leave out changes of whitespace alone. */
     reviewIgnoreWhitespace: boolean;
     /** Model refs, in the order they were starred. */
@@ -78,7 +78,8 @@ export const PREF_DEFAULTS: Prefs = {
     tint: "clear",
     contrast: "standard",
     density: "comfortable",
-    fontSize: 14,
+    fontSize: 16,
+    sizeDefault16: true,
     sidebar: true,
     panel: false,
     groupBy: "date",
@@ -92,7 +93,6 @@ export const PREF_DEFAULTS: Prefs = {
     showThinking: true,
     sidebarWidth: 280,
     terminalHeight: 260,
-    reviewWidth: 704,
     reviewIgnoreWhitespace: true,
     favoriteModels: [],
     chatWidth: "default",
@@ -119,6 +119,8 @@ const CONTRASTS: readonly string[] = ["standard", "high"];
 export function migratePrefs(saved: unknown): Partial<Prefs> {
     const p = saved && typeof saved === "object" && !Array.isArray(saved) ? (saved as Record<string, unknown>) : {};
     const { theme, lightTheme: _light, darkTheme: _dark, ...out } = p;
+    // Move the old default once. Choosing 14 again must survive a restart.
+    if (!out.sizeDefault16 && out.fontSize === 14) delete out.fontSize;
     if (!SCHEMES.includes(out.scheme as string)) {
         delete out.scheme;
         if (theme === "light" || theme === "paper") out.scheme = "light";
@@ -162,7 +164,6 @@ export function appearanceOf(p: Prefs, systemDark: boolean, forced?: "light" | "
         style: {
             "--font-scale": String(p.fontSize / 14),
             "--sidebar-w": `${p.sidebarWidth}px`,
-            "--review-w": `${p.reviewWidth}px`,
             "--column-w": `calc(${CHAT_WIDTHS[p.chatWidth] ?? CHAT_WIDTHS.default} * var(--sp))`,
         },
     };

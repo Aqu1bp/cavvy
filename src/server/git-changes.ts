@@ -61,11 +61,13 @@ export interface GitOut {
 /**
  * Up to `max` bytes of a stream; `cut` once it had more. A `skim` stream is
  * read to its end with the rest dropped, so the writer never sees a closed pipe.
+ * Once `stop` settles, the read is given up.
  */
-async function drain(stream: ReadableStream<Uint8Array>, max: number, skim = false): Promise<{ buf: Buffer; cut: boolean }> {
+async function drain(stream: ReadableStream<Uint8Array>, max: number, skim = false, stop?: Promise<unknown>): Promise<{ buf: Buffer; cut: boolean }> {
     const chunks: Uint8Array[] = [];
     let size = 0;
     const reader = stream.getReader();
+    void stop?.then(() => reader.cancel().catch(() => {}));
     for (;;) {
         const { done, value } = await reader.read();
         if (done) return { buf: Buffer.concat(chunks), cut: false };
@@ -137,14 +139,25 @@ export async function git(cwd: string, args: string[], o: { input?: string; maxB
         stderr: "pipe",
     });
     let timedOut = false;
-    const timer = setTimeout(() => ((timedOut = true), proc.kill()), left);
+    let late!: () => void;
+    const ended = new Promise<undefined>((r) => (late = () => r(undefined)));
+    const timer = setTimeout(() => ((timedOut = true), proc.kill(), late()), left);
+    const tooSlow = () => new RpcError(`git ${args[0]} took too long in this folder.`, "timeout");
     try {
-        const [out, err] = await Promise.all([
-            drain(proc.stdout, o.maxBytes ?? 64 * 1024 * 1024).then((r) => (r.cut && proc.kill(), r)),
-            drain(proc.stderr, 4096, true),
+        // The deadline ends the call, whether or not the output has: a process git started can hold it open after git
+        // is killed, and Bun can leave a finished git's last output unread for good (#290). Either kept a session's close
+        // waiting for its turn's snapshot forever.
+        const read = await Promise.race([
+            Promise.all([
+                drain(proc.stdout, o.maxBytes ?? 64 * 1024 * 1024, false, ended).then((r) => (r.cut && proc.kill(), r)),
+                drain(proc.stderr, 4096, true, ended),
+            ]),
+            ended,
         ]);
-        const code = await proc.exited;
-        if (timedOut) throw new RpcError(`git ${args[0]} took too long in this folder.`, "timeout");
+        if (!read || timedOut) throw tooSlow();
+        const [out, err] = read;
+        const code = await Promise.race([proc.exited, ended]);
+        if (code === undefined || timedOut) throw tooSlow();
         return { code: out.cut ? 0 : code, out: out.buf, cut: out.cut, err: err.buf.toString("utf-8") };
     } finally {
         clearTimeout(timer);
@@ -825,7 +838,7 @@ const inflight = new Map<string, Slot<GitChangesInfo>>();
  * `only`: just these files (relative to the repository's top), before the list's cap: a turn's or a session's in a worktree.
  * `names`: every changed path only (allNames), none read: which of them are a turn's is picked from all of them.
  */
-export type GitChangesRequest = { scope: GitScope; base?: string; path?: string; turnId?: number; commit?: string; from?: string; only?: readonly string[]; names?: true } & DiffOptions;
+export type GitChangesRequest = { scope: GitScope; base?: string; path?: string; turnId?: number; commit?: string; from?: string; since?: string; only?: readonly string[]; names?: true } & DiffOptions;
 
 export function gitChanges(cwd: string, req: GitChangesRequest, snapshots?: TurnSnapshots, pin?: { gitDir: string }): Promise<GitChangesInfo> {
     const how = { ignoreWhitespace: req.ignoreWhitespace || undefined, full: (req.full && req.path !== undefined) || undefined };
@@ -843,7 +856,7 @@ export function gitChanges(cwd: string, req: GitChangesRequest, snapshots?: Turn
     });
 }
 
-/** The session's view: what its recorded turns changed, from the first one's start to the last finished one's end (TurnSnapshots). */
+/** The session's view: what its finished turns wrote, as recorded (TurnSnapshots.collectSession). */
 async function sessionChanges(cwd: string, req: GitChangesRequest, how: DiffOptions, snapshots: TurnSnapshots | undefined): Promise<GitChangesInfo> {
     if (snapshots) return { ...(await snapshots.changes({ scope: "session", path: req.path, ...how })), sessionShown: snapshots.sessionShown() };
     const top = await git(cwd, ["rev-parse", "--show-toplevel"]);
@@ -879,7 +892,12 @@ async function repoRoot(cwd: string, scope: GitScope, deadline: number): Promise
     return root;
 }
 
-async function collect(cwd: string, req: { scope: GitScope; base?: string; from?: string; path?: string; only?: readonly string[]; names?: true }, how: DiffOptions = {}): Promise<GitChangesInfo> {
+/**
+ * `since` (branch scope, against the main branch): the commit the checkout started from (a session's own worktree),
+ * counted from when it's later than where HEAD left the main branch, as is where HEAD meets the local main branch: the
+ * main branch's commits not on its remote yet, there when it started or merged in since, aren't its work.
+ */
+async function collect(cwd: string, req: { scope: GitScope; base?: string; from?: string; since?: string; path?: string; only?: readonly string[]; names?: true }, how: DiffOptions = {}): Promise<GitChangesInfo> {
     const deadline = Date.now() + DEADLINE_MS;
     const inTime = () => {
         if (Date.now() > deadline) throw tooLong();
@@ -927,7 +945,25 @@ async function collect(cwd: string, req: { scope: GitScope; base?: string; from?
         const mb = await git(root, ["merge-base", headSha, refs.full.get(name)!], { deadline });
         if (mb.code !== 0 || !mb.out.length) throw new RpcError(`${branchName ?? "HEAD"} and ${name} share no history.`, "invalid");
         baseSha = trimNl(mb.out);
-        base = { ref: name, sha: baseSha };
+        let ref = name;
+        if (req.since && OID_RE.test(req.since)) {
+            // And from where HEAD meets the local copy of the main branch, when later (merged in or rebased onto since),
+            // named so: what's merged into it isn't counted.
+            const short = name.slice(name.indexOf("/") + 1);
+            const local = refs.full.get(short);
+            const met = local?.startsWith("refs/heads/") ? await git(root, ["merge-base", headSha, local], { deadline }) : undefined;
+            for (const from of [req.since, met?.code === 0 ? trimNl(met.out) : undefined]) {
+                if (!from || from === baseSha) continue;
+                const [after, under] = await Promise.all([
+                    git(root, ["merge-base", "--is-ancestor", baseSha, from], { deadline }),
+                    git(root, ["merge-base", "--is-ancestor", from, headSha], { deadline }),
+                ]);
+                if (after.code !== 0 || under.code !== 0) continue;
+                baseSha = from;
+                if (from !== req.since) ref = short;
+            }
+        }
+        base = { ref, sha: baseSha };
     }
 
     // Where git can say which paths differ without running a program, only those are compared (and sized); the rest
@@ -1578,7 +1614,7 @@ export async function render(listed: Change[], { root, wt, shown, single, deadli
         if (d.hunks.length && a !== null) out.lines = lineCount(a);
         if (c.old && c.now && c.old.mode !== c.now.mode && isFileMode(c.old.mode) && isFileMode(c.now.mode) && !d.hunks.length) out.note = `Mode changed ${c.old.mode} → ${c.now.mode}`;
         // Where it was is in its heading (the review's file row): what the empty diff says is why it's empty.
-        else if (c.change === "renamed" && !d.hunks.length) out.note = "Contents unchanged";
+        else if (c.change === "renamed" && !d.hunks.length && !out.note) out.note = "Contents unchanged";
         const n = d.hunks.reduce((s, h) => s + h.lines.length, 0);
         if (!single && lines + n > MAX_REPLY_LINES) {
             out.hunks = [];
@@ -1650,7 +1686,17 @@ export function replyLines(info: GitChangesInfo, o: { lines?: number; summary?: 
         // Once one is left out, so are the rest: the reader shows them in order, and asks for them in order.
         cut = true;
         const { truncated: _, ...rest } = f;
-        return o.summary ? { ...rest, hunks: [] } : { ...rest, hunks: [], deferred: true, at: f.hunks[0]!.newStart };
+        const first = f.hunks[0]!;
+        let at = first.newStart;
+        for (const l of first.lines) {
+            if (l.t !== "ctx") { at = Math.max(1, l.t === "add" ? (l.b ?? at) : at); break; }
+            at = (l.b ?? at) + 1;
+        }
+        return o.summary ? { ...rest, hunks: [], at } : { ...rest, hunks: [], deferred: true, at };
     });
+    if (o.summary) {
+        const { turns: _, ...rest } = info;
+        return { ...rest, files };
+    }
     return cut ? { ...info, files } : info;
 }

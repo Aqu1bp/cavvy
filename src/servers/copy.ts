@@ -40,6 +40,7 @@ export const SETTINGS_KEYS = [
     "idleCompaction",
     "idleCompactionMinTokens",
     "showThinking",
+    "suggestTasks",
     "maxOutputTokens",
     "webSearch",
     "bashTimeout",

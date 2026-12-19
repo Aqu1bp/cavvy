@@ -164,7 +164,7 @@ function mounted(name: "TerminalPanel" | "TerminalScreen", opts: { conn?: string
     const resolve = (value: any): any => typeof value === "function" ? resolve(value()) : value;
     const renderer = {
         ...solid, effect: solid.createRenderEffect, memo: solid.createMemo,
-        createElement(tag: string) { const node = { tag, props: {}, clientHeight: opts.visible ? 200 : 0 }; nodes.push(node); return node; },
+        createElement(tag: string) { const node = { tag, props: {}, clientHeight: opts.visible ? 200 : 0, querySelector: () => null }; nodes.push(node); return node; },
         createTextNode: () => ({}), insertNode() {},
         setProp(node: any, key: string, value: any) { node.props[key] = value; },
         insert(_node: any, value: any) { solid.createRenderEffect(() => resolve(value)); },
@@ -216,34 +216,13 @@ function mounted(name: "TerminalPanel" | "TerminalScreen", opts: { conn?: string
 }
 const tick = () => Bun.sleep(0);
 
-test("dragging the terminal's edge shows its height once a frame, within its bounds, and saves it on release", () => {
-    const frames = fakeFrames();
-    const saved: [string, unknown][] = [];
-    const shown: (number | undefined)[] = [];
-    const m = mounted("TerminalPanel", { setPrefs: (key, value) => saved.push([key, value]), setTerminalDrag: (h) => shown.push(h), frames });
+test("the terminal is a tab with no separate bottom resize handle", () => {
+    const m = mounted("TerminalPanel", { visible: true });
     try {
-        const handle = m.nodes.find((n) => n.props.class === "terminal-resizer")!;
-        const listeners: Record<string, ((e: any) => void) | undefined> = {};
-        const target = { setPointerCapture() {}, addEventListener: (type: string, fn: any) => (listeners[type] = fn), removeEventListener: (type: string, fn: any) => listeners[type] === fn && delete listeners[type] };
-        // From 260 (the panel's height when it has none to measure).
-        handle.props.onPointerDown({ button: 0, clientY: 500, pointerId: 1, preventDefault() {}, currentTarget: target });
-        listeners.pointermove!({ clientY: 480 });
-        listeners.pointermove!({ clientY: 470 });
-        expect(shown).toEqual([]);
-        frames.run();
-        expect(shown).toEqual([290]);
-        // No higher than the layout lets it (560 here), and nothing saved yet.
-        listeners.pointermove!({ clientY: 0 });
-        frames.run();
-        expect(shown).toEqual([290, 560]);
-        expect(saved).toEqual([]);
-        // No lower than 120; the release saves the last height at once.
-        listeners.pointermove!({ clientY: 900 });
-        listeners.lostpointercapture!({});
-        expect(saved).toEqual([["terminalHeight", 120]]);
-        expect(shown).toEqual([290, 560, undefined]);
-        expect(frames.pending()).toBe(0);
-        expect(listeners.pointermove).toBeUndefined();
+        const panel = m.nodes.find((n) => n.props.class === "terminal terminal-panel")!;
+        expect(panel.props.role).toBe("tabpanel");
+        expect(panel.props["aria-label"]).toBe("Terminal");
+        expect(m.nodes.some((n) => n.props.class === "terminal-resizer")).toBe(false);
     } finally { m.dispose(); }
 });
 
@@ -335,15 +314,15 @@ test("the screen tells its shell a new size only when fitting changes it, not on
     } finally { m.dispose(); }
 });
 
-test("while the panels slide the terminal keeps the size held for it (lib/layout.ts heldSizes), from the row's top", () => {
+test("a panel slide never forces the previous bottom dock dimensions onto the terminal tab", () => {
     const [held, setHeld] = solid.createSignal<any>();
     const m = mounted("TerminalPanel", { panelHold: held });
     try {
         const panel = m.nodes.find((n) => n.tag === "section")!;
         const style = () => (typeof panel.props.style === "function" ? panel.props.style() : panel.props.style);
-        expect([style().width, style().height, panel.props.classList?.held]).toEqual([undefined, undefined, false]);
+        expect([style().width, style().height, !!panel.props.classList?.held]).toEqual([undefined, undefined, false]);
         setHeld({ column: { w: 732, h: 604 }, from: { w: 732, h: 864 }, to: { w: 732, h: 604 }, sheetWidth: 1092, terminal: 260 });
-        expect([style().width, style().height, panel.props.classList?.held]).toEqual(["1092px", "260px", true]);
+        expect([style().width, style().height, !!panel.props.classList?.held]).toEqual([undefined, undefined, false]);
         setHeld(undefined);
         expect([style().width, style().height]).toEqual([undefined, undefined]);
     } finally { m.dispose(); }
@@ -487,6 +466,19 @@ test("the terminal holds back the first key of a chord for the terminal toggle, 
         expect(handler(key("u", "KeyU"))).toBe(true);
     } finally {
         m.dispose();
+        kb.applyKeybindingsFile({ path: "/k.json" });
+    }
+});
+
+test("the side panel's key is the app's from the terminal, which is one of its tabs; the other shortcuts stay the shell's", async () => {
+    const kb = await import("../gui/src/state/keybindings");
+    const key = (k: string, code: string, extra: Partial<KeyboardEvent> = {}) =>
+        ({ type: "keydown", key: k, code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, isComposing: false, keyCode: 0, preventDefault() {}, ...extra }) as unknown as KeyboardEvent;
+    kb.applyKeybindingsFile({ path: "/k.json", text: JSON.stringify({ bindings: [{ context: "Global", bindings: { "ctrl+.": "app:togglePanel", "ctrl+b": "app:toggleSidebar" } }] }) });
+    try {
+        expect(kb.terminalKey(key(".", "Period", { ctrlKey: true }))).toBe("app");
+        expect(kb.terminalKey(key("b", "KeyB", { ctrlKey: true }))).toBe("shell");
+    } finally {
         kb.applyKeybindingsFile({ path: "/k.json" });
     }
 });

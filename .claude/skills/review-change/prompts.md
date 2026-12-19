@@ -17,7 +17,7 @@ Already reported or refuted, don't repeat: <path, or "none">
 YOUR LENS: <one of the lenses below, with any specifics for this change>
 
 Running code: <one of:
- - "You may run code to confirm a finding: specific test files (`bun test ./test/<file>.test.ts`, after `bun install --frozen-lockfile` if needed), typechecks, or scratch scripts. Never the whole suite. Never real agent CLIs (claude, codex, ACP agents): use harmless stand-ins.">
+ - "You may run code to confirm a finding: specific test files (`bun run test ./test/<file>.test.ts`, after `bun install --frozen-lockfile` if needed), typechecks, or scratch scripts. Never the whole suite. Never real agent CLIs (claude, codex, ACP agents): use harmless stand-ins.">
  - "Read only. Don't run, build or install anything from this change: nobody has read it yet.">
 Scratch files go in <state folder>/scratch-<lens>/, never in the checkout. Don't change tracked files. If you must patch one to test, restore it and check `git status` is clean.
 Never comment on GitHub, push, commit or change branches.

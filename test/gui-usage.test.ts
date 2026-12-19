@@ -5,6 +5,7 @@ import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
 import * as usage from "../gui/src/lib/usage";
+import { creditLabel } from "../src/server/plan-credits";
 import * as limits from "../gui/src/lib/limits";
 import * as usageLimits from "../gui/src/lib/usage-limits";
 import { scopedSummary, windowRow } from "../gui/src/lib/rail-plans";
@@ -33,7 +34,7 @@ function mount(call = async (_method: string, _params: any): Promise<UsageSummar
     const source = readFileSync(new URL("../gui/src/components/UsageView.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "");
     const compiled = transformSync(source, { filename: "UsageView.tsx", parserOpts: { plugins: ["typescript", "jsx"] }, presets: [[solidPreset, { generate: "universal", moduleName: "test-renderer" }]], configFile: false, babelrc: false })!.code!;
     const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled).replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;");
-    const scope = { renderer, ...solid, ...usage, ...limits, ...usageLimits, scopedSummary, windowRow, tokens, plural, planLimitKey, now: () => 1_800_000_000_000,
+    const scope = { renderer, creditLabel, ...solid, ...usage, ...limits, ...usageLimits, scopedSummary, windowRow, tokens, plural, planLimitKey, now: () => 1_800_000_000_000,
         app: { limits: limitReports, providers }, windowMachine: undefined, refreshLimits: async () => { limitRefreshes++; }, checkLimits: async () => { limitChecks++; },
         noModel: () => noModel, setSettingsTab: (t: string) => void tabs.push(t),
         rpc: { call: (method: string, params: any) => { requests.push({ method, params }); return call(method, params); } },
@@ -42,7 +43,8 @@ function mount(call = async (_method: string, _params: any): Promise<UsageSummar
     };
     const component = new Function(...Object.keys(scope), `${js}; return UsageView;`)(...Object.values(scope));
     let root: any, dispose!: () => void;
-    solid.createRoot((d: () => void) => { dispose = d; root = component(); });
+    const render = () => solid.createRoot((d: () => void) => { dispose = d; root = component(); });
+    render();
     const walk = (v: any): any[] => {
         v = resolve(v);
         if (Array.isArray(v)) return v.flatMap(walk);
@@ -52,7 +54,7 @@ function mount(call = async (_method: string, _params: any): Promise<UsageSummar
         return [v, ...walk(v.children)];
     };
     const nodes = () => walk(root);
-    return { tabs, dispose, requests, nodes, text: () => nodes().filter(n => typeof n !== "object").join(" "),
+    return { tabs, dispose: () => dispose(), remount: () => { dispose(); render(); }, requests, nodes, text: () => nodes().filter(n => typeof n !== "object").join(" "),
         segment: (label: string) => nodes().find(n => n.tag === "segmented" && n.props.label === label).props,
         button: (label: string) => nodes().find(n => n.tag === "button" && n.props["aria-label"] === label).props,
         buttonText: (text: string) => nodes().find(n => n.tag === "button" && walk(n.children).join("") === text).props,
@@ -177,13 +179,15 @@ test("range and refresh requests, loading guard, stale replies and inline retry"
 
 test("empty state differs from partial/unknown usage; limits displays windows and resets", async () => {
     const empty = summary(); empty.rows = []; empty.sessions = 0;
-    const f = mount(async () => empty, { codex: { provider: "codex", at: 1_800_000_000_000, windows: [{ id: "five", label: "5-hour", usedPercent: 40, resetsAt: 1_800_000_060_000 }] } });
+    const f = mount(async () => empty, { codex: { provider: "codex", at: 1_800_000_000_000, reached: true, credits: true, creditBalance: { amount: "17", at: 1_800_000_000_000 }, windows: [{ id: "five", label: "5-hour", usedPercent: 40, resetsAt: 1_800_000_060_000 }] } });
     try {
         await tick(); expect(f.text()).toContain("No usage in the last 7 days.");
         f.buttonText("Show the last 90 days").onClick(); await tick();
         expect(f.requests.at(-1).params.days).toBe(90);
         f.segment("Usage time range").onChange("7"); await tick();
         f.segment("Usage view").onChange("limits"); await tick();
+        expect(f.text()).toContain("17 credits remaining");
+        expect(f.text()).not.toMatch(/using credits/i);
         expect(f.text()).toContain("5-hour"); expect(f.text()).toContain("40%"); expect(f.text()).toContain("Resets");
         expect(f.limitRefreshes).toBe(1);
         f.button("Refresh limits").onClick(); await tick(); expect(f.limitRefreshes).toBe(2);
@@ -312,5 +316,55 @@ test("a period known to be free reads $0.00, not an unknown cost", async () => {
         f.nodes().find(n => n.props?.class === "chart-bars").props.onKeyDown({ key: "End", preventDefault() {} });
         const none = f.nodes().find(n => n.props?.class === "chart-read-total none");
         expect(none.children.flat(9).map((c: any) => (typeof c === "object" && c && "current" in c ? c.current : c)).join("")).toBe("$0.00");
+    } finally { f.dispose(); }
+});
+
+test("switching cost/tokens/limits avoids redundant usage.summary RPCs, passes brief, and remount shows cached summary immediately", async () => {
+    const gates: ReturnType<typeof Promise.withResolvers<UsageSummary>>[] = [];
+    const f = mount(() => { const gate = Promise.withResolvers<UsageSummary>(); gates.push(gate); return gate.promise; });
+    try {
+        expect(f.requests).toEqual([{ method: "usage.summary", params: { days: 7, first: true, brief: true } }]);
+        // Switching Cost -> Tokens while the initial request is still in flight keeps the same request.
+        f.segment("Usage view").onChange("tokens");
+        expect(f.requests).toHaveLength(1);
+        gates[0]!.resolve(summary()); await tick();
+        expect(f.text()).toContain("430 tokens");
+        // Switching Tokens -> Cost -> Tokens -> Limits -> Cost makes zero extra usage.summary RPCs.
+        f.segment("Usage view").onChange("cost"); await tick();
+        expect(f.text()).toContain("$2.00");
+        f.segment("Usage view").onChange("tokens"); await tick();
+        f.segment("Usage view").onChange("limits"); await tick();
+        f.segment("Usage view").onChange("cost"); await tick();
+        expect(f.requests).toHaveLength(1);
+        // Re-opening Settings -> Usage shows the last summary immediately (no Loading flash) while refreshing in background.
+        f.remount();
+        expect(f.text()).toContain("$2.00");
+        expect(f.text()).not.toContain("Loading usage…");
+        expect(f.requests).toHaveLength(2);
+        const updated = summary(); updated.totals.cost = 5;
+        gates[1]!.resolve(updated); await tick();
+        expect(f.text()).toContain("$5.00");
+    } finally { f.dispose(); }
+});
+
+test("partial summary waiting on remote servers is not cached as complete across remounts", async () => {
+    const gates: ReturnType<typeof Promise.withResolvers<UsageSummary>>[] = [];
+    const f = mount(() => { const gate = Promise.withResolvers<UsageSummary>(); gates.push(gate); return gate.promise; });
+    try {
+        gates[0]!.resolve({ ...summary(), waiting: ["box"] }); await tick();
+        expect(f.text()).toContain("Adding");
+        expect(f.text()).toContain("box");
+        // Leave Usage before `rest` answers: remount must not show partial local totals without missing-server context.
+        f.remount();
+        expect(f.text()).toContain("Loading usage…");
+        expect(f.text()).not.toContain("$2.00");
+        // Once `rest` completes, the combined summary is cached and shown immediately on remount.
+        gates[2]!.resolve({ ...summary(), waiting: ["box"] }); await tick();
+        const combined = summary(); combined.totals.cost = 7;
+        gates[3]!.resolve(combined); await tick();
+        expect(f.text()).toContain("$7.00");
+        f.remount();
+        expect(f.text()).toContain("$7.00");
+        expect(f.text()).not.toContain("Loading usage…");
     } finally { f.dispose(); }
 });

@@ -1,25 +1,16 @@
-// The side panel, in the sheet's inspector column: Changes | Agents | Commands | Side chat | Browser
-// at the top. Changes opens the diff reader, with its file count on the icon. Agents: every sub-agent once (a background one's
-// task and its run are one row), and tasks given to other models. Commands (CommandsPane):
-// background shells and monitors, watched pull requests, and the session's
-// secrets and MCP servers that failed or ask for approval. Side chat (SideChatPane): questions about the session that
-// don't go into it. Browser: the session's browser, watched and driven by hand (BrowserPane). Empty sections aren't
-// drawn. The plan and its steps are in the conversation (Composer, Activity).
-
-import { batch, createEffect, createMemo, createResource, createSignal, Match, on, Show, Switch, lazy, type JSX } from "solid-js";
-import { Bot, Copy, FileDiff, FolderGit2, FolderOpen, GitBranch, Globe, Maximize2, MessageSquareText, Minimize2, Plug, Smartphone, SquarePen, SquareTerminal } from "lucide-solid";
+import { batch, createEffect, createMemo, createResource, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
+import { GalleryVerticalEnd, Check, FileDiff, Folder, Globe, MessageSquareText, PanelRight, Plus, Smartphone, SquareTerminal, X } from "lucide-solid";
 import type { ChangesInfo, GitFileDiff } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, awayMachine, machineFor, reportError, revealsIn, rpc, toast } from "../state/app";
+import { app, awayMachine, connOn, homeOn, reportError, rpc, rpcFor } from "../state/app";
 import { setPrefs } from "../state/prefs";
-import { inspectorPane, panelFull, review, setInspectorPane, setMcpOpen, setPanelFull, setReview } from "../state/ui";
-import { newSession, openReview } from "../state/actions";
-import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
-import { copyText, revealPath } from "../lib/platform";
-import { tildify } from "../lib/format";
-import { whereWorks, workingBranch, workView } from "../lib/working-in";
+import { inspectorPane, setInspectorPane, setReview } from "../state/ui";
+import { collapsePanel } from "../state/actions";
+import { withShortcut } from "../state/keybindings";
+import { changedOutside, defaultView, sessionReadReady, useGitChanges } from "../state/changes";
+import { whereWorks, workView } from "../lib/working-in";
 import { agentRows, backgroundOf, commandRows, rowLive, type WorkRow } from "../lib/background";
-import { tabName, type Change, type InspectorPane } from "../lib/inspector";
+import { neighborTab, tabName, type Change, type InspectorPane } from "../lib/inspector";
 import { Menu } from "./ui/Menu";
 import { uncleared } from "../lib/background-cleared";
 import { Transcript } from "./Transcript";
@@ -27,58 +18,10 @@ import { Composer } from "./Composer";
 import { browserUnseen, loadBrowserState } from "../state/browser";
 import { loadSimulatorState, simulatorOffered, simulatorState, simulatorUnseen } from "../state/simulator";
 
-/** The folder the session works in: its actions, from the rail's last button (the path on hover). */
-function WorkspaceButton(p: { handle: SessionHandle }) {
-    let btn: HTMLButtonElement | undefined;
-    const [menu, setMenu] = createSignal(false);
-    const st = () => p.handle.view.state;
-    const close = () => setMenu(false);
-    return (
-        <>
-            <button ref={btn} class="rail-tab" data-state={menu() ? "open" : undefined} aria-label="Workspace actions" aria-haspopup="menu" aria-expanded={menu()} data-tip="Workspace" data-tip-side="left" onClick={() => setMenu(!menu())}>
-                <FolderGit2 size={16} />
-            </button>
-            <Menu label="Workspace actions" open={menu()} anchor={() => btn} onClose={close} placement="top" align="end" width={280}>
-                <div class="ws-head" title={tildify(st().cwd, app.hello?.homeDir)}>
-                    <span class="ws-name truncate">{st().projectName}</span>
-                    <Show when={st().branch}>
-                        <span class="ws-chip" title="Git branch">
-                            <GitBranch size={12} />
-                            <span class="mono truncate">{st().branch}</span>
-                        </span>
-                    </Show>
-                    <Show when={st().workingIn}>
-                        {(w) => (
-                            <span class="ws-chip" title={`The agent works in the worktree ${tildify(w().path, app.hello?.homeDir)}`}>
-                                <FolderGit2 size={12} />
-                                <span class="truncate">{workingBranch(w())}</span>
-                            </span>
-                        )}
-                    </Show>
-                </div>
-                <div class="menu-sep" />
-                <Show when={revealsIn(st().id)}>
-                    <button role="menuitem" class="menu-item" onClick={() => (close(), void revealPath(st().cwd).catch(reportError))}>
-                        <FolderOpen size={14} />
-                        <span class="menu-item-name">Reveal in Finder</span>
-                    </button>
-                </Show>
-                <button role="menuitem" class="menu-item" onClick={async () => (close(), (await copyText(st().cwd)) && toast("Copied the folder path", "success"))}>
-                    <Copy size={14} />
-                    <span class="menu-item-name">Copy folder path</span>
-                </button>
-                <button role="menuitem" class="menu-item" onClick={() => (close(), newSession(st().cwd, machineFor(p.handle.id)))}>
-                    <SquarePen size={14} />
-                    <span class="menu-item-name">New session</span>
-                </button>
-                <button role="menuitem" class="menu-item" onClick={() => (close(), setMcpOpen({}))}>
-                    <Plug size={14} />
-                    <span class="menu-item-name">MCP servers</span>
-                </button>
-            </Menu>
-        </>
-    );
-}
+const PanelActions = lazy(() => import("./PanelActions"));
+const PanelPicker = lazy(() => import("./PanelPicker"));
+const FilesPane = lazy(() => import("./FilesPane"));
+const ProjectChanges = lazy(() => import("./ProjectChanges"));
 
 /** `pathToken`: the name hides a registered value (GitFileDiff.pathToken): the reader opens it by that. */
 type Listed = { path: string; change: Change; added: number; removed: number; kind?: GitFileDiff["kind"]; from?: string; pathToken?: string };
@@ -90,12 +33,12 @@ type Listed = { path: string; change: Change; added: number; removed: number; ki
  */
 function useFolderChanges(handle: () => SessionHandle) {
     const away = () => whereWorks(handle().view.state)?.path;
-    const [git] = useGitChanges(handle, () => (away() ? workView(handle().view.state) : defaultView(handle().id)), () => undefined, () => undefined, away, undefined, { summary: true });
+    const [git] = useGitChanges(handle, () => (away() ? workView(handle().view.state) : handle().view.state.ownBranch ? "branch" : defaultView(handle().id)), () => undefined, () => undefined, away, undefined, { summary: true });
     // Only asked for outside a repository, where git has nothing to say. On a yes or no, not on
     // git's reply itself: each new reply would otherwise ask again for the same change.
     const notRepo = createMemo(() => git()?.repo === false);
     const [edits] = createResource(
-        () => notRepo() && sessionReadReady(handle()) && { id: handle().id, n: handle().view.state.filesChanged, busy: handle().view.state.busy },
+        () => notRepo() && sessionReadReady(handle()) && { id: handle().id, n: handle().view.state.filesChanged, edits: handle().view.state.edits, busy: handle().view.state.busy },
         ({ id }) =>
             rpc.call("session.changes", { id }).catch((e): ChangesInfo & { error?: string } => {
                 if (sessionReadReady(handle())) reportError(e);
@@ -118,21 +61,10 @@ function useFolderChanges(handle: () => SessionHandle) {
     });
 }
 
-/** The diff reader on the view these changes are of: This session (Uncommitted until it has something to show, Cavvy's own record outside a repository), where the session works. */
-const openChanges = (h: SessionHandle) => {
-    const w = whereWorks(h.view.state)?.path;
-    if (w) setReview({ worktree: w });
-    else openReview(undefined, "session");
-};
-
 /** Each view's name, at the head of its pane. */
-const TITLES: Record<InspectorPane, string> = { changes: "Changes", agents: "Agents", commands: "Commands", sidechat: "Side chat", browser: "Browser", simulator: "Simulator" };
+const TITLES: Record<InspectorPane, string> = { files: "Files", changes: "Changes", tasks: "Background tasks", terminal: "Terminal", sidechat: "Side chat", browser: "Browser", simulator: "Simulator" };
 
-/** The Agents tab (BackgroundTasks.tsx), loaded when it's first shown, as the other panes are. */
-const AgentsPane = lazy(() => import("./BackgroundTasks").then((m) => ({ default: m.AgentsPane })));
-
-/** The Commands tab (CommandsPane), loaded when it's first shown. */
-const CommandsPane = lazy(() => import("./CommandsPane"));
+const TasksPane = lazy(() => import("./TasksPane"));
 
 /** The side chat (SideChatPane), loaded when it's first shown. */
 const SideChatPane = lazy(() => import("./SideChatPane"));
@@ -142,7 +74,7 @@ const BrowserPane = lazy(() => import("./BrowserPane").then((m) => ({ default: m
 /** The Simulator pane is loaded when it's first shown: only a Mac with Xcode, or a server lent one's, ever shows it. */
 const SimulatorPane = lazy(() => import("./SimulatorPane").then((m) => ({ default: m.SimulatorPane })));
 
-/** What the panel's views hold, for its rail and its panes: the folder's changes, the agents and the commands. */
+/** What the panel's views hold, for its tabs and its panes: the folder's changes, the agents and the commands. */
 function usePanelWork(handle: () => SessionHandle) {
     const changes = useFolderChanges(handle);
     const tasks = createMemo(() => backgroundOf(handle().view.state));
@@ -154,128 +86,249 @@ function usePanelWork(handle: () => SessionHandle) {
     return { changes, agents, commands };
 }
 
-/** One of the rail's views: its icon, what runs there now (a count) or wants a look (a dot); its name is its tooltip. */
-function RailTab(p: { name: string; tip: string; active: boolean; count?: string | number; dot?: "accent" | "amber" | "red"; dotTitle?: string; onClick: () => void; children: JSX.Element }) {
+// Like the selected pane, the tab order belongs to the window. Keep it across panel
+// remounts (including the diff reader), never retaining session handles or pane contents.
+const [openTabs, setOpenTabs] = createSignal<InspectorPane[]>([]);
+const tools = Object.keys(TITLES) as InspectorPane[];
+const icons = { files: Folder, changes: FileDiff, tasks: GalleryVerticalEnd, terminal: SquareTerminal, sidechat: MessageSquareText, browser: Globe, simulator: Smartphone };
+
+/** What the tabs count: a session's work, or (before one) the chosen folder's changes alone. */
+type PanelWork = Pick<ReturnType<typeof usePanelWork>, "agents" | "commands"> & { changes: () => { count: number; atLeast: boolean; added: number; removed: number } | undefined };
+
+function PanelTabs(p: { handle?: SessionHandle; work?: PanelWork; reviewing?: boolean }) {
+    const running = (rows: readonly WorkRow[]) => rows.filter(rowLive).length;
+    const current = () => p.reviewing ? "changes" : p.handle ? inspectorPane() : projectPane();
+    const picking = () => current() === "picker";
+    const offered = (id: InspectorPane) => p.handle
+        ? id !== "simulator" || simulatorOffered(p.handle.id) || current() === id
+        : id !== "simulator" && id !== "sidechat";
+    const tabs = createMemo(() => openTabs().filter(offered));
+    const [menu, setMenu] = createSignal(false);
+    let add: HTMLButtonElement | undefined;
+    let strip!: HTMLDivElement;
+    const reveal = () => strip.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    onMount(() => {
+        const observer = new ResizeObserver(reveal);
+        observer.observe(strip);
+        onCleanup(() => observer.disconnect());
+    });
+    createEffect(on([tabs, current], () => queueMicrotask(reveal)));
+
+    // Also catch panes opened from a shortcut, a notification or the conversation.
+    createEffect(() => {
+        const id = current();
+        if (id === "picker") return;
+        setOpenTabs((old) => old.includes(id) ? old : [...old, id]);
+    });
+
+    const show = (id: InspectorPane) => batch(() => {
+        setMenu(false);
+        if (id === current()) return;
+        // Resume the session's view. Only explicit links from chat request a new file or scope.
+        if (id === "changes" && p.handle) return void setReview({});
+        setReview(undefined);
+        setInspectorPane(id);
+        setPrefs("panel", true);
+    });
+    const focusTab = () => queueMicrotask(() => document.querySelector<HTMLButtonElement>('.panel-tabs [aria-selected="true"]')?.focus());
+    function close(id: InspectorPane) {
+        const next = neighborTab(tabs(), id);
+        batch(() => {
+            const selected = current() === id;
+            setOpenTabs((old) => old.filter((t) => t !== id));
+            // Esc in the reader must not bring a closed tab back.
+            if ((p.reviewing || (p.handle && next === "changes")) && id === inspectorPane()) {
+                setInspectorPane("picker");
+            }
+            if (!selected) return;
+            if (next) show(next);
+            else {
+                collapsePanel();
+            }
+        });
+        focusTab();
+    }
+    function navigate(e: KeyboardEvent, id: InspectorPane) {
+        const list = tabs();
+        const index = list.indexOf(id);
+        if (e.key === "Delete") return e.preventDefault(), close(id);
+        if (!list.length) return;
+        if (e.key === "Home") show(list[0]!);
+        else if (e.key === "End") show(list[list.length - 1]!);
+        else if (e.key === "ArrowRight") show(list[index + 1] ?? list[0]!);
+        else if (e.key === "ArrowLeft") show(list[index - 1] ?? list[list.length - 1]!);
+        else return;
+        e.preventDefault();
+        focusTab();
+    }
+
+    const count = (id: InspectorPane) => {
+        if (id === "changes") {
+            const c = p.work?.changes();
+            return c?.count ? c.count.toLocaleString() + (c.atLeast ? "+" : "") : undefined;
+        }
+        return id === "tasks" && p.work ? (running(p.work.agents()) + running(p.work.commands())) || undefined : undefined;
+    };
+    const mark = (id: InspectorPane) => {
+        if (!p.handle || !p.work) return;
+        if (id === "tasks" && p.work.agents().some((r) => r.status === "waiting")) return { tone: "amber", text: "A sub-agent needs you" };
+        if (id === "browser" && browserUnseen(p.handle.id)) return { tone: "accent", text: "The agent opened a page" };
+        if (id === "simulator" && simulatorUnseen(p.handle.id)) return { tone: "accent", text: "The agent used the simulator" };
+        if (id === "sidechat") {
+            switch (p.handle.view.state.sideChat?.status) {
+                case "running": return { tone: "accent", text: "Working" };
+                case "waiting": return { tone: "amber", text: "Needs you" };
+                case "error": return { tone: "red", text: "Stopped with an error" };
+            }
+        }
+    };
+    const name = (id: InspectorPane) => {
+        const n = count(id);
+        const c = id === "changes" && p.work?.changes();
+        if (n && c) return tabName(TITLES[id], `${n} ${c.count === 1 ? "file" : "files"}, +${c.added.toLocaleString()} −${c.removed.toLocaleString()}`);
+        return tabName(TITLES[id], n ? `${n} running` : undefined, mark(id)?.text);
+    };
+    // What the tabs not in the strip would say: a request first, then work under way.
+    const behind = () => {
+        const hidden = tools.filter((id) => offered(id) && !tabs().includes(id));
+        const asks = hidden.map(mark).find((m) => m && m.tone !== "accent");
+        if (asks) return asks;
+        const id = hidden.find((id) => mark(id) || (id === "tasks" && count(id)));
+        return id && { tone: "accent", text: name(id) };
+    };
+    function Label(l: { id: InspectorPane }) {
+        const Icon = icons[l.id];
+        return <>
+            <span class="panel-tab-icon">
+                <Icon size={15} />
+                <Show when={mark(l.id)}>{(m) => <span class="rail-dot" data-tone={m().tone} title={m().text} />}</Show>
+            </span>
+            <span class="menu-item-name">{TITLES[l.id]}</span>
+            <Show when={count(l.id)}>{(n) => <span class="panel-count">{n()}</span>}</Show>
+        </>;
+    }
     return (
-        <button type="button" role="tab" class="rail-tab" aria-selected={p.active} aria-label={p.name} data-tip={p.tip} data-tip-side="left" onClick={p.onClick}>
-            {p.children}
-            <Show when={p.count}>
-                <span class="rail-count">{p.count}</span>
+        <>
+            <header class="inspector-head">
+                <div ref={strip} class="panel-tabs" role="tablist" aria-label="Side panel">
+                    <For each={tabs()}>{(id) => {
+                        const selected = () => current() === id;
+                        return (
+                            <div class="panel-tab" data-pane={id} classList={{ selected: selected() }}>
+                                <button type="button" role="tab" aria-selected={selected()} tabIndex={selected() ? 0 : -1}
+                                    aria-label={name(id)} data-tip={name(id)} onKeyDown={(e) => navigate(e, id)}
+                                    onClick={() => show(id)} onAuxClick={(e) => e.button === 1 && close(id)}>
+                                    <Label id={id} />
+                                </button>
+                                <button class="tab-close" type="button" aria-label={`Close ${TITLES[id]} tab`} onClick={() => close(id)}><X size={13} /></button>
+                            </div>
+                        );
+                    }}</For>
+                </div>
+                <button ref={add} class="rail-tab" aria-label="Add tab" data-tip="Add tab" aria-haspopup="menu" aria-expanded={menu()} data-state={menu() ? "open" : undefined} onClick={() => setMenu(!menu())}>
+                    <Plus size={19} />
+                    <Show when={behind()}>{(m) => <span class="rail-dot" data-tone={m().tone} title={m().text} />}</Show>
+                </button>
+                <Menu label="Add tab" open={menu()} anchor={() => add} onClose={() => setMenu(false)} placement="bottom" align="start" width={244}>
+                    <For each={tools.filter(offered)}>{(id) => (
+                        <button class="menu-item" role="menuitem" aria-label={name(id)} title={name(id)} onClick={() => show(id)}>
+                            <Label id={id} />
+                            <Show when={tabs().includes(id)}><Check size={14} /></Show>
+                        </button>
+                    )}</For>
+                </Menu>
+                <span class="grow" />
+                <Show when={!picking()}>
+                    <PanelActions handle={p.handle} />
+                </Show>
+                <button class="rail-tab" type="button" aria-label="Collapse side panel" data-tip={withShortcut("Collapse side panel", "app:togglePanel")} onClick={collapsePanel}>
+                    <PanelRight size={16} />
+                </button>
+            </header>
+            {/* The same tools before and during a session. */}
+            <Show when={current() === "browser"}>
+                <div class="inspector-body insp-body br-body" role="tabpanel" aria-label="Browser">
+                    <div class="pane"><BrowserPane handle={p.handle} /></div>
+                </div>
             </Show>
-            <Show when={p.dot}>
-                <span class="rail-dot" data-tone={p.dot} title={p.dotTitle} />
+            <Show when={current() === "files"}><FilesPane handle={p.handle} /></Show>
+            <Show when={picking()}>
+                {/* The keyboard follows the pick to its tab; the terminal takes it itself. */}
+                <PanelPicker show={(id) => (show(id), id !== "terminal" && focusTab())} />
             </Show>
-        </button>
+        </>
     );
+}
+
+function projectPane() {
+    const id = inspectorPane();
+    return id === "sidechat" || id === "simulator" ? "picker" : id;
 }
 
 /**
- * The panel's views, as icons down its outer edge (first for the keyboard; panel.css puts it there): one look at any
- * width. A view's name is its tooltip, and the title of its pane. It stays beside the diff reader too (`reviewing`:
- * Changes is the view the reader belongs to; none for the file viewer), so the reader reads as part of the panel: an icon leaves it for that view.
+ * The chosen folder's uncommitted files, before a session is there to ask (git.changes): read while Changes is one of
+ * the tabs, and again as the folder may have changed (changedOutside).
  */
-function PanelRail(p: { handle: SessionHandle; work: ReturnType<typeof usePanelWork>; reviewing?: boolean }) {
-    const { changes, agents, commands } = p.work;
-    const running = (rows: readonly WorkRow[]) => rows.filter(rowLive).length;
-    const asks = () => agents().some((r) => r.status === "waiting");
-    const files = () => (changes()?.count ? `${changes()!.count.toLocaleString()}${changes()!.atLeast ? "+" : ""}` : undefined);
-    const current = () => (p.reviewing ? (review()?.file ? undefined : "changes") : inspectorPane());
-    // Changes is the diff reader itself; the other icons are the panel's panes.
-    const show = (pane: InspectorPane) => batch(() => {
-        if (pane === "changes") return openChanges(p.handle);
-        setReview(undefined);
-        setInspectorPane(pane);
-        setPrefs("panel", true);
+function useProjectChanges() {
+    const [git, { refetch }] = createResource(
+        () => {
+            const cwd = app.homeCwd;
+            const on = homeOn();
+            return !!cwd && !app.activeId && openTabs().includes("changes") && connOn(on) === "open" && { cwd, on, link: rpcFor(undefined), outside: changedOutside() };
+        },
+        ({ cwd, on, link }) =>
+            link.call("git.changes", { cwd }).then(
+                (g) => ({ cwd, on, repo: g.repo, files: g.files.map((f) => ({ path: f.path, change: f.change, added: f.added, removed: f.removed, from: f.from })), count: g.files.length + g.more, more: g.more, atLeast: Boolean(g.moreAtLeast), added: g.added, removed: g.removed, error: undefined as string | undefined }),
+                (e) => ({ cwd, on, repo: true, files: [], count: 0, more: 0, atLeast: false, added: 0, removed: 0, error: e instanceof Error ? e.message : String(e) }),
+            ),
+    );
+    // Not another folder's answer, kept while this one's is asked for.
+    const changes = createMemo(() => {
+        const g = git();
+        return g && g.cwd === app.homeCwd && g.on === homeOn() ? g : undefined;
     });
-    const sideChat = () => p.handle.view.state.sideChat?.status;
+    return { changes, refetch };
+}
+
+/** The selected folder is available before the first message creates a session. */
+export function ProjectPanel() {
+    const { changes, refetch } = useProjectChanges();
+    // Read again when its tab is chosen: a server's terminal changing the folder isn't heard of here (changedOutside).
+    createEffect(on(() => projectPane() === "changes", (shown) => shown && void refetch(), { defer: true }));
+    const work: PanelWork = { changes, agents: () => [], commands: () => [] };
     return (
-        <nav class="rail" role="tablist" aria-orientation="vertical" aria-label="Side panel">
-            <RailTab
-                name={tabName("Changes", files() && `${files()} ${changes()!.count === 1 ? "file" : "files"}`)}
-                tip={files() ? `Changes: ${files()} ${changes()!.count === 1 ? "file" : "files"}, +${changes()!.added.toLocaleString()} −${changes()!.removed.toLocaleString()}` : "Changes"}
-                active={current() === "changes"}
-                count={files()}
-                onClick={() => show("changes")}
-            >
-                <FileDiff size={16} />
-            </RailTab>
-            <RailTab
-                name={tabName("Agents", running(agents()) > 0 && `${running(agents())} running`, asks() && "a sub-agent needs you")}
-                tip="Agents"
-                active={current() === "agents"}
-                count={running(agents()) || undefined}
-                dot={asks() ? "amber" : undefined}
-                dotTitle="A sub-agent needs you"
-                onClick={() => show("agents")}
-            >
-                <Bot size={16} />
-            </RailTab>
-            <RailTab
-                name={tabName("Commands", running(commands()) > 0 && `${running(commands())} running`)}
-                tip="Commands"
-                active={current() === "commands"}
-                count={running(commands()) || undefined}
-                onClick={() => show("commands")}
-            >
-                <SquareTerminal size={16} />
-            </RailTab>
-            <RailTab
-                name={tabName("Side chat", sideChat() === "waiting" ? "it needs you" : sideChat() === "running" ? "working" : sideChat() === "error" && "it stopped with an error")}
-                tip="Side chat"
-                active={current() === "sidechat"}
-                // Working: the accent, as a working session's; waiting on you: amber; failed: red.
-                dot={sideChat() === "running" ? "accent" : sideChat() === "waiting" ? "amber" : sideChat() === "error" ? "red" : undefined}
-                dotTitle={sideChat() === "running" ? "Working" : sideChat() === "waiting" ? "Needs you" : "Stopped with an error"}
-                onClick={() => show("sidechat")}
-            >
-                <MessageSquareText size={16} />
-            </RailTab>
-            <RailTab
-                name={tabName("Browser", browserUnseen(p.handle.id) && "the agent opened a page")}
-                tip="Browser"
-                active={current() === "browser"}
-                dot={browserUnseen(p.handle.id) ? "accent" : undefined}
-                dotTitle="The agent opened a page"
-                onClick={() => show("browser")}
-            >
-                <Globe size={16} />
-            </RailTab>
-            <Show when={simulatorOffered(p.handle.id)}>
-                <RailTab
-                    name={tabName("Simulator", simulatorUnseen(p.handle.id) && "the agent used it")}
-                    tip="Simulator"
-                    active={current() === "simulator"}
-                    dot={simulatorUnseen(p.handle.id) ? "accent" : undefined}
-                    dotTitle="The agent used the simulator"
-                    onClick={() => show("simulator")}
-                >
-                    <Smartphone size={16} />
-                </RailTab>
-            </Show>
-            <span class="rail-sep" />
-            <button type="button" class="rail-tab" aria-pressed={panelFull()} aria-label={panelFull() ? "Exit full screen" : "Full screen"} data-tip={panelFull() ? "Exit full screen" : "Full screen"} data-tip-side="left" onClick={() => setPanelFull(!panelFull())}>
-                <Show when={panelFull()} fallback={<Maximize2 size={15} />}>
-                    <Minimize2 size={15} />
-                </Show>
-            </button>
-            <WorkspaceButton handle={p.handle} />
-        </nav>
+        <aside class="panel" aria-label="Project tools">
+            <PanelTabs work={work} />
+            <Switch>
+                <Match when={projectPane() === "changes"}>
+                    <ProjectChanges changes={changes()} retry={() => void refetch()} />
+                </Match>
+                <Match when={projectPane() === "tasks"}>
+                    <div class="blank" role="tabpanel" aria-label="Background tasks">
+                        <GalleryVerticalEnd size={22} /><p class="blank-title">No background tasks</p>
+                    </div>
+                </Match>
+            </Switch>
+        </aside>
     );
 }
 
-/** The panel's rail, beside the diff reader (App.tsx). */
-export function ReviewRail(p: { handle: SessionHandle }) {
-    return <PanelRail handle={p.handle} work={usePanelWork(() => p.handle)} reviewing />;
+export function ReviewTabs(p: { handle: SessionHandle }) {
+    // Made once: a call written in the prop would run again each time the tabs read it, and ask the server each time.
+    const work = usePanelWork(() => p.handle);
+    return <PanelTabs handle={p.handle} work={work} reviewing />;
 }
 
 export function RightPanel(p: { handle: SessionHandle }) {
     const work = usePanelWork(() => p.handle);
     const { agents, commands } = work;
+    const title = () => {
+        const id = inspectorPane();
+        return (id === "tasks" || id === "simulator" || id === "sidechat") && TITLES[id];
+    };
     createEffect(() => {
-        if (inspectorPane() === "simulator" && simulatorState(p.handle.id)?.status === "unavailable") setInspectorPane("agents");
+        if (inspectorPane() === "simulator" && simulatorState(p.handle.id)?.status === "unavailable") setInspectorPane("picker");
     });
-    // Each pane's name heads it, as a title line; the side chat's line has its own buttons (SideChatPane).
-    const titled = () => inspectorPane() !== "sidechat";
     return (
         <aside class="panel" aria-label="Session details">
             {/* The folder's changes (the Changes icon's count) are the one thing here fetched once the session is open:
@@ -284,26 +337,13 @@ export function RightPanel(p: { handle: SessionHandle }) {
             <Show when={work.changes() === undefined}>
                 <div class="insp-loading" aria-busy="true" hidden />
             </Show>
-            <PanelRail handle={p.handle} work={work} />
-            <div class="inspector-main">
-                <Show when={titled()}>
-                    <header class="inspector-head">
-                        <h2 class="inspector-title">{TITLES[inspectorPane()]}</h2>
-                    </header>
-                </Show>
-                <div class="inspector-body insp-body" classList={{ "br-body": inspectorPane() === "browser" || inspectorPane() === "simulator" || inspectorPane() === "sidechat" }} role="tabpanel" aria-label={TITLES[inspectorPane()]}>
+            <PanelTabs handle={p.handle} work={work} />
+            <Show when={title()}>
+                <div class="inspector-body insp-body" classList={{ "br-body": inspectorPane() !== "tasks" }} role="tabpanel" aria-label={title() || undefined}>
                     {/* A pane is made when its tab is chosen: not when what's in it changes. */}
                     <Switch>
-                        <Match when={inspectorPane() === "agents"}>
-                            <AgentsPane handle={p.handle} rows={agents()} />
-                        </Match>
-                        <Match when={inspectorPane() === "commands"}>
-                            <CommandsPane handle={p.handle} rows={commands()} />
-                        </Match>
-                        <Match when={inspectorPane() === "browser"}>
-                            <div class="pane">
-                                <BrowserPane handle={p.handle} />
-                            </div>
+                        <Match when={inspectorPane() === "tasks"}>
+                            <TasksPane handle={p.handle} agents={agents()} commands={commands()} />
                         </Match>
                         <Match when={inspectorPane() === "sidechat"}>
                             <SideChatPane handle={p.handle} views={{ Transcript, Composer }} />
@@ -315,7 +355,7 @@ export function RightPanel(p: { handle: SessionHandle }) {
                         </Match>
                     </Switch>
                 </div>
-            </div>
+            </Show>
         </aside>
     );
 }

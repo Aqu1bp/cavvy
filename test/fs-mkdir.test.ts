@@ -34,6 +34,12 @@ test("never over something already there, and one name only", async () => {
     expect(existsSync(join(root, "a"))).toBe(false);
 });
 
+test("listing a path that isn't a folder says so", async () => {
+    writeFileSync(join(root, "plain.txt"), "x");
+    await expect(call("fs.dirs", { path: join(root, "missing") })).rejects.toThrow(`${join(root, "missing")} isn't a folder`);
+    await expect(call("fs.dirs", { path: join(root, "plain.txt") })).rejects.toThrow("isn't a folder");
+});
+
 test("only inside a folder that's there", async () => {
     await expect(call("fs.mkdir", { path: join(root, "nope"), name: "x" })).rejects.toThrow("isn't a folder");
     await expect(call("fs.mkdir", { path: join(root, "file.txt"), name: "x" })).rejects.toThrow("isn't a folder");

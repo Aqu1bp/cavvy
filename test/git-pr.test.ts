@@ -30,7 +30,7 @@ const { gitPrWorktree, gitPullRequests, parsePrRef } = await import("../src/serv
 const { isTrusted, trustFolder, trustedByUser } = await import("../src/config/trust");
 
 function git(cwd: string, ...args: string[]) {
-    const r = Bun.spawnSync([realGit, ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    const r = Bun.spawnSync([realGit, ...args], { cwd, env: process.env, stdout: "pipe", stderr: "pipe" });
     if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
     return r.stdout.toString().trim();
 }
@@ -148,9 +148,9 @@ test("a fork's pull request stays its own under any spelling of its path, and it
     const fork = await gitPrWorktree(cwd, "9");
     const viaLink = join(link, ".claude", "worktrees", "pr-9");
     expect([trustedByUser(viaLink), othersCode(viaLink), trustedByUser(fork.path)]).toEqual([false, true, false]);
-    // Trusted, then removed: a new checkout there isn't trusted for it.
+    // Trusted by the user themselves: under any spelling too. Then removed: a new checkout there isn't trusted for it.
     trustFolder(fork.path);
-    expect(trustedByUser(viaLink)).toBe(false);
+    expect(trustedByUser(viaLink)).toBe(true);
     expect(trustedByUser(fork.path)).toBe(true);
     git(cwd, "worktree", "remove", "--force", fork.path);
     forgetTrustInside(fork.path);

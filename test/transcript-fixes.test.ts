@@ -1391,3 +1391,37 @@ describe("provider retry classification", () => {
     });
 
 });
+
+describe("a CLI's own to-do list", () => {
+    test("its TodoWrite fills the session's steps, as Cavvy's own does; a failed one or one that isn't a list doesn't", async () => {
+        const a = scripted(() => text("ok"));
+        const todos = [
+            { content: "Look", status: "completed", activeForm: "Looking" },
+            { content: "Fix", status: "in_progress", activeForm: "Fixing" },
+        ];
+        const calls: [Record<string, unknown>, boolean][] = [
+            [{ todos }, false],
+            [{ todos: [{ content: "Ignored", status: "pending" }] }, true],
+            [{ todos: "nope" }, false],
+        ];
+        const backend = {
+            agentBackend: true,
+            setMode() {},
+            listModels: async () => [],
+            stream: async () => text(""),
+            compact: async () => ({ reason: "done", text: "", actions: [] }),
+            runTurn: async (t: any) => {
+                for (const [i, [input, isError]] of calls.entries()) {
+                    const call = { type: "tool_call", id: `todo-${i}`, name: "TodoWrite", input };
+                    t.sink.emit({ type: "tool_start", call, title: "TodoWrite" });
+                    t.sink.emit({ type: "tool_end", call, result: { content: isError ? "Failed" : "Done", isError }, durationMs: 1 });
+                }
+                return { reason: "done", text: "done", actions: [] };
+            },
+        };
+        a.agent.setModel({ provider: "antigravity", id: "gemini-4-neon-medium", name: "Gemini" } as any, backend as any);
+        await a.run("plan it");
+        expect(a.agent.state.todos).toEqual(todos as any);
+        a.session.release();
+    });
+});

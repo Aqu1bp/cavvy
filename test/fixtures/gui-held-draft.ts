@@ -15,7 +15,7 @@ class ServerSocket extends Socket {
         super.send(raw);
         const { id, method, params } = JSON.parse(raw);
         if (method === "session.close") closed.push(params.id);
-        const result = method === "session.open" ? { seq: 0, state: { id: params.id, cwd: "/" + params.id, busy: false, interactions: [] }, turns: [], agents: [] } : method === "hello" || method === "settings.get" ? {} : method === "session.close" ? null : [];
+        const result = method === "session.open" ? { seq: 0, state: { id: params.id, cwd: "/" + params.id, busy: false, interactions: [] }, turns: [], agents: [] } : method === "hello" || method === "settings.get" ? {} : method === "session.close" ? null : method === "sessions.lists" ? { sessions: [], archived: [], seq: 0 } : [];
         queueMicrotask(() => this.message({ id, result }));
     }
 }

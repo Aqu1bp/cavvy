@@ -305,3 +305,42 @@ test("a run that ends right after its turn keeps that turn's closing snapshot", 
     expect(reopened.map((t) => [!!t.end, t.changed])).toEqual([[true, ["a.txt"]]]);
     session.release();
 });
+
+test("a backend's sub-agent still running as its turn ends: what it writes before the next turn is on that turn's card; a write with none running is no turn's", async () => {
+    const { SessionBackground } = await import("../src/agent/background");
+    for (const kind of ["agent", "shell"] as const) {
+        let n = 0;
+        const backend = {
+            agentBackend: true as const,
+            setMode() {},
+            listModels: async () => [],
+            stream: async () => answer(),
+            compact: async () => ({ reason: "done" as const, text: "", actions: [] }),
+            runTurn: async (turn: BackendTurn) => {
+                // The first turn starts it and ends with it running; the second is after it ended.
+                if (++n === 1) turn.session.emitSession?.({ type: "background_task", task: { id: "t1", provider: "test", kind, label: "Late work", startedAt: Date.now(), status: "running", stoppable: true } });
+                return { reason: "done" as const, text: "done", actions: [] };
+            },
+        };
+        const { agent, session, run } = setup(backend);
+        agent.state.background = new SessionBackground();
+        const cwd = agent.state.cwd;
+        const env = gitEnv();
+        for (const key of Object.keys(env)) if (key.startsWith("GIT_")) delete env[key];
+        expect(Bun.spawnSync(gitArgv(["init", "-q"]), { cwd, env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).exitCode).toBe(0);
+        writeFileSync(join(cwd, "a.txt"), "before\n");
+        await run();
+        await agent.turnSnapshots!.settled();
+        // After the turn: its background work writes, and ends.
+        await Bun.sleep(5);
+        writeFileSync(join(cwd, "a.txt"), "before\nlate\n");
+        agent.state.background.report({ id: "t1", provider: "test", kind, label: "Late work", startedAt: 0, status: "done", stoppable: true });
+        await run();
+        await agent.turnSnapshots!.settled();
+        const [first, second] = agent.turnSnapshots!.list();
+        expect([kind, first!.changed, second!.changed]).toEqual([kind, [], kind === "agent" ? ["a.txt"] : []]);
+        const shown = await agent.turnSnapshots!.changes({ scope: "session" });
+        expect([kind, shown.files.map((f) => [f.path, f.added, f.removed])]).toEqual([kind, kind === "agent" ? [["a.txt", 1, 0]] : []]);
+        session.release();
+    }
+});

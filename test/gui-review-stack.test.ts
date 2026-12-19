@@ -2,7 +2,8 @@
 // menu offers and calls each view, how tall a file not drawn yet is guessed to be, which file's header is
 // stuck, and how far the scroll moves when files above the view change height.
 import { describe, expect, test } from "bun:test";
-import { anchorShift, cardAt, defaultScope, foldsSmoothly, oneSided, refusesScope, sessionShownBy, shownFor, stackRows, viewLabel, viewMenu, VIEWS } from "../gui/src/lib/review-stack";
+import { anchorShift, cardAt, defaultScope, foldsSmoothly, oneSided, pieceDiffs, refusesScope, sessionShownBy, shownFor, SINCE, stackRows } from "../gui/src/lib/review-stack";
+import { viewLabel, viewMenu, VIEWS } from "../gui/src/lib/review-menu";
 
 const line = (t: "add" | "del" | "ctx") => ({ t, text: "x" });
 const hunk = (lines: ReturnType<typeof line>[], oldStart = 1) => ({ oldStart, oldLines: 1, newStart: 1, newLines: 1, lines });
@@ -191,5 +192,26 @@ describe("the stack", () => {
         // Tops are taken after the change: a file below one that grew is still found above the view.
         expect(anchorShift([{ top: 0, before: 100, after: 400 }, { top: 400, before: 500, after: 520 }], 700)).toBe(320);
         expect(anchorShift([], 10)).toBe(0);
+    });
+});
+
+describe("a file drawn in pieces", () => {
+    const mk = (text: string) => ({ oldStart: 1, oldLines: 0, newStart: 1, newLines: 1, lines: [{ t: "add" as const, text, b: 1 }] });
+    test("each piece is a diff of its own: its hunks out of the file's, in order, with its counts and its note", () => {
+        const file = { path: "a.txt", status: "modified" as const, added: 3, removed: 1, hunks: [mk("one"), mk("two"), mk("three")], pieces: [{ label: "Turn 1", hunks: 2, added: 2, removed: 0 }, { label: "Turn 3", hunks: 1, added: 1, removed: 1 }, { label: "Turn 4", hunks: 0, added: 0, removed: 0, note: "Binary file" }] };
+        const pieces = pieceDiffs(file)!;
+        expect(pieces.map((p) => [p.label, p.diff.hunks.map((h) => h.lines[0]!.text), p.diff.added, p.diff.removed, p.diff.note])).toEqual([["Turn 1", ["one", "two"], 2, 0, undefined], ["Turn 3", ["three"], 1, 1, undefined], ["Turn 4", [], 0, 0, "Binary file"]]);
+        // Every hunk of the file's is in one piece, and the pieces' counts are the file's.
+        expect(pieces.flatMap((p) => p.diff.hunks)).toEqual(file.hunks);
+        expect([pieces.reduce((n, p) => n + p.diff.added, 0), pieces.reduce((n, p) => n + p.diff.removed, 0)]).toEqual([file.added, file.removed]);
+        // A piece isn't itself in pieces.
+        expect(pieces.every((p) => !("pieces" in p.diff))).toBe(true);
+    });
+    test("a file drawn as one diff has none, and a label's row is counted in its height", () => {
+        expect(pieceDiffs({ hunks: [mk("one")], added: 1, removed: 0 })).toBeUndefined();
+        expect(stackRows({ hunks: [mk("one"), mk("two")], pieces: [{}, {}] })).toBe(stackRows({ hunks: [mk("one"), mk("two")] }) + 2);
+    });
+    test("the mark's words", () => {
+        expect(SINCE).toEqual({ changed: "Changed since", gone: "Not in folder" });
     });
 });

@@ -12,7 +12,8 @@ import { dirname, join, normalize, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { BrowserHost } from "./browser-host";
 import { mark, startMetrics } from "./metrics";
-import { askInPage, type PageAsk, type QuitQuestion } from "./quit-ask";
+import { consoleProblem, problem, problemsReady, record as recordProblem, watchProblems, windowProblem } from "./problems";
+import { askInPage, quitQuestion, type PageAsk, type QuitQuestion } from "./quit-ask";
 import { MIN_SIZE, restorable, type WindowState } from "./window-state";
 
 // The app's folder (desktop-electron, or the packaged app's archive), not __dirname: the bundler fixes that to the
@@ -71,12 +72,17 @@ let quitting = false;
 /** The user already chose to quit (the crash dialog's Quit): sessions that are working don't ask again. */
 let quitAsked = false;
 const starts: number[] = [];
+/** How much of what the server last printed is kept, and how many lines of it are said when it stops: all there is to say why. */
+const SAID_CHARS = 4000;
+const SAID_LINES = 8;
+/** The window's page tells the app of what nothing caught in it (gui/src/lib/problems.ts): said by each page as it loads. */
+let pageTellsProblems = false;
 
 function startServer() {
     const now = Date.now();
     while (starts.length && now - starts[0]! > RESTART_WINDOW_MS) starts.shift();
     if (starts.length >= MAX_STARTS) {
-        console.error("[cavvy] the server keeps stopping; not restarting it again");
+        problem("the server keeps stopping; not restarting it again");
         return;
     }
     starts.push(now);
@@ -86,6 +92,7 @@ function startServer() {
         ? spawn(SERVER, ["serve", "--handshake", "--login-env"], { cwd, stdio: "pipe" })
         : spawn(process.env.CAVVY_BUN ?? "bun", ["--no-env-file", `--config=${REPO}/bunfig.toml`, `${REPO}/src/index.ts`, "serve", "--handshake", "--login-env", ...(DEV_URL ? ["--dev-origin", PAGE_ORIGIN] : [])], { cwd, stdio: "pipe" });
     let pending = "";
+    let said = "";
     server.stdout.on("data", (chunk: Buffer) => {
         pending += chunk.toString("utf8");
         let i: number;
@@ -93,13 +100,16 @@ function startServer() {
             const line = pending.slice(0, i).trim();
             pending = pending.slice(i + 1);
             try {
-                const h = JSON.parse(line) as { type?: string; port?: number; token?: string };
+                const h = JSON.parse(line) as { type?: string; port?: number; token?: string; build?: unknown };
                 // A downloaded app's update is ready: quit as the user would, and a helper puts it in place and opens
                 // it (src/server/release-update.ts). A cancelled quit is said back, so nothing is applied.
                 if (h.type === "quit-for-update") void quitForUpdate();
                 if (h.type === "ready" && h.port && h.token) {
                     mark("serverReady");
                     console.error(`[cavvy] server ready on port ${h.port}`);
+                    // What the window signs in with never reaches the problems log (a console line that held it), and
+                    // what waited for Cavvy's folder is written now that the server has made it.
+                    problemsReady(h.token, h.build);
                     info = { port: h.port, token: h.token };
                     for (const w of infoWaiters.splice(0)) w(info);
                     host.connect(info);
@@ -109,12 +119,19 @@ function startServer() {
             }
         }
     });
-    server.stderr.on("data", (chunk: Buffer) => process.stderr.write(chunk));
-    server.on("exit", (code) => {
+    server.stderr.on("data", (chunk: Buffer) => {
+        process.stderr.write(chunk);
+        said = (said + chunk.toString("utf8")).slice(-SAID_CHARS);
+    });
+    server.on("exit", (code, signal) => {
         info = undefined;
         server = undefined;
         if (quitting) return;
-        console.error(`[cavvy] server exited (${code}); restarting`);
+        console.error(`[cavvy] server exited (${signal ?? code}); restarting`);
+        // Sessions stop mid-turn when it does: kept, with the last it said (the server can't keep its own death).
+        // Whole lines only: the first may be cut where the kept part starts, through something that's taken out whole.
+        const last = said.split("\n").slice(said.length < SAID_CHARS ? 0 : 1).filter((l) => l.trim()).slice(-SAID_LINES).join("\n");
+        recordProblem({ message: `The server stopped (${signal ?? `exit code ${code}`})`, stack: last || undefined });
         setTimeout(startServer, 600);
     });
 }
@@ -191,7 +208,7 @@ async function askToQuit(q: QuitQuestion): Promise<boolean> {
         const inPage = await pageAsking.answer;
         pageAsking = undefined;
         if (inPage !== undefined) return inPage;
-        console.error("[cavvy] the window can't ask before quitting; asking in a message box");
+        problem("the window can't ask before quitting; asking in a message box");
     }
     const w = win && !win.isDestroyed() ? win : undefined;
     const o = { type: "warning" as const, message: q.title, detail: q.detail, buttons: ["Quit", "Cancel"], defaultId: 1, cancelId: 1 };
@@ -298,9 +315,15 @@ function createWindow() {
         w.webContents.once("did-finish-load", () => glass.addView(w.getNativeWindowHandle()));
     }
     console.error(`[cavvy] window material: ${glass ? "Liquid Glass" : "sidebar vibrancy"}`);
-    win.webContents.on("preload-error", (_e, path, error) => console.error(`[cavvy] preload ${path} failed: ${error.stack ?? error}`));
+    win.webContents.on("preload-error", (_e, _path, error) => problem("the window's preload script failed", error));
     win.webContents.on("console-message", (e) => {
-        if (e.level === "error" || e.level === "warning") console.error(`[gui ${e.level}] ${e.message}`);
+        if (e.level !== "error" && e.level !== "warning") return;
+        console.error(`[gui ${e.level}] ${e.message}`);
+        consoleProblem(e.level, e.message, pageTellsProblems);
+    });
+    // A new page hasn't said yet that it tells the app of its own problems: until it does, the console's word is kept.
+    win.webContents.on("did-start-navigation", (e) => {
+        if (e.isMainFrame && !e.isSameDocument) pageTellsProblems = false;
     });
     // The GUI never navigates away from itself, nor opens windows: links go to the system browser.
     win.webContents.setWindowOpenHandler(({ url }) => {
@@ -311,8 +334,9 @@ function createWindow() {
         if (!url.startsWith(`${PAGE_ORIGIN}/`)) e.preventDefault();
     });
     win.webContents.on("render-process-gone", (_e, { reason }) => {
-        console.error(`[cavvy] the window's page is gone (${reason})`);
-        if (reason !== "clean-exit") void pageGone();
+        if (reason === "clean-exit") return void console.error("[cavvy] the window's page is gone (clean-exit)");
+        problem(`the window's page is gone (${reason})`);
+        void pageGone();
     });
     // Closing it quits (window-all-closed): asked first as ⌘Q is, in the window, which stays until the answer is Quit.
     win.on("close", (e) => {
@@ -342,7 +366,7 @@ async function pageGone() {
     const w = win;
     if (!w || quitting) return;
     if (goneAt.length >= MAX_STARTS) {
-        console.error("[cavvy] the window's page keeps crashing; asking");
+        problem("the window's page keeps crashing; asking");
         const { response } = await dialog.showMessageBox(w, { type: "warning", message: "Reload Cavvy's window?", detail: "It keeps crashing.", buttons: ["Reload", "Quit"], defaultId: 0, cancelId: 0 });
         if (response === 1) {
             // Asked already: quitting doesn't ask again about sessions that are working.
@@ -487,6 +511,13 @@ const fromGui = (e: IpcMainEvent | IpcMainInvokeEvent) => win !== undefined && e
 function bridge() {
     ipcMain.handle("sidecar_info", (e) => (fromGui(e) ? sidecarInfo() : Promise.reject(new Error("refused"))));
     ipcMain.on("window_ready", (e) => fromGui(e) && showWindow());
+    ipcMain.on("problem", (e, p: unknown) => fromGui(e) && windowProblem(p));
+    ipcMain.on("file_edits", (e, n: unknown) => {
+        if (fromGui(e)) fileEdits = typeof n === "number" && n > 0 ? n : 0;
+    });
+    ipcMain.on("problems_watched", (e) => {
+        if (fromGui(e)) pageTellsProblems = true;
+    });
     // The window is about to load again to show another machine (preload.ts reloadHeld): its picture as it is, for
     // the page that comes to keep on screen until its own is ready. Kept a few seconds, given once.
     ipcMain.handle("hold_frame", async (e) => {
@@ -569,6 +600,12 @@ function bridge() {
 
 /** The quit being decided (its cost being read, or a question up): a second quit gets its answer. */
 let asking: Promise<boolean> | undefined;
+/**
+ * Files with unsaved edits in the window's Files tab, as its page last said (preload.ts fileEdits). Kept while the
+ * window loads again: the edits come over the reload (gui/src/state/file-panel.ts), and the page that comes says how
+ * many once it has them.
+ */
+let fileEdits = 0;
 
 /**
  * Quits, closing the sessions first; asked first only when work would be lost: a session whose latest work couldn't
@@ -589,13 +626,7 @@ function confirmQuit(forUpdate = false): Promise<boolean> {
 }
 
 async function decideQuit(forUpdate: boolean): Promise<boolean> {
-    const { unsaved, working } = await quitCost();
-    const question: QuitQuestion | undefined =
-        unsaved > 0
-            ? { title: "Quit without saving?", detail: unsaved === 1 ? "A session's latest work couldn't be saved." : `${unsaved} sessions' latest work couldn't be saved.` }
-            : working > 0 && !quitAsked && !forUpdate
-              ? { title: working === 1 ? "Quit while a session is working?" : `Quit while ${working} sessions are working?`, detail: working === 1 ? "It stops where it is." : "They stop where they are." }
-              : undefined;
+    const question = quitQuestion({ ...(await quitCost()), edits: fileEdits, asked: quitAsked, forUpdate });
     if (question && !(await askToQuit(question))) {
         // Its last window closed to quit: it comes back, so the work can still be saved, or watched (shown once its
         // page is ready, as at launch).
@@ -618,6 +649,7 @@ async function quitForUpdate() {
 
 // ---------------------------------------------------------------------------
 
+watchProblems(app.getVersion());
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
     // A second launch focuses the window that's already open, even before the page has asked (it may never).

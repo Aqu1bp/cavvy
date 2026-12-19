@@ -1,9 +1,10 @@
 // "Continue from your terminal": Claude Code and Codex conversations started in a
-// terminal in this project, to carry on here. Home lists the newest few not already
-// in Cavvy; "Show all" lists every one of those. Importing opens a Cavvy session on
-// the same backend.
+// terminal in this project, to carry on here. A row of Home's card says how many there
+// are that aren't in Cavvy already, and opens the list of them. Importing opens a Cavvy
+// session on the same backend.
 
 import { createResource, createSignal, For, Show } from "solid-js";
+import { ChevronRight } from "lucide-solid";
 import type { CliSessionInfo } from "@shared/protocol";
 import { app, rpc } from "../state/app";
 import { continueCliSession } from "../state/actions";
@@ -23,11 +24,8 @@ const agoText = (at: number) => {
     return t === "now" ? "just now" : /^\d+[mhd]$/.test(t) ? `${t} ago` : t;
 };
 
-/**
- * `rows`: how many Home has room for (3 at most). With no room for a row the card is still there, its heading and
- * Show all, so what's to import stays reachable.
- */
-export function CliSessions(p: { cwd: string; rows?: number }) {
+/** A row of Home's card, there when something here can be imported: how many, and the list of them. */
+export function CliSessions(p: { cwd: string }) {
     const [all, setAll] = createSignal(false);
     const [busy, setBusy] = createSignal<string>();
     const [list, { refetch, mutate }] = createResource(
@@ -48,11 +46,13 @@ export function CliSessions(p: { cwd: string; rows?: number }) {
     const name = (s: CliSessionInfo) => source(s)?.name ?? s.source;
     // Turned on in Settings → Providers: read from the providers, which follow a change made there while Home is up.
     const enabled = (s: CliSessionInfo) => app.providers.find((x) => x.id === s.source)?.configured ?? source(s)?.enabled;
-    const more = () => (list()?.sources ?? []).filter((s) => s.more > 0);
-    const older = () => more().reduce((n, s) => n + s.more, 0);
-    const shown = () => fresh().slice(0, Math.max(0, Math.min(3, p.rows ?? 3)));
-    // Worth opening when it lists something these rows don't.
-    const hasMore = () => fresh().length > shown().length || more().length > 0;
+    const older = () => (list()?.sources ?? []).reduce((n, s) => n + s.more, 0);
+    // Whose they are: each CLI's mark once, newest first.
+    const marks = () => [...new Set(fresh().map((s) => s.source))];
+    const open = () => {
+        setAll(true);
+        void refetch();
+    };
 
     const go = async (s: CliSessionInfo) => {
         if (busy()) return;
@@ -69,37 +69,7 @@ export function CliSessions(p: { cwd: string; rows?: number }) {
     };
     const count = (s: CliSessionInfo) => `${s.messages}${s.partial ? "+" : ""} ${s.messages === 1 && !s.partial ? "message" : "messages"}`;
     const turnOn = (s: CliSessionInfo) => `Turn on ${name(s)} in Settings → Providers`;
-    const keys = (s: CliSessionInfo) => (e: KeyboardEvent) => {
-        if (e.key !== "Enter" && e.key !== " ") return;
-        e.preventDefault();
-        act(s);
-    };
-
-    const row = (s: CliSessionInfo) => (
-        <div
-            class={`row home-cli-row ${busy() === s.id ? "busy" : ""}`}
-            role="button"
-            tabIndex={0}
-            aria-label={enabled(s) ? `Import “${s.title}” from ${name(s)}` : `${turnOn(s)} to import “${s.title}”`}
-            aria-busy={busy() === s.id}
-            title={`${name(s)} · ${(now(), agoText(s.updatedAt))} · ${count(s)}`}
-            onClick={() => act(s)}
-            onKeyDown={keys(s)}
-        >
-            <ProviderIcon id={s.source} name={name(s)} size={14} />
-            <span class="row-text">
-                <span class="row-title">{s.title}</span>
-                <Show when={s.recent}>
-                    <span class="row-sub" title={STILL_OPEN}>Still open in a terminal</span>
-                </Show>
-            </span>
-            <Show when={enabled(s)} fallback={<span class="link-btn">Turn on in Settings</span>}>
-                <span class="btn btn-sm">{busy() === s.id ? "Importing…" : "Import"}</span>
-            </Show>
-        </div>
-    );
-
-    /** A row of "Show all": the design's dialog row, its button the action. */
+    /** A row of the list: the design's dialog row, its button the action. */
     const item = (s: CliSessionInfo) => (
         <li class="row cli-row" title={`${name(s)} · ${(now(), agoText(s.updatedAt))} · ${count(s)}`}>
             <ProviderIcon id={s.source} name={name(s)} size={15} />
@@ -130,17 +100,16 @@ export function CliSessions(p: { cwd: string; rows?: number }) {
     return (
         <>
             <Show when={fresh().length}>
-                <section class="home-card card-surface card home-cli" aria-label="Continue from your terminal">
-                    <header class="home-cli-head">
-                        <h2 class="home-cli-title">Continue from your terminal</h2>
-                        <Show when={hasMore()}>
-                            <button class="link-btn" onClick={() => { setAll(true); void refetch(); }}>Show all {fresh().length}</button>
-                        </Show>
-                    </header>
-                    <For each={shown()}>{row}</For>
-                </section>
+                <div class="home-row">
+                    <span class="home-label">From terminal</span>
+                    <button class="select home-select home-cli-open" aria-haspopup="dialog" aria-expanded={all()} onClick={open}>
+                        <For each={marks()}>{(m) => <ProviderIcon id={m} name={list()?.sources.find((x) => x.source === m)?.name ?? m} size={14} />}</For>
+                        <span class="select-value">{fresh().length} {fresh().length === 1 ? "session" : "sessions"}</span>
+                        <ChevronRight size={13} class="select-caret" />
+                    </button>
+                </div>
             </Show>
-            {/* Outside the section: open, it stays while the list reloads (or fails to). */}
+            {/* Outside the row: open, it stays while the list reloads (or fails to). */}
             <Dialog
                 open={all()}
                 onClose={() => setAll(false)}

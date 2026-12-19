@@ -29,7 +29,8 @@ test("Home's worktree picker asks the machine Home is on", async () => {
     const read = (f: string) => Bun.file(new URL(`../gui/src/components/${f}`, import.meta.url)).text();
     const picker = await read("WorktreePicker.tsx");
     expect(picker).toContain('rpcFor(undefined).call("projects.worktrees"');
-    expect(picker).toContain("openProject(w.path, true)");
+    expect(picker).toContain("openProject(path, true)");
+    expect(picker).toContain("workIn(w.path)");
     const dialogs = await read("WorktreeDialogs.tsx");
     // Each dialog's `rpc` is Home's machine's; none is the window's own.
     expect(dialogs.split("const rpc = rpcFor(undefined);").length).toBe(3);

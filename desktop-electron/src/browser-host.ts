@@ -26,6 +26,7 @@ import { DEVTOOLS_MIN, LINUX_FRAME, NO_FRAME, devToolsBounds, devToolsTitle } fr
 import type { Rect } from "./window-state";
 import { sendToTab, strayKeyEvents, strayTarget, tabbedIn } from "./guest-input";
 import { nextRest } from "./tab-rest";
+import { problem } from "./problems";
 import { frontFor, isFrontCert, type FrontLease } from "./lent-front";
 
 /**
@@ -366,7 +367,7 @@ export class BrowserHost {
             tab.unfreezable = true;
             this.toGui({ type: "sleep", key: tab.key, asleep: false });
             this.stats.refused++;
-            console.error(`[cavvy] couldn't freeze a tab: ${(e as Error).message}`);
+            problem("couldn't freeze a tab", e);
         }
     }
 
@@ -470,7 +471,7 @@ export class BrowserHost {
                 wc.setDevToolsWebContents(dt.webContents);
                 wc.openDevTools({ mode: "detach", activate: true });
             } catch (e) {
-                console.error(`[cavvy] couldn't open DevTools: ${(e as Error).message}`);
+                problem("couldn't open DevTools", e);
                 dt.destroy();
             }
         });

@@ -3,6 +3,8 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import * as store from "../../gui/node_modules/solid-js/store/dist/store.js";
+import { providerCredits } from "../../src/server/plan-credits";
+import { planLimitKey } from "../../src/server/protocol";
 import { all, component, node, renderer, text } from "../helpers/gui-render";
 
 const source = readFileSync(new URL("../../gui/src/components/SubscriptionGrid.tsx", import.meta.url), "utf8")
@@ -24,13 +26,15 @@ async function fixture(there: ReturnType<typeof provider>[]) {
         // This computer's build has Antigravity's installer; the server may be an older one that doesn't flag it.
         provider("antigravity", "Antigravity", { configured: true, keyUrl: "https://example.test/antigravity" }, { installed: true, installable: true, accounts: [signedIn] }),
     ];
+    const balance = (amount: string) => ({ provider: "codex", accountId: "default", at: 1000, windows: [], creditBalance: { amount, at: 1000 } });
+    if (there.some((pr) => pr.id === "codex")) home.push(provider("codex", "Codex", { configured: true }, { installed: true, accounts: [signedIn] }));
     const opened: string[] = [];
     const installs: any[] = [];
     const root = node("root");
     const Grid = component(source, "SubscriptionGrid", {
         createStore: store.createStore, reconcile: store.reconcile,
-        app: { providers: home },
-        linkFor: async () => ({ call: async (method: string) => (method === "providers.list" ? there : []) }),
+        app: { providers: home, limits: { [planLimitKey("codex")]: balance("12") } }, now: () => 1000, providerCredits, planLimitKey,
+        linkFor: async () => ({ call: async (method: string) => (method === "providers.list" ? there : method === "limits.get" ? [balance("45")] : []) }),
         refreshProviders: async () => {}, reportError: (e: unknown) => { throw e; },
         rpc: { call: async () => undefined },
         connectCli: async () => true,
@@ -79,5 +83,13 @@ test("with no install page either, it says Not installed and offers nothing to p
         expect(text(f.root)).toContain("Not installed");
         expect(f.button("Install Antigravity on box: opens its install page")).toBeUndefined();
         expect(f.button("Install Antigravity on box")).toBeUndefined();
+    } finally { f.dispose(); }
+});
+
+test("each machine shows its own Codex balance", async () => {
+    const f = await fixture([provider("codex", "Codex", { configured: true }, { installed: true, accounts: [signedIn] })]);
+    try {
+        const cells = all(f.root).filter((n) => n.props.role === "cell").map((n) => text(n).trim()).filter((t) => t.includes("credits"));
+        expect(cells).toEqual(["12 credits", "45 credits"]);
     } finally { f.dispose(); }
 });

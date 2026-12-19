@@ -1,21 +1,5 @@
-/* ---- The file viewer (FileViewer), in the diff reader's place: its bar (review.css .rv-bar), then the file as the
-   reader draws a diff's rows, without the tints ---- */
-
-.fv-title {
-    flex: 0 1 auto;
-    min-width: 0;
-    margin-left: calc(4 * var(--sp));
-    overflow: hidden;
-}
-
-.fv-title .path-base {
-    font-weight: 500;
-}
-
-.fv .rv-bar .segmented {
-    flex: none;
-    margin-right: calc(4 * var(--sp));
-}
+/* ---- A file in the Files tab (FilesPane, FileLines): drawn as the diff reader draws a diff's rows, without the
+   tints ---- */
 
 .fv-line-in.input {
     flex: none;
@@ -31,12 +15,11 @@
     background: var(--code-bg);
 }
 
-.fv-body > .blank,
-.fv-body > .rv-error {
+.fv-body > .blank {
     background: var(--bg);
 }
 
-/* Code: rows of one height, no wrapping, so only those in view are drawn (FileViewer Lines). */
+/* Code: rows of one height, no wrapping, so only those in view are drawn (FileLines). */
 .fv-scroll {
     flex: 1;
     min-height: 0;

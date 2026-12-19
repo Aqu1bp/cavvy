@@ -13,6 +13,8 @@ const calls: { method: string; params: any }[] = [];
 const app = { activeId: "original" as string | undefined, homeCwd: "/project", settings: { model: "mock:model" as string | undefined }, homeMode: "default" };
 let failure: unknown = new RpcError("Unknown command /oops", "unknown_command");
 let created = 0;
+/** Where the last session made from Home was asked for, and in which mode (actions.ts send). */
+let createdAt: { mode?: string } | undefined;
 let commandFailure: unknown;
 let pendingSend: Promise<void> | undefined;
 const rpc = { call: async (method: string, params: any) => {
@@ -41,9 +43,9 @@ function submit() {
     }).then((ok) => { if (ok) draft.clearSent(submitted, ok === "command"); return ok; });
 }
 mock.module("../../gui/src/state/app", () => ({
-    app, rpc, rpcFor: () => rpc, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: noop, connFor: () => app.conn, awayMachine: () => undefined, overLink: () => false, machineFor: () => undefined, homeCwdAfter: () => app.homeCwd, awayUnopened: () => false, homeHere: () => {}, homeOnMachine: () => false, homeModeOf: () => app.homeMode, homeAt: () => ({ mode: app.homeMode }), homeDraftKey: () => "home", setHomeAwayMode: () => false, updateHomeSettings: () => undefined, homeOn: () => undefined, homeSettings: () => app.settings, reportError: (e: unknown) => errors.push(e),
+    app, rpc, rpcFor: () => rpc, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: noop, connFor: () => app.conn, awayMachine: () => undefined, overLink: () => false, machineFor: () => undefined, homeCwdAfter: () => app.homeCwd, awayUnopened: () => false, homeHere: () => {}, homeOnMachine: () => false, homeModeOf: () => app.homeMode, homeShownMode: () => "plan", homeAt: () => ({}), homeDraftKey: () => "home", homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, asksOwnWorktree: () => true, setHomeDirect: () => {}, setHomeMaking: () => {}, setHomeAwayMode: () => false, updateHomeSettings: () => undefined, homeOn: () => undefined, homeSettings: () => app.settings, reportError: (e: unknown) => errors.push(e),
     toast: (text: string, _level: string, action: any) => notices.push({ text, action }),
-    createSession: async () => { created++; return { id: "created" }; }, setApp: (key: string, value: any) => {
+    createSession: async (_cwd: string, at: { mode?: string }) => { created++; createdAt = at; return { id: "created" }; }, setApp: (key: string, value: any) => {
         Object.assign(app, { [key]: value });
         if (key === "activeId" && composer) {
             composer.dispose();
@@ -54,19 +56,22 @@ mock.module("../../gui/src/state/app", () => ({
     refreshProviders: noop, refreshSessions: noop, refreshSettings: noop, requestTrust: noop, revealBackground: noop, serversUi: noop,
 }));
 // No servers here: the window is on this computer.
-mock.module("../../gui/src/lib/platform", () => ({ copyText: noop, pickFolder: noop, machine: undefined }));
+mock.module("../../gui/src/lib/platform", () => ({ copyText: noop, pickFolder: noop, machine: undefined, electron: undefined }));
 mock.module("../../gui/src/state/prefs", () => ({ prefs: {}, setPrefs: noop }));
 mock.module("../../gui/src/state/ui", () => ({
     setContextCardOpen: (open: boolean) => contextOpenings.push(open),
     setMcpOpen: (value: { focus?: string }) => mcpOpenings.push(value),
     ...Object.fromEntries([
-        "requestComposerFocus", "setAgentFocus", "setArchiveRequest", "setFolderPickerOpen", "setModePickerOpen",
-        "setModelPickerOpen", "review", "setReview", "setRewindOpen", "setInspectorPane", "setAskSideChat", "setSettingsTab", "setTerminalMax", "railOpen", "setRailOpen", "freeRail",
+        "focusOutOfPanel", "requestComposerFocus", "setAgentFocus", "setArchiveRequest", "setFolderPickerOpen", "setModePickerOpen",
+        "setModelPickerOpen", "review", "setReview", "setRewindOpen", "setInspectorPane", "setAskSideChat", "setSettingsTab", "setPanelFull", "railOpen", "setRailOpen", "freeRail",
     ].map((name) => [name, noop])),
     shellLayout: () => ({ railMode: "dock" }),
     splitActions: {},
 }));
-const { send } = await import("../../gui/src/state/actions");
+const { send, handOver } = await import("../../gui/src/state/actions");
+/** Each hand-over of the new-session screen's pages (BrowserPane's hook). */
+const carried: unknown[][] = [];
+handOver.pages = async (...a) => void carried.push(a);
 const textFile = "# attached notes\n";
 const pdf = "%PDF-1.4\n%%EOF\n";
 const longPaste = "pasted line\n".repeat(101);
@@ -167,8 +172,13 @@ composer.setAttachments(attachments);
 commandFailure = undefined;
 failure = new RpcError("Unknown command /oops", "unknown_command");
 const before = created;
+carried.length = 0;
 assert.equal(await submit(), false);
 assert.equal(created, before + 1);
+// The session is made but its message refused: Home keeps its pages with its draft.
+assert.deepEqual(carried, []);
+// Asked for in the mode Home shows (homeShownMode), not left to the server: it starts in it.
+assert.equal(createdAt?.mode, "plan");
 assert.equal(app.activeId, undefined);
 assert.equal(composer.text(), "/oops");
 assert.equal(composer.attachments(), attachments);
@@ -177,6 +187,8 @@ notices.at(-1)!.action!.run();
 await Bun.sleep(0);
 assert.equal(created, before + 1);
 assert.equal(app.activeId, "created");
+// Accepted: the pages go with it, from the folder it was sent from.
+assert.deepEqual(carried, [["created", "/project", undefined]]);
 composer.dispose();
 composer = mount("home");
 assert.equal(composer.text(), "");
@@ -194,6 +206,26 @@ for (const model of ["claude-code:default", undefined, "mock:model"]) {
     assert.deepEqual(calls.map((c) => c.method), ["commands.list", "session.send"]);
     assert.deepEqual(calls[0]!.params, { cwd: "/project", command: "project-skill" });
 }
+
+// A plain first message can't be refused once its session is made: Home's pages are in the session's browser before
+// the turn starts, so the agent finds them there. A command's go once it's accepted (above).
+app.activeId = undefined;
+calls.length = 0;
+carried.length = 0;
+handOver.pages = async (...a) => void carried.push([...a, calls.map((c) => c.method)]);
+assert.equal(await send("read the page I have open"), true);
+assert.deepEqual(carried, [["created", "/project", undefined, []]]);
+assert.deepEqual(calls.map((c) => c.method), ["session.send"]);
+// A path is a message too, read as the server reads it (slashName).
+carried.length = 0;
+calls.length = 0;
+app.activeId = undefined;
+assert.equal(await send("/docs/setup.md matches the page I have open?"), true);
+assert.deepEqual(carried.map((c) => c[3]), [[]]);
+carried.length = 0;
+app.activeId = undefined;
+assert.equal(await send("/project-skill"), true);
+assert.deepEqual(carried.map((c) => c[3]), [["session.send", "commands.list", "session.send"]]);
 
 // A failed preflight retains Home without starting a session or hiding the error.
 app.activeId = undefined;

@@ -346,9 +346,13 @@ describe("background terminals", () => {
         const a = await makeAgent();
         expect(await a.run("watch the build")).toBe("done");
         expect(a.task("thr-bg-1")).toMatchObject({ provider: "codex", kind: "agent", status: "running", stoppable: true });
+        const began = a.task("thr-bg-1")!.startedAt;
+        await Bun.sleep(5);
         expect(await a.agent.stopBackground(["thr-bg-1"])).toEqual({ "thr-bg-1": "stopped" });
         expect(calls("turn/interrupt")).toEqual([{ threadId: "thr-bg-1", turnId: "turn-bg-1" }]);
         expect(a.task("thr-bg-1")?.status).toBe("stopped");
+        // It began when it did, however it ended: what ran past a turn's end is told by that (SessionBackground.ranAfter).
+        expect(a.task("thr-bg-1")!.startedAt).toBe(began);
         expect(pids()).toHaveLength(1);
     });
 });

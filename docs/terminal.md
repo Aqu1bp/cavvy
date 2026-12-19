@@ -14,7 +14,7 @@
 
 ## Commands
 
-Commands: `/help /model /login /logout /providers /effort /permissions /mode /plan /clear /compact /cost /context /status /resume /rewind /fork /rename /export /copy /init /review /memory /config /thinking /mcp /plugin /agents /hooks /todos /tasks /bashes /add-dir /doctor /exit`.
+Commands: `/help /model /login /account /logout /providers /fast /effort /permissions /mode /plan /clear /compact /summary /cost /queue /stash /tasks /context /status /resume /rewind /fork /rename /export /copy /goal /init /review /memory /config /thinking /mcp /plugin /agents /skills /keybindings /hooks /trust /todos /bashes /loop /schedules /secrets /sign-in /add-dir /doctor /exit`.
 
 `/tasks` lists what a session has running in the background (shells, monitors, sub-agents); `/tasks stop <id>` stops one and `/tasks stop all` stops them all (in the app: **Stop all** over the running commands in Background when there's more than one, and `/tasks stop all` typed there at any time). Esc stops only the current turn.
 

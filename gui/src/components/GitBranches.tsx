@@ -9,7 +9,7 @@ import type { GitBranchEntry, GitBranchList, GitPrListInfo, GitPrWorktree, GitSy
 import { workingBranch } from "../lib/working-in";
 import { RpcError } from "../lib/rpc";
 import type { SessionHandle } from "../state/app";
-import { activate, app, connFor, createSession, handleFor, homeAt, linkedMachine, machineFor, machineOf, requestTrust, rpc, setApp, toast, type HomeAt } from "../state/app";
+import { activate, app, connFor, createSession, handleFor, homeAt, homeKey, homeOn, linkedMachine, machineFor, machineOf, requestTrust, rpc, setApp, setHomeDirect, toast, type HomeAt } from "../state/app";
 import { newSession, openProject } from "../state/actions";
 import { changedOutside, refreshGitChanges, sessionReadReady } from "../state/changes";
 import { withShortcut } from "../state/keybindings";
@@ -223,10 +223,12 @@ function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
     const sessionIn = (path: string) =>
         app.sessions.filter((s) => !s.archived && (s.machine ?? "") === (onMachine ?? "") && (s.cwd === path || s.cwd.startsWith(`${path}/`))).sort((a, b) => b.updatedAt - a.updatedAt)[0];
     /** Home in that worktree, for a new session there: as Home's worktree picker opens one. */
-    const newSessionIn = (path: string) => {
+    const newSessionIn = async (path: string) => {
         setGitDialog(undefined);
         if (p.sessionId) newSession(path, machineFor(p.sessionId));
-        else void openProject(path, true);
+        else await openProject(path, true);
+        // Picked to work in: the next chat goes there as it is, not to a worktree of its own made from it.
+        if (app.homeCwd === path && app.activeId === undefined) setHomeDirect(homeKey(path, homeOn()));
     };
 
     const rows = createMemo<Row[]>(() => {
@@ -260,7 +262,7 @@ function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
                     action: there ? "Open its session" : "New session there",
                     title: there ? `Open “${there.title}”, in ${folder}` : `New session in ${folder}`,
                     icon: "worktree",
-                    run: () => (there ? void (setGitDialog(undefined), activate(there.id)) : newSessionIn(wt)),
+                    run: () => (there ? void (setGitDialog(undefined), activate(there.id)) : void newSessionIn(wt)),
                 });
                 continue;
             }
