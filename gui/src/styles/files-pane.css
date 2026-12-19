@@ -21,6 +21,23 @@
     direction: rtl;
 }
 
+.ft-bar .segmented {
+    flex: none;
+}
+
+/* A narrow panel: the path on a row of its own, over the file's buttons. */
+@container (max-width: 30em) {
+    .ft-bar {
+        flex-wrap: wrap;
+        justify-content: flex-end;
+    }
+
+    .ft-bar > span {
+        flex: 1 0 100%;
+        padding-block: calc(3 * var(--sp));
+    }
+}
+
 .ft-main {
     display: flex;
     flex: 1;
@@ -39,6 +56,10 @@
 .ft-main .blank {
     padding: calc(14 * var(--sp));
     text-align: center;
+}
+
+.ft-main .blank .btn {
+    margin-top: calc(10 * var(--sp));
 }
 
 .ft-bar button[aria-pressed="true"],

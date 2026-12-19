@@ -3,7 +3,7 @@
 //
 // Go to file: the session's files (as the composer's @ lists them) best matching what's typed; "path:12" opens at
 // line 12. Search in project: text in the session's folder, by file, with the line each match is on. On a row,
-// Enter opens the file viewer, ⌥Enter the editor, ⌘Enter adds the file to the message as an @-mention.
+// Enter opens it in the Files tab, ⌥Enter the editor, ⌘Enter adds the file to the message as an @-mention.
 
 import { batch, createEffect, createMemo, createRoot, createSignal, For, on, onCleanup, Show, type JSX } from "solid-js";
 import { render } from "solid-js/web";
@@ -12,11 +12,11 @@ import type { ProjectSearchResult, SearchHit } from "@shared/protocol";
 import { app, handleFor, homeOn, rpc, rpcFor } from "../state/app";
 import { openInEditor } from "../state/actions";
 import { openPanelFile, projectKey } from "../state/file-panel";
-import { inspectorPane, settingsTab } from "../state/ui";
+import { settingsTab } from "../state/ui";
 import { actionOf } from "../state/keybindings";
 import { basename } from "../lib/format";
 import { dirOf, nameOf } from "../lib/inspector";
-import { addToChat, altKey, viewFile, withLine } from "../lib/file-view";
+import { addToChat, altKey, withLine } from "../lib/file-view";
 import { isMod, mod } from "../lib/platform";
 import { Dialog } from "./ui/Dialog";
 import { tip } from "../lib/tip";
@@ -50,15 +50,6 @@ type Row = { path: string; line?: number; hit?: SearchHit };
 /** Files asked for (the server caps it too). */
 const FILES = 50;
 const PAGE = 200;
-
-/** What a row's keys and clicks do: open it in the viewer, the editor, or add it to the message. */
-function act(sessionId: string, row: Row, how: "view" | "editor" | "chat") {
-    setFinderOpen(undefined);
-    if (how === "view") viewFile(row.path, row.line);
-    else if (how === "editor") void openInEditor(row.path, row.line, { sessionId });
-    // Once the dialog has given focus back to where it was: the input takes it then.
-    else queueMicrotask(() => addToChat(row.path));
-}
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -231,12 +222,13 @@ function FileFinder() {
         const r = rows()[i];
         const id = sessionId();
         if (!r) return;
-        if (id && (how !== "view" || mode() === "search" || inspectorPane() !== "files")) return act(id, r, how);
         if (how === "chat") return attach(r.path);
         if (r.path.endsWith("/")) return go(r.path);
         const cwd = id ? handleFor(id)?.view.state.cwd : app.homeCwd;
         if (!cwd) return;
         close();
+        if (how === "editor") return void openInEditor(r.path, r.line, id ? { sessionId: id } : { cwd });
+        // Every file opens in the Files tab, the one viewer.
         openPanelFile(projectKey(cwd, id), { path: r.path, line: r.line });
     };
     const onKey = (e: KeyboardEvent) => {

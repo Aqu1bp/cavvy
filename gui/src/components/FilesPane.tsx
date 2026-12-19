@@ -1,14 +1,20 @@
-import { createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Switch } from "solid-js";
-import { AtSign, ChevronDown, ChevronRight, Copy, File, Folder, ListTree, Pencil, RefreshCw, Search, X } from "lucide-solid";
+// The Files tab: the project's tree beside the one place a file opens in Cavvy (Go to file, Search in project and the
+// diff reader's View file all come here). Code is drawn only where it's in view (FileLines), Markdown rendered or as
+// its text, images as images; a UTF-8 text file can be edited and saved.
+
+import { createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
+import { AtSign, ChevronDown, ChevronRight, Copy, File, Folder, Hash, ListTree, Pencil, RefreshCw, Search, SquareArrowOutUpRight, X } from "lucide-solid";
 import { app, rpcFor, toast, type SessionHandle } from "../state/app";
-import { filePanel, projectKey } from "../state/file-panel";
+import { filePanel, projectKey, unsaved } from "../state/file-panel";
 import { refreshGitChanges } from "../state/changes";
+import { openInEditor } from "../state/actions";
 import { addToChat } from "../lib/file-view";
 import { copyText, isMod, mod } from "../lib/platform";
 import { dirOf, nameOf } from "../lib/inspector";
-import { Lines, ImageFile } from "./FileViewer";
+import { Lines, ImageFile } from "./FileLines";
+import { Markdown } from "./blocks/Markdown";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
-import { Spinner } from "./ui/bits";
+import { Segmented, Spinner } from "./ui/bits";
 import "../styles/files-pane.css";
 
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
@@ -24,7 +30,7 @@ export default function FilesPane(p: { handle?: SessionHandle }) {
 }
 
 function ProjectFiles(p: { project: string; cwd: string; id?: string }) {
-    const { target, select, drafts, update } = filePanel(p.project);
+    const { target, select, drafts, update, expanded, setExpanded } = filePanel(p.project);
     const link = rpcFor(p.id);
     const scope = { cwd: p.cwd, sessionId: p.id };
     const path = createMemo(() => target()?.path);
@@ -32,9 +38,9 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string }) {
     const [tree, setTree] = createSignal(true);
     const [reload, setReload] = createSignal(0);
     const [query, setQuery] = createSignal("");
+    let filterInput: HTMLInputElement | undefined;
     const [filter, setFilter] = createSignal("");
     const [discard, setDiscard] = createSignal<string>();
-    const [expanded, setExpanded] = createSignal(new Set<string>());
     createEffect(on(query, (q) => {
         const timer = setTimeout(() => setFilter(q.trim()), q ? 100 : 0);
         onCleanup(() => clearTimeout(timer));
@@ -120,6 +126,39 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string }) {
         const f = content();
         return f?.kind === "image" ? f : undefined;
     };
+    // Each time it's asked to go to a line (the same one again included).
+    const [jump, setJump] = createSignal(0);
+    createEffect(on(target, () => setJump((n) => n + 1)));
+    const markdown = () => /\.(md|markdown|mdx)$/i.test(path() ?? "");
+    const [raw, setRaw] = createSignal(false);
+    // Opened at a line (a search's), Markdown shows its text, where the line is.
+    createEffect(on(path, () => setRaw(Boolean(untrack(target)?.line))));
+    const [lineOpen, setLineOpen] = createSignal(false);
+    let lineInput: HTMLInputElement | undefined;
+    const askLine = () => {
+        setLineOpen(true);
+        queueMicrotask(() => lineInput?.focus());
+    };
+    const goTo = (v: string) => {
+        const n = Number.parseInt(v, 10);
+        setLineOpen(false);
+        if (n > 0) {
+            setRaw(true);
+            select({ path: path()!, line: n });
+        }
+    };
+    // An edit under way is where the line is looked for: the caret goes to it.
+    let editor: HTMLTextAreaElement | undefined;
+    const toLine = (el: HTMLTextAreaElement, line?: number) => {
+        if (!line) return;
+        let at = 0;
+        for (let i = 1; i < line && at >= 0; i++) at = el.value.indexOf("\n", at) + 1 || -1;
+        if (at < 0) return;
+        el.setSelectionRange(at, at);
+        el.scrollTop = Math.max(0, (line - 1) * (parseFloat(getComputedStyle(el).lineHeight) || 20) - el.clientHeight / 3);
+    };
+    createEffect(on(target, (t) => editor?.isConnected && toLine(editor, t?.line), { defer: true }));
+    const inEditor = () => void openInEditor(path()!, target()?.line, p.id ? { sessionId: p.id } : { cwd: p.cwd });
     const edit = () => {
         const f = content();
         if (f?.kind !== "text" || !f.version) return;
@@ -129,7 +168,7 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string }) {
     const save = async () => {
         const d = draft();
         const name = path();
-        if (!name || !d || d.saving || d.text === d.original) return;
+        if (!name || !d || d.saving || !unsaved(d)) return;
         update(name, { ...d, saving: true, error: undefined });
         try {
             await link.call("fs.save", { ...scope, path: name, version: d.version, text: d.text });
@@ -144,7 +183,7 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string }) {
     };
     const cancel = () => {
         const d = draft();
-        if (d && d.text !== d.original) setDiscard(path());
+        if (d && unsaved(d)) setDiscard(path());
         else update(path()!);
     };
     const copy = async () => {
@@ -152,18 +191,46 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string }) {
     };
     return (
         <section class="insp-body ft-panel" role="tabpanel" aria-label="Files" onKeyDown={(e) => {
+            const field = (e.target as HTMLElement).matches?.("input, textarea");
             if (draft() && isMod(e) && e.key.toLowerCase() === "s") {
                 e.preventDefault();
                 void save();
+            } else if (e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "g" && textFile() && !draft()) {
+                // Ctrl+G, as editors have it: go to a line.
+                e.preventDefault();
+                askLine();
+            } else if (e.key === "Escape" && field && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                // Typed where a file is edited or looked for, Esc is this tab's: it doesn't stop the session (App.tsx).
+                e.preventDefault();
+                if (e.target === filterInput) setQuery("");
             }
         }}>
             <header class="ft-bar">
                 <span class="truncate selectable" title={path()}><bdi dir="ltr">{path()}</bdi></span>
                 <Show when={draft()} fallback={<>
+                    <Show when={textFile() && markdown()}>
+                        <Segmented size="sm" label="Show Markdown" value={raw() ? "raw" : "rendered"} onChange={(v) => setRaw(v === "raw")} options={[{ value: "rendered", label: <>Rendered</> }, { value: "raw", label: <>Raw</> }]} />
+                    </Show>
+                    <Show when={textFile()}>
+                        <Show when={lineOpen()} fallback={
+                            <button class="icon-btn" aria-label="Go to line" data-tip="Go to line (Ctrl+G)" onClick={askLine}><Hash size={15} /></button>
+                        }>
+                            <input ref={lineInput} class="input input-sm mono fv-line-in" inputmode="numeric" placeholder="Line" aria-label="Line number"
+                                onKeyDown={(e) => {
+                                    if (e.key === "Enter") goTo(e.currentTarget.value);
+                                    else if (e.key === "Escape") {
+                                        e.preventDefault();
+                                        setLineOpen(false);
+                                    }
+                                }}
+                                onBlur={() => setLineOpen(false)} />
+                        </Show>
+                    </Show>
                     <Show when={textFile()?.version}>
                         <button class="icon-btn" aria-label="Edit file" data-tip="Edit file" onClick={edit}><Pencil size={15} /></button>
                     </Show>
                     <Show when={content()}>
+                        <button class="icon-btn" aria-label="Open in editor" data-tip="Open in editor" onClick={inEditor}><SquareArrowOutUpRight size={15} /></button>
                         <button class="icon-btn" aria-label="Copy path" data-tip="Copy path" onClick={copy}><Copy size={15} /></button>
                         <button class="icon-btn" aria-label="Add to chat" data-tip="Add to chat" onClick={() => addToChat(path()!)}><AtSign size={15} /></button>
                     </Show>
@@ -171,7 +238,7 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string }) {
                 </>}>
                     {(d) => <>
                         <button class="btn btn-sm" disabled={d().saving} onClick={cancel}>Cancel</button>
-                        <button class="btn btn-sm btn-primary" data-tip={`Save (${mod}S)`} disabled={d().saving || d().text === d().original} onClick={save}>Save</button>
+                        <button class="btn btn-sm btn-primary" data-tip={`Save (${mod}S)`} disabled={d().saving || !unsaved(d())} onClick={save}>Save</button>
                     </>}
                 </Show>
                 <button class="icon-btn" aria-label="File tree" data-tip="File tree" aria-pressed={tree()} onClick={() => setTree(!tree())}><ListTree size={16} /></button>
@@ -190,28 +257,42 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string }) {
                             {(d) => <>
                                 <Show when={path()} keyed>{(name) => (
                                     <textarea class="ft-editor" aria-label="Edit file contents" spellcheck={false} wrap="off" readOnly={d().saving}
-                                        ref={(el) => queueMicrotask(() => el.focus())}
+                                        ref={(el) => {
+                                            editor = el;
+                                            queueMicrotask(() => {
+                                                el.focus();
+                                                toLine(el, untrack(target)?.line);
+                                            });
+                                        }}
                                         value={d().text} onInput={(e) => update(name, { ...d(), text: e.currentTarget.value })} />
                                 )}</Show>
-                                <Show when={d().error} fallback={<Show when={d().text !== d().original}><div class="ft-note">Unsaved changes</div></Show>}>
+                                <Show when={d().error} fallback={<Show when={unsaved(d())}><div class="ft-note">Unsaved changes</div></Show>}>
                                     <div role="alert" class="ft-note">{d().error}</div>
                                 </Show>
                             </>}
                         </Match>
                         <Match when={file.loading}><div class="blank"><Spinner size={18} /></div></Match>
                         <Match when={file()?.error}><div role="alert" class="blank">{file()?.error}</div></Match>
+                        <Match when={markdown() && !raw() && textFile()}>
+                            {(f) => <div class="fv-md"><Markdown text={f().text} sessionId={p.id} /></div>}
+                        </Match>
                         <Match when={textFile()}>
-                            {(f) => <Lines text={f().text} path={path()!} line={target()?.line} jump={reload()} />}
+                            {(f) => <Lines text={f().text} path={path()!} line={target()?.line} jump={jump()} />}
                         </Match>
                         <Match when={imageFile()}>
                             {(f) => <ImageFile file={f()} />}
                         </Match>
-                        <Match when={content()}><div class="blank">{content()?.kind === "large" ? "File too large to display" : "Binary file"}</div></Match>
+                        <Match when={content()}>
+                            <div class="blank">
+                                <p>{content()?.kind === "large" ? "File too large to display" : "Binary file"}</p>
+                                <button class="btn btn-sm" onClick={inEditor}>Open in editor</button>
+                            </div>
+                        </Match>
                     </Switch>
                 </div>
                 <Show when={tree()}>
                     <aside class="ft-tree" aria-label="Project files">
-                        <label><Search size={14} /><input placeholder="Filter files" aria-label="Filter files" value={query()} onInput={(e) => setQuery(e.currentTarget.value)} />
+                        <label><Search size={14} /><input ref={filterInput} placeholder="Filter files" aria-label="Filter files" value={query()} onInput={(e) => setQuery(e.currentTarget.value)} />
                             <Show when={query()}><button aria-label="Clear filter" onClick={() => setQuery("")}><X size={13} /></button></Show>
                         </label>
                         <div class="ft-scroll"><Branch dir="" depth={0} /></div>

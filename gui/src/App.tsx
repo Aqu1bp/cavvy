@@ -8,7 +8,7 @@ import { tabMachines } from "./lib/terminal";
 import type { Rpc } from "./lib/rpc";
 import { collapsePanel, cycleSession, far, interrupt, newSession, openReview, togglePanel, toggleSidebar } from "./state/actions";
 import { prefs, setPrefs } from "./state/prefs";
-import { agentFocus, closeReview, inspectorPane, setInspectorPane, dockHeight, inspectorDrag, inspectorWidth, paletteOpen, railDrag, railOpen, requestComposerFocus, review, panelFull, setPanelFull, setAgentFocus, setInspectorDrag, setInspectorWidth, setModelPickerOpen, setPaletteOpen, setRailOpen, setReview, setSettingsTab, setShellLayout, settingsTab, shellLayout, panelHold, setPanelHold, inspectorDocking, setInspectorDocking, tracksSliding, setTracksSliding } from "./state/ui";
+import { agentFocus, inspectorPane, setInspectorPane, dockHeight, inspectorDrag, inspectorWidth, paletteOpen, railDrag, railOpen, requestComposerFocus, review, panelFull, setPanelFull, setAgentFocus, setInspectorDrag, setInspectorWidth, setModelPickerOpen, setPaletteOpen, setRailOpen, setReview, setSettingsTab, setShellLayout, settingsTab, shellLayout, panelHold, setPanelHold, inspectorDocking, setInspectorDocking, tracksSliding, setTracksSliding } from "./state/ui";
 import { electron, isDesktop, isElectron, isTauri, machine, os, windowCommand, type QuitAsk } from "./lib/platform";
 import { installWindowDrag } from "./lib/window-drag";
 
@@ -524,11 +524,10 @@ export function App() {
             "app:newSession": () => void (setSettingsTab(undefined), newSession(app.homeCwd)),
             "app:toggleSidebar": () => void toggleSidebar(),
             "app:togglePanel": () => void togglePanel(),
-            // The pane opens where the title bar's Changes would: on the worktree the agent works in, if another. Over the
-            // file viewer (in the same place), it shows the diffs.
+            // The pane opens where the title bar's Changes would: on the worktree the agent works in, if another.
             "app:toggleReview": () => {
                 // On the diffs already: the key closes the panel, as it does before a session (and as Esc does there).
-                if (active()) return review() && !review()!.file ? void collapsePanel() : void openReview();
+                if (active()) return review() ? void collapsePanel() : void openReview();
                 if (!app.homeCwd) return false;
                 if (prefs.panel && inspectorPane() === "changes") return togglePanel();
                 setInspectorPane("changes");
@@ -577,7 +576,6 @@ export function App() {
                 if (agent()) return typing ? undefined : (e.preventDefault(), setAgentFocus(agent()!.parentId));
                 // Full screen first, then the reader.
                 if (panelFull() && shellLayout().inspector.open) return e.preventDefault(), setPanelFull(false);
-                if (review()?.file) return e.preventDefault(), closeReview();
                 if (review()) return e.preventDefault(), togglePanel();
             }
             // And otherwise interrupts a working session.

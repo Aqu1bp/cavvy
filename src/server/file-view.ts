@@ -52,7 +52,7 @@ export async function saveProjectFile(path: string, cwd: string, version: string
         if (!before.isFile() || before.nlink !== 1) throw new RpcError("This file can't be edited here.", "invalid");
         await access(real, constants.W_OK);
         const bytes = (await readRegular(real, MAX_VIEW_TEXT))?.buf;
-        const conflict = () => new RpcError("File changed on disk. Copy your edits before reloading.", "conflict");
+        const conflict = () => new RpcError("File changed on disk. Copy your edits, then cancel to load it.", "conflict");
         if (!bytes || revision(real, bytes) !== version) throw conflict();
         const original = bytes.toString("utf8");
         if (looksBinary(bytes) || !Buffer.from(original).equals(bytes) || original.includes("\0")) throw new RpcError("Not a UTF-8 text file.", "invalid");

@@ -1,16 +1,16 @@
 import { batch, createEffect, createMemo, createResource, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
-import { GalleryVerticalEnd, Check, FileDiff, FileText, Folder, Globe, MessageSquareText, PanelRight, Plus, Smartphone, SquareTerminal, X } from "lucide-solid";
+import { GalleryVerticalEnd, Check, FileDiff, Folder, Globe, MessageSquareText, PanelRight, Plus, Smartphone, SquareTerminal, X } from "lucide-solid";
 import type { ChangesInfo, GitFileDiff } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { app, awayMachine, connOn, homeOn, reportError, rpc, rpcFor } from "../state/app";
 import { setPrefs } from "../state/prefs";
-import { closeReview, inspectorPane, review, setInspectorPane, setReview } from "../state/ui";
+import { inspectorPane, setInspectorPane, setReview } from "../state/ui";
 import { collapsePanel } from "../state/actions";
 import { withShortcut } from "../state/keybindings";
 import { changedOutside, defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { whereWorks, workView } from "../lib/working-in";
 import { agentRows, backgroundOf, commandRows, rowLive, type WorkRow } from "../lib/background";
-import { nameOf, neighborTab, tabName, type Change, type InspectorPane } from "../lib/inspector";
+import { neighborTab, tabName, type Change, type InspectorPane } from "../lib/inspector";
 import { Menu } from "./ui/Menu";
 import { uncleared } from "../lib/background-cleared";
 import { Transcript } from "./Transcript";
@@ -97,9 +97,8 @@ type PanelWork = Pick<ReturnType<typeof usePanelWork>, "agents" | "commands"> & 
 
 function PanelTabs(p: { handle?: SessionHandle; work?: PanelWork; reviewing?: boolean }) {
     const running = (rows: readonly WorkRow[]) => rows.filter(rowLive).length;
-    const file = () => p.reviewing && review()?.file;
     const current = () => p.reviewing ? "changes" : p.handle ? inspectorPane() : projectPane();
-    const picking = () => !file() && current() === "picker";
+    const picking = () => current() === "picker";
     const offered = (id: InspectorPane) => p.handle
         ? id !== "simulator" || simulatorOffered(p.handle.id) || current() === id
         : id !== "simulator" && id !== "sidechat";
@@ -113,11 +112,10 @@ function PanelTabs(p: { handle?: SessionHandle; work?: PanelWork; reviewing?: bo
         observer.observe(strip);
         onCleanup(() => observer.disconnect());
     });
-    createEffect(on([tabs, current, file], () => queueMicrotask(reveal)));
+    createEffect(on([tabs, current], () => queueMicrotask(reveal)));
 
     // Also catch panes opened from a shortcut, a notification or the conversation.
     createEffect(() => {
-        if (file()) return;
         const id = current();
         if (id === "picker") return;
         setOpenTabs((old) => old.includes(id) ? old : [...old, id]);
@@ -125,7 +123,7 @@ function PanelTabs(p: { handle?: SessionHandle; work?: PanelWork; reviewing?: bo
 
     const show = (id: InspectorPane) => batch(() => {
         setMenu(false);
-        if (id === current() && !file()) return;
+        if (id === current()) return;
         // Resume the session's view. Only explicit links from chat request a new file or scope.
         if (id === "changes" && p.handle) return void setReview({});
         setReview(undefined);
@@ -136,16 +134,13 @@ function PanelTabs(p: { handle?: SessionHandle; work?: PanelWork; reviewing?: bo
     function close(id: InspectorPane) {
         const next = neighborTab(tabs(), id);
         batch(() => {
-            const selected = !file() && current() === id;
+            const selected = current() === id;
             setOpenTabs((old) => old.filter((t) => t !== id));
             // Esc in the reader must not bring a closed tab back.
             if ((p.reviewing || (p.handle && next === "changes")) && id === inspectorPane()) {
                 setInspectorPane("picker");
             }
-            if (!selected) {
-                if (file() && id === "changes") setReview((r) => r && { ...r, back: undefined });
-                return;
-            }
+            if (!selected) return;
             if (next) show(next);
             else {
                 collapsePanel();
@@ -153,10 +148,10 @@ function PanelTabs(p: { handle?: SessionHandle; work?: PanelWork; reviewing?: bo
         });
         focusTab();
     }
-    function navigate(e: KeyboardEvent, id?: InspectorPane) {
+    function navigate(e: KeyboardEvent, id: InspectorPane) {
         const list = tabs();
-        const index = id ? list.indexOf(id) : list.length;
-        if (e.key === "Delete") return e.preventDefault(), id ? close(id) : closeReview();
+        const index = list.indexOf(id);
+        if (e.key === "Delete") return e.preventDefault(), close(id);
         if (!list.length) return;
         if (e.key === "Home") show(list[0]!);
         else if (e.key === "End") show(list[list.length - 1]!);
@@ -217,7 +212,7 @@ function PanelTabs(p: { handle?: SessionHandle; work?: PanelWork; reviewing?: bo
             <header class="inspector-head">
                 <div ref={strip} class="panel-tabs" role="tablist" aria-label="Side panel">
                     <For each={tabs()}>{(id) => {
-                        const selected = () => !file() && current() === id;
+                        const selected = () => current() === id;
                         return (
                             <div class="panel-tab" data-pane={id} classList={{ selected: selected() }}>
                                 <button type="button" role="tab" aria-selected={selected()} tabIndex={selected() ? 0 : -1}
@@ -229,12 +224,6 @@ function PanelTabs(p: { handle?: SessionHandle; work?: PanelWork; reviewing?: bo
                             </div>
                         );
                     }}</For>
-                    <Show when={file()}>{(f) => (
-                        <div class="panel-tab selected">
-                            <button role="tab" aria-selected="true" onKeyDown={(e) => navigate(e)} data-tip={f().path}><FileText size={15} /><span class="menu-item-name">{nameOf(f().path)}</span></button>
-                            <button class="tab-close" aria-label="Close file tab" onClick={closeReview}><X size={13} /></button>
-                        </div>
-                    )}</Show>
                 </div>
                 <button ref={add} class="rail-tab" aria-label="Add tab" data-tip="Add tab" aria-haspopup="menu" aria-expanded={menu()} data-state={menu() ? "open" : undefined} onClick={() => setMenu(!menu())}>
                     <Plus size={19} />
