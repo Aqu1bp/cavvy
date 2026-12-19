@@ -3,7 +3,7 @@
 // folders, links out of it, traversal), in a git project and a plain folder.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "fs";
+import { chmodSync, linkSync, mkdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
@@ -319,5 +319,56 @@ describe("Files panel", () => {
         for (const path of ["blob.bin", "big.txt", "dot.png"]) {
             expect(await call("fs.document", { ...target, path })).not.toHaveProperty("version");
         }
+    });
+
+    test("Edit is offered only for text a save can give back as it was", async () => {
+        const target = { cwd: repo, sessionId: repoId };
+        const offered = async (name: string, bytes: Buffer | string, after?: (path: string) => void) => {
+            writeFileSync(join(repo, name), bytes);
+            after?.(join(repo, name));
+            const f = await call<FileContent & { version?: string }>("fs.document", { ...target, path: name });
+            expect(f.kind).toBe("text");
+            return f.version !== undefined;
+        };
+        expect(await offered("lf.txt", "a\nb\n")).toBe(true);
+        expect(await offered("crlf.txt", "a\r\nb\r\n")).toBe(true);
+        expect(await offered("no-newline.txt", "a")).toBe(true);
+        expect(await offered("empty.txt", "")).toBe(true);
+        // Latin-1: decoding it loses the letter, so it's shown but never saved back.
+        expect(await offered("latin1.txt", Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]))).toBe(false);
+        // A text box keeps only "\n": mixed endings and a lone "\r" wouldn't come back as they were.
+        expect(await offered("mixed.txt", "a\r\nb\nc\r\n")).toBe(false);
+        expect(await offered("mostly-crlf.txt", "1\r\n2\r\n3\n4\r\n")).toBe(false);
+        expect(await offered("lone-cr.txt", "a\nprogress\r50%\n")).toBe(false);
+        // What the save refuses isn't offered: a file with two names, and one that can't be written.
+        expect(await offered("linked.txt", "a\n", (path) => linkSync(path, join(repo, "linked-too.txt")))).toBe(false);
+        expect(await offered("read-only.txt", "a\n", (path) => chmodSync(path, 0o444))).toBe(process.getuid?.() === 0);
+        // A link inside the project is its target: offered, and the save writes the target.
+        expect(await offered("readme-link.md", "# Demo\n", () => undefined)).toBe(true);
+    });
+
+    test("a name that starts with a space opens and saves; one that ends with it never opens its neighbour", async () => {
+        const lead = { cwd: repo, sessionId: repoId, path: " lead" };
+        writeFileSync(join(repo, " lead"), "x\n");
+        const { version } = await call<{ version: string }>("fs.document", lead);
+        await call("fs.save", { ...lead, version, text: "y\n" });
+        expect(readFileSync(join(repo, " lead"), "utf8")).toBe("y\n");
+        // Paths are trimmed further down: "space " would read and write "space".
+        writeFileSync(join(repo, "space "), "mine\n");
+        writeFileSync(join(repo, "space"), "another\n");
+        await rejects(call("fs.document", { cwd: repo, sessionId: repoId, path: "space " }), "invalid");
+        await rejects(call("fs.save", { cwd: repo, sessionId: repoId, path: "space ", version: "v", text: "z" }), "invalid");
+        expect(readFileSync(join(repo, "space"), "utf8")).toBe("another\n");
+    });
+
+    test("the filter and Go to file get as many names as they ask for, the composer's @ a dozen", async () => {
+        const many = realpathSync(tempDir("panel-many-"));
+        for (let i = 0; i < 30; i++) writeFileSync(join(many, `match-${i}.txt`), "");
+        const names = (limit?: number) => call<string[]>("fs.mentions", { cwd: many, query: "match", ...(limit !== undefined ? { limit } : {}) });
+        expect(await names()).toHaveLength(12);
+        expect(await names(20)).toHaveLength(20);
+        expect(await names(200)).toHaveLength(30);
+        expect(await names(100000)).toHaveLength(30);
+        expect(await names(-5)).toHaveLength(1);
     });
 });

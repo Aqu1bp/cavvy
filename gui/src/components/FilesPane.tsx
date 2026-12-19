@@ -5,9 +5,8 @@
 import { createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
 import { AtSign, ChevronDown, ChevronRight, Copy, File, Folder, Hash, ListTree, Pencil, RefreshCw, Search, SquareArrowOutUpRight, X } from "lucide-solid";
 import { app, rpcFor, toast, type SessionHandle } from "../state/app";
-import { filePanel, projectKey, unsaved } from "../state/file-panel";
+import { filePanel, inProject, openOutside, projectKey, unsaved } from "../state/file-panel";
 import { refreshGitChanges } from "../state/changes";
-import { openInEditor } from "../state/actions";
 import { addToChat } from "../lib/file-view";
 import { copyText, isMod, mod } from "../lib/platform";
 import { dirOf, nameOf } from "../lib/inspector";
@@ -18,6 +17,8 @@ import { Segmented, Spinner } from "./ui/bits";
 import "../styles/files-pane.css";
 
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
+/** Matches a filter asks for (the server gives 200 at most). */
+const MATCHES = 200;
 
 export default function FilesPane(p: { handle?: SessionHandle }) {
     const cwd = () => p.handle?.view.state.cwd ?? app.homeCwd;
@@ -63,7 +64,7 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string }) {
         const [limit, setLimit] = createSignal(200);
         const [entries] = createResource(() => ({ q: b.dir ? "" : filter(), refresh: reload() }), async ({ q }) => {
             try {
-                const paths = q ? await link.call("fs.mentions", { cwd: p.cwd, query: q })
+                const paths = q ? await link.call("fs.mentions", { cwd: p.cwd, query: q, limit: MATCHES })
                     : await link.call("fs.children", { cwd: p.cwd, dir: b.dir });
                 return { paths };
             } catch (e) {
@@ -103,6 +104,9 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string }) {
                 <Show when={(entries()?.paths.length ?? 0) > limit()}>
                     <button class="ft-entry" onClick={() => setLimit((n) => n + 200)}>Show more</button>
                 </Show>
+                <Show when={filter() && !entries.loading && entries()?.paths.length === MATCHES}>
+                    <div class="ft-note">First {MATCHES} matches</div>
+                </Show>
             </div>
         );
     }
@@ -112,7 +116,7 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string }) {
         return selected ? { path: selected, refresh: reload() } : undefined;
     }, async ({ path }) => {
         try {
-            return { content: await link.call("fs.document", { ...scope, path }) };
+            return { content: await inProject(link, p.cwd, p.id, () => link.call("fs.document", { ...scope, path })) };
         } catch (e) {
             return { error: message(e) };
         }
@@ -158,11 +162,12 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string }) {
         el.scrollTop = Math.max(0, (line - 1) * (parseFloat(getComputedStyle(el).lineHeight) || 20) - el.clientHeight / 3);
     };
     createEffect(on(target, (t) => editor?.isConnected && toLine(editor, t?.line), { defer: true }));
-    const inEditor = () => void openInEditor(path()!, target()?.line, p.id ? { sessionId: p.id } : { cwd: p.cwd });
+    const inEditor = () => void openOutside(p.cwd, p.id, path()!, target()?.line);
     const edit = () => {
         const f = content();
         if (f?.kind !== "text" || !f.version) return;
-        const original = f.text.replace(/\r\n?/g, "\n");
+        // One kind of line ending, or it isn't offered (src/server/file-view.ts): the save puts "\r\n" back.
+        const original = f.text.replace(/\r\n/g, "\n");
         update(path()!, { version: f.version, original, text: original });
     };
     const save = async () => {
@@ -171,7 +176,7 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string }) {
         if (!name || !d || d.saving || !unsaved(d)) return;
         update(name, { ...d, saving: true, error: undefined });
         try {
-            await link.call("fs.save", { ...scope, path: name, version: d.version, text: d.text });
+            await inProject(link, p.cwd, p.id, () => link.call("fs.save", { ...scope, path: name, version: d.version, text: d.text }));
         } catch (e) {
             update(name, { ...d, error: message(e) });
             return;

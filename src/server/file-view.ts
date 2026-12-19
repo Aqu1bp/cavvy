@@ -31,12 +31,31 @@ export async function readProjectFile(path: string, cwd: string, roots: string[]
     if (r.size > MAX_VIEW_TEXT) return { ...named, size: r.size, kind: "large" };
     if (looksBinary(r.buf)) return { ...named, size: r.size, kind: "binary" };
     const text = r.buf.toString("utf8");
-    // A lossy UTF-8 decode must never become the next version of the file.
-    const version = editable && Buffer.from(text).equals(r.buf) && !text.includes("\0") ? revision(t.real, r.buf) : undefined;
+    const version = editable && roundTrips(text, r.buf) && (await replaceable(t.real)) ? revision(t.real, r.buf) : undefined;
     return { ...named, size: r.size, kind: "text", ...(version && { version }), text: text.charCodeAt(0) === 0xfeff ? text.slice(1) : text };
 }
 
 const revision = (path: string, bytes: Buffer) => createHash("sha256").update(path).update("\0").update(bytes).digest("hex");
+
+/**
+ * Whether an edit box can hold `text` and give the file back as it was but for the edit: UTF-8 that encodes to the
+ * same bytes (a lossy decode must never become the next version of the file), and one kind of line ending. A text
+ * box keeps only "\n", so "\r\n" is put back on a save only where every line had it; a file that mixes endings, or
+ * has a "\r" alone, isn't edited here.
+ */
+const roundTrips = (text: string, bytes: Buffer) => Buffer.from(text).equals(bytes) && !text.includes("\0") && !/\r(?!\n)/.test(text) && !(text.includes("\r\n") && /(^|[^\r])\n/.test(text));
+
+/** Whether a save can replace it: a regular file with one name (replacing would cut a hard link), that can be written. */
+async function replaceable(real: string): Promise<boolean> {
+    try {
+        const s = await lstat(real);
+        if (!s.isFile() || s.nlink !== 1) return false;
+        await access(real, constants.W_OK);
+        return true;
+    } catch {
+        return false;
+    }
+}
 const saving = new Set<string>();
 
 /** Only an existing text file, and only the version the person saw. Write beside it before replacing it. */
@@ -55,9 +74,9 @@ export async function saveProjectFile(path: string, cwd: string, version: string
         const conflict = () => new RpcError("File changed on disk. Copy your edits, then cancel to load it.", "conflict");
         if (!bytes || revision(real, bytes) !== version) throw conflict();
         const original = bytes.toString("utf8");
-        if (looksBinary(bytes) || !Buffer.from(original).equals(bytes) || original.includes("\0")) throw new RpcError("Not a UTF-8 text file.", "invalid");
+        if (looksBinary(bytes) || !roundTrips(original, bytes)) throw new RpcError("This file can't be edited here.", "invalid");
         // Textareas normalize line endings and the viewer strips the UTF-8 signature.
-        if (original.includes("\r\n") && !/(^|[^\r])\n/.test(original)) text = text.replace(/\r?\n/g, "\r\n");
+        if (original.includes("\r\n")) text = text.replace(/\r?\n/g, "\r\n");
         if (original.startsWith("\ufeff")) text = "\ufeff" + text;
         if (Buffer.byteLength(text) > MAX_VIEW_TEXT) throw new RpcError("File exceeds 4 MB.", "invalid");
         await writeFile(tmp, text, { flag: "wx", mode: 0o600 });

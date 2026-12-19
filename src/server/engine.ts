@@ -4430,7 +4430,7 @@ export class Engine {
         return { cwd: ws.cwd, roots: [ws.cwd, ...extra.map((d) => expandPath(d, ws.cwd))] };
     }
 
-    private async openInEditor(p: Record<string, any>): Promise<{ editor: string }> {
+    private async openInEditor(p: Record<string, any>, client?: EngineClient): Promise<{ editor: string }> {
         // A server has no screen to open one on, and the editor chosen in Settings is the user's own computer's.
         if (this.o.away) throw new RpcError("Editors can't open a server's files yet.", "unsupported");
         const id = optStr(p.editor) ?? this.guiSettings().editor;
@@ -4444,7 +4444,9 @@ export class Engine {
         const line = position(p.line, "line", MAX_LINE);
         const col = position(p.col, "col", MAX_COL);
         const folder = p.folder === true;
-        let { cwd, roots } = this.openScope(p);
+        // Before a session, the Files tab's project (fs.document's scope) is open enough: Home makes no workspace.
+        const home = p.sessionId === undefined && typeof p.cwd === "string" && resolve(p.cwd) === client?.homeProject ? client.homeProject : undefined;
+        let { cwd, roots } = home !== undefined && !this.workspaces.has(home) ? { cwd: home, roots: [home] } : this.openScope(p);
         // A file a Git listing showed redacted: the server knows where it is; it's confined as any path is.
         let target: string;
         if (p.gitToken !== undefined) {
@@ -5991,7 +5993,9 @@ export class Engine {
                 const cwd = resolve(str(p.cwd, "cwd"));
                 const query = str(p.query ?? "", "query");
                 const ws = this.workspaces.get(cwd);
-                if (ws) return await ws.files.searchSoon(query, 12);
+                // The composer's @ shows a dozen; the Files tab's filter and Go to file ask for more.
+                const limit = Math.min(Math.max(Math.floor(Number(p.limit)) || 12, 1), 200);
+                if (ws) return await ws.files.searchSoon(query, limit);
                 // Home, before a session opens there: the folder's file names (listed, as for a session, nothing read).
                 if (!isDir(cwd) || [...this.removing].some((dir) => within(dir)(cwd))) return [];
                 const index = this.homeFiles.get(cwd) ?? new FileIndex(cwd);
@@ -6002,7 +6006,7 @@ export class Engine {
                     this.homeFiles.delete(old);
                     dropped.dispose();
                 }
-                return await index.searchSoon(query, 12);
+                return await index.searchSoon(query, limit);
             }
             case "fs.children":
                 return await projectChildren(str(p.cwd, "cwd"), str(p.dir, "dir"));
@@ -6013,7 +6017,7 @@ export class Engine {
             case "editors.list":
                 return this.editorsList();
             case "fs.open":
-                return this.openInEditor(p);
+                return this.openInEditor(p, client);
             case "fs.exists":
                 return this.pathsExist(p);
             case "fs.image":
@@ -6032,7 +6036,8 @@ export class Engine {
                 const root = p.sessionId === undefined ? client.homeProject : this.openScope(p).cwd;
                 if (cwd !== root) throw new RpcError("Reopen this project to access its files.", "not_open");
                 const path = str(p.path, "path");
-                if (isAbsolute(path) || path !== path.trim()) throw new RpcError("Invalid project path.", "invalid");
+                // Space at its end would be trimmed away (expandPath), naming another file: "a " would open "a".
+                if (isAbsolute(path) || path !== path.trimEnd()) throw new RpcError("Invalid project path.", "invalid");
                 const abs = resolve(cwd, path);
                 if (!isInside(abs, cwd)) throw new RpcError("Choose a file in this project.", "outside");
                 if (method === "fs.document") return readProjectFile(abs, cwd, [cwd], true);

@@ -4,7 +4,9 @@
 import { describe, expect, test } from "bun:test";
 
 const { withLine, mentionOf } = await import("../gui/src/lib/file-view");
-const { CARRIED, carry, filePanel, restore, unsaved, unsavedCount } = await import("../gui/src/state/file-panel");
+const { CARRIED, carry, filePanel, inProject, keyOf, openPanelFile, restore, unsaved, unsavedCount } = await import("../gui/src/state/file-panel");
+const { agentFocus, inspectorPane, review, setAgentFocus, setInspectorPane, setReview } = await import("../gui/src/state/ui");
+const { RpcError } = await import("../gui/src/lib/rpc");
 
 describe("withLine", () => {
     test("a line (and a column) after the path", () => {
@@ -100,5 +102,64 @@ describe("unsaved edits in the Files tab", () => {
         store.held.set(CARRIED, "{not json");
         expect(() => restore(store)).not.toThrow();
         expect(store.held.has(CARRIED)).toBe(false);
+    });
+});
+
+describe("a project's key", () => {
+    test("is the same from whichever machine the window is on", () => {
+        const cwd = "/home/me/app";
+        // A server's project: seen from this computer's window, then from a window on that server.
+        expect(keyOf("box", undefined, cwd)).toBe(keyOf(undefined, "box", cwd));
+        // This computer's: from its own window, then from a window on a server ("" names this computer there).
+        expect(keyOf(undefined, undefined, cwd)).toBe(keyOf("", "box", cwd));
+        // Another server's, from a window on a server.
+        expect(keyOf("other", "box", cwd)).toBe(keyOf(undefined, "other", cwd));
+        // The same folder on two machines is two projects.
+        expect(keyOf("box", undefined, cwd)).not.toBe(keyOf(undefined, undefined, cwd));
+        expect(keyOf(undefined, undefined, "/a")).not.toBe(keyOf(undefined, undefined, "/b"));
+    });
+});
+
+describe("opening a file", () => {
+    test("goes to the Files tab, out of the diff reader and out of a sub-agent's view", () => {
+        setReview({ path: "src/a.ts" } as never);
+        setAgentFocus("agent-1");
+        setInspectorPane("tasks");
+        openPanelFile("open", { path: "src/b.ts", line: 7 });
+        expect(filePanel("open").target()).toEqual({ path: "src/b.ts", line: 7 });
+        expect(inspectorPane()).toBe("files");
+        expect(review()).toBeUndefined();
+        // The side panel isn't shown beside a sub-agent's view: the file would open where nobody sees it.
+        expect(agentFocus()).toBeUndefined();
+    });
+});
+
+describe("a project's files before a session", () => {
+    const notOpen = () => new RpcError("Reopen this project to access its files.", "not_open");
+
+    test("a connection that came back is told the project again, and asked once more", async () => {
+        const calls: unknown[] = [];
+        let inspected = false;
+        const link = { call: async (method: string, params: unknown) => void (calls.push([method, params]), (inspected = true)) } as never;
+        const ask = async () => {
+            if (!inspected) throw notOpen();
+            return "text";
+        };
+        expect(await inProject(link, "/p", undefined, ask)).toBe("text");
+        expect(calls).toEqual([["projects.inspect", { path: "/p", home: true }]]);
+        // Already inspected: nothing more is asked.
+        expect(await inProject(link, "/p", undefined, ask)).toBe("text");
+        expect(calls).toHaveLength(1);
+    });
+
+    test("other failures, a second refusal and a session's are passed on", async () => {
+        const calls: string[] = [];
+        const link = { call: async (method: string) => void calls.push(method) } as never;
+        await expect(inProject(link, "/p", undefined, async () => { throw new RpcError("gone", "not_found"); })).rejects.toThrow("gone");
+        expect(calls).toEqual([]);
+        await expect(inProject(link, "/p", undefined, async () => { throw notOpen(); })).rejects.toThrow("Reopen");
+        expect(calls).toEqual(["projects.inspect"]);
+        await expect(inProject(link, "/p", "session-1", async () => { throw notOpen(); })).rejects.toThrow("Reopen");
+        expect(calls).toHaveLength(1);
     });
 });

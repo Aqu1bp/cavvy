@@ -10,8 +10,7 @@ import { render } from "solid-js/web";
 import { CaseSensitive, ChevronRight, File, Folder, Regex, Search, WholeWord } from "lucide-solid";
 import type { ProjectSearchResult, SearchHit } from "@shared/protocol";
 import { app, handleFor, homeOn, rpc, rpcFor } from "../state/app";
-import { openInEditor } from "../state/actions";
-import { openPanelFile, projectKey } from "../state/file-panel";
+import { openOutside, openPanelFile, projectKey } from "../state/file-panel";
 import { settingsTab } from "../state/ui";
 import { actionOf } from "../state/keybindings";
 import { basename } from "../lib/format";
@@ -168,7 +167,7 @@ function FileFinder() {
                 const files = id
                     ? rpc.call("fs.files", { sessionId: id, query, limit: FILES })
                     : (query
-                        ? rpcFor(undefined).call("fs.mentions", { cwd, query })
+                        ? rpcFor(undefined).call("fs.mentions", { cwd, query, limit: FILES })
                         : rpcFor(undefined).call("fs.children", { cwd, dir: folder })
                     ).then((paths) => ({ paths }));
                 files.then(
@@ -227,7 +226,7 @@ function FileFinder() {
         const cwd = id ? handleFor(id)?.view.state.cwd : app.homeCwd;
         if (!cwd) return;
         close();
-        if (how === "editor") return void openInEditor(r.path, r.line, id ? { sessionId: id } : { cwd });
+        if (how === "editor") return void openOutside(cwd, id, r.path, r.line);
         // Every file opens in the Files tab, the one viewer.
         openPanelFile(projectKey(cwd, id), { path: r.path, line: r.line });
     };

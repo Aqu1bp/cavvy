@@ -291,3 +291,25 @@ test("a server says it can't, rather than asking for an editor to be chosen ther
         await away.stop();
     }
 });
+
+describe("fs.open before a session", () => {
+    test("opens a file of the project Home inspected, and only that project's", async () => {
+        const home = realpathSync(tempDir("cavvy-ed-home-"));
+        writeFileSync(join(home, "notes.md"), "x");
+        symlinkSync(join(outside, "secret.txt"), join(home, "leak.txt"));
+        // Its own connection: what another inspected isn't this one's.
+        const mine = { subs: new Set<string>(), send() {} };
+        const ask = (method: string, params: unknown) => engine.handle(mine, method as never, params);
+        launched.length = 0;
+        await rejects(ask("fs.open", { cwd: home, path: "notes.md", editor: "vscode" }), "not_open");
+        await ask("projects.inspect", { path: home, home: true });
+        expect(await ask("fs.open", { cwd: home, path: "notes.md", line: 3, editor: "vscode" })).toEqual({ editor: "VS Code" });
+        expect(launched.at(-1)?.join(" ")).toContain(join(home, "notes.md"));
+        await rejects(ask("fs.open", { cwd: home, path: "leak.txt", editor: "vscode" }), "outside");
+        await rejects(ask("fs.open", { cwd: home, path: join(extra, "notes.md"), editor: "vscode" }), "outside");
+        await rejects(ask("fs.open", { cwd: extra, path: "notes.md", editor: "vscode" }), "not_open");
+        expect(launched).toHaveLength(1);
+        // No workspace was made for it: Home opens none.
+        expect(engine.workspaces.has(home)).toBe(false);
+    });
+});

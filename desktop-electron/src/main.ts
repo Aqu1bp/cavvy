@@ -323,10 +323,7 @@ function createWindow() {
     });
     // A new page hasn't said yet that it tells the app of its own problems: until it does, the console's word is kept.
     win.webContents.on("did-start-navigation", (e) => {
-        if (!e.isMainFrame || e.isSameDocument) return;
-        pageTellsProblems = false;
-        // The page that comes says again what it carried over (gui/src/state/file-panel.ts).
-        fileEdits = 0;
+        if (e.isMainFrame && !e.isSameDocument) pageTellsProblems = false;
     });
     // The GUI never navigates away from itself, nor opens windows: links go to the system browser.
     win.webContents.setWindowOpenHandler(({ url }) => {
@@ -603,7 +600,11 @@ function bridge() {
 
 /** The quit being decided (its cost being read, or a question up): a second quit gets its answer. */
 let asking: Promise<boolean> | undefined;
-/** Files with unsaved edits in the window's Files tab, as its page last said (preload.ts fileEdits). */
+/**
+ * Files with unsaved edits in the window's Files tab, as its page last said (preload.ts fileEdits). Kept while the
+ * window loads again: the edits come over the reload (gui/src/state/file-panel.ts), and the page that comes says how
+ * many once it has them.
+ */
 let fileEdits = 0;
 
 /**

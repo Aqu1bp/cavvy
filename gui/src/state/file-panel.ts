@@ -2,12 +2,42 @@
 // open folders and unfinished edits, per project: kept across tab switches, and across a window reload (going to
 // another machine). Quitting asks first while edits are unsaved.
 import { batch, createSignal } from "solid-js";
-import { awayMachine } from "./app";
-import { setInspectorPane, setReview } from "./ui";
+import { awayMachine, rpcFor } from "./app";
+import { openInEditor } from "./actions";
+import { setAgentFocus, setInspectorPane, setReview } from "./ui";
+import { split } from "./split";
 import { setPrefs } from "./prefs";
-import { electron } from "../lib/platform";
+import { electron, machine } from "../lib/platform";
+import { RpcError, type Rpc } from "../lib/rpc";
 
-export const projectKey = (cwd: string, id?: string) => JSON.stringify([awayMachine(id), cwd]);
+/**
+ * A project by the machine it's on and its folder: the same key from whichever machine the window is on, so edits
+ * that come over the window's move to another machine are found there. `away`: the other machine it's seen on from
+ * this window (state/app.ts awayMachine: "" this computer, from a window on a server), `own` the window's machine.
+ */
+export const keyOf = (away: string | undefined, own: string | undefined, cwd: string) => JSON.stringify([away ?? own ?? "", cwd]);
+export const projectKey = (cwd: string, id?: string) => keyOf(awayMachine(id), machine, cwd);
+
+/**
+ * Before a session, a project's files are read, saved and opened only on a connection that has inspected it for Home
+ * (src/server/engine.ts homeProject). One that came back after a drop hasn't: it's told again, and asked once more.
+ */
+export async function inProject<T>(link: Pick<Rpc, "call">, cwd: string, id: string | undefined, ask: () => Promise<T>): Promise<T> {
+    try {
+        return await ask();
+    } catch (e) {
+        if (id !== undefined || !(e instanceof RpcError) || e.code !== "not_open") throw e;
+        await link.call("projects.inspect", { path: cwd, home: true });
+        return ask();
+    }
+}
+
+/** In your editor: a session's file through the session, a project's before one through Home's connection. */
+export function openOutside(cwd: string, id: string | undefined, path: string, line?: number) {
+    if (id !== undefined) return openInEditor(path, line, { sessionId: id });
+    const link = rpcFor(undefined);
+    return openInEditor(path, line, { cwd, via: (params) => inProject(link, cwd, undefined, () => link.call("fs.open", params)) });
+}
 type Target = { path: string; line?: number };
 /** `original`: the file as editing began. Not known for an edit that came over a reload, which counts as unsaved. */
 export type Draft = { version: string; original?: string; text: string; saving?: boolean; error?: string };
@@ -38,6 +68,8 @@ export function filePanel(key: string) {
 export function openPanelFile(key: string, target: Target) {
     batch(() => {
         filePanel(key).select(target);
+        // The side panel isn't shown beside a sub-agent's view (App.tsx panelShown): the file opens beside its session.
+        if (!split()) setAgentFocus(undefined);
         setReview(undefined);
         setInspectorPane("files");
         setPrefs("panel", true);
@@ -98,6 +130,8 @@ export function restore(store: Pick<Storage, "getItem" | "removeItem">) {
 
 if (typeof window !== "undefined") {
     restore(sessionStorage);
+    // Said once however many there are: the app kept the last page's count while this one loaded.
+    electron?.fileEdits?.((told = unsavedCount()));
     window.addEventListener("pagehide", () => carry(sessionStorage));
     window.addEventListener("beforeunload", (e) => {
         carry(sessionStorage);

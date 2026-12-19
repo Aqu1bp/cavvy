@@ -3131,7 +3131,8 @@ export interface Methods {
     "runs.start": { params: StartRunParams; result: { runId: string; results: RunResult[] } };
     "projects.trust": { params: { path: string; trust: boolean }; result: ProjectInfo };
     "projects.forget": { params: { path: string }; result: null };
-    "fs.mentions": { params: { cwd: string; query: string }; result: string[] };
+    /** `limit`: how many at most (12 unless given, 200 at most). */
+    "fs.mentions": { params: { cwd: string; query: string; limit?: number }; result: string[] };
     /** Direct children for Add to chat, relative to the project. Folders end in /. */
     "fs.children": { params: { cwd: string; dir: string }; result: string[] };
     "fs.dirs": { params: { path: string }; result: { path: string; parent?: string; dirs: string[] } };
