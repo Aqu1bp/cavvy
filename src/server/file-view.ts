@@ -45,12 +45,16 @@ const revision = (path: string, bytes: Buffer) => createHash("sha256").update(pa
  */
 const roundTrips = (text: string, bytes: Buffer) => Buffer.from(text).equals(bytes) && !text.includes("\0") && !/\r(?!\n)/.test(text) && !(text.includes("\r\n") && /(^|[^\r])\n/.test(text));
 
-/** Whether a save can replace it: a regular file with one name (replacing would cut a hard link), that can be written. */
+/**
+ * Whether a save can replace it: a regular file with one name (replacing would cut a hard link), that can be written,
+ * in a folder that can be (the save writes beside it, then renames).
+ */
 async function replaceable(real: string): Promise<boolean> {
     try {
         const s = await lstat(real);
         if (!s.isFile() || s.nlink !== 1) return false;
         await access(real, constants.W_OK);
+        await access(dirname(real), constants.W_OK);
         return true;
     } catch {
         return false;

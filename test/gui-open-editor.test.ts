@@ -308,6 +308,9 @@ describe("fs.open before a session", () => {
         await rejects(ask("fs.open", { cwd: home, path: "leak.txt", editor: "vscode" }), "outside");
         await rejects(ask("fs.open", { cwd: home, path: join(extra, "notes.md"), editor: "vscode" }), "outside");
         await rejects(ask("fs.open", { cwd: extra, path: "notes.md", editor: "vscode" }), "not_open");
+        // A name ending in a space would be trimmed to its neighbour's.
+        writeFileSync(join(home, "notes.md "), "x");
+        await rejects(ask("fs.open", { cwd: home, path: "notes.md ", editor: "vscode" }), "invalid");
         expect(launched).toHaveLength(1);
         // No workspace was made for it: Home opens none.
         expect(engine.workspaces.has(home)).toBe(false);

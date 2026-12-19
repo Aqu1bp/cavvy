@@ -342,9 +342,15 @@ describe("Files panel", () => {
         expect(await offered("lone-cr.txt", "a\nprogress\r50%\n")).toBe(false);
         // What the save refuses isn't offered: a file with two names, and one that can't be written.
         expect(await offered("linked.txt", "a\n", (path) => linkSync(path, join(repo, "linked-too.txt")))).toBe(false);
-        expect(await offered("read-only.txt", "a\n", (path) => chmodSync(path, 0o444))).toBe(process.getuid?.() === 0);
+        const root = process.getuid?.() === 0;
+        expect(await offered("read-only.txt", "a\n", (path) => chmodSync(path, 0o444))).toBe(root);
+        // The save writes beside the file, then renames: the folder has to take a new file too.
+        mkdirSync(join(repo, "locked"));
+        expect(await offered("locked/a.txt", "a\n", () => chmodSync(join(repo, "locked"), 0o555))).toBe(root);
+        chmodSync(join(repo, "locked"), 0o755);
         // A link inside the project is its target: offered, and the save writes the target.
-        expect(await offered("readme-link.md", "# Demo\n", () => undefined)).toBe(true);
+        symlinkSync(join(repo, "lf.txt"), join(repo, "lf-link.txt"));
+        expect(await call("fs.document", { ...target, path: "lf-link.txt" })).toHaveProperty("version");
     });
 
     test("a name that starts with a space opens and saves; one that ends with it never opens its neighbour", async () => {
