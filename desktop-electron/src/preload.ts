@@ -188,6 +188,8 @@ contextBridge.exposeInMainWorld("cavvyDesktop", {
     },
     /** The page has the question ("asked", at once), then its answer, or "unable": it couldn't put it up. */
     quitReply: (id: number, answer: "asked" | "quit" | "cancel" | "unable") => ipcRenderer.send("quit_reply", id, answer),
+    /** How many files have unsaved edits in the Files tab: quitting asks first while any do (main.ts decideQuit). */
+    fileEdits: (n: number) => ipcRenderer.send("file_edits", n),
     browserShown: (keys: string[]) => ipcRenderer.send("browser_shown", keys),
     browserBack: (seen: number) => ipcRenderer.send("browser_back", seen),
     browserSized: (key: string, size: { width: number; height: number; scale: number }) => ipcRenderer.send("browser_sized", key, size),

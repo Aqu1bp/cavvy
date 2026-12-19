@@ -28,7 +28,7 @@ import { RpcError } from "./rpc-error";
 export { RpcError };
 import { randomUUID } from "crypto";
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "fs";
-import { lstat } from "fs/promises";
+import { lstat, readdir, realpath, stat } from "fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { homedir, hostname, userInfo } from "os";
 import { APP_TITLE, APP_VERSION, cavvyHome, paths } from "../config/paths";
@@ -172,7 +172,7 @@ import { Alarm, checkSnoozeUntil, dueWakes, forget, nextWake, woken, type Snooze
 import { WorkingIndex } from "./working";
 import { keepAwake } from "../agent/keep-awake";
 import { searchProject } from "./project-search";
-import { readProjectFile } from "./file-view";
+import { readProjectFile, saveProjectFile } from "./file-view";
 import { thumbOf } from "./tool-images";
 
 export interface EngineOptions {
@@ -303,6 +303,8 @@ async function lentTitle(title: string): Promise<string> {
 const GUEST_IDLE_MS = 30 * 60_000;
 
 export interface EngineClient {
+    /** The project this window inspected on Home, before opening a session. */
+    homeProject?: string;
     send(ev: ServerEvent): void;
     /** Sessions this client has open. */
     subs: Set<string>;
@@ -4428,7 +4430,7 @@ export class Engine {
         return { cwd: ws.cwd, roots: [ws.cwd, ...extra.map((d) => expandPath(d, ws.cwd))] };
     }
 
-    private async openInEditor(p: Record<string, any>): Promise<{ editor: string }> {
+    private async openInEditor(p: Record<string, any>, client?: EngineClient): Promise<{ editor: string }> {
         // A server has no screen to open one on, and the editor chosen in Settings is the user's own computer's.
         if (this.o.away) throw new RpcError("Editors can't open a server's files yet.", "unsupported");
         const id = optStr(p.editor) ?? this.guiSettings().editor;
@@ -4442,7 +4444,9 @@ export class Engine {
         const line = position(p.line, "line", MAX_LINE);
         const col = position(p.col, "col", MAX_COL);
         const folder = p.folder === true;
-        let { cwd, roots } = this.openScope(p);
+        // Before a session, the Files tab's project (fs.document's scope) is open enough: Home makes no workspace.
+        const home = p.sessionId === undefined && typeof p.cwd === "string" && resolve(p.cwd) === client?.homeProject ? client.homeProject : undefined;
+        let { cwd, roots } = home !== undefined && !this.workspaces.has(home) ? { cwd: home, roots: [home] } : this.openScope(p);
         // A file a Git listing showed redacted: the server knows where it is; it's confined as any path is.
         let target: string;
         if (p.gitToken !== undefined) {
@@ -4455,7 +4459,17 @@ export class Engine {
                 const w = await sessionWorktree(rt.ws.cwd, where.root).catch(() => undefined);
                 if (w && !w.current && w.real === where.root) ({ cwd, roots } = { cwd: w.real, roots: [w.real] });
             }
-        } else target = str(p.path, "path");
+        } else {
+            target = str(p.path, "path");
+            // Space at a name's end is trimmed further down (expandPath), which would open its neighbour: "a " would
+            // open "a". Where a file is named exactly so (the Files tab's), it's the one meant: space at the start
+            // survives once the path is whole, and one that ends in it isn't opened.
+            const loose = target.trim();
+            if (loose !== target && !isAbsolute(loose) && !loose.startsWith("~") && existsSync(resolve(cwd, target))) {
+                if (target !== target.trimEnd()) throw new RpcError("Invalid project path.", "invalid");
+                target = resolve(cwd, target);
+            }
+        }
         const named = p.gitToken !== undefined ? "That file" : p.path;
         let t: ReturnType<typeof confinePath>;
         try {
@@ -5898,8 +5912,11 @@ export class Engine {
                 if (project.server !== undefined) this.lentChanged(rt);
                 return { state: rt.browser.state(), ...(project.server !== undefined ? { id: rt.id } : {}) };
             }
-            case "projects.inspect":
-                return this.inspectProject(str(p.path, "path"), true);
+            case "projects.inspect": {
+                const info = this.inspectProject(str(p.path, "path"), true);
+                if (p.home === true) client.homeProject = info.exists ? info.path : undefined;
+                return info;
+            }
             case "git.sync": {
                 const cwd = this.gitFolder(p.cwd);
                 const info = await gitSyncInfo(cwd);
@@ -5986,7 +6003,9 @@ export class Engine {
                 const cwd = resolve(str(p.cwd, "cwd"));
                 const query = str(p.query ?? "", "query");
                 const ws = this.workspaces.get(cwd);
-                if (ws) return await ws.files.searchSoon(query, 12);
+                // The composer's @ shows a dozen; the Files tab's filter and Go to file ask for more.
+                const limit = Math.min(Math.max(Math.floor(Number(p.limit)) || 12, 1), 200);
+                if (ws) return await ws.files.searchSoon(query, limit);
                 // Home, before a session opens there: the folder's file names (listed, as for a session, nothing read).
                 if (!isDir(cwd) || [...this.removing].some((dir) => within(dir)(cwd))) return [];
                 const index = this.homeFiles.get(cwd) ?? new FileIndex(cwd);
@@ -5997,8 +6016,10 @@ export class Engine {
                     this.homeFiles.delete(old);
                     dropped.dispose();
                 }
-                return await index.searchSoon(query, 12);
+                return await index.searchSoon(query, limit);
             }
+            case "fs.children":
+                return await projectChildren(str(p.cwd, "cwd"), str(p.dir, "dir"));
             case "fs.dirs":
                 return listDirs(str(p.path, "path"));
             case "fs.mkdir":
@@ -6006,7 +6027,7 @@ export class Engine {
             case "editors.list":
                 return this.editorsList();
             case "fs.open":
-                return this.openInEditor(p);
+                return this.openInEditor(p, client);
             case "fs.exists":
                 return this.pathsExist(p);
             case "fs.image":
@@ -6019,6 +6040,24 @@ export class Engine {
                 this.fileSearches.get(client)?.abort();
                 this.fileSearches.delete(client);
                 return null;
+            case "fs.document":
+            case "fs.save": {
+                const cwd = resolve(str(p.cwd, "cwd"));
+                const root = p.sessionId === undefined ? client.homeProject : this.openScope(p).cwd;
+                if (cwd !== root) throw new RpcError("Reopen this project to access its files.", "not_open");
+                const path = str(p.path, "path");
+                // Space at its end would be trimmed away (expandPath), naming another file: "a " would open "a".
+                if (isAbsolute(path) || path !== path.trimEnd()) throw new RpcError("Invalid project path.", "invalid");
+                const abs = resolve(cwd, path);
+                if (!isInside(abs, cwd)) throw new RpcError("Choose a file in this project.", "outside");
+                if (method === "fs.document") {
+                    const file = await readProjectFile(abs, cwd, [cwd], true);
+                    // Read again by a viewer that holds it: only said to be the same, not sent.
+                    return typeof p.have === "string" && "rev" in file && file.rev === p.have ? { kind: "same" } : file;
+                }
+                await saveProjectFile(abs, cwd, str(p.version, "version"), str(p.text, "text"));
+                return null;
+            }
             case "fs.read": {
                 const { cwd, roots } = this.openScope(p);
                 return readProjectFile(checkPathInput(p.path), cwd, roots);
@@ -6199,6 +6238,38 @@ function isDir(p: string): boolean {
         return statSync(p).isDirectory();
     } catch {
         return false;
+    }
+}
+
+/** Browse one level, including empty folders that the recursive mention index doesn't have. */
+async function projectChildren(cwd: string, dir: string): Promise<string[]> {
+    try {
+        const root = await realpath(cwd);
+        const path = await realpath(resolve(root, dir));
+        if (!isInside(path, root)) throw new RpcError("Choose a folder in this project.");
+        const folders: string[] = [];
+        const files: string[] = [];
+        for (const entry of await readdir(path, { withFileTypes: true })) {
+            let kind: Pick<typeof entry, "isDirectory" | "isFile"> = entry;
+            if (entry.isSymbolicLink()) {
+                try {
+                    const target = await realpath(join(path, entry.name));
+                    if (!isInside(target, root)) continue;
+                    kind = await stat(target);
+                } catch {
+                    continue; // A broken link doesn't hide the rest of the folder.
+                }
+            }
+            if (kind.isDirectory()) folders.push(entry.name + "/");
+            else if (kind.isFile()) files.push(entry.name);
+        }
+        // Put ordinary folders before dot folders so .git isn't the default selection.
+        const byName = (a: string, b: string) => Number(a.startsWith(".")) - Number(b.startsWith(".")) || a.localeCompare(b);
+        const prefix = dir && !dir.endsWith("/") ? dir + "/" : dir;
+        return [...folders.sort(byName), ...files.sort(byName)].map((name) => prefix + name);
+    } catch (e) {
+        if (e instanceof RpcError) throw e;
+        throw new RpcError("Couldn’t open this folder.");
     }
 }
 

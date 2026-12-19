@@ -13,7 +13,7 @@ import { pathToFileURL } from "node:url";
 import { BrowserHost } from "./browser-host";
 import { mark, startMetrics } from "./metrics";
 import { consoleProblem, problem, problemsReady, record as recordProblem, watchProblems, windowProblem } from "./problems";
-import { askInPage, type PageAsk, type QuitQuestion } from "./quit-ask";
+import { askInPage, quitQuestion, type PageAsk, type QuitQuestion } from "./quit-ask";
 import { MIN_SIZE, restorable, type WindowState } from "./window-state";
 
 // The app's folder (desktop-electron, or the packaged app's archive), not __dirname: the bundler fixes that to the
@@ -512,6 +512,9 @@ function bridge() {
     ipcMain.handle("sidecar_info", (e) => (fromGui(e) ? sidecarInfo() : Promise.reject(new Error("refused"))));
     ipcMain.on("window_ready", (e) => fromGui(e) && showWindow());
     ipcMain.on("problem", (e, p: unknown) => fromGui(e) && windowProblem(p));
+    ipcMain.on("file_edits", (e, n: unknown) => {
+        if (fromGui(e)) fileEdits = typeof n === "number" && n > 0 ? n : 0;
+    });
     ipcMain.on("problems_watched", (e) => {
         if (fromGui(e)) pageTellsProblems = true;
     });
@@ -597,6 +600,12 @@ function bridge() {
 
 /** The quit being decided (its cost being read, or a question up): a second quit gets its answer. */
 let asking: Promise<boolean> | undefined;
+/**
+ * Files with unsaved edits in the window's Files tab, as its page last said (preload.ts fileEdits). Kept while the
+ * window loads again: the edits come over the reload (gui/src/state/file-panel.ts), and the page that comes says how
+ * many once it has them.
+ */
+let fileEdits = 0;
 
 /**
  * Quits, closing the sessions first; asked first only when work would be lost: a session whose latest work couldn't
@@ -617,13 +626,7 @@ function confirmQuit(forUpdate = false): Promise<boolean> {
 }
 
 async function decideQuit(forUpdate: boolean): Promise<boolean> {
-    const { unsaved, working } = await quitCost();
-    const question: QuitQuestion | undefined =
-        unsaved > 0
-            ? { title: "Quit without saving?", detail: unsaved === 1 ? "A session's latest work couldn't be saved." : `${unsaved} sessions' latest work couldn't be saved.` }
-            : working > 0 && !quitAsked && !forUpdate
-              ? { title: working === 1 ? "Quit while a session is working?" : `Quit while ${working} sessions are working?`, detail: working === 1 ? "It stops where it is." : "They stop where they are." }
-              : undefined;
+    const question = quitQuestion({ ...(await quitCost()), edits: fileEdits, asked: quitAsked, forUpdate });
     if (question && !(await askToQuit(question))) {
         // Its last window closed to quit: it comes back, so the work can still be saved, or watched (shown once its
         // page is ready, as at launch).

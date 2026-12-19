@@ -2,7 +2,7 @@ import "../styles/panel-picker.css";
 import { FileDiff, Folder, GalleryVerticalEnd, Globe, SquareTerminal } from "lucide-solid";
 import { shortcutHint } from "../state/keybindings";
 
-export default function PanelPicker(p: { files: () => void; show: (id: "browser" | "changes" | "tasks" | "terminal") => void }) {
+export default function PanelPicker(p: { show: (id: "files" | "browser" | "changes" | "tasks" | "terminal") => void }) {
     return (
         <div class="panel-choices insp-body" role="group" aria-label="Open a tab">
             <button onClick={() => p.show("changes")}>
@@ -11,8 +11,8 @@ export default function PanelPicker(p: { files: () => void; show: (id: "browser"
             <button onClick={() => p.show("browser")}>
                 <Globe size={15} /> Browser
             </button>
-            <button onClick={p.files}>
-                <Folder size={15} /> Files <kbd>{shortcutHint("app:goToFile")}</kbd>
+            <button onClick={() => p.show("files")}>
+                <Folder size={15} /> Files
             </button>
             <button onClick={() => p.show("tasks")}>
                 <GalleryVerticalEnd size={15} /> Background tasks

@@ -20,7 +20,7 @@ export const dirOf = (path: string) => (path.includes("/") ? path.slice(0, path.
 export const nameOf = (path: string) => path.split("/").pop() ?? path;
 
 /** The side panel's tabs. */
-export type InspectorPane = "changes" | "tasks" | "terminal" | "browser" | "simulator" | "sidechat";
+export type InspectorPane = "files" | "changes" | "tasks" | "terminal" | "browser" | "simulator" | "sidechat";
 
 /** A tab's accessible name: its label and what its marks say ("Background tasks, 4 running"), shown or not. */
 export function tabName(label: string, ...marks: (string | false | undefined)[]): string {

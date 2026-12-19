@@ -60,7 +60,9 @@ A change that makes a reply, a turn or startup cost more has to say so and why. 
 - `test/perf-gui.test.ts` runs the built GUI in Chrome: how often the conversation glides while a reply streams, and that once it's done nothing is laid out, restyled or left animating.
 - These guards are the owner's. Never raise a budget, loosen a check, or skip, delete or retry a performance test to get CI green: make the change cheaper, or stop and say what it costs and why. `.github/CODEOWNERS` asks for the owner's review on any change to them.
 
-For a change to what runs while a session streams or waits, put a `Perf:` line in the PR with before and after from `bun run perf:bench --app <new>/Cavvy.app --compare <old>/Cavvy.app` on a quiet Mac. Use its instruction counts: CPU% moves with which cores macOS picks, and WindowServer's share includes every other app. `desktop-electron/bench-real.ts` does the same with real models.
+Run `bun run perf:bench --app <new>/Cavvy.app --compare <old>/Cavvy.app` only when it can show the change: work added or changed in what every session runs while it streams, waits or sits idle, at startup, or in something the bench does (`desktop-electron/bench-ux.ts` lists its interactions). Then put a `Perf:` line in the PR with before and after, from a quiet Mac. Use its instruction counts: CPU% moves with which cores macOS picks, and WindowServer's share includes every other app. `desktop-electron/bench-real.ts` does the same with real models.
+
+Skip it for work that runs only while something the person opened is in front (a tab, a dialog, a menu) and the bench never opens. Check in the code that nothing of it runs while that's closed, and say in the PR what runs, how often, and that the bench wasn't run. The guards above still apply.
 
 Before a release, run the same `perf:bench` for the new build against the last release, on a quiet Mac. A phase more than 10% worse, in instructions or WindowServer's share, holds the release until it's fixed or explained.
 

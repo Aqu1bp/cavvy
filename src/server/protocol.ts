@@ -2202,10 +2202,11 @@ export interface ProjectSearchResult {
 /**
  * A file of the session's, for the file viewer. `path`: absolute, as named; `rel`: from the session's folder. Text
  * comes whole up to a cap (`large` past it), an image as its bytes, anything else that isn't text as `binary`.
+ * `version`: what a save of it names (fs.save); `rev`: what asking for it again names (fs.document's `have`).
  */
 export type FileContent = { path: string; rel: string; size: number } & (
-    | { kind: "text"; text: string }
-    | { kind: "image"; mediaType: string; data: string }
+    | { kind: "text"; text: string; version?: string; rev?: string }
+    | { kind: "image"; mediaType: string; data: string; rev?: string }
     | { kind: "binary" }
     | { kind: "large" }
 );
@@ -3114,7 +3115,7 @@ export interface Methods {
      * addresses and tab). Null when it had none. `id`: the session here that lends its browser, for a server's.
      */
     "projects.browserMove": { params: { sessionId: string; title?: string }; result: { state: BrowserState; id?: string } | null };
-    "projects.inspect": { params: { path: string }; result: ProjectInfo };
+    "projects.inspect": { params: { path: string; home?: boolean }; result: ProjectInfo };
     "projects.worktrees": { params: { path: string }; result: WorktreeInfo[] };
     /** `git worktree add -b`, with the repository's hooks off. */
     "projects.createWorktree": { params: CreateWorktreeParams; result: CreateWorktreeResult };
@@ -3131,7 +3132,10 @@ export interface Methods {
     "runs.start": { params: StartRunParams; result: { runId: string; results: RunResult[] } };
     "projects.trust": { params: { path: string; trust: boolean }; result: ProjectInfo };
     "projects.forget": { params: { path: string }; result: null };
-    "fs.mentions": { params: { cwd: string; query: string }; result: string[] };
+    /** `limit`: how many at most (12 unless given, 200 at most). */
+    "fs.mentions": { params: { cwd: string; query: string; limit?: number }; result: string[] };
+    /** Direct children for Add to chat, relative to the project. Folders end in /. */
+    "fs.children": { params: { cwd: string; dir: string }; result: string[] };
     "fs.dirs": { params: { path: string }; result: { path: string; parent?: string; dirs: string[] } };
     /** A new, empty folder `name` in the folder `path` (Open a project folder's New folder): its absolute path. */
     "fs.mkdir": { params: { path: string; name: string }; result: { path: string } };
@@ -3157,6 +3161,10 @@ export interface Methods {
     "fs.search": { params: { sessionId?: string; cwd?: string; query: string; caseSensitive?: boolean; wholeWord?: boolean; regex?: boolean }; result: ProjectSearchResult };
     /** Stop this window's search under way, if any (`sessionId`: the session it was for, so it goes to that session's machine). */
     "fs.searchCancel": { params: { sessionId?: string }; result: null };
+    /** The Files tab works in the inspected project before a session, or the session's own folder. */
+    /** `have`: the `rev` of the copy the asker holds. While the file is that still, the answer is "same" without it. */
+    "fs.document": { params: { cwd: string; sessionId?: string; path: string; have?: string }; result: FileContent | { kind: "same" } };
+    "fs.save": { params: { cwd: string; sessionId?: string; path: string; version: string; text: string }; result: null };
     /** A file inside the session's folders, for the file viewer: refused ("outside") past them, links followed included. */
     "fs.read": { params: { sessionId?: string; cwd?: string; path: string }; result: FileContent };
     /** Uses the cwd's default provider unless given; an optional command name is checked before creating a session. */
