@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 
 const { withLine, mentionOf } = await import("../gui/src/lib/file-view");
-const { CARRIED, carry, filePanel, inProject, keyOf, openPanelFile, restore, unsaved, unsavedCount } = await import("../gui/src/state/file-panel");
+const { afterFailure, CARRIED, carry, filePanel, inProject, keyOf, openPanelFile, restore, sameList, unsaved, unsavedCount } = await import("../gui/src/state/file-panel");
 const { agentFocus, inspectorPane, review, setAgentFocus, setInspectorPane, setReview } = await import("../gui/src/state/ui");
 const { RpcError } = await import("../gui/src/lib/rpc");
 
@@ -161,5 +161,32 @@ describe("a project's files before a session", () => {
         expect(calls).toEqual(["projects.inspect"]);
         await expect(inProject(link, "/p", "session-1", async () => { throw notOpen(); })).rejects.toThrow("Reopen");
         expect(calls).toHaveLength(1);
+    });
+});
+
+describe("a file or a folder read again", () => {
+    const failed = (error: string) => ({ error });
+
+    test("with the connection down, what was read last stays; any other failure is shown", () => {
+        const held = { text: "as it was" };
+        const down = new RpcError("Not connected", "disconnected");
+        expect(afterFailure<object>(held, down, failed)).toBe(held);
+        // Back, but the session isn't open over the new connection yet.
+        expect(afterFailure<object>(held, new RpcError("That session isn't open", "not_open"), failed)).toBe(held);
+        // Nothing was read before: there's only the failure to show.
+        expect(afterFailure<object>(undefined, down, failed)).toEqual({ error: "Not connected" });
+        // The machine answered: the file is gone, and that's what's shown.
+        expect(afterFailure<object>(held, new RpcError("a.txt doesn't exist", "not_found"), failed)).toEqual({ error: "a.txt doesn't exist" });
+        expect(afterFailure<object>(held, new Error("boom"), failed)).toEqual({ error: "boom" });
+        expect(afterFailure<object>(held, "odd", failed)).toEqual({ error: "odd" });
+    });
+
+    test("a list with the same names in the same order is the same list", () => {
+        expect(sameList(["a/", "b.txt"], ["a/", "b.txt"])).toBe(true);
+        expect(sameList([], [])).toBe(true);
+        expect(sameList(["a/", "b.txt"], ["a/", "b.txt", "c.txt"])).toBe(false);
+        expect(sameList(["a/", "b.txt"], ["b.txt", "a/"])).toBe(false);
+        expect(sameList(["a/"], ["b/"])).toBe(false);
+        expect(sameList(undefined, [])).toBe(false);
     });
 });

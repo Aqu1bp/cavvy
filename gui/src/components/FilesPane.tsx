@@ -5,9 +5,9 @@
 import { batch, createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
 import type { FileContent } from "@shared/protocol";
 import { AtSign, ChevronDown, ChevronRight, Copy, File, Folder, Hash, ListTree, Pencil, RefreshCw, Search, SquareArrowOutUpRight, X } from "lucide-solid";
-import { app, rpcFor, toast, type SessionHandle } from "../state/app";
-import { filePanel, inProject, openOutside, projectKey, unsaved } from "../state/file-panel";
-import { changedOutside, refreshGitChanges } from "../state/changes";
+import { app, connFor, rpcFor, toast, type SessionHandle } from "../state/app";
+import { afterFailure, filePanel, inProject, openOutside, projectKey, sameList, unsaved } from "../state/file-panel";
+import { changedOutside, refreshGitChanges, sessionReadReady } from "../state/changes";
 import { addToChat } from "../lib/file-view";
 import { copyText, isMod, mod } from "../lib/platform";
 import { dirOf, nameOf } from "../lib/inspector";
@@ -17,7 +17,6 @@ import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { Segmented, Spinner } from "./ui/bits";
 import "../styles/files-pane.css";
 
-const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 /** Matches a filter asks for (the server gives 200 at most). */
 const MATCHES = 200;
 
@@ -25,8 +24,10 @@ export default function FilesPane(p: { handle?: SessionHandle }) {
     const cwd = () => p.handle?.view.state.cwd ?? app.homeCwd;
     const key = () => cwd() && projectKey(cwd()!, p.handle?.id);
     // What may have changed the files: a session's edits and its turns (its side chat's too), and what's done outside
-    // the app (state/changes.ts, as the Changes tab follows them).
+    // the app (state/changes.ts, as the Changes tab follows them). Nothing while they can't be read (the connection
+    // is down, or the session isn't open over it yet): they're read once they can be.
     const changed = () => {
+        if (!(p.handle ? sessionReadReady(p.handle) : connFor(undefined) === "open")) return undefined;
         const s = p.handle?.view.state;
         return `${s?.filesChanged} ${s?.edits} ${s?.busy} ${s?.sideChat?.status} ${changedOutside()}`;
     };
@@ -37,7 +38,7 @@ export default function FilesPane(p: { handle?: SessionHandle }) {
     );
 }
 
-function ProjectFiles(p: { project: string; cwd: string; id?: string; changed: string }) {
+function ProjectFiles(p: { project: string; cwd: string; id?: string; changed?: string }) {
     const { target, select, drafts, update, expanded, setExpanded } = filePanel(p.project);
     const link = rpcFor(p.id);
     const scope = { cwd: p.cwd, sessionId: p.id };
@@ -50,7 +51,7 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string; changed: s
     const [filter, setFilter] = createSignal("");
     const [discard, setDiscard] = createSignal<string>();
     // Read again as the files change. What's shown stays up meanwhile (`listed`, `loaded`): nothing blinks.
-    createEffect(on(() => p.changed, () => setReload((n) => n + 1), { defer: true }));
+    createEffect(on(() => p.changed, (now) => now !== undefined && setReload((n) => n + 1), { defer: true }));
     createEffect(on(query, (q) => {
         const timer = setTimeout(() => setFilter(q.trim()), q ? 100 : 0);
         onCleanup(() => clearTimeout(timer));
@@ -76,11 +77,9 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string; changed: s
             try {
                 const paths = q ? await link.call("fs.mentions", { cwd: p.cwd, query: q, limit: MATCHES })
                     : await link.call("fs.children", { cwd: p.cwd, dir: b.dir });
-                // Read again and nothing changed: the same list, so no row is drawn again.
-                const same = value && !value.error && value.q === q && value.paths.length === paths.length && value.paths.every((path, i) => path === paths[i]);
-                return same ? value : { q, paths };
+                return value && !value.error && value.q === q && sameList(value.paths, paths) ? value : { q, paths };
             } catch (e) {
-                return { q, paths: [], error: message(e) };
+                return afterFailure(value?.q === q ? value : undefined, e, (error) => ({ q, paths: [], error }));
             }
         });
         // The last list read for what's asked: it stays while it's read again, and another filter's isn't shown.
@@ -141,7 +140,7 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string; changed: s
             const got = await inProject(link, p.cwd, p.id, () => link.call("fs.document", { ...scope, path, ...(have && { have }) }));
             return got.kind === "same" ? value! : { path, content: got };
         } catch (e) {
-            return { path, error: message(e) };
+            return afterFailure(value?.path === path ? value : undefined, e, (error) => ({ path, error }));
         }
     });
     // The last read of the file that's open: it stays while it's read again, and another file's isn't shown as this one.
@@ -207,7 +206,7 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string; changed: s
         try {
             await inProject(link, p.cwd, p.id, () => link.call("fs.save", { ...scope, path: name, version: d.version, text: d.text }));
         } catch (e) {
-            update(name, { ...d, error: message(e) });
+            update(name, { ...d, error: e instanceof Error ? e.message : String(e) });
             return;
         }
         batch(() => {
@@ -219,7 +218,7 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string; changed: s
             });
             update(name);
         });
-        if (name === path()) void refetch();
+        // Every view of the folder reads again, this tab among them (`changed`).
         refreshGitChanges();
         toast("File saved", "success");
     };

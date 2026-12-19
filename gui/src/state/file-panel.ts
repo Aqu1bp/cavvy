@@ -32,6 +32,21 @@ export async function inProject<T>(link: Pick<Rpc, "call">, cwd: string, id: str
     }
 }
 
+/**
+ * What a read that failed leaves in the Files tab. With no answer about the file (the connection was down, or the
+ * session isn't open over it yet) nothing is known: `held`, the last read of the same thing, stays on screen. Any
+ * other failure is the answer.
+ */
+export function afterFailure<T>(held: T | undefined, e: unknown, failed: (message: string) => T): T {
+    if (held !== undefined && e instanceof RpcError && (e.code === "disconnected" || e.code === "not_open")) return held;
+    return failed(e instanceof Error ? e.message : String(e));
+}
+
+/** A folder listed again: the list held when it names the same entries, so no row is drawn again. */
+export function sameList(held: string[] | undefined, paths: string[]): boolean {
+    return held !== undefined && held.length === paths.length && held.every((path, i) => path === paths[i]);
+}
+
 /** In your editor: a session's file through the session, a project's before one through Home's connection. */
 export function openOutside(cwd: string, id: string | undefined, path: string, line?: number) {
     if (id !== undefined) return openInEditor(path, line, { sessionId: id });

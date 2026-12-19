@@ -4,7 +4,7 @@
 // of run.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
@@ -115,6 +115,18 @@ describe("fs.open", () => {
         launched.length = 0;
         await call("fs.open", { sessionId: id, path: join(extra, "notes.md") });
         expect(launched).toEqual([[join(bin, "code"), "--", join(extra, "notes.md")]]);
+    });
+
+    test("a name with space at an end never opens its neighbour", async () => {
+        launched.length = 0;
+        writeFileSync(join(cwd, " package.json"), "{}");
+        writeFileSync(join(cwd, "package.json "), "{}");
+        await call("fs.open", { sessionId: id, path: " package.json" });
+        expect(launched).toEqual([[join(bin, "code"), "--", join(cwd, " package.json")]]);
+        await rejects(call("fs.open", { sessionId: id, path: "package.json " }), "invalid");
+        expect(launched).toHaveLength(1);
+        rmSync(join(cwd, " package.json"));
+        rmSync(join(cwd, "package.json "));
     });
 
     test("refused: outside the roots, through a symlink, option-like, odd lines, unknown editors, missing files", async () => {
@@ -312,6 +324,14 @@ describe("fs.open before a session", () => {
         writeFileSync(join(home, "notes.md "), "x");
         await rejects(ask("fs.open", { cwd: home, path: "notes.md ", editor: "vscode" }), "invalid");
         expect(launched).toHaveLength(1);
+        // One starting with a space is the file opened, not its neighbour.
+        writeFileSync(join(home, " notes.md"), "x");
+        await ask("fs.open", { cwd: home, path: " notes.md", editor: "vscode" });
+        expect(launched.at(-1)?.at(-1)).toBe(join(home, " notes.md"));
+        // Space around a name no file has is only untidy input, as ever.
+        await ask("fs.open", { cwd: home, path: "  notes.md  ", editor: "vscode" });
+        expect(launched.at(-1)?.at(-1)).toBe(join(home, "notes.md"));
+        expect(launched).toHaveLength(3);
         // No workspace was made for it: Home opens none.
         expect(engine.workspaces.has(home)).toBe(false);
     });

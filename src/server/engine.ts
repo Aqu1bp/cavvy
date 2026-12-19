@@ -4446,8 +4446,6 @@ export class Engine {
         const folder = p.folder === true;
         // Before a session, the Files tab's project (fs.document's scope) is open enough: Home makes no workspace.
         const home = p.sessionId === undefined && typeof p.cwd === "string" && resolve(p.cwd) === client?.homeProject ? client.homeProject : undefined;
-        // As fs.document does there: space at a name's end would be trimmed away, and "a " would open "a".
-        if (home !== undefined && typeof p.path === "string" && p.path !== p.path.trimEnd()) throw new RpcError("Invalid project path.", "invalid");
         let { cwd, roots } = home !== undefined && !this.workspaces.has(home) ? { cwd: home, roots: [home] } : this.openScope(p);
         // A file a Git listing showed redacted: the server knows where it is; it's confined as any path is.
         let target: string;
@@ -4461,7 +4459,17 @@ export class Engine {
                 const w = await sessionWorktree(rt.ws.cwd, where.root).catch(() => undefined);
                 if (w && !w.current && w.real === where.root) ({ cwd, roots } = { cwd: w.real, roots: [w.real] });
             }
-        } else target = str(p.path, "path");
+        } else {
+            target = str(p.path, "path");
+            // Space at a name's end is trimmed further down (expandPath), which would open its neighbour: "a " would
+            // open "a". Where a file is named exactly so (the Files tab's), it's the one meant: space at the start
+            // survives once the path is whole, and one that ends in it isn't opened.
+            const loose = target.trim();
+            if (loose !== target && !isAbsolute(loose) && !loose.startsWith("~") && existsSync(resolve(cwd, target))) {
+                if (target !== target.trimEnd()) throw new RpcError("Invalid project path.", "invalid");
+                target = resolve(cwd, target);
+            }
+        }
         const named = p.gitToken !== undefined ? "That file" : p.path;
         let t: ReturnType<typeof confinePath>;
         try {

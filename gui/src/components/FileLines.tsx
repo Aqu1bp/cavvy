@@ -46,12 +46,25 @@ export function Lines(p: { text: string; path: string; line?: number; jump: numb
         setHlv((n) => n + 1);
         const lang = langOf(path);
         if (!lang) return;
+        let coloured = false;
+        let current = true;
         const stream = highlightLineStream(text, lang, (from, part) => {
+            coloured = true;
             for (let i = 0; i < part.length; i++) hl[from + i] = part[i];
             setHlv((n) => n + 1);
         });
-        stream.done.catch(() => undefined);
-        onCleanup(stream.cancel);
+        // None came (it's too long to colour now, or the highlighter failed): the kept ones go too, so the file is
+        // drawn one way throughout.
+        const none = () => {
+            if (!current || coloured) return;
+            hl = [];
+            setHlv((n) => n + 1);
+        };
+        stream.done.then(none, none);
+        onCleanup(() => {
+            current = false;
+            stream.cancel();
+        });
     }));
     const range = createMemo(() => {
         const n = lines().length;
