@@ -14,7 +14,10 @@ import type { FileContent } from "./protocol";
 /** The most text the viewer is sent: past it, it offers the editor. */
 export const MAX_VIEW_TEXT = 4 * 1024 * 1024;
 
-/** `path` (relative to `cwd`, or absolute) read for the viewer, if it's inside `roots` once links are followed. */
+/**
+ * `path` (relative to `cwd`, or absolute) read for the viewer, if it's inside `roots` once links are followed.
+ * `editable`: for the Files tab, which may save it (`version`) and reads it again as it changes (`rev`).
+ */
 export async function readProjectFile(path: string, cwd: string, roots: string[], editable = false): Promise<FileContent> {
     const t = confinePath(path, cwd, roots);
     if (t.dir) throw new RpcError(`${path} is a folder`, "invalid");
@@ -27,12 +30,14 @@ export async function readProjectFile(path: string, cwd: string, roots: string[]
     if (!r) throw new RpcError(`Can't read ${path}`, "invalid");
     if (!r.buf) return { ...named, size: r.size, kind: "large" };
     const mediaType = image ? sniffImage(r.buf) : undefined;
-    if (mediaType) return { ...named, size: r.size, kind: "image", mediaType, data: r.buf.toString("base64") };
+    if (mediaType) return { ...named, size: r.size, kind: "image", mediaType, data: r.buf.toString("base64"), ...(editable && { rev: revision(t.real, r.buf) }) };
     if (r.size > MAX_VIEW_TEXT) return { ...named, size: r.size, kind: "large" };
     if (looksBinary(r.buf)) return { ...named, size: r.size, kind: "binary" };
     const text = r.buf.toString("utf8");
-    const version = editable && roundTrips(text, r.buf) && (await replaceable(t.real)) ? revision(t.real, r.buf) : undefined;
-    return { ...named, size: r.size, kind: "text", ...(version && { version }), text: text.charCodeAt(0) === 0xfeff ? text.slice(1) : text };
+    const rev = editable ? revision(t.real, r.buf) : undefined;
+    const version = rev && roundTrips(text, r.buf) && (await replaceable(t.real)) ? rev : undefined;
+    // Whether it can be edited is part of what the viewer holds: a file made writable is sent again.
+    return { ...named, size: r.size, kind: "text", ...(version && { version }), ...(rev && { rev: version ? rev : `${rev}-` }), text: text.charCodeAt(0) === 0xfeff ? text.slice(1) : text };
 }
 
 const revision = (path: string, bytes: Buffer) => createHash("sha256").update(path).update("\0").update(bytes).digest("hex");

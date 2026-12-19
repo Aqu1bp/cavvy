@@ -2,11 +2,12 @@
 // diff reader's View file all come here). Code is drawn only where it's in view (FileLines), Markdown rendered or as
 // its text, images as images; a UTF-8 text file can be edited and saved.
 
-import { createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
+import { batch, createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
+import type { FileContent } from "@shared/protocol";
 import { AtSign, ChevronDown, ChevronRight, Copy, File, Folder, Hash, ListTree, Pencil, RefreshCw, Search, SquareArrowOutUpRight, X } from "lucide-solid";
 import { app, rpcFor, toast, type SessionHandle } from "../state/app";
 import { filePanel, inProject, openOutside, projectKey, unsaved } from "../state/file-panel";
-import { refreshGitChanges } from "../state/changes";
+import { changedOutside, refreshGitChanges } from "../state/changes";
 import { addToChat } from "../lib/file-view";
 import { copyText, isMod, mod } from "../lib/platform";
 import { dirOf, nameOf } from "../lib/inspector";
@@ -23,14 +24,20 @@ const MATCHES = 200;
 export default function FilesPane(p: { handle?: SessionHandle }) {
     const cwd = () => p.handle?.view.state.cwd ?? app.homeCwd;
     const key = () => cwd() && projectKey(cwd()!, p.handle?.id);
+    // What may have changed the files: a session's edits and its turns (its side chat's too), and what's done outside
+    // the app (state/changes.ts, as the Changes tab follows them).
+    const changed = () => {
+        const s = p.handle?.view.state;
+        return `${s?.filesChanged} ${s?.edits} ${s?.busy} ${s?.sideChat?.status} ${changedOutside()}`;
+    };
     return (
         <Show when={key()} keyed>
-            {(key) => <ProjectFiles project={key} cwd={cwd()!} id={p.handle?.id} />}
+            {(key) => <ProjectFiles project={key} cwd={cwd()!} id={p.handle?.id} changed={changed()} />}
         </Show>
     );
 }
 
-function ProjectFiles(p: { project: string; cwd: string; id?: string }) {
+function ProjectFiles(p: { project: string; cwd: string; id?: string; changed: string }) {
     const { target, select, drafts, update, expanded, setExpanded } = filePanel(p.project);
     const link = rpcFor(p.id);
     const scope = { cwd: p.cwd, sessionId: p.id };
@@ -42,6 +49,8 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string }) {
     let filterInput: HTMLInputElement | undefined;
     const [filter, setFilter] = createSignal("");
     const [discard, setDiscard] = createSignal<string>();
+    // Read again as the files change. What's shown stays up meanwhile (`listed`, `loaded`): nothing blinks.
+    createEffect(on(() => p.changed, () => setReload((n) => n + 1), { defer: true }));
     createEffect(on(query, (q) => {
         const timer = setTimeout(() => setFilter(q.trim()), q ? 100 : 0);
         onCleanup(() => clearTimeout(timer));
@@ -62,19 +71,28 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string }) {
     // A branch asks for its children only while expanded. Filtering searches across collapsed folders too.
     function Branch(b: { dir: string; depth: number }) {
         const [limit, setLimit] = createSignal(200);
-        const [entries] = createResource(() => ({ q: b.dir ? "" : filter(), refresh: reload() }), async ({ q }) => {
+        const asked = () => (b.dir ? "" : filter());
+        const [entries] = createResource(() => ({ q: asked(), refresh: reload() }), async ({ q }, { value }): Promise<{ q: string; paths: string[]; error?: string }> => {
             try {
                 const paths = q ? await link.call("fs.mentions", { cwd: p.cwd, query: q, limit: MATCHES })
                     : await link.call("fs.children", { cwd: p.cwd, dir: b.dir });
-                return { paths };
+                // Read again and nothing changed: the same list, so no row is drawn again.
+                const same = value && !value.error && value.q === q && value.paths.length === paths.length && value.paths.every((path, i) => path === paths[i]);
+                return same ? value : { q, paths };
             } catch (e) {
-                return { paths: [], error: message(e) };
+                return { q, paths: [], error: message(e) };
             }
         });
-        const note = () => entries.loading ? "Loading…" : entries()?.error ?? (filter() ? "No matches" : "Empty folder");
+        // The last list read for what's asked: it stays while it's read again, and another filter's isn't shown.
+        const listed = createMemo(() => {
+            if (entries.state !== "ready" && entries.state !== "refreshing") return undefined;
+            const last = entries.latest;
+            return last?.q === asked() ? last : undefined;
+        });
+        const note = () => !listed() ? "Loading…" : listed()!.error ?? (filter() ? "No matches" : "Empty folder");
         return (
             <div class="ft-branch" style={{ "--depth": b.depth }}>
-                <For each={entries.loading ? [] : entries()?.paths.slice(0, limit())} fallback={<div class="ft-note">{note()}</div>}>
+                <For each={listed()?.paths.slice(0, limit())} fallback={<div class="ft-note">{note()}</div>}>
                     {(entry) => {
                         const folder = entry.endsWith("/");
                         const name = nameOf(folder ? entry.slice(0, -1) : entry);
@@ -101,27 +119,38 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string }) {
                         </>;
                     }}
                 </For>
-                <Show when={(entries()?.paths.length ?? 0) > limit()}>
+                <Show when={(listed()?.paths.length ?? 0) > limit()}>
                     <button class="ft-entry" onClick={() => setLimit((n) => n + 200)}>Show more</button>
                 </Show>
-                <Show when={filter() && !entries.loading && entries()?.paths.length === MATCHES}>
+                <Show when={filter() && listed()?.paths.length === MATCHES}>
                     <div class="ft-note">First {MATCHES} matches</div>
                 </Show>
             </div>
         );
     }
 
-    const [file, { refetch }] = createResource(() => {
+    type Read = { path: string; content?: FileContent; error?: string };
+    const [file, { refetch, mutate }] = createResource(() => {
         const selected = path();
         return selected ? { path: selected, refresh: reload() } : undefined;
-    }, async ({ path }) => {
+    }, async ({ path }, { value }): Promise<Read> => {
         try {
-            return { content: await inProject(link, p.cwd, p.id, () => link.call("fs.document", { ...scope, path })) };
+            // Read again: the copy held is named, and comes back only if the file isn't that any more.
+            const held = value?.path === path ? value.content : undefined;
+            const have = held && "rev" in held ? held.rev : undefined;
+            const got = await inProject(link, p.cwd, p.id, () => link.call("fs.document", { ...scope, path, ...(have && { have }) }));
+            return got.kind === "same" ? value! : { path, content: got };
         } catch (e) {
-            return { error: message(e) };
+            return { path, error: message(e) };
         }
     });
-    const content = () => file.loading ? undefined : file()?.content;
+    // The last read of the file that's open: it stays while it's read again, and another file's isn't shown as this one.
+    const loaded = createMemo(() => {
+        if (file.state !== "ready" && file.state !== "refreshing") return undefined;
+        const last = file.latest;
+        return last?.path === path() ? last : undefined;
+    });
+    const content = () => loaded()?.content;
     const textFile = () => {
         const f = content();
         return f?.kind === "text" ? f : undefined;
@@ -181,7 +210,15 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string }) {
             update(name, { ...d, error: message(e) });
             return;
         }
-        update(name);
+        batch(() => {
+            // What was saved is the file now: shown at once, then read for its line endings and its next version.
+            mutate((f) => {
+                if (f?.path !== name || f.content?.kind !== "text") return f;
+                const { version: _version, rev: _rev, ...text } = f.content;
+                return { path: name, content: { ...text, text: d.text } };
+            });
+            update(name);
+        });
         if (name === path()) void refetch();
         refreshGitChanges();
         toast("File saved", "success");
@@ -276,8 +313,8 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string }) {
                                 </Show>
                             </>}
                         </Match>
-                        <Match when={file.loading}><div class="blank"><Spinner size={18} /></div></Match>
-                        <Match when={file()?.error}><div role="alert" class="blank">{file()?.error}</div></Match>
+                        <Match when={!loaded()}><div class="blank"><Spinner size={18} /></div></Match>
+                        <Match when={loaded()?.error}><div role="alert" class="blank">{loaded()?.error}</div></Match>
                         <Match when={markdown() && !raw() && textFile()}>
                             {(f) => <div class="fv-md"><Markdown text={f().text} sessionId={p.id} /></div>}
                         </Match>

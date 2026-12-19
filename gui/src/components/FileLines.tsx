@@ -36,9 +36,13 @@ export function Lines(p: { text: string; path: string; line?: number; jump: numb
     const [rowH, setRowH] = createSignal(20);
     // Highlighted a part at a time, the first screenful first; plain until each part comes.
     let hl: (string | undefined)[] = [];
+    let drawn: string[] = [];
     const [hlv, setHlv] = createSignal(0);
-    createEffect(on([() => p.text, () => p.path], ([text, path]) => {
-        hl = [];
+    createEffect(on([() => p.text, () => p.path], ([text, path], was) => {
+        // The same file read again (an edit landed): a line that's as it was keeps its colours until the new ones come.
+        const now = lines();
+        hl = was?.[1] === path ? hl.map((h, i) => (drawn[i] === now[i] ? h : undefined)) : [];
+        drawn = now;
         setHlv((n) => n + 1);
         const lang = langOf(path);
         if (!lang) return;

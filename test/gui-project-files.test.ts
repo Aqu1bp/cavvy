@@ -353,6 +353,29 @@ describe("Files panel", () => {
         expect(await call("fs.document", { ...target, path: "lf-link.txt" })).toHaveProperty("version");
     });
 
+    test("a file read again comes back only when it isn't the copy the viewer holds", async () => {
+        const target = { cwd: repo, sessionId: repoId, path: "again.txt" };
+        const path = join(repo, target.path);
+        writeFileSync(path, "one\n");
+        const first = await call<{ rev: string; text: string }>("fs.document", target);
+        expect(await call("fs.document", { ...target, have: first.rev })).toEqual({ kind: "same" });
+        // An agent's edit, the same size and all: the new text comes.
+        writeFileSync(path, "two\n");
+        const second = await call<{ rev: string; text: string }>("fs.document", { ...target, have: first.rev });
+        expect(second.text).toBe("two\n");
+        expect(second.rev).not.toBe(first.rev);
+        // Made read-only, its text is the same but Edit goes: that's sent too (root can always write).
+        chmodSync(path, 0o444);
+        const locked = await call<{ kind: string; version?: string }>("fs.document", { ...target, have: second.rev });
+        if (process.getuid?.() !== 0) expect(locked).toMatchObject({ kind: "text", text: "two\n" }), expect(locked.version).toBeUndefined();
+        chmodSync(path, 0o644);
+        // Another file's name for the copy, or none: the file.
+        expect(await call("fs.document", { ...target, path: "notes.txt", have: second.rev })).toHaveProperty("text");
+        const image = await call<{ rev: string }>("fs.document", { ...target, path: "dot.png" });
+        expect(await call("fs.document", { ...target, path: "dot.png", have: image.rev })).toEqual({ kind: "same" });
+        expect(await call("fs.document", { ...target, path: "blob.bin", have: "x" })).toMatchObject({ kind: "binary" });
+    });
+
     test("a name that starts with a space opens and saves; one that ends with it never opens its neighbour", async () => {
         const lead = { cwd: repo, sessionId: repoId, path: " lead" };
         writeFileSync(join(repo, " lead"), "x\n");

@@ -6042,7 +6042,11 @@ export class Engine {
                 if (isAbsolute(path) || path !== path.trimEnd()) throw new RpcError("Invalid project path.", "invalid");
                 const abs = resolve(cwd, path);
                 if (!isInside(abs, cwd)) throw new RpcError("Choose a file in this project.", "outside");
-                if (method === "fs.document") return readProjectFile(abs, cwd, [cwd], true);
+                if (method === "fs.document") {
+                    const file = await readProjectFile(abs, cwd, [cwd], true);
+                    // Read again by a viewer that holds it: only said to be the same, not sent.
+                    return typeof p.have === "string" && "rev" in file && file.rev === p.have ? { kind: "same" } : file;
+                }
                 await saveProjectFile(abs, cwd, str(p.version, "version"), str(p.text, "text"));
                 return null;
             }
