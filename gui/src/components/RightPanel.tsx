@@ -256,6 +256,13 @@ function PanelTabs(p: { handle?: SessionHandle; work?: PanelWork; reviewing?: bo
                     <PanelRight size={16} />
                 </button>
             </header>
+            {/* The same tools before and during a session. */}
+            <Show when={current() === "browser"}>
+                <div class="inspector-body insp-body br-body" role="tabpanel" aria-label="Browser">
+                    <div class="pane"><BrowserPane handle={p.handle} /></div>
+                </div>
+            </Show>
+            <Show when={current() === "files"}><FilesPane handle={p.handle} /></Show>
             <Show when={picking()}>
                 {/* The keyboard follows the pick to its tab; the terminal takes it itself. */}
                 <PanelPicker show={(id) => (show(id), id !== "terminal" && focusTab())} />
@@ -304,20 +311,12 @@ export function ProjectPanel() {
         <aside class="panel" aria-label="Project tools">
             <PanelTabs work={work} />
             <Switch>
-                <Match when={projectPane() === "files"}>
-                    <FilesPane />
-                </Match>
                 <Match when={projectPane() === "changes"}>
                     <ProjectChanges changes={changes()} retry={() => void refetch()} />
                 </Match>
                 <Match when={projectPane() === "tasks"}>
                     <div class="blank" role="tabpanel" aria-label="Background tasks">
                         <GalleryVerticalEnd size={22} /><p class="blank-title">No background tasks</p>
-                    </div>
-                </Match>
-                <Match when={projectPane() === "browser"}>
-                    <div class="inspector-body insp-body br-body" role="tabpanel" aria-label="Browser">
-                        <div class="pane"><BrowserPane /></div>
                     </div>
                 </Match>
             </Switch>
@@ -336,7 +335,7 @@ export function RightPanel(p: { handle: SessionHandle }) {
     const { agents, commands } = work;
     const title = () => {
         const id = inspectorPane();
-        return id !== "picker" && TITLES[id];
+        return (id === "tasks" || id === "simulator" || id === "sidechat") && TITLES[id];
     };
     createEffect(() => {
         if (inspectorPane() === "simulator" && simulatorState(p.handle.id)?.status === "unavailable") setInspectorPane("picker");
@@ -350,18 +349,12 @@ export function RightPanel(p: { handle: SessionHandle }) {
                 <div class="insp-loading" aria-busy="true" hidden />
             </Show>
             <PanelTabs handle={p.handle} work={work} />
-            <Show when={inspectorPane() === "files"}><FilesPane handle={p.handle} /></Show>
-            <Show when={title() && inspectorPane() !== "terminal" && inspectorPane() !== "files"}>
-                <div class="inspector-body insp-body" classList={{ "br-body": inspectorPane() === "browser" || inspectorPane() === "simulator" || inspectorPane() === "sidechat" }} role="tabpanel" aria-label={title() || undefined}>
+            <Show when={title()}>
+                <div class="inspector-body insp-body" classList={{ "br-body": inspectorPane() !== "tasks" }} role="tabpanel" aria-label={title() || undefined}>
                     {/* A pane is made when its tab is chosen: not when what's in it changes. */}
                     <Switch>
                         <Match when={inspectorPane() === "tasks"}>
                             <TasksPane handle={p.handle} agents={agents()} commands={commands()} />
-                        </Match>
-                        <Match when={inspectorPane() === "browser"}>
-                            <div class="pane">
-                                <BrowserPane handle={p.handle} />
-                            </div>
                         </Match>
                         <Match when={inspectorPane() === "sidechat"}>
                             <SideChatPane handle={p.handle} views={{ Transcript, Composer }} />
