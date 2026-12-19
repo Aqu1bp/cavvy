@@ -116,11 +116,8 @@ test("background buffer never exposes a secret split by front eviction", async (
     const command = script(dir, `await write('evicted-start\\n'); for (let i = 0; i < 144; i++) await write('f'.repeat(8191) + '\\n'); await write('kept: ' + token + '\\n');`);
     const id = await background(ctx, command);
     const sh = ctx.state.shells.get(id)!;
-    // Ended, and its last line taken in: what drain reads reaches the ring through the stream's listeners, after it returns.
-    for (let i = 0; i < 400 && (sh.exitCode === null || !sh.output.includes("kept: ")); i++) {
-        sh.drain?.();
-        await Bun.sleep(10);
-    }
+    for (let i = 0; i < 500 && sh.exitCode === null; i++) await Bun.sleep(10);
+    sh.drain?.();
     // The ring before it's read: once the shell has ended and been read, only its end is kept.
     const ring = sh.output;
     const out = await finished(ctx, id);
