@@ -963,6 +963,7 @@ test("a reply that's over reads as working while the run goes on", async () => {
     Object.assign(runtime, {
         model: { provider: "codex", id: "test" },
         agent: {
+            model: { provider: "codex", id: "test" },
             delegatedTasks: [],
             backgroundTasks: () => [],
             dispose: async () => {},
@@ -989,13 +990,19 @@ test("a reply that's over reads as working while the run goes on", async () => {
                 seen.push(activity());
                 await Bun.sleep(1_200);
                 seen.push(activity());
+                // An ACP agent files its reply so far as a whole one before a steer: the reply goes on.
+                event({ type: "text", text: "Still " });
+                (runtime as any).steerWith([{ text: "and this", mode: "steer" }], () => event(reply));
+                seen.push(activity());
+                await Bun.sleep(1_200);
+                seen.push(activity());
                 event({ type: "turn_end", reason: "done" });
                 return "done";
             },
         },
     });
     await runtime.startTurn("first");
-    expect(seen).toEqual(["Writing", "Working", "Working", "Writing", "Writing", "Writing"]);
+    expect(seen).toEqual(["Writing", "Working", "Working", "Writing", "Writing", "Writing", "Writing", "Writing"]);
     expect(activity()).toBeUndefined();
     await engine.stop();
 }, 20_000);

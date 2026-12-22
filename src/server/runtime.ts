@@ -4703,7 +4703,10 @@ export class Runtime {
         this.queueUpdated();
         const attachments = take.flatMap((q) => q.attachments ?? []);
         // What the agent CLI said before them goes first, so their prompt's place in the session is where it lands.
+        // An ACP one files its reply so far as a whole one to do that: the reply itself goes on.
+        const streaming = this.replyStreaming;
         record?.();
+        this.replyStreaming = streaming;
         const turn = this.drainedTurn(take.map((q) => q.text).filter((t) => t.trim()).join("\n\n"), attachments);
         if (id !== undefined) this.steeredTurns.set(id, turn.id);
         // Prepared as a sent prompt's are: the user hears what the model may not take (said in their turn).
