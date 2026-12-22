@@ -1,6 +1,6 @@
 // A phone on a real server: the sign-in the link gives it opens the window's socket there, and only while it's let in.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { introduce, forget, settle, type ServerAsk } from "../src/link/introduce";
@@ -179,5 +179,35 @@ test("a phone removed while its introduction waits for the servers isn't let in 
     reached();
     expect((await answer).machines).toEqual([]);
     expect(fra.asked.filter(([m]) => m === "phones.allow")).toEqual([]);
-    expect(JSON.parse(readFileSync(join(home, "server", "link", "removals.json"), "utf-8"))).toEqual({ fra: [id] });
+    expect(JSON.parse(readFileSync(join(home, "server", "link", "removals.json"), "utf-8"))).toEqual({ fra: { [id]: expect.any(String) } });
+});
+
+test("a removal that couldn't be made here isn't told to the servers", async () => {
+    saveServer({ name: "fra", destination: "me@example.com" } as never);
+    const s = await server();
+    const { id } = await connected(s);
+    (s.engine.phones as any).keep = () => { throw new Error("disk full"); };
+    await expect((s.engine as any).removePhone(id)).rejects.toThrow("disk full");
+    expect(existsSync(join(home, "server", "link", "removals.json"))).toBe(false);
+});
+
+test("a phone paired and removed again while a server is hearing of the first removal is removed there again", async () => {
+    forget(PHONE.id, ["fra"]);
+    let answer!: () => void;
+    const asked: string[] = [];
+    const fra: ServerAsk = { ask: (m) => (asked.push(m), asked.length === 1 ? new Promise((r) => (answer = () => r(null))) : Promise.resolve({ id: "b".repeat(64), name: "x", platform: "linux" })) };
+    const settling = settle("fra", fra);
+    await introduce(PHONE, ["fra"], new Map([["fra", fra]]));
+    forget(PHONE.id, ["fra"]);
+    answer();
+    expect(await settling).toBe(true);
+    expect(asked).toEqual(["phones.remove", "phones.allow", "phones.remove"]);
+});
+
+test("removals still to be told aren't lost when they can't be read", () => {
+    forget(PHONE.id, ["fra"]);
+    const file = join(home, "server", "link", "removals.json");
+    writeFileSync(file, "{ half");
+    expect(() => forget("c".repeat(64), ["fra"])).toThrow("can't be read");
+    expect(readFileSync(file, "utf-8")).toBe("{ half");
 });

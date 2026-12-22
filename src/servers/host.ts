@@ -33,7 +33,7 @@ import { findCli } from "../backends/cli";
 import { cachedChrome } from "../browser/chrome";
 import { APP_NAME, APP_VERSION, cavvyHome, ensureDir, paths } from "../config/paths";
 import { loadSettings, writeJson, type Settings } from "../config/settings";
-import { readPhones, without, writePhones } from "../link/store";
+import { PhoneLink } from "../link/link";
 import { sandboxEnabled, sandboxKind } from "../permissions/sandbox";
 import { defaultMode, type PermissionMode } from "../permissions/modes";
 import { readAgentConfig, saveAgentConfig } from "../providers/registry";
@@ -430,9 +430,14 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
                 // what only it sent no longer stays for it (sync.ts, sync-merge.ts). Its connections go first, so
                 // nothing it sends comes after.
                 if (!client) noteMachine(machine, undefined);
-                if (!client) phonesOf(machine, srv.engine.phones);
                 const closed = srv.dropMachine(machine, client);
                 if (!client) await srv.engine.forgetSyncedMachine(machine).catch(() => undefined);
+                // And the phones only it had let in.
+                try {
+                    if (!client) srv.engine.phones?.machineGone(machine);
+                } catch (e) {
+                    return Response.json({ closed, phones: redact((e as Error).message) });
+                }
                 return Response.json({ closed });
             }
             if (path === "/connect-cli") {
@@ -621,23 +626,13 @@ async function hostLogin(id: string | undefined, accountId = "default"): Promise
     }
 }
 
-/** A computer is signed out of this server: the phones it had let in go too, whether the server is running or not. */
-function phonesOf(machine: string, link: { machineGone(machine: string): void } | undefined = undefined) {
-    try {
-        if (link) return link.machineGone(machine);
-        const phones = readPhones();
-        const left = without(phones, machine);
-        if (JSON.stringify(left) !== JSON.stringify(phones)) writePhones(left);
-    } catch (e) {
-        process.stderr.write(`phones: ${(e as Error).message}\n`);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // `cavvy host <command>`
 
 /** Exit code for "no server is running here": told apart from a command that failed. */
 export const NOT_RUNNING = 3;
+/** `revoke` signed the machine out, and couldn't take the phones it had let in off the list. */
+export const PHONES_KEPT = 47;
 
 export async function hostCommand(args: string[], env: HostRunEnv): Promise<number> {
     const sub = args[0];
@@ -674,9 +669,15 @@ export async function hostCommand(args: string[], env: HostRunEnv): Promise<numb
         if (!machine || !MACHINE_ID.test(machine)) die("revoke needs --machine <id>");
         const r = await control<Record<string, unknown>>("/revoke", { machine, client: flag("--client") });
         // With no server running, nothing signs that machine in anyway: only its phones are still on the list.
-        if (!r && !flag("--client")) phonesOf(machine);
+        let phones = typeof r?.phones === "string" ? r.phones : undefined;
+        try {
+            if (!r && !flag("--client")) new PhoneLink({ port: () => 0, name: () => "", dropped: () => undefined }).machineGone(machine);
+        } catch (e) {
+            phones = (e as Error).message;
+        }
         print(r ?? { closed: 0 });
-        return 0;
+        if (phones) process.stderr.write(`Its phones are still let in: ${phones}\n`);
+        return phones ? PHONES_KEPT : 0;
     }
     if (sub === "stop") {
         const r = await control<{ pid: number }>("/stop", {});

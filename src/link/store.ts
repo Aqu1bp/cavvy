@@ -114,8 +114,7 @@ export function without(phones: Phone[], machine: string): Phone[] {
     });
 }
 
-/** Phones removed here that a computer had let in: that same pairing there doesn't let one in again. */
-const MAX_REMOVED = 256;
+/** Phones removed here that a computer had let in: that same pairing there doesn't let one in again, however long ago. */
 function readRemoved(): Map<string, Record<string, number>> {
     try {
         const v = JSON.parse(readFileSync(removedFile(), "utf-8")) as Record<string, unknown>;
@@ -128,9 +127,7 @@ export const wasRemoved = (id: string, machine: string, pairedAt: number) => rea
 export function noteRemoved(phone: Phone) {
     if (!phone.by) return;
     const all = readRemoved();
-    const by = { ...all.get(phone.id), ...phone.by };
-    all.delete(phone.id);
-    all.set(phone.id, by);
+    all.set(phone.id, { ...all.get(phone.id), ...phone.by });
     folder();
-    writeJson(removedFile(), Object.fromEntries([...all].slice(-MAX_REMOVED)), 0o600);
+    writeJson(removedFile(), Object.fromEntries(all), 0o600);
 }

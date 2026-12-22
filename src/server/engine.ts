@@ -4213,17 +4213,16 @@ export class Engine {
     private async removePhone(id: string) {
         const link = this.phoneLink();
         if (this.o.away) return link.remove(id);
-        const { forget } = await import("../link/introduce");
-        let known: string[] = [];
-        let untold: Error | undefined;
+        const [{ forget }, { listServers }] = await Promise.all([import("../link/introduce"), import("../servers/store")]);
+        // Together, with nothing in between: an introduction on its way sees both or neither.
+        link.remove(id);
+        let known: string[];
         try {
-            known = (await import("../servers/store")).listServers().map((s) => s.name);
+            known = listServers().map((s) => s.name);
             if (known.length) forget(id, known);
         } catch (e) {
-            untold = e as Error;
+            throw new RpcError(`It's removed here, but your servers can't be told: ${(e as Error).message}`, "failed");
         }
-        link.remove(id);
-        if (untold) throw new RpcError(`It's removed here, but your servers can't be told: ${untold.message}`, "failed");
         if (!known.length) return;
         const links = await this.servers();
         links.watchAll();
@@ -5868,11 +5867,14 @@ export class Engine {
             }
             case "phones.allow":
                 try {
-                    const by = client.signedInAs && typeof p.pairedAt === "number" ? { machine: client.signedInAs, pairedAt: p.pairedAt } : undefined;
+                    const by = client.signedInAs ? { machine: client.signedInAs, pairedAt: Number(p.pairedAt) || 0 } : undefined;
                     return await this.phoneLink().allow({ id: str(p.id, "id"), name: str(p.name, "name") }, by);
                 } catch (e) {
                     throw e instanceof RpcError ? e : new RpcError((e as Error).message, (e as { code?: string }).code === "removed" ? "removed" : "failed");
                 }
+            case "phones.leave":
+                if (client.signedInAs) this.phones?.machineGone(client.signedInAs);
+                return null;
             case "servers.list":
                 return { servers: (await this.servers(client)).list() };
             case "servers.relay": {
@@ -5937,6 +5939,9 @@ export class Engine {
             case "servers.remove": {
                 const name = str(p.name, "name");
                 const links = await this.servers(client);
+                // The phones this computer had it let in go now, by the connection there is; signing out of it over SSH
+                // (which is what the CLI has, and what's left when it isn't connected) does it too.
+                await links.connectedServers().get(name)?.ask("phones.leave", {}, 4000).catch(() => undefined);
                 const out = await links.remove(name);
                 this.dropGuests(name);
                 return out;

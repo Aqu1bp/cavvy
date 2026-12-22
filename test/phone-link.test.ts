@@ -285,3 +285,31 @@ test("a Cavvy on ::1 is reached there", async () => {
     await s.send.writeAll(enc.encode('{"open":"cavvy"}\nGET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'));
     expect(await all(s)).toEndWith("six");
 });
+
+test("a computer's phones go even when the list can't be written, and it's said", async () => {
+    const { link, dropped } = machine();
+    await link.address();
+    await link.allow({ id: ID(1), name: "its" }, { machine: LAPTOP, pairedAt: 5 });
+    (link as any).keep = () => { throw new Error("read-only"); };
+    expect(() => link.machineGone(LAPTOP)).toThrow("read-only");
+    expect(dropped).toEqual([ID(1)]);
+    expect(link.state().phones).toEqual([]);
+});
+
+test("a removal is remembered however many come after it", async () => {
+    const { link } = machine();
+    for (let i = 1; i <= 300; i++) {
+        await link.allow({ id: ID(i), name: "x" }, { machine: LAPTOP, pairedAt: i });
+        link.remove(ID(i));
+    }
+    await expect(link.allow({ id: ID(1), name: "x" }, { machine: LAPTOP, pairedAt: 1 })).rejects.toMatchObject({ code: "removed" });
+});
+
+test("a new code isn't cut short by the one before it", async () => {
+    const { link } = machine();
+    await link.showCode();
+    link.hideCode();
+    expect((link as any).restTimer).toBeDefined();
+    await link.showCode();
+    expect((link as any).restTimer).toBeUndefined();
+});

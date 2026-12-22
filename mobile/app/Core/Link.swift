@@ -117,7 +117,11 @@ actor Link {
     private func port(_ id: String, _ relay: String?, to head: [String: Any], local: Int = 0) async throws -> Int {
         let key = id + jsonText(head) + (local > 0 ? "@\(local)" : "")
         if let d = doors[key], d.open { return d.port }
-        if let t = making[key] { return try await t.value.port }
+        if let t = making[key] {
+            let d = try await t.value
+            guard making[key] == t || doors[key] === d else { throw LinkError(message: "closed") }
+            return d.port
+        }
         let line = Data((jsonText(head) + "\n").utf8)
         let t = Task {
             try await Door(on: local) { [weak self] in

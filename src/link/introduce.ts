@@ -2,6 +2,7 @@
 // connection this computer already has there, so one code brings them all and they work with this computer off.
 // Removed here, it's removed there: at once, or as soon as a server that's away is back.
 
+import { randomUUID } from "crypto";
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import { cavvyHome } from "../config/paths";
@@ -11,7 +12,7 @@ import { PHONE_ID, type Phone } from "./store";
 
 /** A server as this needs it (src/servers/watch.ts MachineWatch). */
 export interface ServerAsk {
-    ask(method: "phones.allow" | "phones.remove", params: Record<string, unknown>, ms?: number): Promise<unknown>;
+    ask(method: "phones.allow" | "phones.remove" | "phones.leave", params: Record<string, unknown>, ms?: number): Promise<unknown>;
 }
 
 /** What a phone is told of the user's other machines. */
@@ -27,18 +28,23 @@ export interface Introductions {
 const ASK_MS = 8000;
 const removalsFile = () => join(cavvyHome(), "server", "link", "removals.json");
 
-/** Phones removed here whose servers haven't all heard: by server. A map: a server can be called "constructor". */
-function removals(): Map<string, string[]> {
+/**
+ * Phones removed here whose servers haven't all heard: by server, each with which removal it was (a phone can be paired
+ * again and removed again meanwhile). A map: a server can be called "constructor". One that can't be read isn't taken
+ * for none: what's in it would be lost.
+ */
+type Removals = Map<string, Map<string, string>>;
+function removals(): Removals {
     if (!existsSync(removalsFile())) return new Map();
     try {
-        const v = JSON.parse(readFileSync(removalsFile(), "utf-8")) as Record<string, unknown>;
-        return new Map(Object.entries(v).map(([k, ids]) => [k, (Array.isArray(ids) ? ids : []).filter((i): i is string => typeof i === "string" && PHONE_ID.test(i))]));
-    } catch {
-        return new Map();
+        const v = JSON.parse(readFileSync(removalsFile(), "utf-8")) as Record<string, Record<string, unknown>>;
+        return new Map(Object.entries(v).map(([k, ids]) => [k, new Map(Object.entries(ids).filter((r): r is [string, string] => PHONE_ID.test(r[0]) && typeof r[1] === "string"))]));
+    } catch (e) {
+        throw new Error(`${removalsFile()} can't be read: ${(e as Error).message}`);
     }
 }
-function keep(all: Map<string, string[]>) {
-    writeJson(removalsFile(), Object.fromEntries([...all].filter(([, ids]) => ids.length)), 0o600);
+function keep(all: Removals) {
+    writeJson(removalsFile(), Object.fromEntries([...all].filter(([, ids]) => ids.size).map(([k, ids]) => [k, Object.fromEntries(ids)])), 0o600);
 }
 
 const relayOk = (v: unknown): v is string => typeof v === "string" && v.length <= 300 && /^https?:\/\/[^\s]+$/.test(v);
@@ -51,7 +57,7 @@ const relayOk = (v: unknown): v is string => typeof v === "string" && v.length <
 export async function introduce(phone: Phone, known: string[], up: Map<string, ServerAsk>): Promise<Introductions> {
     // Paired again after it was removed: a server still to hear of that isn't told any more.
     const all = removals();
-    if ([...all.values()].some((ids) => ids.includes(phone.id))) keep(new Map([...all].map(([k, ids]) => [k, ids.filter((i) => i !== phone.id)])));
+    if ([...all.values()].filter((ids) => ids.delete(phone.id)).length) keep(all);
     const waiting: Introductions["waiting"] = known.filter((n) => !up.has(n)).map((name) => ({ name, why: "away" }));
     const machines = await Promise.all(
         [...up].map(async ([name, server]): Promise<MachineCard | undefined> => {
@@ -71,10 +77,11 @@ export async function introduce(phone: Phone, known: string[], up: Map<string, S
     return { machines: machines.filter((m) => m !== undefined), names: known, waiting };
 }
 
-/** A phone is being removed on this computer: every server is to hear it (settle), however long that takes. */
+/** A phone was removed on this computer: every server is to hear it (settle), however long that takes. */
 export function forget(phone: string, known: string[]): void {
     const all = removals();
-    for (const name of known) all.set(name, [...new Set([...(all.get(name) ?? []), phone])]);
+    const which = randomUUID();
+    for (const name of known) all.set(name, (all.get(name) ?? new Map<string, string>()).set(phone, which));
     keep(all);
 }
 
@@ -82,7 +89,7 @@ export function forget(phone: string, known: string[]): void {
 export async function settle(name: string, server: ServerAsk): Promise<boolean> {
     for (;;) {
         // As it's now each time: one paired again meanwhile isn't removed.
-        const id = removals().get(name)?.[0];
+        const [id, which] = [...(removals().get(name) ?? [])][0] ?? [];
         if (!id) return true;
         try {
             await server.ask("phones.remove", { id }, ASK_MS);
@@ -91,6 +98,7 @@ export async function settle(name: string, server: ServerAsk): Promise<boolean> 
             if ((e as { code?: string }).code !== "unknown_method") return false;
         }
         const now = removals();
-        keep(now.set(name, (now.get(name) ?? []).filter((x) => x !== id)));
+        // Removed again since: that's still to be heard.
+        if (now.get(name)?.get(id) === which) now.get(name)!.delete(id), keep(now);
     }
 }

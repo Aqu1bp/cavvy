@@ -274,6 +274,8 @@ export class PhoneLink {
         }, CODE_TTL_MS);
         (timer as { unref?: () => void }).unref?.();
         this.code = { secret, expiresAt, wrong: 0, timer };
+        // One before it doesn't end the listening for this one early.
+        this.restIfIdle();
         registerFreshSecret(secret, "pairing-code");
         this.codeUrl = `cavvy://pair?${new URLSearchParams({ m: at.id, ...(at.relay ? { r: at.relay } : {}), c: secret, n: this.host.name() })}`;
         this.host.changed?.();
@@ -411,13 +413,17 @@ export class PhoneLink {
 
     /** The user's computer `machine` is signed out of this server: the phones only it had let in go too. */
     machineGone(machine: string) {
-        const gone = this.owning(() => {
+        this.owning(() => {
             const left = without(this.phones, machine);
-            const out = this.phones.filter((p) => !left.some((l) => l.id === p.id));
-            this.keep(left);
-            return out;
+            const gone = this.phones.filter((p) => !left.some((l) => l.id === p.id));
+            try {
+                this.keep(left);
+            } finally {
+                // Out now even if it can't be written (which is said).
+                this.phones = left;
+                for (const p of gone) this.cut(p.id);
+            }
         });
-        for (const p of gone) this.cut(p.id);
     }
 
     private cut(id: string) {
