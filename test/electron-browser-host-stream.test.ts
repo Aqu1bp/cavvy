@@ -1,5 +1,5 @@
-// A page streamed from the desktop app's browser (desktop-electron/src/browser-host.ts) that paints no background gets
-// its canvas's colour as one: it's see-through there, which a JPEG shows as black. Electron itself is stood in for.
+// A page streamed from the desktop app's browser (desktop-electron/src/browser-host.ts) is given the canvas a browser
+// would: it's see-through where it paints nothing, which a JPEG shows as black. Electron itself is stood in for.
 import { afterEach, expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
 
@@ -24,12 +24,11 @@ class Debugger extends EventEmitter {
 }
 class Page extends EventEmitter {
     readonly debugger = new Debugger();
-    /** The canvas of a page with no background of its own; "" for one with. */
-    bare = "";
+    canvas = "";
     /** The styles in it. */
     styles = new Map<string, string>();
     n = 0;
-    executeJavaScriptInIsolatedWorld = async () => this.bare;
+    executeJavaScriptInIsolatedWorld = async () => this.canvas;
     insertCSS = async (css: string) => (this.styles.set(`k${++this.n}`, css), this.debugger.sent.push("css"), `k${this.n}`);
     removeInsertedCSS = async (key: string) => void this.styles.delete(key);
     isLoading = () => false;
@@ -44,7 +43,7 @@ class Page extends EventEmitter {
 let host: any;
 afterEach(() => host?.close());
 
-test("a streamed page with no background gets its canvas's colour, on each page it goes to, until the stream ends", async () => {
+test("a streamed page is given its canvas, on each page it goes to, until the stream ends", async () => {
     const gui = new EventEmitter();
     const page = new Page();
     const win = {
@@ -63,35 +62,42 @@ test("a streamed page with no background gets its canvas's colour, on each page 
     const channel = host.channels.get("c");
     await host.command(channel, { id: 1, method: "Target.createTarget", params: { url: "about:blank" } });
     const [sessionId] = host.tabsBySid.keys();
-    const goes = async (bare: string) => {
-        page.bare = bare;
+    const kinds = () => [...page.styles.values()].map((css) => (css.includes("rgb(18, 18, 18); mix-blend-mode: lighten") ? "dark" : css.includes("rgb(255, 255, 255); mix-blend-mode: darken") ? "white" : css));
+    const goes = async (canvas: string) => {
+        page.canvas = canvas;
         page.styles.clear();
         page.emit("did-navigate");
         page.emit("dom-ready");
         await Bun.sleep(1);
-        return [...page.styles.values()];
+        return kinds();
     };
     const stream = async (method: string) => {
         page.debugger.sent = [];
         await host.command(channel, { id: 2, method, params: {}, sessionId });
         return page.debugger.sent;
     };
-    const white = ":where(html) { background-color: rgb(255, 255, 255); }";
+    const [white, dark] = ["rgb(255, 255, 255)", "rgb(18, 18, 18)"];
 
     // Nobody watches: the page is left as it is.
-    expect(await goes("rgb(255, 255, 255)")).toEqual([]);
+    expect(await goes(white)).toEqual([]);
     // There before the first picture.
     expect(await stream("Page.startScreencast")).toEqual(["css", "Page.startScreencast"]);
-    expect([...page.styles.values()]).toEqual([white]);
-    expect(await goes("rgb(18, 18, 18)")).toEqual([":where(html) { background-color: rgb(18, 18, 18); }"]);
-    // It has its own.
-    expect(await goes("")).toEqual([]);
-    expect(await goes("rgb(255, 255, 255)")).toEqual([white]);
+    expect(kinds()).toEqual(["white"]);
+    expect(await goes(dark)).toEqual(["dark"]);
+    expect(await goes(dark)).toEqual(["dark"]);
+    // One with a background of its own covers it.
+    expect(await goes("rgb(0, 0, 128)")).toEqual(["white"]);
     await stream("Page.stopScreencast");
-    expect([...page.styles.values()]).toEqual([]);
-    expect(await goes("rgb(255, 255, 255)")).toEqual([]);
+    expect(kinds()).toEqual([]);
+    expect(await goes(white)).toEqual([]);
+
+    // Given to a page just as it came in: it's still taken away again.
+    await stream("Page.startScreencast");
+    page.emit("did-navigate");
+    await stream("Page.stopScreencast");
+    expect(kinds()).toEqual([]);
 
     // Held by a dialog, it answers nothing: the stream starts all the same.
-    page.executeJavaScriptInIsolatedWorld = () => new Promise(() => {});
+    page.insertCSS = () => new Promise(() => {});
     expect(await stream("Page.startScreencast")).toEqual(["Page.startScreencast"]);
 });

@@ -70,8 +70,9 @@ page("cli-sessions", () => {
     const cwd = app.homeCwd!;
     const where = homeOn();
     const list = asked(() => rpcFor(undefined).call("cliSessions.list", { cwd }));
-    // A CLI turned on or off on a page over this one: asked again.
-    createEffect(on([touched, serverTouched], () => void list.again(), { defer: true }));
+    // A CLI turned on or off on a page over this one, or a sign-in there that turned it on a moment later: asked again.
+    const ready = createMemo(() => providersFor(undefined).flatMap((x) => (x.configured ? [x.id] : [])).join());
+    createEffect(on([touched, serverTouched, ready], () => void list.again(), { defer: true }));
     const source = (id: string) => list.get()?.sources.find((x) => x.source === id);
     return () => {
         // Ones already in Cavvy aren't offered: they're in the list.
