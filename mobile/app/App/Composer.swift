@@ -69,7 +69,7 @@ struct Composer: View {
         .onChange(of: photos) { _, items in guard !items.isEmpty else { return }; photos = []; let to = box.draft.str; Task { for i in items { let d = try? await i.loadTransferable(type: Data.self); attach(d == nil ? nil : await Picked.photo(d!), "that picture", to) } } }
         .onChange(of: box.rev.int, initial: true) { _, n in if let n, n != rev { rev = n; if box.text.str != text { given = box.text.str; text = box.text.str } } }
         .onChange(of: text) { was, now in changed(was, now) }
-        .task(id: text) { try? await Task.sleep(for: .seconds(0.4)); if !Task.isCancelled { caughtUp() } }
+        .task(id: text) { caughtUp() }
         .onDisappear(perform: caughtUp)
         .onChange(of: spot) { held = marked; look() }
         .onChange(of: typing) { _, on in if !on { picks = [] } }

@@ -199,6 +199,21 @@ view<{ id: string; agent: string }>("agent", (p) => {
     };
 });
 
+/** How many lines `text` takes where `wide` letters fit on one: a Lock Screen card has room for four. */
+function linesOn(text: string, wide: number): number {
+    const width = (w: string) => [...w].reduce((n, c) => n + (c.codePointAt(0)! > 0x2e7f ? 2 : 1), 0);
+    return text.split("\n").reduce((n, line) => {
+        let at = 0;
+        n++;
+        for (const w of line.replaceAll("\t", "    ").split(" ").map(width)) {
+            if (at && at + 1 + w > wide) n++, (at = 0);
+            at += (at ? 1 : 0) + w;
+            for (; at > wide; at -= wide) n++;
+        }
+        return n;
+    }, 0);
+}
+
 /**
  * The one session worth showing outside the app: what waits on you first, else the one last looked at while it works,
  * else another that works, else that one, finished. An approval is opened, so what's allowed from the Lock Screen is
@@ -224,8 +239,7 @@ view("outside", () => {
         const steps = s && stepsLine(s.todos, s.busy);
         const what = card && it!.kind === "permission" ? ((card.command ?? card.code ?? card.body) as string | undefined) : undefined;
         // All of what it would do is written there, or it's answered in the app.
-        // Four lines of it have room there.
-        const whole = what && what.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 30)), 0) <= 4 && !card!.diff && !card!.danger && !(card!.lines as string[]).length;
+        const whole = what && linesOn(what, 34) <= 4 && !card!.diff && !card!.danger && !(card!.lines as string[]).length;
         return {
             id: r.id, title: r.title, project: r.project, on: r.on, status: r.status, since: r.at, fresh: r.fresh, off: r.off,
             line: r.ask ?? (r.status === "working" ? (steps?.now ?? "Working") : r.status === "failed" ? "Stopped with an error" : "Finished"),

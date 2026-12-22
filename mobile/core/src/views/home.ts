@@ -9,11 +9,11 @@ import { asksForSetup, setupNote, setupTabLabel } from "../../../../gui/src/lib/
 import { openProject, trustAndContinue } from "../../../../gui/src/state/actions";
 import { app, homeDraftKey, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, homeProjects, homeSettings, homeShownMode, modelsFor, providersFor, rpcFor, setHomeDirect, setHomeInspected, toast, trustRequest } from "../../../../gui/src/state/app";
 import { inspect } from "../../../../gui/src/state/home-ahead";
-import { comparePicks, setFolderPickerOpen, terminalActions } from "../../../../gui/src/state/ui";
+import { comparePicks, terminalActions } from "../../../../gui/src/state/ui";
 import { errorOf, type FormError } from "../../../../gui/src/components/WorktreeDialogs";
 import { act } from "../act";
 import { asked, page, type PageRow } from "../page";
-import { homeIn, short } from "../paths";
+import { short } from "../paths";
 import { view } from "../view";
 import { modelView, modeView } from "./session";
 import { machineRows, nameOn } from "./sessions";
@@ -69,8 +69,8 @@ page("cli-sessions", () => {
     const where = homeOn();
     const list = asked(() => rpcFor(undefined).call("cliSessions.list", { cwd }));
     const source = (id: string) => list.get()?.sources.find((x) => x.source === id);
-    // Turned on in Settings: read from the providers, which follow a change made there meanwhile.
-    const enabled = (id: string) => providersFor(undefined).find((x) => x.id === id)?.configured ?? source(id)?.enabled;
+    // Or turned on since, in Settings: the providers follow that.
+    const enabled = (id: string) => source(id)?.enabled || providersFor(undefined).find((x) => x.id === id)?.configured;
     return () => {
         // Ones already in Cavvy aren't offered: they're in the list.
         const fresh = (list.get()?.sessions ?? []).filter((s) => !s.cavvyId).sort((a, b) => b.updatedAt - a.updatedAt);
@@ -259,6 +259,4 @@ act({
         await activate(made.state.id);
         return { open: made.state.id };
     },
-    "home.folder": () =>
-        new Promise((yes) => setFolderPickerOpen({ link: rpcFor(undefined), start: app.homeCwd ? app.homeCwd.replace(/\/[^/]+\/?$/, "") || "/" : homeIn(app.homeCwd) ?? "~", then: (path) => void (path ? openProject(path, true).then(() => yes(path)) : yes(null)) })),
 });

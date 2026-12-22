@@ -78,6 +78,7 @@ const numbered = <T extends ServerEvent>(ev: T): T => ({ ...ev, seq: ++seq });
 const KEYS = "phone.keys";
 /** Every key there has been, and whose: what's still on its way for a machine that's gone never reaches another by its name. */
 const keys: Record<string, string> = read(KEYS, Object.fromEntries(machines.map((m) => [m.key, m.id])));
+localStorage.setItem(KEYS, JSON.stringify(keys));
 function keyFor(card: MachineCardInfo): string {
     const base = card.name.replace(/\s+/g, " ").trim().slice(0, 40) || "Machine";
     for (let n = 1; ; n++) {

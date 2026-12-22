@@ -21,7 +21,7 @@ struct PageView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 22).padding(.top, 14).padding(.bottom, 32).animation(.smooth(duration: 0.25), value: secs.count)
             }
             .id(v.at.str)
-            .onChange(of: v.at.str) { query = "" }
+            .onChange(of: v.at.str) { if !query.isEmpty { query = ""; store.perform(v.search["do"], ["text": ""], in: nav) } }
             .scrollDismissesKeyboard(.interactively).scrollEdgeEffectStyle(.soft, for: .all)
             .refreshing(v.refresh.exists) { await store.run(v.refresh[0].str, v.refresh[1].v as? [String: Any] ?? [:]) }
             .safeAreaBar(edge: .bottom) {
@@ -159,10 +159,10 @@ private struct PageField: View {
     @Environment(\.p) private var p
     @Environment(\.nav) private var nav
     @State private var text = ""
-    /// What it told the core: its own words coming back aren't news, however late.
-    @State private var told: [String] = []
+    /// What it told the core: its own words coming back a moment later aren't news.
+    @State private var told: [(text: String, at: Date)] = []
     @FocusState private var on: Bool
-    private var typed: Binding<String> { $text.said { t in if r.draft.bool { told.append(t); Store.shared.tell(r["do"][0].str, (r["do"][1].v as? [String: Any] ?? [:]).merging(["text": t]) { _, n in n }) } } }
+    private var typed: Binding<String> { $text.said { t in if r.draft.bool { told.append((t, .now)); Store.shared.tell(r["do"][0].str, (r["do"][1].v as? [String: Any] ?? [:]).merging(["text": t]) { _, n in n }) } } }
     private func say() { Store.shared.perform(r["do"], ["text": text], in: nav, closes: r.closes.bool) }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -180,6 +180,6 @@ private struct PageField: View {
         }.padding(.vertical, 6)
             .onAppear { text = r.value.str }
             // Written by the core meanwhile (a suggested message): taken, unless it's what was just typed.
-            .onChange(of: r.value.str) { _, v in if let i = told.firstIndex(of: v) { told.removeSubrange(...i) } else if v != text { text = v } }
+            .onChange(of: r.value.str) { _, v in told.removeAll { $0.at.timeIntervalSinceNow < -3 }; if let i = told.firstIndex(where: { $0.text == v }) { told.removeSubrange(...i) } else if v != text { text = v } }
     }
 }

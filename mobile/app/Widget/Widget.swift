@@ -41,7 +41,7 @@ struct CavvyLive: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: CavvyActivity.self) { c in
             HStack(alignment: .top, spacing: 12) { Mark(size: 22, c: fg, dot: c.state.asks ? amber : blue).padding(.top, 1); Words(s: c.state) }
-                .padding(.horizontal, 16).padding(.vertical, c.state.ask.isEmpty ? 16 : 12).activityBackgroundTint(Color(hex: 0x181716).opacity(0.9)).activitySystemActionForegroundColor(fg)
+                .dynamicTypeSize(...DynamicTypeSize.large).padding(.horizontal, 16).padding(.vertical, c.state.ask.isEmpty ? 16 : 12).activityBackgroundTint(Color(hex: 0x181716).opacity(0.9)).activitySystemActionForegroundColor(fg)
         } dynamicIsland: { c in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) { HStack(spacing: 7) { Mark(size: 20, c: fg, dot: c.state.asks ? amber : blue) }.padding(.leading, 6).padding(.top, 2) }
