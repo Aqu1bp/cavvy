@@ -24,8 +24,8 @@ export interface Machine {
     as?: string;
     /** The machine that brought it (its id): it goes when that one no longer has it. */
     via?: string;
-    /** Others that brought it too: it stays while one of them has it. */
-    also?: string[];
+    /** Others that brought it too, and what each calls it: it stays while one of them has it. */
+    also?: Record<string, string>;
     /** It said this phone isn't let in any more. */
     removed?: true;
     /** Its own Mac says its Cavvy is from before phones. */
@@ -91,7 +91,7 @@ export function addMachine(card: MachineCardInfo, via?: string): Machine {
     if (had) {
         // Named by who brings it, or itself, until the user names it.
         const named = had.name !== (had.as ?? had.name) || (via && via !== had.via);
-        const now: Machine = { ...had, ...(named ? {} : { name: card.name }), ...(via && via !== had.via ? {} : { as: card.name }), ...(via && had.via && via !== had.via && !had.also?.includes(via) ? { also: [...(had.also ?? []), via] } : {}), ...(card.relay ? { relay: card.relay } : {}), platform: card.platform, removed: undefined, old: undefined, ...(via ? {} : { via: undefined, also: undefined }) };
+        const now: Machine = { ...had, ...(named ? {} : { name: card.name }), ...(via && via !== had.via ? {} : { as: card.name }), ...(via && had.via && via !== had.via ? { also: { ...had.also, [via]: card.name } } : {}), ...(card.relay ? { relay: card.relay } : {}), platform: card.platform, removed: undefined, old: undefined, ...(via ? {} : { via: undefined, also: undefined }) };
         if (JSON.stringify(now) !== JSON.stringify(had)) keep(machines.map((m) => (m === had ? now : m)));
         watch(now);
         watches.get(now.key)?.poke();
@@ -122,16 +122,17 @@ export function removeMachine(key: string, mine = false) {
     keep(machines.filter((x) => x !== m));
     say(numbered({ type: "servers.overview", machine: { name: key, state: "removed", sessions: [] } }));
     void ask("disconnect", { id: m.id }).catch(() => undefined);
-    for (const x of machines.filter((x) => x.via === m.id || x.also?.includes(m.id))) noLonger(x, m.id);
+    for (const x of machines.filter((x) => x.via === m.id || x.also?.[m.id] !== undefined)) noLonger(x, m.id);
     changedCount();
 }
 /** `via` doesn't bring `m` any more: it goes, unless another does. */
 function noLonger(m: Machine, via: string) {
-    const also = (m.also ?? []).filter((id) => id !== via);
+    const { [via]: _gone, ...also } = m.also ?? {};
     if (m.via !== via) return keep(machines.map((x) => (x === m ? { ...m, also } : x)));
-    const next = also.shift();
+    const next = Object.keys(also)[0];
     if (next === undefined) return removeMachine(m.key);
-    keep(machines.map((x) => (x === m ? { ...m, via: next, also, as: undefined } : x)));
+    const { [next]: as, ...rest } = also;
+    keep(machines.map((x) => (x === m ? { ...m, via: next, also: rest, as } : x)));
 }
 const changedCount = () => say({ type: "servers.changed", count: Math.max(1, machines.length) });
 
@@ -161,8 +162,8 @@ async function introductions(from: Machine) {
     const r = await ask<{ machines: MachineCardInfo[]; names: string[]; waiting: { name: string; why: "away" | "old" }[] }>("machines", { id: from.id });
     for (const c of r.machines) if (!declined[c.id]) addMachine(c, from.id);
     // By what that machine calls it, not what it's been named here. One that isn't answering it is only named.
-    const has = (m: Machine) => r.names.includes(m.as ?? m.name) || r.machines.some((c) => c.id === m.id);
-    for (const m of machines.filter((m) => m.via === from.id && !has(m))) noLonger(m, from.id);
+    const calls = (m: Machine) => (m.via === from.id ? (m.as ?? m.name) : m.also?.[from.id]);
+    for (const m of machines) if (calls(m) !== undefined && !r.names.includes(calls(m)!) && !r.machines.some((c) => c.id === m.id)) noLonger(m, from.id);
     waitingOn.set(from.id, r.waiting);
     askLater(from, r.waiting.some((w) => w.why === "away"));
     for (const fn of listeners) fn();
@@ -180,17 +181,12 @@ function askLater(m: Machine, away: boolean) {
 }
 /** Servers of a machine's that haven't let this phone in yet, by the machine's id, and why. */
 export const waitingOn = new Map<string, { name: string; why: "away" | "old" }[]>();
-let asking = new Set<string>();
-export async function askAgain(m: Machine) {
-    if (asking.has(m.id)) return;
-    asking.add(m.id);
-    try {
-        await introductions(m);
-    } catch {
-        // It went away meanwhile: asked again when it's back.
-    } finally {
-        asking.delete(m.id);
-    }
+const asking = new Map<string, Promise<void>>();
+export function askAgain(m: Machine): Promise<void> {
+    let now = asking.get(m.id);
+    // It went away meanwhile: asked again when it's back.
+    if (!now) asking.set(m.id, (now = introductions(m).catch(() => undefined).finally(() => asking.delete(m.id))));
+    return now;
 }
 
 function watch(m: Machine) {
@@ -217,8 +213,11 @@ function watch(m: Machine) {
     w.start();
 }
 
+const wakes = new Set<() => void>();
+export const onWake = (fn: () => void) => void wakes.add(fn);
 /** The app came back to the front: connections iOS dropped meanwhile are made again now. */
 export function wake() {
+    for (const fn of wakes) fn();
     for (const w of watches.values()) w.poke();
     // One added on the Mac since is there too.
     for (const m of machines) if (!m.via && overviewOf(m.key) === "connected") void askAgain(m);
@@ -228,15 +227,25 @@ export function wake() {
 export async function heard(ms: number) {
     wake();
     const end = Date.now() + ms;
-    await Promise.all(machines.filter((m) => !m.removed && !m.old).map(async (m) => {
+    const pause = (n: number) => new Promise((r) => setTimeout(r, n));
+    const one = async (m: Machine) => {
         while (Date.now() < end) {
             const asked = Date.now();
             await watches.get(m.key)?.ask("peers.list", {}, 3000).catch(() => undefined);
             // Answered, be it by refusing: all it said before that has come.
-            if (overviewOf(m.key) === "connected" && Date.now() - asked < 3000) return;
-            await new Promise((r) => setTimeout(r, 250));
+            if (overviewOf(m.key) === "connected" && Date.now() - asked < 3000) break;
+            await pause(250);
         }
-    }));
+        // What it brings may be new here.
+        if (!m.via && overviewOf(m.key) === "connected") await Promise.race([askAgain(m), pause(4000)]);
+    };
+    const been = new Set<string>();
+    while (Date.now() < end) {
+        const next = machines.filter((m) => !m.removed && !m.old && !been.has(m.key));
+        if (!next.length) return;
+        for (const m of next) been.add(m.key);
+        await Promise.all(next.map(one));
+    }
 }
 
 const connected = () => new Map([...watches].filter(([, w]) => w.overview().state === "connected"));

@@ -116,7 +116,7 @@ struct Home: View {
         if s.snoozed.exists { Button("Wake now", systemImage: "sun.max") { store.act("wake", at) } } else if s.status.str != "needs" { Button("Snooze…", systemImage: "moon") { store.sheet("snooze", at) } }
         if !running && !s.snoozed.exists { Button(s.settled.bool ? "Back in play" : "Settle", systemImage: s.settled.bool ? "arrow.up" : "checkmark.circle") { store.act("settle", ["id": s.id.str, "on": !s.settled.bool]) } }
         Toggle(isOn: .init(get: { s.neverSettle.bool }, set: { store.act("neverSettle", ["id": s.id.str, "on": $0]) })) { Label("Never auto-settle", systemImage: "pin.circle") }
-        Button("Fork", systemImage: "arrow.triangle.branch") { store.act("fork", at) }
+        Button("Fork", systemImage: "arrow.triangle.branch") { store.perform(J(["fork", at]), in: store.nav) }
         if running { Button("Stop", systemImage: "stop.fill", role: .destructive) { store.act("stopRow", at) } } else { Button("Archive", systemImage: "archivebox") { store.act("archive", at) } }
         Button("Delete", systemImage: "trash", role: .destructive) { store.act("delete", at) }
     }

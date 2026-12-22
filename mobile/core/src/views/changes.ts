@@ -45,7 +45,7 @@ function makeReader(h: SessionHandle) {
         // Outside a repository, what Cavvy's own edits changed is all there is.
         const plain = () => git()?.repo === false && !away();
         const own = asked(() => (untrack(plain) ? rpc.call("session.changes", { id: h.id }) : undefined));
-        createEffect(on([plain, () => h.view.state.edits], ([p]) => p && void own.again()));
+        createEffect(on([() => plain() && on_(), () => h.view.state.edits], ([want]) => want && void own.again()));
         const files = createMemo((): File[] => ((plain() ? own.get()?.files : git()?.files) ?? []) as File[]);
         // The branch's pull request, asked for as its view is opened and again at most once a minute (PublishStatus).
         const [pr, setPr] = createSignal<GitPrInfo | "failed">();

@@ -19,6 +19,8 @@ struct Composer: View {
     @State private var rev = -1
     /// What the core put here: not something typed, nor a paste.
     @State private var given: String?
+    /// What was selected before the text last changed: what a paste takes the place of.
+    @State private var held: Range<Int>?
     @State private var picks: [J] = []
     @State private var asked = 0
     @State private var photos: [PhotosPickerItem] = []
@@ -60,12 +62,12 @@ struct Composer: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 27, style: .continuous))
         .animation(.smooth(duration: 0.28), value: full).animation(.smooth(duration: 0.22), value: picks.count).animation(.smooth(duration: 0.22), value: box.attachments)
         .photosPicker(isPresented: $choosing, selection: $photos, maxSelectionCount: 8, matching: .images)
-        .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true) { r in Task { for u in (try? r.get()) ?? [] { attach(await Picked.file(u), u.lastPathComponent) } } }
-        .fullScreenCover(isPresented: $camera) { Camera { im in Task { attach(await Picked.taken(im), "that picture") } }.ignoresSafeArea() }
-        .onChange(of: photos) { _, items in guard !items.isEmpty else { return }; photos = []; Task { for i in items { if let d = try? await i.loadTransferable(type: Data.self) { attach(await Picked.photo(d), "that picture") } else { attach(nil, "that picture") } } } }
+        .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true) { r in let to = box.draft.str; Task { for u in (try? r.get()) ?? [] { attach(await Picked.file(u), u.lastPathComponent, to) } } }
+        .fullScreenCover(isPresented: $camera) { Camera { im in let to = box.draft.str; Task { attach(await Picked.taken(im), "that picture", to) } }.ignoresSafeArea() }
+        .onChange(of: photos) { _, items in guard !items.isEmpty else { return }; photos = []; let to = box.draft.str; Task { for i in items { let d = try? await i.loadTransferable(type: Data.self); attach(d == nil ? nil : await Picked.photo(d!), "that picture", to) } } }
         .onChange(of: box.rev.int, initial: true) { _, n in if let n, n != rev { rev = n; if box.text.str != text { given = box.text.str; text = box.text.str } } }
         .onChange(of: text) { was, now in changed(was, now) }
-        .onChange(of: spot) { look() }
+        .onChange(of: spot) { held = marked; look() }
         .onChange(of: typing) { _, on in if !on { picks = [] } }
     }
 
@@ -78,16 +80,28 @@ struct Composer: View {
         given = nil
         // A paste long enough to be a file is one, if the core says so.
         if now.count - was.count > 1000 {
-            let head = was.commonPrefix(with: now).count, tail = zip(was.dropFirst(head).reversed(), now.dropFirst(head).reversed()).prefix { $0 == $1 }.count
-            let added = String(now.dropFirst(head).dropLast(tail))
+            let (head, tail) = around(was, now), u = now.utf16
+            let added = String(now[u.index(u.startIndex, offsetBy: head)..<u.index(u.endIndex, offsetBy: -tail)])
             Task {
                 // What it took the place of is gone, as with any paste; what was typed since stays.
-                if await store.run("pasted", at.merging(["text": added]) { a, _ in a }).bool, let r = text.range(of: added) { text.removeSubrange(r) } else { store.tell("typed", says(text)) }
+                if await store.run("pasted", at.merging(["text": added]) { a, _ in a }).bool, let r = text.range(of: added, range: text.utf16.index(text.startIndex, offsetBy: min(head, text.utf16.count))..<text.endIndex) ?? text.range(of: added) { text.removeSubrange(r) } else { store.tell("typed", says(text)) }
             }
             return
         }
         store.tell("typed", says(now))
         look()
+    }
+    /// How much of the text before and after a paste was there already (UTF-16), by what was selected; else by what's the same.
+    private func around(_ was: String, _ now: String) -> (Int, Int) {
+        let a = was.utf16, b = now.utf16
+        if let h = held, h.upperBound <= a.count, b.count >= h.lowerBound + a.count - h.upperBound, b.starts(with: a.prefix(h.lowerBound)), b.suffix(a.count - h.upperBound).elementsEqual(a.suffix(a.count - h.upperBound)) { return (h.lowerBound, a.count - h.upperBound) }
+        let same = zip(was, now).prefix { $0 == $1 }.count
+        return (was.prefix(same).utf16.count, String(zip(was.dropFirst(same).reversed(), now.dropFirst(same).reversed()).prefix { $0 == $1 }.map(\.0)).utf16.count)
+    }
+    private var marked: Range<Int>? {
+        guard let s = spot, case .selection(let r) = s.indices, r.upperBound <= text.endIndex else { return nil }
+        let u = text.utf16
+        return u.distance(from: u.startIndex, to: r.lowerBound)..<u.distance(from: u.startIndex, to: r.upperBound)
     }
     private var cursor: Int {
         if let s = spot, case .selection(let r) = s.indices, r.lowerBound <= text.endIndex { return text.utf16.distance(from: text.startIndex, to: min(r.upperBound, text.endIndex)) }
@@ -136,9 +150,10 @@ struct Composer: View {
             if let b = box.blocked.string { Text(b).font(.ui(13.5)).foregroundStyle(p.warn).padding(.horizontal, 18) }
         }.padding(.top, 12)
     }
-    private func attach(_ f: Picked?, _ name: String) {
+    /// `draft`: the one it was picked for, as reading it takes a moment.
+    private func attach(_ f: Picked?, _ name: String, _ draft: String) {
         guard let f else { return store.act("say", ["text": "Couldn't read \(name)", "level": "error"]) }
-        store.act("attach", at.merging(f.wire) { x, _ in x })
+        store.act("attach", at.merging(f.wire) { x, _ in x }.merging(draft.isEmpty ? [:] : ["draft": draft]) { x, _ in x })
     }
 
     // MARK: The buttons
@@ -228,8 +243,13 @@ struct Picked: Sendable {
         let t = UTType(filenameExtension: u.pathExtension), type = t?.preferredMIMEType ?? ""
         // A photo kept as a file is one to a model too; a drawing (SVG) is text.
         let drawn = t.map { $0.conforms(to: .image) && $0 != .svg } ?? false
-        if let n = try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize, n > (drawn ? mostPicture : most) { return .init(u.lastPathComponent, drawn ? "" : type, size: n) }
-        guard let d = try? Data(contentsOf: u) else { return nil }
+        let limit = drawn ? mostPicture : most, told = try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        if let told, told > limit { return .init(u.lastPathComponent, drawn ? "" : type, size: told) }
+        // Where it doesn't say, no more is read than is taken.
+        guard let h = try? FileHandle(forReadingFrom: u) else { return nil }
+        defer { try? h.close() }
+        guard let d = told == 0 ? Data() : try? h.read(upToCount: limit + 1) else { return nil }
+        if d.count > limit { return .init(u.lastPathComponent, drawn ? "" : type, size: d.count) }
         if drawn, let p = picture(d, u.deletingPathExtension().lastPathComponent) { return p }
         return .init(u.lastPathComponent, type, d)
     }

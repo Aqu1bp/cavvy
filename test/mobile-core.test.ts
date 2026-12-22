@@ -94,6 +94,28 @@ describe("the core on its own", () => {
         await call("machine.remove", { key: "Box" });
         await call("machine.ask", { key: "Studio" });
         expect(names()).toEqual(["Studio"]);
+        // One that knows it by another name, and one that no longer has it.
+        await call("pair", { url: "mac" });
+        await call("pair", { url: "studio" });
+        const was = of.Box!;
+        answers.machines = (p) => (p.id[0] === "a" ? { machines: [was], names: ["Box"], waiting: [] } : { machines: [{ ...was, name: "Den" }], names: ["Den"], waiting: [] });
+        await call("machine.ask", { key: "Mac" });
+        await call("machine.ask", { key: "Studio" });
+        await call("machine.rename", { key: "Box", name: "Mine" });
+        await call("machine.remove", { key: "Mac" });
+        answers.machines = () => ({ machines: [], names: ["Den"], waiting: [] });
+        await call("machine.ask", { key: "Studio" });
+        expect(names()).toEqual(["Studio", "Mine"]);
+        await call("pair", { url: "mac" });
+        answers.machines = (p) => (p.id[0] === "a" ? { machines: [was], names: ["Box"], waiting: [] } : { machines: [], names: [], waiting: [] });
+        await call("machine.ask", { key: "Mac" });
+        await call("machine.ask", { key: "Studio" });
+        expect(names()).toEqual(["Studio", "Mine", "Mac"]);
+        answers.machines = () => ({ machines: [], names: [], waiting: [] });
+        await call("machine.ask", { key: "Mac" });
+        expect(names()).toEqual(["Studio", "Mac"]);
+        await call("machine.remove", { key: "Mac" });
+        answers.machines = (p) => ({ machines: brings[p.id]!.map((n) => of[n]), names: brings[p.id], waiting: [] });
         // Paired with again, what it brings is wanted again.
         await call("pair", { url: "studio" });
         await call("machine.ask", { key: "Studio" });
@@ -111,6 +133,14 @@ describe("the core on its own", () => {
         await settle();
         expect(views.get("v3").text).toBe("half a thought");
         expect(JSON.stringify(views.get("v4"))).toContain("Already answered");
+        // A file goes to the draft it was picked for, wherever the box is by the time it's read.
+        await call("attach", { name: "a.txt", type: "text/plain", data: btoa("hi"), draft: "home@Elsewhere" });
+        expect(views.get("v3").attachments).toEqual([]);
+        await call("attach", { name: "b.txt", type: "text/plain", data: btoa("hi"), draft: views.get("v3").draft });
+        expect(views.get("v3").attachments.map((a: any) => a.name)).toEqual(["b.txt"]);
+        // Put over what was written since, not in its place.
+        await call("giveBack", { text: "the question" });
+        expect(views.get("v3").text).toBe("the question\nhalf a thought");
     });
 
     test("reads UTF-8 as a browser does", () => {

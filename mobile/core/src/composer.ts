@@ -6,8 +6,8 @@ import type { CommandInfo, Interaction, InteractionResponse } from "@shared/prot
 import { followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft } from "../../../gui/src/lib/queue";
 import { blockedBy, extensionOf, formatSize, fromBase64, fromWire, isLongPaste, pastedText, readAttachment, tintOf, toWire, type Attachment } from "../../../gui/src/lib/attachments";
 import { matchSkills, skillToken } from "../../../gui/src/lib/commands";
-import { createComposerDraft } from "../../../gui/src/lib/composer-draft";
-import { composerStorage } from "../../../gui/src/lib/drafts";
+import { composerDrafts, createComposerDraft } from "../../../gui/src/lib/composer-draft";
+import { composerStorage, privateText } from "../../../gui/src/lib/drafts";
 import { splitComments, withComments } from "../../../gui/src/lib/review-comments";
 import { respond, send } from "../../../gui/src/state/actions";
 import { app, connFor, handleFor, homeDraftKey, homeOn, homeSettings, machineOf, machinesInside, modelsFor, rpc, rpcFor, showSending, toast, wasDeleted } from "../../../gui/src/state/app";
@@ -99,7 +99,7 @@ function makeBox(session: string | undefined) {
             toast("Not sent: back in the box", "warn");
         });
         const setText = (t: string) => (draft.setText(t), setRev((n) => n + 1));
-        return { session, state, card, base, draft, rev, setRev, sending, setSending, picked, setPicked, setText };
+        return { session, state, card, base, key, draft, rev, setRev, sending, setSending, picked, setPicked, setText };
     });
 }
 
@@ -132,6 +132,8 @@ export function boxView(session: string | undefined) {
     const busy = Boolean(b.state()?.busy);
     const way = followUp(b);
     return {
+        // Which draft this is: what's still being read for it goes there, wherever the box is by then.
+        draft: b.key(),
         rev: b.rev(), text: untrack(() => b.draft.text()), sending: b.sending() || undefined,
         attachments: list.map((a) => ({ id: attachmentId(a), name: a.name, kind: a.kind, ext: extensionOf(a.name), tint: tintOf(a.name), size: formatSize(a.size), why: a.kind === "refused" ? a.reason : undefined, pasted: (a.kind === "text" && a.pasted) || undefined, thumb: thumbs.get(a) })),
         blocked: card ? undefined : blockedBy(list, readsPdf(b), readsImages(b)),
@@ -154,13 +156,14 @@ export function typed(session: string | undefined, text: string, ask?: string) {
 const thumbs = new WeakMap<Attachment, string>();
 
 /** `size` alone, with no data: one too large to read, for what's said of it. */
-export async function attach(session: string | undefined, f: { name: string; type: string; data?: string; size?: number; thumb?: string }) {
-    const { draft } = boxFor(session);
+export async function attach(session: string | undefined, f: { name: string; type: string; data?: string; size?: number; thumb?: string; draft?: string }) {
+    const b = boxFor(session);
+    const to = f.draft ?? b.key();
     const file = new File(f.data ? [fromBase64(f.data) as BlobPart] : [], f.name, { type: f.type });
     if (f.data === undefined) Object.defineProperty(file, "size", { value: f.size });
-    const a = await readAttachment(file, draft.attachments());
+    const a = await readAttachment(file, to === b.key() ? b.draft.attachments() : (composerDrafts.get(to)?.attachments ?? []));
     if (f.thumb && a.kind === "image") thumbs.set(a, f.thumb);
-    draft.setAttachments((l) => [...l, a]);
+    b.draft.edit(to, (d) => ({ ...d, attachments: [...d.attachments, a] }));
     return { id: attachmentId(a) };
 }
 export function detach(session: string | undefined, id: string) {
@@ -239,10 +242,11 @@ export async function submit(session: string | undefined, o: { text?: string; op
         if (!session) b.draft.edit(at.key, (d) => (d.text === text ? { text: "", attachments: keep ? d.attachments : d.attachments.filter((a) => !attachments.includes(a)) } : d));
         b.setRev((n) => n + 1);
     };
-    const quick = !card && session && !busy && !attachments.length && !comments.length && !/^\s*[/!]/.test(message) ? showSending(session, message) : undefined;
+    const quick = !card && session && handleFor(session) && !busy && !attachments.length && !comments.length && !/^\s*[/!]/.test(message) ? showSending(session, message) : undefined;
     if (quick) {
         const turns = b.session ? handleFor(b.session)!.view.turns : [];
-        localStorage.setItem(SENT + session, JSON.stringify({ text: message, after: turns.filter((t) => !t.id.startsWith("sending-")).at(-1)?.id }));
+        // As with a draft: what looks like a key is never on disk.
+        if (!privateText(message)) localStorage.setItem(SENT + session, JSON.stringify({ text: message, after: turns.filter((t) => !t.id.startsWith("sending-")).at(-1)?.id }));
         showing.add(session!);
         clear();
     }
@@ -278,6 +282,7 @@ export async function submit(session: string | undefined, o: { text?: string; op
 // ---- the / @ $ menus
 
 const known = new Map<string, { at: number; list: CommandInfo[] }>();
+export const forgetCommands = (machine: string) => { for (const k of known.keys()) if (k.startsWith(`${machine}\0`)) known.delete(k); };
 async function commandsOf(session: string | undefined, cwd: string): Promise<CommandInfo[]> {
     const provider = handleFor(session)?.view.state.model?.provider;
     const key = `${session ?? homeOn() ?? ""}\0${cwd}\0${provider}`;

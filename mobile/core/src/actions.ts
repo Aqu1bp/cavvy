@@ -8,16 +8,16 @@ import { composerStorage } from "../../../gui/src/lib/drafts";
 import { forkAnchor } from "../../../gui/src/lib/fork";
 import { pickOption } from "../../../gui/src/lib/question-pick";
 import { archive, archiveSessions, archiving, chooseProject, clearBackground, continueCliSession, deleteSession, deleteSessions, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond, setAccount, setEffort, setFastMode, setMode, setModel, settle, settleSessions, stopAgent, stopBackground, undoRestore } from "../../../gui/src/state/actions";
-import { activate, app, awayMachine, dismissToast, fillGap, handleFor, homeKey, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, reportError, rpc, runToastChoice, setApp, setHomeDirect, toast } from "../../../gui/src/state/app";
+import { activate, app, awayMachine, homeHere, machineOf, machineReady, dismissToast, fillGap, handleFor, homeKey, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, reportError, rpc, runToastChoice, setApp, setHomeDirect, toast } from "../../../gui/src/state/app";
 import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../gui/src/state/images";
 import { setPrefs } from "../../../gui/src/state/prefs";
 import { comparePicks, rewindTarget, setComparePicks, setReview, setRewindOpen, terminalActions } from "../../../gui/src/state/ui";
 import { act } from "./act";
-import { attach, boxFor, complete, detach, history, pasted, pastedBack, stash, submit, typed, unstash } from "./composer";
+import { attach, boxFor, complete, detach, forgetCommands, history, pasted, pastedBack, stash, submit, typed, unstash } from "./composer";
 import { sendToSeveral } from "./compare";
 import { fetched, setOpen } from "./folds";
 import { bulkPlan } from "../../../gui/src/lib/rail-select";
-import { addMachine, askAgain, forgets, heard, machineList, machineOfKey, removeMachine, renameMachine } from "./hub";
+import { addMachine, askAgain, forgets, heard, machineList, machineOfKey, onWake, removeMachine, renameMachine } from "./hub";
 import { copyText, openExternal } from "./platform";
 import { ask } from "./shims";
 import { dismiss, editSuggestion, openIt, restore, startIt } from "./suggest";
@@ -26,10 +26,23 @@ export { call } from "./act";
 
 archiving.anywhere = true;
 forgets.add((key) => {
+    // A new session was to be there: nowhere now, so its draft isn't the next one's by that name.
+    if (homeOn() === key) homeHere(), setApp("homeCwd", "");
+    renewed.delete(key);
+    forgetCommands(key);
     localStorage.removeItem(`phone.project.${key}`);
     composerStorage.delete(`home@${key}`);
     composerDrafts.delete(`home@${key}`);
 });
+
+/** The machines whose settings and models were asked for since the app came to the front: changed on the machine itself, nothing says so. */
+const renewed = new Set<string>();
+onWake(() => renewed.clear());
+function renew(on: string | undefined) {
+    if (on === undefined || renewed.has(on)) return;
+    renewed.add(on);
+    void linkFor(on).then((link) => machineReady(on, link)).catch(() => renewed.delete(on));
+}
 
 /** Counts where the app went: a machine asked about for a new session, and left meanwhile, isn't gone to. */
 let homing = 0;
@@ -50,7 +63,7 @@ act({
     "machine.ask": (p) => askAgain(machineOfKey(p.key)!),
 
     // ---- sessions
-    activate: (p) => (homing++, activate(p.id)),
+    activate: (p) => (homing++, renew(machineOf(p.id)), activate(p.id)),
     leave: () => setApp("activeId", undefined),
     interrupt: (p) => interrupt(p.id),
     rename: (p) => (p.text ?? p.title)?.trim() && rename(p.id, (p.text ?? p.title).trim()),
@@ -77,7 +90,9 @@ act({
     fork: async (p) => {
         const h = await opened(p.id);
         const i = p.turn ? (h?.view.turns.findIndex((t) => t.id === p.turn) ?? -1) : -1;
-        return fork(p.id, i >= 0 ? forkAnchor(h!.view.turns, i) : undefined);
+        const was = app.activeId;
+        await fork(p.id, i >= 0 ? forkAnchor(h!.view.turns, i) : undefined);
+        return app.activeId !== was ? { open: app.activeId } : undefined;
     },
     sideChat: (p) => openSideChat(p.id, p.text),
     undoRestore: (p) => undoRestore(p.id),
@@ -120,7 +135,8 @@ act({
     },
 
     // ---- what it waits for
-    respond: (p) => respond(p.id, p.it, p.response as InteractionResponse),
+    /** From the Lock Screen too, with nothing open yet. */
+    respond: async (p) => (await opened(p.id), respond(p.id, p.it, p.response as InteractionResponse)),
     pickAnswer(p) {
         const b = boxFor(p.id);
         const it = b.state()?.interactions[0];
@@ -156,6 +172,8 @@ act({
     history: (p) => history(p.id),
     /** Text put in the box: an earlier message again. */
     fill: (p) => boxFor(p.id).setText(p.text),
+    /** Over what's been written since. */
+    giveBack: (p) => boxFor(p.id).setText([p.text, boxFor(p.id).draft.text()].filter(Boolean).join("\n")),
     async queueEdit(p) {
         const r = await rpc.call("session.dequeue", { id: p.id, queueId: p.queue, edit: p.edit });
         if (!r.removed) return void toast("Already sent", "info");
@@ -196,6 +214,7 @@ act({
     // ---- a new session
     /** `keep`: the machine a new session was already asked for on (/new in one) stays. */
     async homeOn(p) {
+        renew(p.keep && homeOn() !== undefined ? homeOn() : p.machine);
         if (homeOn() !== undefined && app.homeCwd && (p.keep || homeOn() === p.machine)) return;
         const mine = ++homing;
         const link = await linkFor(p.machine);

@@ -136,7 +136,7 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
         else if wide { pictures.call("browser.watch", ["width": 1280, "height": Int(bounds.height * 1280 / bounds.width), "scale": 2]) }
         else { pictures.call("browser.watch", ["width": Int(bounds.width), "height": Int(bounds.height), "scale": 2]) }
     }
-    func clear() { picture.contents = nil; shown = .zero }
+    func clear() { picture.contents = nil; shown = .zero; at = .zero }
 
     // MARK: A page's: a tap clicks, a finger scrolls, one held drags, two look closer.
 

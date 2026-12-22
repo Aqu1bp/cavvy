@@ -109,7 +109,7 @@ struct AsideScreen: View {
         }.glassEffect(.regular, in: .rect(cornerRadius: 26, style: .continuous))
     }
     /// Written while it opened, or not sent: in its own box now.
-    private func kept(_ n: String) { if !text.isEmpty { store.tell("fill", ["id": n, "text": text]); text = "" } }
+    private func kept(_ n: String) { if !text.isEmpty { store.tell("giveBack", ["id": n, "text": text]); text = "" } }
     private var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private func ask() {
         let q = text; asking = true; text = ""
