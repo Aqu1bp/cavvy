@@ -13,12 +13,20 @@ struct Home: View {
 
     private func mine(_ l: J) -> [J] { l.list.filter { store.machine == nil || $0.machine.str == store.machine } }
 
+    /// The machines shown here that can't be reached.
+    private var away: String? {
+        let off = store.machines.filter { $0.note.str == "Offline" && (store.machine == nil || $0["key"].str == store.machine) }
+        return off.isEmpty ? nil : off.count > 2 ? "\(off.count) machines are offline" : "\(off.map(\.name.str).joined(separator: " and ")) \(off.count == 1 ? "is" : "are") offline"
+    }
+
     var body: some View {
         let v = store.sessions.v, all = mine(v.rows), l = all.filter(sift.has), one = store.machines.count < 2
         Group {
         // Each its own: a list that gains its bars while it's covered keeps the room it had without them.
         if store.machines.isEmpty { ScrollView { if v.exists { Pairing() } }.scrollBounceBehavior(.basedOnSize) } else {
         List {
+            // Their rows are as they were left: said once, not on each.
+            if let away { Text(away).font(.ui(14)).foregroundStyle(p.fg3).padding(.horizontal, 18).padding(.top, 10).padding(.bottom, 4).frame(maxWidth: .infinity, alignment: .leading).plainRow() }
             ForEach(l, id: \.id.str) { row($0, one) }
             if l.isEmpty { Text(v.loaded.bool ? sift.none : "Connecting").font(.ui(16)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).padding(.top, 180).plainRow() }
             if sift == .all { more("Snoozed", mine(v.snoozed), one); more("Settled", mine(v.settled), one) }

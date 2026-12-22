@@ -12,6 +12,7 @@ import { machineOfKey } from "../hub";
 import { openExternal, windowKey } from "../platform";
 import { ask } from "../shims";
 import { view } from "../view";
+import { awayLine } from "./sessions";
 
 const ready = (id: string) => connFor(id) === "open" && Boolean(handleFor(id)?.ready());
 
@@ -33,7 +34,7 @@ view<{ id: string }>("browser", ({ id }) => {
         const s = browserState(id);
         const t = currentTab(s);
         return {
-            ready: ready(id), status: paneStatus(s), error: s?.error, onMac: s?.onMac || undefined,
+            ready: ready(id), away: ready(id) ? undefined : awayLine(id), status: paneStatus(s), error: s?.error, onMac: s?.onMac || undefined,
             tabs: (s?.tabs ?? []).map((x) => ({ id: x.id, label: tabLabel(x), url: addressOf(x.url), on: x.id === s!.active || undefined, loading: x.loading || undefined, agent: x.owner === "agent" || undefined })),
             tab: t && { id: t.id, label: tabLabel(t), url: addressOf(t.url), loading: t.loading || undefined, back: t.canGoBack || undefined, forward: t.canGoForward || undefined, crashed: t.crashed || undefined, dialog: t.dialog, choice: t.choice },
         };
@@ -55,7 +56,7 @@ view<{ id: string }>("simulator", ({ id }) => {
     return () => {
         const s = simulatorState(id);
         return {
-            ready: ready(id), status: s?.status, note: paneNote(s), device: s?.device && { id: s.device.udid, name: s.device.name, detail: deviceDetail(s.device), kind: s.device.kind }, screen: s?.screen, agent: using() || undefined,
+            ready: ready(id), away: ready(id) ? undefined : awayLine(id), status: s?.status, note: paneNote(s), device: s?.device && { id: s.device.udid, name: s.device.name, detail: deviceDetail(s.device), kind: s.device.kind }, screen: s?.screen, agent: using() || undefined,
             devices: (s?.devices ?? []).map((d) => ({ id: d.udid, name: d.name, detail: deviceDetail(d), on: d.udid === s!.device?.udid || undefined, up: d.state === "booted" || undefined })),
             taken: takenNote(s?.inputCut, s?.inputUncertain), noButtons: s?.inputCut?.includes("buttons") || undefined,
         };

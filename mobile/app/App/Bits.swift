@@ -104,6 +104,8 @@ struct ToastView: View {
                 if bad { Button { store.act("toast.dismiss", ["id": t.id.v as Any]) } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).foregroundStyle(p.fg3).frame(width: 28, height: 28) }.accessibilityLabel("Dismiss") }
             }
             .font(.ui(15, .medium)).buttonStyle(.plain).padding(.leading, 18).padding(.trailing, bad ? 10 : 18).padding(.vertical, 11)
+            // Backed, so it reads over a page or a picture of any colour.
+            .background(p.card.opacity(0.82), in: .rect(cornerRadius: 22, style: .continuous))
             .glassEffect(.regular.tint(bad ? p.danger.opacity(0.18) : nil), in: .rect(cornerRadius: 22, style: .continuous))
             .contextMenu { Button("Copy", systemImage: "square.on.square") { UIPasteboard.general.string = t.text.str } }
             .transition(.move(edge: .bottom).combined(with: .opacity))

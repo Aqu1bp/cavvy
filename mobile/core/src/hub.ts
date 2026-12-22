@@ -299,8 +299,11 @@ async function handle(method: string, p: Record<string, unknown>): Promise<unkno
         case "limits.refresh":
         case "projects.browserMove":
             return null;
-        default:
-            throw Object.assign(new Error("Choose a machine first."), { code: "unsupported" });
+        default: {
+            // A session's own call: it comes here while its machine is out of reach.
+            const on = p.id !== undefined && [...watches].find(([, w]) => w.overview().sessions.some((s) => s.id === p.id))?.[0];
+            throw Object.assign(new Error(on ? `Can't reach ${machineOfKey(on)?.name ?? on}.` : "Can't reach that machine."), { code: "unsupported" });
+        }
     }
 }
 

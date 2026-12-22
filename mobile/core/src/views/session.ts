@@ -26,8 +26,7 @@ import { splitComments } from "../../../../gui/src/lib/review-comments";
 import { canStop } from "../../../../gui/src/lib/session-status";
 import { shortModelRef } from "../../../../gui/src/lib/tool-words";
 import { whereWorks, workingBranch } from "../../../../gui/src/lib/working-in";
-import { machineOfKey } from "../hub";
-import { app, connFor, handleFor, loadAgent, loadAgentList, modelsFor, openBeside, problemFor, providersFor, rpc } from "../../../../gui/src/state/app";
+import { activate, app, connFor, handleFor, loadAgent, loadAgentList, modelsFor, openBeside, providersFor, rpc } from "../../../../gui/src/state/app";
 import { respond } from "../../../../gui/src/state/actions";
 import { act } from "../act";
 import { boxView } from "../composer";
@@ -36,7 +35,7 @@ import { diffOf, itemRows, runRows, todos, words, type Row, type Where } from ".
 import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
 import { workSegments } from "../../../../gui/src/lib/live-line";
 import { view } from "../view";
-import { nameOn, sessionRow } from "./sessions";
+import { awayLine, nameOn, reachable, sessionRow } from "./sessions";
 
 /** The first thing a session waits for you on, as a card. */
 export function cardOf(session: string, it: Interaction, count: number): Record<string, unknown> {
@@ -97,6 +96,10 @@ view<{ id: string }>("session", (p) => {
     const id = p.id;
     const h = createMemo(() => handleFor(id));
     const row = createMemo(() => app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id));
+    // It couldn't be opened while its machine was away: opened as that one comes back.
+    createEffect(on(() => reachable(row()?.machine), (up, was) => {
+        if (up && was === false && app.opening?.id === id && app.opening.error) void activate(id).catch(() => undefined);
+    }));
     // A sign-in's page calls back on the machine: its port is brought over to this phone while the card asks (SignInCard.tsx).
     const asks = createMemo(() => { const it = h()?.view.state.interactions[0]; return it?.kind === "signin" && it.forward && it.target ? { it: it.id, port: it.forward, target: it.target } : undefined; }, undefined, { equals: (a, b) => a?.it === b?.it && a?.port === b?.port && a?.target === b?.target });
     createEffect(on(asks, (a) => {
@@ -117,11 +120,8 @@ view<{ id: string }>("session", (p) => {
         const r = row();
         const on = nameOn(r?.machine);
         const conn = connFor(id);
-        const problem = problemFor(id);
-        // This phone was removed on it: no use waiting.
-        const gone = machineOfKey(r?.machine ?? "")?.removed;
         const opening = app.opening?.id === id ? app.opening : undefined;
-        const base = { id, title: handle ? sessionTitle(handle) : (r?.title ?? ""), project: s?.projectName ?? r?.projectName, machine: r?.machine, on, pinned: r?.pinned, archived: r?.archived, settled: r?.settled, conn, problem: conn === "open" ? undefined : gone ? "Removed from there" : problem || conn === "unavailable" ? `Can't reach ${on ?? r?.machine ?? "it"}` : conn === "reconnecting" ? "Reconnecting" : undefined };
+        const base = { id, title: handle ? sessionTitle(handle) : (r?.title ?? ""), project: s?.projectName ?? r?.projectName, machine: r?.machine, on, pinned: r?.pinned, archived: r?.archived, settled: r?.settled, conn, problem: awayLine(id) };
         if (!handle || !s) return { ...base, loading: !opening?.error, error: opening?.error };
         const turns = handle.view.turns;
         const first = s.interactions[0];

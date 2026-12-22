@@ -7,7 +7,7 @@ import { asking } from "../../../../gui/src/lib/rail";
 import { DAYS, dayOf, isSnoozed, orderSessions } from "../../../../gui/src/lib/session-order";
 import { wakeTime } from "../../../../gui/src/lib/format";
 import { snoozeChoices } from "../../../../gui/src/lib/snooze";
-import { app, isUnread } from "../../../../gui/src/state/app";
+import { app, connFor, connOn, isUnread, problemFor } from "../../../../gui/src/state/app";
 import { machineList, machineOfKey, onMachines, overviewOf, waitingOn } from "../hub";
 import { view } from "../view";
 
@@ -19,6 +19,19 @@ const [today, setToday] = createSignal(new Date().toDateString());
 export const dayTurned = () => setToday(new Date().toDateString());
 
 export const nameOn = (key: string | undefined) => (rev(), machineOfKey(key)?.name ?? key);
+/** Whether machine `key` answers now. */
+export const reachable = (key: string | undefined) => (rev(), key !== undefined && overviewOf(key) === "connected");
+/** Why a session isn't being heard from, as its screens say it (undefined: it is, or it's too soon to say). */
+export function awayLine(id: string): string | undefined {
+    const machine = (app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id))?.machine;
+    // Its machine's, whether or not it could be opened there.
+    const conn = machine === undefined ? connFor(id) : connOn(machine);
+    if (conn === "open") return undefined;
+    // This phone was removed on it: no use waiting.
+    if (machineOfKey(machine)?.removed) return "Removed from there";
+    const there = machine === undefined ? undefined : (rev(), overviewOf(machine));
+    return problemFor(id) || conn === "unavailable" || (there !== undefined && there !== "connected" && there !== "connecting") ? `Can't reach ${nameOn(machine) ?? "it"}` : conn === "reconnecting" ? "Reconnecting" : undefined;
+}
 
 /** What a machine is, for its symbol: the user's computer, or a server. */
 const kindOf = (platform: string) => (platform === "darwin" || platform === "macos" ? "mac" : "server");

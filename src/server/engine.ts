@@ -4902,6 +4902,8 @@ export class Engine {
                 await browserCall(() => browser.choose(typeof p.index === "number" ? p.index : undefined, typeof p.tab === "number" ? p.tab : undefined, typeof p.list === "number" ? p.list : undefined));
                 return null;
             }
+            case "browser.typing":
+                return { kind: await this.requireBrowser(client, p.id).typing(p.reveal === true, typeof p.tab === "number" ? p.tab : undefined) };
             case "browser.find":
                 return await browserCall(() => this.requireBrowser(client, p.id).find(str(p.query, "query"), typeof p.step === "number" ? p.step : 0, typeof p.tab === "number" ? p.tab : undefined));
             case "browser.dialog": {

@@ -33,12 +33,19 @@ import SwiftUI
         Task {
             while on, t === socket {
                 guard let m = try? await t.receive() else { if t === socket { socket = nil; again() }; return }
-                if case .data(let d) = m { frame(d) }
+                switch m {
+                case .data(let d): frame(d)
+                case .string(let s): if let r = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any], let n = r["id"] as? Int, let f = asked.removeValue(forKey: n), let v = r["result"] as? [String: Any] { f(v) }
+                @unknown default: break
+                }
             }
         }
     }
     func say(_ method: String, _ p: [String: Any]) { send(["method": method, "params": p.merging(["id": session]) { a, _ in a }]) }
     func call(_ method: String, _ p: [String: Any] = [:]) { n += 1; send(["id": n, "method": method, "params": p.merging(["id": session]) { a, _ in a }]) }
+    /** With what it answers: on this socket, so it's asked after what was said before it. */
+    func ask(_ method: String, _ p: [String: Any], _ then: @escaping ([String: Any]) -> Void) { asked = asked.filter { $0.key > n - 8 }; asked[n + 1] = then; call(method, p) }
+    private var asked: [Int: ([String: Any]) -> Void] = [:]
     private func send(_ m: [String: Any]) { socket?.send(.string(jsonText(m))) { _ in } }
 
     /// Its header's length, its header, its picture. Each is said to have come; only the latest is drawn.
@@ -105,16 +112,16 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
             picture.frame = at; picture.cornerRadius = at.width * corner
         }
         // After a drag of the keyboard or a turn has settled.
-        if bounds.size != asked { due?.cancel(); let d = DispatchWorkItem { [weak self] in self?.watch() }; due = d; DispatchQueue.main.asyncAfter(deadline: .now() + (asked == .zero ? 0 : 0.25), execute: d) }
+        if bounds.size != asked { due?.cancel(); let d = DispatchWorkItem { [weak self] in guard let self else { return }; watch(); if isFirstResponder, kind == .page { pictures.ask("browser.typing", ["reveal": true].merging(tab.map { ["tab": $0] } ?? [:]) { a, _ in a }) { _ in } } }; due = d; DispatchQueue.main.asyncAfter(deadline: .now() + (asked == .zero ? 0 : 0.25), execute: d) }
     }
     /// Asks for pictures of what's drawn here, no larger than it's drawn.
     func watch() {
         guard bounds.width > 40, bounds.height > 40 else { return }
         asked = bounds.size
-        let px = min(traitCollection.displayScale, 2.5)
-        if kind == .device { pictures.call("simulator.watch", ["side": Int(max(bounds.width, bounds.height) * px)]) }
-        else if wide { let k = 1280 / bounds.width; pictures.call("browser.watch", ["width": 1280, "height": Int(bounds.height * k), "scale": min(2, 2 * traitCollection.displayScale / k)]) }
-        else { pictures.call("browser.watch", ["width": Int(bounds.width), "height": Int(bounds.height), "scale": px]) }
+        if kind == .device { pictures.call("simulator.watch", ["side": Int(max(bounds.width, bounds.height) * min(traitCollection.displayScale, 2.5))]) }
+        // At 2, the scale its browser draws at (chrome.ts BROWSER_SCALE): at another, a reload could bring a picture cut from the wrong one.
+        else if wide { pictures.call("browser.watch", ["width": 1280, "height": Int(bounds.height * 1280 / bounds.width), "scale": 2]) }
+        else { pictures.call("browser.watch", ["width": Int(bounds.width), "height": Int(bounds.height), "scale": 2]) }
     }
     func clear() { picture.contents = nil; shown = .zero }
 
@@ -131,6 +138,21 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
         stopCoast()
         guard let p = point(g.location(in: self)) else { return }
         mouse("move", p, down: false); mouse("down", p, down: true); mouse("up", p, down: false)
+        taps += 1; look(taps, 0)
+    }
+    private var taps = 0
+    /** A field that was tapped gets the keyboard, as one on the phone does; a tap elsewhere puts it away. A page may take a moment to give a field the focus. */
+    private func look(_ n: Int, _ again: Int) {
+        pictures.ask("browser.typing", tab.map { ["tab": $0] } ?? [:]) { [weak self] r in
+            guard let self, n == taps, window != nil else { return }
+            if let k = r["kind"] as? String { board(k); if !isFirstResponder { _ = becomeFirstResponder() } }
+            else if again < 1 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in if self?.taps == n { self?.look(n, again + 1) } } }
+            else if isFirstResponder { _ = resignFirstResponder() }
+        }
+    }
+    private func board(_ k: String) {
+        let t: UIKeyboardType = switch k { case "email": .emailAddress; case "url": .URL; case "tel": .phonePad; case "number", "decimal": .decimalPad; case "numeric": .numberPad; default: .default }
+        if t != keyboardType { keyboardType = t; if isFirstResponder { reloadInputViews() } }
     }
     @objc private func pressed(_ g: UILongPressGestureRecognizer) {
         guard let p = point(g.location(in: self)) else { return }
@@ -197,6 +219,7 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
     var spellCheckingType: UITextSpellCheckingType = .no
     var smartQuotesType: UITextSmartQuotesType = .no
     var smartDashesType: UITextSmartDashesType = .no
+    var keyboardType: UIKeyboardType = .default
     func key(_ k: String) {
         if kind == .page { for t in ["down", "up"] { input(["kind": "key", "type": t, "key": k, "code": k]) } }
         else { for d in [true, false] { input(["kind": "key", "code": k, "down": d]) } }
@@ -235,7 +258,7 @@ struct BrowserScreen: View {
     @State private var reply = ""
     /// The list answered: it needn't be closed too.
     @State private var picked: Int?
-    private func go(_ command: String, _ more: [String: Any] = [:]) { store.act("browser.do", more.merging(["id": id, "command": command]) { a, _ in a }) }
+    private func go(_ command: String, _ more: [String: Any] = [:]) { _ = glass?.resignFirstResponder(); store.act("browser.do", more.merging(["id": id, "command": command]) { a, _ in a }) }
     var body: some View {
         Watch(name: "browser", params: ["id": id]) { v in
             let t = v.tab
@@ -245,7 +268,7 @@ struct BrowserScreen: View {
                     if t.crashed.bool { say("This page crashed", "Reload") { go("reload") } } else if !drawn { Late { Dots(color: p.fg3, size: 5) } }
                 } else {
                     let s = v.status.str
-                    if !v.ready.bool && !v.status.exists { Late { Dots(color: p.fg3, size: 5) } }
+                    if v.away.exists { EmptyView() } else if !v.ready.bool && !v.status.exists { Late { Dots(color: p.fg3, size: 5) } }
                     else { VStack(spacing: 8) {
                         Text(v.onMac.bool ? "This page is open on your Mac." : s == "unavailable" ? "No browser to run" : s == "starting" ? "Starting the browser…" : s == "crashed" ? "The browser stopped" : "No page open").font(.ui(18, .medium)).foregroundStyle(p.fg2)
                         if s == "unavailable" || s == "crashed", let e = v.error.string { Text(e).font(.ui(15)).foregroundStyle(p.fg3) }
@@ -255,6 +278,9 @@ struct BrowserScreen: View {
                 .overlay(alignment: .bottom) { ToastView().padding(.horizontal, 12).padding(.bottom, 8) }
                 .safeAreaInset(edge: .bottom, spacing: 0) { bar(v, t).padding(.horizontal, 12).padding(.vertical, 8) }
                 .onChange(of: t.url.str, initial: true) { _, u in if !editing { address = plainly(u) } }
+                // What was being typed in is gone with the page, or waits on what it asks.
+                .onChange(of: t.dialog.exists) { _, on in if on { _ = glass?.resignFirstResponder() } }
+                .onChange(of: t.choice.exists) { _, on in if !on { picked = nil } }
                 .onChange(of: t.id.int) { drawn = drawn && t.exists; found = J(); finding = false }
                 .alert(host(t).map { "\($0) says" } ?? "The page says", isPresented: .init(get: { t.dialog.exists }, set: { _ in })) {
                     if t.dialog.type.str == "prompt" { TextField(t.dialog.defaultPrompt.str, text: $reply) }
@@ -263,7 +289,7 @@ struct BrowserScreen: View {
                 } message: { Text(t.dialog.message.str) }
                 .sheet(isPresented: .init(get: { t.choice.exists && t.choice.id.int != picked }, set: { if !$0, t.choice.exists, t.choice.id.int != picked { store.act("browser.pick", ["id": id, "tab": t.id.int ?? 0, "list": t.choice.id.int ?? 0]) } })) { choice(t).environment(\.p, p) }
                 .toolbar {
-                    ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text(t.label.string ?? "Browser").font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1); if v.status.str == "agent", store.row(id).status.str == "working" { Text("Agent is using this tab").font(.ui(12.5)).foregroundStyle(p.accentText) } }.frame(maxWidth: 220) }
+                    ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text(t.label.string ?? "Browser").font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1); if let a = v.away.string { Text(a).font(.ui(12.5)).foregroundStyle(p.warn).lineLimit(1) } else if v.status.str == "agent", store.row(id).status.str == "working" { Text("Agent is using this tab").font(.ui(12.5)).foregroundStyle(p.accentText) } }.frame(maxWidth: 220) }
                     ToolbarItem(placement: .topBarTrailing) { Menu {
                         Button("New tab", systemImage: "plus") { go("new_tab"); editing = true }
                         if t.exists {
@@ -354,7 +380,7 @@ struct SimulatorScreen: View {
                 }
                 .toolbar {
                     ToolbarItem(placement: .principal) {
-                        Menu { ForEach(v.devices.list, id: \.id.str) { d in Button { go(d.up.bool ? "select" : "boot", d.id.str) } label: { MenuLine(d.name.str, d.detail.string, d.on.bool ? "checkmark" : nil) } } } label: { VStack(spacing: 1) { HStack(spacing: 5) { Text(v.device.name.string ?? "Simulator").font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1); if v.devices.list.count > 1 { Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(p.fg3) } }; if v.agent.bool { Text("Agent is using this").font(.ui(12.5)).foregroundStyle(p.accentText) } } }.disabled(v.devices.list.count < 2)
+                        Menu { ForEach(v.devices.list, id: \.id.str) { d in Button { go(d.up.bool ? "select" : "boot", d.id.str) } label: { MenuLine(d.name.str, d.detail.string, d.on.bool ? "checkmark" : nil) } } } label: { VStack(spacing: 1) { HStack(spacing: 5) { Text(v.device.name.string ?? "Simulator").font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1); if v.devices.list.count > 1 { Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(p.fg3) } }; if let a = v.away.string { Text(a).font(.ui(12.5)).foregroundStyle(p.warn).lineLimit(1) } else if v.agent.bool { Text("Agent is using this").font(.ui(12.5)).foregroundStyle(p.accentText) } } }.disabled(v.devices.list.count < 2)
                     }
                     if on { ToolbarItem(placement: .topBarTrailing) { Menu { Button("Shut down", systemImage: "power", role: .destructive) { go("shutdown") } } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Simulator actions") } }
                 }

@@ -98,7 +98,7 @@ struct SessionView: View {
             Section {
                 Button("Side chat", systemImage: "bubble.left.and.bubble.right") { nav.go(.aside(t.id)) }
                 if v.hasWork.bool { Button("Background work", systemImage: "square.stack.3d.up") { nav.go(.work(t.id)) } }
-                Button { store.sheet("mcp", ["id": t.id]) } label: { Label("MCP servers", systemImage: "powerplug"); if let n = v.mcp.on.int { Text(v.mcp.bad.int.map { "\($0) need attention" } ?? "\(n) connected") } }
+                Button { store.sheet("mcp", ["id": t.id]) } label: { Label("MCP servers", systemImage: "powerplug"); if let n = v.mcp.on.int { Text(v.mcp.bad.int.map { $0 == 1 ? "1 needs attention" : "\($0) need attention" } ?? "\(n) connected") } }
                 Button("Git", systemImage: "arrow.triangle.pull") { store.sheet("git", ["id": t.id]) }
             }
         } label: {
@@ -175,11 +175,11 @@ struct Conversation: View {
                     Turn(live: t.turn(id), session: t.id, last: id == ids.last)
                     if v.gap.after.string == id { Button("Show \(v.gap.label.str)") { Store.shared.act("later", ["id": t.id]) }.buttonStyle(.plain).font(.ui(15, .medium)).foregroundStyle(p.accentText).frame(maxWidth: .infinity).frame(height: 44) }
                 }
-            }.padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 24).opacity(ready ? 1 : 0)
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 24).opacity(ready ? 1 : 0)
         }
         .overlay {
             if let e = v.error.string { VStack(spacing: 14) { Text(e).font(.ui(16)).foregroundStyle(p.fg2).multilineTextAlignment(.center); Button("Try again") { Store.shared.enter(t.id) }.buttonStyle(Press(kind: .quiet, wide: false)) }.padding(40) }
-            else if !ready { Late { Dots(color: p.fg3, size: 5) } }
+            else if !ready, !v.problem.exists { Late { Dots(color: p.fg3, size: 5) } }
         }
         .scrollPosition($pos).defaultScrollAnchor(.bottom, for: .initialOffset).defaultScrollAnchor(low ? .bottom : .top, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)

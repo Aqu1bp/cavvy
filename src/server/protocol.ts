@@ -2848,6 +2848,11 @@ export interface Methods {
      * `list` is that list's id: a pick made in a list that's been replaced since picks nothing.
      */
     "browser.choose": { params: { id: string; index?: number; tab?: number; list?: number }; result: null };
+    /**
+     * What the page has the focus on to type in, once the last input has reached it: a phone opens its keyboard for it. `kind`
+     * is an input's type or inputmode, absent when there's nothing to type in. `reveal` scrolls it into view.
+     */
+    "browser.typing": { params: { id: string; tab?: number; reveal?: boolean }; result: { kind?: string } };
     /** The pane's find bar, in a page of the headless browser: `query` ("" clears what it marked); `step` 0 searches anew, 1 and -1 go to the next and previous match. `active` counts from 1 (0: none). */
     "browser.find": { params: { id: string; query: string; step?: number; tab?: number }; result: { matches: number; active: number } };
     /** The session's simulator: its device, whether it runs, and the devices there are (looked up again). */

@@ -10,7 +10,7 @@ import { cachedChrome } from "./chrome";
 import { desktopHost } from "./host";
 import type { Owner } from "./control";
 import { FrameFeed } from "./feed";
-import { forward, parseInput, usesTab } from "./interact";
+import { forward, parseInput, typingIn, usesTab } from "./interact";
 import { findInPage, type FindResult } from "./find";
 import { AGENT_VIEWPORT, BrowserError, MAX_SIDE, MIN_SIDE, type Frame, type Page, type PageHooks, type Viewport } from "./page";
 import { acquirePool, lostBrowser, releasePool, type BrowserPool, type PoolClient, type PoolOptions } from "./pool";
@@ -415,10 +415,20 @@ export class BrowserSession implements PoolClient {
         this.pool?.touch();
         // Sent as they come: Chrome merges wheel turns and pointer moves the page hasn't taken yet itself.
         try {
-            await forward(page, input);
+            await (this.given = forward(page, input));
         } catch {
             // a page that has crashed or closed takes no input
         }
+    }
+
+    /** The input last given to a page. */
+    private given?: Promise<void>;
+
+    /** What a phone's keyboard is for in the tab, once what was last pressed has been given to it (undefined: nothing to type in). */
+    async typing(reveal: boolean, tab?: number): Promise<string | undefined> {
+        await this.given?.catch(() => undefined);
+        const page = this.tabs.get(tab ?? this.active ?? -1);
+        return page && !page.closed ? typingIn(page, reveal).catch(() => undefined) : undefined;
     }
 
     /** What the pane's address bar and tab strip ask for. Opening or navigating a page is the person driving the tab. */

@@ -58,20 +58,20 @@ actor Link {
         if let t = up[id], !t.isCancelled, (try? await t.value) == nil { up[id] = nil }
         let at = try address(id, relay)
         let ep = try await endpoint()
-        let t = Task { try await within(20) { try await ep.connect(addr: at, alpn: Self.linkAlpn) } }
+        let t = Task { try await within(12) { try await ep.connect(addr: at, alpn: Self.linkAlpn) } }
         up[id] = t
         do {
             let c = try await t.value
             watchers[id] = c.watchPaths(callback: PathWatch { [paths] in paths(id, $0) })
             Task { [paths] in _ = await c.closed(); paths(id, nil) }
             return c
-        } catch { if up[id] == t { up[id] = nil }; throw LinkError(message: "Couldn't reach it.", code: "away") }
+        } catch { if up[id] == t { up[id] = nil }; throw LinkError(message: "it may be asleep or offline.", code: "away") }
     }
 
     private func gone(_ id: String, _ c: Connection) -> LinkError {
         up[id] = nil
         let why = c.closeReason() ?? ""
-        return why.contains("removed") || why.contains("unknown") ? LinkError(message: "This iPhone was removed there. Scan its code to connect again.", code: "removed") : LinkError(message: "Couldn't reach it.", code: "away")
+        return why.contains("removed") || why.contains("unknown") ? LinkError(message: "This iPhone was removed there. Scan its code to connect again.", code: "removed") : LinkError(message: "it may be asleep or offline.", code: "away")
     }
 
     /// A sign-in at machine `id`'s Cavvy, and the port here that reaches it.
