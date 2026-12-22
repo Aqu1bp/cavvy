@@ -182,6 +182,58 @@ describe.skipIf(!chromePath)("browser regressions with Chrome", () => {
         }
     }, 30_000);
 
+    test("workers run and answer: dedicated, one inside another, in a frame from another site, shared and service", async () => {
+        const js: Record<string, string> = {
+            "/worker.js": `fetch("/data").then((r) => r.text()).then(postMessage)`,
+            "/nested.js": `new Worker("/worker.js").onmessage = (e) => postMessage(e.data)`,
+            "/shared.js": `onconnect = (e) => fetch("/data").then((r) => r.text()).then((t) => e.ports[0].postMessage(t))`,
+            "/service.js": `oninstall = () => skipWaiting(); onactivate = (e) => e.waitUntil(clients.claim()); onmessage = (e) => fetch("/data").then((r) => r.text()).then((t) => e.source.postMessage(t))`,
+        };
+        const server = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch(req) {
+                const path = new URL(req.url).pathname;
+                if (js[path]) return new Response(js[path], { headers: { "content-type": "text/javascript" } });
+                if (path === "/data") return new Response("answered");
+                return new Response(path === "/frame" ? `<script>new Worker("/worker.js").onmessage = (e) => parent.postMessage(e.data, "*")</script>` : "<h1>Workers</h1>", { headers: { "content-type": "text/html" } });
+            },
+        });
+        try {
+            const page = await session().page();
+            const answer = (start: string) => page.evaluate(`new Promise((done, fail) => { const heard = (e) => done(e.data); setTimeout(() => done("nothing"), 8000); ${start} })`);
+            // On a blank page, from a blob: nothing of it goes over the network.
+            expect(await answer(`new Worker(URL.createObjectURL(new Blob(["postMessage('answered')"]))).onmessage = heard`)).toBe('"answered"');
+            await page.goto(`http://127.0.0.1:${server.port}/`);
+            expect(await answer(`new Worker("/worker.js").onmessage = heard`), "dedicated").toBe('"answered"');
+            // Its script and what it fetched are in the log, answered.
+            const logged = (path: string) => page.network.entries.filter((e) => new URL(e.url).pathname === path).map((e) => [e.status, e.done]);
+            await until(() => page.inflight === 0, () => `the worker's requests to finish: ${JSON.stringify(page.network.entries)}`);
+            expect([logged("/worker.js"), logged("/data")]).toEqual([[[200, true]], [[200, true]]]);
+            expect(await answer(`new Worker("/nested.js").onmessage = heard`), "nested").toBe('"answered"');
+            expect(await answer(`new SharedWorker("/shared.js").port.onmessage = heard`), "shared").toBe('"answered"');
+            expect(await answer(`navigator.serviceWorker.onmessage = heard; navigator.serviceWorker.register("/service.js").then(() => navigator.serviceWorker.ready).then((r) => r.active.postMessage("go"), fail)`), "service").toBe('"answered"');
+            expect(await answer(`onmessage = heard; const f = document.createElement("iframe"); f.src = "http://localhost:${server.port}/frame"; document.body.append(f)`), "in a frame").toBe('"answered"');
+        } finally {
+            server.stop(true);
+        }
+    }, 60_000);
+
+    test("a worker can't read a file outside the project, nor can one it starts", async () => {
+        const outside = join(tempDir("cavvy-browser-worker-outside-"), "secret.js");
+        writeFileSync(outside, "self.secret = 'leaked'");
+        writeFileSync(join(root, "worker.html"), "<h1>Worker</h1>");
+        const page = await session().page();
+        await page.goto(pathToFileURL(join(root, "worker.html")).href);
+        const reads = `try { importScripts(${JSON.stringify(pathToFileURL(outside).href)}); postMessage(secret) } catch (e) { postMessage("refused") }`;
+        const starts = `new Worker(URL.createObjectURL(new Blob([${JSON.stringify(reads)}]))).onmessage = (e) => postMessage(e.data)`;
+        for (const [n, code] of [reads, starts].entries()) {
+            expect(await page.evaluate(`new Promise((done) => { setTimeout(() => done("nothing"), 8000); new Worker(URL.createObjectURL(new Blob([${JSON.stringify(code)}]))).onmessage = (e) => done(e.data) })`)).toBe('"refused"');
+            // Refused by the policy, not by Chrome alone.
+            expect(page.console.entries.filter((e) => e.text.startsWith("Blocked a load of file:") && e.text.includes("secret.js"))).toHaveLength(n + 1);
+        }
+    }, 30_000);
+
     test("two sessions in one project continue streaming as both pages change", async () => {
         const a = session(), b = session();
         const pa = await a.page(), pb = await b.page();
