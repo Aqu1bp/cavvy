@@ -212,12 +212,12 @@ struct RowView: View, Equatable {
     }
 
     private var rule: some View {
-        HStack(spacing: 12) { Rectangle().fill(p.line).frame(height: 1); Button { if r.opens.bool { toggle() } } label: { HStack(spacing: 6) { Text(r.label.str).font(.ui(13.5)).foregroundStyle(p.fg3).multilineTextAlignment(.center); if r.opens.bool { chevron(r.open.bool, 9) } } }.buttonStyle(.plain).layoutPriority(1); Rectangle().fill(p.line).frame(height: 1) }
+        HStack(spacing: 12) { Rectangle().fill(p.line).frame(height: 1); Button { if r.opens.bool { toggle() } } label: { HStack(spacing: 6) { Text(r.label.str).font(.ui(13.5)).foregroundStyle(p.fg3).multilineTextAlignment(.center); if r.opens.bool { chevron(r.open.bool, 9) } } }.buttonStyle(.plain).allowsHitTesting(r.opens.bool).accessibilityRemoveTraits(r.opens.bool ? [] : .isButton).layoutPriority(1); Rectangle().fill(p.line).frame(height: 1) }
     }
 
     private var info: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button { if r.opens.bool { toggle() } } label: { HStack(alignment: .firstTextBaseline, spacing: 7) { if r.wake.bool { Image(systemName: "bell").font(.system(size: 12)).foregroundStyle(p.fg3) } else if r.mark.exists { Image(systemName: "target").font(.system(size: 12)).foregroundStyle(p.fg3) }; Text(r.text.str).font(.ui(14.5)).foregroundStyle(p.fg3).multilineTextAlignment(.leading); if r.opens.bool { chevron(r.open.bool, 9) } } }.buttonStyle(.plain)
+            Button { if r.opens.bool { toggle() } } label: { HStack(alignment: .firstTextBaseline, spacing: 7) { if r.wake.bool { Image(systemName: "bell").font(.system(size: 12)).foregroundStyle(p.fg3) } else if r.mark.exists { Image(systemName: "target").font(.system(size: 12)).foregroundStyle(p.fg3) }; Text(r.text.str).font(.ui(14.5)).foregroundStyle(p.fg3).multilineTextAlignment(.leading); if r.opens.bool { chevron(r.open.bool, 9) } } }.buttonStyle(.plain).allowsHitTesting(r.opens.bool).accessibilityRemoveTraits(r.opens.bool ? [] : .isButton)
             ForEach(Array(r.details.strings.enumerated()), id: \.offset) { _, d in Text(d).font(.ui(14)).foregroundStyle(p.fg3) }
         }
     }
