@@ -119,7 +119,7 @@ actor Link {
         if let d = doors[key], d.open { return d.port }
         if let t = making[key] {
             let d = try await t.value
-            guard making[key] == t || doors[key] === d else { throw LinkError(message: "closed") }
+            guard d.open, making[key] == t || doors[key] === d else { throw LinkError(message: "closed") }
             return d.port
         }
         let line = Data((jsonText(head) + "\n").utf8)
@@ -134,8 +134,9 @@ actor Link {
         making[key] = t
         let d: Door
         do { d = try await t.value } catch { if making[key] == t { making[key] = nil }; throw error }
-        guard making[key] == t else { d.close(); throw LinkError(message: "closed") }
-        making[key] = nil
+        let wanted = making[key] == t
+        if wanted { making[key] = nil }
+        guard wanted, d.open else { d.close(); throw LinkError(message: "closed") }
         doors[key] = d
         return d.port
     }

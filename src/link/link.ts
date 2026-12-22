@@ -263,7 +263,13 @@ export class PhoneLink {
 
     /** A new code to show, in the place of any before it. */
     async showCode(): Promise<PairingCode> {
-        const at = await this.address();
+        // An old wait to stop listening doesn't end while this one is getting ready.
+        clearTimeout(this.restTimer);
+        this.restTimer = undefined;
+        const at = await this.address().catch((e) => {
+            this.restIfIdle();
+            throw e;
+        });
         this.endCode();
         const secret = randomBytes(20).toString("base64url");
         const expiresAt = this.now() + CODE_TTL_MS;
@@ -274,8 +280,6 @@ export class PhoneLink {
         }, CODE_TTL_MS);
         (timer as { unref?: () => void }).unref?.();
         this.code = { secret, expiresAt, wrong: 0, timer };
-        // One before it doesn't end the listening for this one early.
-        this.restIfIdle();
         registerFreshSecret(secret, "pairing-code");
         this.codeUrl = `cavvy://pair?${new URLSearchParams({ m: at.id, ...(at.relay ? { r: at.relay } : {}), c: secret, n: this.host.name() })}`;
         this.host.changed?.();
@@ -401,9 +405,10 @@ export class PhoneLink {
         return this.card();
     }
 
-    /** A phone is no longer let in, and what it has open here is cut now. */
-    remove(id: string) {
+    /** A phone is no longer let in, and what it has open here is cut now. `first`: done just before, once the list is this Cavvy's to change. */
+    remove(id: string, first?: () => void) {
         this.owning(() => {
+            first?.();
             const phone = this.phones.find((p) => p.id === id);
             if (phone) noteRemoved(phone);
             this.keep(this.phones.filter((p) => p.id !== id));
@@ -416,6 +421,8 @@ export class PhoneLink {
         this.owning(() => {
             const left = without(this.phones, machine);
             const gone = this.phones.filter((p) => !left.some((l) => l.id === p.id));
+            // None was its: nothing to write.
+            if (!this.phones.some((p) => p.by?.[machine] !== undefined)) return;
             try {
                 this.keep(left);
             } finally {

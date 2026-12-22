@@ -431,14 +431,15 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
                 // nothing it sends comes after.
                 if (!client) noteMachine(machine, undefined);
                 const closed = srv.dropMachine(machine, client);
-                if (!client) await srv.engine.forgetSyncedMachine(machine).catch(() => undefined);
-                // And the phones only it had let in.
+                // The phones only it had let in go now, before anything that's waited for.
+                let phones: string | undefined;
                 try {
                     if (!client) srv.engine.phones?.machineGone(machine);
                 } catch (e) {
-                    return Response.json({ closed, phones: redact((e as Error).message) });
+                    phones = redact((e as Error).message);
                 }
-                return Response.json({ closed });
+                if (!client) await srv.engine.forgetSyncedMachine(machine).catch(() => undefined);
+                return Response.json({ closed, ...(phones ? { phones } : {}) });
             }
             if (path === "/connect-cli") {
                 // A CLI signed in here by `host login`: turned on as the GUI's own Connect does, which checks it again.

@@ -313,3 +313,11 @@ test("a new code isn't cut short by the one before it", async () => {
     await link.showCode();
     expect((link as any).restTimer).toBeUndefined();
 });
+
+test("a computer that let no phone in changes nothing", async () => {
+    writePhones([{ id: ID(1), name: "x", addedAt: 1 }]);
+    const { link } = machine();
+    (link as any).keep = () => { throw new Error("written"); };
+    link.machineGone(LAPTOP);
+    expect(link.state().phones).toHaveLength(1);
+});

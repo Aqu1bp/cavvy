@@ -186,8 +186,8 @@ test("a removal that couldn't be made here isn't told to the servers", async () 
     saveServer({ name: "fra", destination: "me@example.com" } as never);
     const s = await server();
     const { id } = await connected(s);
-    (s.engine.phones as any).keep = () => { throw new Error("disk full"); };
-    await expect((s.engine as any).removePhone(id)).rejects.toThrow("disk full");
+    (s.engine.phones as any).owning = () => { throw new Error("Another Cavvy open"); };
+    await expect((s.engine as any).removePhone(id)).rejects.toThrow("Another Cavvy open");
     expect(existsSync(join(home, "server", "link", "removals.json"))).toBe(false);
 });
 

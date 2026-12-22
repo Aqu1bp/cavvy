@@ -4214,15 +4214,19 @@ export class Engine {
         const link = this.phoneLink();
         if (this.o.away) return link.remove(id);
         const [{ forget }, { listServers }] = await Promise.all([import("../link/introduce"), import("../servers/store")]);
-        // Together, with nothing in between: an introduction on its way sees both or neither.
-        link.remove(id);
-        let known: string[];
-        try {
-            known = listServers().map((s) => s.name);
-            if (known.length) forget(id, known);
-        } catch (e) {
-            throw new RpcError(`It's removed here, but your servers can't be told: ${(e as Error).message}`, "failed");
-        }
+        let known: string[] = [];
+        let untold: Error | undefined;
+        // What the servers are to hear is written first, once it's sure this Cavvy may change the list: quitting between
+        // the two never leaves the phone in on them with nothing to say so.
+        link.remove(id, () => {
+            try {
+                known = listServers().map((s) => s.name);
+                if (known.length) forget(id, known);
+            } catch (e) {
+                untold = e as Error;
+            }
+        });
+        if (untold) throw new RpcError(`It's removed here, but your servers can't be told: ${untold.message}`, "failed");
         if (!known.length) return;
         const links = await this.servers();
         links.watchAll();
@@ -5939,9 +5943,6 @@ export class Engine {
             case "servers.remove": {
                 const name = str(p.name, "name");
                 const links = await this.servers(client);
-                // The phones this computer had it let in go now, by the connection there is; signing out of it over SSH
-                // (which is what the CLI has, and what's left when it isn't connected) does it too.
-                await links.connectedServers().get(name)?.ask("phones.leave", {}, 4000).catch(() => undefined);
                 const out = await links.remove(name);
                 this.dropGuests(name);
                 return out;

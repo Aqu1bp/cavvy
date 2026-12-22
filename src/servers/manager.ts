@@ -641,22 +641,26 @@ export class ServerLinks {
     async remove(name: string): Promise<null> {
         this.socks.get(name)?.stop();
         this.socks.delete(name);
-        // Synced with this machine and reachable now: its keys are taken off it first, by the connection there is,
-        // while the list already goes without it. One out of reach keeps them (and is told when it's put back).
+        // Reachable now: what it has of this machine's is taken off it first, by the connection there is, while the list
+        // already goes without it: the phones this machine had it let in, and its keys when it's synced. One out of
+        // reach keeps them (and is told when it's put back).
         const w = this.watches.get(name);
-        const leaving = getServer(name)?.sync === true && w?.overview().state === "connected" ? w : undefined;
+        const leaving = w?.overview().state === "connected" ? w : undefined;
+        const synced = getServer(name)?.sync === true;
+        const entry = removeServer(name);
         if (leaving) {
             leaving.forget();
+            // Off the list of those connected at once: no phone is introduced to it any more.
             this.watches.delete(name);
             rmSync(keptFile(name), { force: true });
             rmSync(pendingFile(name), { force: true });
             this.o.onOverview?.({ name, state: "removed", sessions: [] });
         }
-        const entry = removeServer(name);
         forgetPort(name);
         this.removed.set(name, entry);
         if (this.watching) this.watchAll();
-        const takeBack = leaving ? Promise.race([leaving.syncNow((ask) => syncAllTo(ask, { includeSecrets: false })).catch(() => undefined), new Promise((r) => setTimeout(r, 20_000))]).finally(() => leaving.stop()) : Promise.resolve();
+        const told = leaving && Promise.all([leaving.ask("phones.leave", {}, 4000), synced && leaving.syncNow((ask) => syncAllTo(ask, { includeSecrets: false }))].map((p) => Promise.resolve(p).catch(() => undefined)));
+        const takeBack = leaving ? Promise.race([told, new Promise((r) => setTimeout(r, 20_000))]).finally(() => leaving.stop()) : Promise.resolve();
         const out = takeBack
             .then(() => this.drop(name, false))
             .then(() => revokeOverSsh(entry, thisDesktop().id))

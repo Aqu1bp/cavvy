@@ -7,7 +7,7 @@
 import { randomBytes } from "crypto";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
-import { hold, letGo, SessionInUseError } from "../agent/session";
+import { holdSession, letGo, SessionInUseError } from "../agent/session";
 import { cavvyHome, ensureDir } from "../config/paths";
 import { writeJson } from "../config/settings";
 
@@ -58,10 +58,10 @@ const claim = () => join(dir(), "endpoint");
 export function claimKey() {
     folder();
     try {
-        hold(claim());
+        holdSession(claim());
     } catch (e) {
         if (e instanceof SessionInUseError) throw new Error("Another Cavvy open on this machine has its phones. Close that one first.");
-        throw e;
+        throw new Error(`Couldn't take ${claim()}.lock, which keeps two Cavvys from having this machine's phones at once.`);
     }
 }
 export const releaseKey = () => letGo(claim());

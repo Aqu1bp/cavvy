@@ -38,7 +38,7 @@ function removals(): Removals {
     if (!existsSync(removalsFile())) return new Map();
     try {
         const v = JSON.parse(readFileSync(removalsFile(), "utf-8")) as Record<string, Record<string, unknown>>;
-        return new Map(Object.entries(v).map(([k, ids]) => [k, new Map(Object.entries(ids).filter((r): r is [string, string] => PHONE_ID.test(r[0]) && typeof r[1] === "string"))]));
+        return new Map(Object.entries(v).map(([k, ids]) => [k, new Map(Object.entries(ids).filter(([id]) => PHONE_ID.test(id)).map(([id, which]) => [id, String(which)]))]));
     } catch (e) {
         throw new Error(`${removalsFile()} can't be read: ${(e as Error).message}`);
     }
