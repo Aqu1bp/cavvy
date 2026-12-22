@@ -216,10 +216,12 @@ const CHILD_ATTACH = { autoAttach: true, waitForDebuggerOnStart: true, flatten: 
 const NETWORK_EVENTS = { maxTotalBufferSize: 0, maxResourceBufferSize: 0 };
 /** The longest a page's load waits to hear which service workers are saved, and for one of them to start (wakeWorker). */
 const SAVED_WAIT_MS = 500;
-const WAKE_WAIT_MS = 2000;
+const WAKE_WAIT_MS = 1000;
 /** How long a shared worker has to answer each time it's asked and then to tell of its script, and to go, if it failed, once it's let go of (sharedScript). */
 const SHARED_ASK_MS = 1000;
 const SHARED_GO_MS = 50;
+/** A shared worker's script is asked for right after the worker is made known: one known for longer than this is another tab's. */
+const SHARED_NEW_MS = 1000;
 
 export class Page {
     readonly refs = new RefTable();
@@ -273,8 +275,8 @@ export class Page {
     private workers = new Map<string, string>();
     /** The requests in flight that a worker's session tells of, with that session. */
     private workerRequests = new Map<string, string>();
-    /** The shared workers whose script is still to be asked for, by target, with its address; and the sessions asking one how its script loaded (sharedScript). */
-    private sharedWorkers = new Map<string, string>();
+    /** The shared workers whose script is still to be asked for, by target, with its address and when it was made known; and the sessions asking one how its script loaded (sharedScript). */
+    private sharedWorkers = new Map<string, { url: string; at: number }>();
     private sharedSessions = new Set<string>();
     /** The scopes of the service workers saved in the profile, by registration; and when they're first known (wakeWorker). */
     private savedWorkers = new Map<string, string>();
@@ -283,8 +285,8 @@ export class Page {
     /** Those of them that are starting or running, and who waits for one to (wakeWorker). */
     private awakeWorkers = new Set<string>();
     private onAwake = new Set<() => void>();
-    /** The navigations sent round once more for a service worker: where each was, and whether that hop is still to come (wakeWorker). */
-    private sentRound = new Map<string, { urls: Set<string>; hopDue: boolean }>();
+    /** The navigations sent round once more for a service worker: the scopes, and whether that hop is still to come (wakeWorker). */
+    private sentRound = new Map<string, { scopes: Set<string>; hopDue: boolean }>();
     private lock: Promise<unknown> = Promise.resolve();
     private streaming = false;
     private streamEpoch = 0;
@@ -526,7 +528,7 @@ export class Page {
             for (const look of [...this.onAwake]) look();
         });
         this.on("Target.targetCreated", (p: { targetInfo: { targetId: string; type: string; url: string } }) => {
-            if (p.targetInfo.type === "shared_worker") this.sharedWorkers.set(p.targetInfo.targetId, p.targetInfo.url);
+            if (p.targetInfo.type === "shared_worker") this.sharedWorkers.set(p.targetInfo.targetId, { url: p.targetInfo.url, at: Date.now() });
         });
         this.on("Target.targetDestroyed", (p: { targetId: string }) => this.sharedWorkers.delete(p.targetId));
         // Frames from other sites, and theirs in turn: their loads are checked as the page's are.
@@ -595,7 +597,7 @@ export class Page {
             this.network.start(p.requestId, p.request.method, p.request.url, p.type, p.redirectResponse);
             this.wake();
             // A worker's script is no document's request. A shared worker is made known just before its script is asked for.
-            const shared = !worker && p.type === "Script" && !p.loaderId ? [...this.sharedWorkers].findLast(([, url]) => url.split("#")[0] === p.request.url) : undefined;
+            const shared = !worker && p.type === "Script" && !p.loaderId ? [...this.sharedWorkers].findLast(([, w]) => w.url.split("#")[0] === p.request.url && Date.now() - w.at < SHARED_NEW_MS) : undefined;
             if (!shared) return;
             // Its one request: a later one for the same script is a dedicated worker's.
             this.sharedWorkers.delete(shared[0]);
@@ -643,9 +645,9 @@ export class Page {
     /** A document or file request held for checking (Fetch), of the page or one of its frames (`sessionId`): let go, or failed. */
     private paused(p: Paused, sessionId: string) {
         const why = this.refusal(p.request.url);
-        // On its way for the first time: the page's own document, or a frame's of the same site (another's workers are kept apart).
+        // The page's own document, or a frame's of the same site (another's workers are kept apart).
         const ours = p.frameId === this.targetId || originOf(p.request.url) === originOf(this.url);
-        if (!why && sessionId === this.sessionId && ours && p.networkId && p.resourceType === "Document" && hostOf(p.request.url) && !this.sentRound.get(p.networkId)?.urls.has(p.request.url)) return void this.wakeWorker(p, p.networkId);
+        if (!why && sessionId === this.sessionId && ours && p.networkId && p.resourceType === "Document" && hostOf(p.request.url)) return void this.wakeWorker(p, p.networkId);
         if (why) this.console.add("error", `Blocked a load of ${displayUrl(p.request.url)}: ${why}`);
         const command = why ? this.cdp.send("Fetch.failRequest", { requestId: p.requestId, errorReason: "BlockedByClient" }, sessionId) : this.cdp.send("Fetch.continueRequest", { requestId: p.requestId }, sessionId);
         command.catch(() => undefined);
@@ -658,15 +660,16 @@ export class Page {
      * and the request sent round once more, to begin again (307: the same method and body). The site sees it once.
      */
     private async wakeWorker(p: Paused, networkId: string) {
-        const go = (method: string, params: object = {}) => this.send(method, { requestId: p.requestId, ...params }).catch(() => undefined);
+        const go = (method: string) => this.send(method, { requestId: p.requestId }).catch(() => undefined);
         const url = p.request.url;
         await this.savedKnown;
-        const worker = this.savedWorker(url);
-        // The page already has it loaded, if it's that page's too.
-        if (!worker || worker.id === this.savedWorker(this.url)?.id) return go("Fetch.continueRequest");
-        // The command answers before the worker is loaded: that it's starting says it is.
-        const awake = new Promise<boolean>((resolve) => {
-            const look = () => this.awakeWorkers.has(worker.id) && done(true);
+        const scope = this.savedScope(url);
+        // Once for each worker. And the page already has it loaded, if it's that page's too.
+        if (!scope || scope === this.savedScope(this.url) || this.sentRound.get(networkId)?.scopes.has(scope)) return go("Fetch.continueRequest");
+        // The command answers before the worker is loaded: that it's starting says it is. Several can have the scope: a
+        // frame's on another site is saved apart, and the command starts only the site's own.
+        const awake = await new Promise<boolean>((resolve) => {
+            const look = () => [...this.awakeWorkers].some((id) => this.savedWorkers.get(id) === scope) && done(true);
             const done = (is: boolean) => {
                 clearTimeout(timer);
                 this.onAwake.delete(look);
@@ -674,18 +677,23 @@ export class Page {
             };
             const timer = setTimeout(() => done(false), WAKE_WAIT_MS);
             this.onAwake.add(look);
-            this.send("ServiceWorker.startWorker", { scopeURL: worker.scope }).then(look, () => done(false));
+            this.send("ServiceWorker.startWorker", { scopeURL: scope }).then(look, () => done(false));
         });
-        if (!(await awake)) return go("Fetch.continueRequest");
-        const urls = this.sentRound.get(networkId)?.urls ?? new Set();
-        this.sentRound.set(networkId, { urls: urls.add(url), hopDue: true });
-        await go("Fetch.fulfillRequest", { responseCode: 307, responseHeaders: [{ name: "Location", value: url }] });
+        if (!awake) {
+            // None is the site's own: not to be waited for again.
+            for (const [id, s] of this.savedWorkers) if (s === scope) this.savedWorkers.delete(id);
+            return go("Fetch.continueRequest");
+        }
+        const scopes = this.sentRound.get(networkId)?.scopes ?? new Set();
+        this.sentRound.set(networkId, { scopes: scopes.add(scope), hopDue: true });
+        // Refused when the request was given up meanwhile.
+        await this.send("Fetch.fulfillRequest", { requestId: p.requestId, responseCode: 307, responseHeaders: [{ name: "Location", value: url }] }).catch(() => this.sentRound.delete(networkId));
     }
 
-    /** The saved service worker for an address, as Chrome picks it: the one with the longest scope. */
-    private savedWorker(url: string): { id: string; scope: string } | undefined {
-        let best: { id: string; scope: string } | undefined;
-        for (const [id, scope] of this.savedWorkers) if (url.startsWith(scope) && scope.length > (best?.scope.length ?? 0)) best = { id, scope };
+    /** The scope of the saved service worker for an address, as Chrome picks it: the longest. */
+    private savedScope(url: string): string | undefined {
+        let best: string | undefined;
+        for (const scope of this.savedWorkers.values()) if (url.startsWith(scope) && scope.length > (best?.length ?? 0)) best = scope;
         return best;
     }
 

@@ -251,12 +251,15 @@ describe.skipIf(!chromePath)("browser regressions with Chrome", () => {
             },
         });
         try {
-            const page = await session().page();
+            const b = session();
+            const page = await b.page();
+            const other = await b.openTab();
             const log = (path: string) => page.network.entries.filter((e) => new URL(e.url).pathname === path).map((e) => [e.status ?? e.failure, e.done]);
             const frame = (path: string) => page.evaluate(`{ const f = document.createElement("iframe"); f.id = "f${path.slice(1)}"; f.src = "http://localhost:${server.port}${path}"; document.body.append(f); 1 }`);
             const nothingLeft = (what: string) => until(() => page.inflight === 0, () => `${what} to be done: ${JSON.stringify(page.network.entries)}`);
             await page.goto(`http://127.0.0.1:${server.port}/`);
             await nothingLeft("the page");
+            await other.goto(`http://127.0.0.1:${server.port}/`);
 
             await frame("/frame");
             await until(() => log("/frame").length === 1, "the frame to be asked for");
@@ -273,15 +276,18 @@ describe.skipIf(!chromePath)("browser regressions with Chrome", () => {
             expect(await page.evaluate(`new Promise((done) => { new SharedWorker("/shared.js").port.onmessage = (e) => done(e.data) })`)).toBe('"answered"');
             await nothingLeft("the shared worker");
             expect(formatLogs("network", page.console, page.network)).toContain(`GET loaded http://127.0.0.1:${server.port}/shared.js`);
-            // A dedicated worker with the script of a shared one that runs is waited for all the same.
-            hold = true;
-            await page.evaluate(`new Worker("/shared.js"); 1`);
-            await until(() => release.length === 2, "its script to be asked for");
-            await Bun.sleep(1300);
-            expect(page.inflight).toBe(1);
-            hold = false;
-            release[1]!();
-            await nothingLeft("the dedicated worker");
+            // A dedicated worker with the script of a shared one that runs, in this tab or another, is waited for all the same.
+            await Bun.sleep(1000);
+            for (const [n, p] of [page, other].entries()) {
+                hold = true;
+                await p.evaluate(`new Worker("/shared.js"); 1`);
+                await until(() => release.length === n + 2, "its script to be asked for");
+                await Bun.sleep(1300);
+                expect(p.inflight).toBe(1);
+                hold = false;
+                release[n + 1]!();
+                await until(() => p.inflight === 0, "the dedicated worker to be done");
+            }
             // One that ends as soon as it has answered did start.
             expect(await page.evaluate(`new Promise((done) => { new SharedWorker("/shared.js", "brief").port.onmessage = (e) => done(e.data) })`)).toBe('"answered"');
             await nothingLeft("the brief one");
@@ -310,6 +316,7 @@ describe.skipIf(!chromePath)("browser regressions with Chrome", () => {
                 if (path === "/sw.js") return new Response(`oninstall = () => skipWaiting(); onactivate = (e) => e.waitUntil(clients.claim())`, { headers: { "content-type": "text/javascript" } });
                 if (path === "/shell") return html(`<iframe src="/app/"></iframe>`);
                 if (path === "/app/") return html(`<script>navigator.serviceWorker.register("/sw.js", { scope: "/app/" }); navigator.serviceWorker.ready.then(() => { top.document.title = "ready" })</script>`);
+                if (path === "/embeds") return html(`<iframe src="http://127.0.0.1:${server.port}/"></iframe>`);
                 if (path === "/elsewhere") return html(`<form method="post" action="http://127.0.0.1:${server.port}/form"><input name="k" value="v"></form>`);
                 return html(`<script>navigator.serviceWorker.register("/sw.js"); navigator.serviceWorker.ready.then(() => { document.title = "ready" })</script>`);
             },
@@ -317,13 +324,13 @@ describe.skipIf(!chromePath)("browser regressions with Chrome", () => {
         const project = tempDir("cavvy-browser-saved-worker-");
         const there = `http://127.0.0.1:${server.port}`;
         /** A browser started anew on the same profile, and closed after. */
-        const visit = async (go: (page: any) => Promise<unknown>, root = project) => {
+        const visit = async (go: (page: any) => Promise<unknown>, root = project, at = there) => {
             const b = session({ root });
             try {
                 const page = await b.page();
                 seen.length = 0;
                 await go(page);
-                await until(() => page.url.startsWith(there), "the page to open");
+                await until(() => page.url.startsWith(at), "the page to open");
                 const ready = await page.evaluate(`new Promise((done) => { const t = setInterval(() => document.title && done(document.title), 20); setTimeout(() => { clearInterval(t); done("never") }, 4000) })`);
                 return { ready, documents: seen.filter((s) => !/sw\.js|favicon|elsewhere/.test(s)), log: page.network.entries.map((e: any) => [new URL(e.url).pathname, e.status]).filter(([p]: any) => p !== "/favicon.ico" && p !== "/elsewhere") };
             } finally {
@@ -337,6 +344,10 @@ describe.skipIf(!chromePath)("browser regressions with Chrome", () => {
             // In a frame of the same site, outside whose worker's scope the page is.
             const apart = tempDir("cavvy-browser-saved-frame-");
             for (const when of ["registering it", "in a frame"]) expect((await visit((page) => page.goto(`${there}/shell`), apart)).ready, when).toBe('"ready"');
+            // Saved by a frame on another site as well, which Chrome keeps apart from the site's own.
+            const both = tempDir("cavvy-browser-saved-both-");
+            await visit((page) => page.goto(`http://localhost:${server.port}/embeds`), both, `http://localhost:${server.port}`);
+            for (const when of ["with only the frame's saved", "with both saved"]) expect(await visit((page) => page.goto(`${there}/`), both), when).toEqual(opened);
             // From another site, with a form: the site gets it once, whole.
             const sent = await visit(async (page) => {
                 await page.goto(`http://localhost:${server.port}/elsewhere`);

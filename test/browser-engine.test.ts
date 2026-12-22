@@ -998,7 +998,7 @@ describe("what a page may load", () => {
 
     test("a page with a saved service worker is sent round once, when the worker has started; one refused never starts it", async () => {
         const { page, fake } = await paused((url) => (new URL(url).hostname === "blocked.example" ? "Denied by permission rule WebFetch(domain:blocked.example)" : undefined));
-        await fake.emit("ServiceWorker.workerRegistrationUpdated", { registrations: ["https://app.example/", "https://app.example/deep/", "https://blocked.example/", "https://gone.example/", "https://next.example/"].map((scopeURL, i) => ({ registrationId: `${i}`, scopeURL, isDeleted: false })) }, page.sessionId);
+        await fake.emit("ServiceWorker.workerRegistrationUpdated", { registrations: ["https://app.example/", "https://app.example/deep/", "https://blocked.example/", "https://gone.example/", "https://next.example/", "https://app.example/"].map((scopeURL, i) => ({ registrationId: `${i}`, scopeURL, isDeleted: false })) }, page.sessionId);
         await fake.emit("ServiceWorker.workerRegistrationUpdated", { registrations: [{ registrationId: "3", scopeURL: "https://gone.example/", isDeleted: true }] }, page.sessionId);
         // The command's answer isn't the worker being loaded: nothing is sent round until Chrome says it's starting.
         const starts = (registrationId: string) => fake.emit("ServiceWorker.workerVersionUpdated", { versions: [{ registrationId, runningStatus: "starting" }] }, page.sessionId);
@@ -1006,7 +1006,8 @@ describe("what a page may load", () => {
         await until(async () => (await fake.sent("ServiceWorker.startWorker")).length === 1, "the worker to be started");
         await Bun.sleep(100);
         expect(await fake.sent("Fetch.fulfillRequest")).toEqual([]);
-        await starts("0");
+        // Any with the scope will do: one was saved by a frame on another site, and Chrome starts the site's own.
+        await starts("5");
         await until(async () => (await fake.sent("Fetch.fulfillRequest")).length === 1, "the page to be sent round");
         await starts("1");
         await starts("4");
@@ -1024,6 +1025,8 @@ describe("what a page may load", () => {
         expect(await started()).toEqual(["https://app.example/", "https://app.example/deep/"]);
         // Come round, it goes on: never twice.
         expect(await held("https://app.example/deep/x", "L1")).toBe("Fetch.continueRequest");
+        // Nor for the site's own redirect within its scope, or a chain of them would hit Chrome's limit.
+        expect(await held("https://app.example/deep/y", "L1")).toBe("Fetch.continueRequest");
         // The site sending it on to another with a worker of its own is another matter.
         expect(await held("https://next.example/", "L1")).toBe("307 https://next.example/");
         expect(await held("https://next.example/", "L1")).toBe("Fetch.continueRequest");
@@ -1034,7 +1037,7 @@ describe("what a page may load", () => {
         expect(await started()).toHaveLength(3);
         // The site's own redirects are still in the log, the page's round isn't.
         const asked = (url: string, redirect?: number) => fake.emit("Network.requestWillBeSent", { requestId: "L1", loaderId: "L1", frameId: page.targetId, type: "Document", request: { method: "GET", url }, ...(redirect ? { redirectResponse: { status: redirect } } : {}) }, page.sessionId);
-        (page as any).sentRound.set("L1", { urls: new Set(), hopDue: true });
+        (page as any).sentRound.set("L1", { scopes: new Set(), hopDue: true });
         await asked("https://app.example/deep/x");
         await asked("https://app.example/deep/x", 307);
         await asked("https://app.example/deep/y", 302);
