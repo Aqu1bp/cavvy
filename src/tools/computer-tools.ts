@@ -245,7 +245,7 @@ export const ComputerActTool: Tool<ActInput> = {
 - press: a key or shortcut, like Return, Escape or cmd+s.
 - select: the option called text in the dropdown at ref.
 - menu: an item of the app's menus, like File > Save. A menu's name alone lists its items.
-- scroll: direction, by pages (default 0.8), at ref or x and y. drag: from ref or x and y to toX and toY; it's also how to swipe on an iPhone's screen, which scroll doesn't reach.
+- scroll: direction, by pages (default 0.8), at ref or x and y. drag: from ref or x and y to toX and toY. On an iPhone's screen, scroll in iPhone Mirroring; in Device Hub, drag to swipe, as scroll doesn't reach it.
 - wait: until text shows (timeoutMs, default 10000), or without text, for timeoutMs.
 Returns what changed in the window. Refs stay good while their element is there.`,
     parameters: {
