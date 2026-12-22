@@ -33,7 +33,6 @@ struct SessionView: View {
     @Environment(\.nav) private var nav
     @State private var renaming = false
     @State private var name = ""
-    @State private var deleting = false
     @State private var find: Live
     @FocusState private var typing: Bool
     private var v: J { t.live.v }
@@ -49,7 +48,6 @@ struct SessionView: View {
                 ToolbarItem(placement: .topBarTrailing) { Watch(name: "panels", params: ["id": t.id]) { panels($0) } }
             }
             .alert("Rename session", isPresented: $renaming) { TextField("Name", text: $name); Button("Cancel", role: .cancel) {}; Button("Suggest one") { store.act("regenerateTitle", ["id": t.id]) }; Button("Rename") { store.act("rename", ["id": t.id, "text": name]) } }
-            .confirmationDialog("Delete this session?", isPresented: $deleting, titleVisibility: .visible) { Button("Delete", role: .destructive) { nav.path.removeAll(); store.act("delete", ["id": t.id]) } }
             .sensoryFeedback(.success, trigger: v.busy.bool) { a, b in a && !b && !v.card.exists }
     }
     /// Once this one's answered, the next that waits is one tap away.
@@ -64,7 +62,9 @@ struct SessionView: View {
             Button("Find", systemImage: "magnifyingglass") { store.act("inside", ["id": t.id, "text": ""]) }
             Button("Rename", systemImage: "pencil") { name = v.title.str; renaming = true }
             Button(v.pinned.bool ? "Unpin" : "Pin", systemImage: v.pinned.bool ? "pin.slash" : "pin") { store.act("pin", ["id": t.id, "on": !v.pinned.bool]) }
-            Button("Snooze…", systemImage: "moon") { store.sheet("snooze", ["id": t.id]) }
+            let row = store.row(t.id)
+            if row.snoozed.exists { Button("Wake now", systemImage: "sun.max") { store.act("wake", ["id": t.id]) } }
+            else if row.status.str != "needs" && !v.archived.bool { Button("Snooze…", systemImage: "moon") { store.sheet("snooze", ["id": t.id]) } }
             Section {
                 Button("Fork", systemImage: "arrow.triangle.branch") { store.act("fork", ["id": t.id]) }
                 Button("Rewind…", systemImage: "arrow.uturn.backward") { store.sheet("rewind", ["id": t.id]) }
@@ -72,9 +72,9 @@ struct SessionView: View {
                 Button("Copy as Markdown", systemImage: "square.and.arrow.up") { store.act("export", ["id": t.id]) }
             }
             Section {
-                if v.archived.bool { Button("Unarchive", systemImage: "tray.and.arrow.up") { store.act("archive", ["id": t.id, "on": false]) } }
+                if v.archived.bool { Button("Restore", systemImage: "tray.and.arrow.up") { store.act("archive", ["id": t.id, "on": false]) } }
                 else if !v.busy.bool { Button("Archive", systemImage: "archivebox") { nav.path.removeAll(); store.act("archive", ["id": t.id]) } }
-                Button("Delete…", systemImage: "trash", role: .destructive) { deleting = true }
+                Button("Delete", systemImage: "trash", role: .destructive) { nav.path.removeAll(); store.act("delete", ["id": t.id]) }
             }
         } label: {
             VStack(spacing: 1) {

@@ -58,7 +58,7 @@ export function sessionRow(s: SessionSummary) {
         status, off: off && AWAY_WORDS[off], ask: status === "needs" ? asking(s) : undefined, allows: (status === "needs" && s.waitingKind === "permission") || undefined,
         // Which of the list's filters it's under.
         in: status === "needs" ? "needs" : status === "working" ? "working" : unread || status === "failed" ? "done" : undefined,
-        fresh: unread || undefined, provider: modelOf(s)?.split(":")[0], model: modelOf(s), pinned: s.pinned || undefined, settled: s.settled || undefined, making: s.making || undefined,
+        fresh: unread || undefined, provider: modelOf(s)?.split(":")[0], model: modelOf(s), pinned: s.pinned || undefined, settled: s.settled || undefined, neverSettle: s.neverSettle || undefined, making: s.making || undefined,
         at: status === "working" && s.turnStartedAt ? s.turnStartedAt : s.updatedAt, suggested: off ? undefined : suggestedLabel(s), snoozed: isSnoozed(s) ? wakeTime(s.snoozedUntil!, Date.now()) : undefined, run: s.run && { id: s.run.id, model: s.run.modelName, label: s.run.label },
     };
 }

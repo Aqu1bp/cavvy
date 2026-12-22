@@ -4,12 +4,10 @@ struct Home: View {
     @Environment(Store.self) private var store
     @Environment(\.p) private var p
     @State private var renaming: J?
-    @State private var deleting: J?
     @State private var name = ""
     @State private var sift = Sift.all
     /// Those picked, while several are being chosen to act on at once.
     @State private var picked: Set<String>?
-    @State private var deletingAll = false
 
     private func mine(_ l: J) -> [J] { l.list.filter { store.machine == nil || $0.machine.str == store.machine } }
 
@@ -54,16 +52,14 @@ struct Home: View {
             let id = renaming?.id.str ?? ""
             TextField("Name", text: $name); Button("Cancel", role: .cancel) {}; Button("Suggest one") { store.act("regenerateTitle", ["id": id]) }; Button("Rename") { store.act("rename", ["id": id, "text": name]) }
         }
-        .confirmationDialog("Delete “\(deleting?.title.str ?? "")”?", isPresented: .init(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) { let id = deleting?.id.str ?? ""; Button("Delete", role: .destructive) { store.act("delete", ["id": id]) } }
     }
 
     /// What can be done with those picked: what the desktop's selection offers.
     private func several(_ ids: Set<String>) -> some View {
         func go(_ what: String) { store.act("several", ["what": what, "ids": Array(ids)]); withAnimation(.smooth) { picked = nil } }
         func one(_ t: String, _ i: String, _ c: Color, _ f: @escaping () -> Void) -> some View { Button(action: f) { VStack(spacing: 4) { Image(systemName: i).font(.system(size: 17)); Text(t).font(.ui(12.5, .medium)) }.foregroundStyle(ids.isEmpty ? p.fg4 : c).frame(maxWidth: .infinity).frame(height: 54).contentShape(.rect) }.buttonStyle(.plain) }
-        return HStack(spacing: 0) { one("Settle", "checkmark.circle", p.fg) { go("settle") }; one("Archive", "archivebox", p.fg) { go("archive") }; one("Delete", "trash", p.danger) { deletingAll = true } }
+        return HStack(spacing: 0) { one("Settle", "checkmark.circle", p.fg) { go("settle") }; one("Archive", "archivebox", p.fg) { go("archive") }; one("Delete", "trash", p.danger) { go("delete") } }
             .disabled(ids.isEmpty).padding(.horizontal, 10).glassEffect(.regular, in: .capsule)
-            .confirmationDialog(ids.count == 1 ? "Delete this session?" : "Delete \(ids.count) sessions?", isPresented: $deletingAll, titleVisibility: .visible) { Button("Delete", role: .destructive) { go("delete") } }
     }
 
     private var machines: some View {
@@ -107,23 +103,22 @@ struct Home: View {
                 if !running { Button("Archive", systemImage: "archivebox") { store.act("archive", ["id": s.id.str]) }.tint(p.lineStrong); Button("Snooze", systemImage: "moon") { store.sheet("snooze", ["id": s.id.str]) }.tint(p.lineStrong) }
                 else { Button("Stop", systemImage: "stop.fill") { store.act("stopRow", ["id": s.id.str]) }.tint(p.danger) }
             }
-            .swipeActions(edge: .leading, allowsFullSwipe: !s.allows.bool) {
-                if s.allows.bool { Button("Allow once", systemImage: "checkmark") { store.act("allow", ["id": s.id.str]) }.tint(p.ok) }
-                else { Button(s.pinned.bool ? "Unpin" : "Pin", systemImage: s.pinned.bool ? "pin.slash" : "pin") { store.act("pin", ["id": s.id.str, "on": !s.pinned.bool]) }.tint(p.lineStrong) }
+            .swipeActions(edge: .leading) {
+                Button(s.pinned.bool ? "Unpin" : "Pin", systemImage: s.pinned.bool ? "pin.slash" : "pin") { store.act("pin", ["id": s.id.str, "on": !s.pinned.bool]) }.tint(p.lineStrong)
             }
             .contextMenu { menu(s, running) }
     }
     @ViewBuilder private func menu(_ s: J, _ running: Bool) -> some View {
         let at: [String: Any] = ["id": s.id.str]
-        if s.allows.bool { Section(s.ask.str) { Button("Allow once", systemImage: "checkmark") { store.act("allow", at) } } }
         Button("Select", systemImage: "checkmark.circle.badge.plus") { withAnimation(.smooth) { picked = [s.id.str] } }
         Button("Rename", systemImage: "pencil") { name = s.title.str; renaming = s }
         Button(s.pinned.bool ? "Unpin" : "Pin", systemImage: s.pinned.bool ? "pin.slash" : "pin") { store.act("pin", ["id": s.id.str, "on": !s.pinned.bool]) }
-        if s.snoozed.exists { Button("Wake now", systemImage: "sun.max") { store.act("wake", at) } } else { Button("Snooze…", systemImage: "moon") { store.sheet("snooze", at) } }
-        if !running { Button(s.settled.bool ? "Move back up" : "Settle", systemImage: s.settled.bool ? "arrow.up" : "checkmark.circle") { store.act("settle", ["id": s.id.str, "on": !s.settled.bool]) } }
+        if s.snoozed.exists { Button("Wake now", systemImage: "sun.max") { store.act("wake", at) } } else if s.status.str != "needs" { Button("Snooze…", systemImage: "moon") { store.sheet("snooze", at) } }
+        if !running && !s.snoozed.exists { Button(s.settled.bool ? "Back in play" : "Settle", systemImage: s.settled.bool ? "arrow.up" : "checkmark.circle") { store.act("settle", ["id": s.id.str, "on": !s.settled.bool]) } }
+        Toggle(isOn: .init(get: { s.neverSettle.bool }, set: { store.act("neverSettle", ["id": s.id.str, "on": $0]) })) { Label("Never auto-settle", systemImage: "pin.circle") }
         Button("Fork", systemImage: "arrow.triangle.branch") { store.act("fork", at) }
         if running { Button("Stop", systemImage: "stop.fill", role: .destructive) { store.act("stopRow", at) } } else { Button("Archive", systemImage: "archivebox") { store.act("archive", at) } }
-        Button("Delete…", systemImage: "trash", role: .destructive) { deleting = s }
+        Button("Delete", systemImage: "trash", role: .destructive) { store.act("delete", at) }
     }
 }
 func machineIcon(_ m: J) -> String { m.kind.str == "mac" ? "laptopcomputer" : "server.rack" }

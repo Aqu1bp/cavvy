@@ -319,14 +319,14 @@ act({ "plan.open": (p) => (setPlanDialog(undefined), activate(p.id)) });
 
 // ---- Snooze
 page<{ id: string }>("snooze", ({ id }) => {
-    const [at, setAt] = createSignal<number>();
+    const [at, setAt] = createSignal<number | undefined>(Date.now() + 3_600_000);
     act({ "snooze.at": (p) => void setAt(p.value) });
     return () => ({
         title: "Snooze until",
         sections: [
             { rows: snoozeChoices(Date.now()).map((c) => ({ k: "row", id: c.label, label: c.label, value: c.hint, do: ["snooze", { id, at: c.at }], closes: true })) },
-            { title: "Another time", foot: at() !== undefined ? customProblem(at(), Date.now()) : undefined, rows: [{ k: "date", id: "at", pct: at() ?? Date.now() + 3_600_000, do: ["snooze.at"] } as unknown as PageRow] },
+            { title: "Another time", foot: customProblem(at(), Date.now()), rows: [{ k: "date", id: "at", pct: at(), do: ["snooze.at"] } as unknown as PageRow] },
         ],
-        buttons: [{ k: "button", id: "go", label: "Snooze", tone: "accent", off: at() === undefined || Boolean(customProblem(at(), Date.now())), do: ["snooze", { id, at: at() }], closes: true }],
+        buttons: [{ k: "button", id: "go", label: "Snooze", tone: "accent", off: Boolean(customProblem(at(), Date.now())), do: ["snooze", { id, at: at() }], closes: true }],
     });
 });
