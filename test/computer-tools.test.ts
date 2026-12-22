@@ -38,9 +38,10 @@ for await (const d of process.stdin) {
     rest = lines.pop();
     for (const l of lines) {
         const c = JSON.parse(l);
+        // Read before it's logged: a test that sees the command in the log can change the plan.
+        const plan = JSON.parse(readFileSync(${JSON.stringify(PLAN)}, "utf8"));
         appendFileSync(${JSON.stringify(LOG)}, l + "\\n");
         if (c.id === undefined) continue;
-        const plan = JSON.parse(readFileSync(${JSON.stringify(PLAN)}, "utf8"));
         const r = c.cmd === "find" ? plan.apps[c.app.toLowerCase()] ?? { error: "NO_APP" } : plan[c.cmd] ?? {};
         if (r !== "hang") say({ id: c.id, ...r });
     }
@@ -385,13 +386,20 @@ describe("a session's work in an app", () => {
         plan({ open: { pid: 41 }, snapshot: { ...LOOK, used: true } });
         const opening = use(ComputerActTool, { app: "Notes", action: "open", file: "b.txt" });
         while (!asked().some((c) => c.cmd === "snapshot")) await Bun.sleep(5);
-        await Bun.sleep(50);
         plan({ snapshot: { ...LOOK, window: 8, title: "Work", nodes: NODES.slice(1) } });
         const { content } = await opening;
         expect(content).toContain('window "Work"');
         expect(content).not.toContain(told);
         plan();
         expect((await use(ComputerSnapshotTool, { app: "Notes", window: "Shopping" })).content).toContain(told);
+        // A wait looks more than once, and gives only its last look.
+        rmSync(LOG, { force: true });
+        plan({ snapshot: { ...LOOK, used: true } });
+        const waiting = use(ComputerActTool, { app: "Notes", action: "wait", text: "Done" });
+        while (!asked().some((c) => c.cmd === "snapshot")) await Bun.sleep(5);
+        plan({ snapshot: { ...LOOK, nodes: [{ ref: "e9", role: "AXButton", label: "Done", depth: 0 }] } });
+        expect((await waiting).content).toContain(told);
+        expect((await use(ComputerSnapshotTool, { app: "Notes" })).content).not.toContain(told);
     });
 
     test("naming the window doesn't hide that the user has used it, and another one is read first without saying it was seen", async () => {

@@ -45,6 +45,8 @@ const GONE = "That window has been closed, so nothing was done. Take a new Compu
 
 let counter = 0;
 
+const USED = "The user has used this window since you last looked.";
+
 export class ComputerSession {
     private readonly id = `s${++counter}-${process.pid}`;
     private seen = new Map<number, Seen>();
@@ -64,6 +66,8 @@ export class ComputerSession {
 
     /** Windows the user has used since the model last saw them, until it's told. */
     private touched = new Set<number>();
+    /** The window the last outline that said so is of. */
+    private telling?: number;
     /** Asks the user for a macOS permission that's missing, and waits for it: false when they won't, or no one's there. */
     askAccess?: (missing: keyof ComputerAccess, signal: AbortSignal) => Promise<boolean>;
 
@@ -179,7 +183,10 @@ export class ComputerSession {
         if (r.used) this.touched.add(now.window);
         const head = [`${app.name}, window ${JSON.stringify(r.title || "(no title)")}${r.front ? ". The user has this app in front" : ""}`];
         if (before && !same && o.diff) head.push("This is another window than before.");
-        if (!o.between && this.touched.delete(now.window)) head.push("The user has used this window since you last looked.");
+        if (!o.between && this.touched.has(now.window)) {
+            head.push(USED);
+            this.telling = now.window;
+        }
         if (r.under) head.push("Another window of the app covers it whole, so a page in it may be missing or old here.");
         if (r.minimized) head.push("It's minimized: ComputerAct action=open brings it back.");
         const others = windows.filter((w) => w.id !== now.window && w.title);
@@ -278,6 +285,7 @@ export class ComputerSession {
     gave(text: string) {
         if (this.given.run !== helperRun()) this.given = { run: helperRun(), refs: new Set() };
         for (const m of text.matchAll(/\[(e\d+)\]/g)) this.given.refs.add(m[1]!);
+        if (this.telling !== undefined && text.includes(USED)) this.touched.delete(this.telling);
     }
 
     /** Whether the window it last read shows this text. */
