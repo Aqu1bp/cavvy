@@ -248,6 +248,8 @@ struct BrowserScreen: View {
     @State private var glass: Glass?
     @State private var address = ""
     @FocusState private var editing: Bool
+    /// A tab being opened: its address is still to be typed.
+    @State private var fresh = false
     @State private var typing = false
     @State private var drawn = false
     @AppStorage("wide") private var wide = false
@@ -291,7 +293,7 @@ struct BrowserScreen: View {
                 .toolbar {
                     ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text(t.label.string ?? "Browser").font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1); if let a = v.away.string { Text(a).font(.ui(12.5)).foregroundStyle(p.warn).lineLimit(1) } else if v.status.str == "agent", store.row(id).status.str == "working" { Text("Agent is using this tab").font(.ui(12.5)).foregroundStyle(p.accentText) } }.frame(maxWidth: 220) }
                     ToolbarItem(placement: .topBarTrailing) { Menu {
-                        Button("New tab", systemImage: "plus") { go("new_tab"); editing = true }
+                        Button("New tab", systemImage: "plus") { go("new_tab"); fresh = true; editing = true }
                         if t.exists {
                             Toggle(isOn: $wide) { Label("Desktop width", systemImage: "desktopcomputer") }
                             Button("Find in page", systemImage: "magnifyingglass") { finding = true; findOn = true }
@@ -318,7 +320,7 @@ struct BrowserScreen: View {
                 }
                 TextField("Address, like localhost:3000", text: $address).font(.ui(16)).tint(p.accent).foregroundStyle(p.fg).focused($editing).keyboardType(.URL).textContentType(.URL).autocorrectionDisabled().textInputAutocapitalization(.never).submitLabel(.go)
                     .onSubmit { let a = address.trimmingCharacters(in: .whitespaces); if !a.isEmpty { go("goto", ["url": a]) } }.padding(.leading, editing ? 18 : 4)
-                    .onChange(of: editing) { _, on in if on { address = t.url.str; DispatchQueue.main.async { UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil) } } else { address = plainly(t.url.str) } }
+                    .onChange(of: editing) { _, on in if on { address = fresh ? "" : t.url.str; fresh = false; DispatchQueue.main.async { UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil) } } else { address = plainly(t.url.str) } }
                 if editing { tool("xmark", "Cancel") { editing = false } }
                 else {
                     if t.loading.bool { Dots(color: p.fg3).frame(width: 44) } else if t.exists { tool("arrow.clockwise", "Reload") { go("reload") } }
@@ -367,7 +369,7 @@ struct SimulatorScreen: View {
                     }.multilineTextAlignment(.center).padding(40)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                .onChange(of: "\(v.device.id.str)\(on)") { glass?.clear(); drawn = false; if on { glass?.watch() } }
+                .onChange(of: "\(v.device.id.str)\(on)") { glass?.clear(); drawn = false; if on { glass?.watch() } else { _ = glass?.resignFirstResponder() } }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     VStack(spacing: 8) {
                         ToastView()
