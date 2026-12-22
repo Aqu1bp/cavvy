@@ -166,6 +166,8 @@ private struct SignInFields: View {
     private var site: String { c.site.str.isEmpty ? "the page" : String(c.site.str.split(separator: "/").first ?? "") }
     private func ink(_ t: String, _ f: @escaping () -> Void) -> some View { Button(t, action: f).buttonStyle(Press(kind: .ink, height: 48)) }
     private func quiet(_ t: String, _ f: @escaping () -> Void) -> some View { Button(t, action: f).buttonStyle(Press(kind: .quiet, height: 46)) }
+    /// Side by side, or one above the other where its words need the room.
+    @ViewBuilder private func beside(_ t: String, _ f: @escaping () -> Void) -> some View { if t.count > 17 { VStack(spacing: 8) { ink(t, f); later } } else { HStack(spacing: 8) { later; ink(t, f) } } }
     private func wait(_ t: String) -> some View { HStack(spacing: 9) { Dots(color: p.working, size: 4); Text(t).font(.ui(15)).foregroundStyle(p.fg2) } }
     private var later: some View { quiet(c.back.bool && !["list", "token"].contains(c.step.str) ? "Back" : "Later") { send("later") } }
     var body: some View {
@@ -182,17 +184,17 @@ private struct SignInFields: View {
         } else {
             switch step {
             case "ask": if c.busy.bool { wait("Starting"); later } else { VStack(spacing: 8) { ink("Sign in") { send("start") }; HStack(spacing: 8) { later; if c.canToken.bool { quiet("Use a token") { send("token") } } } } }
-            case "browser": wait(c.busy.bool ? "Starting" : "Finish in the page"); HStack(spacing: 8) { later; if c.url.exists, !c.busy.bool { ink(c.open.bool ? "Open \(site)" : "Open again", open) } }
+            case "browser": wait(c.busy.bool ? "Starting" : "Finish in the page"); if c.url.exists, !c.busy.bool { beside(c.open.bool ? "Open \(site)" : "Open again", open) } else { later }
             case "code":
                 if c.expired.bool { Text("This code expired").font(.ui(15)).foregroundStyle(p.fg2); HStack(spacing: 8) { later; ink("New code") { send("retry") } } }
                 else {
                     Button { UIPasteboard.general.string = c.code.str } label: { HStack(spacing: 10) { Text(c.code.str).font(.code(25, .medium)).tracking(2).foregroundStyle(p.fg); Image(systemName: "square.on.square").foregroundStyle(p.fg3) }.frame(maxWidth: .infinity).frame(height: 60).background(p.well, in: .rect(cornerRadius: 14, style: .continuous)) }.buttonStyle(.plain).accessibilityHint("Copies the code")
-                    HStack(spacing: 8) { later; ink("Copy and open \(site)") { UIPasteboard.general.string = c.code.str; open() } }
+                    beside("Copy and open \(site)") { UIPasteboard.general.string = c.code.str; open() }
                 }
             case "paste", "token":
                 Group { if step == "token" { SecureField("Token", text: $value) } else { TextField("Paste the code from the page", text: $value) } }.font(.code(15)).textInputAutocapitalization(.never).autocorrectionDisabled().tint(p.accent).padding(.horizontal, 16).frame(height: 46).background(p.fill, in: .capsule)
                 VStack(spacing: 8) { ink(step == "token" ? "Sign in" : "Continue") { let v = value.trimmingCharacters(in: .whitespacesAndNewlines); value = ""; send("submit", ["value": v]) }.disabled(value.isEmpty || c.busy.bool)
-                    HStack(spacing: 8) { later; if step == "paste" { quiet("Open page", open) } else if let u = c.tokenUrl.string { quiet("New token") { Store.shared.act("open", ["url": u]) } }; if c.back.bool { quiet("Back") { send("back") } } } }
+                    HStack(spacing: 8) { later; if step == "paste" { quiet("Open page", open) } else if let u = c.tokenUrl.string { quiet("New token") { Store.shared.act("open", ["url": u]) } }; if step == "token", c.back.bool { quiet("Back") { send("back") } } } }
             case "typed":
                 ScrollView { Text(c.term.str).font(.code(12)).foregroundStyle(p.fg2).frame(maxWidth: .infinity, alignment: .leading).padding(12) }.defaultScrollAnchor(.bottom).frame(maxHeight: 170).background(p.well, in: .rect(cornerRadius: 13, style: .continuous))
                 HStack(spacing: 8) { TextField("Type, then return", text: $value).font(.code(15)).textInputAutocapitalization(.never).autocorrectionDisabled().tint(p.accent).padding(.horizontal, 16).frame(height: 46).background(p.fill, in: .capsule).onSubmit { send("keys", ["value": value + "\r"]); value = "" }; Button("↑") { send("keys", ["value": "\u{1b}[A"]) }.buttonStyle(Press(kind: .quiet, height: 46, wide: false)); Button("↓") { send("keys", ["value": "\u{1b}[B"]) }.buttonStyle(Press(kind: .quiet, height: 46, wide: false)) }

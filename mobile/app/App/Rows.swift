@@ -258,7 +258,7 @@ struct LiveRow: View {
             Rolling(value: r["key"].str + r.label.str) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(r.label.str).font(.ui(15.5)).foregroundStyle(r.kind.str == "wait" ? p.warn : p.working).lineLimit(1).layoutPriority(1)
-                    if let d = r.detail.string { Text(d).font(r.mono.bool ? .code(13.5) : .ui(14.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.middle) }
+                    if let d = r.detail.string { Text(d).font(r.mono.bool ? .code(13.5) : .ui(14.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(r.mono.bool ? .middle : .tail) }
                     if let m = r.meta.string { Text(m).font(.ui(14)).foregroundStyle(p.fg3).lineLimit(1) }
                 }
             }
