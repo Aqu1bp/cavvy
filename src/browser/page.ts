@@ -189,8 +189,12 @@ export interface PageOptions {
 
 /** What a page and its frames hold for checking before it goes out: documents (pages and frames) and files. */
 const CHECKED_REQUESTS = [{ resourceType: "Document", requestStage: "Request" }, { urlPattern: "file:*", requestStage: "Request" }];
-/** Frames from other sites, attached as they start and held until they're checked like the page (Page.watchFrame). */
-const FRAME_ATTACH = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: "iframe" }, { exclude: true }] };
+/**
+ * Frames from other sites, attached as they start and held until they're checked like the page (Page.watchFrame).
+ * Chrome holds a page's dedicated workers with them, and without a word when the filter leaves workers out: so they're
+ * attached too, to be let go (Page.watchWorker). Shared and service workers aren't a page's own, and are never held.
+ */
+const CHILD_ATTACH = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: "iframe" }, { type: "worker" }, { exclude: true }] };
 /** Only request events are read, never a response's body: Chrome would otherwise keep up to 200 MB of them per page. */
 const NETWORK_EVENTS = { maxTotalBufferSize: 0, maxResourceBufferSize: 0 };
 
@@ -240,6 +244,10 @@ export class Page {
     private unlisten: (() => void)[] = [];
     /** The sessions of its frames from other sites (watchFrame). */
     private frames = new Set<string>();
+    /** The sessions of its dedicated workers, and theirs (watchWorker), each with the session it was started from. */
+    private workers = new Map<string, string>();
+    /** The requests in flight that a worker's session tells of, with that session. */
+    private workerRequests = new Map<string, string>();
     private lock: Promise<unknown> = Promise.resolve();
     private streaming = false;
     private streamEpoch = 0;
@@ -290,7 +298,7 @@ export class Page {
                 // Pages that load from somewhere the policy refuses never start loading; nor does anything a page reads from a file.
                 page.send("Fetch.enable", { patterns: CHECKED_REQUESTS }),
                 // Nor do frames from other sites, which run apart from the page (watchFrame).
-                page.send("Target.setAutoAttach", FRAME_ATTACH),
+                page.send("Target.setAutoAttach", CHILD_ATTACH),
                 // A page nobody is looking at in a headless browser still behaves as focused: focus styles, blur handlers.
                 page.send("Emulation.setFocusEmulationEnabled", { enabled: true }),
                 ...(o.identity ? [page.send("Emulation.setUserAgentOverride", { ...o.identity })] : []),
@@ -460,13 +468,17 @@ export class Page {
         });
         this.on("Fetch.requestPaused", (p: { requestId: string; request: { url: string } }) => this.paused(p, this.sessionId));
         // Frames from other sites, and theirs in turn: their loads are checked as the page's are.
-        const ours = (sessionId: string | undefined) => sessionId === this.sessionId || (sessionId !== undefined && this.frames.has(sessionId));
+        const ours = (sessionId: string | undefined) => sessionId === this.sessionId || (sessionId !== undefined && (this.frames.has(sessionId) || this.workers.has(sessionId)));
         this.unlisten.push(
             this.cdp.on("Target.attachedToTarget", (p: { sessionId: string; targetInfo: { type: string } }, sessionId) => {
-                if (ours(sessionId) && p.targetInfo.type === "iframe") void this.watchFrame(p.sessionId);
+                if (!ours(sessionId)) return;
+                if (p.targetInfo.type === "iframe") void this.watchFrame(p.sessionId);
+                else if (p.targetInfo.type === "worker") void this.watchWorker(p.sessionId, sessionId!);
             }),
             this.cdp.on("Target.detachedFromTarget", (p: { sessionId: string }, sessionId) => {
-                if (ours(sessionId)) this.frames.delete(p.sessionId);
+                if (!ours(sessionId)) return;
+                this.frames.delete(p.sessionId);
+                this.workerEnded(p.sessionId);
             }),
             this.cdp.on("Fetch.requestPaused", (p: { requestId: string; request: { url: string } }, sessionId) => {
                 if (sessionId !== undefined && this.frames.has(sessionId)) this.paused(p, sessionId);
@@ -489,20 +501,33 @@ export class Page {
             this.console.add(LEVELS[p.entry.level] ?? "log", `${p.entry.text}${p.entry.url ? ` (${displayUrl(p.entry.url)})` : ""}`);
             this.wake();
         });
-        this.on("Network.requestWillBeSent", (p: { requestId: string; type?: string; request: { method: string; url: string }; redirectResponse?: { status: number } }) => {
+        // A worker's requests are in the page's log, and so is its script, whose answer only the worker's session tells.
+        const network = (event: string, fn: (params: any, worker?: string) => void) =>
+            this.unlisten.push(
+                this.cdp.on(event, (params, sessionId) => {
+                    if (sessionId === this.sessionId) fn(params);
+                    else if (sessionId !== undefined && this.workers.has(sessionId)) fn(params, sessionId);
+                }),
+            );
+        network("Network.requestWillBeSent", (p: { requestId: string; type?: string; request: { method: string; url: string }; redirectResponse?: { status: number } }, worker) => {
+            if (worker) this.workerRequests.set(p.requestId, worker);
             this.network.start(p.requestId, p.request.method, p.request.url, p.type, p.redirectResponse);
             this.wake();
         });
-        this.on("Network.responseReceived", (p: { requestId: string; loaderId?: string; type?: string; frameId?: string; response: { status: number } }) => {
+        network("Network.responseReceived", (p: { requestId: string; loaderId?: string; type?: string; frameId?: string; response: { status: number } }, worker) => {
             this.network.response(p.requestId, p.response.status);
+            // Its script, asked for by what started it, is the worker's from here.
+            if (worker) this.workerRequests.set(p.requestId, worker);
             // The page's own response comes before the navigation it commits: kept until then.
-            if (p.type === "Document" && mainFrame(p) && p.loaderId) this.document = { loaderId: p.loaderId, status: p.response.status };
+            if (!worker && p.type === "Document" && mainFrame(p) && p.loaderId) this.document = { loaderId: p.loaderId, status: p.response.status };
         });
-        this.on("Network.loadingFinished", (p: { requestId: string }) => {
+        network("Network.loadingFinished", (p: { requestId: string }) => {
+            this.workerRequests.delete(p.requestId);
             this.network.finish(p.requestId);
             this.wake();
         });
-        this.on("Network.loadingFailed", (p: { requestId: string; errorText: string; canceled?: boolean }) => {
+        network("Network.loadingFailed", (p: { requestId: string; errorText: string; canceled?: boolean }) => {
+            this.workerRequests.delete(p.requestId);
             this.network.fail(p.requestId, p.errorText, Boolean(p.canceled));
             this.wake();
         });
@@ -549,12 +574,40 @@ export class Page {
                 this.cdp.send("Fetch.enable", { patterns: CHECKED_REQUESTS }, sessionId),
                 this.cdp.send("Network.enable", NETWORK_EVENTS, sessionId),
                 this.cdp.send("Network.setBypassServiceWorker", { bypass: true }, sessionId),
-                this.cdp.send("Target.setAutoAttach", FRAME_ATTACH, sessionId),
+                this.cdp.send("Target.setAutoAttach", CHILD_ATTACH, sessionId),
             ]);
         } catch {
             return;
         }
         await this.cdp.send("Runtime.runIfWaitingForDebugger", {}, sessionId).catch(() => undefined);
+    }
+
+    /**
+     * A dedicated worker of the page's, one of its workers', or one of a frame's (`parent`: the session it was started
+     * from), held as it starts: let go, whatever its session answers. The files it reads are checked where its page's or
+     * frame's are, not on its own session.
+     */
+    private async watchWorker(sessionId: string, parent: string) {
+        if (this.closed) return;
+        // A frame's requests aren't in the page's log, nor are its workers'.
+        if (!this.frames.has(parent)) {
+            this.workers.set(sessionId, parent);
+            // Its own workers are attached too: only their sessions say how their scripts loaded.
+            await Promise.allSettled([this.cdp.send("Network.enable", NETWORK_EVENTS, sessionId), this.cdp.send("Target.setAutoAttach", CHILD_ATTACH, sessionId)]);
+        }
+        await this.cdp.send("Runtime.runIfWaitingForDebugger", {}, sessionId).catch(() => undefined);
+    }
+
+    /** A worker that ended, and those it started with it, say nothing more of what they were loading. */
+    private workerEnded(sessionId: string) {
+        if (!this.workers.delete(sessionId)) return;
+        for (const [child, parent] of this.workers) if (parent === sessionId) this.workerEnded(child);
+        for (const [id, worker] of this.workerRequests) {
+            if (worker !== sessionId) continue;
+            this.workerRequests.delete(id);
+            this.network.fail(id, "", true);
+        }
+        this.wake();
     }
 
     /** Why a page may not be at (or load) this address, if it may not: the URL policy, then the permission rules' deny rules. */
