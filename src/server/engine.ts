@@ -470,12 +470,10 @@ export class Workspace {
         private engine: Engine,
         readonly cwd: string,
         public trusted: boolean,
-        /** The folder's file names as Home's @-mentions listed them already (Engine.homeFiles), if it did. */
-        files?: FileIndex,
     ) {
         this.settings = loadSettings(cwd, { trusted });
         this.mcp = this.startMcp();
-        this.files = files ?? new FileIndex(cwd);
+        this.files = new FileIndex(cwd);
         this.commands = loadCustomCommands(cwd, trusted);
         this.skills = loadSkills(cwd, trusted);
     }
@@ -1493,10 +1491,10 @@ export class Engine {
             trustForSession(p);
             trusted = true;
         }
-        // Home's index of the folder becomes the workspace's (fs.mentions): not listed and kept twice.
-        const files = this.homeFiles.get(p);
-        files?.outdate();
-        const ws = new Workspace(this, p, trusted, files);
+        const ws = new Workspace(this, p, trusted);
+        // Home's index of the folder isn't kept beside the workspace's (fs.mentions). Not handed over: listed before
+        // the session opened, it would miss a file made since.
+        this.homeFiles.get(p)?.release();
         this.homeFiles.delete(p);
         this.workspaces.set(p, ws);
         return ws;
