@@ -50,7 +50,7 @@ Anything in the core (`src/agent`, `src/tools`, `src/providers`, `src/permission
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every pull request that isn't a draft, every push to `main`, and each pull request merged into another branch: the typechecks, the GUI build, the performance budgets, and the test suite split across eight machines by `scripts/test-shard.ts` using each file's time from `test/timings.json`. A new file counts as the median file until the timings are refreshed. To refresh them, download a recent `main` run's reports and rewrite the file:
+`.github/workflows/ci.yml` runs on every pull request that isn't a draft, every push to `main`, and each pull request merged into another branch: the typechecks, the GUI build, the performance budgets, and the test suite split across eight machines by `scripts/test-shard.ts` using each file's time from `test/timings.json`. When the computer use helper changed (`src/computer/helper.swift`), it's also compiled on the two kinds of Mac a release is built on. A new file counts as the median file until the timings are refreshed. To refresh them, download a recent `main` run's reports and rewrite the file:
 
 ```bash
 gh run download <run-id> -p 'junit-*' -D /tmp/junit
