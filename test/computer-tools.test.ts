@@ -377,6 +377,23 @@ describe("a session's work in an app", () => {
         expect((await use(ComputerActTool, { app: "Notes", action: "click", ref: "e1" })).content).toContain(told);
     });
 
+    test("a window used while another is being opened is the one that's said to be", async () => {
+        const told = "The user has used this window since you last looked.";
+        writeFileSync(join(W, "b.txt"), "b");
+        await use(ComputerSnapshotTool, { app: "Notes" });
+        rmSync(LOG, { force: true });
+        plan({ open: { pid: 41 }, snapshot: { ...LOOK, used: true } });
+        const opening = use(ComputerActTool, { app: "Notes", action: "open", file: "b.txt" });
+        while (!asked().some((c) => c.cmd === "snapshot")) await Bun.sleep(5);
+        await Bun.sleep(50);
+        plan({ snapshot: { ...LOOK, window: 8, title: "Work", nodes: NODES.slice(1) } });
+        const { content } = await opening;
+        expect(content).toContain('window "Work"');
+        expect(content).not.toContain(told);
+        plan();
+        expect((await use(ComputerSnapshotTool, { app: "Notes", window: "Shopping" })).content).toContain(told);
+    });
+
     test("naming the window doesn't hide that the user has used it, and another one is read first without saying it was seen", async () => {
         await use(ComputerSnapshotTool, { app: "Notes" });
         await use(ComputerActTool, { app: "Notes", action: "press", key: "Return", window: "Shopping" });

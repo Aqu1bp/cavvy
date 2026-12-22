@@ -62,7 +62,7 @@ export class ComputerSession {
         return new ComputerSession(this.session);
     }
 
-    /** Apps whose window the user has used since the model last saw it, until it's told. */
+    /** Windows the user has used since the model last saw them, until it's told. */
     private touched = new Set<number>();
     /** Asks the user for a macOS permission that's missing, and waits for it: false when they won't, or no one's there. */
     askAccess?: (missing: keyof ComputerAccess, signal: AbortSignal) => Promise<boolean>;
@@ -176,10 +176,10 @@ export class ComputerSession {
         const now: Seen = { window: Number(r.window), text, nodes: new Map((r.nodes as OutlineNode[]).map((n) => [n.ref, n])), windows, run: helperRun(), told: !o.between };
         this.seen.set(app.pid, now);
         const same = before && before.window === now.window;
-        if (r.used) this.touched.add(app.pid);
+        if (r.used) this.touched.add(now.window);
         const head = [`${app.name}, window ${JSON.stringify(r.title || "(no title)")}${r.front ? ". The user has this app in front" : ""}`];
         if (before && !same && o.diff) head.push("This is another window than before.");
-        if (!o.between && this.touched.delete(app.pid)) head.push("The user has used this window since you last looked.");
+        if (!o.between && this.touched.delete(now.window)) head.push("The user has used this window since you last looked.");
         if (r.under) head.push("Another window of the app covers it whole, so a page in it may be missing or old here.");
         if (r.minimized) head.push("It's minimized: ComputerAct action=open brings it back.");
         const others = windows.filter((w) => w.id !== now.window && w.title);
