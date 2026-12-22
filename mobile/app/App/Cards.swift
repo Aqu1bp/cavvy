@@ -126,7 +126,11 @@ struct WholeSheet: View {
             }.padding(.bottom, 24) }
             .background(p.card)
             .safeAreaBar(edge: .bottom) { Group {
-                if c.kind.str == "plan" { VStack(spacing: 8) { Button("Approve, auto-accept edits") { answer(["approved": true, "mode": "acceptEdits"]) }.buttonStyle(Press(kind: .ink, height: 50)); HStack(spacing: 8) { Button("Ask for edits") { answer(["approved": true, "mode": "default"]) }.buttonStyle(Press(kind: .quiet, height: 46)); Button("Auto mode") { answer(["approved": true, "mode": "auto"]) }.buttonStyle(Press(kind: .quiet, height: 46)) } } }
+                if c.kind.str == "plan" { VStack(spacing: 8) {
+                    Button("Approve, auto-accept edits") { answer(["approved": true, "mode": "acceptEdits"]) }.buttonStyle(Press(kind: .ink, height: 50))
+                    Button("Approve, ask for edits") { answer(["approved": true, "mode": "default"]) }.buttonStyle(Press(kind: .quiet, height: 46))
+                    Button("Approve in auto mode") { answer(["approved": true, "mode": "auto"]) }.buttonStyle(Press(kind: .quiet, height: 46))
+                } }
                 else { HStack(spacing: 8) { Button("Deny") { answer(["choice": "no"]) }.buttonStyle(Press(kind: .danger, height: 50)); Button("Allow once") { answer(["choice": "yes"]) }.buttonStyle(Press(kind: .ink, height: 50)) } }
             }.padding(.horizontal, 16).padding(.bottom, 4) }
             .navigationBarTitleDisplayMode(.inline)

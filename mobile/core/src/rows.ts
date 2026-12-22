@@ -265,7 +265,9 @@ function planRow(w: Where, t: ToolBlock): Row[] {
     if (t.status === "streaming" || t.status === "queued") return [];
     const text = String(t.input?.plan ?? "");
     const waiting = Boolean(w.state?.interactions.some((i) => i.kind === "plan" && (i.toolId ?? i.id) === t.id));
-    const state = planState(t, waiting);
+    // On the card while it's to be decided: here once it is.
+    if (waiting) return [];
+    const state = planState(t, false);
     const to = (w.state?.planLinks ?? []).filter((l) => l.role === "to");
     const turns = handleFor(w.session)?.view.turns ?? [];
     const links = to.every((l) => l.plan !== undefined) ? to.filter((l) => l.plan === t.id) : to.filter((l) => linkOwner(planCalls(turns), l) === t.id);
