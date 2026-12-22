@@ -25,7 +25,7 @@ struct UsageScreen: View {
                     HStack(alignment: .center, spacing: 10) {
                         AgentMark(agent: l.provider.str, size: 20)
                         VStack(alignment: .leading, spacing: 1) { Text(l.title.str).font(.ui(17, .semibold)).foregroundStyle(p.fg); let s = [l.who.string, l.on.string].compactMap { $0 }.joined(separator: " · "); if !s.isEmpty { Text(s).font(.ui(13.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.middle) } }
-                        Spacer(minLength: 4); if let b = l.balance.string { Text(b).font(.ui(14)).foregroundStyle(p.fg3) }
+                        Spacer(minLength: 4); if let b = l.balance.string { Text(b).font(.ui(14)).foregroundStyle(p.fg3).lineLimit(1).fixedSize() }
                     }
                     if let r = l.reached.string { Text(r).font(.ui(15)).foregroundStyle(p.danger) } else if let r = l.partly.string { Text(r).font(.ui(15)).foregroundStyle(p.warn) }
                     if l.credits.bool { Text("Using credits").font(.ui(15)).foregroundStyle(p.warn) }
