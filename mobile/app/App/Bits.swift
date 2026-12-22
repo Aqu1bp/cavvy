@@ -95,7 +95,7 @@ struct ToastView: View {
     @Environment(\.p) private var p
     var body: some View {
         let all = store.toasts.v.list.suffix(2)
-        VStack(spacing: 8) { ForEach(all, id: \.id.str) { t in
+        VStack(spacing: 8) { ForEach(all, id: \.id.int) { t in
             let bad = t.level.str == "error", acts = t.actions.strings
             // Beside its button when that leaves it on one line, else over it.
             ViewThatFits(in: .horizontal) {
@@ -131,4 +131,9 @@ func ticked(_ s: String, _ size: CGFloat = 13.5) -> AttributedString {
     var out = AttributedString()
     for (i, part) in s.components(separatedBy: "`").enumerated() { var a = AttributedString(part); if i % 2 == 1 { a.font = .code(size) }; out += a }
     return out
+}
+
+extension Binding where Value == String {
+    /// Says each thing typed. Not `onChange`: SwiftUI skips it for a letter that comes in the same frame as another.
+    func said(_ f: @escaping (String) -> Void) -> Binding { .init(get: { wrappedValue }, set: { let was = wrappedValue; wrappedValue = $0; if $0 != was { f($0) } }) }
 }

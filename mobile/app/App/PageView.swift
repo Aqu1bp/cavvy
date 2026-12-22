@@ -13,7 +13,7 @@ struct PageView: View {
             let secs = v.sections.list
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
-                    if v.search.exists { HStack(spacing: 9) { Image(systemName: "magnifyingglass").foregroundStyle(p.fg3); TextField(v.search.placeholder.str, text: $query).font(.ui(16)).tint(p.accent).autocorrectionDisabled().textInputAutocapitalization(.never).onChange(of: query) { _, t in store.perform(v.search["do"], ["text": t], in: nav) } }.padding(.horizontal, 16).frame(height: 46).background(p.fill, in: .capsule) }
+                    if v.search.exists { HStack(spacing: 9) { Image(systemName: "magnifyingglass").foregroundStyle(p.fg3); TextField(v.search.placeholder.str, text: $query.said { store.perform(v.search["do"], ["text": $0], in: nav) }).font(.ui(16)).tint(p.accent).autocorrectionDisabled().textInputAutocapitalization(.never) }.padding(.horizontal, 16).frame(height: 46).background(p.fill, in: .capsule) }
                     if let e = v.error.string { Text(e).font(.ui(15.5)).foregroundStyle(p.danger).textSelection(.enabled) }
                     ForEach(Array(secs.enumerated()), id: \.offset) { _, s in PageSection(s: s) }
                     if v.exists, !v.loading.bool, !v.error.exists, let e = v.empty.string, secs.allSatisfy({ $0.rows.list.isEmpty }) { Text(e).font(.ui(16)).foregroundStyle(p.fg3).multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 60) }
@@ -162,15 +162,16 @@ private struct PageField: View {
     /// What it told the core: its own words coming back aren't news, however late.
     @State private var told: [String] = []
     @FocusState private var on: Bool
+    private var typed: Binding<String> { $text.said { t in if r.draft.bool { told.append(t); Store.shared.tell(r["do"][0].str, (r["do"][1].v as? [String: Any] ?? [:]).merging(["text": t]) { _, n in n }) } } }
     private func say() { Store.shared.perform(r["do"], ["text": text], in: nav, closes: r.closes.bool) }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let l = r.label.string { Text(l).font(.ui(15)).foregroundStyle(p.fg2) }
             HStack(alignment: .bottom, spacing: 4) {
                 Group {
-                    if r.secret.bool { SecureField(r.placeholder.str, text: $text) }
-                    else if let n = r.lines.int, n > 1 { TextField(r.placeholder.str, text: $text, axis: .vertical).lineLimit(n...max(n, 12)) }
-                    else { TextField(r.placeholder.str, text: $text).submitLabel(r.draft.bool ? .done : .go).onSubmit { if !r.draft.bool { say() } } }
+                    if r.secret.bool { SecureField(r.placeholder.str, text: typed) }
+                    else if let n = r.lines.int, n > 1 { TextField(r.placeholder.str, text: typed, axis: .vertical).lineLimit(n...max(n, 12)) }
+                    else { TextField(r.placeholder.str, text: typed).submitLabel(r.draft.bool ? .done : .go).onSubmit { if !r.draft.bool { say() } } }
                 }.font(r.mono.bool || r.secret.bool ? .code(15) : .ui(16.5)).foregroundStyle(p.fg).tint(p.accent).focused($on).disabled(r.off.bool)
                     .textInputAutocapitalization(r.mono.bool || r.secret.bool ? .never : .sentences).autocorrectionDisabled(r.mono.bool || r.secret.bool).padding(.leading, 16).padding(.vertical, 12)
                 if !r.draft.bool, !text.isEmpty, text != r.value.str { Button(action: say) { Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold)).foregroundStyle(p.inkFg).frame(width: 34, height: 34).background(p.ink, in: .circle) }.buttonStyle(.plain).padding(5).accessibilityLabel("Done") }
@@ -180,6 +181,5 @@ private struct PageField: View {
             .onAppear { text = r.value.str }
             // Written by the core meanwhile (a suggested message): taken, unless it's what was just typed.
             .onChange(of: r.value.str) { _, v in if let i = told.firstIndex(of: v) { told.removeSubrange(...i) } else if v != text { text = v } }
-            .onChange(of: text) { _, t in if r.draft.bool, t != r.value.str || !told.isEmpty { told.append(t); Store.shared.tell(r["do"][0].str, (r["do"][1].v as? [String: Any] ?? [:]).merging(["text": t]) { _, n in n }) } }
     }
 }

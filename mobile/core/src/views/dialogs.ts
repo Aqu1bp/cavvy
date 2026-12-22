@@ -81,7 +81,7 @@ page("folder", () => {
             title: folderPickerOpen()?.title ?? "Open a project folder", sub: l && short(l.path), error: list.error(), loading: !l && !list.error(), empty: words ? `No folder here matches “${typed().trim()}”.` : "No folders in here.",
             sections: [
                 isPath() && { rows: [{ k: "row", id: "to", icon: "arrow.right", label: typed().trim(), mono: true, do: ["folder.go", { path: typed().trim() }] }] },
-                !typed().trim() && { rows: [l?.parent && l.parent !== l.path && { k: "row", id: "..", icon: "arrow.up", label: basename(l.parent) || "/", do: ["folder.go", { path: l.parent }] }, naming() !== undefined && { k: "field", id: "name", label: "New folder", value: "", placeholder: "Folder name", do: ["folder.make"] }] },
+                !typed().trim() && { rows: [l?.parent && l.parent !== l.path && { k: "row", id: "..", icon: "arrow.up", label: basename(l.parent) || "/", do: ["folder.go", { path: l.parent }] }, naming() !== undefined && { k: "field", id: "name", mono: true, label: "New folder", value: "", placeholder: "Folder name", do: ["folder.make"] }] },
                 !isPath() && { rows: (l?.dirs ?? []).filter((d) => d.toLowerCase().includes(words)).map((d) => ({ k: "row", id: d, icon: "folder", label: d, do: ["folder.go", { path: `${l!.path.replace(/\/$/, "")}/${d}` }] })) },
             ],
             buttons: [{ k: "button", id: "open", label: folderPickerOpen()?.action ?? "Open this folder", tone: "accent", off: !l, busy: list.busy(), do: ["folder.open"] }, { k: "button", id: "new", label: naming() === undefined ? "New folder" : "Don't make one", off: !l, do: ["folder.new"] }],

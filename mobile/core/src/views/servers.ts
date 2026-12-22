@@ -125,7 +125,7 @@ page<{ key: string }>("add-server", ({ key }) => {
             }
         },
     });
-    const field = (id: string, label: string, value: string, placeholder: string): PageRow => ({ k: "field", id, label, value, placeholder, mono: id !== "name", draft: true, do: ["add-server.type", { field: id }] });
+    const field = (id: string, label: string, value: string, placeholder: string): PageRow => ({ k: "field", id, label, value, placeholder, mono: true, draft: true, do: ["add-server.type", { field: id }] });
     return () => {
         const s = step();
         const here = nameOn(key);
@@ -155,7 +155,7 @@ page<{ key: string }>("add-server", ({ key }) => {
             case "failed":
                 return {
                     title: `Couldn't add ${name().trim() || "the server"}`, sub: here,
-                    sections: [{ rows: [{ k: "note", id: "m", label: s.problem.message, tone: "danger" }, Boolean(s.problem.detail) && { k: "code", id: "d", value: s.problem.detail }, Boolean(s.problem.fix) && { k: "code", id: "f", value: s.problem.fix }] }],
+                    sections: [{ rows: [{ k: "note", id: "m", label: s.problem.message, tone: "danger" }, Boolean(s.problem.detail) && { k: "code", id: "d", label: "Details", value: s.problem.detail }, Boolean(s.problem.fix) && { k: "code", id: "f", label: "Run this", value: s.problem.fix }] }],
                     buttons: [{ k: "button", id: "back", label: "Back", tone: "accent", do: ["add-server.back"] }],
                 };
         }

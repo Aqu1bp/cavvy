@@ -128,8 +128,8 @@ private struct FindBar: View {
         HStack(spacing: 8) {
             HStack(spacing: 9) {
                 Image(systemName: "magnifyingglass").foregroundStyle(p.fg3)
-                TextField("Find in conversation", text: $text).font(.ui(16.5)).foregroundStyle(p.fg).tint(p.accent).focused($on).autocorrectionDisabled().textInputAutocapitalization(.never).submitLabel(.search)
-                    .onChange(of: text) { _, t in if t != v.text.str { store.tell("inside", ["id": id, "text": t]) } }.onSubmit { step(-1) }
+                TextField("Find in conversation", text: $text.said { store.tell("inside", ["id": id, "text": $0]) }).font(.ui(16.5)).foregroundStyle(p.fg).tint(p.accent).focused($on).autocorrectionDisabled().textInputAutocapitalization(.never).submitLabel(.search)
+                    .onSubmit { step(-1) }
                 if v.busy.bool { Late { Dots(color: p.fg3, size: 3.4) } } else { Text(v.label.str).font(.ui(14)).foregroundStyle(p.fg3).monospacedDigit().fixedSize() }
             }.padding(.leading, 16)
             HStack(spacing: 0) {

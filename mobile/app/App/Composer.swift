@@ -21,6 +21,8 @@ struct Composer: View {
     @State private var given: String?
     /// What was selected before the text last changed: what a paste takes the place of.
     @State private var held: Range<Int>?
+    /// The text as of the last change looked at.
+    @State private var heard = ""
     @State private var picks: [J] = []
     @State private var asked = 0
     @State private var photos: [PhotosPickerItem] = []
@@ -67,6 +69,8 @@ struct Composer: View {
         .onChange(of: photos) { _, items in guard !items.isEmpty else { return }; photos = []; let to = box.draft.str; Task { for i in items { let d = try? await i.loadTransferable(type: Data.self); attach(d == nil ? nil : await Picked.photo(d!), "that picture", to) } } }
         .onChange(of: box.rev.int, initial: true) { _, n in if let n, n != rev { rev = n; if box.text.str != text { given = box.text.str; text = box.text.str } } }
         .onChange(of: text) { was, now in changed(was, now) }
+        .task(id: text) { try? await Task.sleep(for: .seconds(0.4)); if !Task.isCancelled { caughtUp() } }
+        .onDisappear(perform: caughtUp)
         .onChange(of: spot) { held = marked; look() }
         .onChange(of: typing) { _, on in if !on { picks = [] } }
     }
@@ -75,7 +79,10 @@ struct Composer: View {
 
     /// What the box is for: the card on screen, or nothing in particular.
     private func says(_ t: String) -> [String: Any] { at.merging(["text": t, "ask": box.answering.id.str]) { a, _ in a } }
+    /// SwiftUI drops a change that comes in the same frame as another: the draft catches up.
+    private func caughtUp() { if text != heard { heard = text; store.tell("typed", says(text)) } }
     private func changed(_ was: String, _ now: String) {
+        heard = now
         if now == given { given = nil; return look() }
         given = nil
         // A paste long enough to be a file is one, if the core says so.

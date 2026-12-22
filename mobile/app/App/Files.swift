@@ -26,7 +26,7 @@ struct FilesScreen: View {
             }.listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 0).animation(.smooth(duration: 0.25), value: v.rows.list.count)
                 .refreshable { await store.run("files.refresh"); try? await Task.sleep(for: .seconds(0.4)) }
                 .toolbar { ToolbarItem(placement: .principal) { Text(v.cwd.str.split(separator: "/").last.map(String.init) ?? "Files").font(.ui(17, .semibold)).foregroundStyle(p.fg).lineLimit(1) }; ToolbarItem(placement: .topBarTrailing) { Button("Search in project", systemImage: "text.magnifyingglass") { nav.go(.search(id)) } } }
-        }.background { p.ground.ignoresSafeArea() }.navigationBarTitleDisplayMode(.inline).searchable(text: $q, prompt: "Find a file").onChange(of: q) { store.tell("files.filter", ["text": q]) }
+        }.background { p.ground.ignoresSafeArea() }.navigationBarTitleDisplayMode(.inline).searchable(text: $q, prompt: "Find a file").task(id: q) { store.tell("files.filter", ["text": q]) }
             .safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
     }
     private func tap(_ r: J) {
@@ -50,7 +50,7 @@ struct FileScreen: View {
         Watch(name: "file", params: ["path": path].merging(id.map { ["id": $0] } ?? [:]) { a, _ in a }.merging(line.map { ["line": $0] } ?? [:]) { a, _ in a }) { v in
             let e = v.editing
             Group {
-                if editing { TextEditor(text: $text).font(.code(14)).foregroundStyle(p.fg).tint(p.accent).scrollContentBackground(.hidden).textInputAutocapitalization(.never).autocorrectionDisabled().padding(.horizontal, 10).disabled(e.saving.bool).onChange(of: text) { _, t in store.tell("file.typed:\(path)", ["text": t]) } }
+                if editing { TextEditor(text: $text.said { store.tell("file.typed:\(path)", ["text": $0]) }).font(.code(14)).foregroundStyle(p.fg).tint(p.accent).scrollContentBackground(.hidden).textInputAutocapitalization(.never).autocorrectionDisabled().padding(.horizontal, 10).disabled(e.saving.bool) }
                 else if let n = v.error.string ?? v.note.string { Text(n).font(.ui(16)).foregroundStyle(p.fg3).multilineTextAlignment(.center).padding(40).frame(maxHeight: .infinity) }
                 else if v.kind.str == "image", let im = picture(v) { ScrollView { Image(uiImage: im).resizable().scaledToFit().clipShape(.rect(cornerRadius: 12)).padding(16).onTapGesture { Viewer.show(im) } } }
                 else if v.blocks.exists { ScrollView { Prose(md: v.blocks).equatable().padding(.horizontal, 20).padding(.vertical, 14) }.environment(\.session, id ?? "") }
@@ -117,7 +117,7 @@ struct SearchScreen: View {
             } }.scrollDismissesKeyboard(.immediately)
                 .safeAreaBar(edge: .top) {
                     HStack(spacing: 6) {
-                        HStack(spacing: 9) { Image(systemName: "magnifyingglass").foregroundStyle(p.fg3); TextField("Search in project", text: $q).font(.ui(16)).tint(p.accent).focused($on).autocorrectionDisabled().textInputAutocapitalization(.never).onChange(of: q) { store.tell("search.ask", ["query": q]) }; if v.busy.bool { Dots(color: p.fg3) } }.padding(.horizontal, 14).frame(height: 44).background(p.fill, in: .capsule)
+                        HStack(spacing: 9) { Image(systemName: "magnifyingglass").foregroundStyle(p.fg3); TextField("Search in project", text: $q.said { store.tell("search.ask", ["query": $0]) }).font(.ui(16)).tint(p.accent).focused($on).autocorrectionDisabled().textInputAutocapitalization(.never); if v.busy.bool { Dots(color: p.fg3) } }.padding(.horizontal, 14).frame(height: 44).background(p.fill, in: .capsule)
                         flag("Aa", "caseSensitive", v, "Match case"); flag("W", "wholeWord", v, "Whole word"); flag(".*", "regex", v, "Regular expression")
                     }.padding(.horizontal, 14).padding(.vertical, 6)
                 }

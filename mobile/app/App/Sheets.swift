@@ -235,7 +235,7 @@ struct FindSheet: View {
     var body: some View {
         Watch(name: "find") { v in
             VStack(spacing: 0) {
-                HStack(spacing: 10) { HStack(spacing: 9) { Image(systemName: "magnifyingglass").foregroundStyle(p.fg3); TextField("Search sessions", text: $q).font(.ui(17)).tint(p.accent).focused($on).autocorrectionDisabled().onChange(of: q) { store.tell("find", ["text": q]) }; if v.busy.bool { Dots(color: p.fg3, size: 3.6) } }.padding(.horizontal, 16).frame(height: 48).background(p.fill, in: .capsule); Button("Cancel") { close() }.font(.ui(16)).foregroundStyle(p.fg2).padding(.horizontal, 4) }.padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 8)
+                HStack(spacing: 10) { HStack(spacing: 9) { Image(systemName: "magnifyingglass").foregroundStyle(p.fg3); TextField("Search sessions", text: $q.said { store.tell("find", ["text": $0]) }).font(.ui(17)).tint(p.accent).focused($on).autocorrectionDisabled(); if v.busy.bool { Dots(color: p.fg3, size: 3.6) } }.padding(.horizontal, 16).frame(height: 48).background(p.fill, in: .capsule); Button("Cancel") { close() }.font(.ui(16)).foregroundStyle(p.fg2).padding(.horizontal, 4) }.padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 8)
                 let named = v.sessions.list, hits = v.hits.list
                 if named.isEmpty, hits.isEmpty { Spacer(); if !v.query.str.isEmpty, !v.busy.bool { Text("No matches").font(.ui(16)).foregroundStyle(p.fg3) }; Spacer(); Spacer() }
                 else { ScrollView { LazyVStack(alignment: .leading, spacing: 0) {
