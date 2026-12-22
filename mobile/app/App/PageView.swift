@@ -159,10 +159,10 @@ private struct PageField: View {
     @Environment(\.p) private var p
     @Environment(\.nav) private var nav
     @State private var text = ""
-    /// What it told the core: its own words coming back a moment later aren't news.
-    @State private var told: [(text: String, at: Date)] = []
+    /// What it told the core: its own words coming back while it's typed in aren't news.
+    @State private var told: [String] = []
     @FocusState private var on: Bool
-    private var typed: Binding<String> { $text.said { t in if r.draft.bool { told.append((t, .now)); Store.shared.tell(r["do"][0].str, (r["do"][1].v as? [String: Any] ?? [:]).merging(["text": t]) { _, n in n }) } } }
+    private var typed: Binding<String> { $text.said { t in if r.draft.bool { told.append(t); Store.shared.tell(r["do"][0].str, (r["do"][1].v as? [String: Any] ?? [:]).merging(["text": t]) { _, n in n }) } } }
     private func say() { Store.shared.perform(r["do"], ["text": text], in: nav, closes: r.closes.bool) }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -180,6 +180,8 @@ private struct PageField: View {
         }.padding(.vertical, 6)
             .onAppear { text = r.value.str }
             // Written by the core meanwhile (a suggested message): taken, unless it's what was just typed.
-            .onChange(of: r.value.str) { _, v in told.removeAll { $0.at.timeIntervalSinceNow < -3 }; if let i = told.firstIndex(where: { $0.text == v }) { told.removeSubrange(...i) } else if v != text { text = v } }
+            .onChange(of: r.value.str) { _, v in if let i = told.firstIndex(of: v) { told.removeSubrange(...i) } else if v != text { text = v } }
+            // Once typing pauses, what the core has is what's there.
+            .task(id: "\(text)\n\(r.value.str)") { guard r.draft.bool, !told.isEmpty else { return }; try? await Task.sleep(for: .seconds(0.7)); if !Task.isCancelled { told = []; if text != r.value.str { text = r.value.str } } }
     }
 }

@@ -67,10 +67,16 @@ view("home", () => {
 page("cli-sessions", () => {
     const cwd = app.homeCwd!;
     const where = homeOn();
-    const list = asked(() => rpcFor(undefined).call("cliSessions.list", { cwd }));
+    const on = (id: string) => providersFor(undefined).find((x) => x.id === id)?.configured;
+    let then: Record<string, boolean | undefined> = {};
+    const list = asked(async () => {
+        const l = await rpcFor(undefined).call("cliSessions.list", { cwd });
+        then = Object.fromEntries(l.sources.map((s) => [s.source, on(s.source)]));
+        return l;
+    });
     const source = (id: string) => list.get()?.sources.find((x) => x.source === id);
-    // Or turned on since, in Settings: the providers follow that.
-    const enabled = (id: string) => source(id)?.enabled || providersFor(undefined).find((x) => x.id === id)?.configured;
+    // As listed, unless it was turned on or off since, in Settings: the providers follow that.
+    const enabled = (id: string) => { const now = on(id); return now !== undefined && now !== then[id] ? now : source(id)?.enabled; };
     return () => {
         // Ones already in Cavvy aren't offered: they're in the list.
         const fresh = (list.get()?.sessions ?? []).filter((s) => !s.cavvyId).sort((a, b) => b.updatedAt - a.updatedAt);

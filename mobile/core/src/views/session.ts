@@ -239,7 +239,8 @@ view("outside", () => {
         const steps = s && stepsLine(s.todos, s.busy);
         const what = card && it!.kind === "permission" ? ((card.command ?? card.code ?? card.body) as string | undefined) : undefined;
         // All of what it would do is written there, or it's answered in the app.
-        const whole = what && linesOn(what, 34) <= 4 && !card!.diff && !card!.danger && !(card!.lines as string[]).length;
+        // Nor with characters that don't show, or break lines of their own.
+        const whole = what && !/[^\P{C}\n\t]|[\u2028\u2029]/u.test(what) && linesOn(what, 34) <= 4 && !card!.diff && !card!.danger && !(card!.lines as string[]).length;
         return {
             id: r.id, title: r.title, project: r.project, on: r.on, status: r.status, since: r.at, fresh: r.fresh, off: r.off,
             line: r.ask ?? (r.status === "working" ? (steps?.now ?? "Working") : r.status === "failed" ? "Stopped with an error" : "Finished"),

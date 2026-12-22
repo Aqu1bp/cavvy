@@ -97,7 +97,7 @@ act({
         await fork(p.id, i >= 0 ? forkAnchor(h!.view.turns, i) : undefined);
         // Couldn't be made: the window went back to the session it's of, and here nothing was open.
         if (was === undefined && app.activeId === p.id && then === homing) setApp("activeId", undefined);
-        return app.activeId !== was ? { open: app.activeId } : undefined;
+        return app.activeId !== was && app.activeId !== p.id ? { open: app.activeId } : undefined;
     },
     sideChat: (p) => openSideChat(p.id, p.text),
     undoRestore: (p) => undoRestore(p.id),
