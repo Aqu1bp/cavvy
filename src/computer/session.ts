@@ -1,0 +1,324 @@
+// One session's use of the user's Mac: which app and window it works in, the outline it was last given (refs are
+// good while what they stand for is there), and what went wrong in words the model can act on.
+
+import { redact } from "../util/redact";
+import { outlineDiff } from "../browser/diff";
+import { neverUsed, rememberApp, type AppIdentity } from "./apps";
+import { askForAccess, callHelper, computerAccess, ComputerError, controlName, HELPER_NAME, helperRun, tellHelper, type ComputerAccess, type Reply } from "./helper";
+import { nodeName, outlineText, type OutlineNode } from "./outline";
+
+export { ComputerError };
+
+export interface OpenApp extends AppIdentity {
+    pid: number;
+}
+
+interface WindowInfo {
+    id: number;
+    title: string;
+    minimized: boolean;
+}
+
+interface Seen {
+    window: number;
+    text: string;
+    nodes: Map<string, OutlineNode>;
+    windows: WindowInfo[];
+    /** The helper it came from (helperRun). */
+    run: number;
+    /** The model was given it, so what changes can be told against it. */
+    told: boolean;
+}
+
+/** Who is using an app, so two sessions don't work against each other in it. A session's own sub-agents aren't others. */
+const users = new Map<number, { by: Set<ComputerSession>; session: object; at: number }>();
+/** A turn's end frees its apps (letGo). This is for one that never says so. */
+const IN_USE_MS = 10 * 60_000;
+
+/** The longest side of a screenshot: beyond this, providers scale pictures down themselves, and places in them move. */
+const SHOT_SIDE = 1400;
+const SHOT_PIXELS = 1_150_000;
+
+const CAVVY_PAGE = "That window shows Cavvy's own page, where the user answers agents: agents can't use it.";
+
+const GONE = "That window has been closed, so nothing was done. Take a new ComputerSnapshot, without window.";
+
+let counter = 0;
+
+export class ComputerSession {
+    private readonly id = `s${++counter}-${process.pid}`;
+    private seen = new Map<number, Seen>();
+    /** How large each window's last screenshot was beside it: places are in its pixels, also once the window is resized or on another screen. */
+    private shots = new Map<number, number>();
+    /** The refs the model was given, and by which helper: another one's start from e1 again. */
+    private given = { run: 0, refs: new Set<string>() };
+    private used = false;
+
+    /** `session`: the one this is a sub-agent's part of (fork). */
+    constructor(private readonly session: object = {}) {}
+
+    /** For a sub-agent: the session's apps, with windows, refs and marks of its own. */
+    fork(): ComputerSession {
+        return new ComputerSession(this.session);
+    }
+
+    /** Apps whose window the user has used since the model last saw it, until it's told. */
+    private touched = new Set<number>();
+    /** Asks the user for a macOS permission that's missing, and waits for it: false when they won't, or no one's there. */
+    askAccess?: (missing: keyof ComputerAccess, signal: AbortSignal) => Promise<boolean>;
+
+    private async call(command: Reply, signal?: AbortSignal): Promise<Reply> {
+        this.used = true;
+        try {
+            return await callHelper({ ...command, session: this.id }, signal);
+        } catch (e) {
+            if ((e as Error).message !== "LOCKED") throw e;
+            throw new ComputerError("The Mac's screen is locked, and its apps can't be used until the user unlocks it. Trying again won't help: go on with what doesn't need them, or end your turn and say so.");
+        }
+    }
+
+    /** The app a name or bundle id means, running or not; remembered for the permission rules. */
+    async find(app: string): Promise<AppIdentity & { pid?: number }> {
+        let r: Reply;
+        try {
+            r = await callHelper({ cmd: "find", app: app.trim() });
+        } catch (e) {
+            throw (e as Error).message === "NO_APP" ? new ComputerError(`There's no app called ${JSON.stringify(app)} on this Mac.`) : e;
+        }
+        if (Array.isArray(r.near)) throw new ComputerError(`There's no app called ${JSON.stringify(app)} on this Mac. There is: ${r.near.join(", ")}.`);
+        const found = { name: String(r.name), bundleId: String(r.bundleId), ...(typeof r.pid === "number" ? { pid: r.pid } : {}) };
+        const id = { name: found.name, bundleId: found.bundleId, ...(r.host ? { host: true } : {}) };
+        rememberApp(app, id);
+        return { ...found, ...id };
+    }
+
+    async apps(): Promise<string> {
+        const r = await callHelper({ cmd: "apps" });
+        const list = (r.apps as { name: string; bundleId: string; front: boolean; host?: boolean }[]).filter((a) => !neverUsed(a));
+        return `Apps open on this Mac:\n${list.map((a) => `- ${a.name} (${a.bundleId})${a.front ? " — in front: the user is using it" : ""}`).join("\n")}`;
+    }
+
+    /** Makes sure macOS lets the helper do this, asking the user when it doesn't. */
+    async allowed(what: keyof ComputerAccess, signal: AbortSignal): Promise<void> {
+        if ((await computerAccess())[what]) return;
+        if (this.askAccess && (await this.askAccess(what, signal))) return;
+        const page = what === "control" ? controlName() : "Screen & System Audio Recording";
+        throw new ComputerError(`macOS doesn't let Cavvy ${what === "control" ? "use other apps" : "take pictures of windows"} yet. Ask the user to turn on "${HELPER_NAME}" in System Settings > Privacy & Security > ${page}${what === "screen" ? ". Everything else works without it: go on with outlines." : "."}`);
+    }
+
+    /** Runs what needs a macOS permission, and once more after the user has given it. */
+    private async withAccess<T>(signal: AbortSignal, fn: () => Promise<T>): Promise<T> {
+        for (let tries = 0; ; tries++) {
+            try {
+                return await fn();
+            } catch (e) {
+                const what = (e as Error).message === "NO_CONTROL" ? "control" : (e as Error).message === "NO_SCREEN" ? "screen" : undefined;
+                if (!what || tries >= 2) throw e;
+                await this.allowed(what, signal);
+            }
+        }
+    }
+
+    private claim(app: OpenApp) {
+        const by = users.get(app.pid);
+        if (by && by.session !== this.session && Date.now() - by.at < IN_USE_MS) throw new ComputerError(`Another session is using ${app.name} now. Try again once its turn is over.`);
+        // Freed once the session and each sub-agent that used it have let go.
+        users.set(app.pid, { by: (by?.session === this.session ? by.by : new Set<ComputerSession>()).add(this), session: this.session, at: Date.now() });
+    }
+
+    /** Opens the app behind the user's windows, or a window of it when it has none. */
+    async open(app: AppIdentity, o: { file?: string; window?: string }, signal: AbortSignal): Promise<OpenApp> {
+        // Another session's before anything is opened in it.
+        const { pid } = await this.find(app.bundleId);
+        if (pid !== undefined) this.claim({ ...app, pid });
+        // The window to bring back, if it's minimized: the one named, or the one it was in, unless a file opens another.
+        const window = o.window || o.file || pid === undefined ? undefined : this.seen.get(pid)?.window;
+        const r = await this.withAccess(signal, () => this.call({ cmd: "open", bundleId: app.bundleId, ...(o.file ? { file: o.file } : {}), ...(window ? { window } : {}), ...(o.window && !o.file ? { title: o.window } : {}) }, signal));
+        const opened = { ...app, pid: Number(r.pid) };
+        this.seen.delete(opened.pid);
+        this.claim(opened);
+        return opened;
+    }
+
+    private windowOf(app: OpenApp, title: string | undefined): number | undefined {
+        const seen = this.seen.get(app.pid);
+        if (!title) return seen?.window;
+        const windows = seen?.windows ?? [];
+        const l = title.toLowerCase();
+        const w = windows.find((x) => x.title.toLowerCase() === l) ?? windows.find((x) => x.title.toLowerCase().includes(l));
+        if (!w) throw new ComputerError(`${app.name} has no window called ${JSON.stringify(title)}. It has: ${windows.map((x) => JSON.stringify(x.title)).join(", ") || "none seen yet (take a snapshot without window first)"}.`);
+        return w.id;
+    }
+
+    private async read(app: OpenApp, window: number | undefined, o: { window?: string; aim?: boolean }, signal: AbortSignal): Promise<Reply> {
+        const go = (id?: number) => this.withAccess(signal, () => this.call({ cmd: "snapshot", pid: app.pid, ...(id ? { window: id } : {}), ...(o.aim ? { aim: true } : {}) }, signal));
+        try {
+            return await go(window);
+        } catch (e) {
+            // The window it worked in was closed (a dialog answered, say): the one the app has now. Not for one asked for by name.
+            if ((e as Error).message === "That window is gone." && !o.window) return go();
+            if ((e as Error).message === "That window is gone.") throw new ComputerError(GONE);
+            if ((e as Error).message === "CAVVY_PAGE") throw new ComputerError(CAVVY_PAGE);
+            if ((e as Error).message === "NO_WINDOW") throw new ComputerError(`${app.name} has no window open. Open one with ComputerAct action=open, or from its menus.`);
+            throw e;
+        }
+    }
+
+    /** The app's window as text. `diff`: only what changed since the last one, where that's shorter. `between`: a read the model doesn't get; `aim`: one made only to act in that window. */
+    async snapshot(app: OpenApp, o: { window?: string; diff?: boolean; between?: boolean; aim?: boolean } = {}, signal: AbortSignal): Promise<string> {
+        this.claim(app);
+        // Its windows aren't known yet: a first look says which there are.
+        if (o.window && !this.seen.has(app.pid)) await this.snapshot(app, { between: true, aim: o.aim }, signal);
+        const before = this.seen.get(app.pid);
+        const r = await this.read(app, this.windowOf(app, o.window), o, signal);
+        const { text, left } = outlineText(r.nodes as OutlineNode[]);
+        const windows = r.windows as WindowInfo[];
+        const now: Seen = { window: Number(r.window), text, nodes: new Map((r.nodes as OutlineNode[]).map((n) => [n.ref, n])), windows, run: helperRun(), told: !o.between };
+        this.seen.set(app.pid, now);
+        const same = before && before.window === now.window;
+        if (r.used) this.touched.add(app.pid);
+        const head = [`${app.name}, window ${JSON.stringify(r.title || "(no title)")}${r.front ? ". The user has this app in front" : ""}`];
+        if (before && !same && o.diff) head.push("This is another window than before.");
+        if (!o.between && this.touched.delete(app.pid)) head.push("The user has used this window since you last looked.");
+        if (r.under) head.push("Another window of the app covers it whole, so a page in it may be missing or old here.");
+        if (r.minimized) head.push("It's minimized: ComputerAct action=open brings it back.");
+        const others = windows.filter((w) => w.id !== now.window && w.title);
+        if (others.length) head.push(`Its other windows: ${others.map((w) => JSON.stringify(w.title)).join(", ")}.`);
+        const changed = o.diff && same ? outlineDiff(before.text, text) : undefined;
+        if (!changed && (r.menus as string[]).length) head.push(`Menus: ${(r.menus as string[]).join(", ")}.`);
+        const tail: string[] = [];
+        if (!changed && (left || r.cut)) tail.push("… There's more than fits here: scroll, or read one part with its ref.");
+        else if (!changed && Number(r.hidden)) tail.push(`(${r.hidden} more elements are scrolled out of view.)`);
+        const body = changed?.replace("The page's outline", "The outline") ?? (text || "(The window's content can't be read as text. Take a screenshot, and act at x and y.)");
+        return redact([...head, "", body, ...tail].join("\n"));
+    }
+
+    /**
+     * What an action changed, read once the window is still: when two reads in a row agree. An action can take a moment
+     * to start showing, so the first read waits for one. `window`: the one to end up in.
+     */
+    async settled(app: OpenApp, waitMs: number, signal: AbortSignal, window?: string): Promise<string> {
+        const before = this.seen.get(app.pid);
+        const until = Date.now() + waitMs;
+        await Bun.sleep(120);
+        let last = "";
+        for (;;) {
+            await this.snapshot(app, { between: true }, signal);
+            const now = this.seen.get(app.pid)!.text;
+            if (now === last || Date.now() > until) break;
+            last = now;
+            await Bun.sleep(200);
+            if (signal.aborted) throw new ComputerError("Interrupted by user.");
+        }
+        // Told against what the model last saw, not against the reads in between.
+        // Just opened: the window it ends with, as a file's can come after the first look.
+        if (!before) this.seen.delete(app.pid);
+        if (!before?.told) return this.snapshot(app, { window }, signal);
+        this.seen.set(app.pid, before);
+        return this.snapshot(app, { diff: true }, signal);
+    }
+
+    /** All the text of one element. */
+    async textOf(app: OpenApp, ref: string, signal: AbortSignal): Promise<string> {
+        this.claim(app);
+        const r = await this.command(app, { cmd: "snapshot", ref }, signal);
+        const text = String(r.text);
+        return redact(`${nodeName({ role: String(r.role), label: String(r.label) })}${Number(r.length) > text.length ? `, its first ${text.length} of ${String(r.length)} characters` : ""}:\n${text || "(no text)"}`);
+    }
+
+    async screenshot(app: OpenApp, window: string | undefined, signal: AbortSignal): Promise<{ png: string; width: number; height: number; scale: number }> {
+        this.claim(app);
+        if (window || !this.seen.has(app.pid)) await this.snapshot(app, { window }, signal);
+        // Another read of the app may move `seen` on meanwhile.
+        const id = this.seen.get(app.pid)!.window;
+        const r = await this.command(app, { cmd: "screenshot", side: SHOT_SIDE, pixels: SHOT_PIXELS }, signal);
+        const scale = Number(r.scale);
+        this.shots.set(id, scale);
+        return { png: String(r.png), width: Number(r.width), height: Number(r.height), scale };
+    }
+
+    /** Does one thing in the window. Places are in a screenshot's pixels. */
+    async act(app: OpenApp, command: Reply & { x?: number; y?: number; toX?: number; toY?: number; ref?: string }, window: string | undefined, signal: AbortSignal): Promise<{ note?: string }> {
+        this.claim(app);
+        const last = this.seen.get(app.pid);
+        // A new helper can't tell what the user has done there since.
+        if (last && last.run !== helperRun()) throw new ComputerError(`It's been a while since you looked at ${app.name}, so nothing was done. Take a new ComputerSnapshot first.`);
+        // A ref from before this (a resumed session's) could be another element's now.
+        if (command.ref && !(this.given.run === helperRun() && this.given.refs.has(command.ref))) throw new ComputerError(`${command.ref} isn't from an outline you have, so nothing was done. Take a ComputerSnapshot first.`);
+        // Never looked at, or another window than the last: a place or "the window" would be a guess.
+        if (!last || (window && this.windowOf(app, window) !== last.window)) await this.snapshot(app, { window, between: true, aim: true }, signal);
+        const places = (["x", "y", "toX", "toY"] as const).filter((n) => typeof command[n] === "number");
+        const k = this.shots.get(this.seen.get(app.pid)!.window);
+        if (places.length && !k) throw new ComputerError("x and y are a screenshot's pixels, and you have none of this window yet, so nothing was done. Take a ComputerSnapshot with screenshot first.");
+        const at = Object.fromEntries(places.map((n) => [n, command[n]! / k!]));
+        const r = await this.command(app, { ...command, ...at, cmd: "act" }, signal);
+        this.claim(app);
+        return typeof r.note === "string" ? { note: r.note } : {};
+    }
+
+    private async command(app: OpenApp, command: Reply, signal: AbortSignal): Promise<Reply> {
+        const window = this.seen.get(app.pid)?.window;
+        try {
+            return await this.withAccess(signal, () => this.call({ ...command, pid: app.pid, ...(window ? { window } : {}) }, signal));
+        } catch (e) {
+            const why = (e as Error).message;
+            if (why === "STALE") throw new ComputerError(`${String(command.ref)} isn't there any more: nothing was done. Take a new ComputerSnapshot.`);
+            if (why === "USER_BUSY") throw new ComputerError(`The user is typing or clicking in ${app.name}, so nothing was done: it would have got in their way. Wait a little and try again, or do it by an element's ref (a click or typing by ref mostly works beside them).`);
+            if (why === "USER_USED") throw new ComputerError(`The user has used this window since you last looked, so nothing was done. Take a new ComputerSnapshot and go on from what it shows. If they keep using it, leave it to them and say so.`);
+            if (why === "USER_STOPPED") throw new ComputerError(`The user started using this window, so it stopped partway. Take a new ComputerSnapshot to see how far it got. If they keep using it, leave it to them and say so.`);
+            if (why === "CAVVY_PAGE") throw new ComputerError(CAVVY_PAGE);
+            if (why === "That window is gone.") throw new ComputerError(GONE);
+            if (why === "NO_WINDOW") throw new ComputerError(`${app.name} has no window open. Open one with ComputerAct action=open, or from its menus.`);
+            if (why === "CANCELLED") throw new ComputerError("Interrupted by user.");
+            throw e;
+        }
+    }
+
+    /** What the model gets: the refs in it are the ones it can use. */
+    gave(text: string) {
+        if (this.given.run !== helperRun()) this.given = { run: helperRun(), refs: new Set() };
+        for (const m of text.matchAll(/\[(e\d+)\]/g)) this.given.refs.add(m[1]!);
+    }
+
+    /** Whether the window it last read shows this text. */
+    shows(app: OpenApp, text: string): boolean {
+        return Boolean(this.seen.get(app.pid)?.text.toLowerCase().includes(text.toLowerCase()));
+    }
+
+    /** What a ref was called in the last outline, for the approval card and the result. */
+    nameOf(pid: number | undefined, ref: string): string | undefined {
+        const seen = pid === undefined ? [...this.seen.values()] : [this.seen.get(pid)];
+        for (const s of seen) {
+            const n = s?.nodes.get(ref);
+            if (n) return redact(nodeName(n));
+        }
+        return undefined;
+    }
+
+    private free() {
+        for (const [pid, u] of users) if (u.by.delete(this) && !u.by.size) users.delete(pid);
+    }
+
+    /** Its turn is over: the apps it worked in are free for other sessions, and no longer shown as used. What it knows of them stays. */
+    letGo() {
+        this.free();
+        if (this.used) tellHelper({ cmd: "rest", session: this.id });
+    }
+
+    dispose() {
+        this.free();
+        if (this.used) tellHelper({ cmd: "release", session: this.id });
+        this.used = false;
+        this.seen.clear();
+    }
+}
+
+/** Asks for a permission the way the settings page does, and waits until macOS has it (`waitMs`), or not. */
+export async function waitForAccess(what: keyof ComputerAccess, signal: AbortSignal, waitMs = 180_000): Promise<boolean> {
+    await askForAccess(what);
+    for (const until = Date.now() + waitMs; Date.now() < until && !signal.aborted; ) {
+        await Bun.sleep(1500);
+        if ((await computerAccess())[what]) return true;
+    }
+    return false;
+}

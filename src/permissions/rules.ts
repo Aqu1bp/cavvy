@@ -8,12 +8,14 @@
 //   mcp__github   mcp__github__create_issue   mcp__github__*
 //   Task(explore)
 //   SimulatorControl(launch)  one of its actions
+//   Computer(Notes)  Computer(com.apple.Notes)  reading and using one app
 
 import { isAbsolute, join } from "path";
 import { homedir } from "os";
 import { analyzeCommand, effectiveArgv, shellCommands, onlySafeAssignments, programNames, runLevels, runs, SHELL_WORDS, SHELLS, suggestBashRules, substitutionBodies } from "./bash-safety";
 import { CASE_FOLDS, canonical, spellings } from "../util/files";
-import { isShellTool } from "../tools/types";
+import { isPrivateApp, isTerminal } from "../computer/apps";
+import { isComputerTool, isShellTool } from "../tools/types";
 import { APP_NAME } from "../config/name";
 import { currentMcpName } from "../config/legacy";
 
@@ -246,6 +248,8 @@ export interface RuleTarget {
     agentType?: string;
     /** SimulatorControl's action (launch, shutdown, …). */
     action?: string;
+    /** The app a computer tool is for. */
+    app?: { name: string; bundleId: string };
 }
 
 /**
@@ -271,12 +275,15 @@ export function ruleMatches(rule: ParsedRule, t: RuleTarget, root: string, mode:
         tool === t.toolName ||
         // A Monitor command runs like a Bash one: Bash rules cover it too.
         (tool === "Bash" && isShellTool(t.toolName)) ||
+        // An app's permission is for reading it and using it.
+        (tool === "Computer" && isComputerTool(t.toolName)) ||
         (tool === "Edit" && EDIT_TOOLS.has(t.toolName)) ||
         (tool === "Read" && READ_TOOLS.has(t.toolName)) ||
         // Opening a page in the browser is as much a visit to its host as fetching it: WebFetch(domain:…) rules cover it.
         (tool === "WebFetch" && t.toolName === "BrowserNavigate" && Boolean(rule.spec));
     if (!toolMatches) return false;
-    if (!rule.spec) return true;
+    // A rule for every app doesn't reach a terminal or a password manager: allowing one of those takes its name.
+    if (!rule.spec) return mode === "deny" || !t.app || !isComputerTool(t.toolName) || !(isTerminal(t.app) || isPrivateApp(t.app));
     if (isShellTool(t.toolName)) return t.command !== undefined && bashRuleMatches(rule.spec, t.command, mode);
     if (EDIT_TOOLS.has(t.toolName) || READ_TOOLS.has(t.toolName)) return t.path !== undefined && matchPath(rule.spec, t.path, root, mode === "deny");
     if (t.toolName === "WebFetch" || t.toolName === "BrowserNavigate") {
@@ -293,6 +300,10 @@ export function ruleMatches(rule: ParsedRule, t: RuleTarget, root: string, mode:
     }
     if (t.toolName === "Task") return rule.spec === t.agentType;
     if (t.toolName === "SimulatorControl") return rule.spec === t.action;
+    if (isComputerTool(t.toolName)) {
+        const app = rule.spec.toLowerCase();
+        return t.app !== undefined && (app === t.app.bundleId.toLowerCase() || app === t.app.name.toLowerCase());
+    }
     return false;
 }
 
