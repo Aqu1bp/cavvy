@@ -281,6 +281,8 @@ struct StepRing: View {
 
 /// A new session: where the work happens, said as a sentence.
 struct StartScreen: View {
+    /// What's left above the message box.
+    @State private var room: CGFloat = 0
     @Environment(Store.self) private var store
     @Environment(\.p) private var p
     @FocusState private var typing: Bool
@@ -288,42 +290,46 @@ struct StartScreen: View {
     @State private var box: Live?
     var body: some View {
         let v = home?.v ?? J()
-        VStack(alignment: .leading, spacing: 20) {
-            Spacer(minLength: 0)
-            Text("What should we\nwork on?").font(.ui(34, .semibold)).tracking(-0.9).foregroundStyle(p.fg).minimumScaleFactor(0.6).fixedSize(horizontal: false, vertical: true)
-            if v.exists {
-                VStack(alignment: .leading, spacing: 2) {
-                    pick("on", v.name.string ?? "a machine") { ForEach(v.machines.list, id: \.key.str) { m in Button { store.act("homeOn", ["machine": m["key"].str]) } label: { MenuLine(m.name.str, m.note.string, m["key"].str == v.on.str ? "checkmark" : m.kind.str == "mac" ? "laptopcomputer" : "server.rack") }.disabled(!m.up.bool) } }
-                    if v.on.exists {
-                        pick("in", v.project.string ?? "a folder") {
-                            Button("Another folder…", systemImage: "folder.badge.plus") { store.act("pickProject") }
-                            Divider()
-                            ForEach(v.projects.list.prefix(20), id: \.path.str) { x in Button { store.act("project", ["path": x.path.str]) } label: { MenuLine(x.name.str, x.folder.string, x.on.bool ? "checkmark" : "folder") } }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                let asks = v.trust.exists || !v.connect.list.isEmpty || v.error.exists
+                Text(asks ? "What should we work on?" : "What should we\nwork on?").font(.ui(asks ? 26 : 34, .semibold)).tracking(asks ? -0.6 : -0.9).foregroundStyle(p.fg).minimumScaleFactor(0.6).fixedSize(horizontal: false, vertical: true)
+                if v.exists {
+                    VStack(alignment: .leading, spacing: 2) {
+                        pick("on", v.name.string ?? "a machine") { ForEach(v.machines.list, id: \.key.str) { m in Button { UserDefaults.standard.set(m["key"].str, forKey: "on"); store.act("homeOn", ["machine": m["key"].str]) } label: { MenuLine(m.name.str, m.note.string, m["key"].str == v.on.str ? "checkmark" : m.kind.str == "mac" ? "laptopcomputer" : "server.rack") }.disabled(!m.up.bool) } }
+                        if v.on.exists {
+                            pick("in", v.project.string ?? "a folder") {
+                                Button("Another folder…", systemImage: "folder.badge.plus") { store.act("pickProject") }
+                                Divider()
+                                ForEach(v.projects.list.prefix(20), id: \.path.str) { x in Button { store.act("project", ["path": x.path.str]) } label: { MenuLine(x.name.str, x.folder.string, x.on.bool ? "checkmark" : "folder") } }
+                            }
+                            if v.git.bool { Button { store.sheet("worktrees") } label: { line("in", v.own.bool ? "its own worktree" : v.branch.string.map { "the folder, on \($0)" } ?? "the folder") }.buttonStyle(.plain) }
                         }
-                        if v.git.bool { Button { store.sheet("worktrees") } label: { line("in", v.own.bool ? "its own worktree" : v.branch.string.map { "the folder, on \($0)" } ?? "the folder") }.buttonStyle(.plain) }
                     }
+                    if let e = v.error.string { Text(e).font(.ui(15)).foregroundStyle(p.danger) }
+                    if v.trust.exists { VStack(alignment: .leading, spacing: 10) { Text(v.trust.files.exists ? "\(v.project.str) has settings (\(v.trust.files.strings.joined(separator: ", "))) that can run commands on \(v["name"].string ?? "this computer")." : "Trust \(v.project.str)? Edits get checked for errors only in folders you trust.").font(.ui(15)).foregroundStyle(p.fg2).fixedSize(horizontal: false, vertical: true); HStack(spacing: 8) { Button(v.trust.files.exists ? "Trust this folder" : "Trust") { store.act("home.trust", ["yes": true]) }.buttonStyle(Press(kind: .ink, height: 42, wide: false)); Button(v.trust.files.exists ? "Open without them" : "Not now") { store.act("home.trust", ["yes": false]) }.buttonStyle(Press(kind: .quiet, height: 42, wide: false)) } } }
+                    if !v.connect.list.isEmpty { VStack(alignment: .leading, spacing: 8) { Text("Sign in to a plan to start.").font(.ui(15)).foregroundStyle(p.fg2); ForEach(v.connect.list, id: \.id.str) { c in Button { store.sheet("provider", ["key": v.on.str, "id": c.id.str]) } label: { HStack { AgentMark(agent: c.id.str, size: 17); Text(c.plan.string ?? c.name.str) } }.buttonStyle(Press(kind: .quiet, height: 44, wide: false)) } } }
                 }
-                if let e = v.error.string { Text(e).font(.ui(15)).foregroundStyle(p.danger) }
-                if v.trust.exists { VStack(alignment: .leading, spacing: 10) { Text(v.trust.files.exists ? "\(v.project.str) has settings (\(v.trust.files.strings.joined(separator: ", "))) that can run commands on \(v["name"].string ?? "this computer")." : "Trust \(v.project.str)? Edits get checked for errors only in folders you trust.").font(.ui(15)).foregroundStyle(p.fg2); HStack(spacing: 8) { Button(v.trust.files.exists ? "Trust this folder" : "Trust") { store.act("home.trust", ["yes": true]) }.buttonStyle(Press(kind: .ink, height: 42, wide: false)); Button(v.trust.files.exists ? "Open without them" : "Not now") { store.act("home.trust", ["yes": false]) }.buttonStyle(Press(kind: .quiet, height: 42, wide: false)) } } }
-                if !v.connect.list.isEmpty { VStack(alignment: .leading, spacing: 8) { Text("Sign in to a plan to start.").font(.ui(15)).foregroundStyle(p.fg2); ForEach(v.connect.list, id: \.id.str) { c in Button { store.sheet("provider", ["key": v.on.str, "id": c.id.str]) } label: { HStack { AgentMark(agent: c.id.str, size: 17); Text(c.plan.string ?? c.name.str) } }.buttonStyle(Press(kind: .quiet, height: 44, wide: false)) } } }
-            }
-            Spacer(minLength: 0); Spacer(minLength: 0)
-        }.padding(.horizontal, 24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).contentShape(.rect).onTapGesture { typing = false }
+            }.padding(.horizontal, 24).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8).frame(minHeight: room, alignment: .leading).contentShape(.rect).onTapGesture { typing = false }
+        }.scrollBounceBehavior(.basedOnSize).scrollIndicators(.hidden).onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height - $0.contentInsets.top - $0.contentInsets.bottom } action: { room = max(0, $1) }
             .background { Ground(veil: .open) }
             .safeAreaBar(edge: .bottom) { VStack(spacing: 10) { ToastView(); Composer(v: v, box: box?.v ?? J(), typing: $typing, open: true) }.padding(.horizontal, 12).padding(.bottom, 4) }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Menu { Button("Continue from a terminal…", systemImage: "terminal") { store.sheet("cli-sessions") }; Button("Terminal", systemImage: "apple.terminal") { go(.terminal(jsonText(["on": v.on.str, "cwd": v.cwd.str]))) }; Button("Changes", systemImage: "plus.forwardslash.minus") { go(.changes("")) }; Button("Files", systemImage: "folder") { go(.files(nil)) }; Button("Search in folder", systemImage: "text.magnifyingglass") { go(.search(nil)) }; Button("Scripts", systemImage: "play") { store.sheet("scripts") }; Button("Git", systemImage: "arrow.triangle.pull") { store.sheet("git", ["cwd": v.cwd.str]) } } label: { Image(systemName: "ellipsis") }.disabled(!v.cwd.exists).accessibilityLabel("This folder") } }
             .onAppear { if home == nil { home = Live("home"); box = Live("box"); typing = true } }
             .task { await begin() }
-            .onChange(of: v.on.string) { _, on in if let on { UserDefaults.standard.set(on, forKey: "on") } }
     }
     @Environment(\.nav) private var nav
     private func go(_ r: Route) { nav.go(r) }
     /// On the machine the list was showing, else the last one used, else the first that's there.
     private func begin() async {
-        let up = store.machines.filter { $0.up.bool }, last = UserDefaults.standard.string(forKey: "on")
-        guard let m = up.first(where: { $0["key"].str == store.machine }) ?? up.first(where: { $0["key"].str == last }) ?? up.first else { return }
-        await store.run("homeOn", ["machine": m["key"].str])
+        let first = store.machine ?? UserDefaults.standard.string(forKey: "on"), end = Date.now + 3
+        // The one it was last on is given a moment to connect; with none there yet, the first that does.
+        while !Task.isCancelled {
+            let up = store.machines.filter { $0.up.bool }, m = store.machines.first { $0["key"].str == first }
+            if let m = up.first(where: { $0["key"].str == first }) ?? (m?.note.str == "Connecting" && .now < end ? nil : up.first) { await store.run("homeOn", ["machine": m["key"].str]); return }
+            try? await Task.sleep(for: .seconds(0.15))
+        }
     }
     private func line(_ w: String, _ v: String) -> some View { HStack(spacing: 7) { Text(w).foregroundStyle(p.fg3).fixedSize().frame(minWidth: 26, alignment: .leading); Text(v).foregroundStyle(p.fg).lineLimit(1).truncationMode(.middle).contentTransition(.opacity); Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(p.fg3) }.font(.ui(19)).frame(height: 40).contentShape(.rect) }
     private func pick<C: View>(_ w: String, _ v: String, @ViewBuilder _ c: () -> C) -> some View { Menu(content: c) { line(w, v) } }

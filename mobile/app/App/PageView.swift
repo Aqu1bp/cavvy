@@ -30,7 +30,7 @@ struct PageView: View {
                     if !v.buttons.list.isEmpty { Buttons(list: v.buttons.list) }
                 }.padding(.horizontal, 16).padding(.bottom, 6)
             }
-            .toolbar { ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text(v.title.str).font(.ui(v.sub.exists ? 16 : 17, .semibold)).foregroundStyle(p.fg).lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.8); if let s = v.sub.string { Text(s).font(.ui(12.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.middle) } }.frame(maxWidth: 250) } }
+            .toolbar { ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text(v.title.str).font(.ui(v.sub.exists ? 16 : 17, .semibold)).foregroundStyle(p.fg).lineLimit(1).truncationMode(.middle); if let s = v.sub.string { Text(s).font(.ui(12.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.middle) } }.frame(maxWidth: 250) } }
         }
         .navigationBarTitleDisplayMode(.inline)
         .background { (inSheet ? p.card : p.ground).ignoresSafeArea() }
