@@ -1,11 +1,12 @@
 // A phone on a real server: the sign-in the link gives it opens the window's socket there, and only while it's let in.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "fs";
+import { mkdtempSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { introduce, forget, settle, type ServerAsk } from "../src/link/introduce";
 import { LINK_ALPN } from "../src/link/link";
 import { loadIroh, type BiStream } from "../src/link/native";
+import { saveServer } from "../src/servers/store";
 import { startServer, type RunningServer } from "../src/server/server";
 
 const enc = new TextEncoder();
@@ -131,17 +132,52 @@ test("the user's servers let the phone in, under the names they have here", asyn
 });
 
 test("a phone removed here is removed on a server that's away once it's back, unless it was paired again", async () => {
+    forget(PHONE.id, ["fra", "away"]);
     const up = fake(() => null);
-    await forget(PHONE.id, ["fra", "away"], new Map([["fra", up]]));
+    expect(await settle("fra", up)).toBe(true);
     expect(up.asked).toEqual([["phones.remove", { id: PHONE.id }]]);
     const back = fake(() => null);
     await settle("away", back);
     await settle("away", back);
     expect(back.asked).toEqual([["phones.remove", { id: PHONE.id }]]);
 
-    await forget(PHONE.id, ["away"], new Map());
+    forget(PHONE.id, ["away"]);
     await introduce(PHONE, ["away"], new Map());
     const later = fake(() => null);
     await settle("away", later);
     expect(later.asked).toEqual([]);
+});
+
+test("a server too busy to hear of a removal is told again, whatever it's called", async () => {
+    forget(PHONE.id, ["constructor", "fra"]);
+    let busy = true;
+    const s = fake(() => (busy ? new Error("still busy") : null));
+    expect(await settle("constructor", s)).toBe(false);
+    busy = false;
+    expect(await settle("constructor", s)).toBe(true);
+    expect(await settle("constructor", s)).toBe(true);
+    expect(s.asked.length).toBe(2);
+    expect(await settle("valueof", s)).toBe(true);
+});
+
+test("a server the phone was removed on isn't waited for", async () => {
+    const s = fake(() => Object.assign(new Error("?"), { code: "removed" }));
+    expect(await introduce(PHONE, ["fra"], new Map([["fra", s]]))).toEqual({ machines: [], names: ["fra"], waiting: [] });
+    expect(s.asked).toEqual([["phones.allow", { id: PHONE.id, name: PHONE.name, pairedAt: PHONE.addedAt }]]);
+});
+
+test("a phone removed while its introduction waits for the servers isn't let in on them", async () => {
+    saveServer({ name: "fra", destination: "me@example.com" } as never);
+    const s = await server();
+    const { id } = await connected(s);
+    const fra = fake(() => ({ id: "b".repeat(64), name: "x", platform: "linux" }));
+    let reached!: () => void;
+    (s.engine as any).servers = async () => ({ watchAll() {}, reached: () => new Promise<void>((r) => (reached = r)), connectedServers: () => new Map([["fra", fra]]) });
+    const answer = s.engine.introducePhone(s.engine.phones!.phone(id)!);
+    while (!reached) await Bun.sleep(5);
+    await (s.engine as any).removePhone(id);
+    reached();
+    expect((await answer).machines).toEqual([]);
+    expect(fra.asked.filter(([m]) => m === "phones.allow")).toEqual([]);
+    expect(JSON.parse(readFileSync(join(home, "server", "link", "removals.json"), "utf-8"))).toEqual({ fra: [id] });
 });

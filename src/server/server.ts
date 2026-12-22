@@ -406,6 +406,7 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
         const name = machineName();
         phones = new PhoneLink({
             port: () => port,
+            ...(host === "0.0.0.0" || host === "::" ? {} : { address: host }),
             name,
             introduce: (p) => engine.introducePhone(p),
             dropped: (id) => void dropMachine(id),

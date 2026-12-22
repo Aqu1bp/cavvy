@@ -16,6 +16,8 @@ actor Link {
     private var binding: Task<Endpoint, Error>?
     private var up: [String: Task<Connection, Error>] = [:]
     private var doors: [String: Door] = [:]
+    /// Those being made: one asked for twice is made once, and one closed meanwhile doesn't stay.
+    private var making: [String: Task<Door, Error>] = [:]
     /// Which machine's connection changed: whether it's there, and how it goes ("direct", "relay").
     private var watchers: [String: WatchHandle] = [:]
     let paths: @Sendable (String, String?) -> Void
@@ -48,7 +50,9 @@ actor Link {
         let conn: Connection
         do { conn = try await within(25) { try await ep.connect(addr: at, alpn: Self.pairAlpn) } } catch { throw LinkError(message: "Couldn't reach that machine. Keep the code on its screen and try again.", code: "away") }
         defer { try? conn.close(errorCode: 0, reason: Data("read".utf8)) }
-        let r = try await Self.ask(conn, ["code": code, "name": name])
+        let r = try await within(20) { try await Self.ask(conn, ["code": code, "name": name]) }
+        if r["why"] as? String == "full" { throw LinkError(message: "Too many phones are paired there. Remove one first.") }
+        if r["why"] as? String == "failed" { throw LinkError(message: "That machine couldn't save this iPhone. Show a new code and try again.") }
         guard r["ok"] as? Bool == true, let m = r["machine"] as? [String: Any] else { throw LinkError(message: "This code has expired. Show a new one on your Mac.", code: "expired") }
         return m
     }
@@ -94,11 +98,15 @@ actor Link {
     func forward(_ id: String, relay: String?, port n: Int, local: Int = 0) async throws -> Int { try await port(id, relay, to: ["open": "port", "port": n], local: local) }
     func unforward(_ id: String, port n: Int) {
         let key = id + jsonText(["open": "port", "port": n]) + "@"
-        for (k, d) in doors where k.hasPrefix(key) { d.close(); doors[k] = nil }
+        shut(key)
+    }
+    private func shut(_ prefix: String) {
+        for (k, d) in doors where k.hasPrefix(prefix) { d.close(); doors[k] = nil }
+        for k in making.keys where k.hasPrefix(prefix) { making[k] = nil }
     }
 
     func disconnect(_ id: String) {
-        for (k, d) in doors where k.hasPrefix(id) { d.close(); doors[k] = nil }
+        shut(id)
         watchers[id] = nil
         if let t = up.removeValue(forKey: id) { Task { try? await t.value.close(errorCode: 0, reason: Data("bye".utf8)) } }
     }
@@ -109,12 +117,21 @@ actor Link {
     private func port(_ id: String, _ relay: String?, to head: [String: Any], local: Int = 0) async throws -> Int {
         let key = id + jsonText(head) + (local > 0 ? "@\(local)" : "")
         if let d = doors[key], d.open { return d.port }
-        let d = try await Door(on: local) { [weak self] in
-            guard let self else { throw LinkError(message: "closed") }
-            let s = try await self.connection(id, relay).openBi()
-            try await s.send().writeAll(buf: Data((jsonText(head) + "\n").utf8))
-            return s
+        if let t = making[key] { return try await t.value.port }
+        let line = Data((jsonText(head) + "\n").utf8)
+        let t = Task {
+            try await Door(on: local) { [weak self] in
+                guard let self else { throw LinkError(message: "closed") }
+                let s = try await self.connection(id, relay).openBi()
+                try await s.send().writeAll(buf: line)
+                return s
+            }
         }
+        making[key] = t
+        let d: Door
+        do { d = try await t.value } catch { if making[key] == t { making[key] = nil }; throw error }
+        guard making[key] == t else { d.close(); throw LinkError(message: "closed") }
+        making[key] = nil
         doors[key] = d
         return d.port
     }

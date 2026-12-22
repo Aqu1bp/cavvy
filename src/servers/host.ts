@@ -33,6 +33,7 @@ import { findCli } from "../backends/cli";
 import { cachedChrome } from "../browser/chrome";
 import { APP_NAME, APP_VERSION, cavvyHome, ensureDir, paths } from "../config/paths";
 import { loadSettings, writeJson, type Settings } from "../config/settings";
+import { readPhones, without, writePhones } from "../link/store";
 import { sandboxEnabled, sandboxKind } from "../permissions/sandbox";
 import { defaultMode, type PermissionMode } from "../permissions/modes";
 import { readAgentConfig, saveAgentConfig } from "../providers/registry";
@@ -429,6 +430,7 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
                 // what only it sent no longer stays for it (sync.ts, sync-merge.ts). Its connections go first, so
                 // nothing it sends comes after.
                 if (!client) noteMachine(machine, undefined);
+                if (!client) phonesOf(machine, srv.engine.phones);
                 const closed = srv.dropMachine(machine, client);
                 if (!client) await srv.engine.forgetSyncedMachine(machine).catch(() => undefined);
                 return Response.json({ closed });
@@ -619,6 +621,18 @@ async function hostLogin(id: string | undefined, accountId = "default"): Promise
     }
 }
 
+/** A computer is signed out of this server: the phones it had let in go too, whether the server is running or not. */
+function phonesOf(machine: string, link: { machineGone(machine: string): void } | undefined = undefined) {
+    try {
+        if (link) return link.machineGone(machine);
+        const phones = readPhones();
+        const left = without(phones, machine);
+        if (JSON.stringify(left) !== JSON.stringify(phones)) writePhones(left);
+    } catch (e) {
+        process.stderr.write(`phones: ${(e as Error).message}\n`);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // `cavvy host <command>`
 
@@ -659,7 +673,8 @@ export async function hostCommand(args: string[], env: HostRunEnv): Promise<numb
         const machine = flag("--machine");
         if (!machine || !MACHINE_ID.test(machine)) die("revoke needs --machine <id>");
         const r = await control<Record<string, unknown>>("/revoke", { machine, client: flag("--client") });
-        // With no server running, nothing signs that machine in anyway.
+        // With no server running, nothing signs that machine in anyway: only its phones are still on the list.
+        if (!r && !flag("--client")) phonesOf(machine);
         print(r ?? { closed: 0 });
         return 0;
     }

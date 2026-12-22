@@ -2778,7 +2778,7 @@ export interface Methods {
     /** No longer let in, here and on the user's servers: what it has open is cut now. */
     "phones.remove": { params: { id: string }; result: null };
     /** On a server, from the user's own computer: lets in a phone paired there. */
-    "phones.allow": { params: { id: string; name: string }; result: MachineCardInfo };
+    "phones.allow": { params: { id: string; name: string; pairedAt?: number }; result: MachineCardInfo };
     "servers.list": { params: Record<string, never>; result: { servers: ServerSummary[] } };
     /**
      * Each server's sessions, kept up to date from then on (servers.overview events) for the window that asks, which

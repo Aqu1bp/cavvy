@@ -4,7 +4,7 @@
 //   - a phone is let in by its key alone: one in the list (store.ts), proven in the handshake. Nothing it says counts;
 //   - it gets on the list by a pairing code shown on this machine's screen (good once, for two minutes), or by the
 //     user's own computer, already signed in here, naming it (`allow`);
-//   - nothing listens unless there's a phone to listen for: a code on screen, or one on the list;
+//   - nothing listens unless there's a phone to listen for: a code on screen (or two minutes gone), or one on the list;
 //   - what a phone reaches is this Cavvy's own port, with a sign-in made for that connection and gone with it; and,
 //     asked for by name, a port on this machine's loopback, as its browser and the user's own programs reach.
 //
@@ -13,16 +13,16 @@
 
 import { randomBytes, timingSafeEqual } from "crypto";
 import type { Socket } from "bun";
-import { registerSecret, unregisterSecret } from "../util/redact";
+import { forgetFreshSecret, registerFreshSecret } from "../util/redact";
 import type { Introductions } from "./introduce";
 import { loadIroh, type BiStream, type Connection, type Endpoint, type Iroh } from "./native";
-import { claimKey, machineKey, releaseKey, MAX_PHONES, phoneName, PHONE_ID, readPhones, writePhones, type Phone } from "./store";
+import { claimKey, machineKey, releaseKey, MAX_PHONES, noteRemoved, phoneName, PHONE_ID, readPhones, wasRemoved, without, writePhones, type Phone } from "./store";
 
 /** What a paired phone connects as, and what one with a code does. A change that breaks one that's out gets a new name. */
 export const LINK_ALPN = "cavvy/link/1";
 export const PAIR_ALPN = "cavvy/pair/1";
 const CODE_TTL_MS = 120_000;
-const REST_MS = 10 * 60_000;
+const REST_MS = 2 * 60_000;
 /** Wrong codes in a row that end the one on screen. */
 const MAX_WRONG = 5;
 const MAX_LINE = 4096;
@@ -55,8 +55,9 @@ export interface MachineCard extends MachineAddress {
 }
 
 export interface LinkHost {
-    /** This Cavvy's own port on loopback. */
+    /** This Cavvy's own port, and the address it's on (loopback's when not said). */
     port: () => number;
+    address?: string;
     /** What this machine is called. */
     name: () => string;
     /** The user's other machines, introduced to `phone`: their Cavvy lets it in (introduce.ts). */
@@ -140,6 +141,7 @@ export class PhoneLink {
 
     /** Listens if there's a phone to listen for. What stops it (the Cavvy before this one still closing) is tried again until it passes. */
     async start(tries = 0): Promise<void> {
+        if (!this.opening) this.phones = readPhones();
         if (!this.phones.length || this.stopped) return;
         try {
             await this.endpoint();
@@ -178,6 +180,8 @@ export class PhoneLink {
         return (this.opening ??= (async () => {
             // One Cavvy at a time has this machine's key on the network: two would each take the other's phones away.
             claimKey();
+            // The list as that Cavvy left it, not as it was when this one started: a phone removed meanwhile stays out.
+            this.phones = readPhones();
             const iroh = this.iroh();
             const b = iroh.Endpoint.builder();
             if (this.o.local) {
@@ -207,9 +211,17 @@ export class PhoneLink {
     private restTimer?: ReturnType<typeof setTimeout>;
     /** Nobody left to listen for: it stops listening, a while on. A phone that scans a code just gone is told so, not left trying. */
     private restIfIdle() {
-        clearTimeout(this.restTimer);
-        if (this.phones.length || this.code || !this.opening) return;
-        this.restTimer = setTimeout(() => !this.phones.length && !this.code && void this.close(), REST_MS);
+        if (this.phones.length || this.code || !this.opening) {
+            clearTimeout(this.restTimer);
+            this.restTimer = undefined;
+            return;
+        }
+        // Once: someone trying codes doesn't keep it listening.
+        if (this.restTimer) return;
+        this.restTimer = setTimeout(() => {
+            this.restTimer = undefined;
+            if (!this.phones.length && !this.code) void this.close();
+        }, REST_MS);
         (this.restTimer as { unref?: () => void }).unref?.();
     }
 
@@ -262,7 +274,7 @@ export class PhoneLink {
         }, CODE_TTL_MS);
         (timer as { unref?: () => void }).unref?.();
         this.code = { secret, expiresAt, wrong: 0, timer };
-        registerSecret(secret, "pairing-code");
+        registerFreshSecret(secret, "pairing-code");
         this.codeUrl = `cavvy://pair?${new URLSearchParams({ m: at.id, ...(at.relay ? { r: at.relay } : {}), c: secret, n: this.host.name() })}`;
         this.host.changed?.();
         return { url: this.codeUrl, expiresAt };
@@ -279,7 +291,7 @@ export class PhoneLink {
     private endCode() {
         if (!this.code) return;
         clearTimeout(this.code.timer);
-        unregisterSecret(this.code.secret);
+        forgetFreshSecret(this.code.secret);
         this.code = undefined;
         this.codeUrl = "";
     }
@@ -308,9 +320,16 @@ export class PhoneLink {
             if (!PHONE_ID.test(id) || typeof ask.code !== "string" || !this.takeCode(ask.code)) {
                 await say(s, { ok: false, why: "expired" });
             } else {
-                const phone = this.add(id, phoneName(ask.name), this.now());
-                await say(s, { ok: true, machine: await this.card() });
-                this.host.log?.(`paired with ${phone.name}`);
+                let phone: Phone | undefined;
+                try {
+                    phone = this.add(id, phoneName(ask.name), { at: this.now() });
+                } catch (e) {
+                    this.host.log?.(`phone link: ${(e as Error).message}`);
+                    // Its code is used: this machine's screen doesn't go on showing it.
+                    this.host.changed?.();
+                }
+                await say(s, phone ? { ok: true, machine: await this.card() } : { ok: false, why: this.full(id) ? "full" : "failed" });
+                if (phone) this.host.log?.(`paired with ${phone.name}`);
             }
             await s.send.finish();
             // Until it has read that (it closes): closing now could drop it on the way.
@@ -325,14 +344,38 @@ export class PhoneLink {
         return { ...(await this.address()), name: this.host.name(), platform: process.platform };
     }
 
-    /** `at`: it paired here just now, whether or not it was in before. */
-    private add(id: string, name: string, at?: number): Phone {
+    private full = (id: string) => this.phones.filter((p) => p.id !== id).length >= MAX_PHONES;
+
+    /** `at`: it paired here just now, whether or not it was in before. `by`: a computer of the user's has it let in. */
+    private add(id: string, name: string, how: { at?: number; by?: Record<string, number> }): Phone {
         const had = this.phones.find((p) => p.id === id);
-        const phone: Phone = { id, name, addedAt: at ?? had?.addedAt ?? this.now(), ...(had?.seenAt ? { seenAt: had.seenAt } : {}) };
-        const rest = this.phones.filter((p) => p.id !== id);
-        if (rest.length >= MAX_PHONES) throw new Error("Too many phones are paired. Remove one first.");
-        this.keep([...rest, phone]);
+        const by = { ...had?.by, ...how.by };
+        const phone: Phone = {
+            id,
+            name,
+            addedAt: how.at ?? had?.addedAt ?? this.now(),
+            ...(had?.seenAt ? { seenAt: had.seenAt } : {}),
+            ...(Object.keys(by).length ? { by } : {}),
+            ...(!how.by || had?.here || (had && !had.by) ? { here: true } : {}),
+        };
+        if (this.full(id)) throw new Error("Too many phones are paired. Remove one first.");
+        this.keep([...this.phones.filter((p) => p.id !== id), phone]);
         return phone;
+    }
+
+    /**
+     * Changes the list, by the Cavvy that lets phones in by it: another one open on this machine has it in memory, and
+     * would go on letting in one removed here. Throws when there's another.
+     */
+    private owning<T>(change: () => T): T {
+        if (this.opening) return change();
+        claimKey();
+        try {
+            this.phones = readPhones();
+            return change();
+        } finally {
+            releaseKey();
+        }
     }
 
     private keep(phones: Phone[]) {
@@ -342,26 +385,58 @@ export class PhoneLink {
         this.host.changed?.();
     }
 
-    /** Lets a phone in that the user paired with their own computer: it's signed in here, and says so. */
-    async allow(phone: { id: string; name: string }): Promise<MachineCard> {
+    /**
+     * Lets a phone in that the user paired with their own computer (`by`, `pairedAt`): it's signed in here, and says so.
+     * Not one that was removed here since: that takes pairing it again.
+     */
+    async allow(phone: { id: string; name: string }, by?: { machine: string; pairedAt: number }): Promise<MachineCard> {
         if (!PHONE_ID.test(phone.id)) throw new Error("That isn't a phone's key.");
-        this.add(phone.id, phoneName(phone.name));
+        this.owning(() => {
+            const gone = by && wasRemoved(phone.id, by.machine, by.pairedAt);
+            if (gone && !this.phones.some((p) => p.id === phone.id)) throw Object.assign(new Error("That phone was removed here."), { code: "removed" });
+            if (!gone) this.add(phone.id, phoneName(phone.name), by ? { by: { [by.machine]: by.pairedAt } } : {});
+        });
         return this.card();
     }
 
     /** A phone is no longer let in, and what it has open here is cut now. */
     remove(id: string) {
-        this.keep(this.phones.filter((p) => p.id !== id));
+        this.owning(() => {
+            const phone = this.phones.find((p) => p.id === id);
+            if (phone) noteRemoved(phone);
+            this.keep(this.phones.filter((p) => p.id !== id));
+        });
+        this.cut(id);
+    }
+
+    /** The user's computer `machine` is signed out of this server: the phones only it had let in go too. */
+    machineGone(machine: string) {
+        const gone = this.owning(() => {
+            const left = without(this.phones, machine);
+            const out = this.phones.filter((p) => !left.some((l) => l.id === p.id));
+            this.keep(left);
+            return out;
+        });
+        for (const p of gone) this.cut(p.id);
+    }
+
+    private cut(id: string) {
         for (const [c, phone] of [...this.conns]) if (phone === id) this.hangUp(c, "removed");
         for (const [t, g] of [...this.tokens]) if (g.phone === id) this.dropToken(t);
         this.host.dropped(id);
         this.restIfIdle();
     }
 
+    /** A phone on the list. */
+    phone(id: string): Phone | undefined {
+        return this.phones.find((p) => p.id === id);
+    }
+
     state(): LinkState {
         const up = new Set(this.conns.values());
         const code = this.code && this.code.expiresAt > this.now() ? { url: this.codeUrl, expiresAt: this.code.expiresAt } : undefined;
-        return { phones: this.phones.map((p) => ({ ...p, connected: up.has(p.id) })), ...(code ? { code } : {}) };
+        const phones = this.opening ? this.phones : readPhones();
+        return { phones: phones.map(({ by: _, here: __, ...p }) => ({ ...p, connected: up.has(p.id) })), ...(code ? { code } : {}) };
     }
 
     // -----------------------------------------------------------------------
@@ -374,7 +449,7 @@ export class PhoneLink {
     }
 
     private dropToken(t: string) {
-        unregisterSecret(t);
+        forgetFreshSecret(t);
         this.tokens.delete(t);
     }
 
@@ -387,12 +462,17 @@ export class PhoneLink {
         if (!phone) return this.hangUp(c, "unknown");
         c.setMaxConcurrentBiStreams(BigInt(MAX_STREAMS));
         this.conns.set(c, id);
-        this.keep(this.phones.map((p) => (p.id === id ? { ...p, seenAt: this.now() } : p)));
         void c.closed().catch(() => "").then(() => {
             this.conns.delete(c);
             for (const [t, g] of [...this.tokens]) if (g.conn === c) this.dropToken(t);
             this.host.changed?.();
         });
+        try {
+            this.keep(this.phones.map((p) => (p.id === id ? { ...p, seenAt: this.now() } : p)));
+        } catch (e) {
+            // A full disk: when it was last here isn't worth turning it away for.
+            this.host.log?.(`phone link: ${(e as Error).message}`);
+        }
         for (;;) {
             let s: BiStream;
             try {
@@ -417,7 +497,7 @@ export class PhoneLink {
                 const old = [...this.tokens].filter(([, g]) => g.conn === c);
                 if (old.length >= MAX_TOKENS) this.dropToken(old[0]![0]);
                 const token = randomBytes(32).toString("hex");
-                registerSecret(token, "phone");
+                registerFreshSecret(token, "phone");
                 this.tokens.set(token, { phone, conn: c });
                 await say(s, { ok: true, token, machine: await this.card() });
                 return s.send.finish();
@@ -428,7 +508,7 @@ export class PhoneLink {
                 return s.send.finish();
             }
             case "cavvy":
-                return splice(s, this.host.port(), rest);
+                return splice(s, this.host.port(), rest, this.host.address);
             case "port": {
                 const port = Number(head.port);
                 if (!Number.isInteger(port) || port < 1 || port > 65535) return refuse(s, "That isn't a port.");
@@ -446,7 +526,7 @@ async function refuse(s: BiStream, why: string) {
 }
 
 /** A stream and a port on this machine's loopback, each the other's bytes until both are done. */
-async function splice(s: BiStream, port: number, first: Uint8Array): Promise<void> {
+async function splice(s: BiStream, port: number, first: Uint8Array, address = "127.0.0.1"): Promise<void> {
     let over!: () => void;
     const ended = new Promise<void>((r) => (over = r));
     /** Bytes on their way out to the phone, and what's told once the socket takes more. */
@@ -457,7 +537,7 @@ async function splice(s: BiStream, port: number, first: Uint8Array): Promise<voi
     let sock: Socket;
     try {
         sock = await Bun.connect({
-            hostname: "127.0.0.1",
+            hostname: address,
             port,
             allowHalfOpen: true,
             socket: {

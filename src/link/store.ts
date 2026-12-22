@@ -14,6 +14,7 @@ import { writeJson } from "../config/settings";
 const dir = () => join(cavvyHome(), "server", "link");
 const keyFile = () => join(dir(), "key");
 const phonesFile = () => join(dir(), "phones.json");
+const removedFile = () => join(dir(), "removed.json");
 
 export interface Phone {
     /** Its public key, 64 hex digits. */
@@ -22,6 +23,10 @@ export interface Phone {
     addedAt: number;
     /** When it last connected. */
     seenAt?: number;
+    /** On a server: the user's computers that had it let in, each with when it was paired there. It's let in as long as one has it. */
+    by?: Record<string, number>;
+    /** Paired with this machine's own code (as every phone without `by` was): let in whatever those computers do. */
+    here?: true;
 }
 
 export const PHONE_ID = /^[0-9a-f]{64}$/;
@@ -69,6 +74,13 @@ export const phoneName = (v: unknown): string =>
         .trim()
         .slice(0, 60) || "iPhone";
 
+/** By computer, when a phone was paired with it. */
+function stamps(v: unknown): Record<string, number> | undefined {
+    const rows = v && typeof v === "object" ? Object.entries(v).filter((r): r is [string, number] => MACHINE.test(r[0]) && typeof r[1] === "number") : [];
+    return rows.length ? Object.fromEntries(rows) : undefined;
+}
+const MACHINE = /^[0-9a-f]{32}$/;
+
 export function readPhones(): Phone[] {
     let rows: unknown;
     try {
@@ -81,7 +93,8 @@ export function readPhones(): Phone[] {
     const out: Phone[] = [];
     for (const r of rows as Partial<Phone>[]) {
         if (typeof r?.id !== "string" || !PHONE_ID.test(r.id) || typeof r.addedAt !== "number" || out.some((p) => p.id === r.id)) continue;
-        out.push({ id: r.id, name: phoneName(r.name), addedAt: r.addedAt, ...(typeof r.seenAt === "number" ? { seenAt: r.seenAt } : {}) });
+        const by = stamps(r.by);
+        out.push({ id: r.id, name: phoneName(r.name), addedAt: r.addedAt, ...(typeof r.seenAt === "number" ? { seenAt: r.seenAt } : {}), ...(by ? { by } : {}), ...(r.here === true ? { here: true } : {}) });
     }
     return out.slice(0, MAX_PHONES);
 }
@@ -89,4 +102,35 @@ export function readPhones(): Phone[] {
 export function writePhones(phones: Phone[]) {
     folder();
     writeJson(phonesFile(), phones, 0o600);
+}
+
+/** What's left once the user's computer `machine` is signed out of this server: a phone only it had let in goes with it. */
+export function without(phones: Phone[], machine: string): Phone[] {
+    return phones.flatMap((p) => {
+        if (p.by?.[machine] === undefined) return [p];
+        const { [machine]: _, ...by } = p.by;
+        const { by: __, ...rest } = p;
+        return Object.keys(by).length ? [{ ...rest, by }] : p.here ? [rest] : [];
+    });
+}
+
+/** Phones removed here that a computer had let in: that same pairing there doesn't let one in again. */
+const MAX_REMOVED = 256;
+function readRemoved(): Map<string, Record<string, number>> {
+    try {
+        const v = JSON.parse(readFileSync(removedFile(), "utf-8")) as Record<string, unknown>;
+        return new Map(Object.entries(v).flatMap(([id, by]) => (PHONE_ID.test(id) && stamps(by) ? [[id, stamps(by)!] as const] : [])));
+    } catch {
+        return new Map();
+    }
+}
+export const wasRemoved = (id: string, machine: string, pairedAt: number) => readRemoved().get(id)?.[machine] === pairedAt;
+export function noteRemoved(phone: Phone) {
+    if (!phone.by) return;
+    const all = readRemoved();
+    const by = { ...all.get(phone.id), ...phone.by };
+    all.delete(phone.id);
+    all.set(phone.id, by);
+    folder();
+    writeJson(removedFile(), Object.fromEntries([...all].slice(-MAX_REMOVED)), 0o600);
 }

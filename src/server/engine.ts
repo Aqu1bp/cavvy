@@ -4203,21 +4203,47 @@ export class Engine {
         links.watchAll();
         // One this computer hasn't reached yet (Cavvy just opened): given a moment.
         await Promise.race([Promise.all(known.map((n) => links.reached(n))), new Promise((r) => setTimeout(r, 6000))]);
-        return (await import("../link/introduce")).introduce(phone, known, links.connectedServers());
+        const { introduce } = await import("../link/introduce");
+        // As it's on the list now, after that wait: one removed meanwhile isn't let in anywhere.
+        const now = this.phones?.phone(phone.id);
+        return now ? introduce(now, known, links.connectedServers()) : { machines: [], names: known, waiting: [] };
     }
 
-    private async phoneRemoved(id: string) {
-        if (this.o.away) return;
-        const known = (await import("../servers/store")).listServers().map((s) => s.name);
+    /** Off this machine's list, and written down for the servers before it's said to be done: each hears it now, or once it can. */
+    private async removePhone(id: string) {
+        const link = this.phoneLink();
+        if (this.o.away) return link.remove(id);
+        const { forget } = await import("../link/introduce");
+        let known: string[] = [];
+        let untold: Error | undefined;
+        try {
+            known = (await import("../servers/store")).listServers().map((s) => s.name);
+            if (known.length) forget(id, known);
+        } catch (e) {
+            untold = e as Error;
+        }
+        link.remove(id);
+        if (untold) throw new RpcError(`It's removed here, but your servers can't be told: ${untold.message}`, "failed");
         if (!known.length) return;
         const links = await this.servers();
         links.watchAll();
-        await (await import("../link/introduce")).forget(id, known, links.connectedServers());
+        for (const name of links.connectedServers().keys()) void this.phonesSettle(name);
     }
 
+    private phonesSettling = new Set<string>();
     private async phonesSettle(name: string) {
-        const server = this.serverLinks?.connectedServers().get(name);
-        if (server) await (await import("../link/introduce")).settle(name, server);
+        if (this.phonesSettling.has(name)) return;
+        this.phonesSettling.add(name);
+        try {
+            const { settle } = await import("../link/introduce");
+            const server = this.serverLinks?.connectedServers().get(name);
+            // Connected, and too busy to hear it: told again. One that isn't is told once it is (onOverview).
+            if (server && !(await settle(name, server))) (setTimeout(() => void this.phonesSettle(name), 15_000) as { unref?: () => void }).unref?.();
+        } catch (e) {
+            this.o.log?.(`phones: ${(e as Error).message}`);
+        } finally {
+            this.phonesSettling.delete(name);
+        }
     }
 
     private async servers(client?: EngineClient, asking?: string) {
@@ -5833,16 +5859,19 @@ export class Engine {
                 this.phones?.hideCode();
                 return null;
             case "phones.remove": {
-                const id = str(p.id, "id");
-                this.phones?.remove(id);
-                void this.phoneRemoved(id).catch(() => undefined);
+                try {
+                    await this.removePhone(str(p.id, "id"));
+                } catch (e) {
+                    throw e instanceof RpcError ? e : new RpcError((e as Error).message, "failed");
+                }
                 return null;
             }
             case "phones.allow":
                 try {
-                    return await this.phoneLink().allow({ id: str(p.id, "id"), name: str(p.name, "name") });
+                    const by = client.signedInAs && typeof p.pairedAt === "number" ? { machine: client.signedInAs, pairedAt: p.pairedAt } : undefined;
+                    return await this.phoneLink().allow({ id: str(p.id, "id"), name: str(p.name, "name") }, by);
                 } catch (e) {
-                    throw e instanceof RpcError ? e : new RpcError((e as Error).message, "failed");
+                    throw e instanceof RpcError ? e : new RpcError((e as Error).message, (e as { code?: string }).code === "removed" ? "removed" : "failed");
                 }
             case "servers.list":
                 return { servers: (await this.servers(client)).list() };
@@ -5908,9 +5937,6 @@ export class Engine {
             case "servers.remove": {
                 const name = str(p.name, "name");
                 const links = await this.servers(client);
-                // The phones this computer had it let in are let in by it no longer: asked while it can still be.
-                const there = links.connectedServers().get(name);
-                if (there) await Promise.all((this.phones?.state().phones ?? []).map((x) => there.ask("phones.remove", { id: x.id }, 4000).catch(() => undefined)));
                 const out = await links.remove(name);
                 this.dropGuests(name);
                 return out;

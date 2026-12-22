@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, statSync } from "fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { loadIroh, type BiStream, type Connection, type Endpoint } from "../src/link/native";
 import { LINK_ALPN, PAIR_ALPN, PhoneLink, type LinkHost } from "../src/link/link";
-import { readPhones } from "../src/link/store";
+import { MAX_PHONES, readPhones, writePhones } from "../src/link/store";
+import { redactionVersion } from "../src/util/redact";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -168,4 +169,119 @@ test("nothing listens until there's a phone or a code, and its key stays the sam
     await link.stop();
     const { link: next } = machine();
     expect((await next.address()).id).toBe(id);
+});
+
+const ID = (n: number) => n.toString(16).padStart(64, "0");
+const LAPTOP = "1".repeat(32);
+const DESK = "2".repeat(32);
+
+test("a phone removed by the Cavvy that had them before stays removed for the next one", async () => {
+    writePhones([{ id: ID(1), name: "lost", addedAt: 1 }, { id: ID(2), name: "mine", addedAt: 1 }]);
+    const { link } = machine();
+    // Another Cavvy has this machine's phones (its lock names a process that runs).
+    const other = Bun.spawn(["sleep", "30"]);
+    cleanup.push(() => other.kill());
+    writeFileSync(join(home, "server", "link", "endpoint.lock"), JSON.stringify({ pid: other.pid, at: Date.now() }));
+    expect(() => link.remove(ID(1))).toThrow("Another Cavvy");
+    await expect(link.allow({ id: ID(3), name: "x" })).rejects.toThrow("Another Cavvy");
+    expect(readPhones()).toHaveLength(2);
+    // It removes one, and quits.
+    writePhones([{ id: ID(2), name: "mine", addedAt: 1 }]);
+    expect(link.state().phones.map((p) => p.name)).toEqual(["mine"]);
+    other.kill();
+    await other.exited;
+    await link.allow({ id: ID(3), name: "new" });
+    expect(readPhones().map((p) => p.name)).toEqual(["mine", "new"]);
+    expect(link.state().phones.map((p) => p.name)).toEqual(["mine", "new"]);
+});
+
+test("a phone removed on a server isn't let in again by the pairing it had, only by a new one", async () => {
+    const { link } = machine();
+    await link.allow({ id: ID(1), name: "x" }, { machine: LAPTOP, pairedAt: 5 });
+    await link.allow({ id: ID(1), name: "x" }, { machine: DESK, pairedAt: 9 });
+    link.remove(ID(1));
+    await expect(link.allow({ id: ID(1), name: "x" }, { machine: LAPTOP, pairedAt: 5 })).rejects.toMatchObject({ code: "removed" });
+    await expect(link.allow({ id: ID(1), name: "x" }, { machine: DESK, pairedAt: 9 })).rejects.toMatchObject({ code: "removed" });
+    expect(readPhones()).toEqual([]);
+    await link.allow({ id: ID(1), name: "x" }, { machine: LAPTOP, pairedAt: 6 });
+    expect(readPhones().map((p) => p.id)).toEqual([ID(1)]);
+});
+
+test("a computer signed out of a server takes the phones only it had let in", async () => {
+    const { link, dropped } = machine();
+    await link.allow({ id: ID(1), name: "its" }, { machine: LAPTOP, pairedAt: 5 });
+    await link.allow({ id: ID(2), name: "both" }, { machine: LAPTOP, pairedAt: 5 });
+    await link.allow({ id: ID(2), name: "both" }, { machine: DESK, pairedAt: 5 });
+    const p = await phone(link);
+    await pair(p, codeOf((await link.showCode()).url), "here");
+    await link.allow({ id: p.id, name: "here" }, { machine: LAPTOP, pairedAt: 5 });
+    link.machineGone(LAPTOP);
+    expect(readPhones().map((x) => x.name)).toEqual(["both", "here"]);
+    expect(dropped).toEqual([ID(1)]);
+    link.machineGone(DESK);
+    expect(link.state().phones.map((x) => x.name)).toEqual(["here"]);
+    expect(Object.keys(link.state().phones[0]!)).not.toContain("by");
+    // Put back: it's let in again as before.
+    await link.allow({ id: ID(1), name: "its" }, { machine: LAPTOP, pairedAt: 5 });
+    expect(readPhones().map((x) => x.name)).toEqual(["here", "its"]);
+});
+
+test("one phone too many is told so, and its code comes off the screen", async () => {
+    writePhones(Array.from({ length: MAX_PHONES }, (_, i) => ({ id: ID(i + 1), name: "x", addedAt: 1 })));
+    let changes = 0;
+    const { link } = machine({ changed: () => void changes++ });
+    const p = await phone(link);
+    const { url } = await link.showCode();
+    changes = 0;
+    expect(await pair(p, codeOf(url))).toEqual({ ok: false, why: "full" });
+    expect(link.state().code).toBeUndefined();
+    expect(changes).toBeGreaterThan(0);
+});
+
+test("a phone is still let in when the list can't be written, and leaves no connection behind", async () => {
+    const { link } = machine();
+    const p = await phone(link);
+    await link.allow({ id: p.id, name: "x" });
+    const real = (link as any).keep;
+    (link as any).keep = () => { throw new Error("disk full"); };
+    const c = await p.connect(LINK_ALPN);
+    expect((await ask(c, { open: "hello" })).ok).toBe(true);
+    c.close(0n, enc.encode("bye"));
+    for (let i = 0; i < 100 && (link as any).conns.size; i++) await Bun.sleep(20);
+    expect((link as any).conns.size).toBe(0);
+    (link as any).keep = real;
+});
+
+test("a sign-in or a code doesn't make what's kept redacted be read again", async () => {
+    const { link } = machine();
+    const p = await phone(link);
+    const was = redactionVersion();
+    await pair(p, codeOf((await link.showCode()).url));
+    const c = await p.connect(LINK_ALPN);
+    await ask(c, { open: "hello" });
+    link.remove(p.id);
+    expect(redactionVersion()).toBe(was);
+});
+
+test("someone trying codes doesn't keep it listening", async () => {
+    const { link } = machine();
+    const p = await phone(link);
+    await link.showCode();
+    link.hideCode();
+    const timer = (link as any).restTimer;
+    expect(timer).toBeDefined();
+    await pair(p, "guess");
+    expect((link as any).restTimer).toBe(timer);
+});
+
+test("a Cavvy on ::1 is reached there", async () => {
+    const srv = Bun.serve({ port: 0, hostname: "::1", fetch: () => new Response("six") });
+    cleanup.push(() => srv.stop(true));
+    const { link } = machine({ port: () => srv.port!, address: "::1" });
+    const p = await phone(link);
+    await link.allow({ id: p.id, name: "x" });
+    const c = await p.connect(LINK_ALPN);
+    const s = await c.openBi();
+    await s.send.writeAll(enc.encode('{"open":"cavvy"}\nGET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'));
+    expect(await all(s)).toEndWith("six");
 });
