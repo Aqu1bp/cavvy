@@ -182,7 +182,7 @@ export class BrowserSession implements PoolClient {
                 try {
                     if (p.screencasting) await p.stopScreencast();
                     const v = p.viewport;
-                    if (v.width !== AGENT_VIEWPORT.width || v.height !== AGENT_VIEWPORT.height || v.scale !== AGENT_VIEWPORT.scale) await p.streamedAt();
+                    if (p.sizedAway || v.width !== AGENT_VIEWPORT.width || v.height !== AGENT_VIEWPORT.height || v.scale !== AGENT_VIEWPORT.scale) await p.streamedAt();
                 } catch {
                     // the tab closed meanwhile
                 }

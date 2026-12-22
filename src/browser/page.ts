@@ -964,7 +964,8 @@ export class Page {
         // An app from before this keeps the size it has.
         await this.send("Cavvy.setSize", v ? { width: v.width, height: v.height } : {}).catch(() => undefined);
     }
-    private sizedAway = false;
+    /** In the desktop app, it was asked to take such a size. */
+    sizedAway = false;
 
     /** The page's size as Chrome lays it out: the latest one set, which another call may have set while this one waited. */
     private applyViewport() {

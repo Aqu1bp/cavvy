@@ -31,6 +31,7 @@ class Page extends EventEmitter {
     executeJavaScriptInIsolatedWorld = async () => this.canvas;
     insertCSS = async (css: string) => (this.styles.set(`k${++this.n}`, css), this.debugger.sent.push("css"), `k${this.n}`);
     removeInsertedCSS = async (key: string) => void this.styles.delete(key);
+    getZoomFactor = () => 1;
     isLoading = () => false;
     isDestroyed = () => false;
     isCurrentlyAudible = () => false;
@@ -93,11 +94,17 @@ test("a streamed page is given its canvas, on each page it goes to, until the st
 
     // It asks for another at the size it's streamed at.
     page.canvas = dark;
-    await stream("Page.startScreencast");
+    const [key] = host.tabsByKey.keys();
+    const sized = stream("Cavvy.setSize");
+    setTimeout(() => host.sized(key, { width: 402, height: 664, scale: 2 }), 5);
+    await sized;
     await Bun.sleep(1);
+    await stream("Page.startScreencast");
     expect(kinds()).toEqual(["dark"]);
     await stream("Page.stopScreencast");
     page.canvas = white;
+    page.emit("dom-ready");
+    await Bun.sleep(1);
 
     // Given to a page just as it came in: it's still taken away again.
     await stream("Page.startScreencast");

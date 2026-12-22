@@ -580,12 +580,15 @@ export class BrowserHost {
     /** Asks the GUI for this size while it doesn't show the tab (undefined: the agent's), and waits until it has it. */
     private async setSize(tab: Tab, size?: { width: number; height: number }) {
         this.toGui({ type: "size", key: tab.key, size });
-        if (!size || this.onScreen.has(tab.key) || tab.size === `${size.width}x${size.height}`) return;
+        if (this.onScreen.has(tab.key)) return;
         await new Promise<void>((r) => {
             tab.resized = r;
             setTimeout(r, SIZE_WAIT_MS);
         });
         tab.resized = undefined;
+        // At another size the page may ask for another canvas.
+        const [width, height] = (tab.size ?? "").split("x").map(Number);
+        if (width && height) void this.painted(tab.key, { width, height }).then(() => tab.readCanvas?.());
     }
 
     /**
@@ -861,7 +864,6 @@ export class BrowserHost {
             }
             if (cmd.method === "Page.startScreencast" || cmd.method === "Page.stopScreencast") {
                 tab.streamed = cmd.method === "Page.startScreencast";
-                if (tab.streamed) tab.readCanvas?.();
                 // A page held by a dialog takes nothing in: the stream starts all the same.
                 await Promise.race([this.under(tab), new Promise((r) => setTimeout(r, UNDER_WAIT_MS))]);
             }
