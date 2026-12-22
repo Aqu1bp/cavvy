@@ -700,7 +700,8 @@ final class Helper {
         if early, front == a.pid || switching() || !c.above.contains(where: { below($0.id) }) { return }
         covered = nil
         guard !switching(), front != a.pid else { return }
-        for w in c.above.filter({ $0.pid == front }).reversed() + c.above.filter({ $0.pid != front }).reversed() where below(w.id) {
+        let up = Array(c.above.reversed())
+        for w in up.filter({ $0.pid == front }) + up.filter({ $0.pid != front }) where below(w.id) {
             let owner = AXUIElementCreateApplication(w.pid)
             AXUIElementSetMessagingTimeout(owner, 0.5)
             guard let e = elements(owner, "AXWindows").first(where: { windowId($0) == w.id }) else { continue }
@@ -1407,9 +1408,12 @@ func solid(_ i: CGImage) -> (box: CGRect, radii: [CGFloat])? {
     guard right - left >= 40, bottom - top >= 40 else { return nil }
     // A round corner of radius r is 0.29 r from the box's own, going in from it at 45°.
     let most = min(right - left, bottom - top) / 2
-    let radii = [(left, top, 1, 1), (right, top, -1, 1), (right, bottom, -1, -1), (left, bottom, 1, -1)].map { (x, y, dx, dy) -> CGFloat in
-        min(CGFloat((0..<most).first { alpha[(y + $0 * dy) * w + x + $0 * dx] > 127 } ?? 0) / 0.293, CGFloat(most))
+    func radius(_ x: Int, _ y: Int, _ dx: Int, _ dy: Int) -> CGFloat {
+        var k = 0
+        while k < most, alpha[(y + k * dy) * w + x + k * dx] <= 127 { k += 1 }
+        return k == most ? 0 : min(CGFloat(k) / 0.293, CGFloat(most))
     }
+    let radii = [radius(left, top, 1, 1), radius(right, top, -1, 1), radius(right, bottom, -1, -1), radius(left, bottom, 1, -1)]
     return (CGRect(x: left, y: top, width: right - left + 1, height: bottom - top + 1), radii)
 }
 
