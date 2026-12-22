@@ -133,8 +133,10 @@ struct Composer: View {
     }
     /// As a model reads it: a JPEG unless it's one already, no larger than it looks at.
     private func photo(_ d: Data, _ name: String = "Photo") {
-        let t = CGImageSourceCreateWithData(d as CFData, nil).flatMap(CGImageSourceGetType) as String? ?? ""
-        if ["public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp"].contains(t), d.count < 4 << 20 { return attach("\(name).\(UTType(t)?.preferredFilenameExtension ?? "jpg")", UTType(t)?.preferredMIMEType ?? "image/jpeg", d) }
+        let src = CGImageSourceCreateWithData(d as CFData, nil), t = src.flatMap(CGImageSourceGetType) as String? ?? ""
+        // Where it was taken doesn't go along: one that says is drawn again.
+        let placed = src.flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }?[kCGImagePropertyGPSDictionary] != nil
+        if !placed, ["public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp"].contains(t), d.count < 4 << 20 { return attach("\(name).\(UTType(t)?.preferredFilenameExtension ?? "jpg")", UTType(t)?.preferredMIMEType ?? "image/jpeg", d) }
         guard let im = UIImage(data: d) else { return store.act("say", ["text": "Couldn't read that picture", "level": "error"]) }
         let k = min(1, 2400 / max(im.size.width, im.size.height)), size = CGSize(width: im.size.width * k, height: im.size.height * k), f = UIGraphicsImageRendererFormat(); f.scale = 1
         if let j = UIGraphicsImageRenderer(size: size, format: f).image(actions: { _ in im.draw(in: .init(origin: .zero, size: size)) }).jpegData(compressionQuality: 0.85) { attach("\(name).jpg", "image/jpeg", j) }
