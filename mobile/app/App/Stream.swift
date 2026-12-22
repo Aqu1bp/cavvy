@@ -244,6 +244,7 @@ private struct GlassView: UIViewRepresentable {
 struct BrowserScreen: View {
     let id: String
     @Environment(Store.self) private var store
+    @Environment(\.nav) private var nav
     @Environment(\.p) private var p
     @State private var glass: Glass?
     @State private var address = ""
@@ -279,6 +280,7 @@ struct BrowserScreen: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .bottom) { ToastView().padding(.horizontal, 12).padding(.bottom, 8) }
                 .safeAreaInset(edge: .bottom, spacing: 0) { bar(v, t).padding(.horizontal, 12).padding(.vertical, 8) }
+                .onChange(of: v.gone.bool) { _, on in if on { nav.back() } }
                 .onChange(of: t.url.str, initial: true) { _, u in if !editing { address = plainly(u) } }
                 // What was being typed in is gone with the page, or waits on what it asks.
                 .onChange(of: t.dialog.exists) { _, on in if on { _ = glass?.resignFirstResponder() } }

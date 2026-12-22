@@ -4,7 +4,8 @@
 import { createEffect, createSignal, on, onCleanup } from "solid-js";
 import { addressOf, currentTab, paneStatus, tabLabel } from "../../../../gui/src/lib/browser";
 import { AGENT_ACTIVE_MS, deviceDetail, paneNote, takenNote } from "../../../../gui/src/lib/simulator";
-import { app, connFor, handleFor, reportError, rpc } from "../../../../gui/src/state/app";
+import { handOver } from "../../../../gui/src/state/actions";
+import { app, connFor, connOn, handleFor, homeOn, reportError, rpc, rpcFor } from "../../../../gui/src/state/app";
 import { adoptBrowserState, browserState, browserUnseen, loadBrowserState, setBrowserShown } from "../../../../gui/src/state/browser";
 import { adoptSimulatorState, loadSimulatorState, setSimulatorShown, simulatorOffered, simulatorState, simulatorUnseen } from "../../../../gui/src/state/simulator";
 import { act } from "../act";
@@ -14,7 +15,23 @@ import { ask } from "../shims";
 import { view } from "../view";
 import { awayLine } from "./sessions";
 
-const ready = (id: string) => connFor(id) === "open" && Boolean(handleFor(id)?.ready());
+/** The new-session screen's browser: a folder's own, on its machine, before there's a session (BrowserPane's ProjectBrowser). */
+let folder: { id: string; cwd: string; on: string; link: ReturnType<typeof rpcFor> } | undefined;
+const [lost, setLost] = createSignal<string>();
+const folderOf = (id: string) => (folder?.id === id ? folder : undefined);
+const machineAt = (id: string) => machineOfKey(folderOf(id)?.on ?? app.sessions.find((s) => s.id === id)?.machine ?? app.archived.find((s) => s.id === id)?.machine);
+/** Its machine's connection: a folder's id isn't a session the window knows. */
+const at = (id: string) => folderOf(id)?.link ?? rpc;
+/** Its first message takes the pages along, as the window's do: waited for this long at most. */
+const CARRY_MS = 2000;
+handOver.pages = (session, cwd, on) => {
+    const from = folder;
+    if (!from || from.cwd !== cwd || from.on !== on || !browserState(from.id)?.tabs.length) return Promise.resolve();
+    folder = undefined;
+    return Promise.race([from.link.call("projects.browserMove", { sessionId: session }).then((r) => r && adoptBrowserState(session, r.state), reportError), new Promise((r) => setTimeout(r, CARRY_MS))]);
+};
+
+const ready = (id: string) => (id.startsWith("project-") ? connOn(folderOf(id)?.on) === "open" : false) || connFor(id) === "open" && Boolean(handleFor(id)?.ready());
 
 /** What a session has open beside the conversation: for the marks on its panels' buttons. */
 view<{ id: string }>("panels", ({ id }) => {
@@ -29,8 +46,15 @@ view<{ id: string }>("panels", ({ id }) => {
 view<{ id: string }>("browser", ({ id }) => {
     setBrowserShown(id, true);
     onCleanup(() => setBrowserShown(id, false));
-    createEffect(on(() => ready(id), (r) => r && void loadBrowserState(id).catch(() => undefined)));
+    createEffect(on(() => ready(id), (r) => {
+        const f = folderOf(id);
+        if (!r) return;
+        // A folder's browser ends with the connection it was opened over.
+        if (f) f.link.call("browser.state", { id }).then((s) => adoptBrowserState(id, s), () => setLost(id));
+        else void loadBrowserState(id).catch(() => undefined);
+    }));
     return () => {
+        if (lost() === id) return { gone: true };
         const s = browserState(id);
         const t = currentTab(s);
         return {
@@ -64,27 +88,33 @@ view<{ id: string }>("simulator", ({ id }) => {
 });
 
 act({
+    async "browser.folder"() {
+        const [cwd, on_] = [app.homeCwd!, homeOn()!];
+        const link = rpcFor(undefined);
+        folder = { id: (await link.call("projects.browser", { cwd })).id, cwd, on: on_, link };
+        return { id: folder.id };
+    },
     /** Where the pictures of a session's browser or simulator come from, and what to open that with. */
     async stream(p) {
-        const m = machineOfKey(app.sessions.find((s) => s.id === p.id)?.machine ?? app.archived.find((s) => s.id === p.id)?.machine);
+        const m = machineAt(p.id);
         if (!m) throw new Error("That machine was removed.");
         const r = await ask<{ port: number; token: string }>("connect", { id: m.id, relay: m.relay });
         return { url: `ws://127.0.0.1:${r.port}/browser-stream`, protocols: ["cavvy.v1", `auth.${r.token}`, `window.${windowKey()}`] };
     },
     async "browser.do"(p) {
         try {
-            adoptBrowserState(p.id, await rpc.call("browser.command", { id: p.id, command: p.command, ...(p.url !== undefined && { url: p.url }), ...(p.tab !== undefined && { tab: p.tab }) }));
+            adoptBrowserState(p.id, await at(p.id).call("browser.command", { id: p.id, command: p.command, ...(p.url !== undefined && { url: p.url }), ...(p.tab !== undefined && { tab: p.tab }) }));
         } catch (e) {
             reportError(e);
         }
     },
-    "browser.answer": (p) => rpc.call("browser.dialog", { id: p.id, accept: p.accept, text: p.text, tab: p.tab }).catch(reportError),
-    "browser.pick": (p) => rpc.call("browser.choose", { id: p.id, index: p.index, tab: p.tab, list: p.list }).catch(reportError),
-    "browser.find": (p) => rpc.call("browser.find", { id: p.id, query: p.query, step: p.step, tab: p.tab }),
+    "browser.answer": (p) => at(p.id).call("browser.dialog", { id: p.id, accept: p.accept, text: p.text, tab: p.tab }).catch(reportError),
+    "browser.pick": (p) => at(p.id).call("browser.choose", { id: p.id, index: p.index, tab: p.tab, list: p.list }).catch(reportError),
+    "browser.find": (p) => at(p.id).call("browser.find", { id: p.id, query: p.query, step: p.step, tab: p.tab }),
     /** On the phone itself: a page only that machine reaches comes over the connection, on a port here. */
     async "browser.outside"(p) {
         const u = new URL(p.url);
-        const m = machineOfKey(app.sessions.find((s) => s.id === p.id)?.machine ?? app.archived.find((s) => s.id === p.id)?.machine);
+        const m = machineAt(p.id);
         if (m && /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0|.+\.localhost)$/.test(u.hostname) && u.protocol === "http:") {
             const port = await ask<number>("forward", { id: m.id, relay: m.relay, port: Number(u.port) || 80 });
             return openExternal(`http://localhost:${port}${u.pathname}${u.search}${u.hash}`);
