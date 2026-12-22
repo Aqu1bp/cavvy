@@ -12,7 +12,7 @@ import UserNotifications
         Store.shared.lives[id] = .init(live: self)
         Store.engine.tell("open", [id, name, jsonText(params)])
     }
-    deinit { Store.engine.tell("close", [id]) }
+    deinit { let id = id; Store.engine.tell("close", [id]); Task { @MainActor in Store.shared.lives[id] = nil } }
 }
 
 /// Draws from a view: `content` is given what it says, empty until it has said something.
@@ -139,7 +139,7 @@ struct Asked: Identifiable, Equatable {
         Task {
             let r = await run(d[0].str, p)
             if let id = r["open"].string { show(id) }
-            else if r["home"].bool { clear(); self.nav.path = [.new] }
+            else if r["home"].bool { home() }
             else if let n = r["close"].int { nav.back(n) }
             else if closes { nav.back() }
         }
@@ -157,6 +157,9 @@ struct Asked: Identifiable, Equatable {
 
     /// To a session, from anywhere: nothing's over it.
     func show(_ id: String) { clear(); if nav.path != [.session(id)] { nav.path = [.session(id)] } }
+    /// To a new session where the core put it: on that machine, in that folder.
+    func home() { clear(); placed = true; nav.path = [.new] }
+    @ObservationIgnored var placed = false
     func enter(_ id: String) { act("activate", ["id": id]) }
     private func clear() { for s in sheets { away(s) } }
     /// The core went to a session itself: a fork, a new session's first message, a suggestion opened.

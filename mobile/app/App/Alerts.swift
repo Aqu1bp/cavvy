@@ -29,8 +29,11 @@ import UserNotifications
     /// Allow or deny, from the Lock Screen: that request, or none.
     static func answer(_ session: String, _ ask: String, _ allow: Bool) async {
         let st = Store.shared
-        for _ in 0..<80 where st.row(session).off.exists || !st.row(session).exists { try? await Task.sleep(for: .seconds(0.25)) }
-        await st.run("respond", ["id": session, "it": ask, "response": ["kind": "permission", "choice": allow ? "yes" : "no"]])
+        // Its machine has to be there: a list from before the app was started knows nothing of that.
+        func there() -> Bool { let r = st.row(session); return !st.standing && r.exists && !r.off.exists && st.machines.contains { $0["key"].str == r.machine.str && $0.up.bool } }
+        for _ in 0..<80 where !there() { try? await Task.sleep(for: .seconds(0.25)) }
+        let ok = there() ? await st.run("respond", ["id": session, "it": ask, "response": ["kind": "permission", "choice": allow ? "yes" : "no"]]).bool : false
+        if !ok { await say(id: session, title: st.row(session).title.str, body: "Your answer didn't reach it. Open Cavvy to answer.", session: session) }
         try? await Task.sleep(for: .seconds(1.5))
     }
 
@@ -38,22 +41,23 @@ import UserNotifications
 
     private static let key = "said"
     private static func mark(_ r: J) -> String { "\(r.status.str)\(Int(r.at.double ?? 0))" }
-    private static func remember(_ session: String) { var s = said; s[session] = mark(Store.shared.row(session)); said = s }
+    /// One that can't be reached is as it was last heard to be.
+    private static func marks() -> [String: String] { let was = said; return Dictionary(Store.shared.rows.map { r in (r.id.str, r.status.str == "away" ? was[r.id.str] ?? mark(r) : mark(r)) }, uniquingKeysWith: { a, _ in a }) }
+    private static func remember(_ session: String) { let r = Store.shared.row(session); if r.status.str != "away" { var s = said; s[session] = mark(r); said = s } }
     private static var said: [String: String] {
         get { UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:] }
         set { UserDefaults.standard.set(newValue, forKey: key) }
     }
     /// All of it has been seen: the app is on screen.
-    static func seen() { said = Dictionary(Store.shared.rows.map { ($0.id.str, mark($0)) }, uniquingKeysWith: { a, _ in a }) }
+    static func seen() { said = marks() }
     /// What needs you or has finished since.
     static func news() async {
-        let was = said
-        for r in Store.shared.rows where was[r.id.str] != mark(r) {
+        let was = said, now = marks(), quiet = Store.shared.sessions.v.quiet.bool
+        for r in Store.shared.rows where !quiet && r.status.str != "away" && was[r.id.str] != now[r.id.str] {
             if r.status.str == "needs" { await say(id: r.id.str, title: r.title.str, body: r.ask.str, session: r.id.str) }
             else if r.fresh.bool { await say(id: r.id.str, title: r.title.str, body: r.status.str == "failed" ? "Stopped with an error" : "Finished", session: r.id.str) }
         }
-        let said = Dictionary(Store.shared.rows.map { ($0.id.str, mark($0)) }, uniquingKeysWith: { a, _ in a })
-        self.said = said
+        said = now
     }
 
     private final class Desk: NSObject, UNUserNotificationCenterDelegate {
@@ -71,16 +75,21 @@ import UserNotifications
     static func start() {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: .main) { t in MainActor.assumeIsolated {
             ask()
-            let work = Task { await look(); t.setTaskCompleted(success: true) }
-            t.expirationHandler = { work.cancel(); t.setTaskCompleted(success: false) }
+            // Said to be over once: the time running out and the work ending can come together.
+            var over = false
+            let end = { (ok: Bool) in if !over { over = true; t.setTaskCompleted(success: ok) } }
+            let work = Task { await look(); end(!Task.isCancelled) }
+            t.expirationHandler = { MainActor.assumeIsolated { work.cancel(); end(false) } }
         } }
     }
     static func ask() { let r = BGAppRefreshTaskRequest(identifier: id); r.earliestBeginDate = .now + 15 * 60; try? BGTaskScheduler.shared.submit(r) }
     /// A moment for every machine to answer, then what's new.
     static func look() async {
         let st = Store.shared
-        Store.engine.tell("wake")
-        for _ in 0..<60 { if Task.isCancelled { return }; if !st.standing, st.sessions.v.loaded.bool, st.machines.allSatisfy({ $0.up.bool || $0.note.str == "Offline" }) { break }; try? await Task.sleep(for: .seconds(0.3)) }
+        await Store.link.reopen(); await Store.link.networkChanged()
+        await st.run("look")
+        for _ in 0..<10 where st.standing { try? await Task.sleep(for: .seconds(0.3)) }
+        if Task.isCancelled { return }
         await Alerts.news()
         Island.sync()
     }

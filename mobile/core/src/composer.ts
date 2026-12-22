@@ -10,10 +10,12 @@ import { createComposerDraft } from "../../../gui/src/lib/composer-draft";
 import { composerStorage } from "../../../gui/src/lib/drafts";
 import { splitComments, withComments } from "../../../gui/src/lib/review-comments";
 import { respond, send } from "../../../gui/src/state/actions";
-import { app, connFor, handleFor, homeDraftKey, modelsFor, rpc, rpcFor, showSending, toast, wasDeleted } from "../../../gui/src/state/app";
+import { app, connFor, handleFor, homeDraftKey, homeOn, homeSettings, machineOf, machinesInside, modelsFor, rpc, rpcFor, showSending, toast, wasDeleted } from "../../../gui/src/state/app";
 import { aroundOf, reviewComments } from "../../../gui/src/state/review-comments";
 
 const HOME = "home";
+/** What was sent and not yet answered for: a phone can end the app at any moment, and it would be nowhere. */
+const SENT = "phone.sent.";
 /** A card's answer is a draft of its own: an unfinished message waits under it. */
 const CARD = "#card:";
 
@@ -81,10 +83,28 @@ function makeBox(session: string | undefined) {
             if (back.text || files.length) draft.edit(base(), (now) => ({ text: back.text ? withDraft(now.text, back.text, d.after) : now.text, attachments: [...now.attachments, ...files] }));
             setRev((n) => n + 1);
         });
+        // Sent as the app ended, and the machine never had it: back in the box.
+        if (session) createEffect(() => {
+            const h = handleFor(session);
+            if (!h?.ready() || showing.has(session)) return;
+            const kept = localStorage.getItem(SENT + session);
+            if (kept === null) return;
+            localStorage.removeItem(SENT + session);
+            const { text, after } = JSON.parse(kept) as { text: string; after?: string };
+            const turns = untrack(() => h.view.turns);
+            const since = turns.slice(turns.findIndex((t) => t.id === after) + 1);
+            if (since.some((t) => t.prompt?.text.trim() === text.trim()) || untrack(() => h.view.state.queued)?.some((q) => q.trim() === text.trim())) return;
+            draft.edit(base(), (now) => ({ ...now, text: now.text.trim() ? withDraft(now.text, text, false) : text }));
+            setRev((n) => n + 1);
+            toast("Not sent: back in the box", "warn");
+        });
         const setText = (t: string) => (draft.setText(t), setRev((n) => n + 1));
         return { session, state, card, base, draft, rev, setRev, sending, setSending, picked, setPicked, setText };
     });
 }
+
+/** Sessions with a message on its way that's shown as sent. */
+const showing = new Set<string>();
 
 export function boxFor(session: string | undefined): Box {
     const k = session ?? HOME;
@@ -96,10 +116,12 @@ export function boxFor(session: string | undefined): Box {
 const readsImages = (b: Box) => modelOfBox(b)?.supportsImages !== false;
 const readsPdf = (b: Box) => modelOfBox(b)?.supportsPdf !== false;
 function modelOfBox(b: Box) {
-    return b.state()?.model ?? modelsFor(b.session).flatMap((g) => g.models).find((m) => m.ref === app.settings.model);
+    return b.state()?.model ?? modelsFor(b.session).flatMap((g) => g.models).find((m) => m.ref === settingsOf(b.session).model);
 }
+/** A machine's own settings: the phone has none for a session. */
+const settingsOf = (session: string | undefined) => (session ? machinesInside.machineSettings[machineOf(session) ?? ""] : homeSettings()) ?? app.settings;
 /** A message sent now, while a turn runs: joins it, or waits its turn. */
-export const followUp = (b: Box, opposite = false) => followUpFor(app.settings.followUpBehavior, opposite, b.state()?.model?.steers !== false);
+export const followUp = (b: Box, opposite = false) => followUpFor(settingsOf(b.session).followUpBehavior, opposite, b.state()?.model?.steers !== false);
 
 /** What Swift draws of the box. */
 export function boxView(session: string | undefined) {
@@ -121,14 +143,21 @@ export function boxView(session: string | undefined) {
     };
 }
 
-export const typed = (session: string | undefined, text: string) => boxFor(session).draft.setText(text);
+/** `ask`: the card it was typed for ("" for none), where another has come up since: it stays that one's. */
+export function typed(session: string | undefined, text: string, ask?: string) {
+    const b = boxFor(session);
+    if (ask === undefined || ask === (b.card()?.id ?? "")) return b.draft.setText(text);
+    b.draft.edit(ask ? `${b.base()}${CARD}${ask}` : b.base(), (d) => ({ ...d, text }));
+}
 
 /** What a picture's chip shows, as base64: made where it was picked. */
 const thumbs = new WeakMap<Attachment, string>();
 
-export async function attach(session: string | undefined, f: { name: string; type: string; data: string; thumb?: string }) {
+/** `size` alone, with no data: one too large to read, for what's said of it. */
+export async function attach(session: string | undefined, f: { name: string; type: string; data?: string; size?: number; thumb?: string }) {
     const { draft } = boxFor(session);
-    const file = new File([fromBase64(f.data) as BlobPart], f.name, { type: f.type });
+    const file = new File(f.data ? [fromBase64(f.data) as BlobPart] : [], f.name, { type: f.type });
+    if (f.data === undefined) Object.defineProperty(file, "size", { value: f.size });
     const a = await readAttachment(file, draft.attachments());
     if (f.thumb && a.kind === "image") thumbs.set(a, f.thumb);
     draft.setAttachments((l) => [...l, a]);
@@ -184,9 +213,11 @@ function answer(b: Box, it: Interaction, text: string, files: Attachment[]): Pro
 export const asides = new Set<string>();
 
 export type Sent = "sent" | "kept" | "command";
-/** Sends what's in the box: to the card up, else the session (or a new one from Home). */
-export async function submit(session: string | undefined, o: { text?: string; opposite?: boolean } = {}): Promise<{ how: Sent; id?: string }> {
+/** Sends what's in the box: to the card up (`ask`, the one on screen), else the session (or a new one from Home). */
+export async function submit(session: string | undefined, o: { text?: string; opposite?: boolean; ask?: string } = {}): Promise<{ how: Sent; id?: string; home?: true }> {
     const b = boxFor(session);
+    // Answered elsewhere as it was written, or one came up: what was written was for what was on screen.
+    if (o.ask !== undefined && o.ask !== (b.card()?.id ?? "")) return typed(session, o.text ?? "", o.ask), toast(o.ask ? "Already answered" : "Not sent: it has a question first"), { how: "kept" };
     if (o.text !== undefined && o.text !== b.draft.text()) b.draft.setText(o.text);
     if (connFor(session) !== "open") return toast("Not sent: not connected"), { how: "kept" };
     const it = b.state()?.interactions[0];
@@ -205,11 +236,16 @@ export async function submit(session: string | undefined, o: { text?: string; op
         b.draft.clearSent(at, keep);
         // A new session's box stays here as it's sent, and Home may have been elsewhere meanwhile: its draft was read
         // back, so it isn't the one captured, though it's still what was sent.
-        if (!session) b.draft.edit(at.key, (d) => (d.text === text ? { text: "", attachments: keep ? d.attachments : [] } : d));
+        if (!session) b.draft.edit(at.key, (d) => (d.text === text ? { text: "", attachments: keep ? d.attachments : d.attachments.filter((a) => !attachments.includes(a)) } : d));
         b.setRev((n) => n + 1);
     };
     const quick = !card && session && !busy && !attachments.length && !comments.length && !/^\s*[/!]/.test(message) ? showSending(session, message) : undefined;
-    if (quick) clear();
+    if (quick) {
+        const turns = b.session ? handleFor(b.session)!.view.turns : [];
+        localStorage.setItem(SENT + session, JSON.stringify({ text: message, after: turns.filter((t) => !t.id.startsWith("sending-")).at(-1)?.id }));
+        showing.add(session!);
+        clear();
+    }
     let made: string | undefined;
     try {
         const ok = card
@@ -217,7 +253,8 @@ export async function submit(session: string | undefined, o: { text?: string; op
             : await send(message, attachments, {
                   followUp: busy ? followUp(b, o.opposite) : undefined,
                   sent: () => clear(),
-                  ...(session && asides.has(session) ? { to: { id: session }, literal: true } : {}),
+                  // This one, wherever the window has gone: it's the one on screen.
+                  ...(session ? { to: { id: session }, literal: asides.has(session) || undefined } : {}),
                   accepted: (id) => {
                       made = id;
                       if (!wasDeleted(id) && text.trim()) composerStorage.remember(id, text);
@@ -226,11 +263,14 @@ export async function submit(session: string | undefined, o: { text?: string; op
               });
         if (quick) {
             quick(Boolean(ok));
+            localStorage.removeItem(SENT + session);
             if (!ok) b.draft.putBack(at), b.setRev((n) => n + 1);
         } else if (ok) clear(ok === "command");
         if (ok && card) b.setPicked([]);
-        return { how: ok === "command" ? "command" : ok ? "sent" : "kept", id: made };
+        // /new, /clear: the window went to a new session's screen.
+        return { how: ok === "command" ? "command" : ok ? "sent" : "kept", id: made, home: (ok === "command" && session !== undefined && app.activeId === undefined) || undefined };
     } finally {
+        showing.delete(session ?? "");
         b.setSending(false);
     }
 }
@@ -240,7 +280,7 @@ export async function submit(session: string | undefined, o: { text?: string; op
 const known = new Map<string, { at: number; list: CommandInfo[] }>();
 async function commandsOf(session: string | undefined, cwd: string): Promise<CommandInfo[]> {
     const provider = handleFor(session)?.view.state.model?.provider;
-    const key = `${session ?? ""}\0${cwd}\0${provider}`;
+    const key = `${session ?? homeOn() ?? ""}\0${cwd}\0${provider}`;
     const had = known.get(key);
     if (had && Date.now() - had.at < 60_000) return had.list;
     const list = await rpcFor(session).call("commands.list", { cwd, provider });

@@ -9,6 +9,7 @@ import { wakeTime } from "../../../../gui/src/lib/format";
 import { snoozeChoices } from "../../../../gui/src/lib/snooze";
 import { app, connFor, connOn, isUnread, problemFor } from "../../../../gui/src/state/app";
 import { machineList, machineOfKey, onMachines, overviewOf, waitingOn } from "../hub";
+import { prefs } from "../../../../gui/src/state/prefs";
 import { view } from "../view";
 
 const [rev, setRev] = createSignal(0);
@@ -76,7 +77,7 @@ view("sessions", () => () => {
     const shown = ordered.filter((s) => !s.settled && !isSnoozed(s));
     const rows = shown.map((s) => ({ ...sessionRow(s), day: dayOf(s, now) })).sort((a, b) => rank(a) - rank(b) || (rank(a) === 2 ? DAYS.indexOf(a.day) - DAYS.indexOf(b.day) : 0));
     return {
-        conn: app.conn, loaded: app.sessionsLoaded, early: early() || undefined, machines: machineRows(), rows,
+        conn: app.conn, loaded: app.sessionsLoaded, early: early() || undefined, quiet: !prefs.notifications || undefined, machines: machineRows(), rows,
         settled: ordered.filter((s) => s.settled && !isSnoozed(s)).map(sessionRow), snoozed: ordered.filter(isSnoozed).map(sessionRow), archived: app.archived.length,
     };
 });

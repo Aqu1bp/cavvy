@@ -5,7 +5,7 @@
 
 import type { ConnectResult, GuiSettings, HelloResult, MachineCardInfo, MachineOverview, ServerEvent, SessionSearchResult, UsageDays, UsageSummary } from "@shared/protocol";
 import { searchServers, trashOnServers, withServers } from "../../../src/server/far-search";
-import { machineSummary, withMachines, type Said } from "../../../src/server/usage-machines";
+import { machineSummary, withMachines } from "../../../src/server/usage-machines";
 import { relayedCall } from "../../../src/servers/relay";
 import { MachineWatch } from "../../../src/servers/watch";
 import { ask, AskError, own } from "./shims";
@@ -20,8 +20,12 @@ export interface Machine {
     id: string;
     relay?: string;
     platform: string;
+    /** What it calls itself, or the one that brought it calls it: the user may have named it otherwise here. */
+    as?: string;
     /** The machine that brought it (its id): it goes when that one no longer has it. */
     via?: string;
+    /** Others that brought it too: it stays while one of them has it. */
+    also?: string[];
     /** It said this phone isn't let in any more. */
     removed?: true;
     /** Its own Mac says its Cavvy is from before phones. */
@@ -30,6 +34,8 @@ export interface Machine {
 
 const KEY = "phone.machines";
 const SETTINGS = "phone.settings";
+/** Servers the user removed here, by id, with the machine that keeps bringing them: they come back by pairing with it again. */
+const DECLINED = "phone.declined";
 
 const read = <T>(key: string, none: T): T => {
     try {
@@ -45,6 +51,10 @@ const listeners = new Set<() => void>();
 /** The connected windows (there's one), and the number each change to a list carries. */
 const windows = new Set<(ev: ServerEvent) => void>();
 let seq = 0;
+/** What else is kept under a machine's key (a new session's draft), to go with it: the key may be another's next. */
+export const forgets = new Set<(key: string) => void>();
+let declined: Record<string, string> = read(DECLINED, {});
+const decline = (next: typeof declined) => localStorage.setItem(DECLINED, JSON.stringify((declined = next)));
 
 export const machineList = () => machines;
 export const machineOfKey = (key: string | undefined) => machines.find((m) => m.key === key);
@@ -75,24 +85,31 @@ function keyFor(card: MachineCardInfo): string {
 
 /** A machine that lets this phone in: added, or known already and where it is now. */
 export function addMachine(card: MachineCardInfo, via?: string): Machine {
+    // Paired with: it's wanted here, and so is what it brings.
+    if (!via) decline(Object.fromEntries(Object.entries(declined).filter(([id, by]) => id !== card.id && by !== card.id)));
     const had = machines.find((m) => m.id === card.id);
     if (had) {
-        const now: Machine = { ...had, name: via && !had.via ? had.name : card.name, ...(card.relay ? { relay: card.relay } : {}), platform: card.platform, removed: undefined, old: undefined };
+        // Named by who brings it, or itself, until the user names it.
+        const named = had.name !== (had.as ?? had.name) || (via && via !== had.via);
+        const now: Machine = { ...had, ...(named ? {} : { name: card.name }), ...(via && via !== had.via ? {} : { as: card.name }), ...(via && had.via && via !== had.via && !had.also?.includes(via) ? { also: [...(had.also ?? []), via] } : {}), ...(card.relay ? { relay: card.relay } : {}), platform: card.platform, removed: undefined, old: undefined, ...(via ? {} : { via: undefined, also: undefined }) };
         if (JSON.stringify(now) !== JSON.stringify(had)) keep(machines.map((m) => (m === had ? now : m)));
         watch(now);
         watches.get(now.key)?.poke();
         return now;
     }
-    const made: Machine = { key: keyFor(card), name: card.name, id: card.id, ...(card.relay ? { relay: card.relay } : {}), platform: card.platform, ...(via ? { via } : {}) };
+    const made: Machine = { key: keyFor(card), name: card.name, as: card.name, id: card.id, ...(card.relay ? { relay: card.relay } : {}), platform: card.platform, ...(via ? { via } : {}) };
     keep([...machines, made]);
     watch(made);
     changedCount();
     return made;
 }
 
-export function removeMachine(key: string) {
+/** `mine`: the user removed it. */
+export function removeMachine(key: string, mine = false) {
     const m = machineOfKey(key);
     if (!m) return;
+    if (mine && m.via) decline({ ...declined, [m.id]: m.via });
+    for (const fn of forgets) fn(key);
     const w = watches.get(key);
     w?.stop();
     w?.forget();
@@ -105,8 +122,16 @@ export function removeMachine(key: string) {
     keep(machines.filter((x) => x !== m));
     say(numbered({ type: "servers.overview", machine: { name: key, state: "removed", sessions: [] } }));
     void ask("disconnect", { id: m.id }).catch(() => undefined);
-    for (const x of machines.filter((x) => x.via === m.id)) removeMachine(x.key);
+    for (const x of machines.filter((x) => x.via === m.id || x.also?.includes(m.id))) noLonger(x, m.id);
     changedCount();
+}
+/** `via` doesn't bring `m` any more: it goes, unless another does. */
+function noLonger(m: Machine, via: string) {
+    const also = (m.also ?? []).filter((id) => id !== via);
+    if (m.via !== via) return keep(machines.map((x) => (x === m ? { ...m, also } : x)));
+    const next = also.shift();
+    if (next === undefined) return removeMachine(m.key);
+    keep(machines.map((x) => (x === m ? { ...m, via: next, also, as: undefined } : x)));
 }
 const changedCount = () => say({ type: "servers.changed", count: Math.max(1, machines.length) });
 
@@ -134,9 +159,10 @@ async function connect(key: string): Promise<ConnectResult> {
 /** What a machine brings: the user's servers it introduces this phone to, and which of those it brought it no longer has. */
 async function introductions(from: Machine) {
     const r = await ask<{ machines: MachineCardInfo[]; names: string[]; waiting: { name: string; why: "away" | "old" }[] }>("machines", { id: from.id });
-    for (const c of r.machines) addMachine(c, from.id);
-    const gone = machines.filter((m) => m.via === from.id && !r.names.includes(m.name) && !r.machines.some((c) => c.id === m.id));
-    for (const m of gone) removeMachine(m.key);
+    for (const c of r.machines) if (!declined[c.id]) addMachine(c, from.id);
+    // By what that machine calls it, not what it's been named here. One that isn't answering it is only named.
+    const has = (m: Machine) => r.names.includes(m.as ?? m.name) || r.machines.some((c) => c.id === m.id);
+    for (const m of machines.filter((m) => m.via === from.id && !has(m))) noLonger(m, from.id);
     waitingOn.set(from.id, r.waiting);
     askLater(from, r.waiting.some((w) => w.why === "away"));
     for (const fn of listeners) fn();
@@ -194,22 +220,36 @@ function watch(m: Machine) {
 /** The app came back to the front: connections iOS dropped meanwhile are made again now. */
 export function wake() {
     for (const w of watches.values()) w.poke();
-    for (const m of machines) if (waitingOn.get(m.id)?.length && overviewOf(m.key) === "connected") void askAgain(m);
+    // One added on the Mac since is there too.
+    for (const m of machines) if (!m.via && overviewOf(m.key) === "connected") void askAgain(m);
+}
+
+/** Every machine that can be reached has said how things are now, or `ms` is over: what was known of one may be from before the phone slept. */
+export async function heard(ms: number) {
+    wake();
+    const end = Date.now() + ms;
+    await Promise.all(machines.filter((m) => !m.removed && !m.old).map(async (m) => {
+        while (Date.now() < end) {
+            const asked = Date.now();
+            await watches.get(m.key)?.ask("peers.list", {}, 3000).catch(() => undefined);
+            // Answered, be it by refusing: all it said before that has come.
+            if (overviewOf(m.key) === "connected" && Date.now() - asked < 3000) return;
+            await new Promise((r) => setTimeout(r, 250));
+        }
+    }));
 }
 
 const connected = () => new Map([...watches].filter(([, w]) => w.overview().state === "connected"));
 
-/**
- * Usage across the machines. A Mac adds up its own servers': those it brought, and answered for, aren't asked again.
- */
+/** Usage across the machines: each asked for its own alone, as a Mac would add its servers' in. */
 async function usage(days: UsageDays, p: Record<string, unknown>): Promise<UsageSummary> {
     const up = connected();
     const said = await Promise.all(
-        [...up].filter(([k]) => !machineOfKey(k)?.via || !up.has(machines.find((m) => m.id === machineOfKey(k)!.via)?.key ?? "")).map(async ([name, w]): Promise<[string, Said | undefined]> => [name, machineSummary(await w.ask("usage.summary", { ...p, days, first: undefined }, 60_000).catch(() => undefined), days)]),
+        machines.map(async (m) => ({ name: m.name, summary: machineSummary(await up.get(m.key)?.ask("usage.summary", { ...p, days, first: undefined, alone: true }, 60_000).catch(() => undefined), days) })),
     );
-    const [first, ...rest] = said.filter((x): x is [string, Said] => x[1] !== undefined);
+    const first = said.find((x) => x.summary);
     if (!first) throw new Error(machines.length ? "None of your machines answered." : "Connect a machine first.");
-    return rest.length ? withMachines(first[1], rest.map(([name, summary]) => ({ name: machineOfKey(name)?.name ?? name, summary }))) : first[1];
+    return withMachines(first.summary!, said.filter((x) => x !== first));
 }
 
 async function handle(method: string, p: Record<string, unknown>): Promise<unknown> {

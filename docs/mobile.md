@@ -16,7 +16,7 @@ A machine that can't be reached says **Offline**, and its sessions stay listed a
 
 Anything you can at that machine: it runs commands as you. So only add a phone that's yours and has a passcode. Its key is in its Keychain and never leaves it.
 
-**Settings → Phone → Remove** cuts a phone off at once, on the Mac and on the servers that Mac told about it. A server another of your computers told as well keeps it until it's removed there too.
+**Settings → Phone → Remove** cuts a phone off at once, on the Mac and on the servers that Mac told about it. On a server it's out for every computer that told that server about it.
 
 - A server that can't be reached as you remove a phone still lets it in until that Mac next connects to it. If you took the server out of Cavvy before that, add it again under the same name: the phone is then removed as it connects.
 - When the Mac is signed out of a server and the server can't save its list of phones, `cavvy servers` says so and the app doesn't.

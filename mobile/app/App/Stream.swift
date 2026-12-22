@@ -11,14 +11,23 @@ import SwiftUI
     private var socket: URLSessionWebSocketTask?
     private var n = 0
     private var on = false
-    private var waiting: (Data, CGSize)?
+    private struct Shot { let tab: Int?, data: Data, size: CGSize }
+    private var waiting: Shot?
+    /// The latest of a tab that isn't on screen.
+    private var other: Shot?
+    /// The tab whose pictures are drawn.
+    private(set) var tab: Int?
+    func show(_ t: Int?) {
+        tab = t
+        if let o = other, o.tab == t { other = nil; waiting = o; decode() }
+    }
     private var decoding = false
     private static let web = URLSession(configuration: { let c = URLSessionConfiguration.ephemeral; c.connectionProxyDictionary = [:]; return c }())
     private nonisolated static let work = DispatchQueue(label: "cavvy.pictures", qos: .userInteractive)
     init(session: String) { self.session = session }
 
     func start() { if !on { on = true; Task { await open() } } }
-    func stop() { on = false; socket?.cancel(with: .goingAway, reason: nil); socket = nil; waiting = nil }
+    func stop() { on = false; socket?.cancel(with: .goingAway, reason: nil); socket = nil; waiting = nil; other = nil }
     private func open() async {
         guard on, socket == nil else { return }
         guard let r = try? await Store.engine.call("stream", ["id": session]), let u = URL(string: r.url.str) else { return again() }
@@ -54,15 +63,19 @@ import SwiftUI
         let n = d.prefix(4).reduce(0) { $0 << 8 | Int($1) }
         guard n > 0, n < 65_536, d.count > 4 + n, let h = try? JSONSerialization.jsonObject(with: d.subdata(in: 4..<(4 + n))) as? [String: Any], let f = h["frameId"] as? String else { return }
         say((h["simulator"] as? Bool) == true ? "simulator.ack" : "browser.ack", ["frameId": f])
-        waiting = (d.subdata(in: (4 + n)..<d.count), CGSize(width: (h["width"] as? Double) ?? 0, height: (h["height"] as? Double) ?? 0))
+        let shot = Shot(tab: h["tab"] as? Int, data: d.subdata(in: (4 + n)..<d.count), size: CGSize(width: (h["width"] as? Double) ?? 0, height: (h["height"] as? Double) ?? 0))
+        // Another tab's: drawn if that's the one shown next, as one that stands still may send no more.
+        if let tab, let of = shot.tab, of != tab { other = shot; return }
+        waiting = shot
         decode()
     }
     private func decode() {
-        guard !decoding, let (d, s) = waiting else { return }
+        guard !decoding, let shot = waiting else { return }
+        let d = shot.data, s = shot.size
         waiting = nil; decoding = true
         Self.work.async {
             let im = CGImageSourceCreateWithData(d as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) }
-            DispatchQueue.main.async { [self] in decoding = false; if let im, on { size = s; drew(im, s) }; decode() }
+            DispatchQueue.main.async { [self] in decoding = false; if let im, on, shot.tab == nil || tab == nil || shot.tab == tab { size = s; drew(im, s) }; decode() }
         }
     }
 }
@@ -75,7 +88,7 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
     /// The page's size in its own points, or the device's in pixels.
     private var shown = CGSize.zero
     private var at = CGRect.zero
-    var tab: Int?
+    var tab: Int? { didSet { if tab != oldValue { let was = oldValue != nil; if was { clear() }; pictures.show(tab) } } }
     var wide = false { didSet { if wide != oldValue { zoom = 1; shift = .zero; watch() } } }
     var corner: CGFloat = 0
     var typing: (Bool) -> Void = { _ in }
@@ -127,9 +140,10 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
 
     // MARK: A page's: a tap clicks, a finger scrolls, one held drags, two look closer.
 
-    private func point(_ p: CGPoint) -> [String: Any]? {
+    private func point(_ p: CGPoint, edge: Bool = false) -> [String: Any]? {
         guard at.width > 0 else { return nil }
-        let x = (p.x - at.minX) / at.width * shown.width, y = (p.y - at.minY) / at.height * shown.height
+        var x = (p.x - at.minX) / at.width * shown.width, y = (p.y - at.minY) / at.height * shown.height
+        if edge { x = min(max(x, 0), shown.width); y = min(max(y, 0), shown.height) }
         return x >= 0 && y >= 0 && x <= shown.width && y <= shown.height ? ["x": Double(x), "y": Double(y)] : nil
     }
     private func input(_ i: [String: Any]) { pictures.say(kind == .page ? "browser.input" : "simulator.input", (tab.map { ["tab": $0, "input": i] } ?? ["input": i])) }
@@ -154,8 +168,11 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
         let t: UIKeyboardType = switch k { case "email": .emailAddress; case "url": .URL; case "tel": .phonePad; case "number", "decimal": .decimalPad; case "numeric": .numberPad; default: .default }
         if t != keyboardType { keyboardType = t; if isFirstResponder { reloadInputViews() } }
     }
+    private var dragging = false
     @objc private func pressed(_ g: UILongPressGestureRecognizer) {
-        guard let p = point(g.location(in: self)) else { return }
+        // Let go of beside the picture, it's let go of at its edge.
+        guard g.state == .began || dragging, let p = point(g.location(in: self), edge: dragging) else { return }
+        dragging = g.state == .began || g.state == .changed
         switch g.state {
         case .began: UIImpactFeedbackGenerator(style: .medium).impactOccurred(); mouse("move", p, down: false); mouse("down", p, down: true)
         case .changed: mouse("move", p, down: true)
@@ -285,7 +302,7 @@ struct BrowserScreen: View {
                 // What was being typed in is gone with the page, or waits on what it asks.
                 .onChange(of: t.dialog.exists) { _, on in if on { _ = glass?.resignFirstResponder() } }
                 .onChange(of: t.choice.exists) { _, on in if !on { picked = nil } }
-                .onChange(of: t.id.int) { drawn = drawn && t.exists; found = J(); finding = false }
+                .onChange(of: t.id.int) { drawn = false; found = J(); finding = false }
                 .alert(host(t).map { "\($0) says" } ?? "The page says", isPresented: .init(get: { t.dialog.exists }, set: { _ in })) {
                     if t.dialog.type.str == "prompt" { TextField(t.dialog.defaultPrompt.str, text: $reply) }
                     if t.dialog.type.str != "alert" { Button("Cancel", role: .cancel) { answer(false, t) } }

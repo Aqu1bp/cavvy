@@ -16,6 +16,16 @@ describe("the core on its own", () => {
     const kept = new Map<string, string | null>();
     const asked: { op: string; params: any }[] = [];
     const logs: string[] = [];
+    const done = new Map<number, { ok: boolean; v: any }>();
+    /** What Swift says to what it's asked, by what's asked. */
+    const answers: Record<string, (p: any) => unknown> = {};
+    let calls = 0;
+    const call = async (name: string, p: object = {}) => {
+        const id = ++calls;
+        runInContext(`phone.call(${id}, ${JSON.stringify(name)}, ${JSON.stringify(JSON.stringify(p))})`, ctx);
+        for (let i = 0; i < 20 && !done.has(id); i++) await settle();
+        return done.get(id);
+    };
     let ctx: ReturnType<typeof createContext>;
     let fires: (() => void)[] = [];
     const settle = async () => {
@@ -38,8 +48,13 @@ describe("the core on its own", () => {
             store: (k: string, v: string | null) => kept.set(k, v),
             random: (n: number) => "ab".repeat(n),
             emit: (v: string, json: string) => views.set(v, JSON.parse(json)),
-            done: () => {},
-            ask: (_: number, op: string, json: string) => asked.push({ op, params: JSON.parse(json) }),
+            done: (id: number, ok: boolean, json: string) => done.set(id, { ok, v: JSON.parse(json) }),
+            ask: (n: number, op: string, json: string) => {
+                const params = JSON.parse(json);
+                asked.push({ op, params });
+                const a = answers[op]?.(params);
+                if (a !== undefined) fires.push(() => runInContext(`phone.answer(${n}, true, ${JSON.stringify(JSON.stringify(a))})`, ctx));
+            },
         };
         const mac = { key: "Mac", name: "Mac", id: "a".repeat(64), platform: "darwin" };
         ctx = createContext({ ...none, native, boot: { storage: { "phone.machines": JSON.stringify([mac]) }, name: "Phone", locale: "en-US" } });
@@ -55,6 +70,47 @@ describe("the core on its own", () => {
         expect(asked.find((a) => a.op === "connect")?.params.id).toBe("a".repeat(64));
         expect(views.get("v1")).toMatchObject({ rows: [], early: true, machines: [{ key: "Mac", kind: "mac", up: false, note: "Connecting" }] });
         expect(JSON.stringify(views.get("v2"))).toContain("Mac");
+    });
+
+    test("a server two computers brought stays while one has it, and one removed here stays away", async () => {
+        const card = (name: string, c: string) => ({ name, id: c.repeat(64), platform: c === "b" || c === "d" ? "linux" : "darwin" });
+        const names = () => views.get("v1").machines.map((m: any) => m.name);
+        const brings: Record<string, string[]> = { ["a".repeat(64)]: ["Box", "Other"], ["c".repeat(64)]: ["Box"] };
+        const of: Record<string, object> = { Box: card("Box", "b"), Other: card("Other", "d") };
+        answers.machines = (p) => ({ machines: brings[p.id]!.map((n) => of[n]), names: brings[p.id], waiting: [] });
+        answers.pair = (p) => (p.url === "studio" ? card("Studio", "c") : card("Mac", "a"));
+        await call("pair", { url: "studio" });
+        await call("machine.ask", { key: "Mac" });
+        await call("machine.ask", { key: "Studio" });
+        expect(names()).toEqual(["Mac", "Studio", "Box", "Other"]);
+        // Named here, it's still the one its Mac calls "Box", also while that Mac can't reach it.
+        await call("machine.rename", { key: "Box", name: "Mine" });
+        answers.machines = (p) => ({ machines: [], names: brings[p.id], waiting: [] });
+        await call("machine.ask", { key: "Mac" });
+        expect(names()).toEqual(["Mac", "Studio", "Mine", "Other"]);
+        await call("machine.remove", { key: "Mac" });
+        expect(names()).toEqual(["Studio", "Mine"]);
+        answers.machines = (p) => ({ machines: brings[p.id]!.map((n) => of[n]), names: brings[p.id], waiting: [] });
+        await call("machine.remove", { key: "Box" });
+        await call("machine.ask", { key: "Studio" });
+        expect(names()).toEqual(["Studio"]);
+        // Paired with again, what it brings is wanted again.
+        await call("pair", { url: "studio" });
+        await call("machine.ask", { key: "Studio" });
+        expect(names()).toEqual(["Studio", "Box"]);
+        await call("machine.remove", { key: "Studio" });
+        await call("pair", { url: "mac" });
+        expect(names()).toEqual(["Mac"]);
+    });
+
+    test("what was written for a question isn't sent to what came after it", async () => {
+        await call("typed", { text: "half a thought" });
+        // The box on screen was a card's, and it's gone: nothing is sent, and what the box had is still there.
+        expect((await call("submit", { text: "yes, the second", ask: "card-1" }))?.v).toEqual({ how: "kept" });
+        runInContext(`phone.open("v3", "box", "{}"); phone.open("v4", "toasts", "{}")`, ctx);
+        await settle();
+        expect(views.get("v3").text).toBe("half a thought");
+        expect(JSON.stringify(views.get("v4"))).toContain("Already answered");
     });
 
     test("reads UTF-8 as a browser does", () => {

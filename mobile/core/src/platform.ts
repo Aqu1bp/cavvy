@@ -53,7 +53,8 @@ export async function notify(title: string, body: string, onClick?: () => void, 
         taps.set(id, onClick);
         if (taps.size > 50) taps.delete(taps.keys().next().value!);
     }
-    await ask("notify", { id, title, body, session: opts.session }).catch(() => undefined);
+    await ask("notify", { id, title, body, // One of another machine's says which in its tag alone (OtherMachines.tsx).
+    session: opts.session ?? /^machine:.*:([^:]+)$/s.exec(opts.tag ?? "")?.[1] }).catch(() => undefined);
 }
 export const tapped = (id: string) => taps.get(id)?.();
 export function tagId(tag: string): number {

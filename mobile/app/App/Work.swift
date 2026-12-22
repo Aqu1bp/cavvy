@@ -92,7 +92,7 @@ struct AsideScreen: View {
                         .safeAreaBar(edge: .bottom) { VStack(spacing: 10) { ToastView(); first }.padding(.horizontal, 12).padding(.bottom, 6) }
                 }
             }
-            .onChange(of: v.id.string, initial: true) { _, n in if let n { if talk?.id != n { talk = Talk(n) }; asking = false } else { talk = nil } }
+            .onChange(of: v.id.string, initial: true) { _, n in if let n { if talk?.id != n { talk = Talk(n) }; asking = false; kept(n) } else { talk = nil } }
             .toolbar {
                 ToolbarItem(placement: .principal) { Text("Side chat").font(.ui(17, .semibold)).foregroundStyle(p.fg) }
                 if v.id.exists { ToolbarItem(placement: .topBarTrailing) { Menu {
@@ -108,9 +108,11 @@ struct AsideScreen: View {
             Button(action: ask) { Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)).foregroundStyle(p.inkFg).frame(width: 36, height: 36).background(p.ink, in: .circle) }.buttonStyle(.plain).disabled(empty || asking).opacity(empty ? 0.35 : 1).padding(6).accessibilityLabel("Send")
         }.glassEffect(.regular, in: .rect(cornerRadius: 26, style: .continuous))
     }
+    /// Written while it opened, or not sent: in its own box now.
+    private func kept(_ n: String) { if !text.isEmpty { store.tell("fill", ["id": n, "text": text]); text = "" } }
     private var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private func ask() {
         let q = text; asking = true; text = ""
-        Task { if !(await store.run("aside.ask", ["id": id, "text": q]).bool) { asking = false; if text.isEmpty { text = q } } }
+        Task { if !(await store.run("aside.ask", ["id": id, "text": q]).bool) { asking = false; text = text.isEmpty ? q : q + "\n" + text; if let talk { kept(talk.id) } } }
     }
 }

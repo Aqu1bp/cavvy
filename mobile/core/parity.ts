@@ -10,7 +10,7 @@ const PICTURES = "asked by Swift, on the pictures' own socket (App/Stream.swift)
 export const NOT_ON_PHONE: Record<string, string> = {
     "offers.session": LENDS, "offers.asking": LENDS, "offers.moveBrowser": LENDS,
     "sync.files": BETWEEN, "sync.apply": BETWEEN, "sync.state": BETWEEN,
-    "peers.list": BETWEEN, "peers.read": BETWEEN, "peers.send": BETWEEN, "peers.start": BETWEEN,
+    "peers.read": BETWEEN, "peers.send": BETWEEN, "peers.start": BETWEEN,
     "phones.state": PHONES, "phones.showCode": PHONES, "phones.hideCode": PHONES, "phones.remove": PHONES,
     "phones.allow": BETWEEN, "phones.leave": BETWEEN,
     "servers.copy": UNASKED, "servers.disconnect": UNASKED, "servers.stop": UNASKED,

@@ -17,6 +17,8 @@ struct Composer: View {
     @State private var text = ""
     @State private var spot: TextSelection?
     @State private var rev = -1
+    /// What the core put here: not something typed, nor a paste.
+    @State private var given: String?
     @State private var picks: [J] = []
     @State private var asked = 0
     @State private var photos: [PhotosPickerItem] = []
@@ -58,10 +60,10 @@ struct Composer: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 27, style: .continuous))
         .animation(.smooth(duration: 0.28), value: full).animation(.smooth(duration: 0.22), value: picks.count).animation(.smooth(duration: 0.22), value: box.attachments)
         .photosPicker(isPresented: $choosing, selection: $photos, maxSelectionCount: 8, matching: .images)
-        .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true) { r in for u in (try? r.get()) ?? [] { read(u) } }
-        .fullScreenCover(isPresented: $camera) { Camera { im in if let d = im.jpegData(compressionQuality: 0.85) { attach("Photo.jpg", "image/jpeg", d) } }.ignoresSafeArea() }
-        .onChange(of: photos) { _, items in guard !items.isEmpty else { return }; photos = []; Task { for i in items { if let d = try? await i.loadTransferable(type: Data.self) { photo(d) } } } }
-        .onChange(of: box.rev.int, initial: true) { _, n in if let n, n != rev { rev = n; if box.text.str != text { text = box.text.str } } }
+        .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true) { r in Task { for u in (try? r.get()) ?? [] { attach(await Picked.file(u), u.lastPathComponent) } } }
+        .fullScreenCover(isPresented: $camera) { Camera { im in Task { attach(await Picked.taken(im), "that picture") } }.ignoresSafeArea() }
+        .onChange(of: photos) { _, items in guard !items.isEmpty else { return }; photos = []; Task { for i in items { if let d = try? await i.loadTransferable(type: Data.self) { attach(await Picked.photo(d), "that picture") } else { attach(nil, "that picture") } } } }
+        .onChange(of: box.rev.int, initial: true) { _, n in if let n, n != rev { rev = n; if box.text.str != text { given = box.text.str; text = box.text.str } } }
         .onChange(of: text) { was, now in changed(was, now) }
         .onChange(of: spot) { look() }
         .onChange(of: typing) { _, on in if !on { picks = [] } }
@@ -69,14 +71,22 @@ struct Composer: View {
 
     // MARK: Typing
 
+    /// What the box is for: the card on screen, or nothing in particular.
+    private func says(_ t: String) -> [String: Any] { at.merging(["text": t, "ask": box.answering.id.str]) { a, _ in a } }
     private func changed(_ was: String, _ now: String) {
+        if now == given { given = nil; return look() }
+        given = nil
         // A paste long enough to be a file is one, if the core says so.
         if now.count - was.count > 1000 {
-            let head = was.commonPrefix(with: now), tail = String(was.dropFirst(head.count)), added = String(now.dropFirst(head.count).dropLast(tail.count))
-            Task { if await store.run("pasted", at.merging(["text": added]) { a, _ in a }).bool { text = was } else { store.tell("typed", at.merging(["text": now]) { a, _ in a }) } }
+            let head = was.commonPrefix(with: now).count, tail = zip(was.dropFirst(head).reversed(), now.dropFirst(head).reversed()).prefix { $0 == $1 }.count
+            let added = String(now.dropFirst(head).dropLast(tail))
+            Task {
+                // What it took the place of is gone, as with any paste; what was typed since stays.
+                if await store.run("pasted", at.merging(["text": added]) { a, _ in a }).bool, let r = text.range(of: added) { text.removeSubrange(r) } else { store.tell("typed", says(text)) }
+            }
             return
         }
-        store.tell("typed", at.merging(["text": now]) { a, _ in a })
+        store.tell("typed", says(now))
         look()
     }
     private var cursor: Int {
@@ -126,28 +136,9 @@ struct Composer: View {
             if let b = box.blocked.string { Text(b).font(.ui(13.5)).foregroundStyle(p.warn).padding(.horizontal, 18) }
         }.padding(.top, 12)
     }
-    private func attach(_ name: String, _ type: String, _ d: Data) {
-        var a: [String: Any] = ["name": name, "type": type, "data": d.base64EncodedString()]
-        if type.hasPrefix("image/"), let t = Thumbs.make(d) { a["thumb"] = t }
-        store.act("attach", at.merging(a) { x, _ in x })
-    }
-    /// As a model reads it: a JPEG unless it's one already, no larger than it looks at.
-    private func photo(_ d: Data, _ name: String = "Photo") {
-        let src = CGImageSourceCreateWithData(d as CFData, nil), t = src.flatMap(CGImageSourceGetType) as String? ?? ""
-        // Where it was taken doesn't go along: one that says is drawn again.
-        let placed = src.flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }?[kCGImagePropertyGPSDictionary] != nil
-        if !placed, ["public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp"].contains(t), d.count < 4 << 20 { return attach("\(name).\(UTType(t)?.preferredFilenameExtension ?? "jpg")", UTType(t)?.preferredMIMEType ?? "image/jpeg", d) }
-        guard let im = UIImage(data: d) else { return store.act("say", ["text": "Couldn't read that picture", "level": "error"]) }
-        let k = min(1, 2400 / max(im.size.width, im.size.height)), size = CGSize(width: im.size.width * k, height: im.size.height * k), f = UIGraphicsImageRendererFormat(); f.scale = 1
-        if let j = UIGraphicsImageRenderer(size: size, format: f).image(actions: { _ in im.draw(in: .init(origin: .zero, size: size)) }).jpegData(compressionQuality: 0.85) { attach("\(name).jpg", "image/jpeg", j) }
-    }
-    private func read(_ u: URL) {
-        let ok = u.startAccessingSecurityScopedResource(); defer { if ok { u.stopAccessingSecurityScopedResource() } }
-        guard let d = try? Data(contentsOf: u) else { return store.act("say", ["text": "Couldn't read \(u.lastPathComponent)", "level": "error"]) }
-        let t = UTType(filenameExtension: u.pathExtension)
-        // A photo kept as a file is one to a model too; a drawing (SVG) is text.
-        if let t, t.conforms(to: .image), t != .svg, UIImage(data: d) != nil { return photo(d, u.deletingPathExtension().lastPathComponent) }
-        attach(u.lastPathComponent, t?.preferredMIMEType ?? "", d)
+    private func attach(_ f: Picked?, _ name: String) {
+        guard let f else { return store.act("say", ["text": "Couldn't read \(name)", "level": "error"]) }
+        store.act("attach", at.merging(f.wire) { x, _ in x })
     }
 
     // MARK: The buttons
@@ -176,9 +167,9 @@ struct Composer: View {
     private func submit(_ opposite: Bool = false) {
         let t = text
         Task {
-            let r = await store.run("submit", at.merging(["text": t, "opposite": opposite]) { a, _ in a })
+            let r = await store.run("submit", says(t).merging(["opposite": opposite]) { a, _ in a })
             if r.how.str != "kept" { sent?() }
-            if let made = r.id.string, id == nil { store.show(made) }
+            if r.home.bool { store.home() } else if let made = r.id.string, id == nil { store.show(made) }
         }
         if id != nil { typing = false }
     }
@@ -207,6 +198,40 @@ private struct Camera: UIViewControllerRepresentable {
         let p: Camera; init(_ p: Camera) { self.p = p }
         func imagePickerController(_: UIImagePickerController, didFinishPickingMediaWithInfo i: [UIImagePickerController.InfoKey: Any]) { if let im = i[.originalImage] as? UIImage { p.took(im) }; p.dismiss() }
         func imagePickerControllerDidCancel(_: UIImagePickerController) { p.dismiss() }
+    }
+}
+
+/// What was picked, read and made ready away from the main thread: a large one doesn't stop the screen.
+struct Picked: Sendable {
+    var name: String, type: String, data: String?, size: Int, thumb: String?
+    var wire: [String: Any] { (["name": name, "type": type, "size": size, "data": data, "thumb": thumb] as [String: Any?]).compactMapValues { $0 } }
+    /// More than a message takes (ATTACH_LIMITS): told by its size alone. A picture is made smaller first.
+    private static let most = 20 << 20, mostPicture = 100 << 20
+
+    private init(_ name: String, _ type: String, _ d: Data) { self.name = name; self.type = type; data = d.base64EncodedString(); size = d.count; thumb = type.hasPrefix("image/") ? Thumbs.make(d) : nil }
+    private init(_ name: String, _ type: String, size: Int) { self.name = name; self.type = type; self.size = size }
+
+    static func taken(_ im: UIImage) async -> Picked? { im.jpegData(compressionQuality: 0.85).map { .init("Photo.jpg", "image/jpeg", $0) } }
+    static func photo(_ d: Data) async -> Picked? { picture(d, "Photo") }
+    /// As a model reads it: a JPEG unless it's one already, no larger than it looks at.
+    private static func picture(_ d: Data, _ name: String) -> Picked? {
+        let src = CGImageSourceCreateWithData(d as CFData, nil), t = src.flatMap(CGImageSourceGetType) as String? ?? ""
+        // Where it was taken doesn't go along: one that says is drawn again.
+        let placed = src.flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }?[kCGImagePropertyGPSDictionary] != nil
+        if !placed, ["public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp"].contains(t), d.count < 4 << 20 { return .init("\(name).\(UTType(t)?.preferredFilenameExtension ?? "jpg")", UTType(t)?.preferredMIMEType ?? "image/jpeg", d) }
+        guard let im = UIImage(data: d) else { return nil }
+        let k = min(1, 2400 / max(im.size.width, im.size.height)), size = CGSize(width: im.size.width * k, height: im.size.height * k), f = UIGraphicsImageRendererFormat(); f.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: f).image { _ in im.draw(in: .init(origin: .zero, size: size)) }.jpegData(compressionQuality: 0.85).map { .init("\(name).jpg", "image/jpeg", $0) }
+    }
+    static func file(_ u: URL) async -> Picked? {
+        let ok = u.startAccessingSecurityScopedResource(); defer { if ok { u.stopAccessingSecurityScopedResource() } }
+        let t = UTType(filenameExtension: u.pathExtension), type = t?.preferredMIMEType ?? ""
+        // A photo kept as a file is one to a model too; a drawing (SVG) is text.
+        let drawn = t.map { $0.conforms(to: .image) && $0 != .svg } ?? false
+        if let n = try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize, n > (drawn ? mostPicture : most) { return .init(u.lastPathComponent, drawn ? "" : type, size: n) }
+        guard let d = try? Data(contentsOf: u) else { return nil }
+        if drawn, let p = picture(d, u.deletingPathExtension().lastPathComponent) { return p }
+        return .init(u.lastPathComponent, type, d)
     }
 }
 

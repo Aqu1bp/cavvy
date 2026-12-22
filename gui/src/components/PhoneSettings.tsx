@@ -92,7 +92,7 @@ export function PhoneSettings() {
                         <Show
                             when={drawn()}
                             fallback={
-                                <Show when={!asking() && (state() || failed())} fallback={<div class="phone-code" />}>
+                                <Show when={!asking() && (state() || failed())} fallback={<div class="phone-code"><span class="phone-wait">Making a code…</span></div>}>
                                     <div class="set-item">
                                         <div class="set-item-text">
                                             <span class="set-item-title" role="status">

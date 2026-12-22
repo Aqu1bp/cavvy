@@ -1,8 +1,14 @@
 // The table of what the app does, by name: Swift calls these, and so do the rows and buttons of a page (page.ts).
 
+import { getOwner, onCleanup } from "solid-js";
+
 type Params = Record<string, any>;
 export const calls: Record<string, (p: Params) => unknown> = {};
-export const act = (more: typeof calls) => void Object.assign(calls, more);
+export function act(more: typeof calls) {
+    Object.assign(calls, more);
+    // One named for what a view shows (a file, a diff) goes as the view does, and with it what that held.
+    if (getOwner()) onCleanup(() => { for (const [name, fn] of Object.entries(more)) if (name.includes(":") && calls[name] === fn) delete calls[name]; });
+}
 
 export function call(id: number, name: string, params: string) {
     const fn = calls[name];

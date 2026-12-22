@@ -1,7 +1,7 @@
 // What changed: the views the window's diff reader offers (gui/src/components/ReviewPane.tsx), the files of the one
 // picked, and each file's lines once it's opened. A file is a view of its own, so opening one sends that one.
 
-import { createEffect, createMemo, createRoot, createSignal, on, untrack } from "solid-js";
+import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from "solid-js";
 import type { DiffLine, GitFileDiff, GitPrInfo, GitScope } from "@shared/protocol";
 import { BLURB, fileTag, kindOf } from "../../../../gui/src/components/ReviewPane";
 import { expand, gaps, shapeOf } from "../../../../gui/src/lib/diff-expand";
@@ -38,7 +38,9 @@ function makeReader(h: SessionHandle) {
         const away = () => place().worktree !== undefined;
         const scope = (): ReviewScope => (away() ? place().scope : shownFor(place().scope, sessionShown(h.id)));
         const gitScope = (): GitScope => (scope() === "cavvy" ? "uncommitted" : (scope() as GitScope));
-        const [on_, setOn] = createSignal(false);
+        // Read only while one of its screens is open.
+        const [open, setOpen] = createSignal(0);
+        const on_ = () => open() > 0;
         const [git] = useGitChanges(() => (on_() ? h : ({ ...h, ready: () => false } as SessionHandle)), gitScope, () => (gitScope() === "branch" ? place().base : undefined), () => (gitScope() === "turn" ? turn() : undefined), () => place().worktree, () => (gitScope() === "commit" ? commit() : undefined), { first: true });
         // Outside a repository, what Cavvy's own edits changed is all there is.
         const plain = () => git()?.repo === false && !away();
@@ -53,9 +55,11 @@ function makeReader(h: SessionHandle) {
             asked_ = Date.now();
             rpc.call("session.gitPrState", { id: h.id }).then((r) => setPr(r.pr), () => setPr("failed"));
         }));
-        return { h, pr, place, setPlace, turn, setTurn, commit, setCommit, jump, setJump, away, scope, git, plain, files, setOn, loading: () => git.loading };
+        return { h, pr, place, setPlace, turn, setTurn, commit, setCommit, jump, setJump, away, scope, git, plain, files, setOpen, loading: () => git.loading };
     });
 }
+/** Whether there's a file to open (ReviewPane.tsx `onOpen`). */
+const opens = (f: Parameters<typeof kindOf>[0]) => (f.change ?? f.status) !== "deleted" && f.kind !== "repo" && f.kind !== "submodule";
 export function readerFor(id: string) {
     const h = handleFor(id);
     if (!h) return undefined;
@@ -81,7 +85,11 @@ createRoot(() =>
 
 view<{ id: string }>("changes", ({ id }) => {
     const r = createMemo(() => readerFor(id));
-    createEffect(() => r()?.setOn(true));
+    createEffect(() => {
+        const x = r();
+        x?.setOpen((n) => n + 1);
+        onCleanup(() => x?.setOpen((n) => n - 1));
+    });
     return () => {
         const x = r();
         if (!x) return null;
@@ -92,6 +100,8 @@ view<{ id: string }>("changes", ({ id }) => {
         const free = !commitUnavailable(x.h);
         const foot = g && g.repo !== false && ownOnScreen(x.place().worktree, scope, g) ? { commit: scope === "uncommitted" ? free && !g.error && files.some(canCommit) : scope === "session" ? free : undefined, push: free } : undefined;
         const comments = reviewComments.list(id);
+        // A file as it is now, where the session works: another worktree's isn't there to open.
+        const here = ownOnScreen(x.place().worktree, scope, g);
         return {
             title: viewLabel(scope, x.turn(), g?.turns), sub: x.away() ? (g?.head?.branch ?? short(x.place().worktree!)) : g?.head?.branch, away: x.away() || undefined,
             loading: (!g && !x.plain()) || undefined, busy: x.loading() || undefined, error: g?.error, reason: g?.repo === false ? g.reason : undefined, aside: g?.setAside, notes: g?.notes,
@@ -99,7 +109,7 @@ view<{ id: string }>("changes", ({ id }) => {
             commit: g?.commit && { sha: g.commit.sha.slice(0, 7), subject: g.commit.subject, author: g.commit.author },
             files: files.map((f) => {
                 const cut = f.path.lastIndexOf("/");
-                return { key: keyOf(f), dir: cut >= 0 ? f.path.slice(0, cut + 1) : undefined, name: f.path.slice(cut + 1), add: f.added, del: f.removed, kind: kindOf(f), tag: fileTag(f), since: f.since && SINCE[f.since], comments: comments.filter((c) => (c.fileKey ?? c.path) === keyOf(f)).length || undefined };
+                return { key: keyOf(f), dir: cut >= 0 ? f.path.slice(0, cut + 1) : undefined, name: f.path.slice(cut + 1), add: f.added, del: f.removed, kind: kindOf(f), tag: fileTag(f), since: f.since && SINCE[f.since], comments: comments.filter((c) => (c.fileKey ?? c.path) === keyOf(f)).length || undefined, opens: (here && opens(f)) || undefined };
             }),
             jump: x.jump(), foot, pr: scope !== "branch" || x.away() ? undefined : typeof x.pr() === "object" ? prLine(x.pr() as GitPrInfo) : x.pr() ? { text: "Couldn't check the pull request" } : undefined, comments: comments.length || undefined, spaces: !prefs.reviewIgnoreWhitespace, git: g?.repo,
         };
@@ -188,10 +198,14 @@ const folder = createRoot(() => {
     const got = asked(() => (app.homeCwd ? rpcFor(undefined).call("git.changes", { cwd: app.homeCwd }) : undefined));
     return got;
 });
+/** Whose changes `folder` holds: another folder's, or another machine's, aren't shown for this one's. */
+let folderOf: string | undefined;
 view("folder-changes", () => {
     const at = () => `${homeOn()}\0${app.homeCwd}\0${changedOutside()}`;
-    createEffect(on(at, (now, was) => {
-        if (was !== undefined && now.split("\0")[1] !== was.split("\0")[1]) folder.set(undefined as never);
+    createEffect(on(at, () => {
+        const now = `${homeOn()}\0${app.homeCwd}`;
+        if (folderOf !== now) folder.set(undefined as never);
+        folderOf = now;
         void folder.again();
     }));
     return () => {
@@ -201,7 +215,7 @@ view("folder-changes", () => {
             add: g?.added ?? 0, del: g?.removed ?? 0, more: g?.more || undefined,
             files: (g?.files ?? []).map((f) => {
                 const cut = f.path.lastIndexOf("/");
-                return { key: f.path, dir: cut >= 0 ? f.path.slice(0, cut + 1) : undefined, name: f.path.slice(cut + 1), add: f.added, del: f.removed, kind: kindOf(f), tag: fileTag(f) };
+                return { key: f.path, dir: cut >= 0 ? f.path.slice(0, cut + 1) : undefined, name: f.path.slice(cut + 1), add: f.added, del: f.removed, kind: kindOf(f), tag: fileTag(f), opens: opens(f) || undefined };
             }),
         };
     };

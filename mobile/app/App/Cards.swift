@@ -50,11 +50,12 @@ struct RequestCard: View {
         if let t = c.danger.string { Label(t, systemImage: "exclamationmark.triangle.fill").font(.ui(14.5, .medium)).foregroundStyle(p.danger) }
         if !compact {
             if let t = c.plain.string { VStack(alignment: .leading, spacing: 2) { Text(c.plainLabel.str).font(.ui(12.5)).foregroundStyle(p.fg3); Text(t).font(.ui(15)).foregroundStyle(p.fg2) } }
-            if d.exists {
+            if d.exists, lines.isEmpty { if let n = d.note.string { Text(n).font(.ui(14.5)).foregroundStyle(p.warn) } } else if d.exists {
                 Button { whole = true } label: {
                     DiffLines(lines: Array(lines.prefix(9)), path: d.path.str, size: 12).fixedSize(horizontal: false, vertical: true).frame(maxHeight: lines.count > 7 ? 176 : nil, alignment: .top).clipShape(.rect(cornerRadius: 13, style: .continuous))
-                        .overlay(alignment: .bottom) { if lines.count > 7 { LinearGradient(stops: [.init(color: p.card.opacity(0), location: 0), .init(color: p.card.opacity(0.96), location: 0.6)], startPoint: .top, endPoint: .bottom).frame(height: 64).overlay(alignment: .bottom) { Text("All \(lines.count) lines").font(.ui(14, .medium)).foregroundStyle(p.fg2).padding(.bottom, 6) }.clipShape(.rect(cornerRadius: 13, style: .continuous)) } }
+                        .overlay(alignment: .bottom) { if lines.count > 7 { LinearGradient(stops: [.init(color: p.card.opacity(0), location: 0), .init(color: p.card.opacity(0.96), location: 0.6)], startPoint: .top, endPoint: .bottom).frame(height: 64).overlay(alignment: .bottom) { Text(d.cut.bool ? "First \(lines.count) lines" : "All \(lines.count) lines").font(.ui(14, .medium)).foregroundStyle(p.fg2).padding(.bottom, 6) }.clipShape(.rect(cornerRadius: 13, style: .continuous)) } }
                 }.buttonStyle(.plain).accessibilityLabel("Show all of \(d.path.str)")
+                if d.cut.bool { Text("The rest of this diff is too long to show here.").font(.ui(14.5)).foregroundStyle(p.warn) }
             } else if let t = c.command.string ?? c.body.string {
                 ScrollView { Text(t).font(.code(14)).foregroundStyle(p.fg).textSelection(.enabled).padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 190).fixedSize(horizontal: false, vertical: true).scrollBounceBehavior(.basedOnSize)
                     // There's more of what's being allowed: said, so none of it is allowed unseen.
@@ -87,7 +88,7 @@ struct RequestCard: View {
             if !c.options.list.isEmpty {
                 ScrollView { VStack(spacing: 6) { ForEach(Array(c.options.list.enumerated()), id: \.offset) { _, o in
                     let on = picked.contains(o.label.str)
-                    Button { store.act("pickAnswer", ["id": session, "label": o.label.str]) } label: {
+                    Button { store.act("pickAnswer", ["id": session, "it": c.id.str, "label": o.label.str]) } label: {
                         HStack(spacing: 12) { VStack(alignment: .leading, spacing: 2) { Text(o.label.str).font(.ui(16, .medium)).foregroundStyle(p.fg); if let d = o.detail.string, !d.isEmpty { Text(d).font(.ui(14)).foregroundStyle(p.fg3) } }.multilineTextAlignment(.leading); Spacer(minLength: 0)
                             if c.multi.bool || on { Image(systemName: on ? "checkmark" : "circle").font(.system(size: 14, weight: on ? .bold : .regular)).foregroundStyle(on ? p.fg : p.fg4) } }
                         .padding(.horizontal, 14).padding(.vertical, 10).background(on ? p.fill : p.well, in: .rect(cornerRadius: 14, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(on ? p.fg3 : .clear, lineWidth: 1) }.contentShape(.rect)
@@ -122,7 +123,7 @@ struct WholeSheet: View {
         NavigationStack {
             ScrollView { Group {
                 if c.kind.str == "plan" { VStack(alignment: .leading, spacing: 14) { if let t = c.plan.string { Text(t).font(.ui(27, .semibold)).tracking(-0.6).foregroundStyle(p.fg) }; Prose(md: c.md, size: 17).equatable() }.padding(.horizontal, 22).padding(.vertical, 8) }
-                else { DiffLines(lines: c.diff.lines.list, path: c.diff.path.str, size: 12.5) }
+                else { DiffLines(lines: c.diff.lines.list, path: c.diff.path.str, size: 12.5); if c.diff.cut.bool { Text("The rest of this diff is too long to show here.").font(.ui(15)).foregroundStyle(p.warn).padding(20) } }
             }.padding(.bottom, 24) }
             .background(p.card)
             .safeAreaBar(edge: .bottom) { Group {
@@ -177,6 +178,8 @@ private struct SignInFields: View {
     var body: some View {
         let step = c.step.str
         VStack(alignment: .leading, spacing: 3) { Text("Sign in\(step != "list" && c.name.exists ? " to \(c.name.str)" : "")\(c.on.exists ? " on \(c.on.str)" : "")?").font(.ui(17, .semibold)).foregroundStyle(p.fg) }
+        // Typed for one step, it isn't another's.
+        Color.clear.frame(height: 0).onChange(of: "\(c.id.str) \(c.name.str) \(step)") { value = "" }
         if step == "ask", let w = c.warning.string { Text(w).font(.ui(14.5)).foregroundStyle(p.warn) }
         if let e = c.error.string { Text(e).font(.ui(14.5)).foregroundStyle(p.danger).textSelection(.enabled) }
         if step == "list" {

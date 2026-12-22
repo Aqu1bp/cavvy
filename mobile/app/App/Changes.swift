@@ -25,14 +25,15 @@ struct ChangesScreen: View {
                                 Button { withAnimation(.smooth(duration: 0.28)) { if many { if opened.remove(k) == nil { opened.insert(k) } } else if shut.remove(k) == nil { shut.insert(k) } } } label: {
                                     HStack(spacing: 10) { Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3).rotationEffect(.degrees(on ? 0 : -90)); FileName(f: f); if let n = f.comments.int { Text("\(n)").font(.ui(13, .medium)).foregroundStyle(p.accentText) } }
                                         .padding(.horizontal, 16).frame(height: 48).background(p.card).overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }
-                                }.buttonStyle(.plain).id(k).contextMenu { Button("Open file", systemImage: "doc") { nav.go(.file(id.isEmpty ? nil : id, f.dir.str + f.name.str, nil)) }; if !id.isEmpty { Button("Mention in message", systemImage: "at") { store.act("mention", ["id": id, "path": f.dir.str + f.name.str]); nav.back() } } }
+                                }.buttonStyle(.plain).id(k).contextMenu { if f.opens.bool { Button("Open file", systemImage: "doc") { nav.go(.file(id.isEmpty ? nil : id, f.dir.str + f.name.str, nil)) } }; if !id.isEmpty { Button("Mention in message", systemImage: "at") { store.act("mention", ["id": id, "path": f.dir.str + f.name.str]); nav.back() } } }
                             }
                         }
                         if let m = v.more.int { Text("\(m) more files").font(.ui(15)).foregroundStyle(p.fg3).padding() }
                     }.padding(.top, 6).padding(.bottom, 30)
                 }
-                .onChange(of: v.jump.n.int, initial: true) { _, n in
-                    guard let n, n != jumped, let k = v.jump["key"].string else { return }
+                // Its file may come after it.
+                .onChange(of: "\(v.jump.n.int ?? 0) \(files.contains { $0["key"].str == v.jump["key"].str })", initial: true) {
+                    guard let n = v.jump.n.int, n != jumped, let k = v.jump["key"].string else { return }
                     if files.contains(where: { $0["key"].str == k }) { jumped = n; opened.insert(k); shut.remove(k); Task { try? await Task.sleep(for: .seconds(0.25)); withAnimation { proxy.scrollTo(k, anchor: .top) } } }
                 }
                 .overlay {
@@ -64,7 +65,8 @@ struct ChangesScreen: View {
 private struct FileDiff: View {
     let id: String, key: String, dir: String
     @Environment(\.p) private var p
-    @State private var at: Int?
+    /// The line being written on, by its number and side: lines opened above it don't move it.
+    @State private var at: String?
     @State private var note = ""
     @FocusState private var writing: Bool
     var body: some View {
@@ -77,7 +79,7 @@ private struct FileDiff: View {
                 let hunks = v.hunks.list, starts = hunks.reduce(into: [0]) { $0.append($0.last! + $1.lines.list.count) }
                 ForEach(Array(hunks.enumerated()), id: \.offset) { i, h in
                     gap(h.gap)
-                    DiffLines(lines: h.lines.list, path: dir, size: 12.5, from: starts[i], tap: id.isEmpty ? nil : { n in withAnimation(.smooth(duration: 0.25)) { at = at == n ? nil : n; note = "" }; writing = at != nil }, under: { n, l in under(n, l, v.comments.list) })
+                    DiffLines(lines: h.lines.list, path: dir, size: 12.5, from: starts[i], tap: id.isEmpty ? nil : { n in let l = h.lines.list, i = n - starts[i]; guard l.indices.contains(i) else { return }; let k = name(l[i]); withAnimation(.smooth(duration: 0.25)) { at = at == k ? nil : k; note = "" }; writing = at != nil }, under: { n, l in under(n, l, v.comments.list) })
                 }
                 gap(v.last)
                 if v.cut.bool { say("Too long to show all of it.") }
@@ -88,12 +90,13 @@ private struct FileDiff: View {
     @ViewBuilder private func gap(_ g: J) -> some View {
         if let n = g.n.int { Button { Store.shared.act("gap:\(id):\(key)", ["at": g.at.int ?? 0]) } label: { HStack(spacing: 8) { Image(systemName: "arrow.up.and.line.horizontal.and.arrow.down").font(.system(size: 11)); Text(n == 1 ? "1 line" : "\(n) lines") }.font(.ui(13)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).frame(height: 36).background(p.fill.opacity(0.5)).contentShape(.rect) }.buttonStyle(.plain).accessibilityLabel("Show \(n) hidden lines") }
     }
+    private func name(_ l: J) -> String { l[0].str == "-" ? "-\(l[1].int ?? 0)" : "\(l[2].int ?? 0)" }
     private func under(_ n: Int, _ l: J, _ all: [J]) -> AnyView? {
         let old = l[0].str == "-", no = (old ? l[1] : l[2]).int, mine = all.filter { $0.line.int == no && ($0.side.str == "del" || $0.side.str == "old") == old }
-        guard at == n || !mine.isEmpty else { return nil }
+        guard at == name(l) || !mine.isEmpty else { return nil }
         return AnyView(VStack(spacing: 8) {
             ForEach(mine, id: \.id.str) { c in HStack(alignment: .firstTextBaseline) { Text(c.text.str).font(.ui(15)).foregroundStyle(p.fg); Spacer(); Button { Store.shared.act("comment.remove", ["id": id, "comment": c.id.str]) } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3).frame(width: 32, height: 24) }.buttonStyle(.plain).accessibilityLabel("Remove comment") }.padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 11).background(p.card, in: .rect(cornerRadius: 14, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(p.cardStroke) } }
-            if at == n { HStack(alignment: .bottom, spacing: 6) { TextField("Comment on line \(no ?? 0)", text: $note, axis: .vertical).font(.ui(16)).focused($writing).tint(p.accent).padding(.leading, 14).padding(.vertical, 11)
+            if at == name(l) { HStack(alignment: .bottom, spacing: 6) { TextField("Comment on line \(no ?? 0)", text: $note, axis: .vertical).font(.ui(16)).focused($writing).tint(p.accent).padding(.leading, 14).padding(.vertical, 11)
                 Button { Store.shared.act("comment:\(id):\(key)", ["from": n, "to": n, "text": note]); withAnimation(.smooth) { at = nil }; writing = false } label: { Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold)).foregroundStyle(note.isEmpty ? p.fg3 : p.inkFg).frame(width: 34, height: 34).background(note.isEmpty ? p.fill : p.ink, in: .circle) }.buttonStyle(.plain).disabled(note.isEmpty).padding(5).accessibilityLabel("Add comment")
             }.background(p.card, in: .rect(cornerRadius: 20, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(p.lineStrong) } }
         }.padding(10))

@@ -97,11 +97,11 @@ struct ToastView: View {
         let all = store.toasts.v.list.suffix(2)
         VStack(spacing: 8) { ForEach(all, id: \.id.str) { t in
             let bad = t.level.str == "error", acts = t.actions.strings
-            HStack(alignment: .center, spacing: 12) {
-                Text(ticked(t.text.str)).foregroundStyle(p.fg).lineLimit(bad ? 6 : 2).fixedSize(horizontal: false, vertical: true)
-                if let n = t.count.int { Text("\(n)×").foregroundStyle(p.fg3) }
-                ForEach(Array(acts.enumerated()), id: \.offset) { i, a in Button { store.act("toast.do", ["id": t.id.v as Any, "i": i]) } label: { Text(a).padding(12).contentShape(.rect).padding(-12) }.foregroundStyle(p.accentText).disabled(t.busy.bool) }
-                if bad { Button { store.act("toast.dismiss", ["id": t.id.v as Any]) } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).foregroundStyle(p.fg3).frame(width: 28, height: 28) }.accessibilityLabel("Dismiss") }
+            // Beside its button when that leaves it on one line, else over it.
+            ViewThatFits(in: .horizontal) {
+                if !acts.isEmpty { HStack(spacing: 12) { said(t).lineLimit(1).fixedSize(); buttons(t, acts, bad) } }
+                if acts.isEmpty { HStack(spacing: 12) { said(t).lineLimit(bad ? 6 : 2).fixedSize(horizontal: false, vertical: true); buttons(t, acts, bad) } }
+                else { VStack(alignment: .leading, spacing: 8) { said(t).lineLimit(6).fixedSize(horizontal: false, vertical: true); HStack(spacing: 18) { buttons(t, acts, bad) } } }
             }
             .font(.ui(15, .medium)).buttonStyle(.plain).padding(.leading, 18).padding(.trailing, bad ? 10 : 18).padding(.vertical, 11)
             // Backed, so it reads over a page or a picture of any colour.
@@ -110,6 +110,12 @@ struct ToastView: View {
             .contextMenu { Button("Copy", systemImage: "square.on.square") { UIPasteboard.general.string = t.text.str } }
             .transition(.move(edge: .bottom).combined(with: .opacity))
         } }.animation(.snappy, value: store.toasts.v)
+    }
+    private func said(_ t: J) -> some View { Text(ticked(t.text.str)).foregroundStyle(p.fg) }
+    @ViewBuilder private func buttons(_ t: J, _ acts: [String], _ bad: Bool) -> some View {
+        if let n = t.count.int { Text("\(n)×").foregroundStyle(p.fg3) }
+        ForEach(Array(acts.enumerated()), id: \.offset) { i, a in Button { store.act("toast.do", ["id": t.id.v as Any, "i": i]) } label: { Text(a).padding(12).contentShape(.rect).padding(-12) }.foregroundStyle(p.accentText).disabled(t.busy.bool) }
+        if bad { Button { store.act("toast.dismiss", ["id": t.id.v as Any]) } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).foregroundStyle(p.fg3).frame(width: 28, height: 28) }.accessibilityLabel("Dismiss") }
     }
 }
 

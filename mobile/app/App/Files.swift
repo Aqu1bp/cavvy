@@ -50,7 +50,7 @@ struct FileScreen: View {
         Watch(name: "file", params: ["path": path].merging(id.map { ["id": $0] } ?? [:]) { a, _ in a }.merging(line.map { ["line": $0] } ?? [:]) { a, _ in a }) { v in
             let e = v.editing
             Group {
-                if editing { TextEditor(text: $text).font(.code(14)).foregroundStyle(p.fg).tint(p.accent).scrollContentBackground(.hidden).textInputAutocapitalization(.never).autocorrectionDisabled().padding(.horizontal, 10).onChange(of: text) { _, t in store.tell("file.typed:\(path)", ["text": t]) } }
+                if editing { TextEditor(text: $text).font(.code(14)).foregroundStyle(p.fg).tint(p.accent).scrollContentBackground(.hidden).textInputAutocapitalization(.never).autocorrectionDisabled().padding(.horizontal, 10).disabled(e.saving.bool).onChange(of: text) { _, t in store.tell("file.typed:\(path)", ["text": t]) } }
                 else if let n = v.error.string ?? v.note.string { Text(n).font(.ui(16)).foregroundStyle(p.fg3).multilineTextAlignment(.center).padding(40).frame(maxHeight: .infinity) }
                 else if v.kind.str == "image", let im = picture(v) { ScrollView { Image(uiImage: im).resizable().scaledToFit().clipShape(.rect(cornerRadius: 12)).padding(16).onTapGesture { Viewer.show(im) } } }
                 else if v.blocks.exists { ScrollView { Prose(md: v.blocks).equatable().padding(.horizontal, 20).padding(.vertical, 14) }.environment(\.session, id ?? "") }
@@ -61,7 +61,7 @@ struct FileScreen: View {
                 .toolbar {
                     ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text(v.name.string ?? String(path.split(separator: "/").last ?? "")).font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1).truncationMode(.middle); if let d = v.dir.string, !d.isEmpty { Text(d).font(.ui(12.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.head) } }.frame(maxWidth: 200) }
                     ToolbarItemGroup(placement: .topBarTrailing) {
-                        if editing { Button("Discard", systemImage: "xmark") { act("discard") }; if e.saving.bool { Dots(color: p.fg2) } else { Button("Save", systemImage: "checkmark") { act("save", ["text": text]) } } }
+                        if editing { Button("Discard", systemImage: "xmark") { act("discard") }.disabled(e.saving.bool); if e.saving.bool { Dots(color: p.fg2) } else { Button("Save", systemImage: "checkmark") { act("save", ["text": text]) } } }
                         else {
                             if v.editable.bool { Button("Edit", systemImage: "pencil") { act("edit") } }
                             Menu {

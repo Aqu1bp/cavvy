@@ -11,9 +11,10 @@ import { activate, app, handleFor, homeKey, homeOn, machineFor, machineOf, rpc, 
 import { commitUnavailable, refreshGitChanges } from "../../../../gui/src/state/changes";
 import { setCommitRequest, setGitDialog } from "../../../../gui/src/state/ui";
 import { act } from "../act";
-import { asked, page, type PageRow } from "../page";
+import { asked, page, tried, type PageRow } from "../page";
 import { short } from "../paths";
 import { openExternal } from "../platform";
+import { homeAgain } from "./home";
 
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const first = (e: unknown) => text(e).split("\n")[0]!.slice(0, 200);
@@ -192,7 +193,7 @@ page<{ kind?: "branch" | "pr"; cwd?: string; id?: string; query?: string }>("git
     const [kind, setKind] = createSignal(p.kind ?? "branch");
     const [q, setQ] = createSignal(p.query ?? "");
     const [busy, setBusy] = createSignal<string>();
-    const [note, setNote] = createSignal<{ text: string; tone?: "danger" | "warning"; trust?: string; ref?: string; signIn?: boolean }>();
+    const [note, setNote] = createSignal<{ text: string; tone?: "danger" | "warning"; trust?: string; signIn?: boolean }>();
     const where = { cwd: p.cwd, ...(p.id ? { sessionId: p.id } : {}) };
     const at = folderAt(p.id);
     const link = at.link;
@@ -202,28 +203,29 @@ page<{ kind?: "branch" | "pr"; cwd?: string; id?: string; query?: string }>("git
     const prs = asked<GitPrListInfo | undefined>(() => (kind() === "pr" ? link.call("git.pullRequests", where) : undefined));
     createEffect(on(kind, () => void prs.again(), { defer: true }));
     const done = () => (setGitDialog(undefined), { close: 1 });
-    const run = async <T>(what: string, say: string, f: () => Promise<T>, then: (r: T) => unknown) => {
+    /** What was tried, to try again once the folder it needs is trusted. */
+    let retry: (() => unknown) | undefined;
+    const run = async <T>(what: string, say: string, f: () => Promise<T>, then: (r: T) => unknown): Promise<unknown> => {
         if (busy()) return;
+        retry = () => run(what, say, f, then);
         setBusy(what);
         setNote(undefined);
         try {
             const out = then(await f());
             afterGit();
+            if (!p.id) homeAgain();
             return out;
         } catch (e) {
             const why = text(e);
             const code = e instanceof RpcError ? e.code : undefined;
-            setNote({ text: /^(Can't|Couldn't|Cannot) /.test(why) || !say ? why : `${say}: ${/^[A-Z]([a-z]|\s)/.test(why) ? why[0]!.toLowerCase() + why.slice(1) : why}`, tone: "danger", trust: code === "needs_trust" ? (e as RpcError).folder : undefined, ref: what, signIn: code === "sign_in" });
+            setNote({ text: /^(Can't|Couldn't|Cannot) /.test(why) || !say ? why : `${say}: ${/^[A-Z]([a-z]|\s)/.test(why) ? why[0]!.toLowerCase() + why.slice(1) : why}`, tone: "danger", trust: code === "needs_trust" ? (e as RpcError).folder : undefined, signIn: code === "sign_in" });
             void sync.again();
         } finally {
             setBusy(undefined);
         }
     };
-    const start = (ref: string, trust?: string) =>
-        run(ref, "", async () => {
-            if (trust) await link.call("projects.trust", { path: trust, trust: true });
-            return link.call("git.prWorktree", { ...where, pr: ref });
-        }, async (made) => {
+    const start = (ref: string) =>
+        run(ref, "", () => link.call("git.prWorktree", { ...where, pr: ref }), async (made) => {
             toast(made.reused ? `Opened #${made.pr.number} in ${made.branch}` : `Checked out #${made.pr.number} on ${made.branch}`, "success");
             await openPrSession(made, at);
             return { ...done(), open: app.activeId };
@@ -246,7 +248,11 @@ page<{ kind?: "branch" | "pr"; cwd?: string; id?: string; query?: string }>("git
             if (app.homeCwd === x.path && app.activeId === undefined) setHomeDirect(homeKey(x.path, homeOn()));
             return { close: 1, home: true };
         },
-        "git.pr": (x) => start(x.ref, x.trust),
+        "git.pr": (x) => start(x.ref),
+        async "git.trust"(x) {
+            const again = retry;
+            if (await tried(() => link.call("projects.trust", { path: x.folder, trust: true }))) return again?.();
+        },
         async "git.signIn"() {
             const id = p.id ?? app.activeId;
             if (id && (await rpc.call("session.askSignIn", { id, target: "gh" })) === "signed-in") void prs.again();
@@ -284,7 +290,7 @@ page<{ kind?: "branch" | "pr"; cwd?: string; id?: string; query?: string }>("git
         const pr = kind() === "pr";
         const s = note();
         const tabs: PageRow = { k: "pick", id: "kind", value: kind(), options: [{ id: "branch", label: "Branches" }, { id: "pr", label: "Pull requests" }], do: ["git.kind"] };
-        const said: PageRow[] = s ? [{ k: "note", id: "note", label: s.text, tone: s.tone }, ...(s.trust && s.ref ? [{ k: "button" as const, id: "trust", label: "Trust and continue", do: ["git.pr", { ref: s.ref, trust: s.trust }] as [string, object] as never }] : []), ...(s.signIn && (p.id ?? app.activeId) ? [{ k: "button" as const, id: "signin", label: "Sign in to GitHub", do: ["git.signIn"] as [string] }] : [])] : [];
+        const said: PageRow[] = s ? [{ k: "note", id: "note", label: s.text, tone: s.tone }, ...(s.trust ? [{ k: "button" as const, id: "trust", label: "Trust and continue", do: ["git.trust", { folder: s.trust }] as [string, object] as never }] : []), ...(s.signIn && (p.id ?? app.activeId) ? [{ k: "button" as const, id: "signin", label: "Sign in to GitHub", do: ["git.signIn"] as [string] }] : [])] : [];
         const search = { text: q(), placeholder: pr ? "Number, URL or title" : "Find or create a branch", do: ["git.q"] as [string] };
         if (pr) {
             const query = q().trim();

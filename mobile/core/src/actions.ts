@@ -3,6 +3,8 @@
 import type { EffortLevel, InteractionResponse, MachineCardInfo, PermissionModeId, SignInAction } from "@shared/protocol";
 import { regenerateTitle, snoozeSessions, wakeSessions } from "../../../gui/src/components/RowExtras";
 import { signInPressed } from "../../../gui/src/lib/card-keys";
+import { composerDrafts } from "../../../gui/src/lib/composer-draft";
+import { composerStorage } from "../../../gui/src/lib/drafts";
 import { forkAnchor } from "../../../gui/src/lib/fork";
 import { pickOption } from "../../../gui/src/lib/question-pick";
 import { archive, archiveSessions, archiving, chooseProject, clearBackground, continueCliSession, deleteSession, deleteSessions, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond, setAccount, setEffort, setFastMode, setMode, setModel, settle, settleSessions, stopAgent, stopBackground, undoRestore } from "../../../gui/src/state/actions";
@@ -15,7 +17,7 @@ import { attach, boxFor, complete, detach, history, pasted, pastedBack, stash, s
 import { sendToSeveral } from "./compare";
 import { fetched, setOpen } from "./folds";
 import { bulkPlan } from "../../../gui/src/lib/rail-select";
-import { addMachine, askAgain, machineList, machineOfKey, removeMachine, renameMachine } from "./hub";
+import { addMachine, askAgain, forgets, heard, machineList, machineOfKey, removeMachine, renameMachine } from "./hub";
 import { copyText, openExternal } from "./platform";
 import { ask } from "./shims";
 import { dismiss, editSuggestion, openIt, restore, startIt } from "./suggest";
@@ -23,6 +25,14 @@ import { replyOf, setReadingUp } from "./views/turn";
 export { call } from "./act";
 
 archiving.anywhere = true;
+forgets.add((key) => {
+    localStorage.removeItem(`phone.project.${key}`);
+    composerStorage.delete(`home@${key}`);
+    composerDrafts.delete(`home@${key}`);
+});
+
+/** Counts where the app went: a machine asked about for a new session, and left meanwhile, isn't gone to. */
+let homing = 0;
 
 /** Its session's window view, opened if it isn't: a row's Allow, say. */
 const opened = async (id: string) => handleFor(id) ?? (await openBeside(id));
@@ -34,12 +44,13 @@ act({
         const m = addMachine(card);
         return { key: m.key, name: m.name };
     },
-    "machine.remove": (p) => removeMachine(p.key),
+    "machine.remove": (p) => removeMachine(p.key, true),
     "machine.rename": (p) => renameMachine(p.key, p.text ?? p.name),
+    look: () => heard(12_000),
     "machine.ask": (p) => askAgain(machineOfKey(p.key)!),
 
     // ---- sessions
-    activate: (p) => activate(p.id),
+    activate: (p) => (homing++, activate(p.id)),
     leave: () => setApp("activeId", undefined),
     interrupt: (p) => interrupt(p.id),
     rename: (p) => (p.text ?? p.title)?.trim() && rename(p.id, (p.text ?? p.title).trim()),
@@ -63,8 +74,8 @@ act({
     stopRow: async (p) => (await opened(p.id), interrupt(p.id)),
     export: (p) => exportSession(p.id),
     compact: (p) => rpc.call("session.compact", { id: p.id }),
-    fork: (p) => {
-        const h = handleFor(p.id);
+    fork: async (p) => {
+        const h = await opened(p.id);
         const i = p.turn ? (h?.view.turns.findIndex((t) => t.id === p.turn) ?? -1) : -1;
         return fork(p.id, i >= 0 ? forkAnchor(h!.view.turns, i) : undefined);
     },
@@ -109,17 +120,12 @@ act({
     },
 
     // ---- what it waits for
-    async allow(p) {
-        const h = await opened(p.id);
-        const it = h?.view.state.interactions[0];
-        if (it?.kind !== "permission") return false;
-        return respond(p.id, it.id, { kind: "permission", choice: "yes" });
-    },
     respond: (p) => respond(p.id, p.it, p.response as InteractionResponse),
     pickAnswer(p) {
         const b = boxFor(p.id);
         const it = b.state()?.interactions[0];
-        if (it?.kind !== "question") return;
+        // The question on screen, or none.
+        if (it?.kind !== "question" || it.id !== p.it) return;
         const next = pickOption(p.label, { multi: it.multi, reviewing: Boolean(b.draft.text().trim() || b.draft.attachments().length), picked: b.picked() });
         if ("picked" in next) b.setPicked(next.picked);
         else return respond(p.id, it.id, { kind: "question", answers: next.send });
@@ -138,7 +144,7 @@ act({
     resumeAfterLimit: (p) => rpc.call("session.resumeAfterLimit", { id: p.id }),
 
     // ---- the message box
-    typed: (p) => typed(p.id, p.text),
+    typed: (p) => typed(p.id, p.text, p.ask),
     submit: (p) => (comparePicks()?.length && !p.id ? sendToSeveral(p.text) : submit(p.id, p)),
     attach: (p) => attach(p.id, p as never),
     detach: (p) => detach(p.id, p.file),
@@ -188,10 +194,13 @@ act({
     "suggest.open": (p) => openIt(p.id, p.task),
 
     // ---- a new session
+    /** `keep`: the machine a new session was already asked for on (/new in one) stays. */
     async homeOn(p) {
-        if (homeOn() === p.machine && app.homeCwd) return;
+        if (homeOn() !== undefined && app.homeCwd && (p.keep || homeOn() === p.machine)) return;
+        const mine = ++homing;
         const link = await linkFor(p.machine);
         const list = await link.call("projects.recent", {});
+        if (mine !== homing) return;
         homeOnLink(p.machine, p.cwd ?? lastProject(p.machine) ?? list[0]?.path ?? "", link);
     },
     async project(p) {

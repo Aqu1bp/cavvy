@@ -1,9 +1,10 @@
 // What the window asks over whatever's on screen: its dialogs, each a page here, and its toasts. The window's own code
 // opens them by setting a signal; this says which are up, so whatever asks on a Mac asks on the phone.
 
-import { app, setTrustRequest, toasts, trustRequest } from "../../../../gui/src/state/app";
+import { app, homeOn, machineOf, setTrustRequest, toasts, trustRequest } from "../../../../gui/src/state/app";
 import { archiveRequest, askSideChat, setAskSideChat, commitRequest, contextCardOpen, folderPickerOpen, gitDialog, mcpOpen, modelPickerOpen, modePickerOpen, planDialog, rewindOpen, setArchiveRequest, setCommitRequest, setContextCardOpen, setFolderPickerOpen, setGitDialog, setMcpOpen, setModelPickerOpen, setModePickerOpen, setPlanDialog, setRewindOpen, setSettingsTab, settingsTab } from "../../../../gui/src/state/ui";
 import { act } from "../act";
+import { machineList } from "../hub";
 import { closeRun, runOpen } from "../compare";
 import { view } from "../view";
 import { setTerminalUp, terminalUp } from "./terminal";
@@ -24,13 +25,14 @@ const ASKS: Record<string, { up: () => Record<string, unknown> | undefined; away
     context: { up: () => (contextCardOpen() && app.activeId ? { id: app.activeId } : undefined), away: () => void setContextCardOpen(false) },
     aside: { up: () => { const id = askSideChat(); return id ? { id } : undefined; }, away: () => void setAskSideChat(undefined) },
     terminal: { up: () => terminalUp() && { ...terminalUp()! }, away: () => void setTerminalUp(undefined) },
-    settings: { up: () => (settingsTab() ? { tab: settingsTab() } : undefined), away: () => void setSettingsTab(undefined) },
+    // /usage, /plugins and /theme each to their own page.
+    settings: { up: () => settingsTab() && ({ usage: { page: "usage" }, plugins: { page: "plugins", key: (app.activeId ? machineOf(app.activeId) : homeOn()) ?? machineList()[0]?.key }, appearance: { page: "appearance" } } as Record<string, Record<string, unknown>>)[settingsTab()!] || (settingsTab() ? {} : undefined), away: () => void setSettingsTab(undefined) },
 };
 
 view("sheets", () => () => ({
-    up: Object.entries(ASKS).flatMap(([name, a]) => { const p = a.up(); return p ? [{ page: name, params: p }] : []; }),
+    up: Object.entries(ASKS).flatMap(([name, a]) => { const up = a.up(); if (!up) return []; const { page = name, ...params } = up; return [{ page, params }]; }),
 }));
-act({ "sheet.away": (p) => ASKS[p.page]?.away() });
+act({ "sheet.away": (p) => (ASKS[p.page] ?? ASKS.settings)!.away() });
 
 view("toasts", () => () =>
     toasts.map((t) => ({ id: t.id, level: t.level, text: t.message, count: t.count > 1 ? t.count : undefined, busy: t.running || undefined, actions: [t.action, ...(t.additionalActions ?? [])].filter((a) => a !== undefined).map((a) => a.label) })),

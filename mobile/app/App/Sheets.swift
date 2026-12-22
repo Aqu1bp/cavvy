@@ -31,6 +31,8 @@ struct SheetScreen: View {
             case "schedules": stack(.medium) { SchedulesView(id: id ?? "") }
             case "history": stack(.large) { HistoryView(id: id) }
             case "suggestion": stack(.large) { SuggestionEditor(session: a.params.session.str, task: a.params.task.str) }
+            case "usage": stack(.large) { UsageScreen() }
+            case "appearance": stack(.large) { AppearanceView() }
             case "find": FindSheet()
             case "terminal": stack(.large) { TerminalScreen(at: params) }
             case "aside": stack(.large) { AsideScreen(id: id ?? "") }
@@ -160,7 +162,7 @@ struct ModelSheet: View {
             if !levels.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack { Text("Effort").foregroundStyle(p.fg2); Spacer(); Text(now.map { levels[$0].name.str } ?? "Provider's default").foregroundStyle(p.fg).contentTransition(.opacity) }.font(.ui(16, .medium))
-                    EffortBar(names: levels.map(\.name.str), level: now) { store.act("effort", at.merging(["effort": levels[$0].id.str]) { a, _ in a }) }
+                    if levels.count > 1 { EffortBar(names: levels.map(\.name.str), level: now) { store.act("effort", at.merging(["effort": levels[$0].id.str]) { a, _ in a }) } }
                 }
             }
             if v.now.fastOk.bool { Toggle(isOn: .init(get: { v.fast.bool }, set: { store.act("fast", at.merging(["on": $0]) { a, _ in a }) })) { HStack(spacing: 8) { Image(systemName: "bolt.fill").font(.system(size: 14)).foregroundStyle(v.fast.bool ? p.warn : p.fg3); Text("Fast mode").font(.ui(16, .medium)).foregroundStyle(p.fg) } }.tint(p.ok) }

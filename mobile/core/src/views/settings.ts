@@ -66,6 +66,12 @@ page<{ key: string }>("machine", ({ key }) => {
         const mine = machineList().find((x) => x.key === key);
         if (!m) return { title: "Removed", sections: [], empty: "This machine was removed." };
         const up = connOn(key) === "open" || m.up;
+        const its = machineList().some((x) => x.via === mine?.id);
+        const remove: PageRow = { k: "button", id: "remove", label: "Remove", tone: "danger", do: ["machine.remove", { key }], sure: { title: `Remove ${m.name}?`, text: "To use it here again, pair with it again.", yes: "Remove" }, closes: true };
+        if (mine?.removed) return {
+            title: m.name, sub: m.note,
+            sections: [{ foot: mine.via ? undefined : `To use it again, scan a new code from its Settings → Phone.`, rows: [!mine.via && { k: "button", id: "again", label: "Scan its code", tone: "accent", do: ["go", { page: "pair" }] }, remove] }],
+        };
         return {
             title: m.name, sub: m.note,
             sections: [
@@ -81,7 +87,7 @@ page<{ key: string }>("machine", ({ key }) => {
                     ],
                 },
                 { rows: [{ k: "field", id: "name", label: "Name", value: m.name, do: ["machine.rename", { key }] }, Boolean(got.get()) && { k: "row", id: "version", label: "Cavvy", value: got.get()!.hello.version }] },
-                { foot: mine?.via ? undefined : "Its servers go with it.", rows: [{ k: "button", id: "remove", label: "Remove", tone: "danger", do: ["machine.remove", { key }], sure: { title: `Remove ${m.name}?`, text: "To use it here again, pair with it again.", yes: "Remove" }, closes: true }] },
+                { foot: its ? "Its servers go with it." : undefined, rows: [remove] },
             ],
         };
     };

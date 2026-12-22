@@ -17,6 +17,7 @@ import { awayLine } from "./sessions";
 
 /** The new-session screen's browser: a folder's own, on its machine, before there's a session (BrowserPane's ProjectBrowser). */
 let folder: { id: string; cwd: string; on: string; link: ReturnType<typeof rpcFor> } | undefined;
+let folderHeard: (() => void) | undefined;
 const [lost, setLost] = createSignal<string>();
 const folderOf = (id: string) => (folder?.id === id ? folder : undefined);
 const machineAt = (id: string) => machineOfKey(folderOf(id)?.on ?? app.sessions.find((s) => s.id === id)?.machine ?? app.archived.find((s) => s.id === id)?.machine);
@@ -91,8 +92,12 @@ act({
     async "browser.folder"() {
         const [cwd, on_] = [app.homeCwd!, homeOn()!];
         const link = rpcFor(undefined);
-        folder = { id: (await link.call("projects.browser", { cwd })).id, cwd, on: on_, link };
-        return { id: folder.id };
+        const { id } = await link.call("projects.browser", { cwd });
+        folder = { id, cwd, on: on_, link };
+        // What its pages do comes over that machine's connection: a folder's id isn't a session the window listens for.
+        folderHeard?.();
+        folderHeard = link.onEvent((e) => e.type === "browser.state" && e.sessionId === id && adoptBrowserState(id, e.state));
+        return { id };
     },
     /** Where the pictures of a session's browser or simulator come from, and what to open that with. */
     async stream(p) {

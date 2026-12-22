@@ -6309,9 +6309,10 @@ export class Engine {
                         return own;
                     });
                 // The user's own computer adds its servers' (a subscription is used on all of them); a server answers with its own.
+                // `alone`: a phone asks each machine itself.
                 // No servers reached from here yet (none, or no window has asked about them): this computer's alone.
                 const links = this.serverLinks;
-                if (this.o.away || !links) return readOwn();
+                if (this.o.away || !links || p.alone === true) return readOwn();
                 const names = links.list().map((s) => s.name);
                 if (!names.length) return readOwn();
                 const connected = links.connectedServers();

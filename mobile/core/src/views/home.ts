@@ -43,6 +43,8 @@ view("home", () => {
     );
     return () => {
         const a = at();
+        // On a machine nothing was opened on yet, it's a folder that's to be picked.
+        const machine = a?.on ?? homeOn();
         const i = a && info()?.key === homeKey(a.cwd, a.on) ? info() : undefined;
         const p = i?.info;
         const settings = homeSettings();
@@ -50,7 +52,7 @@ view("home", () => {
         const none = Boolean(a && models.length && !models.some((g) => g.models.length));
         const trust = p?.needsTrust?.length ? { files: p.needsTrust } : p?.askTrust && !none ? {} : undefined;
         return {
-            on: a?.on, name: nameOn(a?.on), machines: machineRows().map((m) => ({ key: m.key, name: m.name, kind: m.kind, up: m.up, note: m.note })),
+            on: machine, name: nameOn(machine), machines: machineRows().map((m) => ({ key: m.key, name: m.name, kind: m.kind, up: m.up, note: m.note })),
             cwd: a?.cwd, project: a && basename(a.cwd), folder: a && short(a.cwd), error: i?.error, git: p?.git || undefined, branch: p?.branch,
             own: homeOwnWorktree() || undefined, ownOffered: homeOwnOffered() || undefined, making: homeMaking() || undefined, trust,
             projects: homeProjects().map((x) => ({ path: x.path, name: x.name, folder: short(x.path), on: x.path === a?.cwd || undefined })),
@@ -232,10 +234,13 @@ act({
     },
     /** A terminal conversation is brought in on the machine it's on, then opened as any of its sessions is. */
     async "home.continue"(p) {
-        const { activate } = await import("../../../../gui/src/state/app");
+        const { activate, restoredFrom } = await import("../../../../gui/src/state/app");
         const s = p.session;
-        if (s.cavvyId) return activate(s.cavvyId), { open: s.cavvyId };
+        const on = homeOn()!;
+        if (s.cavvyId) return restoredFrom(s.cavvyId, on), activate(s.cavvyId), { open: s.cavvyId };
         const made = await rpcFor(undefined).call("cliSessions.import", { cwd: p.cwd, source: s.source, id: s.id });
+        // Its machine may not have listed it yet.
+        restoredFrom(made.state.id, on);
         await activate(made.state.id);
         return { open: made.state.id };
     },

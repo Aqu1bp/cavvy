@@ -21,9 +21,9 @@ import SwiftUI
     }
 }
 
-/// Straight to a screen, in a debug build: cavvy://go/browser, cavvy://page/git, cavvy://sheet/models.
+/// Straight to a screen, in a debug build in the simulator (on a phone, any page could open one): cavvy://go/browser, cavvy://page/git, cavvy://sheet/models.
 @MainActor private func debugGo(_ u: URL) {
-    #if DEBUG
+    #if DEBUG && targetEnvironment(simulator)
     let st = Store.shared, id = st.current ?? "", n = u.lastPathComponent
     var q: [String: Any] = Dictionary((URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "" as Any) }, uniquingKeysWith: { a, _ in a })
     if q["key"] != nil { q["key"] = st.machines.first?["key"].str }

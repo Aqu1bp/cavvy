@@ -104,6 +104,8 @@ class Store {
 }
 // The app has one window for as long as it's installed: what a tab keeps for its own life is kept too.
 g.localStorage = g.sessionStorage = new Store(boot.storage, true);
+// But for where the window was: the app opens on the list, and a session nobody's looking at isn't read.
+localStorage.removeItem("cavvy.navigation");
 
 const bytes = (n: number) => {
     const hex = native.random(n);

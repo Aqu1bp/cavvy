@@ -6,7 +6,7 @@ import type { McpListInfo, McpServerInfo, PermissionModeId } from "@shared/proto
 import { plural } from "../../../../gui/src/lib/format";
 import { mergeMcpStatus, statusLabel } from "../../../../gui/src/lib/mcp";
 import { contextView } from "../../../../gui/src/lib/context";
-import { awayMachine, handleFor, reportError, requestTrust, rpc, rpcFor, toast } from "../../../../gui/src/state/app";
+import { awayMachine, handleFor, homeSettings, homeShownMode, reportError, requestTrust, rpc, rpcFor, toast } from "../../../../gui/src/state/app";
 import { sessionReadReady } from "../../../../gui/src/state/changes";
 import { act } from "../act";
 import { asked, page, type PageRow, type Section } from "../page";
@@ -126,7 +126,7 @@ page<{ id: string; name: string }>("mcp-server", ({ id, name }) => {
 
 page<{ id?: string }>("modes", ({ id }) => () => {
     const s = handleFor(id)?.view.state;
-    const m = modeView((s?.mode ?? "default") as PermissionModeId, Boolean(s?.bypassAllowed));
+    const m = modeView((id ? s?.mode : (homeShownMode() ?? homeSettings().defaultMode)) ?? "default", Boolean(id ? s?.bypassAllowed : homeSettings().allowBypass));
     return { title: "Permission mode", sections: [{ rows: m.all.map((x) => ({ k: "row", id: x.id, label: x.name, detail: x.detail, on: x.id === m.id, off: x.off, do: ["mode", { id, mode: x.id }], closes: true })) }] };
 });
 
