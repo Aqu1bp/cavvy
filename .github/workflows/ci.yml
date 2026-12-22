@@ -66,6 +66,7 @@ jobs:
       - run: bun run typecheck
       - run: bun run gui:typecheck
       - run: bun run desktop:typecheck
+      - run: bun run mobile:typecheck
       - run: bun run gui:build
       - run: bun run perf:budgets
       # The home screen left alone: its memory and CPU (scripts/perf-idle.ts), in installed Chrome.
