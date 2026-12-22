@@ -175,14 +175,12 @@ jobs:
           echo "changed=$changed" | tee -a "$GITHUB_OUTPUT"
 
   helper:
-    name: Computer use helper (${{ matrix.runner }})
+    name: Computer use helper
     needs: helper-changed
     if: needs.helper-changed.outputs.changed == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15, macos-15-intel]
-    runs-on: ${{ matrix.runner }}
+    # Both architectures on the Intel Mac: it has the compiler the Apple silicon one has, and GitHub was often out of
+    # those (a job is cancelled after 15 minutes without a machine), which held up `ci`.
+    runs-on: macos-15-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -194,8 +192,10 @@ jobs:
       - run: xcrun swiftc --version
       - name: Compile it
         run: |
-          bun -e 'const { compileCommand } = await import("./src/computer/helper.ts"); process.exit(Bun.spawnSync(compileCommand("src/computer/helper.swift", process.argv[1]), { stdio: ["ignore", "inherit", "inherit"] }).exitCode ?? 1)' "$RUNNER_TEMP/helper"
-          lipo -archs "$RUNNER_TEMP/helper"
+          for arch in arm64 x64; do
+            bun -e 'const { compileCommand } = await import("./src/computer/helper.ts"); process.exit(Bun.spawnSync(compileCommand("src/computer/helper.swift", process.argv[1], process.argv[2]), { stdio: ["ignore", "inherit", "inherit"] }).exitCode ?? 1)' "$RUNNER_TEMP/helper-$arch" "$arch"
+            test "$(lipo -archs "$RUNNER_TEMP/helper-$arch")" = "$([ "$arch" = x64 ] && echo x86_64 || echo arm64)"
+          done
 
   # The one check to require before merging: it passes only when every job
   # above passed, however the matrix changes.
