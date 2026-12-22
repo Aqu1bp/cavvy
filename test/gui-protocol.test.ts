@@ -951,6 +951,50 @@ test("a turn a steered message ended has no call left under way once the run is 
     await engine.stop();
 });
 
+test("a reply that's over reads as working while the run goes on", async () => {
+    const engine = new Engine({ listModels: async () => [] });
+    const runtime = await engine.createSession(tempDir("reply-over-"));
+    await runtime.ready;
+    const session = runtime.session;
+    session.meta.system = "Test";
+    const activity = () => runtime.snapshot().state.activity?.label;
+    const reply = { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "On it." }], provider: "codex", model: "test" } };
+    const seen: (string | undefined)[] = [];
+    Object.assign(runtime, {
+        model: { provider: "codex", id: "test" },
+        agent: {
+            delegatedTasks: [],
+            backgroundTasks: () => [],
+            dispose: async () => {},
+            run: async () => {
+                const event = (e: unknown) => (runtime as any).onEvent(e);
+                session.push({ role: "user", content: [{ type: "text", text: "first" }] });
+                event({ type: "text", text: "On it." });
+                event(reply);
+                // The turn's end usually follows at once, so nothing changes yet.
+                seen.push(activity());
+                for (let i = 0; i < 100 && activity() === "Writing"; i++) await Bun.sleep(50);
+                seen.push(activity());
+                // Steered in after a reply: the new turn has nothing being written.
+                event({ type: "text", text: "On it." });
+                event(reply);
+                (runtime as any).drainedTurn("continue");
+                seen.push(activity());
+                // Steered in while one is: it goes on writing, in the new turn.
+                event({ type: "text", text: "Still " });
+                (runtime as any).drainedTurn("more");
+                seen.push(activity());
+                event({ type: "turn_end", reason: "done" });
+                return "done";
+            },
+        },
+    });
+    await runtime.startTurn("first");
+    expect(seen).toEqual(["Writing", "Working", "Working", "Writing"]);
+    expect(activity()).toBeUndefined();
+    await engine.stop();
+}, 20_000);
+
 test("a reopened task comes back with its own sub-agents, whose calls are in its steps, not in a turn", () => {
     const run = (id: string, parentId?: string): AgentRun => ({ id, turnId: "old", parentId, description: id, agentType: "general-purpose", status: "running", startedAt: 1, toolCount: 0, tokens: 0, blocks: [] });
     const turns: Turn[] = [{ id: "t1", status: "done", endedAt: 50, blocks: [{ t: "tool", id: "task", name: "delegate", title: "delegate", status: "ok", agent: true }] }];
