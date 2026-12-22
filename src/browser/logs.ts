@@ -76,6 +76,7 @@ export interface NetworkEntry {
     status?: number;
     /** Why it failed ("net::ERR_CONNECTION_REFUSED", "blocked"); cancelled requests aren't failures. */
     failure?: string;
+    cancelled?: boolean;
     done: boolean;
 }
 
@@ -119,6 +120,11 @@ export class NetworkLog {
         else this.open.delete(id);
     }
 
+    /** Whether a request is still in flight. */
+    pending(id: string): boolean {
+        return this.open.has(id);
+    }
+
     response(id: string, status: number) {
         const entry = this.byId.get(id);
         if (entry) entry.status = status;
@@ -135,6 +141,7 @@ export class NetworkLog {
         if (entry) {
             entry.done = true;
             if (!cancelled) entry.failure = error;
+            else entry.cancelled = true;
         }
         this.open.delete(id);
     }
@@ -163,7 +170,7 @@ export function formatLogs(kind: "console" | "network" | "all", consoleLog: Cons
         const failed = network.entries.filter((e) => e.failure || (e.status !== undefined && e.status >= 400)).length;
         lines.push(`Network (${network.entries.length} requests, ${failed} failed${network.dropped ? `, ${network.dropped} earlier ones dropped` : ""}):`);
         for (const e of network.entries) {
-            const result = e.failure ? `FAILED ${e.failure}` : e.status !== undefined ? String(e.status) : e.done ? "cancelled" : "pending";
+            const result = e.failure ? `FAILED ${e.failure}` : e.status !== undefined ? String(e.status) : e.cancelled ? "cancelled" : e.done ? "loaded" : "pending";
             lines.push(`  ${e.method} ${result} ${displayUrl(e.url)}${e.type ? ` (${e.type})` : ""}`);
         }
         if (!network.entries.length) lines.push("  (nothing)");
