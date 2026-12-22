@@ -37,7 +37,7 @@ forgets.add((key) => {
 
 /** The machines whose settings and models were asked for since the app came to the front: changed on the machine itself, nothing says so. */
 const renewed = new Set<string>();
-onWake(() => renewed.clear());
+onWake(() => (renewed.clear(), app.activeId !== undefined && renew(machineOf(app.activeId))));
 function renew(on: string | undefined) {
     if (on === undefined || renewed.has(on)) return;
     renewed.add(on);
@@ -92,6 +92,8 @@ act({
         const i = p.turn ? (h?.view.turns.findIndex((t) => t.id === p.turn) ?? -1) : -1;
         const was = app.activeId;
         await fork(p.id, i >= 0 ? forkAnchor(h!.view.turns, i) : undefined);
+        // Couldn't be made: the window went back to the session it's of, and here nothing was open.
+        if (was === undefined && app.activeId === p.id) setApp("activeId", undefined);
         return app.activeId !== was ? { open: app.activeId } : undefined;
     },
     sideChat: (p) => openSideChat(p.id, p.text),
@@ -215,7 +217,7 @@ act({
     /** `keep`: the machine a new session was already asked for on (/new in one) stays. */
     async homeOn(p) {
         renew(p.keep && homeOn() !== undefined ? homeOn() : p.machine);
-        if (homeOn() !== undefined && app.homeCwd && (p.keep || homeOn() === p.machine)) return;
+        if (machineOfKey(homeOn()) && app.homeCwd && (p.keep || homeOn() === p.machine)) return;
         const mine = ++homing;
         const link = await linkFor(p.machine);
         const list = await link.call("projects.recent", {});

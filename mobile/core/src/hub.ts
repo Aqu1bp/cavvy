@@ -75,11 +75,17 @@ const say = (ev: ServerEvent) => {
 const numbered = <T extends ServerEvent>(ev: T): T => ({ ...ev, seq: ++seq });
 
 /** Its key is its name, for what the window's code says of a machine is its key ("Its worktree stays on …"). */
+const KEYS = "phone.keys";
+/** Every key there has been, and whose: what's still on its way for a machine that's gone never reaches another by its name. */
+const keys: Record<string, string> = read(KEYS, Object.fromEntries(machines.map((m) => [m.key, m.id])));
 function keyFor(card: MachineCardInfo): string {
     const base = card.name.replace(/\s+/g, " ").trim().slice(0, 40) || "Machine";
     for (let n = 1; ; n++) {
         const key = n === 1 ? base : `${base} ${n}`;
-        if (!machines.some((m) => m.key === key)) return key;
+        if ((keys[key] ?? card.id) !== card.id) continue;
+        keys[key] = card.id;
+        localStorage.setItem(KEYS, JSON.stringify(keys));
+        return key;
     }
 }
 
@@ -132,7 +138,7 @@ function noLonger(m: Machine, via: string) {
     const next = Object.keys(also)[0];
     if (next === undefined) return removeMachine(m.key);
     const { [next]: as, ...rest } = also;
-    keep(machines.map((x) => (x === m ? { ...m, via: next, also: rest, as } : x)));
+    keep(machines.map((x) => (x === m ? { ...m, ...(m.name === m.as ? { name: as! } : {}), via: next, also: rest, as } : x)));
 }
 const changedCount = () => say({ type: "servers.changed", count: Math.max(1, machines.length) });
 
@@ -237,7 +243,7 @@ export async function heard(ms: number) {
             await pause(250);
         }
         // What it brings may be new here.
-        if (!m.via && overviewOf(m.key) === "connected") await Promise.race([askAgain(m), pause(4000)]);
+        if (!m.via && overviewOf(m.key) === "connected") await Promise.race([askAgain(m), pause(Math.max(0, end - Date.now()))]);
     };
     const been = new Set<string>();
     while (Date.now() < end) {

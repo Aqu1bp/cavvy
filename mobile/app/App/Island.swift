@@ -21,6 +21,8 @@ import UIKit
         // What the phone last heard isn't news for long once it can't hear more.
         let c = ActivityContent(state: state, staleDate: live ? .now + 600 : nil)
         ending?.cancel()
+        // The last one's end, left to be read, would lie over what goes on now.
+        if live { for a in Activity<CavvyActivity>.activities where a.id != activity?.id { Task { await a.end(nil, dismissalPolicy: .immediate) } } }
         if let a = activity, a.activityState == .active || a.activityState == .stale { Task { await a.update(c) }; if !live { ending = Task { try? await Task.sleep(for: .seconds(8)); if !Task.isCancelled { activity = nil; await a.end(c, dismissalPolicy: .after(.now + 900)) } } } }
         else if live, UIApplication.shared.applicationState == .active { activity = try? Activity.request(attributes: .init(), content: c) }
     }

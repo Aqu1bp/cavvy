@@ -224,7 +224,8 @@ view("outside", () => {
         const steps = s && stepsLine(s.todos, s.busy);
         const what = card && it!.kind === "permission" ? ((card.command ?? card.code ?? card.body) as string | undefined) : undefined;
         // All of what it would do is written there, or it's answered in the app.
-        const whole = what && what.length <= 160 && what.split("\n").length < 4 && !card!.diff && !card!.danger && !(card!.lines as string[]).length;
+        // Four lines of it have room there.
+        const whole = what && what.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 30)), 0) <= 4 && !card!.diff && !card!.danger && !(card!.lines as string[]).length;
         return {
             id: r.id, title: r.title, project: r.project, on: r.on, status: r.status, since: r.at, fresh: r.fresh, off: r.off,
             line: r.ask ?? (r.status === "working" ? (steps?.now ?? "Working") : r.status === "failed" ? "Stopped with an error" : "Finished"),
