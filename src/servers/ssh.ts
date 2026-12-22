@@ -10,7 +10,7 @@
 
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "fs";
 import { homedir, tmpdir } from "os";
-import { dirname, join } from "path";
+import { basename, dirname, join } from "path";
 import { childEnv } from "../util/env";
 import { cavvyHome } from "../config/paths";
 import { ServerError, type ServerEntry } from "./store";
@@ -61,7 +61,7 @@ export function sshBin(): string {
 const ALIVE_SECONDS = 10;
 
 /** Options every connection gets. `forwardings`: the tunnel keeps the ones it asks for; a command drops any the config adds. */
-function baseOptions(e: ServerEntry, o: { forwardings?: boolean } = {}): string[] {
+function baseOptions(e: ServerEntry, o: { forwardings?: boolean; sftp?: boolean } = {}): string[] {
     const opts = [
         "BatchMode=yes",
         "StrictHostKeyChecking=yes",
@@ -82,7 +82,7 @@ function baseOptions(e: ServerEntry, o: { forwardings?: boolean } = {}): string[
     // Where this server's key was saved, when the user's config keeps none for it (trustHostKey).
     if (e.knownHostsFile) opts.push(`UserKnownHostsFile=${expand(e.knownHostsFile)}`);
     const argv = opts.flatMap((x) => ["-o", x]);
-    if (e.port) argv.push("-p", String(e.port));
+    if (e.port) argv.push(o.sftp ? "-P" : "-p", String(e.port));
     if (e.identityFile) argv.push("-i", expand(e.identityFile), "-o", "IdentitiesOnly=yes");
     return argv;
 }
@@ -106,6 +106,8 @@ export function remoteSh(script: string, args: string[] = []): string {
 
 /** argv for a command on the server. `tty`: an interactive one, on this terminal. */
 export function sshCommandArgv(e: ServerEntry, command: string, o: { tty?: boolean } = {}): string[] {
+    // A PowerShell login shell otherwise maps every nonzero native exit to 1.
+    if (e.windows === "powershell" && command.startsWith("powershell.exe ")) command += "; exit $LASTEXITCODE";
     return [sshBin(), ...baseOptions(e), o.tty ? "-t" : "-T", "--", e.destination, command];
 }
 
@@ -291,13 +293,28 @@ async function capped(stream: ReadableStream<Uint8Array>, heard?: (text: string,
  * way throws an SshError saying which.
  */
 export async function ssh(e: ServerEntry, command: string, o: SshRunOptions = {}): Promise<SshResult> {
-    const argv = sshCommandArgv(e, command);
+    return runSsh(e, sshCommandArgv(e, command), o);
+}
+
+/** The batch command sees only generated file names. Paths with spaces or quotes stay in cwd. */
+export async function sftpPut(e: ServerEntry, file: string, remote: string, o: Pick<SshRunOptions, "signal" | "timeoutMs">) {
+    const local = basename(file);
+    if (![local, remote].every((name) => /^[a-zA-Z0-9.][a-zA-Z0-9._-]*$/.test(name) && name !== "." && name !== "..")) throw new ServerError("Invalid archive name.");
+    const bin = process.env.CAVVY_SFTP || Bun.which("sftp");
+    if (!bin) throw new ServerError("Copying to Windows needs OpenSSH's sftp on this machine.");
+    const argv = [bin, "-S", sshBin(), ...baseOptions(e, { sftp: true }), "-b", "-", "--", e.destination];
+    const stdin = new TextEncoder().encode(`put ${local} ${remote}\n`);
+    const r = await runSsh(e, argv, { ...o, stdin }, dirname(file));
+    if (r.code !== 0) throw new ServerError(`Couldn't copy to ${hostOf(e)} with SFTP: ${printable(r.stderr.trim()) || "check that SFTP is enabled."}`);
+}
+
+async function runSsh(e: ServerEntry, argv: string[], o: SshRunOptions, cwd?: string): Promise<SshResult> {
     if (o.signal?.aborted) throw new SshError("other", "Stopped.");
     let proc: Bun.Subprocess<"pipe" | "ignore", "pipe", "pipe">;
     try {
-        proc = Bun.spawn(argv, { stdin: o.stdin ? "pipe" : "ignore", stdout: "pipe", stderr: "pipe", env: childEnv() });
+        proc = Bun.spawn(argv, { cwd, stdin: o.stdin ? "pipe" : "ignore", stdout: "pipe", stderr: "pipe", env: childEnv() });
     } catch (err) {
-        throw new SshError("no-ssh", `ssh couldn't start: ${(err as Error).message}`);
+        throw new SshError("no-ssh", `${cwd ? "sftp" : "ssh"} couldn't start: ${(err as Error).message}`);
     }
     let timedOut = false;
     const kill = () => proc.kill();

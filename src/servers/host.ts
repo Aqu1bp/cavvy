@@ -15,7 +15,8 @@
 //     SSH, which is what proves who it is. Nothing a machine keeps signs it in.
 //     A token makes connections for twelve hours; one already made stays.
 //   - `cavvy host` commands reach the running server over a socket in that
-//     folder, which only this user can open.
+//     folder. Windows uses a per-run secret from the user's profile and a
+//     second loopback listener. The secret never goes in a status response.
 //
 // Agents the server runs are this same user: file permissions don't keep
 // them out of that folder. The permission checker does where it's asked
@@ -23,7 +24,7 @@
 // agents may act freely.
 
 import { createHash, randomBytes } from "crypto";
-import { chmodSync, closeSync, existsSync, openSync, readFileSync, rmSync, statSync, unlinkSync } from "fs";
+import { chmodSync, closeSync, existsSync, openSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { homedir, totalmem } from "os";
 import { join } from "path";
 import { hold, SessionInUseError } from "../agent/session";
@@ -93,7 +94,11 @@ export function processStart(pid: number): string | undefined {
             // "pid (name) state …": the name may hold spaces and brackets, so count from the last ")". Start time is field 22.
             return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] || undefined;
         }
-        const r = Bun.spawnSync(["/bin/ps", "-o", "lstart=", "-p", String(pid)], { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: childEnv() });
+        if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
+        const argv = process.platform === "win32"
+            ? ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks`]
+            : ["/bin/ps", "-o", "lstart=", "-p", String(pid)];
+        const r = Bun.spawnSync(argv, { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: childEnv() });
         return (r.exitCode === 0 && r.stdout.toString().trim()) || undefined;
     } catch {
         return undefined;
@@ -236,7 +241,16 @@ const cleanLabel = (v: unknown) =>
 async function control<T>(path: string, body?: unknown, timeoutMs = 5000): Promise<T | undefined> {
     if (!existsSync(socketPath())) return undefined;
     try {
-        const r = await fetch(`http://cavvy${path}`, { unix: socketPath(), method: body === undefined ? "GET" : "POST", body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) } as RequestInit);
+        const method = body === undefined ? "GET" : "POST";
+        const payload = body === undefined ? undefined : JSON.stringify(body);
+        if (process.platform === "win32") {
+            const { port, key } = JSON.parse(readFileSync(socketPath(), "utf8"));
+            if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key)) return undefined;
+            const { loopback } = await import("./connect");
+            const r = await loopback(port, method, path, payload, timeoutMs, key);
+            return r.status === 200 ? JSON.parse(r.body) as T : undefined;
+        }
+        const r = await fetch(`http://cavvy${path}`, { unix: socketPath(), method, body: payload, signal: AbortSignal.timeout(timeoutMs) } as RequestInit);
         if (!r.ok) return undefined;
         return (await r.json()) as T;
     } catch {
@@ -351,6 +365,7 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
     /** This run, as machines tell it from the one before (it's in every health check, so nothing secret). */
     const run = `${process.pid}-${Date.now().toString(36)}`;
     const writeState = (p: number) => writeJson(stateFile(), { ...base, port: p } satisfies HostState, 0o600);
+    if (process.platform === "win32" && !base.start) die("Could not read the Windows process start time.");
     writeState(0);
 
     const log = (msg: string) => process.stderr.write(`[${APP_NAME} host] ${redact(msg)}\n`);
@@ -402,9 +417,11 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
         return { running: true, ...base, port: srv.port, ...srv.engine.activity(), machines: [...srv.machines()].map(([id, connections]) => ({ id, label: labels[id]?.label ?? "a machine", connections })), gui: Boolean(staticDir) };
     };
     rmSync(socketPath(), { force: true });
+    const key = process.platform === "win32" ? randomBytes(32).toString("hex") : undefined;
     controlServer = Bun.serve({
-        unix: socketPath(),
+        ...(key ? { hostname: "127.0.0.1", port: 0 } : { unix: socketPath() }),
         async fetch(req) {
+            if (key && req.headers.get("authorization") !== `Bearer ${key}`) return new Response(null, { status: 403 });
             const path = new URL(req.url).pathname;
             if (req.method === "GET" && path === "/status") return Response.json(status());
             if (req.method !== "POST") return new Response("Not found", { status: 404 });
@@ -453,7 +470,8 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
             return new Response("Not found", { status: 404 });
         },
     });
-    chmodSync(socketPath(), 0o600);
+    if (key) writeJson(socketPath(), { port: controlServer.port, key }, 0o600);
+    else chmodSync(socketPath(), 0o600);
     writeState(srv.port);
     log(`running (pid ${process.pid}, build ${base.build})`);
 }
@@ -632,7 +650,8 @@ export async function hostCommand(args: string[], env: HostRunEnv): Promise<numb
         const i = rest.indexOf(name);
         return i >= 0 ? rest[i + 1] : undefined;
     };
-    const print = (v: unknown) => process.stdout.write(JSON.stringify(v) + "\n");
+    // The caller exits as soon as this command returns. Finish writing to the pipe first.
+    const print = (v: unknown) => writeFileSync(1, JSON.stringify(v) + "\n");
     if (sub === "run") {
         await hostRun(rest, env);
         // Runs until it's stopped.
@@ -675,9 +694,11 @@ export async function hostCommand(args: string[], env: HostRunEnv): Promise<numb
         die(`the server (pid ${r.pid}) didn't stop within 30 seconds.`);
     }
     if (sub === "check") {
-        const { adoptLoginPath } = await import("../server/login-env");
-        // As the server sees it: with the tools your login shell puts on PATH.
-        await (await adoptLoginPath(paths.loginPath())).answered;
+        // Windows inherits PATH directly and has no POSIX login shell.
+        if (process.platform !== "win32") {
+            const { adoptLoginPath } = await import("../server/login-env");
+            await (await adoptLoginPath(paths.loginPath())).answered;
+        }
         print(await hostCheck());
         return 0;
     }

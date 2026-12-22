@@ -2489,6 +2489,7 @@ export interface ServerCheck {
     service: boolean;
     bootFix?: string;
     bootHere?: true;
+    startupNote?: string;
     /** A Mac: how Xcode stands for iOS work there. */
     xcode?: "ready" | "missing" | "unopened" | "no-simulator";
 }

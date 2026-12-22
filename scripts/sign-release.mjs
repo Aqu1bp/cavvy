@@ -53,7 +53,7 @@ async function sha256(file) {
 }
 
 const all = readdirSync(dir);
-const descriptions = all.filter((f) => /^cavvy-server-[0-9a-f]{12}-(linux|darwin)-[a-z0-9-]+\.json$/.test(f));
+const descriptions = all.filter((f) => /^cavvy-server-[0-9a-f]{12}-(linux|darwin|windows)-[a-z0-9-]+\.json$/.test(f));
 const apps = all.filter((f) => /^cavvy-desktop-darwin-(arm64|x64)\.json$/.test(f));
 if (!descriptions.length && !apps.length) stop(`Nothing to sign in ${dir}.`);
 // Everything in the folder goes on the release: only a description and what it describes may be there.

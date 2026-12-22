@@ -38,7 +38,7 @@ const NO_ANSWER = "no answer in time";
  * Not `fetch`: with HTTP_PROXY set that would hand the request, sign-in code
  * and all, to the proxy.
  */
-function loopback(port: number, method: "GET" | "POST", path: string, body: string | undefined, timeoutMs: number): Promise<{ status: number; body: string }> {
+export function loopback(port: number, method: "GET" | "POST", path: string, body: string | undefined, timeoutMs: number, key?: string): Promise<{ status: number; body: string }> {
     return new Promise((resolve, reject) => {
         const socket = connect(port, "127.0.0.1");
         const chunks: Buffer[] = [];
@@ -47,7 +47,8 @@ function loopback(port: number, method: "GET" | "POST", path: string, body: stri
         socket.on("connect", () => {
             const payload = body ?? "";
             const about = body === undefined ? "" : `Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(payload)}\r\n`;
-            socket.write(`${method} ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n${about}\r\n${payload}`);
+            const auth = key ? `Authorization: Bearer ${key}\r\n` : "";
+            socket.write(`${method} ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n${auth}${about}\r\n${payload}`);
         });
         socket.on("data", (d: Buffer) => {
             chunks.push(d);
