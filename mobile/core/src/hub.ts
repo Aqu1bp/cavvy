@@ -97,6 +97,8 @@ export function removeMachine(key: string) {
     w?.stop();
     w?.forget();
     watches.delete(key);
+    askLater(m, false);
+    waitingOn.delete(m.id);
     localStorage.removeItem(`phone.kept.${key}`);
     localStorage.removeItem(`phone.pending.${key}`);
     // Those only it brought go with it: nothing else would say when they're no longer the user's.
@@ -136,7 +138,19 @@ async function introductions(from: Machine) {
     const gone = machines.filter((m) => m.via === from.id && !r.names.includes(m.name) && !r.machines.some((c) => c.id === m.id));
     for (const m of gone) removeMachine(m.key);
     waitingOn.set(from.id, r.waiting);
+    askLater(from, r.waiting.some((w) => w.why === "away"));
     for (const fn of listeners) fn();
+}
+/** Servers it couldn't reach just then (it had only started, or they had) are asked about again, less and less often. */
+const ASK_AGAIN_MS = [3000, 10_000, 30_000, 300_000];
+const later = new Map<string, { tries: number; timer: ReturnType<typeof setTimeout> }>();
+function askLater(m: Machine, away: boolean) {
+    const had = later.get(m.id);
+    clearTimeout(had?.timer);
+    later.delete(m.id);
+    if (!away) return;
+    const tries = had?.tries ?? 0;
+    later.set(m.id, { tries: tries + 1, timer: setTimeout(() => machineOfKey(m.key) && overviewOf(m.key) === "connected" && void askAgain(m), ASK_AGAIN_MS[Math.min(tries, ASK_AGAIN_MS.length - 1)]) });
 }
 /** Servers of a machine's that haven't let this phone in yet, by the machine's id, and why. */
 export const waitingOn = new Map<string, { name: string; why: "away" | "old" }[]>();
@@ -162,7 +176,7 @@ function watch(m: Machine) {
         changed: () => {
             const o = w.overview();
             say(numbered({ type: "servers.overview", machine: o }));
-            if (o.state === "connected" && was !== "connected" && !m.via) void askAgain(machineOfKey(name) ?? m);
+            if (o.state === "connected" && was !== "connected" && !m.via) later.delete(m.id), void askAgain(machineOfKey(name) ?? m);
             was = o.state;
             for (const fn of listeners) fn();
         },
@@ -180,6 +194,7 @@ function watch(m: Machine) {
 /** The app came back to the front: connections iOS dropped meanwhile are made again now. */
 export function wake() {
     for (const w of watches.values()) w.poke();
+    for (const m of machines) if (waitingOn.get(m.id)?.length && overviewOf(m.key) === "connected") void askAgain(m);
 }
 
 const connected = () => new Map([...watches].filter(([, w]) => w.overview().state === "connected"));

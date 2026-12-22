@@ -299,7 +299,7 @@ struct BrowserScreen: View {
                     if t.exists { tool(typing ? "keyboard.chevron.compact.down" : "keyboard", "Keyboard") { if typing { _ = glass?.resignFirstResponder() } else { _ = glass?.becomeFirstResponder() } } }
                     if v.tabs.list.count > 1 { Menu { ForEach(v.tabs.list, id: \.id.int) { x in Button { go("switch_tab", ["tab": x.id.int ?? 0]) } label: { Label(x.label.str, systemImage: x.on.bool ? "checkmark" : x.agent.bool ? "sparkle" : "globe") } } } label: { Text("\(v.tabs.list.count)").font(.ui(14, .semibold)).foregroundStyle(p.fg).frame(width: 25, height: 25).overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(p.fg, lineWidth: 1.6) }.frame(width: 46, height: 48).contentShape(.rect) }.accessibilityLabel("\(v.tabs.list.count) tabs") }
                 }
-            }.padding(.horizontal, 4).frame(height: 52).glassEffect(.regular.interactive(), in: .capsule).animation(.snappy(duration: 0.25), value: editing)
+            }.padding(.horizontal, 4).frame(height: 52).glassEffect(.regular, in: .capsule).animation(.snappy(duration: 0.25), value: editing)
         }
     }
     private func tool(_ i: String, _ l: String, _ f: @escaping () -> Void) -> some View { Button(action: f) { Image(systemName: i).font(.system(size: 16, weight: .medium)).foregroundStyle(p.fg).frame(width: 42, height: 48).contentShape(.rect) }.buttonStyle(.plain).accessibilityLabel(l) }
@@ -349,12 +349,12 @@ struct SimulatorScreen: View {
                         if on { HStack(spacing: 4) {
                             tool("circle", "Home") { glass?.button("home") }.disabled(v.noButtons.bool); tool("lock", "Lock") { glass?.button("lock") }.disabled(v.noButtons.bool)
                             tool(typing ? "keyboard.chevron.compact.down" : "keyboard", "Keyboard") { if typing { _ = glass?.resignFirstResponder() } else { _ = glass?.becomeFirstResponder() } }
-                        }.padding(.horizontal, 6).glassEffect(.regular.interactive(), in: .capsule) }
+                        }.padding(.horizontal, 6).glassEffect(.regular, in: .capsule) }
                     }.padding(.horizontal, 12).padding(.vertical, 8)
                 }
                 .toolbar {
                     ToolbarItem(placement: .principal) {
-                        Menu { ForEach(v.devices.list, id: \.id.str) { d in Button { go(d.up.bool ? "select" : "boot", d.id.str) } label: { Label { Text(d.name.str); Text(d.detail.str) } icon: { if d.on.bool { Image(systemName: "checkmark") } } } } } label: { VStack(spacing: 1) { HStack(spacing: 5) { Text(v.device.name.string ?? "Simulator").font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1); if v.devices.list.count > 1 { Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(p.fg3) } }; if v.agent.bool { Text("Agent is using this").font(.ui(12.5)).foregroundStyle(p.accentText) } } }.disabled(v.devices.list.count < 2)
+                        Menu { ForEach(v.devices.list, id: \.id.str) { d in Button { go(d.up.bool ? "select" : "boot", d.id.str) } label: { MenuLine(d.name.str, d.detail.string, d.on.bool ? "checkmark" : nil) } } } label: { VStack(spacing: 1) { HStack(spacing: 5) { Text(v.device.name.string ?? "Simulator").font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1); if v.devices.list.count > 1 { Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(p.fg3) } }; if v.agent.bool { Text("Agent is using this").font(.ui(12.5)).foregroundStyle(p.accentText) } } }.disabled(v.devices.list.count < 2)
                     }
                     if on { ToolbarItem(placement: .topBarTrailing) { Menu { Button("Shut down", systemImage: "power", role: .destructive) { go("shutdown") } } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Simulator actions") } }
                 }

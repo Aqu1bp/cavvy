@@ -53,29 +53,36 @@ page("folder", () => {
     const link = o?.link ?? rpc;
     const [path, setPath] = createSignal(o?.start ?? "~");
     const [naming, setNaming] = createSignal<string>();
+    const [typed, setTyped] = createSignal("");
     const list = asked(() => link.call("fs.dirs", { path: path() }));
     const go = (p: string) => (setPath(p), setNaming(undefined), void list.again());
+    // A path typed is gone to; anything else narrows the list.
+    const isPath = () => /^[~/]/.test(typed().trim());
     act({
         "folder.go": (p) => go(p.path ?? p.text),
+        "folder.find": (p) => void setTyped(p.text ?? ""),
         "folder.new": () => void setNaming(naming() === undefined ? "" : undefined),
         async "folder.make"(p) {
             const at = list.get()?.path;
             if (at && p.text?.trim()) go((await link.call("fs.mkdir", { path: at, name: p.text.trim() })).path);
         },
-        "folder.open"() {
+        async "folder.open"() {
             const r = folderPickerOpen();
-            const at = list.get()?.path;
+            const at = isPath() ? (await link.call("fs.dirs", { path: typed().trim() })).path : list.get()?.path;
             setFolderPickerOpen(undefined);
             r?.then(at);
         },
     });
     return () => {
         const l = list.get();
+        const words = isPath() ? "" : typed().trim().toLowerCase();
         return {
-            title: folderPickerOpen()?.title ?? "Open a project folder", sub: l && short(l.path), error: list.error(), loading: !l && !list.error(), empty: "No folders in here.",
+            at: l?.path, search: { text: typed(), placeholder: "Name or path", do: ["folder.find"] },
+            title: folderPickerOpen()?.title ?? "Open a project folder", sub: l && short(l.path), error: list.error(), loading: !l && !list.error(), empty: words ? `No folder here matches “${typed().trim()}”.` : "No folders in here.",
             sections: [
-                { rows: [l?.parent && l.parent !== l.path && { k: "row", id: "..", icon: "arrow.up", label: basename(l.parent) || "/", do: ["folder.go", { path: l.parent }] }, naming() !== undefined && { k: "field", id: "name", label: "New folder", value: "", placeholder: "Folder name", do: ["folder.make"] }] },
-                { rows: (l?.dirs ?? []).map((d) => ({ k: "row", id: d, icon: "folder", label: d, do: ["folder.go", { path: `${l!.path.replace(/\/$/, "")}/${d}` }] })) },
+                isPath() && { rows: [{ k: "row", id: "to", icon: "arrow.right", label: typed().trim(), mono: true, do: ["folder.go", { path: typed().trim() }] }] },
+                !typed().trim() && { rows: [l?.parent && l.parent !== l.path && { k: "row", id: "..", icon: "arrow.up", label: basename(l.parent) || "/", do: ["folder.go", { path: l.parent }] }, naming() !== undefined && { k: "field", id: "name", label: "New folder", value: "", placeholder: "Folder name", do: ["folder.make"] }] },
+                !isPath() && { rows: (l?.dirs ?? []).filter((d) => d.toLowerCase().includes(words)).map((d) => ({ k: "row", id: d, icon: "folder", label: d, do: ["folder.go", { path: `${l!.path.replace(/\/$/, "")}/${d}` }] })) },
             ],
             buttons: [{ k: "button", id: "open", label: folderPickerOpen()?.action ?? "Open this folder", tone: "accent", off: !l, busy: list.busy(), do: ["folder.open"] }, { k: "button", id: "new", label: naming() === undefined ? "New folder" : "Don't make one", off: !l, do: ["folder.new"] }],
         };
@@ -117,7 +124,7 @@ page("archive", () => {
         return {
             title: "Archive this session?", sub: `“${r.title}”`,
             sections: [
-                { rows: [{ k: "row", id: "at", label: "Worktree", value: short(w.path).replace(/^.*\/\.claude\/worktrees\//, ""), mono: true }, w.branch && { k: "row", id: "branch", label: "Branch, kept", value: w.branch, mono: true }] },
+                { rows: [{ k: "row", id: "at", label: "Worktree", value: short(w.path).replace(/^.*\/\.claude\/worktrees\//, ""), mono: "value" }, w.branch && { k: "row", id: "branch", label: "Branch, kept", value: w.branch, mono: "value" }] },
                 ignoredFiles(ignored()),
                 { rows: [note("why", r.offer.removable ? !ignored() && "Removing the worktree can't be undone; one with uncommitted changes is kept." : r.offer.reason), note("error", error()?.message, "danger")] },
             ],

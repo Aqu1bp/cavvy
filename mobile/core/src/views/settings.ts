@@ -24,13 +24,17 @@ page<{ tab?: string }>("settings", () => {
     });
     return (): Page => {
         const machines = machineRows();
+        const several = machines.filter((m) => !m.via).length > 1;
         return {
             title: "Settings",
             sections: [
                 {
                     title: "Machines",
                     rows: [
-                        ...machines.map((m): PageRow => ({ k: "row", id: m.key, icon: m.kind === "server" ? "server.rack" : "laptopcomputer", label: m.name, detail: m.via && `Through ${m.via}`, value: m.note, tone: m.up ? undefined : "dim", go: ["machine", { key: m.key }] })),
+                        ...machines.flatMap((m): PageRow[] => [({ k: "row", id: m.key, icon: m.kind === "server" ? "server.rack" : "laptopcomputer", label: m.name, detail: m.via && several ? `Through ${m.via}` : undefined, value: m.note, tone: m.up ? undefined : "dim", go: ["machine", { key: m.key }] }),
+                            // Its servers this phone can't use yet: why is worked out in its list of them.
+                            ...m.waiting.map((w): PageRow => ({ k: "row", id: `${m.key}/${w.name}`, icon: "server.rack", label: w.name, detail: several ? `Through ${m.name}` : undefined, value: w.why === "old" ? "Needs an update" : "Offline", tone: "dim", go: ["servers", { key: m.key }] })),
+                        ]),
                         { k: "row", id: "add", icon: "plus", label: "Add a machine", do: ["go", { page: "pair" }] },
                     ],
                 },

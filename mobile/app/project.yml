@@ -27,7 +27,7 @@ targets:
           # The window's own code, bundled for the phone (mobile/core/build.ts).
           export PATH="$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
           cd "$SRCROOT/../.." && bun mobile/core/build.ts
-        outputFiles: ["$(SRCROOT)/Script/core.js"]
+        outputFiles: ["$(SRCROOT)/Script/core.js", "$(SRCROOT)/Script/paint.js"]
         basedOnDependencyAnalysis: false
     settings:
       base:

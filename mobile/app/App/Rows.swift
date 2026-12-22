@@ -155,7 +155,7 @@ struct RowView: View, Equatable {
             Button(action: toggle) {
                 HStack(spacing: 7) {
                     if r.live.bool { Dots(color: p.working, size: 3.4) }
-                    Text(r.title.str).font(.ui(15)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.middle).contentTransition(.numericText())
+                    Text(r.title.str).font(.ui(15)).foregroundStyle(p.fg3).lineLimit(2).multilineTextAlignment(.leading).contentTransition(.numericText())
                     if let n = r.failed.int { Text("\(n) failed").font(.ui(14)).foregroundStyle(p.danger).fixedSize() }
                     if let n = r.denied.int { Text("\(n) declined").font(.ui(14)).foregroundStyle(p.warn).fixedSize() }
                     if r.add.exists || r.del.exists { Counts(add: r.add.int ?? 0, del: r.del.int ?? 0, size: 12.5).fixedSize() }
@@ -173,7 +173,7 @@ struct RowView: View, Equatable {
             Button { if r.opens.bool { toggle() } } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     Text(r.verb.str).font(r.code.bool ? .code(13.5) : .ui(14.5)).foregroundStyle(r.live.bool ? p.working : p.fg2).lineLimit(r.open.bool ? 3 : 1).truncationMode(.tail).layoutPriority(r.arg.exists ? 1 : 0)
-                    if let a = r.arg.string { Text(a).font(["file", "code", "path"].contains(r.kind.str) || r.kind.str.isEmpty ? .code(13) : .ui(14)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.middle) }
+                    if let a = r.arg.string { Text(a).font(["file", "code", "path"].contains(r.kind.str) || r.kind.str.isEmpty ? .code(13) : .ui(14)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(["file", "code", "path"].contains(r.kind.str) || r.kind.str.isEmpty ? .middle : .tail) }
                     if let n = r.times.int { Text("×\(n)").font(.ui(13)).foregroundStyle(p.fg3) }
                     if r.add.exists { Counts(add: r.add.int ?? 0, del: r.del.int ?? 0, size: 12.5).fixedSize() }
                     if let m = r.meta.string { Text(m).font(.ui(13)).foregroundStyle(r.tone.str == "err" ? p.danger : r.tone.str == "warn" ? p.warn : p.fg3).lineLimit(1).truncationMode(.tail) }
@@ -280,8 +280,8 @@ struct PartView: View {
                 if let n = r.none.string { Text(n).font(.ui(14)).foregroundStyle(p.fg3) } else { CodeWell(lang: r.label.str, code: r.text.str, tones: r.tones.exists ? r.tones.list.map { $0.int ?? 0 } : nil, bad: r.err.bool, plain: true) }
                 if r.more.bool { Button("Show all of it") { Store.shared.act("whole", ["session": session, "id": r.tool.str]) }.buttonStyle(.plain).font(.ui(14, .medium)).foregroundStyle(p.accentText) }
             }
-        case "code": CodeWell(lang: r.label.str, code: r.text.str)
-        case "diff": Card(radius: 12) { DiffLines(lines: r.diff.lines.list, size: 11.5) }.onTapGesture { if let f = r.file.string { nav.go(.file(session, f, nil)) } }
+        case "code": CodeWell(lang: r.label.str, code: r.text.str, syntax: r.lang.string)
+        case "diff": Card(radius: 12) { DiffLines(lines: r.diff.lines.list, path: r.diff.path.str, size: 11.5) }.onTapGesture { if let f = r.file.string { nav.go(.file(session, f, nil)) } }
         case "md": VStack(alignment: .leading, spacing: 8) { if let l = r.label.string { Text(l).font(.ui(13)).foregroundStyle(p.fg3) }; Prose(md: r.md, size: 15).equatable() }
         case "say": VStack(alignment: .leading, spacing: 4) { if let l = r.label.string { Text(l).font(.ui(13)).foregroundStyle(p.fg3) }; Text(r.text.str).font(.ui(15)).lineSpacing(4).foregroundStyle(p.fg2).textSelection(.enabled) }
         case "note": Text(r.text.str).font(.ui(14)).foregroundStyle(p.fg3)
@@ -432,17 +432,31 @@ struct FileName: View {
 
 /// Lines of a change: `[kind, old, new, text]`, as the core gives them.
 struct DiffLines: View {
-    var lines: [J]; var size: CGFloat = 12.5; var from = 0
+    var lines: [J], path: String; var size: CGFloat = 12.5; var from = 0
     var tap: ((Int) -> Void)?
     var under: ((Int, J) -> AnyView?)?
     @Environment(\.p) private var p
+    private func text(_ l: J) -> String { l[3].str.replacingOccurrences(of: "\t", with: "  ") }
+    /// One side of it, for its colours, and where each line is there.
+    private func side(_ off: String) -> (code: String, at: [Int]) {
+        var code: [String] = [], at: [Int] = []
+        for l in lines { let k = l[0].str; at.append(code.count); if k != off { code.append(k == "@" ? "" : text(l)) } }
+        return (code.joined(separator: "\n"), at)
+    }
     var body: some View {
+        let now = side("-"), was = lines.contains { $0[0].str == "-" } ? side("+") : ("", [])
+        Coloured(code: now.code, lang: path) { new in Coloured(code: was.0, lang: was.0.isEmpty ? "" : path) { old in rows { i, k in
+            let (r, at) = k == "-" ? (old, was.1) : (new, now.at)
+            return r.flatMap { x in at.indices.contains(i) && x.indices.contains(at[i]) ? x[at[i]] : nil }
+        } } }
+    }
+    private func rows(_ runs: @escaping (Int, String) -> [Int]?) -> some View {
         LazyVStack(spacing: 0) { ForEach(Array(lines.enumerated()), id: \.offset) { i, l in
             let k = l[0].str
             if k == "@" { Rectangle().fill(p.line).frame(height: 1).padding(.vertical, 6) } else {
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
                     Text("\((k == "-" ? l[1] : l[2]).int ?? 0)").font(.code(size - 1.5)).foregroundStyle(k == "+" ? p.addFg.opacity(0.75) : k == "-" ? p.delFg.opacity(0.75) : p.fg4).lineLimit(1).minimumScaleFactor(0.6).frame(width: size * 2.7, alignment: .trailing).padding(.trailing, 9)
-                    Text(paint(l[3].str.isEmpty ? " " : l[3].str.replacingOccurrences(of: "\t", with: "  "), p, size)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(paint(text(l), runs(i, k), p, size)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.vertical, size * 0.22).padding(.trailing, 10)
                 .background { Rectangle().fill(k == "+" ? p.addBg : k == "-" ? p.delBg : .clear).padding(.vertical, -0.34) }

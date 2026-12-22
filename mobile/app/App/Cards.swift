@@ -6,6 +6,7 @@ struct RequestCard: View {
     @Environment(\.p) private var p
     @Environment(\.dynamicTypeSize) private var type
     @State private var whole = false
+    @State private var more = false
     @State private var busy = false
     private var store: Store { .shared }
     private func answer(_ r: [String: Any]) {
@@ -51,11 +52,15 @@ struct RequestCard: View {
             if let t = c.plain.string { VStack(alignment: .leading, spacing: 2) { Text(c.plainLabel.str).font(.ui(12.5)).foregroundStyle(p.fg3); Text(t).font(.ui(15)).foregroundStyle(p.fg2) } }
             if d.exists {
                 Button { whole = true } label: {
-                    DiffLines(lines: Array(lines.prefix(9)), size: 12).frame(maxHeight: 176, alignment: .top).clipShape(.rect(cornerRadius: 13, style: .continuous))
+                    DiffLines(lines: Array(lines.prefix(9)), path: d.path.str, size: 12).fixedSize(horizontal: false, vertical: true).frame(maxHeight: lines.count > 7 ? 176 : nil, alignment: .top).clipShape(.rect(cornerRadius: 13, style: .continuous))
                         .overlay(alignment: .bottom) { if lines.count > 7 { LinearGradient(stops: [.init(color: p.card.opacity(0), location: 0), .init(color: p.card.opacity(0.96), location: 0.6)], startPoint: .top, endPoint: .bottom).frame(height: 64).overlay(alignment: .bottom) { Text("All \(lines.count) lines").font(.ui(14, .medium)).foregroundStyle(p.fg2).padding(.bottom, 6) }.clipShape(.rect(cornerRadius: 13, style: .continuous)) } }
                 }.buttonStyle(.plain).accessibilityLabel("Show all of \(d.path.str)")
             } else if let t = c.command.string ?? c.body.string {
-                ScrollView { Text(t).font(.code(14)).foregroundStyle(p.fg).textSelection(.enabled).padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 150).fixedSize(horizontal: false, vertical: true).scrollBounceBehavior(.basedOnSize).background(p.well, in: .rect(cornerRadius: 13, style: .continuous))
+                ScrollView { Text(t).font(.code(14)).foregroundStyle(p.fg).textSelection(.enabled).padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 190).fixedSize(horizontal: false, vertical: true).scrollBounceBehavior(.basedOnSize)
+                    // There's more of what's being allowed: said, so none of it is allowed unseen.
+                    .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.containerSize.height < $0.contentSize.height - 4 } action: { _, m in more = m }
+                    .overlay(alignment: .bottom) { if more { LinearGradient(colors: [p.well.opacity(0), p.well], startPoint: .top, endPoint: .bottom).frame(height: 52).overlay(alignment: .bottom) { Image(systemName: "chevron.compact.down").font(.system(size: 18, weight: .semibold)).foregroundStyle(p.fg2).padding(.bottom, 5) }.allowsHitTesting(false) } }
+                    .background(p.well, in: .rect(cornerRadius: 13, style: .continuous))
             }
             ForEach(Array(c.lines.strings.enumerated()), id: \.offset) { _, l in Text(ticked(l)).font(.ui(14.5)).foregroundStyle(p.fg2) }
             if let n = c.note.string { Text(n).font(.ui(13.5)).foregroundStyle(p.fg3) }
@@ -66,8 +71,14 @@ struct RequestCard: View {
         let all = c.choices.list, yes = all.first { $0.id.str == "yes" } ?? all.first ?? J(), rest = all.filter { $0.id.str != yes.id.str }.sorted { $0.id.str == "no" && $1.id.str != "no" }
         VStack(spacing: 8) {
             Button(yes.label.str) { answer(["choice": yes.id.str]) }.buttonStyle(Press(kind: .ink, height: 50))
-            ForEach(Array(stride(from: 0, to: rest.count, by: 2)), id: \.self) { i in pair { ForEach(rest[i..<min(i + 2, rest.count)], id: \.id.str) { o in Button { answer(["choice": o.id.str]) } label: { Text(ticked(o.label.str, 14.5)) }.buttonStyle(Press(kind: o.id.str == "no" ? .danger : .quiet, height: 46)).accessibilityLabel(o.full.str) } } }
+            // What's allowed is never cut short: a long one has a line of its own, and No comes last.
+            if rest.contains(where: { $0.label.str.count > 17 }) { ForEach(rest.reversed(), id: \.id.str) { choice($0, lines: 3) } }
+            else { ForEach(Array(stride(from: 0, to: rest.count, by: 2)), id: \.self) { i in pair { ForEach(rest[i..<min(i + 2, rest.count)], id: \.id.str) { choice($0) } } } }
         }
+    }
+
+    private func choice(_ o: J, lines: Int = 1) -> some View {
+        Button { answer(["choice": o.id.str]) } label: { Text(ticked(lines > 1 ? o.full.string ?? o.label.str : o.label.str, 14.5)) }.buttonStyle(Press(kind: o.id.str == "no" ? .danger : .quiet, height: 46, lines: lines)).accessibilityLabel(o.full.str)
     }
 
     @ViewBuilder private var question: some View {
@@ -111,7 +122,7 @@ struct WholeSheet: View {
         NavigationStack {
             ScrollView { Group {
                 if c.kind.str == "plan" { VStack(alignment: .leading, spacing: 14) { if let t = c.plan.string { Text(t).font(.ui(27, .semibold)).tracking(-0.6).foregroundStyle(p.fg) }; Prose(md: c.md, size: 17).equatable() }.padding(.horizontal, 22).padding(.vertical, 8) }
-                else { DiffLines(lines: c.diff.lines.list, size: 12.5) }
+                else { DiffLines(lines: c.diff.lines.list, path: c.diff.path.str, size: 12.5) }
             }.padding(.bottom, 24) }
             .background(p.card)
             .safeAreaBar(edge: .bottom) { Group {

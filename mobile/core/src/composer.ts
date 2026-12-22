@@ -201,7 +201,13 @@ export async function submit(session: string | undefined, o: { text?: string; op
     const busy = Boolean(b.state()?.busy);
     const message = withComments(text, comments);
     b.setSending(true);
-    const clear = (keep = false) => (b.draft.clearSent(at, keep), b.setRev((n) => n + 1));
+    const clear = (keep = false) => {
+        b.draft.clearSent(at, keep);
+        // A new session's box stays here as it's sent, and Home may have been elsewhere meanwhile: its draft was read
+        // back, so it isn't the one captured, though it's still what was sent.
+        if (!session) b.draft.edit(at.key, (d) => (d.text === text ? { text: "", attachments: keep ? d.attachments : [] } : d));
+        b.setRev((n) => n + 1);
+    };
     const quick = !card && session && !busy && !attachments.length && !comments.length && !/^\s*[/!]/.test(message) ? showSending(session, message) : undefined;
     if (quick) clear();
     let made: string | undefined;

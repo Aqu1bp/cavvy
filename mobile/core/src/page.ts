@@ -14,7 +14,8 @@ export interface PageRow {
     label?: string;
     detail?: string;
     value?: string;
-    mono?: boolean;
+    /** Code: its label (a field: what's typed), or its value. */
+    mono?: boolean | "value";
     /** An SF Symbol, or whose mark it has. */
     icon?: string;
     provider?: string;
@@ -49,6 +50,8 @@ export interface Section {
 export interface Page {
     title: string;
     sub?: string;
+    /** What it's showing: another one starts at its top, with nothing typed. */
+    at?: string;
     sections: (Section | false | undefined | null | "")[];
     /** Typed above it: `do` gets `text`. */
     search?: { text: string; placeholder: string; do: Do };

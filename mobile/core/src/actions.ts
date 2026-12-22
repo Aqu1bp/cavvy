@@ -5,7 +5,7 @@ import { regenerateTitle, snoozeSessions, wakeSessions } from "../../../gui/src/
 import { signInPressed } from "../../../gui/src/lib/card-keys";
 import { forkAnchor } from "../../../gui/src/lib/fork";
 import { pickOption } from "../../../gui/src/lib/question-pick";
-import { archive, archiveSessions, archiving, chooseProject, clearBackground, continueCliSession, deleteSession, deleteSessions, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond, setAccount, setEffort, setFastMode, setMode, setModel, settle, settleSessions, stopAgent, stopBackground, trustAndContinue, undoRestore } from "../../../gui/src/state/actions";
+import { archive, archiveSessions, archiving, chooseProject, clearBackground, continueCliSession, deleteSession, deleteSessions, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond, setAccount, setEffort, setFastMode, setMode, setModel, settle, settleSessions, stopAgent, stopBackground, undoRestore } from "../../../gui/src/state/actions";
 import { activate, app, awayMachine, dismissToast, fillGap, handleFor, homeKey, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, reportError, rpc, runToastChoice, setApp, setHomeDirect, toast } from "../../../gui/src/state/app";
 import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../gui/src/state/images";
 import { setPrefs } from "../../../gui/src/state/prefs";
@@ -206,7 +206,6 @@ act({
     },
     newIn: (p) => newSession(p.cwd, { machine: p.machine }),
     ownWorktree: (p) => setHomeDirect(p.on ? undefined : homeKey(app.homeCwd!, homeOn())),
-    trustHome: (p) => trustAndContinue(app.homeCwd!, p.yes),
     continueCli: (p) => continueCliSession(p.cwd, p.session),
 
     // ---- said to the user

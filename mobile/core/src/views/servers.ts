@@ -35,7 +35,7 @@ page<{ key: string }>("servers", ({ key }) => {
         call(async (l) => {
             toast(`Updating ${name}…`, "info");
             const r: UpdateResult = await l.call("servers.update", { name, stop });
-            if (r.status === "updated") toast(r.note ?? `Updated ${name}`, "success");
+            if (r.status === "updated") introduced(key), toast(r.note ?? `Updated ${name}`, "success");
             else if (r.status === "busy") toast(`${r.working + r.waiting} ${r.working + r.waiting === 1 ? "session" : "sessions"} on ${name} would stop`, "warn", { label: "Update anyway", run: () => void update(name, true) }, 30_000);
             else if (r.status === "unknown-host") toast(`${nameOn(key)} hasn't seen ${name}'s key. Check it there first.`, "error");
             else toast(words(r.problem), "error");
@@ -61,10 +61,9 @@ page<{ key: string }>("servers", ({ key }) => {
             title: "Servers", sub: nameOn(key), loading: !got.get() && !got.error(), error: got.error(), refresh: undefined, empty: undefined,
             sections: [
                 { rows: list.map((s): PageRow => ({
-                    k: "row", id: s.name, icon: "server.rack", label: s.name, detail: s.sync?.state === "error" ? `Sync failed: ${s.sync.error}` : s.destination, value: s.cost, tone: s.sync?.state === "error" ? "warning" : undefined,
+                    k: "row", id: s.name, icon: "server.rack", label: s.name, detail: s.sync?.state === "error" ? `Sync failed: ${s.sync.error}` : s.destination, value: s.behind ? "Update" : s.cost, ...(s.behind ? { do: ["servers.update", { name: s.name }], sure: { title: `Update Cavvy on ${s.name}?`, yes: "Update" } } : {}), tone: s.sync?.state === "error" ? "warning" : undefined,
                     more: [
                         { label: s.syncOn ? "Stop syncing" : `Sync with ${nameOn(key)}`, do: ["servers.sync", { name: s.name, on: !s.syncOn }] },
-                        ...(s.behind ? [{ label: "Update Cavvy there", do: ["servers.update", { name: s.name }] as [string, Record<string, unknown>] }] : []),
                         { label: "Remove", tone: "danger" as const, do: ["servers.remove", { name: s.name, rented: s.rented }] },
                     ],
                 })) },

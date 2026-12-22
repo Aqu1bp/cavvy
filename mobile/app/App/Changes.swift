@@ -69,11 +69,11 @@ private struct FileDiff: View {
                 if let n = v.note.string { say(n) }
                 if let e = v.error.string { say(e) }
                 if v.loading.bool || !v.exists { HStack { Late { Dots(color: p.fg3) } }.frame(maxWidth: .infinity).frame(height: 60) }
-                ForEach(Array(v.pieces.list.enumerated()), id: \.offset) { _, x in HStack { Text(x.label.str).font(.ui(13.5)).foregroundStyle(p.fg3); Spacer(); Counts(add: x.add.int ?? 0, del: x.del.int ?? 0, size: 12) }.padding(.horizontal, 16).padding(.vertical, 8); DiffLines(lines: x.lines.list, size: 12.5) }
+                ForEach(Array(v.pieces.list.enumerated()), id: \.offset) { _, x in HStack { Text(x.label.str).font(.ui(13.5)).foregroundStyle(p.fg3); Spacer(); Counts(add: x.add.int ?? 0, del: x.del.int ?? 0, size: 12) }.padding(.horizontal, 16).padding(.vertical, 8); DiffLines(lines: x.lines.list, path: dir, size: 12.5) }
                 let hunks = v.hunks.list, starts = hunks.reduce(into: [0]) { $0.append($0.last! + $1.lines.list.count) }
                 ForEach(Array(hunks.enumerated()), id: \.offset) { i, h in
                     gap(h.gap)
-                    DiffLines(lines: h.lines.list, size: 12.5, from: starts[i], tap: id.isEmpty ? nil : { n in withAnimation(.smooth(duration: 0.25)) { at = at == n ? nil : n; note = "" }; writing = at != nil }, under: { n, l in under(n, l, v.comments.list) })
+                    DiffLines(lines: h.lines.list, path: dir, size: 12.5, from: starts[i], tap: id.isEmpty ? nil : { n in withAnimation(.smooth(duration: 0.25)) { at = at == n ? nil : n; note = "" }; writing = at != nil }, under: { n, l in under(n, l, v.comments.list) })
                 }
                 gap(v.last)
                 if v.cut.bool { say("Too long to show all of it.") }

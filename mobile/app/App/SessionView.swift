@@ -137,7 +137,7 @@ private struct FindBar: View {
                 button("chevron.down", "Next match") { step(1) }.disabled((v.n.int ?? 0) < 2)
                 button("xmark", "Close") { on = false; store.act("inside") }
             }
-        }.padding(.trailing, 6).frame(height: 52).glassEffect(.regular.interactive(), in: .capsule)
+        }.padding(.trailing, 6).frame(height: 52).glassEffect(.regular, in: .capsule)
             .onAppear { text = v.text.str; if text.isEmpty { on = true } }.onChange(of: v.text.str) { _, t in if t != text, !on { text = t } }
     }
     private func step(_ by: Int) { store.tell("inside.step", ["by": by]) }
@@ -149,7 +149,7 @@ private struct NextPill: View {
     @Environment(\.p) private var p
     var body: some View {
         Button { Store.shared.show(n.id.str) } label: { HStack(spacing: 8) { Circle().fill(p.warn).frame(width: 7, height: 7); Text(n.title.str).font(.ui(15, .medium)).foregroundStyle(p.fg).lineLimit(1); Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3) }.padding(.horizontal, 16).frame(height: 40) }
-            .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .capsule).accessibilityLabel("Next: \(n.title.str) needs you")
+            .buttonStyle(.plain).glassEffect(.regular, in: .capsule).accessibilityLabel("Next: \(n.title.str) needs you")
     }
 }
 
@@ -162,6 +162,7 @@ struct Conversation: View {
     @State private var low = true
     /// Whether a finger is what's moving it: only that leaves the end.
     @State private var held = false
+    private struct End: Equatable { var at: Bool, tall: CGFloat, under: CGFloat }
     private var v: J { t.live.v }
     private var ids: [String] { v.turns.strings }
 
@@ -182,7 +183,8 @@ struct Conversation: View {
         }
         .scrollPosition($pos).defaultScrollAnchor(.bottom, for: .initialOffset).defaultScrollAnchor(low ? .bottom : .top, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
-        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.containerSize.height - $0.contentInsets.bottom > $0.contentSize.height - 36 } action: { _, v in if v { low = true } else if held { low = false } else if low { pos.scrollTo(edge: .bottom) } }
+        // Its heights too, not only whether it's at the end: what grows while it's still on its way there is followed again.
+        .onScrollGeometryChange(for: End.self) { End(at: $0.contentOffset.y + $0.containerSize.height - $0.contentInsets.bottom > $0.contentSize.height - 36, tall: $0.contentSize.height.rounded(), under: ($0.containerSize.height - $0.contentInsets.bottom).rounded()) } action: { _, e in if e.at { low = true } else if held { low = false } else if low { pos.scrollTo(edge: .bottom) } }
         .onScrollPhaseChange { _, ph in held = ph == .interacting || ph == .decelerating }
         .scrollEdgeEffectStyle(.soft, for: .all)
         .onChange(of: ids) { was, now in t.keep(now); if now.last != was.last, !was.isEmpty { withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } } }
@@ -193,7 +195,7 @@ struct Conversation: View {
             VStack(spacing: 10) {
                 if !low {
                     Button { low = true; withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } } label: { Image(systemName: "arrow.down").font(.system(size: 15, weight: .semibold)).foregroundStyle(p.fg).frame(width: 40, height: 40) }
-                        .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .circle).transition(.scale(0.6).combined(with: .opacity)).accessibilityLabel("Latest")
+                        .buttonStyle(.plain).glassEffect(.regular, in: .circle).transition(.scale(0.6).combined(with: .opacity)).accessibilityLabel("Latest")
                 } else if let pill { pill.transition(.move(edge: .bottom).combined(with: .opacity)) }
                 dock
             }.padding(.horizontal, 12).padding(.bottom, 4).background { Fade() }.animation(.smooth(duration: 0.3), value: low).animation(.smooth(duration: 0.35), value: v.card.id.str)
@@ -256,15 +258,15 @@ private struct Strip: View {
                 if let n = v.schedules.int { pill { store.sheet("schedules", ["id": id]) } label: { Image(systemName: "clock"); Text(n == 1 ? "1 scheduled" : "\(n) scheduled") } }
                 ForEach(v.watches.list, id: \.id.str) { w in
                     Menu { if let u = w.url.string { Button("Open", systemImage: "arrow.up.right") { store.act("open", ["url": u]) } }; if w.kind.str == "sign-in" { Button("Sign in", systemImage: "person.badge.key") { store.act("askSignIn", ["id": id, "watch": w.id.str]) } }; Button("Stop watching", systemImage: "xmark", role: .destructive) { store.act("stopWatch", ["id": id, "watch": w.id.str]) } }
-                        label: { face { Image(systemName: w.kind.str == "sign-in" ? "person.badge.key" : "arrow.triangle.pull"); Text(w.label.str).lineLimit(1); if let d = w.detail.string { Text(d).foregroundStyle(p.fg3).lineLimit(1) } } }.glassEffect(.regular.interactive(), in: .capsule)
+                        label: { face { Image(systemName: w.kind.str == "sign-in" ? "person.badge.key" : "arrow.triangle.pull"); Text(w.label.str).lineLimit(1); if let d = w.detail.string { Text(d).foregroundStyle(p.fg3).lineLimit(1) } } }.glassEffect(.regular, in: .capsule)
                 }
                 if let t = v.context.tone.string { pill { store.sheet("context", ["id": id]) } label: { Image(systemName: "circle.dashed").foregroundStyle(t == "danger" ? p.danger : p.warn); Text("\(v.context.pct.int ?? 0)% context") } }
-                ForEach(v.secrets.strings, id: \.self) { n in Menu { Button("Forget it", systemImage: "trash", role: .destructive) { store.act("forgetSecret", ["id": id, "name": n]) } } label: { face { Image(systemName: "key"); Text(n).font(.code(13)) } }.glassEffect(.regular.interactive(), in: .capsule) }
+                ForEach(v.secrets.strings, id: \.self) { n in Menu { Button("Forget it", systemImage: "trash", role: .destructive) { store.act("forgetSecret", ["id": id, "name": n]) } } label: { face { Image(systemName: "key"); Text(n).font(.code(13)) } }.glassEffect(.regular, in: .capsule) }
             }.padding(.horizontal, 4) }.scrollIndicators(.hidden).scrollClipDisabled().scrollBounceBehavior(.basedOnSize, axes: .horizontal).transition(.opacity)
         }
     }
     private func face<C: View>(@ViewBuilder _ c: () -> C) -> some View { HStack(spacing: 7, content: c).font(.ui(14, .medium)).foregroundStyle(p.fg2).padding(.horizontal, 14).frame(height: 36).contentShape(.capsule) }
-    private func pill<C: View>(_ f: @escaping () -> Void, @ViewBuilder label: () -> C) -> some View { Button(action: f) { face(label) }.buttonStyle(.plain).glassEffect(.regular.interactive(), in: .capsule) }
+    private func pill<C: View>(_ f: @escaping () -> Void, @ViewBuilder label: () -> C) -> some View { Button(action: f) { face(label) }.buttonStyle(.plain).glassEffect(.regular, in: .capsule) }
 }
 struct StepRing: View {
     var done: Double; var of: Double
@@ -286,17 +288,18 @@ struct StartScreen: View {
             Text("What should we\nwork on?").font(.ui(34, .semibold)).tracking(-0.9).foregroundStyle(p.fg).minimumScaleFactor(0.6).fixedSize(horizontal: false, vertical: true)
             if v.exists {
                 VStack(alignment: .leading, spacing: 2) {
-                    pick("on", v.name.string ?? "a machine") { ForEach(v.machines.list, id: \.key.str) { m in Button { store.act("homeOn", ["machine": m["key"].str]) } label: { Label { Text(m.name.str); if let n = m.note.string { Text(n) } } icon: { Image(systemName: m["key"].str == v.on.str ? "checkmark" : m.kind.str == "mac" ? "laptopcomputer" : "server.rack") } }.disabled(!m.up.bool) } }
+                    pick("on", v.name.string ?? "a machine") { ForEach(v.machines.list, id: \.key.str) { m in Button { store.act("homeOn", ["machine": m["key"].str]) } label: { MenuLine(m.name.str, m.note.string, m["key"].str == v.on.str ? "checkmark" : m.kind.str == "mac" ? "laptopcomputer" : "server.rack") }.disabled(!m.up.bool) } }
                     if v.on.exists {
                         pick("in", v.project.string ?? "a folder") {
-                            ForEach(v.projects.list.prefix(20), id: \.path.str) { x in Button { store.act("project", ["path": x.path.str]) } label: { Label { Text(x.name.str); Text(x.folder.str) } icon: { Image(systemName: x.on.bool ? "checkmark" : "folder") } } }
                             Button("Another folder…", systemImage: "folder.badge.plus") { store.act("pickProject") }
+                            Divider()
+                            ForEach(v.projects.list.prefix(20), id: \.path.str) { x in Button { store.act("project", ["path": x.path.str]) } label: { MenuLine(x.name.str, x.folder.string, x.on.bool ? "checkmark" : "folder") } }
                         }
                         if v.git.bool { Button { store.sheet("worktrees") } label: { line("in", v.own.bool ? "its own worktree" : v.branch.string.map { "the folder, on \($0)" } ?? "the folder") }.buttonStyle(.plain) }
                     }
                 }
                 if let e = v.error.string { Text(e).font(.ui(15)).foregroundStyle(p.danger) }
-                if v.trust.exists { VStack(alignment: .leading, spacing: 10) { Text(v.trust.files.exists ? "Its configuration can run commands without asking: \(v.trust.files.strings.joined(separator: ", "))" : "Do you trust the files in this folder?").font(.ui(15)).foregroundStyle(p.fg2); HStack(spacing: 8) { Button("Trust this folder") { store.act("trustHome", ["yes": true]) }.buttonStyle(Press(kind: .ink, height: 42, wide: false)); Button("Ignore it") { store.act("trustHome", ["yes": false]) }.buttonStyle(Press(kind: .quiet, height: 42, wide: false)) } } }
+                if v.trust.exists { VStack(alignment: .leading, spacing: 10) { Text(v.trust.files.exists ? "\(v.project.str) has settings (\(v.trust.files.strings.joined(separator: ", "))) that can run commands on \(v["name"].string ?? "this computer")." : "Trust \(v.project.str)? Edits get checked for errors only in folders you trust.").font(.ui(15)).foregroundStyle(p.fg2); HStack(spacing: 8) { Button(v.trust.files.exists ? "Trust this folder" : "Trust") { store.act("home.trust", ["yes": true]) }.buttonStyle(Press(kind: .ink, height: 42, wide: false)); Button(v.trust.files.exists ? "Open without them" : "Not now") { store.act("home.trust", ["yes": false]) }.buttonStyle(Press(kind: .quiet, height: 42, wide: false)) } } }
                 if !v.connect.list.isEmpty { VStack(alignment: .leading, spacing: 8) { Text("Sign in to a plan to start.").font(.ui(15)).foregroundStyle(p.fg2); ForEach(v.connect.list, id: \.id.str) { c in Button { store.sheet("provider", ["key": v.on.str, "id": c.id.str]) } label: { HStack { AgentMark(agent: c.id.str, size: 17); Text(c.plan.string ?? c.name.str) } }.buttonStyle(Press(kind: .quiet, height: 44, wide: false)) } } }
             }
             Spacer(minLength: 0); Spacer(minLength: 0)

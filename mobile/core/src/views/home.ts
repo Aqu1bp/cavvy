@@ -6,8 +6,8 @@ import type { ProjectInfo, WorktreeInfo } from "@shared/protocol";
 import { ago, basename } from "../../../../gui/src/lib/format";
 import { composerStorage } from "../../../../gui/src/lib/drafts";
 import { asksForSetup, setupNote, setupTabLabel } from "../../../../gui/src/lib/setup";
-import { openProject } from "../../../../gui/src/state/actions";
-import { app, homeDraftKey, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, homeProjects, homeSettings, homeShownMode, modelsFor, providersFor, refreshProjects, rpcFor, setHomeDirect, setHomeInspected, toast, trustRequest } from "../../../../gui/src/state/app";
+import { openProject, trustAndContinue } from "../../../../gui/src/state/actions";
+import { app, homeDraftKey, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, homeProjects, homeSettings, homeShownMode, modelsFor, providersFor, rpcFor, setHomeDirect, setHomeInspected, toast, trustRequest } from "../../../../gui/src/state/app";
 import { inspect } from "../../../../gui/src/state/home-ahead";
 import { comparePicks, setFolderPickerOpen, terminalActions } from "../../../../gui/src/state/ui";
 import { errorOf, type FormError } from "../../../../gui/src/components/WorktreeDialogs";
@@ -227,8 +227,7 @@ act({
     "home.workIn": (p) => workIn(p.path),
     "home.again": homeAgain,
     async "home.trust"(p) {
-        await rpcFor(undefined).call("projects.trust", { path: app.homeCwd!, trust: p.yes });
-        void refreshProjects();
+        await trustAndContinue(app.homeCwd!, p.yes);
         homeAgain();
     },
     /** A terminal conversation is brought in on the machine it's on, then opened as any of its sessions is. */

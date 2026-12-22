@@ -1,4 +1,5 @@
-// Bundles the phone's core (src/main.ts) as one script for JavaScriptCore: mobile/app/Script/core.js.
+// Bundles the phone's core (src/main.ts) as one script for JavaScriptCore, mobile/app/Script/core.js, and the
+// highlighter (src/paint.ts), which runs beside it, as paint.js.
 //
 //   bun mobile/core/build.ts            once
 //   bun mobile/core/build.ts --check    says what the bundle takes from the GUI's components (should be little)
@@ -23,14 +24,14 @@ const solid = (p: string) => join(root, "gui", "node_modules", "solid-js", p);
 /** Solid's browser builds: the default for a bundle with no page is its server's, where nothing reacts. */
 const SOLID: Record<string, string> = { "solid-js": solid("dist/solid.js"), "solid-js/store": solid("store/dist/store.js"), "solid-js/web": solid("web/dist/web.js") };
 
-export async function buildCore(o: { minify?: boolean; outdir?: string; entry?: string } = {}): Promise<{ path: string; bytes: number; components: string[] }> {
+export async function buildCore(o: { minify?: boolean; outdir?: string; entry?: string; name?: string } = {}): Promise<{ path: string; bytes: number; components: string[] }> {
     const components = new Set<string>();
     const dir = o.outdir ?? out;
     mkdirSync(dir, { recursive: true });
     const r = await Bun.build({
         entrypoints: [o.entry ?? join(here, "src", "main.ts")],
         outdir: dir,
-        naming: "core.js",
+        naming: o.name ?? "core.js",
         target: "browser",
         format: "iife",
         minify: o.minify ?? true,
@@ -65,11 +66,11 @@ export async function buildCore(o: { minify?: boolean; outdir?: string; entry?: 
         ],
     });
     if (!r.success) throw new Error(r.logs.map(String).join("\n"));
-    return { path: join(dir, "core.js"), bytes: r.outputs[0]!.size, components: [...components].sort() };
+    return { path: join(dir, o.name ?? "core.js"), bytes: r.outputs[0]!.size, components: [...components].sort() };
 }
 
 if (import.meta.main) {
-    const r = await buildCore();
-    console.log(`${relative(root, r.path)}: ${Math.round(r.bytes / 1024)} KB`);
+    const [r, paint] = await Promise.all([buildCore(), buildCore({ entry: join(here, "src", "paint.ts"), name: "paint.js" })]);
+    for (const x of [r, paint]) console.log(`${relative(root, x.path)}: ${Math.round(x.bytes / 1024)} KB`);
     if (process.argv.includes("--check")) console.log(r.components.join("\n"));
 }

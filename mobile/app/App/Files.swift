@@ -54,7 +54,7 @@ struct FileScreen: View {
                 else if let n = v.error.string ?? v.note.string { Text(n).font(.ui(16)).foregroundStyle(p.fg3).multilineTextAlignment(.center).padding(40).frame(maxHeight: .infinity) }
                 else if v.kind.str == "image", let im = picture(v) { ScrollView { Image(uiImage: im).resizable().scaledToFit().clipShape(.rect(cornerRadius: 12)).padding(16).onTapGesture { Viewer.show(im) } } }
                 else if v.blocks.exists { ScrollView { Prose(md: v.blocks).equatable().padding(.horizontal, 20).padding(.vertical, 14) }.environment(\.session, id ?? "") }
-                else if let t = v.text.string { Lines(text: t, at: line) }
+                else if let t = v.text.string { Lines(text: t, path: path, at: line) }
                 else { Late { Dots(color: p.fg3, size: 5) }.frame(maxHeight: .infinity) }
             }.frame(maxWidth: .infinity)
                 .onChange(of: e.exists, initial: true) { _, on in if on, !editing { text = e.original.str; editing = true } else if !on { editing = false } }
@@ -82,17 +82,17 @@ struct FileScreen: View {
 
 /// A file's lines, numbered, scrolled to one.
 private struct Lines: View {
-    var text: String; var at: Int?
+    var text: String, path: String; var at: Int?
     @Environment(\.p) private var p
     @State private var lines: [String] = []
     @State private var wrap = true
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView { LazyVStack(alignment: .leading, spacing: 0) { ForEach(Array(lines.enumerated()), id: \.offset) { i, l in
-                HStack(alignment: .firstTextBaseline, spacing: 10) { Text("\(i + 1)").font(.code(10.5)).foregroundStyle(p.fg4).lineLimit(1).minimumScaleFactor(0.6).frame(width: 34, alignment: .trailing); Text(paint(l.isEmpty ? " " : l.replacingOccurrences(of: "\t", with: "    "), p, 13)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading) }
+            Coloured(code: lines.joined(separator: "\n"), lang: path) { runs in ScrollView { LazyVStack(alignment: .leading, spacing: 0) { ForEach(Array(lines.enumerated()), id: \.offset) { i, l in
+                HStack(alignment: .firstTextBaseline, spacing: 10) { Text("\(i + 1)").font(.code(10.5)).foregroundStyle(p.fg4).lineLimit(1).minimumScaleFactor(0.6).frame(width: 34, alignment: .trailing); Text(paint(l, runs.flatMap { $0.indices.contains(i) ? $0[i] : nil }, p, 13)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading) }
                     .padding(.vertical, 2.5).padding(.trailing, 12).background(at == i + 1 ? p.accentSoft : .clear).id(i + 1)
-            } }.padding(.vertical, 10).textSelection(.enabled) }
-                .task(id: text) { lines = text.components(separatedBy: "\n"); if let at { try? await Task.sleep(for: .seconds(0.1)); proxy.scrollTo(at, anchor: .center) } }
+            } }.padding(.vertical, 10).textSelection(.enabled) } }
+                .task(id: text) { lines = text.replacingOccurrences(of: "\t", with: "    ").components(separatedBy: "\n"); if let at { try? await Task.sleep(for: .seconds(0.1)); proxy.scrollTo(at, anchor: .center) } }
         }
     }
 }

@@ -20,6 +20,8 @@ struct PageView: View {
                     if v.loading.bool || !v.exists { Late { Dots(color: p.fg3, size: 5) }.frame(maxWidth: .infinity).padding(.top, 60) }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 22).padding(.top, 14).padding(.bottom, 32).animation(.smooth(duration: 0.25), value: secs.count)
             }
+            .id(v.at.str)
+            .onChange(of: v.at.str) { query = "" }
             .scrollDismissesKeyboard(.interactively).scrollEdgeEffectStyle(.soft, for: .all)
             .refreshing(v.refresh.exists) { await store.run(v.refresh[0].str, v.refresh[1].v as? [String: Any] ?? [:]) }
             .safeAreaBar(edge: .bottom) {
@@ -125,7 +127,7 @@ private struct PageRow: View, Equatable {
                     Spacer(minLength: 8)
                     if r.add.exists || r.del.exists { Counts(add: r.add.int ?? 0, del: r.del.int ?? 0) }
                     if busy { Dots(color: p.fg3, size: 4) }
-                    else if let v = r.value.string { Text(v).font(.ui(15.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.middle) }
+                    else if let v = r.value.string { Text(v).font(r.mono.string == "value" ? .code(14) : .ui(15.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.middle) }
                     if r.on.bool { Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).foregroundStyle(p.fg) }
                     if r.go.exists || r["do"][0].str == "go" { Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg4) }
                 }.padding(.vertical, 10).frame(minHeight: 52).contentShape(.rect)

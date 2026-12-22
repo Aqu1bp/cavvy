@@ -54,7 +54,7 @@ struct Home: View {
         func go(_ what: String) { store.act("several", ["what": what, "ids": Array(ids)]); withAnimation(.smooth) { picked = nil } }
         func one(_ t: String, _ i: String, _ c: Color, _ f: @escaping () -> Void) -> some View { Button(action: f) { VStack(spacing: 4) { Image(systemName: i).font(.system(size: 17)); Text(t).font(.ui(12.5, .medium)) }.foregroundStyle(ids.isEmpty ? p.fg4 : c).frame(maxWidth: .infinity).frame(height: 54).contentShape(.rect) }.buttonStyle(.plain) }
         return HStack(spacing: 0) { one("Settle", "checkmark.circle", p.fg) { go("settle") }; one("Archive", "archivebox", p.fg) { go("archive") }; one("Delete", "trash", p.danger) { deletingAll = true } }
-            .disabled(ids.isEmpty).padding(.horizontal, 10).glassEffect(.regular.interactive(), in: .capsule)
+            .disabled(ids.isEmpty).padding(.horizontal, 10).glassEffect(.regular, in: .capsule)
             .confirmationDialog(ids.count == 1 ? "Delete this session?" : "Delete \(ids.count) sessions?", isPresented: $deletingAll, titleVisibility: .visible) { Button("Delete", role: .destructive) { go("delete") } }
     }
 
@@ -64,7 +64,7 @@ struct Home: View {
         return Menu {
             Picker("Machine", selection: $store.machine.animation(.smooth)) {
                 Label("All machines", systemImage: "square.stack.3d.up").tag(String?.none)
-                ForEach(store.machines, id: \.key.str) { m in Label { Text(m.name.str); if let n = m.note.string { Text(n) } } icon: { Image(systemName: machineIcon(m)) }.tag(String?.some(m["key"].str)) }
+                ForEach(store.machines, id: \.key.str) { m in Label([m.name.str, m.note.string].compactMap { $0 }.joined(separator: " · "), systemImage: machineIcon(m)).tag(String?.some(m["key"].str)) }
             }
             Button("Add a machine", systemImage: "plus") { store.sheet("pair") }
         } label: {
@@ -81,7 +81,7 @@ struct Home: View {
                 Image(systemName: "plus").font(.system(size: 17, weight: .semibold)).foregroundStyle(p.inkFg).frame(width: 40, height: 40).background(p.ink, in: .circle)
             }.padding(.leading, 22).padding(.trailing, 7).frame(height: 54).contentShape(.capsule)
         }
-        .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .capsule).accessibilityLabel("New session")
+        .buttonStyle(.plain).glassEffect(.regular, in: .capsule).accessibilityLabel("New session")
     }
 
     @ViewBuilder private func more(_ t: String, _ l: [J], _ one: Bool) -> some View {
@@ -171,7 +171,7 @@ struct FilterPills: View {
                         Text(f.name).foregroundStyle(on == f ? p.inkFg : p.fg)
                         if f != .all, n > 0 { Text("\(n)").monospacedDigit().foregroundStyle(on == f ? p.inkFg.opacity(0.65) : f == .needs ? p.warn : p.fg3).contentTransition(.numericText()) }
                     }.font(.ui(14.5, .medium)).padding(.horizontal, 12).frame(height: 36).background(on == f ? p.ink : .clear, in: .capsule).contentShape(.capsule)
-                }.buttonStyle(.plain).glassEffect(on == f ? .identity : .regular.interactive(), in: .capsule).accessibilityAddTraits(on == f ? .isSelected : [])
+                }.buttonStyle(.plain).glassEffect(on == f ? .identity : .regular, in: .capsule).accessibilityAddTraits(on == f ? .isSelected : [])
             } }.padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 10)
         }.scrollIndicators(.hidden).scrollClipDisabled()
     }

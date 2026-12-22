@@ -39,7 +39,7 @@ private struct MdBlock: View, Equatable {
         switch b.k.str {
         case "p": Text(runs(b.r, p, size).marking(found, p)).lineSpacing(4.5).fixedSize(horizontal: false, vertical: true)
         case "h": Text(runs(b.r, p, size + (b.n.int == 1 ? 3 : b.n.int == 2 ? 1.5 : 0.5), bold: true).marking(found, p)).padding(.top, 6).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-        case "code": CodeWell(lang: b.lang.str, code: b.text.str)
+        case "code": CodeWell(lang: b.lang.str, code: b.text.str, open: b.open.exists)
         case "list":
             VStack(alignment: .leading, spacing: 7) { ForEach(Array(b.items.list.enumerated()), id: \.offset) { i, it in
                 HStack(alignment: .firstTextBaseline, spacing: 9) {
@@ -91,56 +91,42 @@ struct FilePicture: View {
 func picture(_ r: J) -> UIImage? { Data(base64Encoded: r.data.str).flatMap(UIImage.init(data:)) }
 extension EnvironmentValues { @Entry var session = "" }
 
-/// A small highlighter. Kept, as a list redraws its lines while it scrolls.
-@MainActor private let painted: NSCache<NSString, Painted> = { let c = NSCache<NSString, Painted>(); c.countLimit = 6000; return c }()
-private final class Painted { let a: AttributedString; init(_ a: AttributedString) { self.a = a } }
-@MainActor func paint(_ line: String, _ p: Palette, _ size: CGFloat) -> AttributedString {
-    if line.count > 600 { var a = AttributedString(line); a.font = .code(size); a.foregroundColor = p.fg; return a }
-    let key = "\(p.scene.rawValue)\(p.dark)\(size)\(line)" as NSString
-    if let a = painted.object(forKey: key) { return a.a }
-    let a = highlight(line, p, size); painted.setObject(.init(a), forKey: key); return a
-}
-private let kw = try! NSRegularExpression(pattern: #"\b(?:import|from|export|const|let|var|return|if|else|for|while|in|of|switch|case|break|continue|default|async|await|function|func|fn|def|class|struct|enum|impl|extension|protocol|implements|extends|new|interface|type|public|private|static|final|self|this|super|try|catch|throw|throws|guard|defer|where|select|order|by|limit|desc|alter|table|add|column|create|index|using|pub|use|mut|match|package|nil|null|undefined|true|false|None|True|False|do|then|fi|done|echo|lambda|with|as|and|or|not|is|pass|raise|yield)\b"#)
-private let typ = try! NSRegularExpression(pattern: #"\b[A-Z][A-Za-z0-9]+\b"#), fnc = try! NSRegularExpression(pattern: #"\b[a-z_][A-Za-z0-9_]*(?=\()"#)
-private let str = try! NSRegularExpression(pattern: #""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`"#), com = try! NSRegularExpression(pattern: #"(?:(?<![:"'])//|--\s|^\s*#\s|(?<=\s)#\s).*$|/\*.*?\*/"#)
-private func highlight(_ line: String, _ p: Palette, _ size: CGFloat) -> AttributedString {
-    let n = NSMutableAttributedString(string: line), all = NSRange(location: 0, length: n.length)
-    func mark(_ r: NSRegularExpression, _ c: Color) { for m in r.matches(in: line, range: all) { n.addAttribute(.foregroundColor, value: UIColor(c), range: m.range) } }
-    n.addAttribute(.foregroundColor, value: UIColor(p.fg), range: all)
-    mark(kw, p.kw); mark(typ, p.typ); mark(fnc, p.fn); mark(str, p.str); mark(com, p.com)
-    var a = (try? AttributedString(n, including: \.uiKit)) ?? AttributedString(line)
-    // SwiftUI's own colours: what Text draws.
-    for r in a.runs { if let c = r.uiKit.foregroundColor { a[r.range].swiftUI.foregroundColor = Color(uiColor: c); a[r.range].uiKit.foregroundColor = nil } }
-    a.font = .code(size)
-    return a
-}
-
+/// Code in a box. `lang` is what it's called; `syntax` what it's written in, when that isn't it. `open`: still being written.
 struct CodeWell: View {
-    var lang: String; var code: String; var tones: [Int]?; var bad = false; var plain = false
+    var lang: String; var code: String; var tones: [Int]?; var bad = false; var plain = false; var syntax: String?; var open = false
     @Environment(\.p) private var p
     @State private var copied = false
     @State private var whole = false
     var body: some View {
-        let lines = code.components(separatedBy: "\n"), cut = lines.count > 60 && !whole
+        let shown = plain || tones != nil ? code : code.replacingOccurrences(of: "\t", with: "  ")
+        let lines = shown.components(separatedBy: "\n"), cut = lines.count > 60 && !whole
         Card(radius: 14) {
             VStack(spacing: 0) {
                 HStack { Text(lang.isEmpty ? "Code" : lang.uppercased() == "SQL" ? "SQL" : lang).font(.ui(13)).foregroundStyle(p.fg3); Spacer()
                     Button { UIPasteboard.general.string = code; copied = true; Task { try? await Task.sleep(for: .seconds(1.4)); copied = false } } label: { Image(systemName: copied ? "checkmark" : "square.on.square").font(.system(size: 13)).foregroundStyle(p.fg3).contentTransition(.symbolEffect(.replace)).frame(width: 44, height: 34) }.buttonStyle(.plain).accessibilityLabel("Copy")
                 }.padding(.leading, 14)
                 VStack(alignment: .leading, spacing: 0) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 5) { ForEach(Array((cut ? Array(lines.prefix(60)) : lines).enumerated()), id: \.offset) { i, l in line(l.isEmpty ? " " : l, i) } }
-                            .frame(minWidth: 0, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 12)
-                    }.scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                    Coloured(code: written(lines), lang: plain || tones != nil ? "" : syntax ?? lang) { runs in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 5) { ForEach(Array((cut ? Array(lines.prefix(60)) : lines).enumerated()), id: \.offset) { i, l in line(l.isEmpty ? " " : l, i, runs.flatMap { $0.indices.contains(i) ? $0[i] : nil }) } }
+                                .frame(minWidth: 0, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 12)
+                        }.scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                    }
                     if cut { Button("All \(lines.count) lines") { whole = true }.buttonStyle(.plain).font(.ui(14, .medium)).foregroundStyle(p.fg2).padding(.horizontal, 14).padding(.bottom, 12) }
                 }.frame(maxWidth: .infinity, alignment: .leading).background(p.well)
             }
         }
     }
-    private func line(_ l: String, _ i: Int) -> some View {
+    /// What's coloured of it: while it's being written, the lines that are finished, a few at a time once it's long.
+    private func written(_ lines: [String]) -> String {
+        guard open else { return lines.joined(separator: "\n") }
+        let n = lines.count - 1
+        return lines.prefix(n < 60 ? n : n / 20 * 20).joined(separator: "\n")
+    }
+    private func line(_ l: String, _ i: Int, _ runs: [Int]?) -> some View {
         Group {
             if plain || tones != nil { let t = tones.flatMap { $0.indices.contains(i) ? $0[i] : 0 } ?? 0; Text(l).font(.code(13)).foregroundStyle(t == 1 || (bad && tones == nil) ? p.danger : t == 2 ? p.ok : p.fg2) }
-            else { Text(paint(l, p, 13)) }
+            else { Text(paint(l, runs, p, 13)) }
         }.fixedSize(horizontal: true, vertical: false)
     }
 }

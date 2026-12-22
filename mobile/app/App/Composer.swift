@@ -54,7 +54,8 @@ struct Composer: View {
             }
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 27, style: .continuous))
+        // Never .interactive(), here or on anything else a menu opens over: that glass takes the menu's touches.
+        .glassEffect(.regular, in: .rect(cornerRadius: 27, style: .continuous))
         .animation(.smooth(duration: 0.28), value: full).animation(.smooth(duration: 0.22), value: picks.count).animation(.smooth(duration: 0.22), value: box.attachments)
         .photosPicker(isPresented: $choosing, selection: $photos, maxSelectionCount: 8, matching: .images)
         .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true) { r in for u in (try? r.get()) ?? [] { read(u) } }
@@ -167,7 +168,7 @@ struct Composer: View {
     }
     private var modes: some View {
         let m = v.mode
-        return Menu { ForEach(m.all.list, id: \.id.str) { o in Button { store.act("mode", at.merging(["mode": o.id.str]) { a, _ in a }) } label: { Label { Text(o.name.str); Text(o.detail.str) } icon: { Image(systemName: o.id.str == m.id.str ? "checkmark" : modeIcon(o.id.str)) } }.disabled(o.off.bool) } }
+        return Menu { ForEach(m.all.list, id: \.id.str) { o in Button { store.act("mode", at.merging(["mode": o.id.str]) { a, _ in a }) } label: { MenuLine(o.name.str, o.detail.string, o.id.str == m.id.str ? "checkmark" : modeIcon(o.id.str)) }.disabled(o.off.bool) } }
             label: { Text(m.name.str).foregroundStyle(m.id.str == "bypassPermissions" ? p.danger : m.id.str == "plan" ? p.accentText : p.fg2).chip() }.accessibilityLabel("Permission mode, \(m.name.str)")
     }
     private func submit(_ opposite: Bool = false) {

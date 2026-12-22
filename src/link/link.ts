@@ -222,7 +222,10 @@ export class PhoneLink {
                 continue;
             }
             void (async () => {
-                const c = await within(incoming.accept().then((a) => a.connect()), LINE_MS);
+                // One that never becomes a connection isn't worth a line: a relay's late answer to this machine's own
+                // question about its address comes in as one, every few seconds.
+                const c = await within(incoming.accept().then((a) => a.connect()), LINE_MS).catch(() => undefined);
+                if (!c) return;
                 if (dec.decode(c.alpn()) === PAIR_ALPN) await this.pairing(c);
                 else await this.serve(c);
             })().catch((e) => this.host.log?.(`phone link: ${(e as Error).message}`));

@@ -162,7 +162,7 @@ page<{ id: string }>("publish", ({ id }) => {
             title: prs() ? "Push and open a pull request?" : `Push ${v.branch}?`,
             sections: [
                 { rows: [
-                    { k: "row", id: "branch", label: "Push", value: v.branch, mono: true }, { k: "row", id: "to", label: "To", value: `${v.remote}/${v.target}`, detail: remoteAt(v.destination), mono: true },
+                    { k: "row", id: "branch", label: "Push", value: v.branch, mono: "value" }, { k: "row", id: "to", label: "To", value: `${v.remote}/${v.target}`, detail: remoteAt(v.destination), mono: "value" },
                     (!v.hasUpstream && v.ahead == null) || (v.ahead != null && v.behind != null) ? { k: "row", id: "commits", label: "Commits", value: !v.hasUpstream && v.ahead == null ? "New branch" : [v.ahead ? `${v.ahead} to push` : "", v.behind ? `${v.behind} behind` : ""].filter(Boolean).join(", ") || "Up to date" } : undefined,
                     v.pr && { k: "row", id: "pr", label: `#${v.pr.number} ${v.pr.title}`, value: v.pr.state, do: ["open", { url: v.pr.url }] },
                 ] },

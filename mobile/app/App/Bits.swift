@@ -56,11 +56,11 @@ struct Card<C: View>: View {
 /// The filled button is ink; the others are quiet.
 struct Press: ButtonStyle {
     enum Kind { case ink, quiet, danger }
-    var kind: Kind; var height: CGFloat = 48; var wide = true
+    var kind: Kind; var height: CGFloat = 48; var wide = true; var lines = 1
     @Environment(\.p) private var p
     @Environment(\.isEnabled) private var on
     func makeBody(configuration c: Configuration) -> some View {
-        c.label.font(.ui(16, .medium)).lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 16).frame(maxWidth: wide ? .infinity : nil).frame(height: height)
+        c.label.font(.ui(16, .medium)).lineLimit(lines).multilineTextAlignment(.center).minimumScaleFactor(0.8).padding(.horizontal, 16).padding(.vertical, lines > 1 ? 6 : 0).frame(maxWidth: wide ? .infinity : nil).frame(minHeight: height, maxHeight: lines > 1 ? nil : height)
             .foregroundStyle(kind == .ink ? p.inkFg : kind == .danger ? p.danger : p.fg)
             .background(kind == .ink ? p.ink : p.fill, in: .capsule)
             .opacity(on ? 1 : 0.35).scaleEffect(c.isPressed ? 0.97 : 1).opacity(c.isPressed ? 0.85 : 1).animation(.snappy(duration: 0.18), value: c.isPressed)
@@ -100,7 +100,7 @@ struct ToastView: View {
             HStack(alignment: .center, spacing: 12) {
                 Text(ticked(t.text.str)).foregroundStyle(p.fg).lineLimit(bad ? 6 : 2).fixedSize(horizontal: false, vertical: true)
                 if let n = t.count.int { Text("\(n)×").foregroundStyle(p.fg3) }
-                ForEach(Array(acts.enumerated()), id: \.offset) { i, a in Button(a) { store.act("toast.do", ["id": t.id.v as Any, "i": i]) }.foregroundStyle(p.accentText).disabled(t.busy.bool) }
+                ForEach(Array(acts.enumerated()), id: \.offset) { i, a in Button { store.act("toast.do", ["id": t.id.v as Any, "i": i]) } label: { Text(a).padding(12).contentShape(.rect).padding(-12) }.foregroundStyle(p.accentText).disabled(t.busy.bool) }
                 if bad { Button { store.act("toast.dismiss", ["id": t.id.v as Any]) } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).foregroundStyle(p.fg3).frame(width: 28, height: 28) }.accessibilityLabel("Dismiss") }
             }
             .font(.ui(15, .medium)).buttonStyle(.plain).padding(.leading, 18).padding(.trailing, bad ? 10 : 18).padding(.vertical, 11)
@@ -109,6 +109,13 @@ struct ToastView: View {
             .transition(.move(edge: .bottom).combined(with: .opacity))
         } }.animation(.snappy, value: store.toasts.v)
     }
+}
+
+/// A menu's row with a second line. Not a Label holding both: iOS 27 drops its second line, and the row's taps with it.
+struct MenuLine: View {
+    var name: String, detail: String?, icon: String?
+    init(_ name: String, _ detail: String?, _ icon: String?) { self.name = name; self.detail = detail; self.icon = icon }
+    var body: some View { Text(name); if let detail, !detail.isEmpty { Text(detail) }; if let icon { Image(systemName: icon) } }
 }
 
 /// Words with `code` among them.
