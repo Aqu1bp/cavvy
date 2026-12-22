@@ -22,7 +22,7 @@ import { learnHome, loginOn } from "./terminal";
 
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** Said again when something elsewhere changed what a machine has (a key saved on a page over this one). */
-const [touched, setTouched] = createSignal(0);
+export const [touched, setTouched] = createSignal(0);
 const call = async <M extends Parameters<Awaited<ReturnType<typeof linkFor>>["call"]>[0]>(key: string, method: M, params: unknown): Promise<any> => (await linkFor(key)).call(method, params as never);
 async function changed(key: string) {
     setTouched((n) => n + 1);

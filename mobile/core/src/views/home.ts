@@ -9,12 +9,14 @@ import { asksForSetup, setupNote, setupTabLabel } from "../../../../gui/src/lib/
 import { openProject, trustAndContinue } from "../../../../gui/src/state/actions";
 import { app, homeDraftKey, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, homeProjects, homeSettings, homeShownMode, modelsFor, providersFor, rpcFor, setHomeDirect, setHomeInspected, toast, trustRequest } from "../../../../gui/src/state/app";
 import { inspect } from "../../../../gui/src/state/home-ahead";
+import { serverTouched } from "../../../../gui/src/state/servers";
 import { comparePicks, terminalActions } from "../../../../gui/src/state/ui";
 import { errorOf, type FormError } from "../../../../gui/src/components/WorktreeDialogs";
 import { act } from "../act";
 import { asked, page, type PageRow } from "../page";
 import { short } from "../paths";
 import { view } from "../view";
+import { touched } from "./providers";
 import { modelView, modeView } from "./session";
 import { machineRows, nameOn } from "./sessions";
 
@@ -67,16 +69,10 @@ view("home", () => {
 page("cli-sessions", () => {
     const cwd = app.homeCwd!;
     const where = homeOn();
-    const on = (id: string) => providersFor(undefined).find((x) => x.id === id)?.configured;
-    let then: Record<string, boolean | undefined> = {};
-    const list = asked(async () => {
-        const l = await rpcFor(undefined).call("cliSessions.list", { cwd });
-        then = Object.fromEntries(l.sources.map((s) => [s.source, on(s.source)]));
-        return l;
-    });
+    const list = asked(() => rpcFor(undefined).call("cliSessions.list", { cwd }));
+    // A CLI turned on or off on a page over this one: asked again.
+    createEffect(on([touched, serverTouched], () => void list.again(), { defer: true }));
     const source = (id: string) => list.get()?.sources.find((x) => x.source === id);
-    // As listed, unless it was turned on or off since, in Settings: the providers follow that.
-    const enabled = (id: string) => { const now = on(id); return now !== undefined && now !== then[id] ? now : source(id)?.enabled; };
     return () => {
         // Ones already in Cavvy aren't offered: they're in the list.
         const fresh = (list.get()?.sessions ?? []).filter((s) => !s.cavvyId).sort((a, b) => b.updatedAt - a.updatedAt);
@@ -87,7 +83,7 @@ page("cli-sessions", () => {
                 foot: older ? `${older} older ${older === 1 ? "session" : "sessions"} not shown` : undefined,
                 rows: fresh.map((s): PageRow => {
                     const row = { k: "row" as const, id: `${s.source}:${s.id}`, provider: s.source, label: s.title, value: ago(s.updatedAt) };
-                    return enabled(s.source) ? { ...row, detail: s.recent ? "May still be open in a terminal" : undefined, do: ["home.continue", { cwd, session: s }], closes: true } : { ...row, detail: `Turn on ${source(s.source)?.name ?? s.source}`, go: ["providers", { key: where }] };
+                    return source(s.source)?.enabled ? { ...row, detail: s.recent ? "May still be open in a terminal" : undefined, do: ["home.continue", { cwd, session: s }], closes: true } : { ...row, detail: `Turn on ${source(s.source)?.name ?? s.source}`, go: ["providers", { key: where }] };
                 }),
             }],
         };

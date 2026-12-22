@@ -181,7 +181,5 @@ private struct PageField: View {
             .onAppear { text = r.value.str }
             // Written by the core meanwhile (a suggested message): taken, unless it's what was just typed.
             .onChange(of: r.value.str) { _, v in if let i = told.firstIndex(of: v) { told.removeSubrange(...i) } else if v != text { text = v } }
-            // Once typing pauses, what the core has is what's there.
-            .task(id: "\(text)\n\(r.value.str)") { guard r.draft.bool, !told.isEmpty else { return }; try? await Task.sleep(for: .seconds(0.7)); if !Task.isCancelled { told = []; if text != r.value.str { text = r.value.str } } }
     }
 }
