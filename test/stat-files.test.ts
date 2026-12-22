@@ -243,3 +243,31 @@ test("an idle stat worker is let go of, and started again when it's next asked",
         statWorkersForTests({ idleMs: 60_000 });
     }
 });
+
+test("a scan that outlasts the helpers' idle time still ends, and holds up nobody else's", async () => {
+    const { scanIndexFiles, statWorkersForTests } = await import("../src/agent/stat-files");
+    const repo = join(root, "slow");
+    mkdirSync(repo, { recursive: true });
+    const env = { PATH: process.env.PATH!, HOME: root, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+    expect(Bun.spawnSync(["git", "init", "-q"], { cwd: repo, env }).exitCode).toBe(0);
+    for (let i = 0; i < 40; i++) writeFileSync(join(repo, `f${i}.txt`), "a\n");
+    expect(Bun.spawnSync(["git", "add", "."], { cwd: repo, env }).exitCode).toBe(0);
+    const index = join(repo, ".git/index");
+    // Helpers let go of after 1 ms: new ones are still starting then, so they're asked and haven't answered.
+    statWorkersForTests({ entriesPerWorker: 10, helpersIdleMs: 1 });
+    try {
+        // Those an earlier test left running go first.
+        await scanIndexFiles(repo, index, 20, [], true, Date.now() + 1_000).catch(() => {});
+        await Bun.sleep(50);
+        const asked = Date.now();
+        const scan = scanIndexFiles(repo, index, 20, [], true, asked + 3_000);
+        scan.catch(() => {});
+        await Bun.sleep(100);
+        const other = await statFiles(repo, `${repo}:other`, ["f0.txt"], [], Date.now() + 10_000, () => {});
+        expect(other.kinds[0]).toBe(KIND.file);
+        expect((await scan).gone).toEqual([]);
+        expect(Date.now() - asked).toBeLessThan(2_500);
+    } finally {
+        statWorkersForTests({ entriesPerWorker: 25_000, helpersIdleMs: 30_000 });
+    }
+});

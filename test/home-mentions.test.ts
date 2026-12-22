@@ -42,6 +42,16 @@ test("a workspace opened in the folder takes Home's index of it", async () => {
     await ws.mcp.closeAll();
 });
 
+test("a file made after Home listed the folder is there in the workspace's first search", async () => {
+    const engine = new Engine({ listModels: async () => [] });
+    const client = { subs: new Set<string>(), send: () => {} };
+    expect(await engine.handle(client, "fs.mentions", { cwd, query: "main" })).toContain("src/main.ts");
+    const ws = engine.workspaceFor(cwd);
+    writeFileSync(join(cwd, "src", "newcomer.ts"), "export {};\n");
+    expect(await engine.handle(client, "fs.mentions", { cwd, query: "newcomer" })).toContain("src/newcomer.ts");
+    await ws.mcp.closeAll();
+});
+
 test("Add to chat browses one level at a time and searches across folders", async () => {
     const root = tempDir("chat-folders-");
     mkdirSync(join(root, "src", "ui"), { recursive: true });

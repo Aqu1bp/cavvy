@@ -1494,7 +1494,9 @@ export class Engine {
             trusted = true;
         }
         // Home's index of the folder becomes the workspace's (fs.mentions): not listed and kept twice.
-        const ws = new Workspace(this, p, trusted, this.homeFiles.get(p));
+        const files = this.homeFiles.get(p);
+        files?.outdate();
+        const ws = new Workspace(this, p, trusted, files);
         this.homeFiles.delete(p);
         this.workspaces.set(p, ws);
         return ws;

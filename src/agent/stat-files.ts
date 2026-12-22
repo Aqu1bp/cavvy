@@ -80,10 +80,10 @@ let idleMs = 60_000;
 /** What's been asked of each worker and not answered yet. */
 const asking = new Map<Worker, number>();
 const idleTimers = new Map<Worker, ReturnType<typeof setTimeout>>();
-/** More workers, for a big index's scan to run side by side (scanIndexFiles); let go when idle (HELPERS_IDLE_MS). */
+/** More workers, for a big index's scan to run side by side (scanIndexFiles); let go when idle (helpersIdleMs). */
 let helpers: Worker[] = [];
 let helpersIdle: ReturnType<typeof setTimeout> | undefined;
-const HELPERS_IDLE_MS = 30_000;
+let helpersIdleMs = 30_000;
 /** Index entries for each worker a scan runs on, at least, and at most this many workers. */
 let entriesPerWorker = 25_000;
 const MAX_WORKERS = 4;
@@ -159,9 +159,10 @@ function asks(w: Worker, by: 1 | -1) {
     idleTimers.set(w, timer);
 }
 
-/** For tests: how long a worker is kept idle, a scan's entries for each worker, and which workers are running now. */
-export function statWorkersForTests(set: { idleMs?: number; entriesPerWorker?: number } = {}): { stat: boolean; lookups: boolean } {
+/** For tests: how long a worker (a helper) is kept idle, a scan's entries for each worker, and which workers are running now. */
+export function statWorkersForTests(set: { idleMs?: number; helpersIdleMs?: number; entriesPerWorker?: number } = {}): { stat: boolean; lookups: boolean } {
     idleMs = set.idleMs ?? idleMs;
+    helpersIdleMs = set.helpersIdleMs ?? helpersIdleMs;
     entriesPerWorker = set.entriesPerWorker ?? entriesPerWorker;
     return { stat: !!worker, lookups: !!lookups };
 }
@@ -175,14 +176,20 @@ function pool(n: number): Worker[] {
         if (!w) break;
         helpers.push(w);
     }
+    helpersLater();
+    return [first, ...helpers.slice(0, n - 1)];
+}
+
+/** The helpers are let go of once idle. Not while one is still asked: its scan's first part waits for it (othersDone), and holds up what's asked of that worker next. */
+function helpersLater() {
     if (helpersIdle) clearTimeout(helpersIdle);
     helpersIdle = setTimeout(() => {
+        if (helpers.some((h) => asking.has(h))) return helpersLater();
         for (const h of helpers) h.terminate();
         helpers = [];
         helpersIdle = undefined;
-    }, HELPERS_IDLE_MS);
+    }, helpersIdleMs);
     helpersIdle.unref?.();
-    return [first, ...helpers.slice(0, n - 1)];
 }
 
 function ask(w: Worker, req: Omit<StatRequest, "id"> | Omit<IndexRequest, "id"> | Omit<PathsRequest, "id">, deadline: number): Promise<StatReply> {

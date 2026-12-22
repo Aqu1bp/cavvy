@@ -200,6 +200,11 @@ export class FileIndex {
         this.idle.unref?.();
     }
 
+    /** Listed again before the next search answers, however lately it was: a new session's first one misses no file. */
+    outdate() {
+        this.builtAt = 0;
+    }
+
     /** Back to as it was made (listed again when next asked); not while it's being listed. */
     release() {
         if (this.building) return this.keepAwhile();

@@ -69,12 +69,14 @@ const toolThumbs = new ImageCache<string>(400, 16_000_000);
 export function toolImage(sessionId: string, key: string): Promise<PromptImage & WholeImage> {
     const k = `${sessionId}\0${key}`;
     return tools
-        .get(k, () =>
-            rpc.call("session.toolImage", { id: sessionId, key }).then(async (i) => {
-                const thumb = await toolThumbs.peek(k)?.then((a) => a[0], () => undefined);
+        .get(k, () => {
+            // The one there now: one asked for later waits for this image (toolThumb), so waiting for it would never end.
+            const had = toolThumbs.peek(k);
+            return rpc.call("session.toolImage", { id: sessionId, key }).then(async (i) => {
+                const thumb = await had?.then((a) => a[0], () => undefined);
                 return [thumb ? { mediaType: i.mediaType, data: i.data, thumb } : await withThumb(i)];
-            }),
-        )
+            });
+        })
         .then((a) => a[0]!);
 }
 
