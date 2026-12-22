@@ -43,8 +43,17 @@ const CANVAS_JS = `(() => {
     const dark = asks.includes("dark") && (!asks.includes("light") || matchMedia("(prefers-color-scheme: dark)").matches);
     return dark ? "rgb(18, 18, 18)" : "rgb(255, 255, 255)";
 })()`;
+/**
+ * That colour when the page paints no background of its own, else "". `ours`: the one put under it already (`under`).
+ */
+const bareJs = (ours = "") => `(() => {
+    const own = (e) => { const s = e && getComputedStyle(e); return s && (s.backgroundImage !== "none" || (s.backgroundColor !== ${JSON.stringify(ours)} && !/^(transparent|rgba\\(.*,\\s*0\\))$/.test(s.backgroundColor))); };
+    return own(document.documentElement) || own(document.body) ? "" : ${CANVAS_JS};
+})()`;
 /** The world CANVAS_JS runs in: not the page's (0), nor Electron's own (999). */
 const CANVAS_WORLD = 1001;
+/** The most a stream waits for what's under its page (`under`). */
+const UNDER_WAIT_MS = 500;
 /** The most `painted` waits for a page to draw at a new size. */
 const PAINT_WAIT_MS = 2000;
 
@@ -91,6 +100,12 @@ interface Tab {
     /** The sessions of its frames from other sites and of its workers, each with the session it's in (undefined: the page). */
     children: Map<string, string | undefined>;
     frozen: boolean;
+    /** Its page goes out as pictures (Page.startScreencast), to a phone. */
+    streamed?: boolean;
+    /** What a streamed page has under it (`under`): the style's key, and its colour. */
+    underlay?: { key: string; color: string };
+    /** The looks at that so far, one at a time. */
+    looked?: Promise<void>;
     /** Not drawn (frozen, or playing sound and only hidden): the GUI hides its webview. */
     hidden: boolean;
     /** Chromium refused to freeze it once: it isn't tried again. */
@@ -813,6 +828,11 @@ export class BrowserHost {
                 for (const t of this.tabsByKey.values()) if (t !== tab && t.theirs) this.frameNow(t);
                 this.left(tab);
             }
+            if (cmd.method === "Page.startScreencast" || cmd.method === "Page.stopScreencast") {
+                tab.streamed = cmd.method === "Page.startScreencast";
+                // A page held by a dialog answers nothing: the stream starts all the same.
+                await Promise.race([this.under(tab), new Promise((r) => setTimeout(r, UNDER_WAIT_MS))]);
+            }
             try {
                 // Never through the window's focus into the UI (guest-input.ts).
                 const sent = sendToTab(tab.wc, cmd.method, p);
@@ -845,6 +865,30 @@ export class BrowserHost {
             }
             default:
                 return this.fail(channel, cmd.id, `${cmd.method} isn't supported by the desktop app's browser`);
+        }
+    }
+
+    /**
+     * A streamed page that paints no background gets its canvas's colour as one: a page here is see-through there (the
+     * window paints that colour behind it), which is black in a JPEG. Of no weight, so any the page sets wins (as the
+     * user's style it would too, but Electron can't take those away), and only while it's streamed. `fresh`: it's
+     * another page now, without the last one's.
+     */
+    private under(tab: Tab, fresh = false): Promise<void> {
+        return (tab.looked = (tab.looked ?? Promise.resolve()).then(() => this.look(tab, fresh)));
+    }
+
+    private async look(tab: Tab, fresh: boolean) {
+        if (fresh) tab.underlay = undefined;
+        try {
+            const color = tab.streamed ? await tab.wc.executeJavaScriptInIsolatedWorld(CANVAS_WORLD, [{ code: bareJs(tab.underlay?.color) }]) : "";
+            const was = tab.underlay;
+            if (tab.closed || color === (was?.color ?? "")) return;
+            tab.underlay = undefined;
+            if (was) await tab.wc.removeInsertedCSS(was.key);
+            if (color && tab.streamed) tab.underlay = { key: await tab.wc.insertCSS(`:where(html) { background-color: ${color}; }`), color };
+        } catch {
+            // Gone, or between pages: looked at again as the next one loads.
         }
     }
 
@@ -923,6 +967,7 @@ export class BrowserHost {
         let canvasColor = "";
         const canvas = () => {
             if (tab.closed || wc.isDestroyed()) return;
+            if (tab.streamed) void this.under(tab);
             void wc.executeJavaScriptInIsolatedWorld(CANVAS_WORLD, [{ code: CANVAS_JS }]).then(
                 (color: unknown) => {
                     if (typeof color !== "string" || color === canvasColor || tab.closed) return;
@@ -932,6 +977,7 @@ export class BrowserHost {
                 () => {},
             );
         };
+        wc.on("did-navigate", () => (tab.streamed || tab.underlay) && void this.under(tab, true));
         wc.on("dom-ready", canvas);
         wc.on("did-finish-load", canvas);
         wc.on("did-navigate-in-page", canvas);
