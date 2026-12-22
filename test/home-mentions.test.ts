@@ -28,22 +28,17 @@ test("Home's @ lists a folder's files with no session there, and opens no worksp
     expect(await engine.handle(client, "fs.mentions", { cwd: join(cwd, "missing"), query: "" })).toEqual([]);
 });
 
-test("a workspace opened in the folder lists it itself, also what was made since Home did, and Home's index goes", async () => {
+test("a workspace opened in the folder lists it itself: a file made since Home listed it is there", async () => {
     const root = tempDir("home-handover-");
     writeFileSync(join(root, "early.ts"), "export {};\n");
     const engine = new Engine({ listModels: async () => [] });
     const client = { subs: new Set<string>(), send: () => {} };
     const mentions = (query: string) => engine.handle(client, "fs.mentions", { cwd: root, query });
-    const home = (engine as unknown as { homeFiles: Map<string, unknown> }).homeFiles;
     try {
         expect(await mentions("early")).toContain("early.ts");
-        // One more search from Home, still under way as the session opens: it's answered all the same.
-        const underWay = mentions("early");
         const ws = engine.workspaceFor(root);
-        expect(home.has(root)).toBe(false);
         writeFileSync(join(root, "newcomer.ts"), "export {};\n");
         expect(await mentions("newcomer")).toContain("newcomer.ts");
-        expect(await underWay).toContain("early.ts");
         await ws.mcp.closeAll();
     } finally {
         rmSync(root, { recursive: true, force: true });

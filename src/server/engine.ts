@@ -1492,10 +1492,6 @@ export class Engine {
             trusted = true;
         }
         const ws = new Workspace(this, p, trusted);
-        // Home's index of the folder isn't kept beside the workspace's (fs.mentions). Not handed over: listed before
-        // the session opened, it would miss a file made since.
-        this.homeFiles.get(p)?.release();
-        this.homeFiles.delete(p);
         this.workspaces.set(p, ws);
         return ws;
     }
