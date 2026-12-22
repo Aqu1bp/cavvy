@@ -88,7 +88,7 @@ interface Tab {
     strayTimer?: ReturnType<typeof setTimeout>;
     /** The popup windows it opened for the person, and the ones those opened. */
     popups: Set<BrowserWindow>;
-    /** The sessions of its frames from other sites, each with the frame's session it's in (undefined: the page). */
+    /** The sessions of its frames from other sites and of its workers, each with the session it's in (undefined: the page). */
     children: Map<string, string | undefined>;
     frozen: boolean;
     /** Not drawn (frozen, or playing sound and only hidden): the GUI hides its webview. */
@@ -181,7 +181,7 @@ export class BrowserHost {
     private noFilesSessions = new WeakSet<Session>();
     private lentSessions = new WeakSet<Session>();
     private tabsBySid = new Map<string, Tab>();
-    /** A tab's frames from other sites, by their sessions. */
+    /** A tab's frames from other sites and its workers, by their sessions. */
     private childOf = new Map<string, Tab>();
     private tabsById = new Map<string, Tab>();
     private tabsByKey = new Map<string, Tab>();
@@ -283,7 +283,8 @@ export class BrowserHost {
         const now = Date.now();
         this.reportInUse(now);
         // CPU of each page process since the last look (percentCPUUsage is since the previous getAppMetrics).
-        const cpu = new Map(app.getAppMetrics().map((m) => [m.pid, m.cpu.percentCPUUsage]));
+        // Not asked with no tabs: it reads every process of the app, and a new tab isn't frozen before it has been read again.
+        const cpu = new Map(this.tabsById.size ? app.getAppMetrics().map((m) => [m.pid, m.cpu.percentCPUUsage]) : []);
         for (const tab of this.tabsById.values()) {
             const onScreen = this.onScreen.has(tab.key);
             if (onScreen) tab.usedAt = now;
@@ -785,8 +786,8 @@ export class BrowserHost {
         const p = cmd.params ?? {};
         const frameOf = cmd.sessionId ? this.childOf.get(cmd.sessionId) : undefined;
         if (frameOf) {
-            // A frame's own session: straight to it (it is set up and let go as the pool says, Page.watchFrame).
-            if (frameOf.channel !== channel || frameOf.closed) return this.fail(channel, cmd.id, "No such frame");
+            // A frame's or a worker's own session: straight to it (it is set up and let go as the pool says).
+            if (frameOf.channel !== channel || frameOf.closed) return this.fail(channel, cmd.id, "No such frame or worker");
             return this.answer(channel, cmd.id, (await frameOf.wc.debugger.sendCommand(cmd.method, p, cmd.sessionId)) ?? {});
         }
         if (cmd.sessionId) {
@@ -899,11 +900,11 @@ export class BrowserHost {
 
         wc.debugger.on("message", (_e, method, params, childSession) => {
             // The page's own events go out under the tab's session; its frames from other sites (the pool attaches them
-            // to check what they load, Page.watchFrame) under theirs.
+            // to check what they load, Page.watchFrame) and its workers (Page.watchWorker) under theirs.
             const from = childSession || undefined;
             if (from && !tab.children.has(from)) return;
             const p = params as { sessionId?: string; targetInfo?: { type?: string } };
-            if (method === "Target.attachedToTarget" && p.sessionId && p.targetInfo?.type === "iframe") {
+            if (method === "Target.attachedToTarget" && p.sessionId && (p.targetInfo?.type === "iframe" || p.targetInfo?.type === "worker")) {
                 tab.children.set(p.sessionId, from);
                 this.childOf.set(p.sessionId, tab);
             } else if (method === "Target.detachedFromTarget" && p.sessionId) this.forgetFrame(tab, p.sessionId);
@@ -1003,7 +1004,7 @@ export class BrowserHost {
         });
     }
 
-    /** A frame's session that ended, with those of the frames inside it, which may not be told of on their own. */
+    /** A frame's or a worker's session that ended, with those inside it, which may not be told of on their own. */
     private forgetFrame(tab: Tab, session: string) {
         for (const [child, parent] of tab.children) if (parent === session) this.forgetFrame(tab, child);
         tab.children.delete(session);

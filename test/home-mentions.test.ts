@@ -28,6 +28,23 @@ test("Home's @ lists a folder's files with no session there, and opens no worksp
     expect(await engine.handle(client, "fs.mentions", { cwd: join(cwd, "missing"), query: "" })).toEqual([]);
 });
 
+test("a workspace opened in the folder lists it itself: a file made since Home listed it is there", async () => {
+    const root = tempDir("home-handover-");
+    writeFileSync(join(root, "early.ts"), "export {};\n");
+    const engine = new Engine({ listModels: async () => [] });
+    const client = { subs: new Set<string>(), send: () => {} };
+    const mentions = (query: string) => engine.handle(client, "fs.mentions", { cwd: root, query });
+    try {
+        expect(await mentions("early")).toContain("early.ts");
+        const ws = engine.workspaceFor(root);
+        writeFileSync(join(root, "newcomer.ts"), "export {};\n");
+        expect(await mentions("newcomer")).toContain("newcomer.ts");
+        await ws.mcp.closeAll();
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
 test("Add to chat browses one level at a time and searches across folders", async () => {
     const root = tempDir("chat-folders-");
     mkdirSync(join(root, "src", "ui"), { recursive: true });
