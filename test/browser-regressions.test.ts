@@ -12,6 +12,7 @@ const { BrowserNavigateTool, BrowserActTool, BrowserEvalTool } = await import(".
 const { registerSecret, unregisterSecret } = await import("../src/util/redact");
 const { startDemoSite } = await import("../scripts/demo-site");
 const { checkUrl } = await import("../src/browser/url-policy");
+const { formatLogs } = await import("../src/browser/logs");
 const root = tempDir("cavvy-browser-regressions-");
 const sessions: InstanceType<typeof BrowserSession>[] = [];
 const session = (opts: object = {}) => {
@@ -233,6 +234,99 @@ describe.skipIf(!chromePath)("browser regressions with Chrome", () => {
             expect(page.console.entries.filter((e) => e.text.startsWith("Blocked a load of file:") && e.text.includes("secret.js"))).toHaveLength(n + 1);
         }
     }, 30_000);
+
+    test("a frame from another site and a shared worker leave nothing to wait for once they've loaded", async () => {
+        const release: (() => void)[] = [];
+        const server = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            async fetch(req) {
+                const path = new URL(req.url).pathname;
+                if (path === "/shared.js") return new Response(`onconnect = (e) => e.ports[0].postMessage("answered")`, { headers: { "content-type": "text/javascript" } });
+                if (path === "/none.js") return new Response("", { status: 404 });
+                if (path === "/slow") await new Promise<void>((r) => release.push(r));
+                return new Response(`<h1>${path}</h1>`, { headers: { "content-type": "text/html" } });
+            },
+        });
+        try {
+            const page = await session().page();
+            const log = (path: string) => page.network.entries.filter((e) => new URL(e.url).pathname === path).map((e) => [e.status ?? e.failure, e.done]);
+            const frame = (path: string) => page.evaluate(`{ const f = document.createElement("iframe"); f.id = "f${path.slice(1)}"; f.src = "http://localhost:${server.port}${path}"; document.body.append(f); 1 }`);
+            const nothingLeft = (what: string) => until(() => page.inflight === 0, () => `${what} to be done: ${JSON.stringify(page.network.entries)}`);
+            await page.goto(`http://127.0.0.1:${server.port}/`);
+            await nothingLeft("the page");
+
+            await frame("/frame");
+            await until(() => log("/frame").length === 1, "the frame to be asked for");
+            await nothingLeft("the frame");
+            expect(log("/frame")).toEqual([[200, true]]);
+            // One still loading is waited for.
+            await frame("/slow");
+            await until(() => release.length === 1, "the slow frame to be asked for");
+            await page.settle(undefined, 700);
+            expect(page.inflight).toBe(1);
+            release[0]!();
+            await nothingLeft("the slow frame");
+
+            expect(await page.evaluate(`new Promise((done) => { new SharedWorker("/shared.js").port.onmessage = (e) => done(e.data) })`)).toBe('"answered"');
+            await nothingLeft("the shared worker");
+            expect(formatLogs("network", page.console, page.network)).toContain(`GET loaded http://127.0.0.1:${server.port}/shared.js`);
+            // One with no script to run says so.
+            await page.evaluate(`new SharedWorker("/none.js"); 1`);
+            await until(() => log("/none.js").length === 1, "its script to be asked for");
+            await nothingLeft("the worker that can't start");
+            expect(log("/none.js")).toEqual([["the worker didn't start", true]]);
+        } finally {
+            for (const r of release) r();
+            server.stop(true);
+        }
+    }, 60_000);
+
+    test("a service worker from before the browser started is ready for the first page that asks, however it's reached", async () => {
+        const seen: string[] = [];
+        const server = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            async fetch(req) {
+                const path = new URL(req.url).pathname;
+                seen.push(`${req.method} ${path}${req.method === "POST" ? ` ${await req.text()}` : ""}`);
+                const html = (body: string) => new Response(body, { headers: { "content-type": "text/html" } });
+                // No fetch handler: with one, Chrome mostly had it loaded in time.
+                if (path === "/sw.js") return new Response(`oninstall = () => skipWaiting(); onactivate = (e) => e.waitUntil(clients.claim())`, { headers: { "content-type": "text/javascript" } });
+                if (path === "/elsewhere") return html(`<form method="post" action="http://127.0.0.1:${server.port}/form"><input name="k" value="v"></form>`);
+                return html(`<script>navigator.serviceWorker.register("/sw.js"); navigator.serviceWorker.ready.then(() => { document.title = "ready" })</script>`);
+            },
+        });
+        const project = tempDir("cavvy-browser-saved-worker-");
+        const there = `http://127.0.0.1:${server.port}`;
+        /** A browser started anew on the same profile, and closed after. */
+        const visit = async (go: (page: any) => Promise<unknown>) => {
+            const b = session({ root: project });
+            try {
+                const page = await b.page();
+                seen.length = 0;
+                await go(page);
+                await until(() => page.url.startsWith(there), "the page to open");
+                const ready = await page.evaluate(`new Promise((done) => { const t = setInterval(() => document.title && done(document.title), 20); setTimeout(() => { clearInterval(t); done("never") }, 4000) })`);
+                return { ready, documents: seen.filter((s) => !/sw\.js|favicon|elsewhere/.test(s)), log: page.network.entries.map((e: any) => [new URL(e.url).pathname, e.status]).filter(([p]: any) => p !== "/favicon.ico" && p !== "/elsewhere") };
+            } finally {
+                await b.dispose();
+            }
+        };
+        try {
+            const opened = { ready: '"ready"', documents: ["GET /"], log: [["/", 200]] };
+            expect(await visit((page) => page.goto(`${there}/`)), "registering it").toEqual(opened);
+            expect(await visit((page) => page.goto(`${there}/`)), "opened").toEqual(opened);
+            // From another site, with a form: the site gets it once, whole.
+            const sent = await visit(async (page) => {
+                await page.goto(`http://localhost:${server.port}/elsewhere`);
+                await page.evaluate("document.forms[0].submit()");
+            });
+            expect(sent, "sent by a form").toEqual({ ready: '"ready"', documents: ["POST /form k=v"], log: [["/form", 200]] });
+        } finally {
+            server.stop(true);
+        }
+    }, 90_000);
 
     test("two sessions in one project continue streaming as both pages change", async () => {
         const a = session(), b = session();

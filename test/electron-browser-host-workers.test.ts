@@ -72,6 +72,9 @@ test("a worker's session, and its worker's, reach the pool and are let go; they 
         ["Target.attachedToTarget", "W1"],
         ["Network.responseReceived", "W2"],
     ]);
+    // A shared worker the pool asks how its script loaded (page.ts sharedScript).
+    says("Target.attachedToTarget", { sessionId: "S1", targetInfo: { type: "shared_worker" }, waitingForDebugger: false });
+    expect(await resume("S1")).toHaveLength(1);
     for (const id of ["W1", "W2"]) expect(await resume(id)).toEqual([{ method: "Runtime.runIfWaitingForDebugger", sessionId: id }]);
 
     says("Target.detachedFromTarget", { sessionId: "W1" });

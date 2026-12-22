@@ -996,6 +996,38 @@ describe("what a page may load", () => {
         await until(() => page.inflight === 0, "the request to end with the worker");
     });
 
+    test("a page with a saved service worker is sent round once, when the worker has started; one refused never starts it", async () => {
+        const { page, fake } = await paused((url) => (new URL(url).hostname === "blocked.example" ? "Denied by permission rule WebFetch(domain:blocked.example)" : undefined));
+        await fake.emit("ServiceWorker.workerRegistrationUpdated", { registrations: ["https://app.example/", "https://app.example/deep/", "https://blocked.example/", "https://gone.example/"].map((scopeURL, i) => ({ registrationId: `${i}`, scopeURL, isDeleted: false })) }, page.sessionId);
+        await fake.emit("ServiceWorker.workerRegistrationUpdated", { registrations: [{ registrationId: "3", scopeURL: "https://gone.example/", isDeleted: true }] }, page.sessionId);
+        let n = 0;
+        /** The page's document held on its way to `url`: what was done with it. */
+        const held = async (url: string, networkId: string, frameId = page.targetId) => {
+            const requestId = `H${++n}`;
+            await fake.emit("Fetch.requestPaused", { requestId, networkId, frameId, resourceType: "Document", request: { url } }, page.sessionId);
+            await until(async () => (await fake.log()).some((c) => c.params?.requestId === requestId && c.method.startsWith("Fetch.")), "the answer");
+            const { method, params } = (await fake.log()).find((c) => c.params?.requestId === requestId && c.method.startsWith("Fetch."))!;
+            return method === "Fetch.fulfillRequest" ? `${params.responseCode} ${params.responseHeaders[0].value}` : method;
+        };
+        const started = async () => (await fake.sent("ServiceWorker.startWorker")).map((c) => c.params.scopeURL);
+        expect(await held("https://app.example/deep/x", "L1")).toBe("307 https://app.example/deep/x");
+        expect(await started()).toEqual(["https://app.example/deep/"]);
+        // Come round, it goes on: never twice.
+        expect(await held("https://app.example/deep/x", "L1")).toBe("Fetch.continueRequest");
+        expect(await held("https://blocked.example/", "L2")).toBe("Fetch.failRequest");
+        for (const url of ["https://gone.example/", "https://other.example/"]) expect(await held(url, url), url).toBe("Fetch.continueRequest");
+        // A frame's document isn't the page's.
+        expect(await held("https://app.example/", "L3", "FRAME")).toBe("Fetch.continueRequest");
+        expect(await started()).toHaveLength(1);
+        // The site's own redirects are still in the log, the page's round isn't.
+        const asked = (url: string, redirect?: number) => fake.emit("Network.requestWillBeSent", { requestId: "L1", loaderId: "L1", frameId: page.targetId, type: "Document", request: { method: "GET", url }, ...(redirect ? { redirectResponse: { status: redirect } } : {}) }, page.sessionId);
+        await asked("https://app.example/deep/x");
+        await asked("https://app.example/deep/x", 307);
+        await asked("https://app.example/deep/y", 302);
+        await until(() => page.network.entries.length === 2, "the requests");
+        expect(page.network.entries.map((e) => [e.url, e.status])).toEqual([["https://app.example/deep/x", 302], ["https://app.example/deep/y", undefined]]);
+    });
+
     test("a deny rule for a host holds against a page that goes there by itself, with the reason in the console", async () => {
         const { request, page } = await paused((url) => (new URL(url).hostname === "blocked.example" ? "Denied by permission rule WebFetch(domain:blocked.example)" : undefined));
         expect(await request("https://blocked.example/x")).toBe("BlockedByClient");

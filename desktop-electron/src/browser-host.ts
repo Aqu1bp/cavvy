@@ -900,11 +900,11 @@ export class BrowserHost {
 
         wc.debugger.on("message", (_e, method, params, childSession) => {
             // The page's own events go out under the tab's session; its frames from other sites (the pool attaches them
-            // to check what they load, Page.watchFrame) and its workers (Page.watchWorker) under theirs.
+            // to check what they load, Page.watchFrame) and its workers (Page.watchWorker, sharedScript) under theirs.
             const from = childSession || undefined;
             if (from && !tab.children.has(from)) return;
             const p = params as { sessionId?: string; targetInfo?: { type?: string } };
-            if (method === "Target.attachedToTarget" && p.sessionId && (p.targetInfo?.type === "iframe" || p.targetInfo?.type === "worker")) {
+            if (method === "Target.attachedToTarget" && p.sessionId && ["iframe", "worker", "shared_worker"].includes(p.targetInfo?.type ?? "")) {
                 tab.children.set(p.sessionId, from);
                 this.childOf.set(p.sessionId, tab);
             } else if (method === "Target.detachedFromTarget" && p.sessionId) this.forgetFrame(tab, p.sessionId);
