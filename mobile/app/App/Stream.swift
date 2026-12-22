@@ -233,6 +233,8 @@ struct BrowserScreen: View {
     @State private var found = J()
     @FocusState private var findOn: Bool
     @State private var reply = ""
+    /// The list answered: it needn't be closed too.
+    @State private var picked: Int?
     private func go(_ command: String, _ more: [String: Any] = [:]) { store.act("browser.do", more.merging(["id": id, "command": command]) { a, _ in a }) }
     var body: some View {
         Watch(name: "browser", params: ["id": id]) { v in
@@ -250,15 +252,16 @@ struct BrowserScreen: View {
                     }.multilineTextAlignment(.center).padding(40) }
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 8) { ToastView(); bar(v, t) }.padding(.horizontal, 12).padding(.vertical, 8) }
-                .onChange(of: t.url.str, initial: true) { _, u in if !editing { address = u } }
+                .overlay(alignment: .bottom) { ToastView().padding(.horizontal, 12).padding(.bottom, 8) }
+                .safeAreaInset(edge: .bottom, spacing: 0) { bar(v, t).padding(.horizontal, 12).padding(.vertical, 8) }
+                .onChange(of: t.url.str, initial: true) { _, u in if !editing { address = plainly(u) } }
                 .onChange(of: t.id.int) { drawn = drawn && t.exists; found = J(); finding = false }
                 .alert(host(t).map { "\($0) says" } ?? "The page says", isPresented: .init(get: { t.dialog.exists }, set: { _ in })) {
                     if t.dialog.type.str == "prompt" { TextField(t.dialog.defaultPrompt.str, text: $reply) }
                     if t.dialog.type.str != "alert" { Button("Cancel", role: .cancel) { answer(false, t) } }
                     Button("OK") { answer(true, t) }
                 } message: { Text(t.dialog.message.str) }
-                .sheet(isPresented: .init(get: { t.choice.exists }, set: { if !$0 { store.act("browser.pick", ["id": id, "tab": t.id.int ?? 0, "list": t.choice.id.int ?? 0]) } })) { choice(t).environment(\.p, p) }
+                .sheet(isPresented: .init(get: { t.choice.exists && t.choice.id.int != picked }, set: { if !$0, t.choice.exists, t.choice.id.int != picked { store.act("browser.pick", ["id": id, "tab": t.id.int ?? 0, "list": t.choice.id.int ?? 0]) } })) { choice(t).environment(\.p, p) }
                 .toolbar {
                     ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text(t.label.string ?? "Browser").font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1); if v.status.str == "agent", store.row(id).status.str == "working" { Text("Agent is using this tab").font(.ui(12.5)).foregroundStyle(p.accentText) } }.frame(maxWidth: 220) }
                     ToolbarItem(placement: .topBarTrailing) { Menu {
@@ -289,7 +292,7 @@ struct BrowserScreen: View {
                 }
                 TextField("Address, like localhost:3000", text: $address).font(.ui(16)).tint(p.accent).foregroundStyle(p.fg).focused($editing).keyboardType(.URL).textContentType(.URL).autocorrectionDisabled().textInputAutocapitalization(.never).submitLabel(.go)
                     .onSubmit { let a = address.trimmingCharacters(in: .whitespaces); if !a.isEmpty { go("goto", ["url": a]) } }.padding(.leading, editing ? 18 : 4)
-                    .onChange(of: editing) { _, on in if on { DispatchQueue.main.async { UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil) } } else { address = t.url.str } }
+                    .onChange(of: editing) { _, on in if on { address = t.url.str; DispatchQueue.main.async { UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil) } } else { address = plainly(t.url.str) } }
                 if editing { tool("xmark", "Cancel") { editing = false } }
                 else {
                     if t.loading.bool { Dots(color: p.fg3).frame(width: 44) } else if t.exists { tool("arrow.clockwise", "Reload") { go("reload") } }
@@ -302,12 +305,13 @@ struct BrowserScreen: View {
     private func tool(_ i: String, _ l: String, _ f: @escaping () -> Void) -> some View { Button(action: f) { Image(systemName: i).font(.system(size: 16, weight: .medium)).foregroundStyle(p.fg).frame(width: 42, height: 48).contentShape(.rect) }.buttonStyle(.plain).accessibilityLabel(l) }
     private func look(_ step: Int) { let q = find; Task { let r = await store.run("browser.find", ["id": id, "query": q, "step": step]); if q == find { found = r } } }
     private func answer(_ yes: Bool, _ t: J) { store.act("browser.answer", ["id": id, "accept": yes, "tab": t.id.int ?? 0].merging(yes && t.dialog.type.str == "prompt" ? ["text": reply.isEmpty ? t.dialog.defaultPrompt.str : reply] : [:]) { a, _ in a }); reply = "" }
+    private func plainly(_ u: String) -> String { var s = u.replacingOccurrences(of: "^https?://(www\\.)?", with: "", options: .regularExpression); if s.hasSuffix("/"), s.filter({ $0 == "/" }).count == 1 { s.removeLast() }; return s }
     private func host(_ t: J) -> String? { URL(string: t.url.str)?.host() }
     private func say(_ t: String, _ b: String, _ f: @escaping () -> Void) -> some View { VStack(spacing: 14) { Text(t).font(.ui(17)).foregroundStyle(p.fg2); Button(b, action: f).buttonStyle(Press(kind: .quiet, height: 44, wide: false)) }.frame(maxWidth: .infinity, maxHeight: .infinity).background(p.ground) }
     private func choice(_ t: J) -> some View {
         ScrollView { LazyVStack(alignment: .leading, spacing: 0) { ForEach(Array(t.choice.options.list.enumerated()), id: \.offset) { i, o in
-            Button { store.act("browser.pick", ["id": id, "index": i, "tab": t.id.int ?? 0, "list": t.choice.id.int ?? 0]) } label: { HStack(spacing: 12) { Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)).opacity(t.choice.selected.int == i ? 1 : 0); Text(o.label.str).font(.ui(17)); Spacer() }.foregroundStyle(p.fg).padding(.horizontal, 20).frame(minHeight: 50).contentShape(.rect) }.buttonStyle(.plain).disabled(o.disabled.bool).opacity(o.disabled.bool ? 0.4 : 1)
-        } }.padding(.top, 20) }.presentationDetents([.medium, .large]).presentationBackground(p.card)
+            Button { picked = t.choice.id.int; store.act("browser.pick", ["id": id, "index": i, "tab": t.id.int ?? 0, "list": t.choice.id.int ?? 0]) } label: { HStack(spacing: 12) { Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)).opacity(t.choice.selected.int == i ? 1 : 0); Text(o.label.str).font(.ui(17)); Spacer() }.foregroundStyle(p.fg).padding(.horizontal, 20).frame(minHeight: 50).contentShape(.rect) }.buttonStyle(.plain).disabled(o.disabled.bool).opacity(o.disabled.bool ? 0.4 : 1)
+        } }.padding(.top, 20) }.presentationDetents(t.choice.options.list.count < 8 ? [.height(CGFloat(t.choice.options.list.count) * 50 + 44)] : [.medium, .large]).presentationBackground(p.card)
     }
 }
 

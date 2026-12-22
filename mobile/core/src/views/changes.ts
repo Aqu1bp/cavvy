@@ -10,8 +10,8 @@ import { buildComment, linesLabel } from "../../../../gui/src/lib/review-comment
 import { viewLabel, viewMenu } from "../../../../gui/src/lib/review-menu";
 import { pieceDiffs, shownFor, SINCE } from "../../../../gui/src/lib/review-stack";
 import { pickScope, pickWorktree, requestWorktree, type ReviewPlace } from "../../../../gui/src/lib/worktree-work";
-import { handleFor, rpc, toast, type SessionHandle } from "../../../../gui/src/state/app";
-import { commitUnavailable, fetchGitChanges, refreshGitChanges, sessionShown, useGitChanges, type ReviewScope } from "../../../../gui/src/state/changes";
+import { app, handleFor, homeOn, rpc, rpcFor, toast, type SessionHandle } from "../../../../gui/src/state/app";
+import { changedOutside, commitUnavailable, fetchGitChanges, refreshGitChanges, sessionShown, useGitChanges, type ReviewScope } from "../../../../gui/src/state/changes";
 import { setPrefs, prefs } from "../../../../gui/src/state/prefs";
 import { newCommentId, reviewComments } from "../../../../gui/src/state/review-comments";
 import { review, setReview, setCommitRequest } from "../../../../gui/src/state/ui";
@@ -169,6 +169,44 @@ view<{ id: string; key: string }>("file-diff", ({ id, key }) => {
     };
 });
 
+// ---- before a session: the folder it would work in (gui/src/components/ProjectChanges.tsx)
+
+const folder = createRoot(() => {
+    const got = asked(() => (app.homeCwd ? rpcFor(undefined).call("git.changes", { cwd: app.homeCwd }) : undefined));
+    return got;
+});
+view("folder-changes", () => {
+    const at = () => `${homeOn()}\0${app.homeCwd}\0${changedOutside()}`;
+    createEffect(on(at, (now, was) => {
+        if (was !== undefined && now.split("\0")[1] !== was.split("\0")[1]) folder.set(undefined as never);
+        void folder.again();
+    }));
+    return () => {
+        const g = folder.get();
+        return {
+            title: "Changes", sub: g?.head?.branch, loading: !g && !folder.error() ? true : undefined, error: folder.error(), reason: g?.repo === false ? "Not a Git repository" : undefined,
+            add: g?.added ?? 0, del: g?.removed ?? 0, more: g?.more || undefined, noCommit: "Before a session",
+            files: (g?.files ?? []).map((f) => {
+                const cut = f.path.lastIndexOf("/");
+                return { key: f.path, dir: cut >= 0 ? f.path.slice(0, cut + 1) : undefined, name: f.path.slice(cut + 1), add: f.added, del: f.removed, kind: kindOf(f), tag: fileTag(f) };
+            }),
+        };
+    };
+});
+view<{ key: string }>("folder-diff", ({ key }) => {
+    const [got, setGot] = createSignal<File>();
+    const [error, setError] = createSignal<string>();
+    createEffect(on(folder.get, () => {
+        const cwd = app.homeCwd;
+        if (cwd) rpcFor(undefined).call("git.changes", { cwd, path: key }).then((g) => (setGot(g.files.find((x) => x.path === key))), (e) => setError((e as Error).message));
+    }));
+    return () => {
+        const s = got();
+        if (!s) return error() ? { error: error() } : { loading: true };
+        return { note: s.note ?? (s.hunks.length ? undefined : "No lines to show"), cut: s.truncated || undefined, add: s.added, del: s.removed, hunks: s.hunks.map((h) => ({ lines: diffRows({ ...s, hunks: [h] }).lines })) };
+    };
+});
+
 /** Which changes: the views, the recorded turns, the commits and the repository's worktrees. */
 page<{ id: string }>("changes-view", ({ id }) => {
     const r = readerFor(id);
@@ -209,7 +247,7 @@ act({
     "changes.commit": (p) => at(p.id, (r) => (r.setCommit(p.sha), void r.setPlace((c) => pickScope(c, "commit")))),
     "changes.worktree": (p) => at(p.id, (r) => void r.setPlace((c) => pickWorktree(c, p.path))),
     "changes.spaces": () => setPrefs("reviewIgnoreWhitespace", (v) => !v),
-    "changes.refresh": () => refreshGitChanges(),
+    "changes.refresh": () => (refreshGitChanges(), app.activeId ? undefined : folder.again()),
     "changes.ask": (p) => void setCommitRequest({ id: p.id }),
     "comment.remove": (p) => reviewComments.remove(p.id, p.comment),
 });

@@ -1,0 +1,15 @@
+/* Settings → Phone */
+
+.phone-code {
+    display: grid;
+    place-items: center;
+    height: calc(272 * var(--sp));
+}
+
+/* Always dark on white: that's what a camera reads, in every theme. */
+.phone-code svg {
+    display: block;
+    width: calc(232 * var(--sp));
+    height: calc(232 * var(--sp));
+    border-radius: var(--radius-m);
+}

@@ -72,6 +72,7 @@ page<{ key: string }>("machine", ({ key }) => {
                         { k: "row", id: "conversation", icon: "bubble.left.and.bubble.right", label: "Conversation", off: !up, go: ["conversation", { key }] },
                         { k: "row", id: "providers", icon: "person.crop.circle", label: "Accounts and keys", off: !up, go: ["providers", { key }] },
                         { k: "row", id: "plugins", icon: "puzzlepiece.extension", label: "Plugins", off: !up, go: ["plugins", { key }] },
+                        !m.via && { k: "row", id: "servers", icon: "server.rack", label: "Servers", off: !up, go: ["servers", { key }] },
                         { k: "row", id: "terminal", icon: "terminal", label: "Terminal", off: !up || !got.get(), do: ["go", { page: "terminal", on: key, cwd: got.get()?.hello.homeDir }] },
                     ],
                 },

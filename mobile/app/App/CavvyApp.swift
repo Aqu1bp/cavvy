@@ -26,11 +26,13 @@ import SwiftUI
     #if DEBUG
     let st = Store.shared, id = st.current ?? "", n = u.lastPathComponent
     var q: [String: Any] = Dictionary((URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "" as Any) }, uniquingKeysWith: { a, _ in a })
-    if u.host == "page" { if !id.isEmpty, q["id"] == nil { q["id"] = id }; st.nav.go(.page(n, jsonText(q))) }
+    if q["key"] != nil { q["key"] = st.machines.first?["key"].str }
+    if u.host == "act" { st.act(n, (try? JSONSerialization.jsonObject(with: Data((q["p"] as? String ?? "{}").utf8)) as? [String: Any]) ?? [:]) }
+    else if u.host == "page" { if !id.isEmpty, q["id"] == nil { q["id"] = id }; st.nav.go(.page(n, jsonText(q))) }
     else if u.host == "sheet" { if !id.isEmpty { q["id"] = id }; st.sheet(n, q) }
     else if u.host == "home" { st.nav.path = [] }
     else if u.host == "go" {
-        let r: Route? = switch n { case "changes": .changes(id); case "files": .files(id); case "search": .search(id); case "browser": .browser(id); case "simulator": .simulator(id); case "work": .work(id); case "aside": .aside(id); case "terminal": .terminal(jsonText(["id": id])); case "new": .new; case "settings": .settings; case "usage": .usage; case "archived": .archived; case "appearance": .appearance; case "file": .file(id, q["path"] as? String ?? "", nil); default: nil }
+        let r: Route? = switch n { case "changes": .changes(id); case "folder": .changes(""); case "files": .files(id); case "search": .search(id); case "browser": .browser(id); case "simulator": .simulator(id); case "work": .work(id); case "aside": .aside(id); case "terminal": .terminal(jsonText(["id": id])); case "new": .new; case "settings": .settings; case "usage": .usage; case "archived": .archived; case "appearance": .appearance; case "file": .file(id, q["path"] as? String ?? "", nil); default: nil }
         if n == "changes" { st.act("changes.open", ["id": id, "scope": "session"]) }
         if let r { st.nav.go(r) }
     }

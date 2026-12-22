@@ -289,7 +289,10 @@ export class PhoneLink {
             this.endCode();
             return true;
         }
-        if (++c.wrong >= MAX_WRONG) this.endCode();
+        if (++c.wrong >= MAX_WRONG) {
+            this.endCode();
+            this.host.changed?.();
+        }
         return false;
     }
 
@@ -302,7 +305,7 @@ export class PhoneLink {
             if (!PHONE_ID.test(id) || typeof ask.code !== "string" || !this.takeCode(ask.code)) {
                 await say(s, { ok: false, why: "expired" });
             } else {
-                const phone = this.add(id, phoneName(ask.name));
+                const phone = this.add(id, phoneName(ask.name), this.now());
                 await say(s, { ok: true, machine: await this.card() });
                 this.host.log?.(`paired with ${phone.name}`);
             }
@@ -319,9 +322,10 @@ export class PhoneLink {
         return { ...(await this.address()), name: this.host.name(), platform: process.platform };
     }
 
-    private add(id: string, name: string): Phone {
+    /** `at`: it paired here just now, whether or not it was in before. */
+    private add(id: string, name: string, at?: number): Phone {
         const had = this.phones.find((p) => p.id === id);
-        const phone: Phone = { id, name, addedAt: had?.addedAt ?? this.now(), ...(had?.seenAt ? { seenAt: had.seenAt } : {}) };
+        const phone: Phone = { id, name, addedAt: at ?? had?.addedAt ?? this.now(), ...(had?.seenAt ? { seenAt: had.seenAt } : {}) };
         const rest = this.phones.filter((p) => p.id !== id);
         if (rest.length >= MAX_PHONES) throw new Error("Too many phones are paired. Remove one first.");
         this.keep([...rest, phone]);

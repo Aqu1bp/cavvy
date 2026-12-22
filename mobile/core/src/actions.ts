@@ -5,7 +5,7 @@ import { regenerateTitle, snoozeSessions, wakeSessions } from "../../../gui/src/
 import { signInPressed } from "../../../gui/src/lib/card-keys";
 import { forkAnchor } from "../../../gui/src/lib/fork";
 import { pickOption } from "../../../gui/src/lib/question-pick";
-import { archive, archiving, chooseProject, clearBackground, continueCliSession, deleteSession, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond, setAccount, setEffort, setFastMode, setMode, setModel, settle, stopAgent, stopBackground, trustAndContinue, undoRestore } from "../../../gui/src/state/actions";
+import { archive, archiveSessions, archiving, chooseProject, clearBackground, continueCliSession, deleteSession, deleteSessions, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond, setAccount, setEffort, setFastMode, setMode, setModel, settle, settleSessions, stopAgent, stopBackground, trustAndContinue, undoRestore } from "../../../gui/src/state/actions";
 import { activate, app, awayMachine, dismissToast, fillGap, handleFor, homeKey, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, reportError, rpc, runToastChoice, setApp, setHomeDirect, toast } from "../../../gui/src/state/app";
 import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../gui/src/state/images";
 import { setPrefs } from "../../../gui/src/state/prefs";
@@ -14,6 +14,7 @@ import { act } from "./act";
 import { attach, boxFor, complete, detach, history, pasted, pastedBack, stash, submit, typed, unstash } from "./composer";
 import { sendToSeveral } from "./compare";
 import { fetched, setOpen } from "./folds";
+import { bulkPlan } from "../../../gui/src/lib/rail-select";
 import { addMachine, askAgain, machineList, machineOfKey, removeMachine, renameMachine } from "./hub";
 import { copyText, openExternal } from "./platform";
 import { ask } from "./shims";
@@ -47,6 +48,15 @@ act({
     settle: (p) => settle(p.id, p.on),
     archive: (p) => archive(p.id, p.on !== false),
     delete: (p) => deleteSession(p.id),
+    /** Several at once, as the sidebar's selection does it: what applies to those picked, with one Undo. */
+    several(p) {
+        const ids = new Set(p.ids as string[]);
+        const plan = bulkPlan(app.sessions.filter((s) => ids.has(s.id)));
+        if (p.what === "delete") return void deleteSessions(plan.delete);
+        if (p.what === "archive") return void archiveSessions(plan.archive, true);
+        if (plan.settle.length) void settleSessions(plan.settle, true);
+        else if (plan.unsettle.length) void settleSessions(plan.unsettle, false);
+    },
     snooze: (p) => snoozeSessions([p.id], p.at),
     wake: (p) => wakeSessions([p.id]),
     neverSettle: (p) => rpc.call("session.neverSettle", { id: p.id, on: p.on }),

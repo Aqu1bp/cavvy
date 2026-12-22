@@ -197,9 +197,11 @@ final class Door: @unchecked Sendable {
                 guard (try JSONSerialization.jsonObject(with: head[..<at]) as? [String: Any])?["ok"] as? Bool == true else { throw LinkError(message: "refused") }
                 let rest = Data(head[(at + 1)...])
                 if !rest.isEmpty { try await c.put(rest) }
+                // Either way ending badly ends both at once: the other would wait for bytes that never come.
+                let ended: @Sendable () async -> Void = { c.cancel(); try? await send.reset(errorCode: 1); try? await recv.stop(errorCode: 1) }
                 try await withThrowingTaskGroup(of: Void.self) { g in
-                    g.addTask { while true { let d = try await recv.read(sizeLimit: 262_144); if d.isEmpty { break }; try await c.put(d) }; c.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .idempotent) }
-                    g.addTask { while let d = try await c.take() { try await send.writeAll(buf: d) }; try await send.finish() }
+                    g.addTask { do { while true { let d = try await recv.read(sizeLimit: 262_144); if d.isEmpty { break }; try await c.put(d) }; c.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .idempotent) } catch { await ended(); throw error } }
+                    g.addTask { do { while let d = try await c.take() { try await send.writeAll(buf: d) }; try await send.finish() } catch { await ended(); throw error } }
                     try await g.waitForAll()
                 }
                 c.cancel()

@@ -18,7 +18,7 @@ struct PageView: View {
                     ForEach(Array(secs.enumerated()), id: \.offset) { _, s in PageSection(s: s) }
                     if v.exists, !v.loading.bool, !v.error.exists, let e = v.empty.string, secs.allSatisfy({ $0.rows.list.isEmpty }) { Text(e).font(.ui(16)).foregroundStyle(p.fg3).multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 60) }
                     if v.loading.bool || !v.exists { Late { Dots(color: p.fg3, size: 5) }.frame(maxWidth: .infinity).padding(.top, 60) }
-                }.padding(.horizontal, 22).padding(.top, 14).padding(.bottom, 32).animation(.smooth(duration: 0.25), value: secs.count)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 22).padding(.top, 14).padding(.bottom, 32).animation(.smooth(duration: 0.25), value: secs.count)
             }
             .scrollDismissesKeyboard(.interactively).scrollEdgeEffectStyle(.soft, for: .all)
             .refreshing(v.refresh.exists) { await store.run(v.refresh[0].str, v.refresh[1].v as? [String: Any] ?? [:]) }
@@ -28,7 +28,7 @@ struct PageView: View {
                     if !v.buttons.list.isEmpty { Buttons(list: v.buttons.list) }
                 }.padding(.horizontal, 16).padding(.bottom, 6)
             }
-            .toolbar { ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text(v.title.str).font(.ui(16.5, .semibold)).foregroundStyle(p.fg).lineLimit(1).minimumScaleFactor(0.75); if let s = v.sub.string { Text(s).font(.ui(12.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.middle) } }.frame(maxWidth: 250) } }
+            .toolbar { ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text(v.title.str).font(.ui(v.sub.exists ? 16 : 17, .semibold)).foregroundStyle(p.fg).lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.8); if let s = v.sub.string { Text(s).font(.ui(12.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.middle) } }.frame(maxWidth: 250) } }
         }
         .navigationBarTitleDisplayMode(.inline)
         .background { (inSheet ? p.card : p.ground).ignoresSafeArea() }
@@ -125,7 +125,7 @@ private struct PageRow: View, Equatable {
                     Spacer(minLength: 8)
                     if r.add.exists || r.del.exists { Counts(add: r.add.int ?? 0, del: r.del.int ?? 0) }
                     if busy { Dots(color: p.fg3, size: 4) }
-                    else if let v = r.value.string { Text(v).font(r.mono.bool ? .code(14) : .ui(15.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.middle) }
+                    else if let v = r.value.string { Text(v).font(.ui(15.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.middle) }
                     if r.on.bool { Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).foregroundStyle(p.fg) }
                     if r.go.exists || r["do"][0].str == "go" { Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg4) }
                 }.padding(.vertical, 10).frame(minHeight: 52).contentShape(.rect)

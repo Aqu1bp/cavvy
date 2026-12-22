@@ -139,19 +139,76 @@ class Encoder {
         return Uint8Array.from(out);
     }
 }
+/** UTF-8 only. What isn't, throws when `fatal` (that's how a file is told from text), else is U+FFFD. */
 class Decoder {
+    private fatal: boolean;
+    constructor(_label?: string, o?: { fatal?: boolean }) {
+        this.fatal = Boolean(o?.fatal);
+    }
     decode(v?: ArrayBufferView | ArrayBuffer) {
         if (!v) return "";
         const b = v instanceof ArrayBuffer ? new Uint8Array(v) : new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
-        let s = "";
-        for (let i = 0; i < b.length; i += 4096) s += [...b.subarray(i, i + 4096)].map((x) => `%${x.toString(16).padStart(2, "0")}`).join("");
-        try {
-            return decodeURIComponent(s);
-        } catch {
-            return String.fromCharCode(...b);
+        const parts: string[] = [];
+        let out: number[] = [];
+        let i = b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf ? 3 : 0;
+        while (i < b.length) {
+            const c = b[i++]!;
+            if (c < 0x80) out.push(c);
+            else {
+                // How many bytes follow, and the least its first may be (an overlong form, a surrogate or past the last is none).
+                const n = c >= 0xc2 && c < 0xe0 ? 1 : c >= 0xe0 && c < 0xf0 ? 2 : c >= 0xf0 && c < 0xf5 ? 3 : 0;
+                const low = c === 0xe0 ? 0xa0 : c === 0xf0 ? 0x90 : 0x80;
+                const high = c === 0xed ? 0x9f : c === 0xf4 ? 0x8f : 0xbf;
+                let code = n === 1 ? c & 31 : n === 2 ? c & 15 : c & 7;
+                let k = 0;
+                for (; k < n; k++) {
+                    const x = b[i + k];
+                    if (x === undefined || x < (k ? 0x80 : low) || x > (k ? 0xbf : high)) break;
+                    code = (code << 6) | (x & 63);
+                }
+                i += k;
+                if (!n || k < n) {
+                    if (this.fatal) throw new TypeError("The encoded data was not valid utf-8");
+                    out.push(0xfffd);
+                } else if (code < 0x10000) out.push(code);
+                else out.push(0xd800 + ((code - 0x10000) >> 10), 0xdc00 + ((code - 0x10000) & 1023));
+            }
+            if (out.length > 8000) {
+                parts.push(String.fromCharCode(...out));
+                out = [];
+            }
         }
+        parts.push(String.fromCharCode(...out));
+        return parts.join("");
     }
 }
+
+/** Bytes held here: as much of a Blob and a File as a picked one needs. */
+class Bytes {
+    readonly type: string;
+    readonly size: number;
+    private b: Uint8Array;
+    constructor(parts: (Uint8Array | ArrayBuffer | string | Bytes)[] = [], o?: { type?: string }) {
+        const all = parts.map((x) => (typeof x === "string" ? new Encoder().encode(x) : x instanceof Bytes ? x.b : x instanceof ArrayBuffer ? new Uint8Array(x) : x));
+        this.size = all.reduce((n, x) => n + x.length, 0);
+        this.b = all.length === 1 ? all[0]! : new Uint8Array(this.size);
+        if (all.length > 1) all.reduce((at, x) => (this.b.set(x, at), at + x.length), 0);
+        this.type = o?.type ?? "";
+    }
+    arrayBuffer = async () => this.b.slice().buffer;
+    text = async () => new Decoder().decode(this.b);
+}
+class Picked extends Bytes {
+    constructor(
+        parts: (Uint8Array | ArrayBuffer | string | Bytes)[],
+        readonly name: string,
+        o?: { type?: string },
+    ) {
+        super(parts, o);
+    }
+}
+g.Blob ??= Bytes;
+g.File ??= Picked;
 g.TextEncoder ??= Encoder;
 g.TextDecoder ??= Decoder;
 

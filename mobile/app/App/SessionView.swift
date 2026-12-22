@@ -34,11 +34,13 @@ struct SessionView: View {
     @State private var renaming = false
     @State private var name = ""
     @State private var deleting = false
+    @State private var find: Live
     @FocusState private var typing: Bool
     private var v: J { t.live.v }
+    init(t: Talk) { self.t = t; _find = State(initialValue: Live("inside", ["id": t.id])) }
 
     var body: some View {
-        Conversation(t: t, dock: AnyView(dock), pill: next.map { n in AnyView(NextPill(n: n)) })
+        Conversation(t: t, dock: AnyView(dock), find: find.v, pill: next.map { n in AnyView(NextPill(n: n)) })
             .background { Ground(veil: .reading) }
             .overlay(alignment: .top) { LinearGradient(stops: [.init(color: p.ground.opacity(0.94), location: 0), .init(color: p.ground.opacity(0.86), location: 0.62), .init(color: p.ground.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom).frame(height: 132).ignoresSafeArea().allowsHitTesting(false) }
             .navigationBarTitleDisplayMode(.inline)
@@ -59,6 +61,7 @@ struct SessionView: View {
                 if let b = v.worksIn.string ?? v.branch.string { Button { store.act("copy", ["text": b, "said": "Branch copied"]) } label: { Label(b, systemImage: "arrow.triangle.branch") } }
                 if v.context.pct.exists { Button { store.sheet("context", ["id": t.id]) } label: { Label("\(v.context.pct.int ?? 0)% context", systemImage: "circle.dashed") } }
             }
+            Button("Find", systemImage: "magnifyingglass") { store.act("inside", ["id": t.id, "text": ""]) }
             Button("Rename", systemImage: "pencil") { name = v.title.str; renaming = true }
             Button(v.pinned.bool ? "Unpin" : "Pin", systemImage: v.pinned.bool ? "pin.slash" : "pin") { store.act("pin", ["id": t.id, "on": !v.pinned.bool]) }
             Button("Snooze…", systemImage: "moon") { store.sheet("snooze", ["id": t.id]) }
@@ -109,9 +112,36 @@ struct SessionView: View {
             if v.card.exists { RequestCard(session: t.id, c: v.card, compact: typing, picked: t.box.v.picked.strings).transition(.move(edge: .bottom).combined(with: .opacity)).id(v.card.id.str) }
             else if !typing { Strip(id: t.id, v: v) }
             if !v.queue.list.isEmpty { UpNext(session: t.id, queue: v.queue.list) }
-            Composer(id: t.id, v: v, box: t.box.v, typing: $typing)
-        }
+            if find.v.on.bool { FindBar(id: t.id, v: find.v).transition(.opacity) } else { Composer(id: t.id, v: v, box: t.box.v, typing: $typing) }
+        }.animation(.smooth(duration: 0.25), value: find.v.on.bool)
     }
+}
+
+/// Find in the conversation, where the message box was: under the thumb, over the keyboard.
+private struct FindBar: View {
+    var id: String; var v: J
+    @Environment(\.p) private var p
+    @State private var text = ""
+    @FocusState private var on: Bool
+    private var store: Store { .shared }
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 9) {
+                Image(systemName: "magnifyingglass").foregroundStyle(p.fg3)
+                TextField("Find in conversation", text: $text).font(.ui(16.5)).foregroundStyle(p.fg).tint(p.accent).focused($on).autocorrectionDisabled().textInputAutocapitalization(.never).submitLabel(.search)
+                    .onChange(of: text) { _, t in if t != v.text.str { store.tell("inside", ["id": id, "text": t]) } }.onSubmit { step(-1) }
+                if v.busy.bool { Late { Dots(color: p.fg3, size: 3.4) } } else { Text(v.label.str).font(.ui(14)).foregroundStyle(p.fg3).monospacedDigit().fixedSize() }
+            }.padding(.leading, 16)
+            HStack(spacing: 0) {
+                button("chevron.up", "Previous match") { step(-1) }.disabled((v.n.int ?? 0) < 2)
+                button("chevron.down", "Next match") { step(1) }.disabled((v.n.int ?? 0) < 2)
+                button("xmark", "Close") { on = false; store.act("inside") }
+            }
+        }.padding(.trailing, 6).frame(height: 52).glassEffect(.regular.interactive(), in: .capsule)
+            .onAppear { text = v.text.str; if text.isEmpty { on = true } }.onChange(of: v.text.str) { _, t in if t != text, !on { text = t } }
+    }
+    private func step(_ by: Int) { store.tell("inside.step", ["by": by]) }
+    private func button(_ i: String, _ l: String, _ f: @escaping () -> Void) -> some View { Button(action: f) { Image(systemName: i).font(.system(size: 14, weight: .semibold)).frame(width: 40, height: 44).contentShape(.rect) }.foregroundStyle(p.fg2).accessibilityLabel(l) }
 }
 
 private struct NextPill: View {
@@ -125,7 +155,7 @@ private struct NextPill: View {
 
 /// The turns, held at their end while they grow until the reader scrolls up, and what's docked under them.
 struct Conversation: View {
-    var t: Talk; var dock: AnyView; var pill: AnyView?
+    var t: Talk; var dock: AnyView; var find = J(); var pill: AnyView?
     @Environment(\.p) private var p
     @Environment(\.nav) private var nav
     @State private var pos = ScrollPosition(edge: .bottom)
@@ -137,7 +167,7 @@ struct Conversation: View {
 
     var body: some View {
         let ready = t.ready || (v.turns.exists && ids.suffix(8).allSatisfy { t.turn($0).v.exists })
-        ScrollView {
+        ScrollViewReader { to in ScrollView {
             VStack(alignment: .leading, spacing: 30) {
                 if v.earlier.exists { Button("Show earlier") { Store.shared.act("earlier", ["id": t.id]) }.buttonStyle(.plain).font(.ui(15, .medium)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).frame(height: 44) }
                 ForEach(ids, id: \.self) { id in
@@ -168,6 +198,14 @@ struct Conversation: View {
                 dock
             }.padding(.horizontal, 12).padding(.bottom, 4).background { Fade() }.animation(.smooth(duration: 0.3), value: low).animation(.smooth(duration: 0.35), value: v.card.id.str)
         }
+        .onChange(of: find.at.n.int) { _, n in
+            guard n != nil, let row = find.at.row.string else { return }
+            low = false
+            // Once what was folded over it is drawn.
+            Task { for wait in [0.12, 0.3] { try? await Task.sleep(for: .seconds(wait)); withAnimation(.smooth(duration: 0.25)) { to.scrollTo(row, anchor: .init(x: 0.5, y: 0.35)) } } }
+        }
+        }
+        .environment(\.found, find.on.bool ? .init(text: find.text.str.trimmingCharacters(in: .whitespaces), row: find.at.row.str) : nil)
         .environment(\.session, t.id)
         .environment(\.openURL, OpenURLAction { u in
             if u.scheme == "cavvy-file", let q = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems { nav.go(.file(t.id, q.first { $0.name == "p" }?.value ?? "", q.first { $0.name == "l" }?.value.flatMap(Int.init))) }
@@ -177,6 +215,23 @@ struct Conversation: View {
     }
     /// Reads its own view, so a word streamed into one turn redraws that turn alone.
     private struct Turn: View { var live: Live; var session: String; var last: Bool; var body: some View { if live.v.exists, !live.v.gone.bool { TurnView(session: session, v: live.v, last: last) } } }
+}
+/// What's being found in the conversation, and the row its current match is in.
+struct Found: Equatable { var text: String; var row: String }
+extension EnvironmentValues { @Entry var found: Found? = nil }
+struct FoundRow: ViewModifier {
+    var id: String
+    @Environment(\.found) private var found
+    @Environment(\.p) private var p
+    func body(content: Content) -> some View { content.background { if found?.row == id { RoundedRectangle(cornerRadius: 12, style: .continuous).fill(p.accent.opacity(0.12)).padding(.horizontal, -10).padding(.vertical, -6).transition(.opacity) } }.id(id) }
+}
+extension AttributedString {
+    func marking(_ f: Found?, _ p: Palette) -> AttributedString {
+        guard let q = f?.text, !q.isEmpty else { return self }
+        var a = self, from = a.startIndex
+        while from < a.endIndex, let r = a[from...].range(of: q, options: [.caseInsensitive]) { a[r].backgroundColor = p.accent.opacity(0.34); from = r.upperBound }
+        return a
+    }
 }
 /// Shown only once it has taken a moment: what's quick never flashes a wait.
 struct Late<C: View>: View {
@@ -249,7 +304,7 @@ struct StartScreen: View {
             .background { Ground(veil: .open) }
             .safeAreaBar(edge: .bottom) { VStack(spacing: 10) { ToastView(); Composer(v: v, box: box?.v ?? J(), typing: $typing, open: true) }.padding(.horizontal, 12).padding(.bottom, 4) }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Menu { Button("Continue from a terminal…", systemImage: "terminal") { store.sheet("cli-sessions") }; Button("Terminal", systemImage: "apple.terminal") { go(.terminal(jsonText(["on": v.on.str, "cwd": v.cwd.str]))) }; Button("Files", systemImage: "folder") { go(.files(nil)) }; Button("Scripts", systemImage: "play") { store.sheet("scripts") }; Button("Git", systemImage: "arrow.triangle.pull") { store.sheet("git", ["cwd": v.cwd.str]) } } label: { Image(systemName: "ellipsis") }.disabled(!v.cwd.exists).accessibilityLabel("This folder") } }
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Menu { Button("Continue from a terminal…", systemImage: "terminal") { store.sheet("cli-sessions") }; Button("Terminal", systemImage: "apple.terminal") { go(.terminal(jsonText(["on": v.on.str, "cwd": v.cwd.str]))) }; Button("Changes", systemImage: "plus.forwardslash.minus") { go(.changes("")) }; Button("Files", systemImage: "folder") { go(.files(nil)) }; Button("Search in folder", systemImage: "text.magnifyingglass") { go(.search(nil)) }; Button("Scripts", systemImage: "play") { store.sheet("scripts") }; Button("Git", systemImage: "arrow.triangle.pull") { store.sheet("git", ["cwd": v.cwd.str]) } } label: { Image(systemName: "ellipsis") }.disabled(!v.cwd.exists).accessibilityLabel("This folder") } }
             .onAppear { if home == nil { home = Live("home"); box = Live("box"); typing = true } }
             .task { await begin() }
             .onChange(of: v.on.string) { _, on in if let on { UserDefaults.standard.set(on, forKey: "on") } }

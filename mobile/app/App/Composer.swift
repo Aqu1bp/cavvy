@@ -112,7 +112,8 @@ struct Composer: View {
             ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) {
                 ForEach(box.attachments.list, id: \.id.str) { a in
                     HStack(spacing: 8) {
-                        Image(systemName: a.kind.str == "image" ? "photo" : a.kind.str == "refused" ? "exclamationmark.triangle" : "doc").font(.system(size: 13)).foregroundStyle(a.kind.str == "refused" ? p.danger : p.fg2)
+                        if let t = a.thumb.string, let im = Thumbs.image(t) { Image(uiImage: im).resizable().scaledToFill().frame(width: 28, height: 28).clipShape(.rect(cornerRadius: 7)).padding(.leading, -7).accessibilityHidden(true) }
+                        else { Image(systemName: a.kind.str == "image" ? "photo" : a.kind.str == "refused" ? "exclamationmark.triangle" : "doc").font(.system(size: 13)).foregroundStyle(a.kind.str == "refused" ? p.danger : p.fg2) }
                         VStack(alignment: .leading, spacing: 0) { Text(a.name.str).font(.ui(14, .medium)).lineLimit(1).truncationMode(.middle); if let w = a.why.string { Text(w).font(.ui(12)).foregroundStyle(p.danger).lineLimit(1) } }.frame(maxWidth: 150, alignment: .leading)
                         Button { store.act("detach", at.merging(["file": a.id.str]) { x, _ in x }) } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3).frame(width: 26, height: 36) }.accessibilityLabel("Remove \(a.name.str)")
                     }.foregroundStyle(p.fg).padding(.leading, 13).padding(.trailing, 5).frame(minHeight: 38).background(p.fill, in: .capsule)
@@ -124,19 +125,26 @@ struct Composer: View {
             if let b = box.blocked.string { Text(b).font(.ui(13.5)).foregroundStyle(p.warn).padding(.horizontal, 18) }
         }.padding(.top, 12)
     }
-    private func attach(_ name: String, _ type: String, _ d: Data) { store.act("attach", at.merging(["name": name, "type": type, "data": d.base64EncodedString()]) { a, _ in a }) }
+    private func attach(_ name: String, _ type: String, _ d: Data) {
+        var a: [String: Any] = ["name": name, "type": type, "data": d.base64EncodedString()]
+        if type.hasPrefix("image/"), let t = Thumbs.make(d) { a["thumb"] = t }
+        store.act("attach", at.merging(a) { x, _ in x })
+    }
     /// As a model reads it: a JPEG unless it's one already, no larger than it looks at.
-    private func photo(_ d: Data) {
+    private func photo(_ d: Data, _ name: String = "Photo") {
         let t = CGImageSourceCreateWithData(d as CFData, nil).flatMap(CGImageSourceGetType) as String? ?? ""
-        if ["public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp"].contains(t), d.count < 4 << 20 { return attach("Photo.\(UTType(t)?.preferredFilenameExtension ?? "jpg")", UTType(t)?.preferredMIMEType ?? "image/jpeg", d) }
-        guard let im = UIImage(data: d) else { return }
+        if ["public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp"].contains(t), d.count < 4 << 20 { return attach("\(name).\(UTType(t)?.preferredFilenameExtension ?? "jpg")", UTType(t)?.preferredMIMEType ?? "image/jpeg", d) }
+        guard let im = UIImage(data: d) else { return store.act("say", ["text": "Couldn't read that picture", "level": "error"]) }
         let k = min(1, 2400 / max(im.size.width, im.size.height)), size = CGSize(width: im.size.width * k, height: im.size.height * k), f = UIGraphicsImageRendererFormat(); f.scale = 1
-        if let j = UIGraphicsImageRenderer(size: size, format: f).image(actions: { _ in im.draw(in: .init(origin: .zero, size: size)) }).jpegData(compressionQuality: 0.85) { attach("Photo.jpg", "image/jpeg", j) }
+        if let j = UIGraphicsImageRenderer(size: size, format: f).image(actions: { _ in im.draw(in: .init(origin: .zero, size: size)) }).jpegData(compressionQuality: 0.85) { attach("\(name).jpg", "image/jpeg", j) }
     }
     private func read(_ u: URL) {
         let ok = u.startAccessingSecurityScopedResource(); defer { if ok { u.stopAccessingSecurityScopedResource() } }
         guard let d = try? Data(contentsOf: u) else { return store.act("say", ["text": "Couldn't read \(u.lastPathComponent)", "level": "error"]) }
-        attach(u.lastPathComponent, UTType(filenameExtension: u.pathExtension)?.preferredMIMEType ?? "", d)
+        let t = UTType(filenameExtension: u.pathExtension)
+        // A photo kept as a file is one to a model too; a drawing (SVG) is text.
+        if let t, t.conforms(to: .image), t != .svg, UIImage(data: d) != nil { return photo(d, u.deletingPathExtension().lastPathComponent) }
+        attach(u.lastPathComponent, t?.preferredMIMEType ?? "", d)
     }
 
     // MARK: The buttons
@@ -219,5 +227,19 @@ struct UpNext: View {
                     if i < queue.count - 1 { Button("Move down", systemImage: "arrow.down") { store.act("queueMove", ["id": session, "queue": q.id.str, "to": i + 1]) } }
                 } }
         } }.buttonStyle(.plain).transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+}
+
+/// The small picture on an attached photo's chip.
+enum Thumbs {
+    private static let seen = NSCache<NSString, UIImage>()
+    static func make(_ d: Data) -> String? {
+        guard let s = CGImageSourceCreateWithData(d as CFData, nil), let i = CGImageSourceCreateThumbnailAtIndex(s, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 120] as CFDictionary) else { return nil }
+        return UIImage(cgImage: i).jpegData(compressionQuality: 0.8)?.base64EncodedString()
+    }
+    static func image(_ b: String) -> UIImage? {
+        if let i = seen.object(forKey: b as NSString) { return i }
+        guard let i = Data(base64Encoded: b).flatMap(UIImage.init(data:)) else { return nil }
+        seen.setObject(i, forKey: b as NSString); return i
     }
 }

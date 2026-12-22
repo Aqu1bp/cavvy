@@ -2,6 +2,7 @@ import SwiftUI
 
 /// What changed, file by file, each asked for as it's opened; a tap on a line writes a comment for the next message.
 struct ChangesScreen: View {
+    /// The session's; "", the folder's a new one would work in.
     let id: String
     @Environment(Store.self) private var store
     @Environment(\.p) private var p
@@ -10,7 +11,7 @@ struct ChangesScreen: View {
     @State private var opened: Set<String> = []
     @State private var jumped = -1
     var body: some View {
-        Watch(name: "changes", params: ["id": id]) { v in
+        Watch(name: id.isEmpty ? "folder-changes" : "changes", params: ["id": id]) { v in
             let files = v.files.list, many = files.count > 6
             ScrollViewReader { proxy in
                 ScrollView {
@@ -23,7 +24,7 @@ struct ChangesScreen: View {
                                 Button { withAnimation(.smooth(duration: 0.28)) { if many { if opened.remove(k) == nil { opened.insert(k) } } else if shut.remove(k) == nil { shut.insert(k) } } } label: {
                                     HStack(spacing: 10) { Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3).rotationEffect(.degrees(on ? 0 : -90)); FileName(f: f); if let n = f.comments.int { Text("\(n)").font(.ui(13, .medium)).foregroundStyle(p.accentText) } }
                                         .padding(.horizontal, 16).frame(height: 48).background(p.card).overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }
-                                }.buttonStyle(.plain).id(k).contextMenu { Button("Open file", systemImage: "doc") { nav.go(.file(id, f.dir.str + f.name.str, nil)) }; Button("Mention in message", systemImage: "at") { store.act("mention", ["id": id, "path": f.dir.str + f.name.str]); nav.back() } }
+                                }.buttonStyle(.plain).id(k).contextMenu { Button("Open file", systemImage: "doc") { nav.go(.file(id.isEmpty ? nil : id, f.dir.str + f.name.str, nil)) }; if !id.isEmpty { Button("Mention in message", systemImage: "at") { store.act("mention", ["id": id, "path": f.dir.str + f.name.str]); nav.back() } } }
                             }
                         }
                         if let m = v.more.int { Text("\(m) more files").font(.ui(15)).foregroundStyle(p.fg3).padding() }
@@ -48,8 +49,8 @@ struct ChangesScreen: View {
                 }.padding(.horizontal, 16).padding(.bottom, 4).background { Fade() }
             }
             .toolbar {
-                ToolbarItem(placement: .principal) { Button { store.sheet("changes-view", ["id": id]) } label: { VStack(spacing: 1) { HStack(spacing: 5) { Text(v.title.string ?? "Changes").font(.ui(16, .semibold)).foregroundStyle(p.fg); Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(p.fg3) }; if !files.isEmpty { Counts(add: v.add.int ?? 0, del: v.del.int ?? 0, size: 12.5) } else if let s = v.sub.string { Text(s).font(.ui(12.5)).foregroundStyle(p.fg3) } }.frame(maxWidth: 230) }.accessibilityHint("Which changes") }
-                ToolbarItem(placement: .topBarTrailing) { Menu { Button("Git", systemImage: "arrow.triangle.pull") { store.sheet("git", ["id": id]) }; Button("Refresh", systemImage: "arrow.clockwise") { store.act("changes.refresh") }; if many { Button(opened.isEmpty ? "Open all" : "Fold all", systemImage: opened.isEmpty ? "chevron.down" : "chevron.right") { withAnimation { opened = opened.isEmpty ? Set(files.map { $0["key"].str }) : [] } } } } label: { Image(systemName: "ellipsis") } }
+                ToolbarItem(placement: .principal) { Button { if !id.isEmpty { store.sheet("changes-view", ["id": id]) } } label: { VStack(spacing: 1) { HStack(spacing: 5) { Text(v.title.string ?? "Changes").font(.ui(16, .semibold)).foregroundStyle(p.fg); if !id.isEmpty { Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(p.fg3) } }; if !files.isEmpty { Counts(add: v.add.int ?? 0, del: v.del.int ?? 0, size: 12.5) } else if let s = v.sub.string { Text(s).font(.ui(12.5)).foregroundStyle(p.fg3) } }.frame(maxWidth: 230) }.accessibilityHint(id.isEmpty ? "" : "Which changes").allowsHitTesting(!id.isEmpty) }
+                ToolbarItem(placement: .topBarTrailing) { Menu { if !id.isEmpty { Button("Git", systemImage: "arrow.triangle.pull") { store.sheet("git", ["id": id]) } }; Button("Refresh", systemImage: "arrow.clockwise") { store.act("changes.refresh") }; if many { Button(opened.isEmpty ? "Open all" : "Fold all", systemImage: opened.isEmpty ? "chevron.down" : "chevron.right") { withAnimation { opened = opened.isEmpty ? Set(files.map { $0["key"].str }) : [] } } } } label: { Image(systemName: "ellipsis") } }
             }
         }.navigationBarTitleDisplayMode(.inline)
     }
@@ -63,7 +64,7 @@ private struct FileDiff: View {
     @State private var note = ""
     @FocusState private var writing: Bool
     var body: some View {
-        Watch(name: "file-diff", params: ["id": id, "key": key]) { v in
+        Watch(name: id.isEmpty ? "folder-diff" : "file-diff", params: ["id": id, "key": key]) { v in
             VStack(spacing: 0) {
                 if let n = v.note.string { say(n) }
                 if let e = v.error.string { say(e) }
@@ -72,7 +73,7 @@ private struct FileDiff: View {
                 let hunks = v.hunks.list, starts = hunks.reduce(into: [0]) { $0.append($0.last! + $1.lines.list.count) }
                 ForEach(Array(hunks.enumerated()), id: \.offset) { i, h in
                     gap(h.gap)
-                    DiffLines(lines: h.lines.list, size: 12.5, from: starts[i], tap: { n in withAnimation(.smooth(duration: 0.25)) { at = at == n ? nil : n; note = "" }; writing = at != nil }, under: { n, l in under(n, l, v.comments.list) })
+                    DiffLines(lines: h.lines.list, size: 12.5, from: starts[i], tap: id.isEmpty ? nil : { n in withAnimation(.smooth(duration: 0.25)) { at = at == n ? nil : n; note = "" }; writing = at != nil }, under: { n, l in under(n, l, v.comments.list) })
                 }
                 gap(v.last)
                 if v.cut.bool { say("Too long to show all of it.") }

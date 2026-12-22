@@ -32,12 +32,13 @@ func fileLink(_ path: String, _ line: Int?) -> URL? {
 
 private struct MdBlock: View, Equatable {
     var b: J; var size: CGFloat
+    @Environment(\.found) private var found
     @Environment(\.p) private var p
     nonisolated static func == (a: MdBlock, b: MdBlock) -> Bool { a.b == b.b && a.size == b.size }
     var body: some View {
         switch b.k.str {
-        case "p": Text(runs(b.r, p, size)).lineSpacing(4.5).fixedSize(horizontal: false, vertical: true)
-        case "h": Text(runs(b.r, p, size + (b.n.int == 1 ? 3 : b.n.int == 2 ? 1.5 : 0.5), bold: true)).padding(.top, 6).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+        case "p": Text(runs(b.r, p, size).marking(found, p)).lineSpacing(4.5).fixedSize(horizontal: false, vertical: true)
+        case "h": Text(runs(b.r, p, size + (b.n.int == 1 ? 3 : b.n.int == 2 ? 1.5 : 0.5), bold: true).marking(found, p)).padding(.top, 6).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
         case "code": CodeWell(lang: b.lang.str, code: b.text.str)
         case "list":
             VStack(alignment: .leading, spacing: 7) { ForEach(Array(b.items.list.enumerated()), id: \.offset) { i, it in
@@ -58,15 +59,16 @@ private struct MdBlock: View, Equatable {
 
 private struct MdTable: View {
     var b: J; var size: CGFloat
+    @Environment(\.found) private var found
     @Environment(\.p) private var p
     var body: some View {
         let right = b.right.list
         ScrollView(.horizontal) {
             Grid(alignment: .topLeading, horizontalSpacing: 20, verticalSpacing: 0) {
-                GridRow { ForEach(Array(b.head.list.enumerated()), id: \.offset) { i, c in Text(runs(c, p, size, bold: true)).padding(.vertical, 8).gridColumnAlignment(right.indices.contains(i) && right[i].bool ? .trailing : .leading) } }
+                GridRow { ForEach(Array(b.head.list.enumerated()), id: \.offset) { i, c in Text(runs(c, p, size, bold: true).marking(found, p)).padding(.vertical, 8).gridColumnAlignment(right.indices.contains(i) && right[i].bool ? .trailing : .leading) } }
                 ForEach(Array(b.rows.list.enumerated()), id: \.offset) { _, r in
                     Rectangle().fill(p.line).frame(height: 1).gridCellUnsizedAxes(.horizontal)
-                    GridRow { ForEach(Array(r.list.enumerated()), id: \.offset) { _, c in Text(runs(c, p, size)).frame(maxWidth: 260, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding(.vertical, 8) } }
+                    GridRow { ForEach(Array(r.list.enumerated()), id: \.offset) { _, c in Text(runs(c, p, size).marking(found, p)).frame(maxWidth: 260, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding(.vertical, 8) } }
                 }
             }.font(.ui(size)).padding(.horizontal, 2)
         }.scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal)

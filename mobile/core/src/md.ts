@@ -18,7 +18,8 @@ export type Md =
 const md = new Marked({ gfm: true, breaks: false, async: false });
 
 const ENTITY: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" };
-const plain = (s: string) => s.replace(/&(?:amp|lt|gt|quot|#39);/g, (e) => ENTITY[e]!);
+/** The references the renderer writes, as characters. */
+export const plain = (s: string) => s.replace(/&(?:amp|lt|gt|quot|#39);/g, (e) => ENTITY[e]!);
 const LEAD = /^[(\[{"'<`]+/;
 const TRAIL = /[)\]}"'>.,;:!?`]+$/;
 

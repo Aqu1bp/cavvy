@@ -111,7 +111,7 @@ export function boxView(session: string | undefined) {
     const way = followUp(b);
     return {
         rev: b.rev(), text: untrack(() => b.draft.text()), sending: b.sending() || undefined,
-        attachments: list.map((a) => ({ id: attachmentId(a), name: a.name, kind: a.kind, ext: extensionOf(a.name), tint: tintOf(a.name), size: formatSize(a.size), why: a.kind === "refused" ? a.reason : undefined, pasted: (a.kind === "text" && a.pasted) || undefined })),
+        attachments: list.map((a) => ({ id: attachmentId(a), name: a.name, kind: a.kind, ext: extensionOf(a.name), tint: tintOf(a.name), size: formatSize(a.size), why: a.kind === "refused" ? a.reason : undefined, pasted: (a.kind === "text" && a.pasted) || undefined, thumb: thumbs.get(a) })),
         blocked: card ? undefined : blockedBy(list, readsPdf(b), readsImages(b)),
         comments: comments.map((c) => ({ id: c.id, path: c.path, start: c.start.line, text: c.text })),
         answering: card, picked: b.picked(),
@@ -123,10 +123,14 @@ export function boxView(session: string | undefined) {
 
 export const typed = (session: string | undefined, text: string) => boxFor(session).draft.setText(text);
 
-export async function attach(session: string | undefined, f: { name: string; type: string; data: string }) {
+/** What a picture's chip shows, as base64: made where it was picked. */
+const thumbs = new WeakMap<Attachment, string>();
+
+export async function attach(session: string | undefined, f: { name: string; type: string; data: string; thumb?: string }) {
     const { draft } = boxFor(session);
     const file = new File([fromBase64(f.data) as BlobPart], f.name, { type: f.type });
     const a = await readAttachment(file, draft.attachments());
+    if (f.thumb && a.kind === "image") thumbs.set(a, f.thumb);
     draft.setAttachments((l) => [...l, a]);
     return { id: attachmentId(a) };
 }

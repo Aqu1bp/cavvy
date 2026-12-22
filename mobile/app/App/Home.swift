@@ -7,6 +7,9 @@ struct Home: View {
     @State private var deleting: J?
     @State private var name = ""
     @State private var sift = Sift.all
+    /// Those picked, while several are being chosen to act on at once.
+    @State private var picked: Set<String>?
+    @State private var deletingAll = false
 
     private func mine(_ l: J) -> [J] { l.list.filter { store.machine == nil || $0.machine.str == store.machine } }
 
@@ -25,18 +28,18 @@ struct Home: View {
         .safeAreaBar(edge: .top) { FilterPills(on: $sift, rows: all) }
         .refreshable { for m in store.machines { await store.run("machine.ask", ["key": m["key"].str]) } }
         .safeAreaBar(edge: .bottom) {
-            VStack(spacing: 10) { ToastView(); start }.padding(.horizontal, 16).padding(.bottom, 4).background { Fade() }
+            VStack(spacing: 10) { ToastView(); if let picked { several(picked) } else { start } }.padding(.horizontal, 16).padding(.bottom, 4).background { Fade() }
         }
         }
         }
         .background { Ground(veil: .home) }
         .toolbar {
-            if !store.machines.isEmpty { ToolbarItem(placement: .topBarLeading) { machines } }
-            ToolbarItem(placement: .principal) { Text(store.machines.first { $0["key"].str == store.machine }?.name.str ?? "Sessions").font(.ui(17, .semibold)).foregroundStyle(p.fg).lineLimit(1).truncationMode(.middle).frame(maxWidth: 190).contentTransition(.opacity).accessibilityAddTraits(.isHeader) }
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            if !store.machines.isEmpty { ToolbarItem(placement: .topBarLeading) { if picked != nil { Button("Cancel") { withAnimation(.smooth) { picked = nil } } } else { machines } } }
+            ToolbarItem(placement: .principal) { Text(picked.map { $0.isEmpty ? "Select sessions" : "\($0.count) selected" } ?? store.machines.first { $0["key"].str == store.machine }?.name.str ?? "Sessions").font(.ui(17, .semibold)).foregroundStyle(p.fg).lineLimit(1).truncationMode(.middle).frame(maxWidth: 190).contentTransition(.opacity).accessibilityAddTraits(.isHeader) }
+            if picked == nil { ToolbarItemGroup(placement: .topBarTrailing) {
                 if !store.machines.isEmpty { Button("Search", systemImage: "magnifyingglass") { store.sheet("find") } }
                 Button("Settings", systemImage: "gearshape") { store.nav.go(.settings) }
-            }
+            } } else { ToolbarItem(placement: .topBarTrailing) { let all = l.map(\.id.str); Button(picked == Set(all) ? "None" : "All") { picked = picked == Set(all) ? [] : Set(all) } } }
         }
         .navigationBarTitleDisplayMode(.inline)
         .alert("Rename session", isPresented: .init(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -44,6 +47,15 @@ struct Home: View {
             TextField("Name", text: $name); Button("Cancel", role: .cancel) {}; Button("Suggest one") { store.act("regenerateTitle", ["id": id]) }; Button("Rename") { store.act("rename", ["id": id, "text": name]) }
         }
         .confirmationDialog("Delete “\(deleting?.title.str ?? "")”?", isPresented: .init(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) { let id = deleting?.id.str ?? ""; Button("Delete", role: .destructive) { store.act("delete", ["id": id]) } }
+    }
+
+    /// What can be done with those picked: what the desktop's selection offers.
+    private func several(_ ids: Set<String>) -> some View {
+        func go(_ what: String) { store.act("several", ["what": what, "ids": Array(ids)]); withAnimation(.smooth) { picked = nil } }
+        func one(_ t: String, _ i: String, _ c: Color, _ f: @escaping () -> Void) -> some View { Button(action: f) { VStack(spacing: 4) { Image(systemName: i).font(.system(size: 17)); Text(t).font(.ui(12.5, .medium)) }.foregroundStyle(ids.isEmpty ? p.fg4 : c).frame(maxWidth: .infinity).frame(height: 54).contentShape(.rect) }.buttonStyle(.plain) }
+        return HStack(spacing: 0) { one("Settle", "checkmark.circle", p.fg) { go("settle") }; one("Archive", "archivebox", p.fg) { go("archive") }; one("Delete", "trash", p.danger) { deletingAll = true } }
+            .disabled(ids.isEmpty).padding(.horizontal, 10).glassEffect(.regular.interactive(), in: .capsule)
+            .confirmationDialog(ids.count == 1 ? "Delete this session?" : "Delete \(ids.count) sessions?", isPresented: $deletingAll, titleVisibility: .visible) { Button("Delete", role: .destructive) { go("delete") } }
     }
 
     private var machines: some View {
@@ -80,7 +92,8 @@ struct Home: View {
 
     private func row(_ s: J, _ one: Bool) -> some View {
         let running = ["working", "needs"].contains(s.status.str)
-        return Button { store.nav.go(.session(s.id.str)) } label: { SessionRow(s: s, one: one).equatable() }
+        let id = s.id.str, chosen = picked?.contains(id)
+        return Button { if let chosen { if chosen { picked?.remove(id) } else { picked?.insert(id) } } else { store.nav.go(.session(id)) } } label: { SessionRow(s: s, one: one, chosen: chosen).equatable() }
             .buttonStyle(RowPress()).plainRow(insets: 10)
             .swipeActions(edge: .trailing, allowsFullSwipe: !running) {
                 if !running { Button("Archive", systemImage: "archivebox") { store.act("archive", ["id": s.id.str]) }.tint(p.lineStrong); Button("Snooze", systemImage: "moon") { store.sheet("snooze", ["id": s.id.str]) }.tint(p.lineStrong) }
@@ -95,6 +108,7 @@ struct Home: View {
     @ViewBuilder private func menu(_ s: J, _ running: Bool) -> some View {
         let at: [String: Any] = ["id": s.id.str]
         if s.allows.bool { Section(s.ask.str) { Button("Allow once", systemImage: "checkmark") { store.act("allow", at) } } }
+        Button("Select", systemImage: "checkmark.circle.badge.plus") { withAnimation(.smooth) { picked = [s.id.str] } }
         Button("Rename", systemImage: "pencil") { name = s.title.str; renaming = s }
         Button(s.pinned.bool ? "Unpin" : "Pin", systemImage: s.pinned.bool ? "pin.slash" : "pin") { store.act("pin", ["id": s.id.str, "on": !s.pinned.bool]) }
         if s.snoozed.exists { Button("Wake now", systemImage: "sun.max") { store.act("wake", at) } } else { Button("Snooze…", systemImage: "moon") { store.sheet("snooze", at) } }
@@ -166,10 +180,12 @@ struct FilterPills: View {
 /// Whose it is, what it is, and where: the folder and the machine. The ring says how it stands; with Differentiate Without Color on, a mark does too.
 struct SessionRow: View, Equatable {
     var s: J; var one = false
+    /// Picked or not, while several are being chosen.
+    var chosen: Bool?
     @Environment(\.p) private var p
     @Environment(\.dynamicTypeSize) private var big
     @Environment(\.accessibilityDifferentiateWithoutColor) private var shapes
-    nonisolated static func == (a: SessionRow, b: SessionRow) -> Bool { a.s == b.s && a.one == b.one }
+    nonisolated static func == (a: SessionRow, b: SessionRow) -> Bool { a.s == b.s && a.one == b.one && a.chosen == b.chosen }
     private var st: String { s.status.str }
     private var fresh: Bool { s.fresh.bool }
     private var ring: Color { if s.off.exists { return .clear }; return switch st { case "needs": p.warn; case "working": p.working.opacity(0.7); case "failed": p.danger; default: fresh ? p.ok : .clear } }
@@ -178,6 +194,7 @@ struct SessionRow: View, Equatable {
     private var place: String { [s.project.string, one ? nil : s.on.string, s.off.string].compactMap { $0 }.joined(separator: " · ") }
     var body: some View {
         HStack(spacing: 13) {
+            if let chosen { Image(systemName: chosen ? "checkmark.circle.fill" : "circle").font(.system(size: 22)).foregroundStyle(chosen ? p.accent : p.fg4).transition(.move(edge: .leading).combined(with: .opacity)) }
             AgentMark(agent: s.provider.str, size: 21).opacity(quiet ? 0.6 : 1).frame(width: 44, height: 44).background(p.fill, in: .circle)
                 .overlay { Circle().strokeBorder(ring, lineWidth: 1.75) }
             VStack(alignment: .leading, spacing: 4) {
@@ -193,7 +210,7 @@ struct SessionRow: View, Equatable {
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 11).frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine).accessibilityValue(stands)
+        .accessibilityElement(children: .combine).accessibilityValue(stands).accessibilityAddTraits(chosen == true ? .isSelected : [])
     }
     @ViewBuilder private var mark: some View {
         switch st {

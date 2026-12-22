@@ -6,7 +6,7 @@ struct TurnView: View {
     @Environment(\.p) private var p
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if v.prompt.exists { PromptView(session: session, turn: v.id.str, v: v.prompt).equatable().padding(.bottom, 16) }
+            if v.prompt.exists { PromptView(session: session, turn: v.id.str, v: v.prompt).equatable().modifier(FoundRow(id: v.id.str + ":prompt")).padding(.bottom, 16) }
             RowList(session: session, turn: v.id.str, rows: v.rows.list, last: last)
         }
     }
@@ -21,7 +21,7 @@ struct RowList: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(shown.enumerated()), id: \.element.id.str) { i, r in
                 let d = max(0, (r.d.int ?? 0) - less), before = i > 0 ? shown[i - 1] : J(), was = i > 0 ? max(0, (before.d.int ?? 0) - less) : 0
-                RowView(session: session, turn: turn, r: r).equatable()
+                RowView(session: session, turn: turn, r: r).equatable().modifier(FoundRow(id: r.id.str))
                     .padding(.top, i == 0 ? 0 : d > 0 ? 0 : was > 0 ? 14 : gap(before, r))
                     .padding(.vertical, d > 0 ? 5 : 0).padding(.leading, CGFloat(d) * 14)
                     .overlay(alignment: .leading) { ForEach(0..<d, id: \.self) { n in Lead().padding(.leading, CGFloat(n) * 14) } }
@@ -41,6 +41,7 @@ private struct RoundedCorners { var shape: UnevenRoundedRectangle { .rect(topLea
 struct PromptView: View, Equatable {
     var session: String; var turn: String; var v: J
     @Environment(\.p) private var p
+    @Environment(\.found) private var found
     @State private var whole = false
     nonisolated static func == (a: PromptView, b: PromptView) -> Bool { a.v == b.v && a.turn == b.turn }
     var body: some View {
@@ -52,7 +53,7 @@ struct PromptView: View, Equatable {
                     ForEach(Array(v.comments.list.enumerated()), id: \.offset) { _, c in VStack(alignment: .leading, spacing: 3) { Text(c.at.str).font(.code(12.5)).foregroundStyle(p.accentText); Text(c.text.str).font(.ui(15)).foregroundStyle(p.fg) }.padding(.horizontal, 14).padding(.vertical, 9).background(p.fill, in: .rect(cornerRadius: 14, style: .continuous)) }
                     if !v.text.str.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(v.text.str).font(v.shell.bool || v.command.bool ? .code(14.5) : .ui(16.5)).lineSpacing(4).lineLimit(v.long.bool && !whole ? 12 : nil).foregroundStyle(p.fg)
+                            Text(AttributedString(v.text.str).marking(found, p)).font(v.shell.bool || v.command.bool ? .code(14.5) : .ui(16.5)).lineSpacing(4).lineLimit(v.long.bool && !whole ? 12 : nil).foregroundStyle(p.fg)
                             if v.long.bool { Button(whole ? "Show less" : "Show more") { whole.toggle() }.buttonStyle(.plain).font(.ui(14, .medium)).foregroundStyle(p.fg3) }
                         }.padding(.horizontal, 16).padding(.vertical, 11).background(p.bubble, in: bubble.shape).contentShape(.contextMenuPreview, bubble.shape)
                             .contextMenu {

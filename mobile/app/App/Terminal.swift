@@ -19,6 +19,8 @@ import SwiftUI
         /// Ctrl, held for the next key.
         var held: (() -> Void)?
         private var told = CGSize.zero
+        /// The window's terminal's own (xterm.js).
+        private static let ansi: [SwiftTerm.Color] = [0x2E3436, 0xCC0000, 0x4E9A06, 0xC4A000, 0x3465A4, 0x75507B, 0x06989A, 0xD3D7CF, 0x555753, 0xEF2929, 0x8AE234, 0xFCE94F, 0x729FCF, 0xAD7FA8, 0x34E2E2, 0xEEEEEC].map { (c: UInt32) in .init(red8: UInt16(c >> 16 & 255), green8: UInt16(c >> 8 & 255), blue8: UInt16(c & 255)) }
         init(tab: String) {
             self.tab = tab
             super.init(frame: .init(x: 0, y: 0, width: 390, height: 500), font: UIFont(name: "GeistMono-Regular", size: 13) ?? .monospacedSystemFont(ofSize: 13, weight: .regular))
@@ -26,6 +28,7 @@ import SwiftUI
             inputAccessoryView = nil
             optionAsMetaKey = true
             contentInsetAdjustmentBehavior = .never
+            installColors(Self.ansi)
             Terminals.screens[tab] = self
         }
         required init?(coder _: NSCoder) { nil }
