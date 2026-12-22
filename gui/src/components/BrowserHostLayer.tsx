@@ -5,7 +5,7 @@
 // rest clipped to a pixel in the corner, behind everything, at the size the agent works at. Inside the window, so they go on rendering: Electron stops a page that's entirely
 // outside it, and the agent's clicks and screenshots then fail.
 
-import { createEffect, For, onCleanup, onMount } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onMount } from "solid-js";
 import { electron } from "../lib/platform";
 import { keepFocus } from "../lib/page-focus";
 import { painted } from "../lib/page-painted";
@@ -14,11 +14,17 @@ import { hostedTabs, hostedTargets, setHostedTabs, setHostedTargets, shownBrowse
 /** The size of a tab no pane shows (or the floating view shows, scaled): the agent's, as a headless browser's would be. */
 export const AGENT_SIZE = { width: 1280, height: 800 };
 
+/** The sizes tabs no pane shows are streamed at instead, to a phone. */
+const [streamed, setStreamed] = createSignal<Record<string, typeof AGENT_SIZE | undefined>>({});
+/** Chromium draws a webview no larger than this much of the window: asked for more, its picture is cut short. */
+const DRAWN = 1.3;
+
 export function BrowserHostLayer() {
     onMount(() => {
         const off = electron!.onBrowser((e) => {
             if (e.type === "create") setHostedTabs((tabs) => [...tabs, { key: e.key, partition: e.partition }]);
             else if (e.type === "ready") setHostedTargets((ids) => ({ ...ids, [e.key]: e.targetId }));
+            else if (e.type === "size") setStreamed((s) => ({ ...s, [e.key]: e.size && { width: Math.min(e.size.width, Math.floor(innerWidth * DRAWN)), height: Math.min(e.size.height, Math.floor(innerHeight * DRAWN)) } }));
             else if (e.type === "sleep") {
                 // Asleep (the app froze it: nobody sees it or has used it a while): hidden, so Chromium stops drawing it.
                 const view = document.querySelector<HTMLElement>(`webview[data-key="${e.key}"]`);
@@ -75,7 +81,7 @@ function HostedWebview(p: { tab: HostedTab }) {
             // In the pane the page is the box's size (or the one it's keeping for now: lib/page-size.ts), drawn in
             // as much of the box as shows, or a device's picked in the pane's menu, scaled to fit (`fit`); watched in
             // the floating view (scaled), or not shown, it's the agent's.
-            const size = box ? (shown.page ?? (shown.fit ? AGENT_SIZE : { width: box.width, height: box.height })) : AGENT_SIZE;
+            const size = box ? (shown.page ?? (shown.fit ? AGENT_SIZE : { width: box.width, height: box.height })) : (streamed()[p.tab.key] ?? AGENT_SIZE);
             const scale = box && shown.fit ? Math.min(box.width / size.width, box.height / size.height) : 1;
             wrap.classList.toggle("shown", box !== undefined);
             // Watched in the floating view (the pane's device size is scaled too, and used: it isn't this).

@@ -953,6 +953,19 @@ export class Page {
         await this.applyViewport();
     }
 
+    /**
+     * The size it's streamed at (undefined: the agent's again). One in the desktop app takes it while its window doesn't
+     * show it; one it shows keeps the window's.
+     */
+    async streamedAt(v?: Viewport) {
+        if (!this.o.hosted) return this.setViewport(v ?? AGENT_VIEWPORT);
+        if (!v && !this.sizedAway) return;
+        this.sizedAway = v !== undefined;
+        // An app from before this keeps the size it has.
+        await this.send("Cavvy.setSize", v ? { width: v.width, height: v.height } : {}).catch(() => undefined);
+    }
+    private sizedAway = false;
+
     /** The page's size as Chrome lays it out: the latest one set, which another call may have set while this one waited. */
     private applyViewport() {
         const v = this.viewport;

@@ -27,7 +27,7 @@ A machine listens for phones only while a code is showing or it has a phone, and
 
 - **Sessions** lists every machine's. Filter by what needs you, what's working or what's finished; swipe a row to pin, snooze or archive it, and hold it for the rest.
 - **A session** has the conversation, approvals, questions, plans, the queue, steering and Stop as on the desktop. The panels button opens its changes, files, terminal, browser, simulator, side chats and background work.
-- **The browser** is the one on the machine the session runs on, as in the desktop's pane: what you open there, the agent can see. A page can be shown at the phone's width or a desktop's, and **Open on this iPhone** opens it in Safari.
+- **The browser** is the one on the machine the session runs on, as in the desktop's pane: what you open there, the agent can see. A page can be shown at the phone's width or a desktop's (one also open in the Mac's window keeps that window's), and **Open on this iPhone** opens it in Safari.
 - **The simulator** needs a Mac with Xcode, as on the desktop.
 - **New sessions** start in a folder on any machine, with the model, mode and branch the desktop offers.
 - **Settings** changes the settings of the machine you pick.

@@ -182,7 +182,7 @@ export class BrowserSession implements PoolClient {
                 try {
                     if (p.screencasting) await p.stopScreencast();
                     const v = p.viewport;
-                    if (v.width !== AGENT_VIEWPORT.width || v.height !== AGENT_VIEWPORT.height || v.scale !== AGENT_VIEWPORT.scale) await p.setViewport(AGENT_VIEWPORT);
+                    if (v.width !== AGENT_VIEWPORT.width || v.height !== AGENT_VIEWPORT.height || v.scale !== AGENT_VIEWPORT.scale) await p.streamedAt();
                 } catch {
                     // the tab closed meanwhile
                 }
@@ -194,7 +194,7 @@ export class BrowserSession implements PoolClient {
                     this.feed.clearWaiting();
                     // Asked again with other limits it goes on with the old ones: it is started over.
                     await want.stopScreencast();
-                    await want.setViewport(this.drawn(v));
+                    await want.streamedAt(this.drawn(v));
                     await want.startScreencast(this.o.far ? v.scale : undefined);
                 }
             } catch {

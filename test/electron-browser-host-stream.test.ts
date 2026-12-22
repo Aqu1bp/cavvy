@@ -91,6 +91,14 @@ test("a streamed page is given its canvas, on each page it goes to, until the st
     expect(kinds()).toEqual([]);
     expect(await goes(white)).toEqual([]);
 
+    // It asks for another at the size it's streamed at.
+    page.canvas = dark;
+    await stream("Page.startScreencast");
+    await Bun.sleep(1);
+    expect(kinds()).toEqual(["dark"]);
+    await stream("Page.stopScreencast");
+    page.canvas = white;
+
     // Given to a page just as it came in: it's still taken away again.
     await stream("Page.startScreencast");
     page.emit("did-navigate");
@@ -100,4 +108,51 @@ test("a streamed page is given its canvas, on each page it goes to, until the st
     // Held by a dialog, it answers nothing: the stream starts all the same.
     page.insertCSS = () => new Promise(() => {});
     expect(await stream("Page.startScreencast")).toEqual(["Page.startScreencast"]);
+});
+
+test("it takes the size it's streamed at while the window doesn't show it, and the agent's again after", async () => {
+    const gui = new EventEmitter();
+    const page = new Page();
+    const asked: unknown[] = [];
+    let lays = true;
+    const win = {
+        webContents: {
+            isDestroyed: () => false,
+            send: (_channel: string, msg: { type: string; key: string; partition: string; size?: { width: number; height: number } }) => {
+                if (msg.type === "size") {
+                    asked.push(msg.size);
+                    if (lays) setTimeout(() => host.sized(msg.key, { ...(msg.size ?? { width: 1280, height: 800 }), scale: 2 }), 5);
+                }
+                if (msg.type !== "create") return;
+                gui.emit("will-attach-webview", { preventDefault() {} }, {}, { src: `about:blank#${msg.key}`, partition: msg.partition });
+                gui.emit("did-attach-webview", {}, page);
+            },
+        },
+    };
+    host = new BrowserHost(() => win as any) as any;
+    host.watch(gui);
+    host.receive(JSON.stringify({ channel: "c", open: { profile: "p" } }));
+    const channel = host.channels.get("c");
+    await host.command(channel, { id: 1, method: "Target.createTarget", params: { url: "about:blank" } });
+    const [sessionId] = host.tabsBySid.keys();
+    const [key] = host.tabsByKey.keys();
+    const heard: string[] = [];
+    host.event = (_channel: unknown, method: string, p: { width: number }) => heard.push(`${method} ${p.width}`);
+    host.answer = () => heard.push("answered");
+    const size = (params: object) => host.command(channel, { id: 2, method: "Cavvy.setSize", params, sessionId });
+
+    // Answered once the page has it, so the stream starts at that size.
+    await size({ width: 402, height: 664 });
+    expect(heard.splice(0)).toEqual(["Cavvy.viewSize 402", "answered"]);
+    await size({});
+    expect(asked).toEqual([{ width: 402, height: 664 }, undefined]);
+
+    // The window shows it: it isn't waited for.
+    lays = false;
+    host.shown([key]);
+    heard.length = 0;
+    const from = performance.now();
+    await size({ width: 402, height: 664 });
+    expect(heard).toEqual(["answered"]);
+    expect(performance.now() - from).toBeLessThan(200);
 });
