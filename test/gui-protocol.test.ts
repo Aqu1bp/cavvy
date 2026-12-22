@@ -984,13 +984,18 @@ test("a reply that's over reads as working while the run goes on", async () => {
                 event({ type: "text", text: "Still " });
                 (runtime as any).drainedTurn("more");
                 seen.push(activity());
+                // Again before its next words, and past the time the reply before it would have read as over.
+                (runtime as any).drainedTurn("again");
+                seen.push(activity());
+                await Bun.sleep(1_200);
+                seen.push(activity());
                 event({ type: "turn_end", reason: "done" });
                 return "done";
             },
         },
     });
     await runtime.startTurn("first");
-    expect(seen).toEqual(["Writing", "Working", "Working", "Writing"]);
+    expect(seen).toEqual(["Writing", "Working", "Working", "Writing", "Writing", "Writing"]);
     expect(activity()).toBeUndefined();
     await engine.stop();
 }, 20_000);

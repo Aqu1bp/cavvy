@@ -735,6 +735,8 @@ export class Runtime {
     private activityCall?: { id: string; label: string };
     /** A retry kept what streamed (AgentEvent retry `keep`): the next words in the open block say it's writing again. */
     private writingAgain = false;
+    /** A reply's text is still arriving. Not openText: a steer closes that block while the reply goes on. */
+    private replyStreaming = false;
     /** Until a finished reply reads as working again (replyOver). */
     private replyTimer?: ReturnType<typeof setTimeout>;
     /** Background shell id -> the description of the call that started it, whole (a block's input is cut). */
@@ -3003,9 +3005,10 @@ export class Runtime {
      * a turn's last reply is followed by its end at once, and the line would flash.
      */
     private replyOver() {
+        this.replyStreaming = false;
         clearTimeout(this.replyTimer);
         this.replyTimer = setTimeout(() => {
-            if (!this.openText && this.view.state.activity?.label === "Writing") this.activity("Working");
+            if (!this.replyStreaming && this.view.state.activity?.label === "Writing") this.activity("Working");
         }, REPLY_OVER_MS);
     }
 
@@ -3044,6 +3047,7 @@ export class Runtime {
                 break;
             }
             case "text": {
+                this.replyStreaming = true;
                 if (this.continuationText) {
                     this.closeOpen();
                     this.openText = this.continuationText.id;
@@ -4749,7 +4753,6 @@ export class Runtime {
         // After tool calls they ride along with the results; otherwise they're a prompt of their own.
         const last = this.session.lastMessage;
         const steering = !own && last?.role === "assistant" && toolCallsOf(last).length > 0;
-        const writing = Boolean(this.openText);
         this.closeOpen();
         const prev = this.turnId;
         if (prev) {
@@ -4765,7 +4768,7 @@ export class Runtime {
         if (prev && this.backendTurns.has(prev)) this.backendTurns.set(turn.id, this.segment);
         this.turnId = turn.id;
         // Nothing is being written in the new turn: a reply's "Writing" would leave it blank.
-        if (!writing && this.view.state.activity?.label === "Writing") this.activity("Working");
+        if (!this.replyStreaming && this.view.state.activity?.label === "Writing") this.activity("Working");
         // After a finished answer they start a turn of their own: the one before can be forked now. (Claude
         // Code and Codex take them in the middle of theirs, before its answer is recorded: it's still running.)
         if (!steering && last?.role === "assistant") this.runStart = this.session.messageCount;
