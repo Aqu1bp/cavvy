@@ -6,7 +6,6 @@ import type { EffortLevel, SuggestionStarted, SuggestionState } from "@shared/pr
 import { app, connOn, handleFor, machineOf } from "../../../gui/src/state/app";
 import { awayKey, chooseEffort, chooseModel, defaultsOf, loadMachine, modelsKnownOn, modelsOf, openStarted, setSuggestion, START_LIMITS, startedOn, startSuggestion, visible, whyLine, windowCalls } from "../../../gui/src/state/suggestions";
 import { effortOf } from "../../../gui/src/lib/effort";
-import { short } from "./paths";
 import { machineOfKey } from "./hub";
 import type { Row } from "./rows";
 import { view } from "./view";

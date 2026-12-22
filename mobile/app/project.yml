@@ -38,7 +38,7 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: Cavvy
-        UILaunchScreen: {}
+        UILaunchScreen: { UIColorName: Launch }
         NSSupportsLiveActivities: true
         NSCameraUsageDescription: To scan the code your Mac shows.
         NSLocalNetworkUsageDescription: To reach your Mac directly when it's on the same network.

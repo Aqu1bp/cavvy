@@ -38,8 +38,9 @@ final class Engine: NSObject, @unchecked Sendable {
             loop = CFRunLoopGetCurrent()
             // Something to wait on, so the loop stays.
             CFRunLoopAddSource(loop, { var c = CFRunLoopSourceContext(); return CFRunLoopSourceCreate(nil, 0, &c) }(), .commonModes)
-            boot(script, name)
+            // What's asked of it from here waits in the loop until it's up: the first screen doesn't.
             ready.signal()
+            boot(script, name)
             CFRunLoopRun()
         }
         t.name = "cavvy.core"; t.stackSize = 8 << 20; t.qualityOfService = .userInitiated

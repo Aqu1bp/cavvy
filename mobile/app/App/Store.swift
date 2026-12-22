@@ -81,12 +81,32 @@ struct Asked: Identifiable, Equatable {
         }
     }
     private func heard(_ all: [String: J]) {
-        for (id, v) in all { guard let l = lives[id]?.live else { lives[id] = nil; continue }; l.v = v }
+        for (id, v) in all { guard let l = lives[id]?.live else { lives[id] = nil; continue }; if !held(l, v) { l.v = v } }
         if all[at.id] != nil { follow() }
         if all[asks.id] != nil { asked() }
         if all[outside.id] != nil { Island.sync() }
         if all[sessions.id] != nil { Alerts.badge(needs.count) }
     }
+
+    // MARK: The list as it was last seen, until the machines answer
+
+    private static let last = URL.applicationSupportDirectory.appending(path: "list.json")
+    /// The core's list while it still waits for a machine, and until when the last one stands in for it.
+    @ObservationIgnored private var early: J?
+    @ObservationIgnored private var standsUntil: Date?
+    var standing: Bool { standsUntil != nil }
+    private func stand() {
+        guard let t = try? String(contentsOf: Self.last, encoding: .utf8) else { return }
+        sessions.v = J.parse(t); standsUntil = .now + 3
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in standsUntil = nil; if let e = early { early = nil; sessions.v = e } }
+    }
+    private func held(_ l: Live, _ v: J) -> Bool {
+        guard l === sessions, standsUntil != nil else { return false }
+        if v.early.bool { early = v; return true }
+        early = nil; standsUntil = nil
+        return false
+    }
+    private func keepList() { if standsUntil == nil, sessions.v.exists { try? Data(jsonText(sessions.v.v ?? [:]).utf8).write(to: Self.last, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) } }
 
     @ObservationIgnored private(set) var sessions: Live!
     @ObservationIgnored private(set) var toasts: Live!
@@ -190,6 +210,7 @@ struct Asked: Identifiable, Equatable {
         let js = Bundle.main.url(forResource: "core", withExtension: "js", subdirectory: "Script").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
         e.start(script: js, name: UIDevice.current.name)
         sessions = Live("sessions"); toasts = Live("toasts"); at = Live("at"); asks = Live("sheets"); outside = Live("outside")
+        stand()
     }
     /// A page in the app, over what's there: a sign-in that ends on this phone's own port needs the app to stay awake.
     func open(_ u: URL) { if u.scheme == "http" || u.scheme == "https" { page = u } else { UIApplication.shared.open(u) } }
@@ -197,7 +218,7 @@ struct Asked: Identifiable, Equatable {
     /// The app is on screen again, or leaves it.
     func shown(_ on: Bool) {
         if on { Task { await Self.link.reopen(); await Self.link.networkChanged(); Self.engine.tell("shown", [true]) } }
-        else { Self.engine.tell("shown", [false]); Self.engine.settle() }
+        else { Self.engine.tell("shown", [false]); Self.engine.settle(); keepList() }
     }
 }
 

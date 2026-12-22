@@ -33,6 +33,9 @@ export function awayLine(id: string): string | undefined {
     return problemFor(id) || conn === "unavailable" || (there !== undefined && there !== "connected" && there !== "connecting") ? `Can't reach ${nameOn(machine) ?? "it"}` : conn === "reconnecting" ? "Reconnecting" : undefined;
 }
 
+/** A machine hasn't answered yet, so what its sessions are doing isn't known. */
+const early = () => (rev(), machineList().some((m) => !m.removed && (overviewOf(m.key) ?? "connecting") === "connecting"));
+
 /** What a machine is, for its symbol: the user's computer, or a server. */
 const kindOf = (platform: string) => (platform === "darwin" || platform === "macos" ? "mac" : "server");
 
@@ -73,7 +76,7 @@ view("sessions", () => () => {
     const shown = ordered.filter((s) => !s.settled && !isSnoozed(s));
     const rows = shown.map((s) => ({ ...sessionRow(s), day: dayOf(s, now) })).sort((a, b) => rank(a) - rank(b) || (rank(a) === 2 ? DAYS.indexOf(a.day) - DAYS.indexOf(b.day) : 0));
     return {
-        conn: app.conn, loaded: app.sessionsLoaded, machines: machineRows(), rows,
+        conn: app.conn, loaded: app.sessionsLoaded, early: early() || undefined, machines: machineRows(), rows,
         settled: ordered.filter((s) => s.settled && !isSnoozed(s)).map(sessionRow), snoozed: ordered.filter(isSnoozed).map(sessionRow), archived: app.archived.length,
     };
 });

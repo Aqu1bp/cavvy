@@ -235,8 +235,8 @@ struct ArchivedScreen: View {
             List {
                 ForEach(l, id: \.id.str) { s in
                     Button { store.nav.go(.session(s.id.str)) } label: { SessionRow(s: s).equatable() }.buttonStyle(RowPress()).plainRow(insets: 10)
-                        .swipeActions(edge: .trailing) { Button("Unarchive", systemImage: "tray.and.arrow.up") { store.act("archive", ["id": s.id.str, "on": false]) }.tint(p.lineStrong) }
-                        .contextMenu { Button("Unarchive", systemImage: "tray.and.arrow.up") { store.act("archive", ["id": s.id.str, "on": false]) }; Button("Delete", systemImage: "trash", role: .destructive) { store.act("delete", ["id": s.id.str]) } }
+                        .swipeActions(edge: .trailing) { Button("Restore", systemImage: "tray.and.arrow.up") { store.act("archive", ["id": s.id.str, "on": false]) }.tint(p.lineStrong) }
+                        .contextMenu { Button("Restore", systemImage: "tray.and.arrow.up") { store.act("archive", ["id": s.id.str, "on": false]) }; Button("Delete", systemImage: "trash", role: .destructive) { store.act("delete", ["id": s.id.str]) } }
                 }
                 if l.isEmpty, v.exists { Text(q.isEmpty ? "Nothing archived" : "No matches").font(.ui(16)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).padding(.top, 160).plainRow() }
             }.listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 0).searchable(text: $q, prompt: "Search archived")

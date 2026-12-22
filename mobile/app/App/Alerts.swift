@@ -80,7 +80,7 @@ import UserNotifications
     static func look() async {
         let st = Store.shared
         Store.engine.tell("wake")
-        for _ in 0..<60 { if Task.isCancelled { return }; if st.sessions.v.loaded.bool, st.machines.allSatisfy({ $0.up.bool || $0.note.str == "Offline" }) { break }; try? await Task.sleep(for: .seconds(0.3)) }
+        for _ in 0..<60 { if Task.isCancelled { return }; if !st.standing, st.sessions.v.loaded.bool, st.machines.allSatisfy({ $0.up.bool || $0.note.str == "Offline" }) { break }; try? await Task.sleep(for: .seconds(0.3)) }
         await Alerts.news()
         Island.sync()
     }
