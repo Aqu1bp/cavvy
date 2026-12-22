@@ -66,11 +66,26 @@ view("home", () => {
 /** What was said in Claude Code or Codex in this folder, to carry on here. */
 page("cli-sessions", () => {
     const cwd = app.homeCwd!;
+    const where = homeOn();
     const list = asked(() => rpcFor(undefined).call("cliSessions.list", { cwd }));
-    return () => ({
-        title: "Continue from a terminal", sub: basename(cwd), loading: !list.get() && !list.error(), error: list.error(), empty: "No terminal sessions in this folder.", refresh: undefined,
-        sections: [{ rows: (list.get()?.sessions ?? []).map((s): PageRow => ({ k: "row", id: `${s.source}:${s.id}`, provider: s.source, label: s.title, detail: s.recent ? "May still be open in a terminal" : undefined, value: ago(s.updatedAt), do: ["home.continue", { cwd, session: s }], closes: true })) }],
-    });
+    const source = (id: string) => list.get()?.sources.find((x) => x.source === id);
+    // Turned on in Settings: read from the providers, which follow a change made there meanwhile.
+    const enabled = (id: string) => providersFor(undefined).find((x) => x.id === id)?.configured ?? source(id)?.enabled;
+    return () => {
+        // Ones already in Cavvy aren't offered: they're in the list.
+        const fresh = (list.get()?.sessions ?? []).filter((s) => !s.cavvyId).sort((a, b) => b.updatedAt - a.updatedAt);
+        const older = (list.get()?.sources ?? []).reduce((n, s) => n + s.more, 0);
+        return {
+            title: "Continue from a terminal", sub: basename(cwd), loading: !list.get() && !list.error(), error: list.error(), empty: "No terminal sessions in this folder.", refresh: undefined,
+            sections: [{
+                foot: older ? `${older} older ${older === 1 ? "session" : "sessions"} not shown` : undefined,
+                rows: fresh.map((s): PageRow => {
+                    const row = { k: "row" as const, id: `${s.source}:${s.id}`, provider: s.source, label: s.title, value: ago(s.updatedAt) };
+                    return enabled(s.source) ? { ...row, detail: s.recent ? "May still be open in a terminal" : undefined, do: ["home.continue", { cwd, session: s }], closes: true } : { ...row, detail: `Turn on ${source(s.source)?.name ?? s.source}`, go: ["providers", { key: where }] };
+                }),
+            }],
+        };
+    };
 });
 
 // ---- where in the repository
@@ -162,7 +177,7 @@ page<{ cwd: string; main: string; base: string; on?: string }>("new-worktree", (
         const e = error();
         const at = (f: string) => (e?.field === f ? e.message : undefined);
         return {
-            title: "New worktree", sub: "A new branch, checked out in a folder of its own.",
+            title: "New worktree",
             sections: [
                 {
                     title: "Branch name", foot: at("branch"),
@@ -171,8 +186,8 @@ page<{ cwd: string; main: string; base: string; on?: string }>("new-worktree", (
                         Boolean(about()) && { k: "button", id: "suggest", label: suggesting() ? "Suggesting…" : "Suggest a name", busy: suggesting(), do: ["new-worktree.suggest"] },
                     ],
                 },
-                { title: "Starts from", foot: at("base"), rows: [{ k: "field", id: "base", mono: true, value: base(), placeholder: "HEAD", draft: true, do: ["new-worktree.base"] }] },
-                { title: "Folder", foot: at("location"), rows: [{ k: "field", id: "folder", mono: true, value: folder() ?? branch().trim().replaceAll("/", "-"), placeholder: "folder", draft: true, do: ["new-worktree.folder"] }] },
+                { title: "Starts from", foot: at("base"), rows: [{ k: "field", id: "base", mono: true, value: base(), placeholder: "HEAD", draft: true, tone: at("base") ? "danger" : undefined, do: ["new-worktree.base"] }] },
+                { title: "Folder", foot: at("location"), rows: [{ k: "field", id: "folder", mono: true, value: folder() ?? branch().trim().replaceAll("/", "-"), placeholder: "folder", draft: true, tone: at("location") ? "danger" : undefined, do: ["new-worktree.folder"] }] },
                 n.kind === "runs" && { title: "Setup script", rows: [{ k: "toggle", id: "setup", label: `Run ${n.script.name}`, on: !skip(), do: ["new-worktree.skip"] }, { k: "code", id: "cmd", label: n.script.command }] },
                 n.kind === "untrusted" && { rows: [{ k: "note", id: "untrusted", tone: "warning", label: `Not trusted, so ${n.script.name} won't run.` }, { k: "button", id: "trust", label: "Trust this repository", do: ["new-worktree.trustScripts"] }] },
                 n.kind === "error" && { rows: [{ k: "note", id: "unread", tone: "warning", label: `Couldn't read the project scripts: no setup script runs. ${n.message}` }] },
