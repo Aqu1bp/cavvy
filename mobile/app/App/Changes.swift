@@ -17,6 +17,7 @@ struct ChangesScreen: View {
                 ScrollView {
                     LazyVStack(spacing: 14, pinnedViews: .sectionHeaders) {
                         if let c = v.commit.subject.string { Text(c).font(.ui(16, .medium)).foregroundStyle(p.fg).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16) }
+                        if v.pr.exists { Button { if let u = URL(string: v.pr.url.str) { store.open(u) } } label: { HStack(spacing: 7) { Image(systemName: "arrow.triangle.pull").font(.system(size: 13)).foregroundStyle(p.fg3); if let n = v.pr.num.string { Text(n).foregroundStyle(p.fg3) }; Text(v.pr.text.str).foregroundStyle(v.pr.url.exists ? p.fg : p.fg3).lineLimit(1); Spacer(minLength: 8); if let s = v.pr.state.string { Text(s).foregroundStyle(p.fg3) } }.font(.ui(14.5)).padding(.horizontal, 16).frame(minHeight: 36).contentShape(.rect) }.buttonStyle(.plain).disabled(!v.pr.url.exists) }
                         ForEach(v.notes.strings + [v.aside.string].compactMap { $0 }, id: \.self) { Text($0).font(.ui(14)).foregroundStyle(p.fg3).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16) }
                         ForEach(files, id: \.key.str) { f in
                             let k = f["key"].str, on = many ? opened.contains(k) : !shut.contains(k)
@@ -45,7 +46,10 @@ struct ChangesScreen: View {
             .safeAreaBar(edge: .bottom) {
                 VStack(spacing: 10) { ToastView()
                     if let n = v.comments.int { Button("Write with \(n) comment\(n == 1 ? "" : "s")") { nav.back() }.buttonStyle(Press(kind: .ink, height: 50)) }
-                    else if !v.noCommit.exists, v.exists { HStack(spacing: 8) { Button("Commit") { store.act("changes.ask", ["id": id]) }.buttonStyle(Press(kind: .ink, height: 50)) } }
+                    else if v.foot.exists { HStack(spacing: 8) {
+                        if v.foot.commit.exists { Button("Commit") { store.act("changes.ask", ["id": id]) }.buttonStyle(Press(kind: .quiet, height: 50)).disabled(!v.foot.commit.bool) }
+                        Button("Push") { store.sheet("publish", ["id": id]) }.buttonStyle(Press(kind: .ink, height: 50)).disabled(!v.foot.push.bool)
+                    } }
                 }.padding(.horizontal, 16).padding(.bottom, 4).background { Fade() }
             }
             .toolbar {

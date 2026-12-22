@@ -82,6 +82,9 @@ private struct PageRow: View, Equatable {
     @Environment(\.nav) private var nav
     @State private var asking = false
     @State private var sure: J?
+    /// A switch goes where it's put at once; one the core doesn't take goes back.
+    @State private var flipped: Bool?
+    private func flip(_ on: Bool) { flipped = on; store.perform(r["do"], ["on": on], in: nav); Task { try? await Task.sleep(for: .seconds(3)); flipped = nil } }
     nonisolated static func == (a: PageRow, b: PageRow) -> Bool { a.r == b.r }
     private var store: Store { .shared }
     private var ink: Color { switch r.tone.str { case "danger": p.danger; case "warning": p.warn; case "good": p.ok; case "accent": p.accentText; case "dim": p.fg3; default: p.fg } }
@@ -90,11 +93,14 @@ private struct PageRow: View, Equatable {
         switch r.k.str {
         case "row": row
         case "toggle":
-            Toggle(isOn: .init(get: { r.on.bool }, set: { on in if on, r.sure.exists { asking = true } else { store.perform(r["do"], ["on": on], in: nav) } })) { words }.tint(p.ok).disabled(r.off.bool || r.busy.bool).padding(.vertical, 10).frame(minHeight: 52)
-                .alert(r.sure.title.str, isPresented: $asking) { Button("Cancel", role: .cancel) {}; Button(r.sure.yes.str, role: .destructive) { store.perform(r["do"], ["on": true], in: nav) } } message: { Text(r.sure.text.str) }
+            Toggle(isOn: .init(get: { flipped ?? r.on.bool }, set: { on in if on, r.sure.exists { asking = true } else { flip(on) } })) { words }.tint(p.ok).disabled(r.off.bool || r.busy.bool)
+                .onChange(of: r.on.bool) { flipped = nil }.padding(.vertical, 10).frame(minHeight: 52)
+                .alert(r.sure.title.str, isPresented: $asking) { Button("Cancel", role: .cancel) {}; Button(r.sure.yes.str, role: .destructive) { flip(true) } } message: { Text(r.sure.text.str) }
         case "pick":
             Menu { ForEach(r.options.list, id: \.id.str) { o in Button { store.perform(r["do"], ["value": o.id.str], in: nav) } label: { if o.id.str == r.value.str { Image(systemName: "checkmark") }; Text(o.label.str); if let d = o.detail.string { Text(d) } }.disabled(o.off.bool) } } label: {
-                HStack(spacing: 10) { words; Spacer(minLength: 10); Text(r.options.list.first { $0.id.str == r.value.str }?.label.str ?? r.value.str).font(.ui(16)).foregroundStyle(p.fg3).lineLimit(1); Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(p.fg4) }.padding(.vertical, 10).frame(minHeight: 52).contentShape(.rect)
+                // One with no name of its own says what the list below is: it leads.
+                let named = !r.label.str.isEmpty
+                HStack(spacing: named ? 10 : 6) { if named { words; Spacer(minLength: 10) }; Text(r.options.list.first { $0.id.str == r.value.str }?.label.str ?? r.value.str).font(.ui(16, named ? .regular : .semibold)).foregroundStyle(named ? p.fg3 : p.fg).lineLimit(1); Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(p.fg4) }.padding(.vertical, 10).frame(minHeight: 52).contentShape(.rect)
             }.disabled(r.off.bool || r.busy.bool).opacity(r.off.bool ? 0.5 : 1)
         case "field": PageField(r: r)
         case "button": Act(r: r) { busy in if busy { Dots(color: p.fg2, size: 5) } else { Text(r.label.str) } }.buttonStyle(Press(kind: r.tone.str == "danger" ? .danger : r.tone.str == "accent" ? .ink : .quiet, height: 46)).padding(.vertical, 5)

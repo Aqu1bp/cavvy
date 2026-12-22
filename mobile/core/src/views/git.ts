@@ -89,7 +89,7 @@ page<{ id: string; paths?: string[] }>("commit", ({ id, paths }) => {
                 { title: "Message", foot: note(), rows: [{ k: "field", id: "message", value: message(), placeholder: "What changed", lines: 4, draft: true, do: ["commit.message"] }, { k: "button", id: "generate", label: busy() === "message" ? "Generating…" : "Generate", icon: "sparkles", busy: busy() === "message", off: !picked().size, do: ["commit.generate"] }] },
                 { rows: [
                     blocked() ? { k: "note", id: "blocked", label: blocked(), tone: "warning" } : undefined, error() ? { k: "note", id: "error", label: error(), tone: "danger", mono: true } : undefined,
-                    warning() ? { k: "toggle", id: "new", label: "Commit to a new branch", detail: warning(), on: toNew(), do: ["commit.toNew"] } : undefined,
+                    warning() ? { k: "toggle", id: "new", label: "Commit to a new branch", detail: toNew() ? undefined : warning(), on: toNew(), do: ["commit.toNew"] } : undefined,
                     warning() && toNew() ? { k: "field", id: "name", mono: true, value: name(), placeholder: busy() === "name" ? "Suggesting…" : "Branch name", draft: true, do: ["commit.name"] } : undefined,
                 ] },
                 { title: `${picked().size} of ${plural(l.length, "file")}`, rows: l.map((f): PageRow => { const cut = f.path.lastIndexOf("/"); return { k: "row", id: keyOf(f), label: f.path.slice(cut + 1), detail: cut > 0 ? f.path.slice(0, cut) : undefined, mono: true, add: f.added, del: f.removed, on: picked().has(keyOf(f)), do: ["commit.file", { key: keyOf(f) }] }; }) },
@@ -159,7 +159,7 @@ page<{ id: string }>("publish", ({ id }) => {
         if (!v) return { title: "Push", sections: [], loading: !why, error: why && `Can't push: ${/^[A-Z][a-z]/.test(why) ? why[0]!.toLowerCase() + why.slice(1) : why}` };
         const ready = !busy() && !blocked() && (!v.protected || sure());
         return {
-            title: prs() ? "Push and open a pull request?" : `Push ${v.branch}?`,
+            title: prs() ? "Push or open a pull request" : "Push",
             sections: [
                 { rows: [
                     { k: "row", id: "branch", label: "Push", value: v.branch, mono: "value" }, { k: "row", id: "to", label: "To", value: `${v.remote}/${v.target}`, detail: remoteAt(v.destination), mono: "value" },
@@ -303,9 +303,9 @@ page<{ kind?: "branch" | "pr"; cwd?: string; id?: string; query?: string }>("git
         return {
             title: "Branches", sub: y?.branch, search, loading: !list.get() && !list.error(), error: list.error(),
             sections: [
-                { rows: [tabs, y?.upstream ? { k: "row", id: "sync", label: y.upstream, value: y.gone ? "Deleted there" : syncWords(y), mono: true } : undefined, ...said] },
+                { rows: [tabs, y?.upstream ? { k: "note", id: "sync", label: y.gone ? `${y.upstream} was deleted` : syncWords(y) } : undefined, ...said, ...(y?.upstream ? [] : branches())] },
                 Boolean(y?.upstream) && { rows: [{ k: "button", id: "fetch", label: busy() === "fetch" ? "Fetching…" : "Fetch", busy: busy() === "fetch", do: ["git.fetch"] }, !y!.gone && { k: "button", id: "pull", label: busy() === "pull" ? "Pulling…" : "Pull", busy: busy() === "pull", do: ["git.pull"] }] },
-                { rows: branches() },
+                Boolean(y?.upstream) && { rows: branches() },
             ],
         };
     };

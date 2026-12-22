@@ -2,16 +2,16 @@
 // picked, and each file's lines once it's opened. A file is a view of its own, so opening one sends that one.
 
 import { createEffect, createMemo, createRoot, createSignal, on, untrack } from "solid-js";
-import type { DiffLine, GitFileDiff, GitScope } from "@shared/protocol";
+import type { DiffLine, GitFileDiff, GitPrInfo, GitScope } from "@shared/protocol";
 import { BLURB, fileTag, kindOf } from "../../../../gui/src/components/ReviewPane";
 import { expand, gaps, shapeOf } from "../../../../gui/src/lib/diff-expand";
 import { ago, plural } from "../../../../gui/src/lib/format";
 import { buildComment, linesLabel } from "../../../../gui/src/lib/review-comments";
 import { viewLabel, viewMenu } from "../../../../gui/src/lib/review-menu";
 import { pieceDiffs, shownFor, SINCE } from "../../../../gui/src/lib/review-stack";
-import { pickScope, pickWorktree, requestWorktree, type ReviewPlace } from "../../../../gui/src/lib/worktree-work";
+import { pickScope, pickWorktree, ownOnScreen, requestWorktree, type ReviewPlace } from "../../../../gui/src/lib/worktree-work";
 import { app, handleFor, homeOn, rpc, rpcFor, toast, type SessionHandle } from "../../../../gui/src/state/app";
-import { changedOutside, commitUnavailable, fetchGitChanges, refreshGitChanges, sessionShown, useGitChanges, type ReviewScope } from "../../../../gui/src/state/changes";
+import { changedOutside, commitUnavailable, fetchGitChanges, refreshGitChanges, sessionReadReady, sessionShown, useGitChanges, type ReviewScope } from "../../../../gui/src/state/changes";
 import { setPrefs, prefs } from "../../../../gui/src/state/prefs";
 import { newCommentId, reviewComments } from "../../../../gui/src/state/review-comments";
 import { review, setReview, setCommitRequest } from "../../../../gui/src/state/ui";
@@ -22,6 +22,9 @@ import { diffRows } from "../rows";
 import { view } from "../view";
 
 type File = GitFileDiff;
+const prLine = (p: GitPrInfo) => ({ num: `#${p.number}`, text: p.title, state: `${p.state} · ${p.checks} checks`, url: p.url });
+/** A collapsed folder or a nested repository can't be. */
+const canCommit = (f: File) => f.kind !== "folder" && f.kind !== "repo";
 const keyOf = (f: File) => f.pathToken ?? f.path;
 const readers = new Map<string, ReturnType<typeof makeReader>>();
 
@@ -42,7 +45,15 @@ function makeReader(h: SessionHandle) {
         const own = asked(() => (untrack(plain) ? rpc.call("session.changes", { id: h.id }) : undefined));
         createEffect(on([plain, () => h.view.state.edits], ([p]) => p && void own.again()));
         const files = createMemo((): File[] => ((plain() ? own.get()?.files : git()?.files) ?? []) as File[]);
-        return { h, place, setPlace, turn, setTurn, commit, setCommit, jump, setJump, away, scope, git, plain, files, setOn, loading: () => git.loading };
+        // The branch's pull request, asked for as its view is opened and again at most once a minute (PublishStatus).
+        const [pr, setPr] = createSignal<GitPrInfo | "failed">();
+        let asked_ = 0;
+        createEffect(on([() => on_() && scope() === "branch" && !away() && sessionReadReady(h) && h.view.state.trusted, changedOutside], ([want]) => {
+            if (!want || Date.now() - asked_ < 60_000) return;
+            asked_ = Date.now();
+            rpc.call("session.gitPrState", { id: h.id }).then((r) => setPr(r.pr), () => setPr("failed"));
+        }));
+        return { h, pr, place, setPlace, turn, setTurn, commit, setCommit, jump, setJump, away, scope, git, plain, files, setOn, loading: () => git.loading };
     });
 }
 export function readerFor(id: string) {
@@ -77,7 +88,9 @@ view<{ id: string }>("changes", ({ id }) => {
         const g = x.git();
         const files = x.files();
         const scope = x.plain() ? "cavvy" : x.scope();
-        const blocked = commitUnavailable(x.h) ?? (g?.error ? "Refresh first" : !files.some((f) => f.kind !== "folder" && f.kind !== "repo") ? "Nothing to commit" : undefined);
+        // Commit and Push at the foot, when the window has them: this folder's own work, in a view that has what's left to commit.
+        const free = !commitUnavailable(x.h);
+        const foot = g && g.repo !== false && ownOnScreen(x.place().worktree, scope, g) ? { commit: scope === "uncommitted" ? free && !g.error && files.some(canCommit) : scope === "session" ? free : undefined, push: free } : undefined;
         const comments = reviewComments.list(id);
         return {
             title: viewLabel(scope, x.turn(), g?.turns), sub: x.away() ? (g?.head?.branch ?? short(x.place().worktree!)) : g?.head?.branch, away: x.away() || undefined,
@@ -88,7 +101,7 @@ view<{ id: string }>("changes", ({ id }) => {
                 const cut = f.path.lastIndexOf("/");
                 return { key: keyOf(f), dir: cut >= 0 ? f.path.slice(0, cut + 1) : undefined, name: f.path.slice(cut + 1), add: f.added, del: f.removed, kind: kindOf(f), tag: fileTag(f), since: f.since && SINCE[f.since], comments: comments.filter((c) => (c.fileKey ?? c.path) === keyOf(f)).length || undefined };
             }),
-            jump: x.jump(), noCommit: blocked, comments: comments.length || undefined, spaces: !prefs.reviewIgnoreWhitespace, git: g?.repo,
+            jump: x.jump(), foot, pr: scope !== "branch" || x.away() ? undefined : typeof x.pr() === "object" ? prLine(x.pr() as GitPrInfo) : x.pr() ? { text: "Couldn't check the pull request" } : undefined, comments: comments.length || undefined, spaces: !prefs.reviewIgnoreWhitespace, git: g?.repo,
         };
     };
 });
@@ -185,7 +198,7 @@ view("folder-changes", () => {
         const g = folder.get();
         return {
             title: "Changes", sub: g?.head?.branch, loading: !g && !folder.error() ? true : undefined, error: folder.error(), reason: g?.repo === false ? "Not a Git repository" : undefined,
-            add: g?.added ?? 0, del: g?.removed ?? 0, more: g?.more || undefined, noCommit: "Before a session",
+            add: g?.added ?? 0, del: g?.removed ?? 0, more: g?.more || undefined,
             files: (g?.files ?? []).map((f) => {
                 const cut = f.path.lastIndexOf("/");
                 return { key: f.path, dir: cut >= 0 ? f.path.slice(0, cut + 1) : undefined, name: f.path.slice(cut + 1), add: f.added, del: f.removed, kind: kindOf(f), tag: fileTag(f) };
@@ -248,7 +261,15 @@ act({
     "changes.worktree": (p) => at(p.id, (r) => void r.setPlace((c) => pickWorktree(c, p.path))),
     "changes.spaces": () => setPrefs("reviewIgnoreWhitespace", (v) => !v),
     "changes.refresh": () => (refreshGitChanges(), app.activeId ? undefined : folder.again()),
-    "changes.ask": (p) => void setCommitRequest({ id: p.id }),
+    /** This session's list has what's committed too, so what's left is read first, as the window does. */
+    async "changes.ask"(p) {
+        const r = readerFor(p.id);
+        if (r?.scope() === "session") {
+            const left = await fetchGitChanges(p.id, "uncommitted");
+            if (left.repo && !left.error && !left.files.some(canCommit)) return void toast("Nothing to commit");
+        }
+        setCommitRequest({ id: p.id });
+    },
     "comment.remove": (p) => reviewComments.remove(p.id, p.comment),
 });
 export { plural };
