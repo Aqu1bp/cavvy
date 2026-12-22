@@ -95,6 +95,7 @@ extension EnvironmentValues { @Entry var session = "" }
 struct CodeWell: View {
     var lang: String; var code: String; var tones: [Int]?; var bad = false; var plain = false; var syntax: String?; var open = false
     @Environment(\.p) private var p
+    @Environment(\.found) private var found
     @State private var copied = false
     @State private var whole = false
     var body: some View {
@@ -126,7 +127,7 @@ struct CodeWell: View {
     private func line(_ l: String, _ i: Int, _ runs: [Int]?) -> some View {
         Group {
             if plain || tones != nil { let t = tones.flatMap { $0.indices.contains(i) ? $0[i] : 0 } ?? 0; Text(l).font(.code(13)).foregroundStyle(t == 1 || (bad && tones == nil) ? p.danger : t == 2 ? p.ok : p.fg2) }
-            else { Text(paint(l, runs, p, 13)) }
+            else { Text(paint(l, runs, p, 13).marking(found, p)) }
         }.fixedSize(horizontal: true, vertical: false)
     }
 }

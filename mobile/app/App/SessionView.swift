@@ -160,6 +160,7 @@ struct Conversation: View {
     @Environment(\.nav) private var nav
     @State private var pos = ScrollPosition(edge: .bottom)
     @State private var low = true
+    @State private var spot: CGFloat?
     /// Whether a finger is what's moving it: only that leaves the end.
     @State private var held = false
     private struct End: Equatable { var at: Bool, tall: CGFloat, under: CGFloat }
@@ -168,7 +169,7 @@ struct Conversation: View {
 
     var body: some View {
         let ready = t.ready || (v.turns.exists && ids.suffix(8).allSatisfy { t.turn($0).v.exists })
-        ScrollViewReader { to in ScrollView {
+        Group { ScrollView {
             VStack(alignment: .leading, spacing: 30) {
                 if v.earlier.exists { Button("Show earlier") { Store.shared.act("earlier", ["id": t.id]) }.buttonStyle(.plain).font(.ui(15, .medium)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).frame(height: 44) }
                 ForEach(ids, id: \.self) { id in
@@ -176,6 +177,7 @@ struct Conversation: View {
                     if v.gap.after.string == id { Button("Show \(v.gap.label.str)") { Store.shared.act("later", ["id": t.id]) }.buttonStyle(.plain).font(.ui(15, .medium)).foregroundStyle(p.accentText).frame(maxWidth: .infinity).frame(height: 44) }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 24).opacity(ready ? 1 : 0)
+                .coordinateSpace(.named(Spot.space)).onPreferenceChange(Spot.self) { y in Task { @MainActor in spot = y } }
         }
         .overlay {
             if let e = v.error.string { VStack(spacing: 14) { Text(e).font(.ui(16)).foregroundStyle(p.fg2).multilineTextAlignment(.center); Button("Try again") { Store.shared.enter(t.id) }.buttonStyle(Press(kind: .quiet, wide: false)) }.padding(40) }
@@ -193,7 +195,7 @@ struct Conversation: View {
         .onChange(of: low) { _, l in Store.shared.act("readingUp", ["id": t.id, "on": !l]) }
         .safeAreaBar(edge: .bottom) {
             VStack(spacing: 10) {
-                if !low {
+                if find.on.bool {} else if !low {
                     Button { low = true; withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } } label: { Image(systemName: "arrow.down").font(.system(size: 15, weight: .semibold)).foregroundStyle(p.fg).frame(width: 40, height: 40) }
                         .buttonStyle(.plain).glassEffect(.regular, in: .circle).transition(.scale(0.6).combined(with: .opacity)).accessibilityLabel("Latest")
                 } else if let pill { pill.transition(.move(edge: .bottom).combined(with: .opacity)) }
@@ -201,13 +203,13 @@ struct Conversation: View {
             }.padding(.horizontal, 12).padding(.bottom, 4).background { Fade() }.animation(.smooth(duration: 0.3), value: low).animation(.smooth(duration: 0.35), value: v.card.id.str)
         }
         .onChange(of: find.at.n.int) { _, n in
-            guard n != nil, let row = find.at.row.string else { return }
+            guard n != nil else { return }
             low = false
             // Once what was folded over it is drawn.
-            Task { for wait in [0.12, 0.3] { try? await Task.sleep(for: .seconds(wait)); withAnimation(.smooth(duration: 0.25)) { to.scrollTo(row, anchor: .init(x: 0.5, y: 0.35)) } } }
+            Task { for wait in [0.12, 0.3] { try? await Task.sleep(for: .seconds(wait)); if let spot { withAnimation(.smooth(duration: 0.25)) { pos.scrollTo(y: max(0, spot - 240)) } } } }
         }
         }
-        .environment(\.found, find.on.bool ? .init(text: find.text.str.trimmingCharacters(in: .whitespaces), row: find.at.row.str) : nil)
+        .environment(\.found, find.on.bool ? .init(text: find.text.str.trimmingCharacters(in: .whitespaces), row: find.at.row.str, down: find.at.down.double ?? 0) : nil)
         .environment(\.session, t.id)
         .environment(\.openURL, OpenURLAction { u in
             if u.scheme == "cavvy-file", let q = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems { nav.go(.file(t.id, q.first { $0.name == "p" }?.value ?? "", q.first { $0.name == "l" }?.value.flatMap(Int.init))) }
@@ -219,13 +221,16 @@ struct Conversation: View {
     private struct Turn: View { var live: Live; var session: String; var last: Bool; var body: some View { if live.v.exists, !live.v.gone.bool { TurnView(session: session, v: live.v, last: last) } } }
 }
 /// What's being found in the conversation, and the row its current match is in.
-struct Found: Equatable { var text: String; var row: String }
+struct Found: Equatable { var text: String; var row: String; var down = 0.0 }
 extension EnvironmentValues { @Entry var found: Found? = nil }
+/// How far down the conversation the current match is.
+struct Spot: PreferenceKey { static let space = "talk"; static let defaultValue: CGFloat? = nil; static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = value ?? nextValue() } }
 struct FoundRow: ViewModifier {
     var id: String
     @Environment(\.found) private var found
     @Environment(\.p) private var p
-    func body(content: Content) -> some View { content.background { if found?.row == id { RoundedRectangle(cornerRadius: 12, style: .continuous).fill(p.accent.opacity(0.12)).padding(.horizontal, -10).padding(.vertical, -6).transition(.opacity) } }.id(id) }
+    func body(content: Content) -> some View { content.background { if found?.row == id { RoundedRectangle(cornerRadius: 12, style: .continuous).fill(p.accent.opacity(0.12)).padding(.horizontal, -10).padding(.vertical, -6).transition(.opacity) } }
+        .overlay { if let f = found, f.row == id { GeometryReader { g in let r = g.frame(in: .named(Spot.space)); Color.clear.preference(key: Spot.self, value: r.minY + r.height * f.down) }.allowsHitTesting(false) } }.id(id) }
 }
 extension AttributedString {
     func marking(_ f: Found?, _ p: Palette) -> AttributedString {

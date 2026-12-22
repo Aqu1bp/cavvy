@@ -2,7 +2,9 @@
 // thread of its own, as the window runs it in a worker, so colouring a long file holds nothing up.
 
 import { langOf } from "../../../gui/src/lib/format";
-import { highlightLines } from "../../../gui/src/lib/highlight-core";
+import { highlightLines, limits } from "../../../gui/src/lib/highlight-core";
+
+limits.line = 5000;
 
 /** What a token is, by the class the window gives it; 0 is plain text. */
 const KINDS: Record<string, number> = { "sk-keyword": 1, "sk-string": 2, "sk-string-expression": 2, "sk-function": 3, "sk-comment": 4, "sk-constant": 5, "sk-link": 5, "sk-parameter": 6, "sk-punctuation": 6 };

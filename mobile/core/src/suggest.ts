@@ -107,7 +107,7 @@ export function suggestionRow(session: string, s: SuggestionState): Row {
     return {
         k: "suggest", id, state: "pending", title: p.title, prompt: p.prompt, why: why && visible(why), starting: starting || undefined, blocked, retry: c?.problem?.retry || undefined,
         message: c?.problem?.message || (c?.changed ? undefined : s.failed) || undefined,
-        model: p.model?.name ?? p.ref?.split(":").slice(1).join(":"), ref: p.ref, provider: p.ref?.split(":")[0], effort: p.effort, effortName: effortOf(p.effort)?.label, on: p.on, box: boxOf(p.on), cwd: p.cwd, folder: p.cwd ? short(p.cwd) : undefined, worktree: p.worktree,
+        model: p.model?.name ?? p.ref?.split(":").slice(1).join(":"), ref: p.ref, provider: p.ref?.split(":")[0], effort: p.effort, effortName: effortOf(p.effort)?.label, on: p.on, box: boxOf(p.on), cwd: p.cwd, folder: p.cwd?.split("/").filter(Boolean).at(-1), worktree: p.worktree,
         titleMax: START_LIMITS.title,
     };
 }
