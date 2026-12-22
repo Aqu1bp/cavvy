@@ -1,0 +1,181 @@
+// One session's screen, but for its turns (views/turn.ts): what it's called and where it is, what it waits for you
+// on, what's queued, its steps and background work, and the message box.
+
+import { createMemo, createSignal } from "solid-js";
+import { MODE_LABELS, type Interaction, type SessionState } from "@shared/protocol";
+import { sessionTitle } from "../../../../gui/src/components/Header";
+import { modelName, refLabel } from "../../../../gui/src/components/ModelPicker";
+import { MODES } from "../../../../gui/src/components/ModePicker";
+import { stepsTrayShown } from "../../../../gui/src/components/StepsTray";
+import { goalStatus } from "../../../../gui/src/components/GoalTab";
+import { nextText, resumeText } from "../../../../gui/src/components/ScheduleTab";
+import { agentProvider, agentStep } from "../../../../gui/src/lib/agent-marks";
+import { approvalChoices, approvalQuestion } from "../../../../gui/src/lib/approval";
+import { agentRows, backgroundOf, commandRows, rowLive, rowMeta, rowProvider, rowTone, runnerName, stopTarget, workSection, type Placed, type WorkRow } from "../../../../gui/src/lib/background";
+import { uncleared } from "../../../../gui/src/lib/background-cleared";
+import { now } from "../../../../gui/src/lib/clock";
+import { signInCardFor } from "../../../../gui/src/lib/card-keys";
+import { contextView } from "../../../../gui/src/lib/context";
+import { effortLevels, effortOf, takesEffort } from "../../../../gui/src/lib/effort";
+import { duration, plural } from "../../../../gui/src/lib/format";
+import { heldTurns } from "../../../../gui/src/lib/live-line";
+import { listedSchedules } from "../../../../gui/src/lib/notices";
+import { stepsLine } from "../../../../gui/src/lib/plan-chat";
+import { queueRow } from "../../../../gui/src/lib/queue";
+import { splitComments } from "../../../../gui/src/lib/review-comments";
+import { canStop } from "../../../../gui/src/lib/session-status";
+import { shortModelRef } from "../../../../gui/src/lib/tool-words";
+import { whereWorks, workingBranch } from "../../../../gui/src/lib/working-in";
+import { app, connFor, handleFor, loadAgent, loadAgentList, modelsFor, problemFor, providersFor } from "../../../../gui/src/state/app";
+import { boxView } from "../composer";
+import { short } from "../paths";
+import { diffOf, itemRows, runRows, todos, words, type Row, type Where } from "../rows";
+import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
+import { workSegments } from "../../../../gui/src/lib/live-line";
+import { view } from "../view";
+import { nameOn } from "./sessions";
+
+/** The first thing a session waits for you on, as a card. */
+export function cardOf(session: string, it: Interaction, count: number): Record<string, unknown> {
+    const card = { id: it.id, kind: it.kind, waiting: count > 1 ? `1 of ${count} waiting` : undefined };
+    const h = handleFor(session);
+    switch (it.kind) {
+        case "permission": {
+            const q = approvalQuestion(it);
+            const run = it.agentId ? h?.view.agents.find((a) => a.id === it.agentId) : undefined;
+            const shell = it.toolName === "Bash" || it.toolName === "Monitor";
+            const lines: string[] = [];
+            if (it.command !== undefined && it.description && !shell) lines.push(it.description);
+            if (it.command !== undefined && it.hosts?.length) lines.push(`Sandboxed, with network access to ${it.hosts.join(", ")}`);
+            if (it.command !== undefined && it.secrets?.length) lines.push(`It gets \`${it.secrets.map((n) => `$${n}`).join(", ")}\` in its environment.`);
+            if (it.url && it.description) lines.push(it.description);
+            if (it.json) lines.push(it.title);
+            if (!it.command && !it.diff && !it.path && !it.url && !it.json && (it.description || it.heading === "Use a tool")) lines.push(it.description ?? it.title);
+            if (!it.dangerous && it.reason && !shell) lines.push(it.reason);
+            return {
+                ...card, before: q.before, code: q.code, danger: it.dangerous ? (it.reason ?? "This action looks potentially destructive.") : undefined,
+                sub: it.agentLabel ? undefined : it.where, asker: it.agentLabel ? { name: it.agentLabel.replace(/ \([^()\s]+:[^()\s]+\)$/, ""), id: it.agentId, provider: run && agentProvider(run, h?.view.state.model?.provider, h?.view.agents) } : undefined,
+                note: it.classifierReason ? `Auto mode asked because: ${it.classifierReason}` : undefined, plain: it.plain, plainLabel: it.plain ? (it.plainLabel ?? "AI summary") : undefined,
+                command: it.command !== undefined && !q.inline ? it.command : undefined, diff: it.diff && diffOf(it.diff), body: !it.diff && it.path && !q.inline ? it.path : (it.url ?? it.json), lines,
+                choices: approvalChoices(it.options).row.map(({ o }) => ({ id: o.id, label: o.short ?? o.label, full: o.label })),
+            };
+        }
+        case "question":
+            return { ...card, title: it.question, multi: it.multi || undefined, options: it.options.map((o) => ({ label: o.label, detail: o.description })), sub: !it.options.length ? "Type your answer below" : it.multi ? "Pick any, or add your own below" : "Pick one, or type your own below" };
+        case "plan": {
+            const m = /^\s*#{1,3}\s+(.+)\n+/.exec(it.plan);
+            return { ...card, title: "Go ahead with this plan?", sub: "Nothing has been changed yet", plan: m?.[1]!.trim(), md: words({ session }, m ? it.plan.slice(m[0].length) : it.plan), tool: it.toolId ?? it.id };
+        }
+        case "secret": return { ...card, title: it.name, sub: "Only its shell commands see the value", text: it.purpose };
+        case "confirm": return { ...card, title: `${it.title}?`, facts: it.facts, commands: it.commands, yes: it.yes, other: it.other, no: it.no };
+        case "signin": return { ...card, step: it.step, name: it.name, target: it.target, on: it.machine ?? nameOn(app.sessions.find((s) => s.id === session)?.machine), warning: it.warning, error: it.error, ended: it.ended || undefined, expired: it.expired || undefined, busy: it.busy || undefined, canToken: it.canToken || undefined, canSave: it.canSave || undefined, ran: it.ran || undefined, back: it.back || undefined, url: it.url, open: it.open || undefined, site: it.site, code: it.code, tokenUrl: it.tokenUrl, term: it.term, command: it.command, rows: it.rows };
+    }
+}
+
+/** The model in use, as its chip says it; and what it takes. */
+export function modelView(session: string | undefined, state: SessionState | undefined, saved?: string) {
+    const listed = modelsFor(session);
+    const ref = state?.model?.ref ?? saved;
+    const m = state?.model ?? listed.flatMap((g) => g.models).find((x) => x.ref === ref);
+    const gone = state?.model?.unavailable || (!m && ref && listed.length > 0 && refLabel(ref, listed).unavailable);
+    return {
+        ref, provider: m?.provider ?? ref?.split(":")[0], name: gone ? "Unavailable model" : m ? modelName(m).replace(/^claude[- ]/i, "") : ref ? refLabel(ref, listed).name : "No model",
+        efforts: takesEffort(m) ? effortLevels(m).map((e) => ({ id: e.id, name: e.label })) : [], effort: state?.effort ?? app.settings.effort, fastOk: m?.supportsFastMode || undefined, fast: state?.fastMode || undefined, effortName: takesEffort(m) ? effortOf(state?.effort ?? app.settings.effort)?.label : undefined,
+    };
+}
+export const modeView = (mode: SessionState["mode"], bypass: boolean) => ({ id: mode, name: MODE_LABELS[mode].label, all: MODES.map((m) => ({ id: m, name: MODE_LABELS[m].label, detail: m === "bypassPermissions" && !bypass ? "Turn on “Allow bypass mode” in Settings first." : MODE_LABELS[m].description, off: (m === "bypassPermissions" && !bypass) || undefined })) });
+
+const liveWork = (s: SessionState, agents: NonNullable<ReturnType<typeof handleFor>>["view"]["agents"]) => {
+    const tasks = backgroundOf(s);
+    return { agents: agentRows(tasks, agents).filter(rowLive).length, commands: commandRows(tasks).filter(rowLive).length };
+};
+
+view<{ id: string }>("session", (p) => {
+    const id = p.id;
+    const h = createMemo(() => handleFor(id));
+    const row = createMemo(() => app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id));
+    return () => {
+        const handle = h();
+        const s = handle?.view.state;
+        const r = row();
+        const on = nameOn(r?.machine);
+        const conn = connFor(id);
+        const problem = problemFor(id);
+        const opening = app.opening?.id === id ? app.opening : undefined;
+        const base = { id, title: handle ? sessionTitle(handle) : (r?.title ?? ""), project: s?.projectName ?? r?.projectName, machine: r?.machine, on, pinned: r?.pinned, archived: r?.archived, settled: r?.settled, conn, problem: conn === "open" ? undefined : (problem?.message ?? (conn === "reconnecting" ? "Reconnecting" : conn === "unavailable" ? `Can't reach ${on ?? "it"}` : undefined)) };
+        if (!handle || !s) return { ...base, loading: !opening?.error, error: opening?.error };
+        const turns = handle.view.turns;
+        const first = s.interactions[0];
+        const works = whereWorks(s);
+        const ctx = contextView(s, true);
+        const steps = stepsTrayShown(id, handle.view) ? stepsLine(s.todos, s.busy) : undefined;
+        const gap = handle.view.gap;
+        return {
+            ...base, cwd: s.cwd, folder: short(s.cwd), branch: s.branch, worksIn: works && workingBranch(works), busy: s.busy || undefined, stops: canStop(s) || undefined,
+            turns: turns.map((t) => t.id), held: [...heldTurns(turns)], earlier: handle.view.earlier || undefined, gap: gap && { after: gap.after, label: plural(gap.count, "later turn") }, more: (gap && gap.count) || undefined,
+            card: first && cardOf(id, first, s.interactions.length),
+            queue: s.queued.map((text, i) => {
+                const q = queueRow(s.queuedModes?.[i], s.busy, s.queuedWhy?.[i] || undefined);
+                return { id: s.queueIds[i], text: splitComments(text).text || (s.queuedAttached?.[i] ?? ""), with: s.queuedAttached?.[i] || undefined, hint: q.hint, detail: q.detail, action: q.action?.label, joining: q.joining || undefined };
+            }),
+            steps: steps && { done: steps.done, total: steps.total, now: steps.now, all: steps.all || undefined, list: todos(s.todos) },
+            work: liveWork(s, handle.view.agents), hasWork: Boolean(handle.view.agents.length || backgroundOf(s).length) || undefined,
+            goal: s.goal ? true : undefined, schedules: listedSchedules(s.schedules ?? [], turns.at(-1)?.blocks).length || undefined,
+            watches: s.watches?.filter((w) => !s.interactions.some((i) => i.kind === "signin" && w.kind === "sign-in" && signInCardFor(w.id, i))).map((w) => ({ id: w.id, kind: w.kind, label: w.label, detail: w.detail, url: w.url })),
+            suggested: (s.suggestions ?? []).filter((x) => x.state === "pending").map((x) => ({ id: x.id, turn: turns.find((t) => t.blocks.some((b) => b.id === x.id))?.id })),
+            context: { pct: ctx.pct === undefined ? undefined : Math.round(Math.min(1, ctx.pct) * 100), line: ctx.line, tone: (ctx.pct ?? 0) >= 0.85 ? "danger" : (ctx.pct ?? 0) >= 0.7 ? "warning" : undefined },
+            model: modelView(id, s), mode: modeView(s.mode, Boolean(s.bypassAllowed || app.settings.allowBypass)), forkOf: s.forkOf, sideChat: s.sideChat, secrets: s.secrets?.length ? s.secrets : undefined, accountNeeded: s.accountNeeded, trusted: s.trusted,
+            mcp: s.mcp?.length ? { on: s.mcp.filter((m) => m.status === "connected").length, all: s.mcp.length, bad: s.mcp.filter((m) => m.status === "failed" || m.status === "needs-auth").length || undefined } : undefined,
+        };
+    };
+});
+
+view<{ id?: string }>("box", (p) => () => boxView(p.id));
+
+// What ticks, apart, so the clock doesn't send the whole session again.
+view<{ id: string }>("goal", (p) => () => {
+    const g = handleFor(p.id)?.view.state.goal;
+    return g && { text: g.condition, state: g.state, line: goalStatus(g, now()), by: g.judge === "native" ? g.by : undefined, details: [g.note, g.lastReason ? `Last check: ${g.lastReason}` : undefined].filter(Boolean), pausable: g.judge !== "native" || g.canPause || undefined };
+});
+view<{ id: string }>("schedules", (p) => () => {
+    const h = handleFor(p.id);
+    const list = listedSchedules(h?.view.state.schedules ?? [], h?.view.turns.at(-1)?.blocks);
+    return { rows: list.map((s) => ({ id: s.id, kind: s.kind, text: s.kind === "resume" ? resumeText(s, now()) : s.prompt, when: s.kind === "resume" ? undefined : nextText(s, now()) || s.when, every: s.when, paused: s.paused || undefined, due: s.due || undefined, recurring: s.recurring || undefined })) };
+});
+
+/** The background work: sub-agents and commands, running then finished. */
+view<{ id: string }>("work", (p) => {
+    const [asked, ask] = createSignal(false);
+    return () => {
+        const h = handleFor(p.id);
+        if (!h) return null;
+        if (h.view.agentsMore && !asked()) queueMicrotask(() => (ask(true), void loadAgentList(h)));
+        const s = h.view.state;
+        const tasks = backgroundOf(s);
+        const line = (at: Placed) => {
+            const r: WorkRow = at.row;
+            return { key: r.key, depth: at.depth, kind: r.kind, label: r.label, status: r.status, meta: rowMeta(r, s.shells, now(), duration, r.tasks[0] && runnerName(r.tasks[0], providersFor(p.id))), tone: rowTone(r) || undefined, provider: rowProvider(r, s.model?.provider, h.view.agents), model: r.agent?.model && shortModelRef(r.agent.model), step: r.agent && rowLive(r) ? agentStep(r.agent)?.text : undefined, agent: r.agent?.id, task: r.tasks[0]?.id, stops: stopTarget(r) ? true : undefined };
+        };
+        const part = (rows: WorkRow[]) => {
+            const w = workSection(uncleared(p.id, rows));
+            return { running: w.running.map(line), finished: w.finished.map(line), live: w.live, failed: w.failed || undefined, stoppable: w.stoppable > 1 || undefined };
+        };
+        return { agents: part(agentRows(tasks, h.view.agents)), commands: part(commandRows(tasks)) };
+    };
+});
+
+/** A sub-agent's own conversation: what it was asked, and its work as rows. */
+view<{ id: string; agent: string }>("agent", (p) => {
+    let asked = false;
+    return () => {
+        const h = handleFor(p.id);
+        const a = h?.view.agents.find((x) => x.id === p.agent);
+        if (!h || !a) return null;
+        if (!asked) (asked = true), queueMicrotask(() => void loadAgent(h, a.id));
+        const live = a.status === "running" || a.status === "waiting";
+        const w: Where = { session: p.id, state: h.view.state, agents: h.view.agents };
+        const rows: Row[] = [];
+        for (const s of workSegments(groupBlocks(a.blocks ?? []))) rows.push(...(s.kind === "work" ? runRows(w, s.items) : itemRows(w, s.item)));
+        return { name: a.description?.trim() || "Sub-agent", status: a.status, provider: agentProvider(a, h.view.state.model?.provider, h.view.agents), model: a.model && shortModelRef(a.model), prompt: a.prompt, since: live ? a.startedAt : undefined, time: live ? undefined : duration(Math.max(0, (a.endedAt ?? a.startedAt) - a.startedAt)), rows, stops: (live && a.taskId) || undefined };
+    };
+});

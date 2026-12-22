@@ -1,0 +1,277 @@
+// The message box: what's typed and attached, by session (or Home), kept as the window keeps it, and sent by the
+// window's own send. The text field itself is Swift's: it says what's typed, and is told when the core changes it.
+
+import { createEffect, createRoot, createSignal, on, untrack } from "solid-js";
+import type { CommandInfo, Interaction, InteractionResponse } from "@shared/protocol";
+import { followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft } from "../../../gui/src/lib/queue";
+import { blockedBy, extensionOf, formatSize, fromBase64, fromWire, isLongPaste, pastedText, readAttachment, tintOf, toWire, type Attachment } from "../../../gui/src/lib/attachments";
+import { matchSkills, skillToken } from "../../../gui/src/lib/commands";
+import { createComposerDraft } from "../../../gui/src/lib/composer-draft";
+import { composerStorage } from "../../../gui/src/lib/drafts";
+import { splitComments, withComments } from "../../../gui/src/lib/review-comments";
+import { respond, send } from "../../../gui/src/state/actions";
+import { app, connFor, handleFor, homeDraftKey, modelsFor, rpc, rpcFor, showSending, toast, wasDeleted } from "../../../gui/src/state/app";
+import { aroundOf, reviewComments } from "../../../gui/src/state/review-comments";
+
+const HOME = "home";
+/** A card's answer is a draft of its own: an unfinished message waits under it. */
+const CARD = "#card:";
+
+type Box = ReturnType<typeof makeBox>;
+const boxes = new Map<string, Box>();
+let ids = 0;
+const idOf = new WeakMap<Attachment, string>();
+export const attachmentId = (a: Attachment) => {
+    let id = idOf.get(a);
+    if (!id) idOf.set(a, (id = `a${++ids}`));
+    return id;
+};
+
+/** Who takes what's typed: the first card up, if it takes words. */
+export interface Answering {
+    id: string;
+    placeholder: string;
+    send: string;
+    attach: boolean;
+}
+export function answeringOf(it: Interaction | undefined): Answering | undefined {
+    if (it?.kind === "permission") return { id: it.id, placeholder: "Tell it what to do instead…", send: "Deny, with this", attach: false };
+    if (it?.kind === "plan") return { id: it.id, placeholder: "What should change in the plan?", send: "Send feedback", attach: false };
+    if (it?.kind === "question") return { id: it.id, placeholder: it.options.length ? "Type your own answer…" : "Type your answer…", send: "Answer", attach: Boolean(it.attach) };
+    return undefined;
+}
+
+function makeBox(session: string | undefined) {
+    return createRoot(() => {
+        const state = () => handleFor(session)?.view.state;
+        const card = () => answeringOf(state()?.interactions[0]);
+        const base = () => session ?? homeDraftKey();
+        const key = () => (card() ? `${base()}${CARD}${card()!.id}` : base());
+        const gone = (k: string) => {
+            const at = k.indexOf(CARD);
+            if (at < 0) return wasDeleted(k);
+            const s = k.slice(0, at);
+            return wasDeleted(s) || !handleFor(s)?.view.state.interactions.some((i) => i.id === k.slice(at + CARD.length));
+        };
+        const draft = createComposerDraft(key, gone, (k) => k.includes(CARD));
+        /** Counts the changes the core made to the text: the field takes it then. */
+        const [rev, setRev] = createSignal(0);
+        const [sending, setSending] = createSignal(false);
+        const [picked, setPicked] = createSignal<string[]>([]);
+        createEffect(on(key, () => (setRev((n) => n + 1), setPicked([]))));
+        const writing = () => Boolean(draft.text().trim() || draft.attachments().length);
+        // Something being written means the user is back: the server holds off compacting while idle.
+        let said = false;
+        createEffect(() => {
+            const ready = handleFor(session)?.ready();
+            const now = writing();
+            if (!session || !ready || now === said) return;
+            said = now;
+            void rpc.call("session.draft", { id: session, present: now }).catch(() => undefined);
+        });
+        // What the server hands back (a queue interrupted, a prompt rewound, a steer the turn never took).
+        createEffect(() => {
+            const h = handleFor(session);
+            const d = h?.draft();
+            if (!h || !d || (d.after && !card() && restoreWaits(draft.text(), sending()))) return;
+            h.setDraft(undefined);
+            const back = splitComments(d.text);
+            if (back.comments.length) reviewComments.restore(h.id, back.comments.map((c, i) => ({ ...c, ...aroundOf(h.id, c), id: `back-${Date.now()}-${i}`, created: Date.now() })));
+            const files = fromWire(d.images, d.files);
+            if (back.text || files.length) draft.edit(base(), (now) => ({ text: back.text ? withDraft(now.text, back.text, d.after) : now.text, attachments: [...now.attachments, ...files] }));
+            setRev((n) => n + 1);
+        });
+        const setText = (t: string) => (draft.setText(t), setRev((n) => n + 1));
+        return { session, state, card, base, draft, rev, setRev, sending, setSending, picked, setPicked, setText };
+    });
+}
+
+export function boxFor(session: string | undefined): Box {
+    const k = session ?? HOME;
+    let b = boxes.get(k);
+    if (!b) boxes.set(k, (b = untrack(() => makeBox(session))));
+    return b;
+}
+
+const readsImages = (b: Box) => modelOfBox(b)?.supportsImages !== false;
+const readsPdf = (b: Box) => modelOfBox(b)?.supportsPdf !== false;
+function modelOfBox(b: Box) {
+    return b.state()?.model ?? modelsFor(b.session).flatMap((g) => g.models).find((m) => m.ref === app.settings.model);
+}
+/** A message sent now, while a turn runs: joins it, or waits its turn. */
+export const followUp = (b: Box, opposite = false) => followUpFor(app.settings.followUpBehavior, opposite, b.state()?.model?.steers !== false);
+
+/** What Swift draws of the box. */
+export function boxView(session: string | undefined) {
+    const b = boxFor(session);
+    const card = b.card();
+    const list = b.draft.attachments();
+    const comments = session && !card ? reviewComments.list(session) : [];
+    const busy = Boolean(b.state()?.busy);
+    const way = followUp(b);
+    return {
+        rev: b.rev(), text: untrack(() => b.draft.text()), sending: b.sending() || undefined,
+        attachments: list.map((a) => ({ id: attachmentId(a), name: a.name, kind: a.kind, ext: extensionOf(a.name), tint: tintOf(a.name), size: formatSize(a.size), why: a.kind === "refused" ? a.reason : undefined, pasted: (a.kind === "text" && a.pasted) || undefined })),
+        blocked: card ? undefined : blockedBy(list, readsPdf(b), readsImages(b)),
+        comments: comments.map((c) => ({ id: c.id, path: c.path, start: c.start.line, text: c.text })),
+        answering: card, picked: b.picked(),
+        stashes: b.draft.stashes().map((d, i) => ({ i, text: d.text, files: d.attachments.length || undefined })),
+        placeholder: card?.placeholder ?? (busy && b.state()?.activity?.idle ? "Send to stop compacting…" : busy ? followUpLabels({ mode: way, steers: b.state()?.model?.steers !== false, send: "", click: "" }).placeholder : undefined),
+        way: busy ? way : undefined, other: busy && b.state()?.model?.steers !== false ? otherFollowUp(way) : undefined,
+    };
+}
+
+export const typed = (session: string | undefined, text: string) => boxFor(session).draft.setText(text);
+
+export async function attach(session: string | undefined, f: { name: string; type: string; data: string }) {
+    const { draft } = boxFor(session);
+    const file = new File([fromBase64(f.data) as BlobPart], f.name, { type: f.type });
+    const a = await readAttachment(file, draft.attachments());
+    draft.setAttachments((l) => [...l, a]);
+    return { id: attachmentId(a) };
+}
+export function detach(session: string | undefined, id: string) {
+    boxFor(session).draft.setAttachments((l) => l.filter((a) => attachmentId(a) !== id));
+}
+/** Pasted text long enough to be a file rather than fill the box: taken as one. */
+export function pasted(session: string | undefined, text: string): boolean {
+    const b = boxFor(session);
+    if (!isLongPaste(text) || (b.card() && !b.card()!.attach)) return false;
+    b.draft.setAttachments((l) => [...l, pastedText(text, l)]);
+    return true;
+}
+/** A "Pasted text" file back into the box as text. */
+export function pastedBack(session: string | undefined, id: string) {
+    const b = boxFor(session);
+    const a = b.draft.attachments().find((x) => attachmentId(x) === id);
+    if (a?.kind !== "text") return;
+    detach(session, id);
+    b.setText([b.draft.text(), a.text].filter(Boolean).join("\n"));
+}
+export function stash(session: string | undefined) {
+    const b = boxFor(session);
+    if (b.sending()) return;
+    if (b.draft.pushStash() === "full") toast("Stash is full", "warn");
+    b.setRev((n) => n + 1);
+}
+export function unstash(session: string | undefined, i: number, drop = false) {
+    const b = boxFor(session);
+    const d = b.draft.stashes()[i];
+    if (!d) return;
+    if (drop) {
+        const undo = b.draft.dropStash(d);
+        if (undo) toast("Stash discarded", "info", { label: "Undo", run: undo });
+    } else if (b.draft.takeStash(d)) b.setRev((n) => n + 1);
+}
+export const history = (session: string | undefined) => composerStorage.history(boxFor(session).base()).slice(-50).reverse();
+
+/** What a card is answered with from the box: the way each card of the window's takes it. */
+function answer(b: Box, it: Interaction, text: string, files: Attachment[]): Promise<boolean> {
+    const id = b.session!;
+    if (it.kind === "permission") return respond(id, it.id, { kind: "permission", choice: "no", feedback: text || undefined });
+    if (it.kind === "plan") return respond(id, it.id, { kind: "plan", approved: false, feedback: text || undefined });
+    if (it.kind !== "question") return Promise.resolve(false);
+    const blocked = blockedBy(files, true, readsImages(b));
+    if (blocked) return toast(blocked, "warn"), Promise.resolve(false);
+    return respond(id, it.id, { kind: "question", answers: [...b.picked(), ...(text ? [text] : [])], ...(files.length ? toWire(files) : {}) } as InteractionResponse);
+}
+
+/** Side chats: their boxes take no commands (gui/src/components/SideChatPane.tsx). */
+export const asides = new Set<string>();
+
+export type Sent = "sent" | "kept" | "command";
+/** Sends what's in the box: to the card up, else the session (or a new one from Home). */
+export async function submit(session: string | undefined, o: { text?: string; opposite?: boolean } = {}): Promise<{ how: Sent; id?: string }> {
+    const b = boxFor(session);
+    if (o.text !== undefined && o.text !== b.draft.text()) b.draft.setText(o.text);
+    if (connFor(session) !== "open") return toast("Not sent: not connected"), { how: "kept" };
+    const it = b.state()?.interactions[0];
+    const card = b.card();
+    const at = b.draft.capture();
+    const { text, attachments } = at.draft;
+    const comments = session && !card ? [...reviewComments.list(session)] : [];
+    if (b.sending() || !(text.trim() || attachments.length || comments.length || (card && b.picked().length))) return { how: "kept" };
+    if (card && attachments.length && !card.attach) return toast("This answer can't take files", "warn"), { how: "kept" };
+    const blocked = card ? undefined : blockedBy(attachments, readsPdf(b), readsImages(b));
+    if (blocked) return toast(blocked, "warn"), { how: "kept" };
+    const busy = Boolean(b.state()?.busy);
+    const message = withComments(text, comments);
+    b.setSending(true);
+    const clear = (keep = false) => (b.draft.clearSent(at, keep), b.setRev((n) => n + 1));
+    const quick = !card && session && !busy && !attachments.length && !comments.length && !/^\s*[/!]/.test(message) ? showSending(session, message) : undefined;
+    if (quick) clear();
+    let made: string | undefined;
+    try {
+        const ok = card
+            ? await answer(b, it!, text.trim(), [...attachments]).catch(() => false)
+            : await send(message, attachments, {
+                  followUp: busy ? followUp(b, o.opposite) : undefined,
+                  sent: () => clear(),
+                  ...(session && asides.has(session) ? { to: { id: session }, literal: true } : {}),
+                  accepted: (id) => {
+                      made = id;
+                      if (!wasDeleted(id) && text.trim()) composerStorage.remember(id, text);
+                      if (comments.length) reviewComments.removeSent(id, comments);
+                  },
+              });
+        if (quick) {
+            quick(Boolean(ok));
+            if (!ok) b.draft.putBack(at), b.setRev((n) => n + 1);
+        } else if (ok) clear(ok === "command");
+        if (ok && card) b.setPicked([]);
+        return { how: ok === "command" ? "command" : ok ? "sent" : "kept", id: made };
+    } finally {
+        b.setSending(false);
+    }
+}
+
+// ---- the / @ $ menus
+
+const known = new Map<string, { at: number; list: CommandInfo[] }>();
+async function commandsOf(session: string | undefined, cwd: string): Promise<CommandInfo[]> {
+    const provider = handleFor(session)?.view.state.model?.provider;
+    const key = `${session ?? ""}\0${cwd}\0${provider}`;
+    const had = known.get(key);
+    if (had && Date.now() - had.at < 60_000) return had.list;
+    const list = await rpcFor(session).call("commands.list", { cwd, provider });
+    known.set(key, { at: Date.now(), list });
+    return list;
+}
+
+export interface Pick {
+    kind: "command" | "skill" | "file" | "resource";
+    name: string;
+    detail?: string;
+    args?: string;
+    /** What the box holds once it's picked, and where the cursor goes. */
+    text: string;
+    at: number;
+}
+/** What can be put where the cursor is: commands for "/", skills for "$", files for "@". */
+export async function complete(session: string | undefined, text: string, cursor: number): Promise<Pick[]> {
+    const cwd = handleFor(session)?.view.state.cwd ?? app.homeCwd;
+    if (!cwd || boxFor(session).card()) return [];
+    const upto = text.slice(0, cursor);
+    const put = (start: number, word: string) => ({ text: text.slice(0, start) + word + text.slice(cursor), at: start + word.length });
+    if (/^\/\S*$/.test(text)) {
+        const q = text.slice(1).toLowerCase();
+        return (await commandsOf(session, cwd)).filter((c) => c.name.startsWith(q) || (q.length > 1 && c.name.includes(q))).slice(0, 100)
+            .map((c) => ({ kind: c.skill ? "skill" : "command", name: `/${c.name}`, detail: c.description, args: c.args, ...put(0, `/${c.name} `) }));
+    }
+    const skill = skillToken(upto);
+    if (skill) return matchSkills(await commandsOf(session, cwd), skill.query).map((c) => ({ kind: "skill", name: `$${c.name}`, detail: c.description, ...put(skill.start, `$${c.name} `) }));
+    const m = upto.match(/(?:^|\s)@("?[^\s"]*)$/);
+    if (!m) return [];
+    const query = m[1]!.replace(/^"/, "");
+    const start = upto.length - m[1]!.length - 1;
+    const mcp = (handleFor(session)?.view.state.mcp ?? []).some((s) => s.status === "connected" && s.resources);
+    const [files, resources] = await Promise.all([
+        rpcFor(session).call("fs.mentions", { cwd, query }),
+        session && mcp && query ? rpc.call("session.mcpResources", { id: session, query }).catch(() => []) : [],
+    ]);
+    const quoted = (p: string) => (/\s/.test(p) ? `@"${p}" ` : `@${p}${p.endsWith("/") ? "" : " "}`);
+    return [
+        ...files.map((path): Pick => ({ kind: "file", name: path, ...put(start, quoted(path)) })),
+        ...resources.map((r): Pick => ({ kind: "resource", name: r.title ?? r.name, detail: r.server, ...put(start, `@${r.mention} `) })),
+    ].slice(0, 12);
+}

@@ -1,0 +1,68 @@
+// The sessions, as the list shows them: each with how it stands, in the window's words and order, and the machines.
+
+import { createSignal } from "solid-js";
+import type { SessionSummary } from "@shared/protocol";
+import { AWAY_WORDS, away, branchOf, modelOf, rowStatus, suggestedLabel, usualBranch } from "../../../../gui/src/components/Sidebar";
+import { asking } from "../../../../gui/src/lib/rail";
+import { DAYS, dayOf, isSnoozed, orderSessions } from "../../../../gui/src/lib/session-order";
+import { wakeTime } from "../../../../gui/src/lib/format";
+import { snoozeChoices } from "../../../../gui/src/lib/snooze";
+import { app, isUnread } from "../../../../gui/src/state/app";
+import { machineList, machineOfKey, onMachines, overviewOf, waitingOn } from "../hub";
+import { view } from "../view";
+
+const [rev, setRev] = createSignal(0);
+onMachines(() => setRev((n) => n + 1));
+
+/** The day, so Today turns to Yesterday at midnight without a clock running. */
+const [today, setToday] = createSignal(new Date().toDateString());
+export const dayTurned = () => setToday(new Date().toDateString());
+
+export const nameOn = (key: string | undefined) => (rev(), machineOfKey(key)?.name ?? key);
+
+/** What a machine is, for its symbol: the user's computer, or a server. */
+const kindOf = (platform: string) => (platform === "darwin" || platform === "macos" ? "mac" : "server");
+
+export function machineRows() {
+    rev();
+    return machineList().map((m) => {
+        const state = m.removed ? "removed" : m.old ? "old" : overviewOf(m.key);
+        return {
+            key: m.key, name: m.name, kind: kindOf(m.platform), up: state === "connected", via: m.via && machineList().find((x) => x.id === m.via)?.name,
+            note: state === "connected" ? undefined : state === "removed" ? "Removed" : state === "old" ? "Needs an update" : state === "connecting" || state === undefined ? "Connecting" : "Offline",
+            waiting: (waitingOn.get(m.id) ?? []).map((w) => ({ name: w.name, why: w.why })),
+        };
+    });
+}
+
+export function sessionRow(s: SessionSummary) {
+    const unread = isUnread(s);
+    const status = rowStatus(s, unread);
+    const off = away(s);
+    const branch = branchOf(s);
+    return {
+        id: s.id, title: s.title, project: s.projectName, machine: s.machine, on: nameOn(s.machine), branch: usualBranch(branch) ? undefined : branch,
+        status, off: off && AWAY_WORDS[off], ask: status === "needs" ? asking(s) : undefined, allows: (status === "needs" && s.waitingKind === "permission") || undefined,
+        // Which of the list's filters it's under.
+        in: status === "needs" ? "needs" : status === "working" ? "working" : unread || status === "failed" ? "done" : undefined,
+        fresh: unread || undefined, provider: modelOf(s)?.split(":")[0], model: modelOf(s), pinned: s.pinned || undefined, settled: s.settled || undefined, making: s.making || undefined,
+        at: status === "working" && s.turnStartedAt ? s.turnStartedAt : s.updatedAt, suggested: off ? undefined : suggestedLabel(s), snoozed: isSnoozed(s) ? wakeTime(s.snoozedUntil!, Date.now()) : undefined, run: s.run && { id: s.run.id, model: s.run.modelName, label: s.run.label },
+    };
+}
+
+/** Needs you, then what's working, then the rest by day, each as the window orders them. */
+const rank = (r: ReturnType<typeof sessionRow>) => (r.status === "needs" ? 0 : r.status === "working" ? 1 : 2);
+
+view("sessions", () => () => {
+    today();
+    const now = Date.now();
+    const ordered = orderSessions(app.sessions);
+    const shown = ordered.filter((s) => !s.settled && !isSnoozed(s));
+    const rows = shown.map((s) => ({ ...sessionRow(s), day: dayOf(s, now) })).sort((a, b) => rank(a) - rank(b) || (rank(a) === 2 ? DAYS.indexOf(a.day) - DAYS.indexOf(b.day) : 0));
+    return {
+        conn: app.conn, loaded: app.sessionsLoaded, machines: machineRows(), rows,
+        settled: ordered.filter((s) => s.settled && !isSnoozed(s)).map(sessionRow), snoozed: ordered.filter(isSnoozed).map(sessionRow), archived: app.archived.length,
+    };
+});
+view("archived", () => () => ({ rows: app.archived.map((s) => ({ ...sessionRow(s), day: dayOf(s, Date.now()) })) }));
+view("snooze", () => () => ({ choices: snoozeChoices(Date.now()) }));

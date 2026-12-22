@@ -7,7 +7,7 @@
 // is and said to be so.
 
 import type { ConnectResult, MachineOverview, RELAYED_ARCHIVE_OFFER, RELAYED_SESSION_METHODS, ServerEvent, ServerSyncStatus, SessionSummary } from "../server/protocol";
-import { SUGGEST_LIMITS } from "../agent/suggestions";
+import { SUGGEST_LIMITS } from "../agent/suggest-limits";
 import { lendKind, type Lendable } from "../tools/lent";
 import { openBoundedSocket, type BoundedSocket } from "./bounded-socket";
 import type { SyncRunResult } from "./sync-state";
@@ -495,7 +495,7 @@ export class MachineWatch {
     }
 
     /** Asks the server's Cavvy about its sessions, for an agent on another of the user's machines (src/server/far-peers.ts), or for a search here. */
-    ask(method: "peers.list" | "peers.read" | "peers.send" | "peers.start" | "sessions.search" | "sessions.searchWarm" | "usage.summary" | "mcp.callback" | "sessions.trash", params: Record<string, unknown>, ms?: number): Promise<unknown> {
+    ask(method: "peers.list" | "peers.read" | "peers.send" | "peers.start" | "sessions.search" | "sessions.searchWarm" | "usage.summary" | "mcp.callback" | "sessions.trash" | "phones.allow" | "phones.remove", params: Record<string, unknown>, ms?: number): Promise<unknown> {
         return this.request(method, params, PEERS_ANSWER, ms);
     }
 

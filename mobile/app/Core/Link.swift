@@ -1,0 +1,207 @@
+// The phone's end of the connection to each of the user's machines (src/link/link.ts is the other): iroh, by key.
+//
+// The window's code speaks WebSocket to a machine's Cavvy. Here each machine has a port on this phone's loopback, and
+// what connects to it goes over a stream of the machine's connection to the Cavvy there.
+
+import Foundation
+import IrohLib
+import Network
+
+struct LinkError: Error { let message: String; var code: String? = nil }
+
+actor Link {
+    private static let linkAlpn = Data("cavvy/link/1".utf8), pairAlpn = Data("cavvy/pair/1".utf8)
+    /// This phone's key: who it is to the machines. Given by the app (the Keychain), so it outlives a reinstall of nothing else.
+    private let key: @Sendable () throws -> Data
+    private var binding: Task<Endpoint, Error>?
+    private var up: [String: Task<Connection, Error>] = [:]
+    private var doors: [String: Door] = [:]
+    /// Which machine's connection changed: whether it's there, and how it goes ("direct", "relay").
+    private var watchers: [String: WatchHandle] = [:]
+    let paths: @Sendable (String, String?) -> Void
+
+    init(key: @escaping @Sendable () throws -> Data, paths: @escaping @Sendable (String, String?) -> Void = { _, _ in }) { self.key = key; self.paths = paths }
+
+    private func endpoint() async throws -> Endpoint {
+        if let b = binding { return try await b.value }
+        let key = key
+        let t = Task { try await Endpoint.bind(options: EndpointOptions(preset: presetN0(), secretKey: try key(), alpns: [Self.linkAlpn])) }
+        binding = t
+        do { return try await t.value } catch { binding = nil; throw error }
+    }
+    func id() async throws -> String { try await endpoint().id().description }
+
+    /// Wi-Fi to cellular, or back from sleep: iroh looks at its paths again.
+    func networkChanged() async { if let e = try? await binding?.value { await e.networkChange() } }
+
+    private func address(_ id: String, _ relay: String?) throws -> EndpointAddr {
+        guard let e = try? EndpointId.fromString(s: id) else { throw LinkError(message: "That isn't a Cavvy code.") }
+        return EndpointAddr(id: e, relayUrl: relay, addresses: [])
+    }
+
+    /// A pairing code's machine lets this phone in: what it is.
+    func pair(_ text: String, name: String) async throws -> [String: Any] {
+        guard let c = URLComponents(string: text), c.scheme == "cavvy", c.host == "pair", let id = c.queryItems?.first(where: { $0.name == "m" })?.value, let code = c.queryItems?.first(where: { $0.name == "c" })?.value else { throw LinkError(message: "That isn't a Cavvy code.") }
+        let at = try address(id, c.queryItems?.first { $0.name == "r" }?.value)
+        let conn: Connection
+        do { conn = try await within(25) { [ep = try await endpoint()] in try await ep.connect(addr: at, alpn: Self.pairAlpn) } } catch { throw LinkError(message: "Couldn't reach that machine. Keep the code on its screen and try again.", code: "away") }
+        defer { try? conn.close(errorCode: 0, reason: Data("read".utf8)) }
+        let r = try await Self.ask(conn, ["code": code, "name": name])
+        guard r["ok"] as? Bool == true, let m = r["machine"] as? [String: Any] else { throw LinkError(message: "This code has expired. Show a new one on your Mac.", code: "expired") }
+        return m
+    }
+
+    private func connection(_ id: String, _ relay: String?) async throws -> Connection {
+        if let t = up[id], let c = try? await t.value, c.closeReason() == nil { return c }
+        if let t = up[id], !t.isCancelled, (try? await t.value) == nil { up[id] = nil }
+        let at = try address(id, relay)
+        let ep = try await endpoint()
+        let t = Task { try await within(20) { try await ep.connect(addr: at, alpn: Self.linkAlpn) } }
+        up[id] = t
+        do {
+            let c = try await t.value
+            watchers[id] = c.watchPaths(callback: PathWatch { [paths] in paths(id, $0) })
+            Task { [paths] in _ = await c.closed(); paths(id, nil) }
+            return c
+        } catch { if up[id] == t { up[id] = nil }; throw LinkError(message: "Couldn't reach it.", code: "away") }
+    }
+
+    private func gone(_ id: String, _ c: Connection) -> LinkError {
+        up[id] = nil
+        let why = c.closeReason() ?? ""
+        return why.contains("removed") || why.contains("unknown") ? LinkError(message: "This iPhone was removed there. Scan its code to connect again.", code: "removed") : LinkError(message: "Couldn't reach it.", code: "away")
+    }
+
+    /// A sign-in at machine `id`'s Cavvy, and the port here that reaches it.
+    func connect(_ id: String, relay: String?) async throws -> [String: Any] {
+        let c = try await connection(id, relay)
+        let r: [String: Any]
+        do { r = try await within(12) { try await Self.ask(c, ["open": "hello"]) } } catch { throw gone(id, c) }
+        guard let token = r["token"] as? String else { throw LinkError(message: r["why"] as? String ?? "It didn't answer.") }
+        return ["port": try await port(id, relay, to: ["open": "cavvy"]), "token": token, "machine": r["machine"] ?? [:]]
+    }
+
+    /// The user's other machines, as `id` introduces this phone to them.
+    func machines(_ id: String) async throws -> [String: Any] {
+        let c = try await connection(id, nil)
+        return try await within(30) { try await Self.ask(c, ["open": "machines"]) }
+    }
+
+    /// A port here that reaches `port` on machine `id`'s loopback (a dev server's page, shown on the phone).
+    func forward(_ id: String, relay: String?, port n: Int) async throws -> Int { try await port(id, relay, to: ["open": "port", "port": n]) }
+
+    func disconnect(_ id: String) {
+        for (k, d) in doors where k.hasPrefix(id) { d.close(); doors[k] = nil }
+        watchers[id] = nil
+        if let t = up.removeValue(forKey: id) { Task { try? await t.value.close(errorCode: 0, reason: Data("bye".utf8)) } }
+    }
+
+    /// iOS closes a suspended app's listening ports: made again as they're asked for.
+    func reopen() { for d in doors.values { d.close() }; doors = [:] }
+
+    private func port(_ id: String, _ relay: String?, to head: [String: Any]) async throws -> Int {
+        let key = id + jsonText(head)
+        if let d = doors[key], d.open { return d.port }
+        let d = try await Door { [weak self] in
+            guard let self else { throw LinkError(message: "closed") }
+            let s = try await self.connection(id, relay).openBi()
+            try await s.send().writeAll(buf: Data((jsonText(head) + "\n").utf8))
+            return s
+        }
+        doors[key] = d
+        return d.port
+    }
+
+    /// One question and its answer, on a stream of its own.
+    private static func ask(_ c: Connection, _ q: [String: Any]) async throws -> [String: Any] {
+        let s = try await c.openBi()
+        try await s.send().writeAll(buf: Data((jsonText(q) + "\n").utf8))
+        try await s.send().finish()
+        let d = try await s.recv().readToEnd(sizeLimit: 1_000_000)
+        return (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+    }
+}
+
+private final class PathWatch: PathChangeCallback, @unchecked Sendable {
+    let say: @Sendable (String) -> Void
+    init(_ say: @escaping @Sendable (String) -> Void) { self.say = say }
+    func onChange(paths: [PathSnapshot]) async { if let p = paths.first(where: \.isSelected) { say(p.isRelay ? "relay" : "direct") } }
+}
+
+func within<T: Sendable>(_ s: Double, _ f: @escaping @Sendable () async throws -> T) async throws -> T {
+    try await withThrowingTaskGroup(of: T.self) { g in
+        g.addTask { try await f() }
+        g.addTask { try await Task.sleep(for: .seconds(s)); throw LinkError(message: "No answer in time.", code: "away") }
+        defer { g.cancelAll() }
+        return try await g.next()!
+    }
+}
+
+/// A port on this phone's loopback. Each connection to it is a stream, opened by `stream` and answered with a line first.
+final class Door: @unchecked Sendable {
+    private let listener: NWListener
+    private(set) var port = 0
+    private(set) var open = true
+    private static let queue = DispatchQueue(label: "cavvy.door")
+
+    init(_ stream: @escaping @Sendable () async throws -> BiStream) async throws {
+        let p = NWParameters.tcp
+        p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        (p.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)?.noDelay = true
+        listener = try NWListener(using: p)
+        listener.newConnectionHandler = { c in Door.carry(c, stream) }
+        let l = listener
+        try await withCheckedThrowingContinuation { (k: CheckedContinuation<Void, Error>) in
+            let once = Once()
+            l.stateUpdateHandler = { [weak self] s in
+                switch s {
+                case .ready: once.run { k.resume() }
+                case .failed(let e): self?.open = false; once.run { k.resume(throwing: e) }
+                case .cancelled: self?.open = false; once.run { k.resume(throwing: LinkError(message: "closed")) }
+                default: break
+                }
+            }
+            l.start(queue: Self.queue)
+        }
+        port = Int(listener.port?.rawValue ?? 0)
+    }
+    func close() { open = false; listener.cancel() }
+
+    private static func carry(_ c: NWConnection, _ stream: @escaping @Sendable () async throws -> BiStream) {
+        c.start(queue: queue)
+        Task {
+            do {
+                let s = try await stream(), recv = s.recv(), send = s.send()
+                // Its answer to what it's for, then the port's own bytes.
+                var head = Data()
+                while !head.contains(10) { let d = try await recv.read(sizeLimit: 65536); if d.isEmpty { throw LinkError(message: "closed") }; head.append(d) }
+                let at = head.firstIndex(of: 10)!
+                guard (try JSONSerialization.jsonObject(with: head[..<at]) as? [String: Any])?["ok"] as? Bool == true else { throw LinkError(message: "refused") }
+                let rest = Data(head[(at + 1)...])
+                if !rest.isEmpty { try await c.put(rest) }
+                try await withThrowingTaskGroup(of: Void.self) { g in
+                    g.addTask { while true { let d = try await recv.read(sizeLimit: 262_144); if d.isEmpty { break }; try await c.put(d) }; c.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .idempotent) }
+                    g.addTask { while let d = try await c.take() { try await send.writeAll(buf: d) }; try await send.finish() }
+                    try await g.waitForAll()
+                }
+                c.cancel()
+            } catch { c.cancel() }
+        }
+    }
+}
+
+private final class Once: @unchecked Sendable { private var done = false; private let lock = NSLock(); func run(_ f: () -> Void) { lock.lock(); let go = !done; done = true; lock.unlock(); if go { f() } } }
+
+private extension NWConnection {
+    func put(_ d: Data) async throws {
+        try await withCheckedThrowingContinuation { (k: CheckedContinuation<Void, Error>) in send(content: d, completion: .contentProcessed { e in if let e { k.resume(throwing: e) } else { k.resume() } }) }
+    }
+    /// What came, or nil once the other end is done.
+    func take() async throws -> Data? {
+        try await withCheckedThrowingContinuation { k in
+            receive(minimumIncompleteLength: 1, maximumLength: 262_144) { d, _, end, e in
+                if let d, !d.isEmpty { k.resume(returning: d) } else if let e { k.resume(throwing: e) } else if end { k.resume(returning: nil) } else { k.resume(returning: Data()) }
+            }
+        }
+    }
+}

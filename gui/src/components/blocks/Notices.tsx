@@ -16,7 +16,7 @@ import { findReveal } from "../../state/ui";
 import { ProviderIcon } from "../ui/ProviderIcon";
 
 const CLI_NAMES: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex" };
-const cliName = (id: string) => CLI_NAMES[id] ?? app.providers.find((p) => p.id === id)?.name ?? id;
+export const cliName = (id: string) => CLI_NAMES[id] ?? app.providers.find((p) => p.id === id)?.name ?? id;
 
 /** Text with `code` in it, as code. */
 function Runs(p: { text: string }) {
@@ -45,7 +45,7 @@ function onFound(id: () => string, open: () => void) {
 }
 
 /** A /goal verdict starts with its own mark (src/agent/goal.ts): shown as an icon instead. */
-const GOAL_MARK = /^([◎✓✗]) /;
+export const GOAL_MARK = /^([◎✓✗]) /;
 
 /** Info: one quiet line, the CLI's logo its icon. Cut short, it opens on click (or when find lands in it). */
 function InfoLine(p: { block: NoticeBlock; leaving?: boolean; row?: boolean }) {

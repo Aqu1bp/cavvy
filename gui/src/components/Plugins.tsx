@@ -19,18 +19,18 @@ import { Menu } from "./ui/Menu";
 import { Segmented, Spinner, Toggle } from "./ui/bits";
 
 /** Offered when no marketplace is added yet. */
-const SUGGESTED = "anthropics/claude-plugins-official";
+export const SUGGESTED = "anthropics/claude-plugins-official";
 
 type View = "installed" | "discover" | "marketplaces";
 type Act = (key: string, params: PluginActionParams, done?: () => void) => Promise<void>;
 type Confirm = { title: string; body: string; label: string; run: () => Promise<void> };
 
-const SCOPES: { value: PluginScope; label: string; title: (project?: string) => string }[] = [
+export const SCOPES: { value: PluginScope; label: string; title: (project?: string) => string }[] = [
     { value: "user", label: "For me", title: () => "On in every project, just for you" },
     { value: "project", label: "This project", title: (p) => `Shared with everyone in ${p ?? "the project"}` },
     { value: "local", label: "Just me, here", title: (p) => `Only you, only in ${p ?? "this project"}` },
 ];
-const SCOPE_DONE: Record<PluginScope, string> = { user: "for me", project: "for this project", local: "just for me, here" };
+export const SCOPE_DONE: Record<PluginScope, string> = { user: "for me", project: "for this project", local: "just for me, here" };
 
 export function countsText(c: NonNullable<PluginInfo["installed"]>["counts"]): string {
     const parts: string[] = [];
@@ -507,14 +507,14 @@ function PluginDetails(p: { plugin: PluginInfo; markets: PluginMarketplaceInfo[]
 }
 
 /** Where an installed plugin is on: "On for you everywhere", "Off here". */
-function whereText(pl: PluginInfo): string {
+export function whereText(pl: PluginInfo): string {
     if (!pl.enabled) return "Off here";
     const on = (["local", "project", "user"] as const).find((s) => pl.scopes[s]);
     return on === "local" ? "On just for you here" : on === "project" ? "On for everyone in this project" : "On for you everywhere";
 }
 
 /** What uninstalling takes it out of: the settings it's set in (as the server removes it: every scope that names it, on or off). */
-function uninstallText(pl: PluginInfo): string {
+export function uninstallText(pl: PluginInfo): string {
     const here = pl.scopes.project !== undefined || pl.scopes.local !== undefined;
     return here && pl.scopes.user !== undefined ? "It's removed from this project and from your own settings." : here ? "It's removed from this project." : "It's removed from your own settings.";
 }

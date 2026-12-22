@@ -41,6 +41,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "0.133.0",
+    "@number0/iroh": "2.0.0",
     "entities": "6.0.1",
     "marked": "18.1.1"
   }

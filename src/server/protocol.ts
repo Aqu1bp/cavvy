@@ -2544,6 +2544,8 @@ export type ServerEvent =
      * terminal.attach). `reset`: the window's screen is to be reset before `data`,
      * which replays all the output kept.
      */
+    /** The phones let in, the pairing code on screen or who's connected changed (phones.state). */
+    | { type: "phones.changed"; state: PhonesState }
     /** An agent added or removed a server (ServerAdd, ServerRemove): how many this machine knows now. */
     | { type: "servers.changed"; count: number }
     | { type: "terminal.data"; id: string; data: string; pos: number; reset?: boolean }
@@ -2673,6 +2675,31 @@ export interface HelloResult {
     far?: boolean;
 }
 
+/** A phone this machine lets in (src/link). */
+export interface PhoneInfo {
+    /** Its public key. */
+    id: string;
+    name: string;
+    addedAt: number;
+    /** When it last connected. */
+    seenAt?: number;
+    connected: boolean;
+}
+
+/** `code`: the pairing code on screen, as its QR says it. */
+export interface PhonesState {
+    phones: PhoneInfo[];
+    code?: { url: string; expiresAt: number };
+}
+
+/** Where a machine is found by a phone, and what it's called: `id` its public key, `platform` its icon. */
+export interface MachineCardInfo {
+    id: string;
+    relay?: string;
+    name: string;
+    platform: string;
+}
+
 /** How late the server ran what was due, in ms, since `since` (ms since the epoch): over that many ticks, and the worst. */
 export interface LoopLag {
     since: number;
@@ -2743,6 +2770,15 @@ export interface Methods {
     "peers.send": { params: { id: string; message: string; from: { id: string; title: string; mode: string } }; result: unknown };
     /** A new session on this server in `cwd`, started by a session on another machine (`from`), with `prompt` as its first message. */
     "peers.start": { params: { cwd: string; prompt: string; title?: string; model?: string; effort?: string; from: { id: string; title: string; mode: string } }; result: unknown };
+    /** The phones this machine lets in. */
+    "phones.state": { params: Record<string, never>; result: PhonesState };
+    /** A new pairing code, good once, for two minutes; and off the screen again. */
+    "phones.showCode": { params: Record<string, never>; result: PhonesState };
+    "phones.hideCode": { params: Record<string, never>; result: null };
+    /** No longer let in, here and on the user's servers: what it has open is cut now. */
+    "phones.remove": { params: { id: string }; result: null };
+    /** On a server, from the user's own computer: lets in a phone paired there. */
+    "phones.allow": { params: { id: string; name: string }; result: MachineCardInfo };
     "servers.list": { params: Record<string, never>; result: { servers: ServerSummary[] } };
     /**
      * Each server's sessions, kept up to date from then on (servers.overview events) for the window that asks, which

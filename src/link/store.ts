@@ -1,0 +1,92 @@
+// What this machine keeps for its phones: its own key (who it is to them) and the phones it lets in, by theirs.
+//
+// In `<home>/server/link`, beside what a server keeps for the machines that sign in to it: agents are asked about, or
+// kept out of, that whole folder (src/permissions/bash-safety.ts). A phone's id is its public key, so the list holds
+// no secret; the key does.
+
+import { randomBytes } from "crypto";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "fs";
+import { join } from "path";
+import { hold, letGo, SessionInUseError } from "../agent/session";
+import { cavvyHome, ensureDir } from "../config/paths";
+import { writeJson } from "../config/settings";
+
+const dir = () => join(cavvyHome(), "server", "link");
+const keyFile = () => join(dir(), "key");
+const phonesFile = () => join(dir(), "phones.json");
+
+export interface Phone {
+    /** Its public key, 64 hex digits. */
+    id: string;
+    name: string;
+    addedAt: number;
+    /** When it last connected. */
+    seenAt?: number;
+}
+
+export const PHONE_ID = /^[0-9a-f]{64}$/;
+/** Phones let in at once. */
+export const MAX_PHONES = 32;
+
+function folder(): string {
+    const d = ensureDir(dir());
+    chmodSync(join(cavvyHome(), "server"), 0o700);
+    chmodSync(d, 0o700);
+    return d;
+}
+
+/** This machine's key, made the first time. One that can't be read isn't replaced: every phone would have to be paired again. */
+export function machineKey(): Uint8Array {
+    if (existsSync(keyFile())) {
+        const text = readFileSync(keyFile(), "utf-8").trim();
+        if (!/^[0-9a-f]{64}$/.test(text)) throw new Error(`${keyFile()} isn't a key. Delete it and pair your phone again.`);
+        return new Uint8Array(Buffer.from(text, "hex"));
+    }
+    folder();
+    const key = randomBytes(32);
+    writeFileSync(keyFile(), key.toString("hex") + "\n", { mode: 0o600, flag: "wx" });
+    return new Uint8Array(key);
+}
+
+const claim = () => join(dir(), "endpoint");
+/** This process answers this machine's phones, or throws: another Cavvy here does. */
+export function claimKey() {
+    folder();
+    try {
+        hold(claim());
+    } catch (e) {
+        if (e instanceof SessionInUseError) throw new Error("Another Cavvy open on this machine has its phones. Close that one first.");
+        throw e;
+    }
+}
+export const releaseKey = () => letGo(claim());
+
+/** A name a phone gave itself, as it's shown: one line, not too long. */
+export const phoneName = (v: unknown): string =>
+    (typeof v === "string" ? v : "")
+        .replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 60) || "iPhone";
+
+export function readPhones(): Phone[] {
+    let rows: unknown;
+    try {
+        rows = JSON.parse(readFileSync(phonesFile(), "utf-8"));
+    } catch {
+        // None yet, or a file that can't be read: nobody is let in by it.
+        return [];
+    }
+    if (!Array.isArray(rows)) return [];
+    const out: Phone[] = [];
+    for (const r of rows as Partial<Phone>[]) {
+        if (typeof r?.id !== "string" || !PHONE_ID.test(r.id) || typeof r.addedAt !== "number" || out.some((p) => p.id === r.id)) continue;
+        out.push({ id: r.id, name: phoneName(r.name), addedAt: r.addedAt, ...(typeof r.seenAt === "number" ? { seenAt: r.seenAt } : {}) });
+    }
+    return out.slice(0, MAX_PHONES);
+}
+
+export function writePhones(phones: Phone[]) {
+    folder();
+    writeJson(phonesFile(), phones, 0o600);
+}

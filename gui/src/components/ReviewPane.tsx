@@ -50,7 +50,7 @@ const key = (f: Row) => f.pathToken ?? f.path;
 const changeOf = (f: Row): GitFileDiff["change"] => f.change ?? f.status;
 
 /** What the file is, beside its name, when there is more to say: "Symbolic link", "Renamed from …". */
-function fileTag(f: Row): string | undefined {
+export function fileTag(f: Row): string | undefined {
     // Its turns' changes drawn apart, each under its turn: why.
     if (f.between) return "Changed between turns";
     if (f.kind === "link") return "Symbolic link";
@@ -63,7 +63,7 @@ function fileTag(f: Row): string | undefined {
 }
 
 /** A view's second line when Cavvy has nothing more particular to say (its base, why it can't be picked): the views the menu lists. */
-const BLURB: Partial<Record<ViewItem["scope"], string>> = {
+export const BLURB: Partial<Record<ViewItem["scope"], string>> = {
     session: "What its turns wrote",
     uncommitted: "The working tree against the last commit",
     branch: "Everything since the branch left its base",
@@ -79,7 +79,7 @@ const KIND: Record<GitFileDiff["change"], string> = {
     renamed: "Renamed",
     typechange: "Type changed",
 };
-const kindOf = (f: Row) => KIND[changeOf(f)] ?? KIND.modified;
+export const kindOf = (f: Row) => KIND[changeOf(f)] ?? KIND.modified;
 
 /** Side by side, or unified, at the panel's width. */
 function SplitToggle() {

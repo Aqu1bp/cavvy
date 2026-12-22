@@ -1,0 +1,306 @@
+// The phone as a machine: what the window's own connection talks to. It has no sessions, projects or models of its
+// own; what it has is the user's machines, which it lists and connects to as the Mac's Cavvy does its servers
+// (src/servers/manager.ts), with the same code watching each (src/servers/watch.ts). So a window's code finds here
+// what it finds on a Mac: "servers", their sessions, and where each one's Cavvy is.
+
+import type { ConnectResult, GuiSettings, HelloResult, MachineCardInfo, MachineOverview, ServerEvent, SessionSearchResult, UsageDays, UsageSummary } from "@shared/protocol";
+import { searchServers, trashOnServers, withServers } from "../../../src/server/far-search";
+import { machineSummary, withMachines, type Said } from "../../../src/server/usage-machines";
+import { relayedCall } from "../../../src/servers/relay";
+import { MachineWatch } from "../../../src/servers/watch";
+import { ask, AskError, own } from "./shims";
+
+/** One of the user's machines, as the phone keeps it. */
+export interface Machine {
+    /** What it's called everywhere in the code, unique here: its name as it was added. Its sessions say it. */
+    key: string;
+    /** What the user calls it. */
+    name: string;
+    /** Its public key. */
+    id: string;
+    relay?: string;
+    platform: string;
+    /** The machine that brought it (its id): it goes when that one no longer has it. */
+    via?: string;
+    /** It said this phone isn't let in any more. */
+    removed?: true;
+    /** Its own Mac says its Cavvy is from before phones. */
+    old?: true;
+}
+
+const KEY = "phone.machines";
+const SETTINGS = "phone.settings";
+
+const read = <T>(key: string, none: T): T => {
+    try {
+        return (JSON.parse(localStorage.getItem(key) ?? "null") as T) ?? none;
+    } catch {
+        return none;
+    }
+};
+
+let machines: Machine[] = read(KEY, []);
+const watches = new Map<string, MachineWatch>();
+const listeners = new Set<() => void>();
+/** The connected windows (there's one), and the number each change to a list carries. */
+const windows = new Set<(ev: ServerEvent) => void>();
+let seq = 0;
+
+export const machineList = () => machines;
+export const machineOfKey = (key: string | undefined) => machines.find((m) => m.key === key);
+export function onMachines(fn: () => void) {
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+}
+export const overviewOf = (key: string): MachineOverview["state"] | undefined => watches.get(key)?.overview().state;
+
+function keep(next: Machine[]) {
+    machines = next;
+    localStorage.setItem(KEY, JSON.stringify(next));
+    for (const fn of listeners) fn();
+}
+const say = (ev: ServerEvent) => {
+    for (const w of windows) w(ev);
+};
+const numbered = <T extends ServerEvent>(ev: T): T => ({ ...ev, seq: ++seq });
+
+/** Its key is its name, for what the window's code says of a machine is its key ("Its worktree stays on …"). */
+function keyFor(card: MachineCardInfo): string {
+    const base = card.name.replace(/\s+/g, " ").trim().slice(0, 40) || "Machine";
+    for (let n = 1; ; n++) {
+        const key = n === 1 ? base : `${base} ${n}`;
+        if (!machines.some((m) => m.key === key)) return key;
+    }
+}
+
+/** A machine that lets this phone in: added, or known already and where it is now. */
+export function addMachine(card: MachineCardInfo, via?: string): Machine {
+    const had = machines.find((m) => m.id === card.id);
+    if (had) {
+        const now: Machine = { ...had, name: via && !had.via ? had.name : card.name, ...(card.relay ? { relay: card.relay } : {}), platform: card.platform, removed: undefined, old: undefined };
+        if (JSON.stringify(now) !== JSON.stringify(had)) keep(machines.map((m) => (m === had ? now : m)));
+        watch(now);
+        watches.get(now.key)?.poke();
+        return now;
+    }
+    const made: Machine = { key: keyFor(card), name: card.name, id: card.id, ...(card.relay ? { relay: card.relay } : {}), platform: card.platform, ...(via ? { via } : {}) };
+    keep([...machines, made]);
+    watch(made);
+    changedCount();
+    return made;
+}
+
+export function removeMachine(key: string) {
+    const m = machineOfKey(key);
+    if (!m) return;
+    const w = watches.get(key);
+    w?.stop();
+    w?.forget();
+    watches.delete(key);
+    localStorage.removeItem(`phone.kept.${key}`);
+    localStorage.removeItem(`phone.pending.${key}`);
+    // Those only it brought go with it: nothing else would say when they're no longer the user's.
+    keep(machines.filter((x) => x !== m));
+    say(numbered({ type: "servers.overview", machine: { name: key, state: "removed", sessions: [] } }));
+    void ask("disconnect", { id: m.id }).catch(() => undefined);
+    for (const x of machines.filter((x) => x.via === m.id)) removeMachine(x.key);
+    changedCount();
+}
+const changedCount = () => say({ type: "servers.changed", count: Math.max(1, machines.length) });
+
+export function renameMachine(key: string, name: string) {
+    keep(machines.map((m) => (m.key === key ? { ...m, name: name.trim().slice(0, 60) || m.name } : m)));
+}
+
+/**
+ * A sign-in at one, over the connection to its key: made if it isn't up. A machine is asked for one each time a
+ * window (or the watch) connects, so one that restarted gives a new one.
+ */
+async function connect(key: string): Promise<ConnectResult> {
+    const m = machineOfKey(key);
+    if (!m) return { status: "failed", problem: { message: "That machine was removed." } };
+    try {
+        const r = await ask<{ port: number; token: string; machine?: MachineCardInfo }>("connect", { id: m.id, relay: m.relay });
+        if (m.removed || (r.machine?.relay && r.machine.relay !== m.relay)) keep(machines.map((x) => (x.key === key ? { ...x, relay: r.machine?.relay ?? x.relay, removed: undefined } : x)));
+        return { status: "connected", url: `ws://127.0.0.1:${r.port}/ws`, token: r.token };
+    } catch (e) {
+        if (e instanceof AskError && e.code === "removed" && !m.removed) keep(machines.map((x) => (x.key === key ? { ...x, removed: true as const } : x)));
+        return { status: "failed", problem: { message: (e as Error).message } };
+    }
+}
+
+/** What a machine brings: the user's servers it introduces this phone to, and which of those it brought it no longer has. */
+async function introductions(from: Machine) {
+    const r = await ask<{ machines: MachineCardInfo[]; names: string[]; waiting: { name: string; why: "away" | "old" }[] }>("machines", { id: from.id });
+    for (const c of r.machines) addMachine(c, from.id);
+    const gone = machines.filter((m) => m.via === from.id && !r.names.includes(m.name) && !r.machines.some((c) => c.id === m.id));
+    for (const m of gone) removeMachine(m.key);
+    waitingOn.set(from.id, r.waiting);
+    for (const fn of listeners) fn();
+}
+/** Servers of a machine's that haven't let this phone in yet, by the machine's id, and why. */
+export const waitingOn = new Map<string, { name: string; why: "away" | "old" }[]>();
+let asking = new Set<string>();
+export async function askAgain(m: Machine) {
+    if (asking.has(m.id)) return;
+    asking.add(m.id);
+    try {
+        await introductions(m);
+    } catch {
+        // It went away meanwhile: asked again when it's back.
+    } finally {
+        asking.delete(m.id);
+    }
+}
+
+function watch(m: Machine) {
+    if (watches.has(m.key) || m.old) return;
+    const name = m.key;
+    let was: MachineOverview["state"] | undefined;
+    const w = new MachineWatch(name, {
+        reach: () => connect(name),
+        changed: () => {
+            const o = w.overview();
+            say(numbered({ type: "servers.overview", machine: o }));
+            if (o.state === "connected" && was !== "connected" && !m.via) void askAgain(machineOfKey(name) ?? m);
+            was = o.state;
+            for (const fn of listeners) fn();
+        },
+        session: (change) => say(numbered({ type: "servers.session", name, ...change })),
+        notice: (n) => say({ type: "servers.notify", name, ...n }),
+        kept: { read: () => read(`phone.kept.${name}`, []), write: (v) => localStorage.setItem(`phone.kept.${name}`, JSON.stringify(v)) },
+        pending: { read: () => read(`phone.pending.${name}`, []), write: (v) => localStorage.setItem(`phone.pending.${name}`, JSON.stringify(v)) },
+        // Someone holding a phone is waiting: sooner than a Mac tries its servers.
+        retryMs: [1000, 2000, 5000, 15_000, 30_000],
+    });
+    watches.set(name, w);
+    w.start();
+}
+
+/** The app came back to the front: connections iOS dropped meanwhile are made again now. */
+export function wake() {
+    for (const w of watches.values()) w.poke();
+}
+
+const connected = () => new Map([...watches].filter(([, w]) => w.overview().state === "connected"));
+
+/**
+ * Usage across the machines. A Mac adds up its own servers': those it brought, and answered for, aren't asked again.
+ */
+async function usage(days: UsageDays, p: Record<string, unknown>): Promise<UsageSummary> {
+    const up = connected();
+    const said = await Promise.all(
+        [...up].filter(([k]) => !machineOfKey(k)?.via || !up.has(machines.find((m) => m.id === machineOfKey(k)!.via)?.key ?? "")).map(async ([name, w]): Promise<[string, Said | undefined]> => [name, machineSummary(await w.ask("usage.summary", { ...p, days, first: undefined }, 60_000).catch(() => undefined), days)]),
+    );
+    const [first, ...rest] = said.filter((x): x is [string, Said] => x[1] !== undefined);
+    if (!first) throw new Error(machines.length ? "None of your machines answered." : "Connect a machine first.");
+    return rest.length ? withMachines(first[1], rest.map(([name, summary]) => ({ name: machineOfKey(name)?.name ?? name, summary }))) : first[1];
+}
+
+async function handle(method: string, p: Record<string, unknown>): Promise<unknown> {
+    switch (method) {
+        case "hello":
+            return { version: "phone", protocol: 1, home: "/", platform: "ios", homeDir: "", user: "", host: boot.name, servers: Math.max(1, machines.length) } satisfies HelloResult;
+        case "sessions.lists":
+            return { sessions: [], archived: [], seq };
+        case "sessions.list":
+        case "projects.recent":
+        case "providers.list":
+        case "models.list":
+        case "limits.get":
+        case "served.get":
+        case "themes.list":
+        case "terminal.list":
+            return [];
+        case "keybindings.get":
+            return { path: "" };
+        case "settings.get":
+            return read<GuiSettings>(SETTINGS, {});
+        case "settings.update": {
+            const now = { ...read<GuiSettings>(SETTINGS, {}), ...(p.patch as GuiSettings) };
+            localStorage.setItem(SETTINGS, JSON.stringify(now));
+            return now;
+        }
+        case "app.update.get":
+        case "app.update.check":
+            return { unavailable: "phone", available: false, changes: [], behind: 0, checking: false };
+        case "servers.list":
+            return { servers: machines.map((m) => ({ name: m.key, destination: "", connected: overviewOf(m.key) === "connected" })) };
+        case "servers.overview":
+            return { machines: [...watches.values()].map((w) => w.overview()), seq };
+        case "servers.connect":
+            return connect(String(p.name));
+        case "servers.relay": {
+            const w = watches.get(String(p.name));
+            if (!w) throw new Error("That machine was removed.");
+            const params = (p.params ?? {}) as Record<string, unknown>;
+            // Asked about its worktree here: no window there would (state/actions.ts archive).
+            if (p.method === "session.archive" || p.method === "session.archiveOffer") return w.ask(p.method as never, params);
+            return relayedCall(String(p.method), params.id, params)((m, q) => w.call(m, q));
+        }
+        case "sessions.search": {
+            const limit = Math.max(1, Math.min(Number(p.limit) || 50, 200));
+            const none: SessionSearchResult = { hits: [], partial: false };
+            const there = await searchServers(connected(), { query: String(p.query ?? ""), limit, ...(typeof p.archived === "boolean" ? { archived: p.archived } : {}) });
+            // A Mac finds its servers' too: each session once, from the machine it's on.
+            const all = withServers(none, there, limit * 4);
+            const at = new Map([...watches].flatMap(([k, w]) => w.overview().sessions.map((s) => [s.id, k] as const)));
+            const seen = new Set<string>();
+            const hits = all.hits.filter((h) => {
+                const one = `${h.id}:${h.seg}:${h.index}:${h.role}`;
+                return !seen.has(one) && Boolean(seen.add(one));
+            });
+            return { ...all, hits: hits.map((h) => ({ ...h, machine: at.get(h.id) ?? h.machine })).slice(0, limit) };
+        }
+        case "sessions.searchWarm":
+            for (const w of connected().values()) void w.ask("sessions.searchWarm", {}).catch(() => undefined);
+            return null;
+        case "sessions.trash":
+            return p.servers ? trashOnServers(connected()) : [];
+        case "usage.summary":
+            return usage(p.days as UsageDays, p);
+        // A sign-in's page calls back on the machine it's for: that port, on this phone, while the card asks.
+        case "servers.forward": {
+            const m = machineOfKey(String(p.name));
+            if (!m) throw new Error("That machine was removed.");
+            await ask("forward", { id: m.id, relay: m.relay, port: p.port, local: p.port });
+            return null;
+        }
+        // An MCP server's sign-in: its page ends by calling a port its machine listens on, which this phone's own is for a while.
+        case "servers.mcpCallback": {
+            const m = machineOfKey(String(p.name));
+            const port = Number(new URL(new URL(String(p.url)).searchParams.get("redirect_uri") ?? "").port);
+            if (!m || !port) throw new Error("This sign-in can't finish on this phone.");
+            await ask("forward", { id: m.id, relay: m.relay, port, local: port });
+            setTimeout(() => void ask("unforward", { id: m.id, port }).catch(() => undefined), 5 * 60_000);
+            return null;
+        }
+        case "servers.unforward":
+            return ask("unforward", { id: machineOfKey(String(p.name))?.id, port: p.port });
+        case "session.shown":
+        case "themes.showing":
+        case "themes.report":
+        case "problem.report":
+        case "limits.refresh":
+        case "projects.browserMove":
+            return null;
+        default:
+            throw Object.assign(new Error("Choose a machine first."), { code: "unsupported" });
+    }
+}
+
+own.open = (out) => {
+    const send = (ev: ServerEvent) => out(JSON.stringify({ event: ev }));
+    windows.add(send);
+    for (const m of machines) watch(m);
+    return {
+        message(text) {
+            const { id, method, params } = JSON.parse(text) as { id: number; method: string; params: Record<string, unknown> };
+            void handle(method, params ?? {}).then(
+                (result) => out(JSON.stringify({ id, result: result ?? null })),
+                (e) => out(JSON.stringify({ id, error: { message: (e as Error).message, code: (e as { code?: string }).code } })),
+            );
+        },
+        closed: () => windows.delete(send),
+    };
+};

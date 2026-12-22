@@ -1,0 +1,355 @@
+// A turn (or a sub-agent's work) as rows for Swift to draw, each by its `id`: what the window's transcript shows and
+// says, by its own functions. A row that's closed carries nothing of what it opens to.
+
+import type { AgentRun, Block, CompactBlock, FileDiff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
+import { switchMeaning, switchWord } from "@shared/protocol";
+import { AGENT_STATUS, agentLine, agentLive, answered, type Item, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, resultOf, targetKind, toolFile } from "../../../gui/src/components/blocks/Activity";
+import { cliName, GOAL_MARK } from "../../../gui/src/components/blocks/Notices";
+import { agentProvider } from "../../../gui/src/lib/agent-marks";
+import { backgroundOf } from "../../../gui/src/lib/background";
+import { cardOf, SUGGEST_TOOLS } from "../../../gui/src/lib/cards";
+import { commandLabel, commandMeta, exitCode, outputLines, passTally, taskOf } from "../../../gui/src/lib/command-row";
+import { duration, plural, promptTime, stripAnsi } from "../../../gui/src/lib/format";
+import { lineTone } from "../../../gui/src/lib/live-line";
+import { COMPACTED_LABEL, errorParts, hasCompactSummary, isLatestLimitCard, noticeKind, plainOf, untilLabel, waitingResume, warnParts } from "../../../gui/src/lib/notices";
+import { planBody, planCalls, planState, planTitle, linkOwner } from "../../../gui/src/lib/plan-chat";
+import { summarize } from "../../../gui/src/lib/run-summary";
+import { commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel } from "../../../gui/src/lib/tool-words";
+import { now } from "../../../gui/src/lib/clock";
+import { app, handleFor, loadBlock } from "../../../gui/src/state/app";
+import { prefs } from "../../../gui/src/state/prefs";
+import { paths, linksVersion } from "../../../gui/src/state/filelinks";
+import { fetched, isOpen } from "./folds";
+import { markdown, type Md } from "./md";
+import { suggestionRow } from "./suggest";
+
+export type Row = { k: string; id: string; d?: number; [key: string]: unknown };
+
+export interface Where {
+    /** The session its files, images and folds are of. */
+    session: string;
+    state?: SessionState;
+    agents?: AgentRun[];
+    /** The turn is on, and its live line says what's under way: calls still running aren't rows. */
+    hideLive?: boolean;
+    /** The text block being written now. */
+    writing?: string;
+    /** The thought the live line shows. */
+    thought?: string;
+    lastTurn?: Block[];
+}
+
+const open = (w: Where, key: string, otherwise = prefs.expandActivity) => isOpen(w.session, key, otherwise);
+const asking = new Set<string>();
+
+/** Markdown of this session: its paths that are files are links, once the server has said so. */
+export function words(w: Where, text: string, o: { id?: string; streaming?: boolean } = {}): Md[] {
+    linksVersion();
+    const pending = new Set<string>();
+    const md = markdown(text, { ...o, lookup: paths.lookup(w.session), pending });
+    if (pending.size && !o.streaming) {
+        const key = `${w.session}\0${[...pending].join("\0")}`;
+        if (!asking.has(key)) {
+            asking.add(key);
+            queueMicrotask(() => void Promise.resolve(paths.resolve(w.session, pending)).finally(() => asking.delete(key)));
+        }
+    }
+    return md;
+}
+
+/** A file's change as lines to draw: kind, old and new line number, text; "@" between hunks. */
+export function diffRows(d: FileDiff, max = Infinity): { lines: [string, number, number, string][]; more: number } {
+    const lines: [string, number, number, string][] = [];
+    let total = 0;
+    d.hunks.forEach((h, n) => {
+        if (n > 0 && lines.length < max) lines.push(["@", h.oldStart, h.newStart, ""]);
+        for (const l of h.lines) {
+            total++;
+            if (lines.length < max) lines.push([l.t === "add" ? "+" : l.t === "del" ? "-" : " ", l.a ?? 0, l.b ?? 0, l.text]);
+        }
+    });
+    return { lines, more: Math.max(0, total - lines.filter((l) => l[0] !== "@").length) };
+}
+export const diffOf = (d: FileDiff, max?: number) => ({ path: d.path, status: d.status, add: d.added, del: d.removed, note: d.note, cut: d.truncated || undefined, ...diffRows(d, max) });
+
+const ICONS: Record<string, string> = {
+    Read: "file", Grep: "search", Glob: "search", LS: "folder", Edit: "edit", MultiEdit: "edit", NotebookEdit: "edit", Write: "create", Bash: "terminal", BashOutput: "terminal", KillShell: "terminal",
+    Monitor: "watch", WebFetch: "web", WebSearch: "web", Task: "agent", Skill: "skill", TodoWrite: "todo", AskUserQuestion: "question", ExitPlanMode: "plan", GitCommit: "commit", GitPush: "push",
+    CreatePullRequest: "pr", WatchPullRequest: "pr", UnwatchPullRequest: "pr",
+};
+function iconOf(t: ToolBlock): string {
+    if (t.agent) return "agent";
+    const kind = toolKind(t.name);
+    if (kind.startsWith("Browser")) return "web";
+    if (kind.startsWith("Simulator")) return "phone";
+    if (kind.startsWith("Theme")) return "theme";
+    return ICONS[t.name] ?? ICONS[kind] ?? (t.name.startsWith("mcp__") ? "plug" : "tool");
+}
+
+const diagnostics = (r: NonNullable<ToolBlock["diagnostics"]>) => {
+    const c = diagnosticCounts(r);
+    return { err: c.errors || undefined, warn: c.warnings || undefined, fixed: c.fixed || undefined };
+};
+
+/** What an opened call shows, in parts. */
+function details(w: Where, t: ToolBlock): Row[] {
+    const out: Row[] = [];
+    const part = (k: string, rest: Record<string, unknown>) => out.push({ k: "part", id: `${t.id}:${k}${out.length}`, p: k, ...rest });
+    const whole = fetched(`${w.session}:${t.id}`)[0]();
+    const output = (label?: string) => {
+        const text = t.status === "running" && t.progress ? stripAnsi(t.progress).trimEnd() : stripAnsi(whole ?? t.output ?? "").trimEnd();
+        if (text.trim()) part("out", { label: label ?? (t.status === "error" ? "Error" : "Output"), text, err: t.status === "error" || undefined, more: (t.outputTruncated && !whole) || undefined, tool: t.id });
+    };
+    const input = t.input ?? {};
+    if (t.approval && t.approval !== "sandboxed" && t.approval !== "hook") part("note", { text: `Approved by the auto-mode reviewer: ${t.approval}` });
+    if (t.diff) {
+        part("diff", { diff: diffOf(t.diff, 400), file: toolFile(t) });
+        if (t.status === "error") output();
+    } else if (t.name === "Bash" || t.name === "Monitor") {
+        part("code", { label: "Command", lang: "bash", text: String(input.command ?? "").trim() });
+        const failed = t.status === "error";
+        const live = t.status === "running";
+        const lines = live ? stripAnsi(t.progress ?? "").trimEnd().split("\n").slice(-40) : outputLines(whole ?? t.output, failed);
+        const some = lines.some((l) => l.trim());
+        part("out", { label: "Output", text: some ? lines.join("\n") : "", none: some ? undefined : live ? "Nothing yet" : t.status === "denied" ? "It didn't run" : "No output", err: failed || undefined, tones: some ? lines.map((l) => (lineTone(l) === "er" ? 1 : lineTone(l) === "ok" ? 2 : 0)) : undefined, more: (!live && t.outputTruncated && !whole) || undefined, tool: t.id });
+    } else if (t.agent) {
+        if (t.output && t.status !== "running") part("md", { label: "Report", md: words(w, t.output) });
+    } else if (t.name === "TodoWrite") part("todos", { todos: todos((input.todos as TodoEntry[]) ?? []) });
+    else if (t.name === "AskUserQuestion") {
+        part("say", { label: "Question", text: String(input.question ?? "") });
+        if (t.summary) part("say", { label: "Answer", text: t.summary });
+    } else if (["Read", "Grep", "Glob", "LS"].includes(t.name)) output();
+    else {
+        if (Object.keys(input).length) part("code", { label: "Input", lang: "json", text: JSON.stringify(input, null, 2) });
+        output();
+    }
+    if (t.diagnostics) part("diag", { items: t.diagnostics.files.flatMap((f) => f.items).map((i) => ({ sev: i.severity, at: `${i.path.split("/").pop()}:${i.line}:${i.col}`, path: i.path, line: i.line, text: i.message, code: i.code ? (i.source ? `${i.source}(${i.code})` : String(i.code)) : undefined })), more: t.diagnostics.omitted || undefined });
+    if (t.imageKeys?.length) part("images", { keys: t.imageKeys, name: imageName(t) });
+    return out;
+}
+
+export const todos = (list: readonly TodoEntry[]) => list.map((t) => ({ text: t.status === "in_progress" ? (t.activeForm ?? t.content) : t.content, s: t.status }));
+
+/** What a call's row says at its end: its result in a few words, and whether that's bad news. */
+function result(t: ToolBlock, arg: string | undefined): string | undefined {
+    if (t.status === "denied") return "Declined";
+    if (t.diff && t.status === "ok") return undefined;
+    if (t.status === "error") return t.summary?.trim() || "Failed";
+    if (resultEchoes(t)) return undefined;
+    if (t.name === "GitCommit" && arg && t.summary?.endsWith(` ${arg}`)) return t.summary.slice(0, -arg.length - 1);
+    return resultOf(t.summary);
+}
+
+/** One call. `also`: the same made again right after it, counted in its row. */
+function callRow(w: Where, t: ToolBlock, also: ToolBlock[] = [], d = 1): Row[] {
+    const card = cardOf(t);
+    const label = toolLabel(t);
+    const live = isLive(t);
+    const on = open(w, t.id);
+    const row: Row = { k: "step", id: t.id, d, icon: iconOf(t), live: live || undefined, tone: t.status === "error" ? "err" : t.status === "denied" ? "warn" : undefined, open: on || undefined };
+    const ms = also.length ? [t, ...also].reduce((n, x) => n + (x.durationMs ?? 0), 0) : t.durationMs;
+    if (ms !== undefined && ms >= 1000) row.time = duration(ms);
+    if (live && t.startedAt) row.since = t.startedAt;
+    if (card === "command") {
+        const task = taskOf(t, backgroundOf(w.state));
+        const words = commandLabel(t);
+        if (t.status === "streaming" && !words) return [];
+        const code = t.status === "error" ? exitCode(t) : undefined;
+        row.verb = live && !words ? runningVerb(t) : words;
+        row.code = commandDescription(t) ? undefined : true;
+        row.meta = task ? (task.status === "running" ? "In the background" : task.status === "done" ? "Finished" : task.status === "failed" ? "Failed" : "Stopped") : t.status === "error" ? (code !== undefined ? `Exit ${code}` : "Failed") : t.status === "awaiting" ? runningVerb(t) : t.input?.run_in_background === true && t.status === "ok" ? "Started in the background" : (commandMeta(t) ?? (t.status === "ok" ? passTally(t) : undefined));
+        if (task) {
+            row.time = task.endedAt !== undefined ? duration(task.endedAt - task.startedAt) : undefined;
+            if (task.status === "running") (row.since = task.startedAt), (row.task = task.stoppable ? task.id : undefined);
+        }
+        if (!on) row.tail = t.status === "running" ? lastLine(t.progress) : t.status === "error" ? lastLine(t.output, true) : undefined;
+        row.opens = Boolean(String(t.input?.command ?? "").trim()) && t.status !== "streaming";
+    } else {
+        row.verb = live ? runningVerb(t) : label.verb;
+        row.arg = label.arg;
+        row.kind = targetKind(t);
+        row.meta = also.length ? undefined : result(t, label.arg);
+        row.times = also.length ? also.length + 1 : undefined;
+        if (t.diff && t.status === "ok") (row.add = t.diff.added), (row.del = t.diff.removed), (row.isNew = t.diff.status === "added" || undefined);
+        if (card === "edit" && t.status === "error" && !t.diff) {
+            row.meta = "Failed";
+            row.tail = (t.output ?? "").trim().split(/(?<=\.)\s/)[0]?.replace(/^old_string( and new_string are)?/, (_, both) => (both ? "The old and new text are" : "The text to replace")) || undefined;
+        }
+        row.opens = !(t.status === "streaming") && (Boolean(t.diff || t.output?.trim() || t.outputTruncated || t.imageKeys?.length || t.diagnostics || t.name === "AskUserQuestion" || t.name === "TodoWrite") || Object.keys(t.input ?? {}).length > 0);
+        if (!on && t.status === "running" && t.progress) row.tail = stripAnsi(t.progress).trimEnd().split("\n").pop();
+    }
+    if (t.diagnostics) row.diag = diagnostics(t.diagnostics);
+    if (t.imageKeys?.length && !on) row.images = { keys: t.imageKeys.slice(0, 3), name: imageName(t) };
+    if (!on || !row.opens) return [row];
+    const seen = new Set<string>();
+    const distinct = [t, ...also].filter((x) => { const k = JSON.stringify([x.input ?? null, x.output ?? x.summary ?? null]); return !seen.has(k) && Boolean(seen.add(k)); });
+    return [row, ...distinct.flatMap((x) => details(w, x).map((r) => ({ ...r, d: d + 1 })))];
+}
+
+function thoughtRow(w: Where, b: ThinkingBlock, d = 1): Row[] {
+    if (!prefs.showThinking || w.thought === b.id) return [];
+    const on = open(w, b.id, false);
+    const row: Row = { k: "step", id: b.id, d, icon: "thought", verb: b.durationMs && b.durationMs >= 1500 ? `Thought for ${duration(b.durationMs)}` : "Thought briefly", opens: true, open: on || undefined };
+    if (!on) return [row];
+    if (b.omitted) queueMicrotask(() => void loadBlock(w.session, b.id));
+    return [row, { k: "part", id: `${b.id}:text`, d: d + 1, p: "say", text: b.text.trim() }];
+}
+
+/** Sub-agents: one, its row; several, how they're doing over a row each. */
+function agentRows(w: Where, runs: AgentRun[], d = 1): Row[] {
+    const row = (a: AgentRun, depth: number): Row => ({
+        k: "agent", id: a.id, d: depth, name: a.description?.trim() || "Sub-agent", sub: agentLine(a), model: a.model ? shortModelRef(a.model) : undefined, effort: a.effort,
+        provider: agentProvider(a, w.state?.model?.provider, w.agents), state: a.status, ...(agentLive(a) ? { since: a.startedAt } : { time: duration(Math.max(0, (a.endedAt ?? a.startedAt) - a.startedAt)).replace(/^(\d+)ms$/, "0s") }),
+    });
+    if (runs.length < 2) return runs.map((a) => row(a, d));
+    const live = runs.some(agentLive);
+    const key = `agents:${runs[0]!.id}`;
+    const on = open(w, key, live);
+    const count = (s: AgentRun["status"]) => runs.filter((a) => a.status === s).length;
+    const meta = (["waiting", "done", "failed", "stopped"] as const).map((s) => (count(s) && (s !== "done" || live) ? `${count(s)} ${s === "waiting" ? "needs you" : AGENT_STATUS[s].toLowerCase()}` : "")).filter(Boolean).join(" · ");
+    return [{ k: "step", id: key, d, icon: "agent", verb: `${live ? "Running" : "Ran"} ${plural(runs.length, "sub-agent")}`, meta: meta || undefined, live: live || undefined, opens: true, open: on || undefined }, ...(on ? runs.map((a) => row(a, d + 1)) : [])];
+}
+
+/** A run of calls and the thoughts between them, each its row. */
+function stepRows(w: Where, it: Extract<Item, { kind: "activity" }>, d = 1): Row[] {
+    const ids = new Set(it.tools.filter((t) => t.agent).map((t) => t.id));
+    const runs = (w.agents ?? []).filter((a) => ids.has(a.id));
+    const own = new Set(runs.map((a) => a.id));
+    const shown = it.steps.filter((b) => b.t === "thinking" || (!own.has(b.id) && !(w.hideLive && isLive(b))));
+    const repeats = sameInARow(shown);
+    return [
+        ...shown.filter((b) => !repeats.joined.has(b.id)).flatMap((b) => (b.t === "tool" ? callRow(w, b, repeats.more.get(b.id), d) : thoughtRow(w, b, d))),
+        ...(runs.length ? agentRows(w, runs, d) : []),
+    ];
+}
+
+/** Everything between two things the model said: one line of what it came to, opening into its steps. */
+export function runRows(w: Where, items: Item[], d = 0): Row[] {
+    const tools = items.flatMap((it) => (it.kind === "activity" && it.card !== "plan" ? it.tools : []));
+    const done = tools.filter((t) => !isLive(t));
+    const unshown = w.hideLive ? 0 : tools.filter(isLive).length;
+    const onlyAgents = tools.length > 0 && tools.every((t) => t.agent) && items.every((it) => it.kind === "activity");
+    const inner = (depth: number) => items.flatMap((it) => itemRows(w, it, depth));
+    if (!done.length || onlyAgents) return inner(d);
+    const key = `run:${tools[0]!.id}`;
+    const one = done.length === 1 ? done[0]! : undefined;
+    // One step alone is its own row: a line over it would say the same twice.
+    const on = open(w, key, unshown > 0 || prefs.expandActivity);
+    const stats = done.reduce((a, t) => (t.diff && t.status === "ok" ? { add: a.add + t.diff.added, del: a.del + t.diff.removed } : a), { add: 0, del: 0 });
+    const diag = groupDiagnostics(done);
+    const looked = done.flatMap((t) => (t.imageKeys ?? []).map((k) => ({ k, name: imageName(t) }))).slice(0, 3);
+    const row: Row = {
+        k: "run", id: key, d, title: one ? oneCall(one) : summarize(done), answer: one && answered(one) ? one.summary : undefined, add: stats.add || undefined, del: stats.del || undefined,
+        failed: done.filter((t) => t.status === "error").length || undefined, denied: done.filter((t) => t.status === "denied").length || undefined,
+        diag: diag && diagnostics(diag), images: looked.length ? { keys: looked.map((x) => x.k), name: looked[0]!.name } : undefined, live: (unshown > 0 && !on) || undefined, open: on || undefined,
+    };
+    return on ? [row, ...inner(d + 1)] : [row];
+}
+
+/** An item of a turn: a run's steps, a card, or something said. */
+export function itemRows(w: Where, it: Item, d = 0): Row[] {
+    if (it.kind === "activity") {
+        const t = it.tools[0]!;
+        if (it.card === "plan") return planRow(w, t);
+        if (it.card === "suggest" || SUGGEST_TOOLS.has(t.name)) {
+            const s = w.state?.suggestions?.find((x) => x.id === t.id);
+            if (s) return [suggestionRow(w.session, s)];
+        }
+        if (it.card && it.card !== "suggest") return w.hideLive && isLive(t) ? [] : callRow(w, t, [], d);
+        return stepRows(w, it, d);
+    }
+    return blockRows(w, it.block, d);
+}
+
+function planRow(w: Where, t: ToolBlock): Row[] {
+    if (t.status === "streaming" || t.status === "queued") return [];
+    const text = String(t.input?.plan ?? "");
+    const waiting = Boolean(w.state?.interactions.some((i) => i.kind === "plan" && (i.toolId ?? i.id) === t.id));
+    const state = planState(t, waiting);
+    const to = (w.state?.planLinks ?? []).filter((l) => l.role === "to");
+    const turns = handleFor(w.session)?.view.turns ?? [];
+    const links = to.every((l) => l.plan !== undefined) ? to.filter((l) => l.plan === t.id) : to.filter((l) => linkOwner(planCalls(turns), l) === t.id);
+    return [{ k: "plan", id: t.id, title: planTitle(text) || "Plan", md: words(w, planBody(text)).slice(0, 4), state: state?.label, tone: state?.tone, links: links.map((l) => ({ branch: l.branch, session: l.session })) }];
+}
+
+/** Something said or that happened: text, a thought, a notice, a compaction, a message from another session, a command you ran. */
+export function blockRows(w: Where, b: Block, d = 0): Row[] {
+    switch (b.t) {
+        case "text": return textRow(w, b);
+        case "thinking": return thoughtRow(w, b, d);
+        case "notice": return noticeRow(w, b, d);
+        case "compact": return compactRow(w, b);
+        case "imported": return [importedRow(b)];
+        case "peer": return [peerRow(w, b)];
+        case "shell": return [shellRow(b)];
+        case "tool": return callRow(w, b, [], d);
+    }
+}
+
+function textRow(w: Where, b: TextBlock): Row[] {
+    const streaming = w.writing === b.id;
+    if (!b.text.trim()) return [];
+    return [{ k: "text", id: b.id, md: words(w, b.text, { id: b.id, streaming }), writing: streaming || undefined }];
+}
+
+function compactRow(w: Where, b: CompactBlock): Row[] {
+    const has = hasCompactSummary(b.summary);
+    const on = has && open(w, b.id, false);
+    return [{ k: "rule", id: b.id, label: b.idle ? "Compacted while idle" : "Conversation compacted", opens: has || undefined, open: on || undefined }, ...(on ? [{ k: "part", id: `${b.id}:sum`, d: 1, p: "md", md: words(w, b.summary) }] : [])];
+}
+
+function importedRow(b: ImportedBlock): Row {
+    const date = b.startedAt ? new Date(b.startedAt).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : undefined;
+    return { k: "rule", id: b.id, label: [`Imported from ${b.source}`, date, b.omitted ? `${plural(b.omitted, "earlier message")} not imported` : undefined].filter(Boolean).join(" · ") };
+}
+
+export function peerRow(w: Where, b: Pick<PeerBlock, "id" | "from" | "text">): Row {
+    const at = /^([^/]+)\/(.+)$/.exec(b.from.id);
+    return { k: "peer", id: b.id, title: b.from.title, on: at?.[1], from: b.from.id, md: words(w, b.text), long: b.text.split("\n").filter((l) => l.trim()).length > 10 || b.text.length > 900 || undefined };
+}
+
+function shellRow(b: ShellBlock): Row {
+    return { k: "shell", id: b.id, command: b.command, text: stripAnsi(b.output ?? "").trimEnd(), running: b.running || undefined, exit: b.running ? undefined : String(b.exitCode ?? "?"), bad: Boolean(b.exitCode) || undefined };
+}
+
+function noticeRow(w: Where, b: NoticeBlock, d: number): Row[] {
+    const on = open(w, b.id, false);
+    switch (noticeKind(b)) {
+        case "switch": {
+            const a = b.account!;
+            const stopped = a.stopped ?? [];
+            return [{ k: "switch", id: b.id, provider: a.provider, text: `${a.cli} · ${a.name}`, word: switchWord(a.how), meaning: switchMeaning(a), sub: stopped.length ? (stopped.length === 1 ? `Stopped: ${stopped[0]!.label}` : `${stopped.length} tasks stopped`) : undefined }];
+        }
+        case "stopped": {
+            const s = b.stopped!.tasks;
+            return [{ k: "rule", id: b.id, label: s.length === 1 ? `Stopped: ${s[0]!.label}` : `${s.length} tasks stopped` }];
+        }
+        case "compacted": return [{ k: "rule", id: b.id, label: COMPACTED_LABEL }];
+        case "warn": {
+            const p = warnParts(b, now());
+            const opens = Boolean(p.body || b.link || b.details?.length);
+            return [{ k: "warn", id: b.id, title: plainOf(p.title), provider: b.source, opens: opens || undefined, open: on || undefined, ...(on ? { text: p.body && plainOf(p.body), details: b.details, link: b.link } : {}) }];
+        }
+        case "error": {
+            const latest = isLatestLimitCard(b, w.lastTurn);
+            const resume = latest && w.state?.schedules?.length ? waitingResume(b, w.lastTurn, w.state.schedules) : undefined;
+            const p = errorParts(b, now(), Boolean(resume));
+            const l = b.limit;
+            const account = l && (w.state?.accounts?.[l.provider] ?? "default") === l.accountId && w.state?.model?.provider === l.provider;
+            const live = Boolean(latest && account && (l!.resetsAt === undefined || l!.resetsAt > now()));
+            return [{
+                k: "error", id: b.id, title: plainOf(p.title), text: p.body && plainOf(p.body), mono: (p.body && !b.title) || undefined, copy: l ? undefined : b.text, limit: l ? true : undefined,
+                note: resume ? `Continues at ${untilLabel(resume.nextAt, now())}` : undefined, resume: resume?.id, canResume: (!resume && live && l!.resetsAt !== undefined) || undefined,
+                accounts: live ? l!.provider : undefined, account: live ? l!.accountId : undefined,
+            }];
+        }
+        default: {
+            const mark = GOAL_MARK.exec(b.text)?.[1];
+            const text = plainOf((mark ? b.text.slice(2) : b.text).replace(/ \(\/tasks [^)]*\)\.$/, "."));
+            return [{ k: "info", id: b.id, d, text, mark, provider: b.source, who: b.source && cliName(b.source), wake: b.wake || undefined, opens: Boolean(b.details?.length) || undefined, open: on || undefined, details: on ? b.details : undefined }];
+        }
+    }
+}
+
+export { promptTime };
+export const machineSessions = () => app.sessions;

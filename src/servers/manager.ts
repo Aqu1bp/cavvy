@@ -7,7 +7,7 @@
 // a server that's working, a copy) says so in what it returns, and the
 // window calls again with the answer.
 
-import { PROTOCOL_VERSION, RELAYED_ARCHIVE_OFFER, RELAYED_SESSION_METHODS, type AddResult, type ConnectResult, type MachineOverview, type ServerCheck, type ServerProblem, type ServerSummary, type ServerSyncItemResult, type UnknownHost, type UpdateResult } from "../server/protocol";
+import { PROTOCOL_VERSION, type AddResult, type ConnectResult, type MachineOverview, type ServerCheck, type ServerProblem, type ServerSummary, type ServerSyncItemResult, type UnknownHost, type UpdateResult } from "../server/protocol";
 import { existsSync, readFileSync, renameSync, rmSync, watch, writeFileSync, type FSWatcher } from "fs";
 import { dirname, join, relative, sep } from "path";
 import { cavvyHome, ensureDir } from "../config/paths";
@@ -19,6 +19,7 @@ import type { HostCheck } from "./host";
 import { ServerBusy, setUpServer, type SetupProgress } from "./install";
 import { probeServer } from "./remote";
 import { NotSetUp, remoteCheck, remoteStatus, revokeOverSsh, serviceReport, stopRemote, StoppedThere } from "./service";
+import { relayedCall, type RelayAnswer } from "./relay";
 import { hostOf, offeredHostKey, printable, SshError, trustHostKey, type OfferedHostKey } from "./ssh";
 import { SocksForward, type BrowserProxy } from "./socks";
 import { draftServer, getServer, listServers, removeServer, requireServer, saveServer, ServerError, thisDesktop, type ServerEntry } from "./store";
@@ -204,34 +205,11 @@ export class ServerLinks {
      * Asks a server's Cavvy for something a session's row offers (rename, pin, archive, delete and the like), for a
      * window that isn't on that server. Only those: anything else is done in a window that's on it.
      */
-    async relay(name: string, method: string, params: Record<string, unknown>): Promise<{ worktree: true } | { unsaved: true } | { title: string } | null> {
-        const known = method === RELAYED_ARCHIVE_OFFER ? RELAYED_ARCHIVE_OFFER : RELAYED_SESSION_METHODS.find((m) => m === method);
-        if (!known) throw new Error("Open the session to do that.");
-        const id = params.id;
-        if (typeof id !== "string" || !/^[\w.-]{1,120}$/.test(id)) throw new Error("That isn't a session's id.");
+    async relay(name: string, method: string, params: Record<string, unknown>): Promise<RelayAnswer> {
+        const ask = relayedCall(method, params.id, params);
         const w = this.watches.get(name);
         if (!w) throw new Error(`${name} isn't one of this Cavvy's servers.`);
-        // Each with what it takes and nothing else (archiving never removes a worktree from here), and nothing of
-        // what the server answers is passed on, but the two flags and the new title below.
-        const sent =
-            known === "session.rename" ? { id, title: typeof params.title === "string" ? params.title.slice(0, 300) : "" }
-            : known === "session.pin" ? { id, pinned: params.pinned === true }
-            : known === "session.settle" ? { id, settled: params.settled === true }
-            : known === "session.archive" ? { id, archived: params.archived === true }
-            : known === "session.neverSettle" ? { id, on: params.on === true }
-            : known === "session.snooze" ? { id, until: typeof params.until === "number" && Number.isFinite(params.until) ? params.until : null }
-            : { id };
-        const answer = await w.call(known, sent);
-        // Only that it has one: where it is and what removing it would take are that machine's to ask about.
-        if (known === RELAYED_ARCHIVE_OFFER) return answer && typeof answer === "object" && (answer as { worktree?: unknown }).worktree ? { worktree: true } : null;
-        // A delete there that had nothing to put in its trash: no Undo here either.
-        if (known === "session.delete") return answer && typeof answer === "object" && (answer as { unsaved?: unknown }).unsaved === true ? { unsaved: true } : null;
-        // The title it was given there, for the row's toast and its Undo here.
-        if (known === "session.regenerateTitle") {
-            const title = answer && typeof answer === "object" ? (answer as { title?: unknown }).title : undefined;
-            return typeof title === "string" ? { title: title.slice(0, 300) } : null;
-        }
-        return null;
+        return ask((m, p) => w.call(m, p));
     }
 
     /** This machine asks its user something for a session on a server (it lends it a tool), or no longer does: its row there says it waits. */
@@ -698,6 +676,11 @@ export class ServerLinks {
         saveServer(entry);
         this.removed.delete(name);
         if (this.watching) this.watchAll();
+    }
+
+    /** Once server `name` is connected to, or can't be for now. */
+    async reached(name: string): Promise<boolean> {
+        return (await this.watches.get(name)?.connectNow(5000)) ?? false;
     }
 
     /** The servers connected now, to ask about their sessions (src/server/far-peers.ts), by name. */

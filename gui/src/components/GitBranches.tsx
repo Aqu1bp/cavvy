@@ -22,7 +22,7 @@ import "../styles/palette-dialogs.css";
 
 /** Bumped after a fetch, pull, switch or new branch: every chip reads its counts again. */
 const [moved, setMoved] = createSignal(0);
-const afterGit = () => {
+export const afterGit = () => {
     setMoved((n) => n + 1);
     refreshGitChanges();
 };
@@ -31,7 +31,7 @@ const afterGit = () => {
  * The machine the dialog's folder is on, as it was when the dialog opened: the session's (another machine's, opened
  * here), else Home's. `link` takes its calls; a pull request's session is made there too.
  */
-function folderAt(sessionId: string | undefined): HomeAt & { link: typeof rpc } {
+export function folderAt(sessionId: string | undefined): HomeAt & { link: typeof rpc } {
     const home = homeAt();
     const at = sessionId === undefined ? home : { ...home, there: linkedMachine(sessionId) };
     return { ...at, link: at.there?.link ?? rpc };
@@ -130,13 +130,13 @@ export function GitDialogs() {
 type Row = { key: string; label: string; verb?: string; desc?: string; end?: string; action?: string; title?: string; icon: "local" | "remote" | "current" | "create" | "worktree" | "pr"; run: () => void; disabled?: boolean };
 
 /** The number of the pull request `s` names (#123, 123, or its github.com URL); git-pr.ts checks it again. */
-function prRef(s: string): number | undefined {
+export function prRef(s: string): number | undefined {
     const m = /^#(\d{1,9})$/.exec(s.trim()) ?? /^(?:https?:\/\/)?(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d{1,9})(?:[/?#].*)?$/i.exec(s.trim());
     return m ? Number(m[1]) : undefined;
 }
 
 /** The same, a bare number too: what the pull request dialog takes. */
-const prNumber = (s: string) => prRef(s) ?? (/^\d{1,9}$/.test(s.trim()) ? Number(s.trim()) : undefined);
+export const prNumber = (s: string) => prRef(s) ?? (/^\d{1,9}$/.test(s.trim()) ? Number(s.trim()) : undefined);
 
 function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
     const [q, setQ] = createSignal(p.query ?? "");
@@ -370,7 +370,7 @@ function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
 }
 
 /** A new session in the pull request's worktree, its composer holding the pull request to work on. */
-async function openPrSession(made: GitPrWorktree, at: HomeAt): Promise<void> {
+export async function openPrSession(made: GitPrWorktree, at: HomeAt): Promise<void> {
     try {
         const h = await createSession(made.path, at);
         setApp("activeId", h.id);

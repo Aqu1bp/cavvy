@@ -1,0 +1,147 @@
+// A phone on a real server: the sign-in the link gives it opens the window's socket there, and only while it's let in.
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import { introduce, forget, settle, type ServerAsk } from "../src/link/introduce";
+import { LINK_ALPN } from "../src/link/link";
+import { loadIroh, type BiStream } from "../src/link/native";
+import { startServer, type RunningServer } from "../src/server/server";
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+let home: string;
+let before: string | undefined;
+const cleanup: (() => unknown)[] = [];
+beforeEach(() => {
+    before = process.env.CAVVY_HOME;
+    process.env.CAVVY_HOME = home = mkdtempSync(join(tmpdir(), "cavvy-phone-"));
+});
+afterEach(async () => {
+    for (const f of cleanup.splice(0).reverse()) await f();
+    if (before === undefined) delete process.env.CAVVY_HOME;
+    else process.env.CAVVY_HOME = before;
+    rmSync(home, { recursive: true, force: true });
+});
+
+async function server(): Promise<RunningServer> {
+    const s = await startServer({ phones: { local: true }, listModels: async () => [] });
+    cleanup.push(() => s.stop());
+    return s;
+}
+async function connected(s: RunningServer) {
+    const iroh = loadIroh();
+    const b = iroh.Endpoint.builder();
+    iroh.presetN0DisableRelay(b);
+    b.bindAddr("127.0.0.1:0");
+    const ep = await b.bind();
+    cleanup.push(() => ep.close());
+    const id = ep.id().toString();
+    const link = s.engine.phones!;
+    const card = await link.allow({ id, name: "Ada's iPhone" });
+    const c = await ep.connect(new iroh.EndpointAddr(iroh.EndpointId.fromString(card.id), null, await link.direct()), enc.encode(LINK_ALPN));
+    const read = async (t: BiStream) => {
+        let out = "";
+        for (;;) {
+            const d = await t.recv.read(65536);
+            if (!d.length) return out;
+            out += dec.decode(d);
+        }
+    };
+    const hi = await c.openBi();
+    await hi.send.writeAll(enc.encode('{"open":"hello"}\n'));
+    await hi.send.finish();
+    return { id, c, token: (JSON.parse(await read(hi)) as { token: string }).token };
+}
+
+/** The socket as the phone opens it: from a port of its own on its loopback, with the sign-in. */
+function socket(s: RunningServer, token: string, headers: Record<string, string> = { Host: "127.0.0.1:50999" }, path = "/ws") {
+    return new Promise<{ ws?: WebSocket; closed: Promise<number> }>((done) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${s.port}${path}`, { protocols: ["cavvy.v1", `auth.${token}`], headers } as never);
+        const closed = new Promise<number>((r) => (ws.onclose = (e) => (r(e.code), done({ closed }))));
+        ws.onopen = () => done({ ws, closed });
+    });
+}
+const call = (ws: WebSocket, method: string, params: unknown) =>
+    new Promise<any>((r) => {
+        ws.addEventListener("message", (m) => {
+            const v = JSON.parse(String(m.data));
+            if (v.id === 1) r(v);
+        });
+        ws.send(JSON.stringify({ id: 1, method, params }));
+    });
+
+test("a phone's sign-in opens the server's socket from its own loopback, and a page can't use the way in", async () => {
+    const s = await server();
+    const { token, id } = await connected(s);
+    const { ws, closed } = await socket(s, token);
+    expect((await call(ws!, "hello", { client: "phone" })).result).toMatchObject({ protocol: 1, far: true });
+    // The same name without a sign-in, a wrong one, or a page's: refused as before.
+    expect((await socket(s, "0".repeat(64))).ws).toBeUndefined();
+    expect((await socket(s, token, { Host: "evil.example:80" })).ws).toBeUndefined();
+    expect((await socket(s, token, { Host: "127.0.0.1:50999", Origin: "https://evil.example" })).ws).toBeUndefined();
+    expect((await fetch(`http://127.0.0.1:${s.port}/`, { headers: { Host: "127.0.0.1:50999" } })).status).toBe(403);
+    // The desktop app's own socket isn't a phone's.
+    expect((await socket(s, token, undefined, "/browser-host")).ws).toBeUndefined();
+
+    s.engine.phones!.remove(id);
+    expect(await closed).toBe(4001);
+    expect((await socket(s, token)).ws).toBeUndefined();
+});
+
+test("Cavvy's own token still opens it, from its own address only", async () => {
+    const s = await server();
+    expect((await socket(s, s.token, {})).ws).toBeDefined();
+    expect((await socket(s, s.token)).ws).toBeUndefined();
+});
+
+test("the phones, and changes to them, over the socket", async () => {
+    const s = await server();
+    const { ws } = await socket(s, s.token, {});
+    const told: any[] = [];
+    ws!.addEventListener("message", (m) => {
+        const v = JSON.parse(String(m.data));
+        if (v.event?.type === "phones.changed") told.push(v.event.state);
+    });
+    expect((await call(ws!, "phones.showCode", {})).result.code.url).toStartWith("cavvy://pair?");
+    const { id } = await connected(s);
+    await Bun.sleep(50);
+    expect(told.at(-1).phones).toEqual([expect.objectContaining({ id, name: "Ada's iPhone", connected: true })]);
+});
+
+const PHONE = { id: "a".repeat(64), name: "Ada's iPhone", addedAt: 1 };
+function fake(answer: (method: string) => unknown) {
+    const asked: [string, unknown][] = [];
+    const ask: ServerAsk["ask"] = async (method, params) => {
+        asked.push([method, params]);
+        const a = answer(method);
+        if (a instanceof Error) throw a;
+        return a;
+    };
+    return { ask, asked };
+}
+
+test("the user's servers let the phone in, under the names they have here", async () => {
+    const good = fake(() => ({ id: "b".repeat(64), name: "vps-1234", platform: "linux", relay: "https://relay.example.com/" }));
+    const old = fake(() => Object.assign(new Error("?"), { code: "unknown_method" }));
+    const r = await introduce(PHONE, ["fra", "old", "away"], new Map([["fra", good], ["old", old]]));
+    expect(r.machines).toEqual([{ id: "b".repeat(64), name: "fra", platform: "linux", relay: "https://relay.example.com/" }]);
+    expect(r.names).toEqual(["fra", "old", "away"]);
+    expect(r.waiting).toEqual(expect.arrayContaining([{ name: "old", why: "old" }, { name: "away", why: "away" }]));
+});
+
+test("a phone removed here is removed on a server that's away once it's back, unless it was paired again", async () => {
+    const up = fake(() => null);
+    await forget(PHONE.id, ["fra", "away"], new Map([["fra", up]]));
+    expect(up.asked).toEqual([["phones.remove", { id: PHONE.id }]]);
+    const back = fake(() => null);
+    await settle("away", back);
+    await settle("away", back);
+    expect(back.asked).toEqual([["phones.remove", { id: PHONE.id }]]);
+
+    await forget(PHONE.id, ["away"], new Map());
+    await introduce(PHONE, ["away"], new Map());
+    const later = fake(() => null);
+    await settle("away", later);
+    expect(later.asked).toEqual([]);
+});

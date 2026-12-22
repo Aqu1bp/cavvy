@@ -1,0 +1,245 @@
+// A new session: where it runs, on what, and the folder's questions, as Home has them (gui/src/components/Home.tsx).
+// The phone has no projects of its own, so it's always on one of the user's machines.
+
+import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import type { ProjectInfo, WorktreeInfo } from "@shared/protocol";
+import { ago, basename } from "../../../../gui/src/lib/format";
+import { composerStorage } from "../../../../gui/src/lib/drafts";
+import { asksForSetup, setupNote, setupTabLabel } from "../../../../gui/src/lib/setup";
+import { openProject } from "../../../../gui/src/state/actions";
+import { app, homeDraftKey, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, homeProjects, homeSettings, homeShownMode, modelsFor, providersFor, refreshProjects, rpcFor, setHomeDirect, setHomeInspected, toast, trustRequest } from "../../../../gui/src/state/app";
+import { inspect } from "../../../../gui/src/state/home-ahead";
+import { comparePicks, setFolderPickerOpen, terminalActions } from "../../../../gui/src/state/ui";
+import { errorOf, type FormError } from "../../../../gui/src/components/WorktreeDialogs";
+import { act } from "../act";
+import { asked, page, type PageRow } from "../page";
+import { homeIn, short } from "../paths";
+import { view } from "../view";
+import { modelView, modeView } from "./session";
+import { machineRows, nameOn } from "./sessions";
+
+const [info, setInfo] = createSignal<{ key: string; info?: ProjectInfo; error?: string }>();
+const [round, setRound] = createSignal(0);
+/** The folder asked about again: it was trusted, or went to another branch. */
+export const homeAgain = () => setRound((n) => n + 1);
+
+view("home", () => {
+    const at = createMemo(() => (app.homeCwd && homeOn() !== undefined ? { cwd: app.homeCwd, on: homeOn()! } : undefined), undefined, { equals: (a, b) => a?.cwd === b?.cwd && a?.on === b?.on });
+    createEffect(
+        on([at, round, () => `${homeSettings().defaultMode}${homeSettings().allowBypass}${Boolean(trustRequest())}`], ([a]) => {
+            if (!a) return;
+            let live = true;
+            onCleanup(() => (live = false));
+            const key = homeKey(a.cwd, a.on);
+            inspect(rpcFor(undefined), a.on, a.cwd).then(
+                (i) => {
+                    if (!live) return;
+                    setInfo({ key, info: i });
+                    setHomeInspected({ key, own: Boolean(i.ownWorktree), mode: i.startMode });
+                },
+                (e: Error) => live && setInfo({ key, error: e.message }),
+            );
+        }),
+    );
+    return () => {
+        const a = at();
+        const i = a && info()?.key === homeKey(a.cwd, a.on) ? info() : undefined;
+        const p = i?.info;
+        const settings = homeSettings();
+        const models = modelsFor(undefined);
+        const none = Boolean(a && models.length && !models.some((g) => g.models.length));
+        const trust = p?.needsTrust?.length ? { files: p.needsTrust } : p?.askTrust && !none ? {} : undefined;
+        return {
+            on: a?.on, name: nameOn(a?.on), machines: machineRows().map((m) => ({ key: m.key, name: m.name, kind: m.kind, up: m.up, note: m.note })),
+            cwd: a?.cwd, project: a && basename(a.cwd), folder: a && short(a.cwd), error: i?.error, git: p?.git || undefined, branch: p?.branch,
+            own: homeOwnWorktree() || undefined, ownOffered: homeOwnOffered() || undefined, making: homeMaking() || undefined, trust,
+            projects: homeProjects().map((x) => ({ path: x.path, name: x.name, folder: short(x.path), on: x.path === a?.cwd || undefined })),
+            model: { ...modelView(undefined, undefined, settings.model), effort: settings.effort, fast: settings.fastMode || undefined }, mode: homeShownMode() ? modeView(homeShownMode()!, Boolean(settings.allowBypass)) : modeView(settings.defaultMode ?? "acceptEdits", Boolean(settings.allowBypass)),
+            connect: none ? providersFor(undefined).filter((x) => x.agentCli?.installed && !x.configured).map((x) => ({ id: x.id, name: x.name, plan: x.agentCli!.plan })) : undefined,
+            several: comparePicks()?.length || undefined,
+        };
+    };
+});
+
+/** What was said in Claude Code or Codex in this folder, to carry on here. */
+page("cli-sessions", () => {
+    const cwd = app.homeCwd!;
+    const list = asked(() => rpcFor(undefined).call("cliSessions.list", { cwd }));
+    return () => ({
+        title: "Continue from a terminal", sub: basename(cwd), loading: !list.get() && !list.error(), error: list.error(), empty: "No terminal sessions in this folder.", refresh: undefined,
+        sections: [{ rows: (list.get()?.sessions ?? []).map((s): PageRow => ({ k: "row", id: `${s.source}:${s.id}`, provider: s.source, label: s.title, detail: s.recent ? "May still be open in a terminal" : undefined, value: ago(s.updatedAt), do: ["home.continue", { cwd, session: s }], closes: true })) }],
+    });
+});
+
+// ---- where in the repository
+
+const label = (w: WorktreeInfo) => w.branch || (w.detached ? `Detached · ${w.head?.slice(0, 7) ?? "HEAD"}` : "Worktree");
+page("worktrees", () => {
+    const cwd = app.homeCwd!;
+    const where = homeOn();
+    const list = asked(() => rpcFor(undefined).call("projects.worktrees", { path: cwd }));
+    return () => {
+        const all = list.get() ?? [];
+        const main = all.find((w) => w.main);
+        const shown = (w: WorktreeInfo) => (main && w.path.startsWith(`${main.path}/`) ? w.path.slice(main.path.length + 1) : short(w.path));
+        const own = homeOwnWorktree();
+        const now = all.find((w) => w.current);
+        return {
+            title: "Work in", loading: !list.get() && !list.error(), error: list.error(),
+            sections: [
+                homeOwnOffered() && { rows: [{ k: "row", id: "own", icon: "arrow.triangle.branch", label: "Own worktree", detail: `A new one, from ${now?.branch || "HEAD"}`, on: own, do: ["ownWorktree", { on: true }], closes: true }] },
+                {
+                    title: "Worktrees",
+                    rows: all.map((w) => {
+                        const bad = !w.exists ? "Folder missing" : w.prunable !== undefined ? `Unavailable${w.prunable ? `: ${w.prunable}` : ""}` : w.locked !== undefined ? `Locked${w.locked ? `: ${w.locked}` : ""}` : undefined;
+                        return { k: "row", id: w.path, label: label(w), mono: Boolean(w.branch), detail: bad ?? (w.main ? "Main checkout" : shown(w)), on: w.current && !own, off: !w.exists || w.prunable !== undefined, do: ["home.workIn", { path: w.path }], closes: true, more: w.managed && main ? [{ label: "Remove worktree…", tone: "danger", do: ["go", { page: "remove-worktree", cwd, main: main.path, path: w.path, branch: w.branch }] }] : undefined };
+                    }),
+                },
+                Boolean(main) && { rows: [{ k: "row", id: "new", icon: "plus", label: "New worktree…", go: ["new-worktree", { cwd, main: main!.path, base: now?.branch || now?.head || "", on: where }] }] },
+            ],
+        };
+    };
+});
+
+page<{ cwd: string; main: string; base: string; on?: string }>("new-worktree", (r) => {
+    const link = rpcFor(undefined);
+    const [branch, setBranch] = createSignal("");
+    const [base, setBase] = createSignal(r.base);
+    const [folder, setFolder] = createSignal<string>();
+    const [error, setError] = createSignal<FormError>();
+    const [busy, setBusy] = createSignal(false);
+    const [skip, setSkip] = createSignal(false);
+    const [suggesting, setSuggesting] = createSignal(false);
+    const setup = asked(() => link.call("scripts.setupInfo", { cwd: r.main }));
+    const note = () => setupNote(setup.get(), setup.error());
+    const about = () => composerStorage.draft(homeDraftKey()).trim() || branch().trim();
+    const create = async (trust?: string) => {
+        if (busy()) return;
+        const n = note();
+        const b = branch().trim();
+        if (!b) return void setError({ field: "branch", message: "Enter a branch name." } as FormError);
+        setError(undefined);
+        setBusy(true);
+        try {
+            if (trust) await link.call("projects.trust", { path: trust, trust: true });
+            const run = asksForSetup(n, skip()) && n.kind === "runs" ? { id: n.script.id, command: n.script.command } : undefined;
+            const made = await link.call("projects.createWorktree", { path: r.cwd, branch: b, base: base().trim() || undefined, folder: folder()?.trim() || b.replaceAll("/", "-"), ...(run ? { setup: true, setupScript: run } : {}) });
+            toast(made.setupError ? `Created worktree ${made.branch}; setup script didn't run` : `Created worktree ${made.branch}`, made.setupError ? "warn" : "success");
+            if (homeOn() === r.on) await workIn(made.path);
+            if (made.setup) terminalActions.runScript?.(made.path, made.setup.script, { ticket: made.setup.ticket, label: setupTabLabel(made.path), command: made.setup.script.command });
+            return { close: 2 };
+        } catch (e) {
+            setError(errorOf(e));
+        } finally {
+            setBusy(false);
+        }
+    };
+    act({
+        "new-worktree.branch": (p) => (setBranch(p.text), setError(undefined)),
+        "new-worktree.base": (p) => void setBase(p.text),
+        "new-worktree.folder": (p) => void setFolder(p.text || undefined),
+        "new-worktree.skip": (p) => void setSkip(!p.on),
+        "new-worktree.create": () => create(),
+        "new-worktree.trust": () => create(error()?.folder ?? r.cwd),
+        "new-worktree.trustScripts": () => link.call("projects.trust", { path: r.main, trust: true }).then(() => setup.again()),
+        async "new-worktree.suggest"() {
+            if (!about() || suggesting()) return;
+            setSuggesting(true);
+            try {
+                setBranch((await link.call("projects.suggestBranch", { path: r.cwd, text: about() })).branch);
+                setError(undefined);
+            } catch (e) {
+                setError({ field: "branch", message: (e as Error).message.split("\n")[0]!.slice(0, 200) } as FormError);
+            } finally {
+                setSuggesting(false);
+            }
+        },
+    });
+    return () => {
+        const n = note();
+        const e = error();
+        const at = (f: string) => (e?.field === f ? e.message : undefined);
+        return {
+            title: "New worktree", sub: "A new branch, checked out in a folder of its own.",
+            sections: [
+                {
+                    title: "Branch name", foot: at("branch"),
+                    rows: [
+                        { k: "field", id: "branch", mono: true, value: branch(), placeholder: "feature/my-change", draft: true, tone: at("branch") ? "danger" : undefined, do: ["new-worktree.branch"] },
+                        Boolean(about()) && { k: "button", id: "suggest", label: suggesting() ? "Suggesting…" : "Suggest a name", busy: suggesting(), do: ["new-worktree.suggest"] },
+                    ],
+                },
+                { title: "Starts from", foot: at("base"), rows: [{ k: "field", id: "base", mono: true, value: base(), placeholder: "HEAD", draft: true, do: ["new-worktree.base"] }] },
+                { title: "Folder", foot: at("location"), rows: [{ k: "field", id: "folder", mono: true, value: folder() ?? branch().trim().replaceAll("/", "-"), placeholder: "folder", draft: true, do: ["new-worktree.folder"] }] },
+                n.kind === "runs" && { title: "Setup script", rows: [{ k: "toggle", id: "setup", label: `Run ${n.script.name}`, on: !skip(), do: ["new-worktree.skip"] }, { k: "code", id: "cmd", label: n.script.command }] },
+                n.kind === "untrusted" && { rows: [{ k: "note", id: "untrusted", tone: "warning", label: `Not trusted, so ${n.script.name} won't run.` }, { k: "button", id: "trust", label: "Trust this repository", do: ["new-worktree.trustScripts"] }] },
+                n.kind === "error" && { rows: [{ k: "note", id: "unread", tone: "warning", label: `Couldn't read the project scripts: no setup script runs. ${n.message}` }] },
+                Boolean(at("general")) && { rows: [{ k: "note", id: "error", tone: "danger", label: e!.message }] },
+            ],
+            buttons: [e?.code === "needs_trust" ? { k: "button", id: "create", label: "Trust and create", tone: "accent", busy: busy(), do: ["new-worktree.trust"] } : { k: "button", id: "create", label: busy() ? "Checking out files…" : "Create", tone: "accent", busy: busy(), off: !branch().trim() || n.kind === "loading", do: ["new-worktree.create"] }],
+        };
+    };
+});
+
+page<{ cwd: string; main: string; path: string; branch?: string }>("remove-worktree", (r) => {
+    const link = rpcFor(undefined);
+    const [busy, setBusy] = createSignal(false);
+    const [error, setError] = createSignal<FormError>();
+    const [ignored, setIgnored] = createSignal<{ names: string[]; total: number; confirm: string }>();
+    act({
+        async "remove-worktree.go"(p) {
+            if (busy()) return;
+            setBusy(true);
+            setError(undefined);
+            try {
+                if (p.trust) await link.call("projects.trust", { path: p.trust, trust: true });
+                const out = await link.call("projects.removeWorktree", { path: r.main, worktree: r.path, ...(ignored() ? { deleteIgnored: ignored()!.confirm } : {}) });
+                if (!out.removed) return void setIgnored({ names: out.ignored, total: out.total, confirm: out.confirm });
+                toast("Worktree removed", "success");
+                if (app.homeCwd === r.path) await openProject(r.main, true);
+                return { close: 1 };
+            } catch (e) {
+                setError(errorOf(e));
+            } finally {
+                setBusy(false);
+            }
+        },
+    });
+    return () => ({
+        title: "Remove this worktree?", sub: short(r.path),
+        sections: [
+            { rows: [{ k: "note", id: "text", label: r.branch ? `Its branch ${r.branch} is kept.` : "Its commits are kept." }] },
+            ignoredFiles(ignored()),
+            Boolean(error()) && { rows: [{ k: "note", id: "error", tone: "danger", label: error()!.message }] },
+        ],
+        buttons: [error()?.code === "needs_trust" ? { k: "button", id: "trust", label: "Trust and remove", tone: "danger", busy: busy(), do: ["remove-worktree.go", { trust: error()!.folder ?? r.path }] } : { k: "button", id: "go", label: ignored() ? "Delete them and remove" : "Remove worktree", tone: "danger", busy: busy(), do: ["remove-worktree.go"] }],
+    });
+});
+export const ignoredFiles = (i: { names: string[]; total: number } | undefined) =>
+    i && { title: "Deletes its ignored files", foot: i.total > i.names.length ? `and ${i.total - i.names.length} more` : undefined, rows: i.names.map((n): PageRow => ({ k: "row", id: n, label: n, mono: true })) };
+
+async function workIn(path: string) {
+    const at = homeOn();
+    await openProject(path, true);
+    if (app.homeCwd === path && homeOn() === at) setHomeDirect(homeKey(path, at));
+}
+act({
+    "home.workIn": (p) => workIn(p.path),
+    "home.again": homeAgain,
+    async "home.trust"(p) {
+        await rpcFor(undefined).call("projects.trust", { path: app.homeCwd!, trust: p.yes });
+        void refreshProjects();
+        homeAgain();
+    },
+    /** A terminal conversation is brought in on the machine it's on, then opened as any of its sessions is. */
+    async "home.continue"(p) {
+        const { activate } = await import("../../../../gui/src/state/app");
+        const s = p.session;
+        if (s.cavvyId) return activate(s.cavvyId), { open: s.cavvyId };
+        const made = await rpcFor(undefined).call("cliSessions.import", { cwd: p.cwd, source: s.source, id: s.id });
+        await activate(made.state.id);
+        return { open: made.state.id };
+    },
+    "home.folder": () =>
+        new Promise((yes) => setFolderPickerOpen({ link: rpcFor(undefined), start: app.homeCwd ? app.homeCwd.replace(/\/[^/]+\/?$/, "") || "/" : homeIn(app.homeCwd) ?? "~", then: (path) => void (path ? openProject(path, true).then(() => yes(path)) : yes(null)) })),
+});

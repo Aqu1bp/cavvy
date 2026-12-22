@@ -763,6 +763,9 @@ export function gitCommitMessage(id: string, paths: string[], pathTokens: string
     return rpc.call("session.gitCommitMessage", { id, paths, ...(pathTokens.length ? { pathTokens } : {}) });
 }
 
+/** The phone's app (mobile/), whose sessions are all another machine's: each is asked about its worktree there. */
+export const archiving = { anywhere: false };
+
 /**
  * Archive (or restore) a session. One working in a managed worktree asks first
  * whether to remove the worktree too (ArchiveDialog); any other archives at once.
@@ -776,7 +779,7 @@ export async function archive(id: string, archived: boolean) {
             // On another machine: removing a worktree asks about folders there, which a window on that machine does.
             // From here it's kept, and said to be.
             const away = awayMachine(id);
-            if ((row && row.machine !== machine) || away !== undefined) return setArchived(id, archived, `Archived. Its worktree stays on ${(row ? row.machine : away) || "this computer"}.`);
+            if (!archiving.anywhere && ((row && row.machine !== machine) || away !== undefined)) return setArchived(id, archived, `Archived. Its worktree stays on ${(row ? row.machine : away) || "this computer"}.`);
             const title = row?.title ?? handleFor(id)?.view.state.title ?? "this session";
             // Nothing in it to lose: removed with it, without asking. Anything changed since it was looked at: asked.
             if (offer.unused && offer.removable) {

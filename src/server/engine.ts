@@ -4187,6 +4187,39 @@ export class Engine {
      * the server whose progress this window is to be told. A server's own Cavvy offers none of this: what it may
      * reach is decided where its user sits.
      */
+    /** The user's phones and this machine's end of the connection from them (src/link/link.ts): the server's, which has the port. */
+    phones?: import("../link/link").PhoneLink;
+    private phoneLink() {
+        if (!this.phones) throw new RpcError("Phones can't connect to this Cavvy.", "unsupported");
+        return this.phones;
+    }
+
+    /** The user's servers let `phone` in too (introduce.ts); on a server, none. */
+    async introducePhone(phone: import("../link/store").Phone): Promise<import("../link/introduce").Introductions> {
+        if (this.o.away) return { machines: [], names: [], waiting: [] };
+        const known = (await import("../servers/store")).listServers().map((s) => s.name);
+        if (!known.length) return { machines: [], names: [], waiting: [] };
+        const links = await this.servers();
+        links.watchAll();
+        // One this computer hasn't reached yet (Cavvy just opened): given a moment.
+        await Promise.race([Promise.all(known.map((n) => links.reached(n))), new Promise((r) => setTimeout(r, 6000))]);
+        return (await import("../link/introduce")).introduce(phone, known, links.connectedServers());
+    }
+
+    private async phoneRemoved(id: string) {
+        if (this.o.away) return;
+        const known = (await import("../servers/store")).listServers().map((s) => s.name);
+        if (!known.length) return;
+        const links = await this.servers();
+        links.watchAll();
+        await (await import("../link/introduce")).forget(id, known, links.connectedServers());
+    }
+
+    private async phonesSettle(name: string) {
+        const server = this.serverLinks?.connectedServers().get(name);
+        if (server) await (await import("../link/introduce")).settle(name, server);
+    }
+
     private async servers(client?: EngineClient, asking?: string) {
         if (this.o.away) throw new RpcError("Servers are managed from your own machine.", "unsupported");
         if (!this.serverLinks) {
@@ -4196,6 +4229,7 @@ export class Engine {
                 onProgress: (e) => this.serverAskers.get(e.name)?.send({ type: "servers.progress", ...e }),
                 onLink: (e) => this.broadcast({ type: "servers.link", ...e }),
                 onOverview: (machine) => {
+                    if (machine.state === "connected") void this.phonesSettle(machine.name);
                     const ev = this.numbered({ type: "servers.overview", machine });
                     for (const c of this.clients) if (c.watching) c.send(ev);
                 },
@@ -5784,6 +5818,30 @@ export class Engine {
                 call.done({ content: typeof p.text === "string" ? p.text : "", ...(p.isError === true ? { isError: true } : {}), ...(images.length ? { images } : {}) });
                 return null;
             }
+            case "phones.state":
+                return this.phones?.state() ?? { phones: [] };
+            case "phones.showCode":
+                try {
+                    await this.phoneLink().showCode();
+                } catch (e) {
+                    throw e instanceof RpcError ? e : new RpcError((e as Error).message, "failed");
+                }
+                return this.phoneLink().state();
+            case "phones.hideCode":
+                this.phones?.hideCode();
+                return null;
+            case "phones.remove": {
+                const id = str(p.id, "id");
+                this.phones?.remove(id);
+                void this.phoneRemoved(id).catch(() => undefined);
+                return null;
+            }
+            case "phones.allow":
+                try {
+                    return await this.phoneLink().allow({ id: str(p.id, "id"), name: str(p.name, "name") });
+                } catch (e) {
+                    throw e instanceof RpcError ? e : new RpcError((e as Error).message, "failed");
+                }
             case "servers.list":
                 return { servers: (await this.servers(client)).list() };
             case "servers.relay": {
@@ -5847,7 +5905,11 @@ export class Engine {
                 return null;
             case "servers.remove": {
                 const name = str(p.name, "name");
-                const out = await (await this.servers(client)).remove(name);
+                const links = await this.servers(client);
+                // The phones this computer had it let in are let in by it no longer: asked while it can still be.
+                const there = links.connectedServers().get(name);
+                if (there) await Promise.all((this.phones?.state().phones ?? []).map((x) => there.ask("phones.remove", { id: x.id }, 4000).catch(() => undefined)));
+                const out = await links.remove(name);
                 this.dropGuests(name);
                 return out;
             }
