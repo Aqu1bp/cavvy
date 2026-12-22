@@ -31,7 +31,7 @@ import { accountTarget, ANALYSIS_LIMIT, analyzeCommand, commandsWithDirs, config
 import { accessNeeded, looksDestructive, sandboxEnabled, sandboxKind, sandboxPolicy, type SandboxKind, type SandboxPolicy } from "./sandbox";
 import { stableStringify, type ApprovedAction } from "./classifier";
 import { isBrowserTool, isQuietBrowserCall, isReadOnly, isShellTool, isSimulatorTool } from "../tools/types";
-import { canonical, expandPath, isInside, spellings } from "../util/files";
+import { canonical, expandPath, isInside, slashPath, spellings } from "../util/files";
 import { onServer } from "../servers/role";
 import { antigravityConfigDirs, cavvyHome, opencodeConfigDir, paths } from "../config/paths";
 import { homeAliases, LEGACY } from "../config/legacy";
@@ -105,7 +105,7 @@ function inMemory(p: string, dir: string): boolean {
     if ([real, dirname(real)].some(isLink)) return false;
     const dirs = [real, canonical(real)];
     const inside = (x: string) => dirs.some((d) => x !== d && isInside(x, d));
-    return inside(resolve(p)) && isInside(canonical(p), dirs[1]!) && canonical(p) !== dirs[1] && !/(^|\/)\.git(\/|$)/.test(p);
+    return inside(resolve(p)) && isInside(canonical(p), dirs[1]!) && canonical(p) !== dirs[1] && !/(^|\/)\.git(\/|$)/.test(slashPath(p));
 }
 
 function isLink(p: string): boolean {
@@ -140,6 +140,7 @@ const CONFIG_NAMES = new Set([".cavvy", LEGACY.dir, ".claude", ".codex", ".openc
  * case-sensitive volume.
  */
 function withoutWorktrees(p: string): string {
+    p = slashPath(p);
     return p.replace(/\/\.claude\/worktrees\/([^/]+)(?=\/)/gi, (segment, name: string, at: number) =>
         !spellings(name).some((n) => CONFIG_NAMES.has(n)) && existsSync(join(p.slice(0, at + segment.length), ".git")) ? "/<worktree>" : segment,
     );
@@ -756,7 +757,7 @@ export class PermissionChecker {
         const secrets = SENSITIVE_HOME.flatMap((s) => spellings(join(homedir(), s)));
         // Any spelling that's a .env counts: the lower-cased one isn't wider than the volume, so a
         // name only the wider fold turns into `.env.example` (`.env.ｅxample`) isn't exempt.
-        return pathForms(p).some((f) => secrets.some((s) => isInside(f, s)) || /(^|\/)\.env(?!\.(example|sample|template|dist)$)(\.|$)/.test(f));
+        return pathForms(p).some((f) => secrets.some((s) => isInside(f, s)) || /(^|\/)\.env(?!\.(example|sample|template|dist)$)(\.|$)/.test(slashPath(f)));
     }
 }
 
@@ -1049,7 +1050,8 @@ export function registryHosts(cmd: string): string[] {
 
 /** `//abs/dir/**` rule for the directory containing an absolute path. */
 function dirGlob(abs: string): string {
-    const dir = dirname(abs);
+    const dir = slashPath(dirname(abs));
+    if (process.platform === "win32") return dir.replace(/\/$/, "") + "/**";
     return dir === "/" ? "//**" : `/${dir}/**`;
 }
 

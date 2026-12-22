@@ -4,13 +4,13 @@
   "workspaces": {
     "": {
       "name": "cavvy-desktop-electron",
-      "dependencies": {
-        "electron-liquid-glass": "^1.1.1",
-      },
       "devDependencies": {
         "@electron/packager": "^20.3.0",
         "electron": "45.0.0",
         "typescript": "^7.0.2",
+      },
+      "optionalDependencies": {
+        "electron-liquid-glass": "^1.1.1",
       },
     },
   },

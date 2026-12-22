@@ -10,7 +10,7 @@
 
 import { existsSync, realpathSync, statSync } from "fs";
 import { lstat, realpath } from "fs/promises";
-import { basename, extname, join } from "path";
+import { basename, extname, isAbsolute, join } from "path";
 import { homedir } from "os";
 import { RpcError } from "./rpc-error";
 import { canonical, expandPath, isInside } from "../util/files";
@@ -108,7 +108,7 @@ export interface DetectEnv {
     platform: NodeJS.Platform;
     /** The PATH to search (the login-shell PATH once the server adopted it). */
     path: string;
-    /** Folders holding app bundles (macOS). */
+    /** Folders holding app bundles (macOS) or installed programs (Windows). */
     appDirs: string[];
 }
 
@@ -117,13 +117,23 @@ export function defaultDetectEnv(): DetectEnv {
     return {
         platform: process.platform,
         path: process.env.PATH ?? "",
-        appDirs: process.platform === "darwin" ? ["/Applications", join(home, "Applications")] : [],
+        appDirs: process.platform === "darwin" ? ["/Applications", join(home, "Applications")]
+            : process.platform === "win32" ? [process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Programs"), process.env.ProgramFiles].filter((d): d is string => !!d && isAbsolute(d))
+            : [],
     };
 }
 
 export function detectEditor(def: EditorDef, env: DetectEnv): FoundEditor | undefined {
-    // Windows launchers are .cmd scripts, which need a shell to start: not supported.
-    if (env.platform === "win32") return undefined;
+    if (env.platform === "win32") {
+        // Use the executable directly. The .cmd wrappers on PATH would pass file names through cmd.exe.
+        const program = def.id === "vscode" ? ["Microsoft VS Code", "Code.exe"] : def.id === "cursor" ? ["cursor", "Cursor.exe"] : undefined;
+        if (!program) return undefined;
+        for (const dir of env.appDirs) {
+            const launcher = join(dir, ...program);
+            if (statSync(launcher, { throwIfNoEntry: false })?.isFile()) return { def, launcher };
+        }
+        return undefined;
+    }
     if (def.style === "reveal") return env.platform === "darwin" ? { def } : undefined;
     // JetBrains Toolbox writes its launchers here rather than onto PATH.
     const extra = env.platform === "darwin" && def.style === "jetbrains" ? [join(homedir(), "Library/Application Support/JetBrains/Toolbox/scripts")] : [];
@@ -196,7 +206,7 @@ export function opensAsProject(def: EditorDef | undefined, path: string): boolea
 /** The argv that opens `t` in `f`. Throws RpcError for what that editor must not be handed. */
 export function editorArgv(f: FoundEditor, t: OpenTarget): string[] {
     const { def } = f;
-    if (!t.path.startsWith("/")) throw new RpcError("The path must be absolute", "invalid");
+    if (!isAbsolute(t.path)) throw new RpcError("The path must be absolute", "invalid");
     if (t.folder && launchable(t.path)) throw new RpcError(`${basename(t.path)} is an app or bundle, not a project folder`, "refused");
     if (!t.folder && opensAsProject(def, t.path)) throw new RpcError(`${def.name} would open ${basename(t.path)} as a project, which can reach outside this session's folders`, "refused");
     const line = t.folder ? undefined : t.line;

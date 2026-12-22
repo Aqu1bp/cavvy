@@ -94,7 +94,7 @@ export async function serveCommand(sub: "gui" | "serve", args: string[], env: Se
     const log = (msg: string) => process.stderr.write(`[${APP_NAME} ${sub}] ${redact(msg)}\n`);
     // Nobody reads stderr when the desktop app started this: what goes wrong is kept (`cavvy problems`).
     const problems = processProblems("server");
-    if (loginEnv) await adoptLoginPath(paths.loginPath());
+    if (loginEnv && process.platform !== "win32") await adoptLoginPath(paths.loginPath());
     const srv = await startServer({ host, port, token, origins, allowBypass, staticDir: defaultStatic(), startCwd: process.cwd(), fallbackModel: env.fallbackModel, log, problem: (p) => problems.record(p) });
     for (const n of env.notes) log(`note: ${n}`);
     // Broken settings files show up in the GUI, not just on a terminal nobody may be watching.

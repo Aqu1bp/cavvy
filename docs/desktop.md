@@ -14,10 +14,14 @@ The desktop app wraps the same GUI in a window of its own ([Electron](https://ww
 
 ```bash
 bun run desktop:dev        # hot-reloading GUI, server from source
-bun run desktop:build      # macOS: the app in desktop-electron/out
+bun run desktop:build      # Windows or macOS, in desktop-electron/out
 bun run desktop:install    # macOS: this checkout's app into /Applications, restarted
 bun run desktop:update     # macOS: the latest main into /Applications, restarted
 ```
+
+On Windows, follow the [Windows build instructions](../README.md#windows). Launch `Cavvy.exe` from the output folder. For shell commands, hooks and the terminal, install Git for Windows with Git Bash. The embedded terminal opens in the selected project. Settings can open files with VS Code or Cursor installed in their usual locations. Auto mode on Windows has no OS sandbox.
+
+### Installing and updating on macOS
 
 `desktop:install` is for trying a change in the real app: it builds whatever branch or worktree you run it in, quits Cavvy if it's open (its sessions close as on any quit), replaces the installed app and opens it. `--no-restart` installs without touching a running Cavvy.
 

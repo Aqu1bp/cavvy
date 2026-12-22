@@ -77,6 +77,28 @@ jobs:
           git show HEAD^1:test/perf-budgets.json > "$RUNNER_TEMP/base-budgets.json" 2>/dev/null || echo '{}' > "$RUNNER_TEMP/base-budgets.json"
           bun scripts/perf-budgets.ts ratchet "$RUNNER_TEMP/base-budgets.json"
 
+  windows:
+    name: Windows desktop
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action != 'closed' && !github.event.pull_request.draft) ||
+      (github.event.action == 'closed' && github.event.pull_request.merged && github.event.pull_request.base.ref != 'main')
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.action == 'closed' && github.event.pull_request.merge_commit_sha || '' }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun install --cwd gui --frozen-lockfile
+      - run: bun run desktop:build
+      - run: bun run test ./test/windows.test.ts
+        env:
+          CAVVY_TEST_WINDOWS_PACKAGE: "1"
+
   test:
     name: Tests (${{ matrix.shard }}/${{ strategy.job-total }})
     if: >-

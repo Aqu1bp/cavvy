@@ -73,13 +73,14 @@ export interface SystemPromptOptions {
  */
 export function environmentBlock(cwd: string, model: ModelInfo, checkout = false): string {
     const root = gitRoot(cwd);
+    const shell = pickShell();
     return [
         "# Environment",
         checkout ? `Project: ${cwd} (you work in a git worktree of it, under "Session context" below)` : `Working directory: ${cwd}`,
         `Is a git repository: ${root ? "yes" : "no"}${root && root !== cwd ? ` (root: ${root})` : ""}`,
         `Platform: ${platform()} ${release()}`,
-        `Shell: ${pickShell()}`,
-        ...shellNotes(platform(), pickShell()),
+        `Shell: ${shell}`,
+        ...shellNotes(platform(), shell),
         `Model: ${model.name ?? model.id} (${model.provider}:${model.id})`,
     ].join("\n");
 }
