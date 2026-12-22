@@ -12,10 +12,15 @@ struct Dots: View {
     }
 }
 
+/// Whose it is, by its mark.
 struct AgentMark: View {
-    var agent: Agent; var size: CGFloat = 14
+    var agent: String; var size: CGFloat = 14
     @Environment(\.p) private var p
-    var body: some View { Image(agent.rawValue).resizable().scaledToFit().frame(width: size, height: size).foregroundStyle(p.fg2).accessibilityLabel(agent.name) }
+    private var id: String { String(agent.split(separator: "@").first ?? "") }
+    var body: some View {
+        if !id.isEmpty, UIImage(named: id) != nil { Image(id).resizable().scaledToFit().frame(width: size, height: size).foregroundStyle(p.fg2).accessibilityLabel(id) }
+        else { Image(systemName: "sparkle").font(.system(size: size * 0.8)).foregroundStyle(p.fg3).frame(width: size, height: size) }
+    }
 }
 
 /// "+48 −6", in the diff's colours.
@@ -78,14 +83,37 @@ func ago(_ d: Date, _ now: Date = .now) -> String {
 }
 func span(_ s: Int) -> String { s < 60 ? "\(s)s" : s < 3600 ? "\(s / 60)m \(s % 60)s" : "\(s / 3600)h \(s / 60 % 60)m" }
 
+/// How long since `ms`, counting while it's on.
+struct Clock: View {
+    var since: Double
+    var body: some View { TimelineView(.periodic(from: .now, by: 1)) { t in Text(span(max(0, Int(t.date.timeIntervalSince1970 - since / 1000)))).monospacedDigit() } }
+}
+
+/// What the app says, over the message box: a line with its Undo, or what went wrong, until it's put away.
 struct ToastView: View {
     @Environment(Store.self) private var store
     @Environment(\.p) private var p
     var body: some View {
-        if let t = store.toast {
-            HStack(spacing: 14) { Text(t.text).foregroundStyle(p.fg); if let u = t.undo { Button("Undo", action: u).foregroundStyle(p.accentText) } }
-                .font(.ui(15, .medium)).padding(.horizontal, 18).frame(height: 44).glassEffect(.regular, in: .capsule)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-        }
+        let all = store.toasts.v.list.suffix(2)
+        VStack(spacing: 8) { ForEach(all, id: \.id.str) { t in
+            let bad = t.level.str == "error", acts = t.actions.strings
+            HStack(alignment: .center, spacing: 12) {
+                Text(ticked(t.text.str)).foregroundStyle(p.fg).lineLimit(bad ? 6 : 2).fixedSize(horizontal: false, vertical: true)
+                if let n = t.count.int { Text("\(n)×").foregroundStyle(p.fg3) }
+                ForEach(Array(acts.enumerated()), id: \.offset) { i, a in Button(a) { store.act("toast.do", ["id": t.id.v as Any, "i": i]) }.foregroundStyle(p.accentText).disabled(t.busy.bool) }
+                if bad { Button { store.act("toast.dismiss", ["id": t.id.v as Any]) } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).foregroundStyle(p.fg3).frame(width: 28, height: 28) }.accessibilityLabel("Dismiss") }
+            }
+            .font(.ui(15, .medium)).buttonStyle(.plain).padding(.leading, 18).padding(.trailing, bad ? 10 : 18).padding(.vertical, 11)
+            .glassEffect(.regular.tint(bad ? p.danger.opacity(0.18) : nil), in: .rect(cornerRadius: 22, style: .continuous))
+            .contextMenu { Button("Copy", systemImage: "square.on.square") { UIPasteboard.general.string = t.text.str } }
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        } }.animation(.snappy, value: store.toasts.v)
     }
+}
+
+/// Words with `code` among them.
+func ticked(_ s: String, _ size: CGFloat = 13.5) -> AttributedString {
+    var out = AttributedString()
+    for (i, part) in s.components(separatedBy: "`").enumerated() { var a = AttributedString(part); if i % 2 == 1 { a.font = .code(size) }; out += a }
+    return out
 }

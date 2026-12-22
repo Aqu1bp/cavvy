@@ -47,13 +47,13 @@ export async function copyText(text: string): Promise<boolean> {
 
 /** What a notification does when it's tapped, by its id. */
 const taps = new Map<string, () => void>();
-export async function notify(title: string, body: string, onClick?: () => void, opts: { tag?: string } = {}) {
+export async function notify(title: string, body: string, onClick?: () => void, opts: { tag?: string; session?: string } = {}) {
     const id = opts.tag ?? `n${Date.now()}`;
     if (onClick) {
         taps.set(id, onClick);
         if (taps.size > 50) taps.delete(taps.keys().next().value!);
     }
-    await ask("notify", { id, title, body }).catch(() => undefined);
+    await ask("notify", { id, title, body, session: opts.session }).catch(() => undefined);
 }
 export const tapped = (id: string) => taps.get(id)?.();
 export function tagId(tag: string): number {

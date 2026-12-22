@@ -9,7 +9,7 @@ import { archive, archiving, chooseProject, clearBackground, continueCliSession,
 import { activate, app, awayMachine, dismissToast, fillGap, handleFor, homeKey, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, reportError, rpc, runToastChoice, setApp, setHomeDirect, toast } from "../../../gui/src/state/app";
 import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../gui/src/state/images";
 import { setPrefs } from "../../../gui/src/state/prefs";
-import { comparePicks, setComparePicks, setReview } from "../../../gui/src/state/ui";
+import { comparePicks, rewindTarget, setComparePicks, setReview, setRewindOpen, terminalActions } from "../../../gui/src/state/ui";
 import { act } from "./act";
 import { attach, boxFor, complete, detach, history, pasted, pastedBack, stash, submit, typed, unstash } from "./composer";
 import { sendToSeveral } from "./compare";
@@ -60,6 +60,7 @@ act({
     },
     sideChat: (p) => openSideChat(p.id, p.text),
     undoRestore: (p) => undoRestore(p.id),
+    rewindTo: (p) => (rewindTarget.set(p.index), void setRewindOpen(true)),
 
     // ---- the transcript
     toggle: (p) => setOpen(p.session, p.key, p.on),
@@ -118,6 +119,10 @@ act({
         if (a.action === "start" || a.action === "retry" || a.action === "pick") signInPressed.at = Date.now();
         return respond(p.id, p.it, { kind: "signin", ...a });
     },
+    signInTerminal(p) {
+        if (terminalActions.signIn?.(p.id, p.it)) return respond(p.id, p.it, { kind: "signin", action: "ran" });
+        toast("Couldn't open a terminal there.", "warn");
+    },
     askSignIn: (p) => rpc.call("session.signIn", { id: p.id, watchId: p.watch }),
     stopWatch: (p) => rpc.call("session.stopWatch", { id: p.id, watchId: p.watch }),
     resumeAfterLimit: (p) => rpc.call("session.resumeAfterLimit", { id: p.id }),
@@ -133,6 +138,8 @@ act({
     stash: (p) => stash(p.id),
     unstash: (p) => unstash(p.id, p.i, p.drop),
     history: (p) => history(p.id),
+    /** Text put in the box: an earlier message again. */
+    fill: (p) => boxFor(p.id).setText(p.text),
     async queueEdit(p) {
         const r = await rpc.call("session.dequeue", { id: p.id, queueId: p.queue, edit: p.edit });
         if (!r.removed) return void toast("Already sent", "info");
@@ -195,6 +202,7 @@ act({
     // ---- said to the user
     "toast.do": (p) => runToastChoice(p.id, p.i ?? 0),
     "toast.dismiss": (p) => dismissToast(p.id),
+    say: (p) => void toast(p.text, p.level ?? "info"),
 
     /** One of the machine's own calls, as it is: for what Swift draws from bytes (a terminal, frames, a file). */
     rpc: async (p) => (p.on !== undefined ? (await linkFor(p.on)).call(p.method, p.params) : rpc.call(p.method, p.params ?? {})),

@@ -23,6 +23,8 @@ const phone = {
     socket: socketHeard,
     answer,
     tapped: (id: string) => void tapped(id),
+    /** Woken off the screen, to look. */
+    wake,
     online() {
         online();
         wake();

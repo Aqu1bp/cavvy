@@ -1,191 +1,267 @@
-import PhotosUI
 import SwiftUI
 
+/// A session's views, for as long as its screen is up: itself, its box, and a view for each of its turns.
+@MainActor @Observable final class Talk {
+    let id: String
+    @ObservationIgnored let live: Live
+    @ObservationIgnored let box: Live
+    @ObservationIgnored private var turns: [String: Live] = [:]
+    /// Everything it opened with is here: shown at once, at its end, rather than piling up.
+    var ready = false
+    init(_ id: String) { self.id = id; live = Live("session", ["id": id]); box = Live("box", ["id": id]) }
+    func turn(_ t: String) -> Live {
+        if let l = turns[t] { return l }
+        let l = Live("turn", ["session": id, "turn": t]); turns[t] = l; return l
+    }
+    func keep(_ ids: [String]) { for k in turns.keys where !ids.contains(k) { turns[k] = nil } }
+}
+
+struct SessionScreen: View {
+    let id: String
+    @State private var talk: Talk?
+    @Environment(\.p) private var p
+    var body: some View {
+        ZStack { if let talk { SessionView(t: talk) } else { p.ground.ignoresSafeArea() } }
+            .onAppear { if talk == nil { talk = Talk(id) }; Store.shared.current = id; Store.shared.act("follow", ["id": id]) }
+    }
+}
+
 struct SessionView: View {
-    @Bindable var s: Session
+    var t: Talk
     @Environment(Store.self) private var store
     @Environment(\.p) private var p
+    @Environment(\.nav) private var nav
     @State private var renaming = false
     @State private var name = ""
+    @State private var deleting = false
+    @FocusState private var typing: Bool
+    private var v: J { t.live.v }
+
+    var body: some View {
+        Conversation(t: t, dock: AnyView(dock), pill: next.map { n in AnyView(NextPill(n: n)) })
+            .background { Ground(veil: .reading) }
+            .overlay(alignment: .top) { LinearGradient(stops: [.init(color: p.ground.opacity(0.94), location: 0), .init(color: p.ground.opacity(0.86), location: 0.62), .init(color: p.ground.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom).frame(height: 132).ignoresSafeArea().allowsHitTesting(false) }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) { title }
+                ToolbarItem(placement: .topBarTrailing) { Watch(name: "panels", params: ["id": t.id]) { panels($0) } }
+            }
+            .alert("Rename session", isPresented: $renaming) { TextField("Name", text: $name); Button("Cancel", role: .cancel) {}; Button("Suggest one") { store.act("regenerateTitle", ["id": t.id]) }; Button("Rename") { store.act("rename", ["id": t.id, "text": name]) } }
+            .confirmationDialog("Delete this session?", isPresented: $deleting, titleVisibility: .visible) { Button("Delete", role: .destructive) { nav.path.removeAll(); store.act("delete", ["id": t.id]) } }
+            .sensoryFeedback(.success, trigger: v.busy.bool) { a, b in a && !b && !v.card.exists }
+    }
+    /// Once this one's answered, the next that waits is one tap away.
+    private var next: J? { v.card.exists || typing ? nil : store.needs.first { $0.id.str != t.id } }
+
+    private var title: some View {
+        Menu {
+            Section([v.project.string, v.on.string].compactMap { $0 }.joined(separator: " · ")) {
+                if let b = v.worksIn.string ?? v.branch.string { Button { store.act("copy", ["text": b, "said": "Branch copied"]) } label: { Label(b, systemImage: "arrow.triangle.branch") } }
+                if v.context.pct.exists { Button { store.sheet("context", ["id": t.id]) } label: { Label("\(v.context.pct.int ?? 0)% context", systemImage: "circle.dashed") } }
+            }
+            Button("Rename", systemImage: "pencil") { name = v.title.str; renaming = true }
+            Button(v.pinned.bool ? "Unpin" : "Pin", systemImage: v.pinned.bool ? "pin.slash" : "pin") { store.act("pin", ["id": t.id, "on": !v.pinned.bool]) }
+            Button("Snooze…", systemImage: "moon") { store.sheet("snooze", ["id": t.id]) }
+            Section {
+                Button("Fork", systemImage: "arrow.triangle.branch") { store.act("fork", ["id": t.id]) }
+                Button("Rewind…", systemImage: "arrow.uturn.backward") { store.sheet("rewind", ["id": t.id]) }
+                Button("Compact", systemImage: "arrow.down.right.and.arrow.up.left") { store.act("compact", ["id": t.id]) }
+                Button("Copy as Markdown", systemImage: "square.and.arrow.up") { store.act("export", ["id": t.id]) }
+            }
+            Section {
+                if v.archived.bool { Button("Unarchive", systemImage: "tray.and.arrow.up") { store.act("archive", ["id": t.id, "on": false]) } }
+                else if !v.busy.bool { Button("Archive", systemImage: "archivebox") { nav.path.removeAll(); store.act("archive", ["id": t.id]) } }
+                Button("Delete…", systemImage: "trash", role: .destructive) { deleting = true }
+            }
+        } label: {
+            VStack(spacing: 1) {
+                Text(v.title.string ?? store.row(t.id).title.str).font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1).minimumScaleFactor(0.88)
+                Text(v.problem.string ?? v.project.str).font(.ui(12.5)).foregroundStyle(v.problem.exists ? p.warn : p.fg3).lineLimit(1)
+            }.frame(maxWidth: 236)
+        }.accessibilityHint("Session actions")
+    }
+
+    private func panels(_ x: J) -> some View {
+        Menu {
+            Button("Changes", systemImage: "plus.forwardslash.minus") { store.act("changes.open", ["id": t.id, "scope": "session"]); nav.go(.changes(t.id)) }
+            Button("Files", systemImage: "folder") { nav.go(.files(t.id)) }
+            Button("Search in project", systemImage: "text.magnifyingglass") { nav.go(.search(t.id)) }
+            Section {
+                Button("Terminal", systemImage: "terminal") { nav.go(.terminal(jsonText(["id": t.id]))) }
+                Button { nav.go(.browser(t.id)) } label: { Label("Browser", systemImage: "globe"); if x.browser.unseen.bool { Text("New") } }
+                if x.simulator.offered.bool { Button { nav.go(.simulator(t.id)) } label: { Label("Simulator", systemImage: "iphone"); if x.simulator.unseen.bool { Text("New") } } }
+                Button("Scripts", systemImage: "play") { store.sheet("scripts", ["id": t.id]) }
+            }
+            Section {
+                Button("Side chat", systemImage: "bubble.left.and.bubble.right") { nav.go(.aside(t.id)) }
+                if v.hasWork.bool { Button("Background work", systemImage: "square.stack.3d.up") { nav.go(.work(t.id)) } }
+                Button { store.sheet("mcp", ["id": t.id]) } label: { Label("MCP servers", systemImage: "powerplug"); if let n = v.mcp.on.int { Text(v.mcp.bad.int.map { "\($0) need attention" } ?? "\(n) connected") } }
+                Button("Git", systemImage: "arrow.triangle.pull") { store.sheet("git", ["id": t.id]) }
+            }
+        } label: {
+            Image(systemName: "square.grid.2x2").overlay(alignment: .topTrailing) { if x.browser.unseen.bool || x.simulator.unseen.bool { Circle().fill(p.accent).frame(width: 8, height: 8).offset(x: 4, y: -3) } }
+        }.accessibilityLabel("Panels")
+    }
+
+    private var dock: some View {
+        VStack(spacing: 10) {
+            ToastView()
+            if v.card.exists { RequestCard(session: t.id, c: v.card, compact: typing, picked: t.box.v.picked.strings).transition(.move(edge: .bottom).combined(with: .opacity)).id(v.card.id.str) }
+            else if !typing { Strip(id: t.id, v: v) }
+            if !v.queue.list.isEmpty { UpNext(session: t.id, queue: v.queue.list) }
+            Composer(id: t.id, v: v, box: t.box.v, typing: $typing)
+        }
+    }
+}
+
+private struct NextPill: View {
+    var n: J
+    @Environment(\.p) private var p
+    var body: some View {
+        Button { Store.shared.show(n.id.str) } label: { HStack(spacing: 8) { Circle().fill(p.warn).frame(width: 7, height: 7); Text(n.title.str).font(.ui(15, .medium)).foregroundStyle(p.fg).lineLimit(1); Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3) }.padding(.horizontal, 16).frame(height: 40) }
+            .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .capsule).accessibilityLabel("Next: \(n.title.str) needs you")
+    }
+}
+
+/// The turns, held at their end while they grow until the reader scrolls up, and what's docked under them.
+struct Conversation: View {
+    var t: Talk; var dock: AnyView; var pill: AnyView?
+    @Environment(\.p) private var p
+    @Environment(\.nav) private var nav
     @State private var pos = ScrollPosition(edge: .bottom)
     @State private var low = true
     /// Whether a finger is what's moving it: only that leaves the end.
     @State private var held = false
-    @FocusState private var typing: Bool
+    private var v: J { t.live.v }
+    private var ids: [String] { v.turns.strings }
 
     var body: some View {
-        Group { if s.status == .new { Start(s: s, typing: $typing) } else { talk } }
-            .background { Ground(veil: s.status == .new ? .open : .reading) }
-            .safeAreaBar(edge: .bottom) { dock }
-            .overlay(alignment: .top) { if s.status != .new { LinearGradient(stops: [.init(color: p.ground.opacity(0.94), location: 0), .init(color: p.ground.opacity(0.86), location: 0.62), .init(color: p.ground.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom).frame(height: 132).ignoresSafeArea().allowsHitTesting(false) } }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if s.status != .new { ToolbarItem(placement: .principal) { title } }
-                if !s.files.isEmpty { ToolbarItem(placement: .topBarTrailing) { Button { store.path.append(.changes(s, nil)) } label: { (Text("+\(s.added)").foregroundStyle(p.addFg) + Text(s.removed > 0 ? " −\(s.removed)" : "").foregroundStyle(p.delFg)).font(.code(13, .medium)) }.accessibilityLabel("Review changes, \(s.added) added, \(s.removed) removed") } }
-            }
-            .alert("Rename session", isPresented: $renaming) { TextField("Name", text: $name); Button("Cancel", role: .cancel) {}; Button("Rename") { if !name.isEmpty { s.title = name } } }
-            .onAppear { if s.status == .done { s.status = .idle }; Island.last = s; if s.status == .new { typing = true } }
-            .sensoryFeedback(.success, trigger: s.status) { a, b in a == .working && b == .idle }
-    }
-
-    private var title: some View {
-        Menu {
-            Section("\(s.project) · \(s.machine)") { Label(s.branch, systemImage: "arrow.triangle.branch"); Label("\(s.context)% context", systemImage: "circle.dashed") }
-            Button("Rename", systemImage: "pencil") { name = s.title; renaming = true }
-            Button(s.pinned ? "Unpin" : "Pin", systemImage: "pin") { s.pinned.toggle() }
-            if !s.running { Button("Archive", systemImage: "archivebox") { store.path.removeAll(); store.archive(s) } }
-        } label: {
-            VStack(spacing: 1) {
-                Text(s.title).font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1).minimumScaleFactor(0.88)
-                Text(s.project).font(.ui(12.5)).foregroundStyle(p.fg3).lineLimit(1)
-            }.frame(maxWidth: s.files.isEmpty ? 262 : 214)
-        }.accessibilityHint("Session actions")
-    }
-
-    private var talk: some View {
+        let ready = t.ready || (v.turns.exists && ids.suffix(8).allSatisfy { t.turn($0).v.exists })
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
-                ForEach(s.turns) { t in TurnView(s: s, t: t, last: t.id == s.turns.last?.id) }
-                if let l = s.live { live(l) }
-            }.padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 24)
+                if v.earlier.exists { Button("Show earlier") { Store.shared.act("earlier", ["id": t.id]) }.buttonStyle(.plain).font(.ui(15, .medium)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).frame(height: 44) }
+                ForEach(ids, id: \.self) { id in
+                    Turn(live: t.turn(id), session: t.id, last: id == ids.last)
+                    if v.gap.after.string == id { Button("Show \(v.gap.label.str)") { Store.shared.act("later", ["id": t.id]) }.buttonStyle(.plain).font(.ui(15, .medium)).foregroundStyle(p.accentText).frame(maxWidth: .infinity).frame(height: 44) }
+                }
+            }.padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 24).opacity(ready ? 1 : 0)
+        }
+        .overlay {
+            if let e = v.error.string { VStack(spacing: 14) { Text(e).font(.ui(16)).foregroundStyle(p.fg2).multilineTextAlignment(.center); Button("Try again") { Store.shared.enter(t.id) }.buttonStyle(Press(kind: .quiet, wide: false)) }.padding(40) }
+            else if !ready { Late { Dots(color: p.fg3, size: 5) } }
         }
         .scrollPosition($pos).defaultScrollAnchor(.bottom, for: .initialOffset).defaultScrollAnchor(low ? .bottom : .top, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
         .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.containerSize.height - $0.contentInsets.bottom > $0.contentSize.height - 36 } action: { _, v in if v { low = true } else if held { low = false } else if low { pos.scrollTo(edge: .bottom) } }
         .onScrollPhaseChange { _, ph in held = ph == .interacting || ph == .decelerating }
         .scrollEdgeEffectStyle(.soft, for: .all)
-        .onChange(of: s.turns.count) { withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } }
-        .onChange(of: s.status) { if low { Task { try? await Task.sleep(for: .seconds(0.45)); withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } } } }
-        .onChange(of: s.request?.id) { if low { withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } } }
+        .onChange(of: ids) { was, now in t.keep(now); if now.last != was.last, !was.isEmpty { withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } } }
+        .onChange(of: ready, initial: true) { _, r in if r, !t.ready { t.ready = true; pos.scrollTo(edge: .bottom) } }
+        .onChange(of: v.card.id.str) { if low { withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } } }
+        .onChange(of: low) { _, l in Store.shared.act("readingUp", ["id": t.id, "on": !l]) }
+        .safeAreaBar(edge: .bottom) {
+            VStack(spacing: 10) {
+                if !low {
+                    Button { low = true; withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } } label: { Image(systemName: "arrow.down").font(.system(size: 15, weight: .semibold)).foregroundStyle(p.fg).frame(width: 40, height: 40) }
+                        .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .circle).transition(.scale(0.6).combined(with: .opacity)).accessibilityLabel("Latest")
+                } else if let pill { pill.transition(.move(edge: .bottom).combined(with: .opacity)) }
+                dock
+            }.padding(.horizontal, 12).padding(.bottom, 4).background { Fade() }.animation(.smooth(duration: 0.3), value: low).animation(.smooth(duration: 0.35), value: v.card.id.str)
+        }
+        .environment(\.session, t.id)
+        .environment(\.openURL, OpenURLAction { u in
+            if u.scheme == "cavvy-file", let q = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems { nav.go(.file(t.id, q.first { $0.name == "p" }?.value ?? "", q.first { $0.name == "l" }?.value.flatMap(Int.init))) }
+            else { Store.shared.act("open", ["url": u.absoluteString]) }
+            return .handled
+        })
     }
+    /// Reads its own view, so a word streamed into one turn redraws that turn alone.
+    private struct Turn: View { var live: Live; var session: String; var last: Bool; var body: some View { if live.v.exists, !live.v.gone.bool { TurnView(session: session, v: live.v, last: last) } } }
+}
+/// Shown only once it has taken a moment: what's quick never flashes a wait.
+struct Late<C: View>: View {
+    @ViewBuilder var content: C
+    @State private var on = false
+    var body: some View { ZStack { if on { content } }.task { try? await Task.sleep(for: .seconds(0.35)); withAnimation { on = true } } }
+}
 
-    private func live(_ l: Live) -> some View {
-        HStack(spacing: 10) {
-            if s.status == .working { Dots(color: p.working, size: 4) }
-            Rolling(value: l) { if s.status == .needs { Text(l.label).font(.ui(15.5)).foregroundStyle(p.warn) } else { LiveWords(l: l, size: 15.5) } }
-            Spacer(minLength: 0)
-            Text(l.since, style: .timer).font(.ui(14)).monospacedDigit().foregroundStyle(p.fg3).multilineTextAlignment(.trailing).frame(width: 52, alignment: .trailing)
-        }.frame(height: 24).clipped()
+/// What goes on beside the conversation, each a pill that opens it.
+private struct Strip: View {
+    var id: String; var v: J
+    @Environment(\.p) private var p
+    @Environment(\.nav) private var nav
+    private var store: Store { .shared }
+    var body: some View {
+        let s = v.steps, a = v.work.agents.int ?? 0, c = v.work.commands.int ?? 0
+        if s.exists || a + c > 0 || v.goal.bool || v.schedules.exists || !v.watches.list.isEmpty || v.context.tone.exists || !v.secrets.list.isEmpty {
+            ScrollView(.horizontal) { HStack(spacing: 8) {
+                if s.exists { pill { store.sheet("steps", ["id": id]) } label: { StepRing(done: s.done.double ?? 0, of: s.total.double ?? 1); Text(s.now.string ?? "\(s.done.int ?? 0) of \(s.total.int ?? 0) steps").lineLimit(1).frame(maxWidth: 210) } }
+                if a + c > 0 { pill { nav.go(.work(id)) } label: { Dots(color: p.working, size: 3.2); Text(a > 0 ? "\(a) sub-agent\(a == 1 ? "" : "s")\(c > 0 ? ", \(c) command\(c == 1 ? "" : "s")" : "")" : "\(c) command\(c == 1 ? "" : "s")") } }
+                if v.goal.bool { pill { store.sheet("goal", ["id": id]) } label: { Image(systemName: "target"); Text("Goal") } }
+                if let n = v.schedules.int { pill { store.sheet("schedules", ["id": id]) } label: { Image(systemName: "clock"); Text(n == 1 ? "1 scheduled" : "\(n) scheduled") } }
+                ForEach(v.watches.list, id: \.id.str) { w in
+                    Menu { if let u = w.url.string { Button("Open", systemImage: "arrow.up.right") { store.act("open", ["url": u]) } }; if w.kind.str == "sign-in" { Button("Sign in", systemImage: "person.badge.key") { store.act("askSignIn", ["id": id, "watch": w.id.str]) } }; Button("Stop watching", systemImage: "xmark", role: .destructive) { store.act("stopWatch", ["id": id, "watch": w.id.str]) } }
+                        label: { face { Image(systemName: w.kind.str == "sign-in" ? "person.badge.key" : "arrow.triangle.pull"); Text(w.label.str).lineLimit(1); if let d = w.detail.string { Text(d).foregroundStyle(p.fg3).lineLimit(1) } } }.glassEffect(.regular.interactive(), in: .capsule)
+                }
+                if let t = v.context.tone.string { pill { store.sheet("context", ["id": id]) } label: { Image(systemName: "circle.dashed").foregroundStyle(t == "danger" ? p.danger : p.warn); Text("\(v.context.pct.int ?? 0)% context") } }
+                ForEach(v.secrets.strings, id: \.self) { n in Menu { Button("Forget it", systemImage: "trash", role: .destructive) { store.act("forgetSecret", ["id": id, "name": n]) } } label: { face { Image(systemName: "key"); Text(n).font(.code(13)) } }.glassEffect(.regular.interactive(), in: .capsule) }
+            }.padding(.horizontal, 4) }.scrollIndicators(.hidden).scrollClipDisabled().scrollBounceBehavior(.basedOnSize, axes: .horizontal).transition(.opacity)
+        }
     }
-
-    private var dock: some View {
-        VStack(spacing: 10) {
-            if !low, s.status != .new {
-                Button { withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } } label: { Image(systemName: "arrow.down").font(.system(size: 15, weight: .semibold)).foregroundStyle(p.fg).frame(width: 40, height: 40) }
-                    .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .circle).transition(.scale(0.6).combined(with: .opacity)).accessibilityLabel("Latest")
-            } else if let n = next {
-                Button { typing = false; withAnimation(.smooth) { store.path = [.session(n)] } } label: { HStack(spacing: 8) { Circle().fill(p.warn).frame(width: 7, height: 7); Text(n.title).font(.ui(15, .medium)).foregroundStyle(p.fg).lineLimit(1); Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3) }.padding(.horizontal, 16).frame(height: 40) }
-                    .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .capsule).transition(.move(edge: .bottom).combined(with: .opacity)).accessibilityLabel("Next: \(n.title) needs you")
-            }
-            ToastView()
-            if let r = s.request { RequestCard(s: s, r: r, compact: typing).transition(.move(edge: .bottom).combined(with: .opacity)).id(r.id) }
-            if !s.queue.isEmpty { UpNext(s: s) }
-            Composer(s: s, typing: $typing)
-        }.padding(.horizontal, 12).padding(.bottom, 4).background { if s.status != .new { Fade() } }.animation(.smooth(duration: 0.3), value: low).animation(.smooth(duration: 0.35), value: next?.id)
-    }
-    /// Once this one's answered, the next that waits is one tap away.
-    private var next: Session? { s.request == nil && s.status != .new && !typing ? store.needs.first { $0 != s } : nil }
+    private func face<C: View>(@ViewBuilder _ c: () -> C) -> some View { HStack(spacing: 7, content: c).font(.ui(14, .medium)).foregroundStyle(p.fg2).padding(.horizontal, 14).frame(height: 36).contentShape(.capsule) }
+    private func pill<C: View>(_ f: @escaping () -> Void, @ViewBuilder label: () -> C) -> some View { Button(action: f) { face(label) }.buttonStyle(.plain).glassEffect(.regular.interactive(), in: .capsule) }
+}
+struct StepRing: View {
+    var done: Double; var of: Double
+    @Environment(\.p) private var p
+    var body: some View { ZStack { Circle().stroke(p.line, lineWidth: 2.5); Circle().trim(from: 0, to: of > 0 ? done / of : 0).stroke(p.ok, style: .init(lineWidth: 2.5, lineCap: .round)).rotationEffect(.degrees(-90)) }.frame(width: 14, height: 14).animation(.smooth, value: done) }
 }
 
 /// A new session: where the work happens, said as a sentence.
-struct Start: View {
-    @Bindable var s: Session
-    @FocusState.Binding var typing: Bool
+struct StartScreen: View {
     @Environment(Store.self) private var store
     @Environment(\.p) private var p
-    private let projects = ["acme-platform", "acme-api", "storefront", "field-app", "infra"]
+    @FocusState private var typing: Bool
+    @State private var home: Live?
+    @State private var box: Live?
     var body: some View {
+        let v = home?.v ?? J()
         VStack(alignment: .leading, spacing: 20) {
             Spacer(minLength: 0)
             Text("What should we\nwork on?").font(.ui(34, .semibold)).tracking(-0.9).foregroundStyle(p.fg).minimumScaleFactor(0.6).fixedSize(horizontal: false, vertical: true)
-            VStack(alignment: .leading, spacing: 2) {
-                pick("in", s.project) { Picker("Project", selection: $s.project) { ForEach(projects, id: \.self) { Text($0) } } }
-                pick("on", s.machine) { Picker("Machine", selection: $s.machine) { ForEach(store.machines.filter(\.up)) { Label($0.name, systemImage: $0.icon).tag($0.name) } } }
-                pick("in", s.branch.isEmpty ? "its own worktree" : "the main folder") { Picker("Where", selection: $s.branch) { Label("Its own worktree", systemImage: "arrow.triangle.branch").tag(""); Label("The main folder", systemImage: "folder").tag("main") } }
+            if v.exists {
+                VStack(alignment: .leading, spacing: 2) {
+                    pick("on", v.name.string ?? "a machine") { ForEach(v.machines.list, id: \.key.str) { m in Button { store.act("homeOn", ["machine": m["key"].str]) } label: { Label { Text(m.name.str); if let n = m.note.string { Text(n) } } icon: { Image(systemName: m["key"].str == v.on.str ? "checkmark" : m.kind.str == "mac" ? "laptopcomputer" : "server.rack") } }.disabled(!m.up.bool) } }
+                    if v.on.exists {
+                        pick("in", v.project.string ?? "a folder") {
+                            ForEach(v.projects.list.prefix(20), id: \.path.str) { x in Button { store.act("project", ["path": x.path.str]) } label: { Label { Text(x.name.str); Text(x.folder.str) } icon: { Image(systemName: x.on.bool ? "checkmark" : "folder") } } }
+                            Button("Another folder…", systemImage: "folder.badge.plus") { store.act("pickProject") }
+                        }
+                        if v.git.bool { Button { store.sheet("worktrees") } label: { line("in", v.own.bool ? "its own worktree" : v.branch.string.map { "the folder, on \($0)" } ?? "the folder") }.buttonStyle(.plain) }
+                    }
+                }
+                if let e = v.error.string { Text(e).font(.ui(15)).foregroundStyle(p.danger) }
+                if v.trust.exists { VStack(alignment: .leading, spacing: 10) { Text(v.trust.files.exists ? "Its configuration can run commands without asking: \(v.trust.files.strings.joined(separator: ", "))" : "Do you trust the files in this folder?").font(.ui(15)).foregroundStyle(p.fg2); HStack(spacing: 8) { Button("Trust this folder") { store.act("trustHome", ["yes": true]) }.buttonStyle(Press(kind: .ink, height: 42, wide: false)); Button("Ignore it") { store.act("trustHome", ["yes": false]) }.buttonStyle(Press(kind: .quiet, height: 42, wide: false)) } } }
+                if !v.connect.list.isEmpty { VStack(alignment: .leading, spacing: 8) { Text("Sign in to a plan to start.").font(.ui(15)).foregroundStyle(p.fg2); ForEach(v.connect.list, id: \.id.str) { c in Button { store.sheet("provider", ["key": v.on.str, "id": c.id.str]) } label: { HStack { AgentMark(agent: c.id.str, size: 17); Text(c.plan.string ?? c.name.str) } }.buttonStyle(Press(kind: .quiet, height: 44, wide: false)) } } }
             }
             Spacer(minLength: 0); Spacer(minLength: 0)
         }.padding(.horizontal, 24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).contentShape(.rect).onTapGesture { typing = false }
+            .background { Ground(veil: .open) }
+            .safeAreaBar(edge: .bottom) { VStack(spacing: 10) { ToastView(); Composer(v: v, box: box?.v ?? J(), typing: $typing, open: true) }.padding(.horizontal, 12).padding(.bottom, 4) }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Menu { Button("Continue from a terminal…", systemImage: "terminal") { store.sheet("cli-sessions") }; Button("Terminal", systemImage: "apple.terminal") { go(.terminal(jsonText(["on": v.on.str, "cwd": v.cwd.str]))) }; Button("Files", systemImage: "folder") { go(.files(nil)) }; Button("Scripts", systemImage: "play") { store.sheet("scripts") }; Button("Git", systemImage: "arrow.triangle.pull") { store.sheet("git", ["cwd": v.cwd.str]) } } label: { Image(systemName: "ellipsis") }.disabled(!v.cwd.exists).accessibilityLabel("This folder") } }
+            .onAppear { if home == nil { home = Live("home"); box = Live("box"); typing = true } }
+            .task { await begin() }
+            .onChange(of: v.on.string) { _, on in if let on { UserDefaults.standard.set(on, forKey: "on") } }
     }
-    private func pick<C: View>(_ w: String, _ v: String, @ViewBuilder _ c: () -> C) -> some View {
-        Menu(content: c) { HStack(spacing: 7) { Text(w).foregroundStyle(p.fg3).fixedSize().frame(minWidth: 26, alignment: .leading); Text(v).foregroundStyle(p.fg).contentTransition(.opacity); Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(p.fg3) }.font(.ui(19)).frame(height: 40).contentShape(.rect) }
+    @Environment(\.nav) private var nav
+    private func go(_ r: Route) { nav.go(r) }
+    /// On the machine the list was showing, else the last one used, else the first that's there.
+    private func begin() async {
+        let up = store.machines.filter { $0.up.bool }, last = UserDefaults.standard.string(forKey: "on")
+        guard let m = up.first(where: { $0["key"].str == store.machine }) ?? up.first(where: { $0["key"].str == last }) ?? up.first else { return }
+        await store.run("homeOn", ["machine": m["key"].str])
     }
+    private func line(_ w: String, _ v: String) -> some View { HStack(spacing: 7) { Text(w).foregroundStyle(p.fg3).fixedSize().frame(minWidth: 26, alignment: .leading); Text(v).foregroundStyle(p.fg).lineLimit(1).truncationMode(.middle).contentTransition(.opacity); Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(p.fg3) }.font(.ui(19)).frame(height: 40).contentShape(.rect) }
+    private func pick<C: View>(_ w: String, _ v: String, @ViewBuilder _ c: () -> C) -> some View { Menu(content: c) { line(w, v) } }
 }
-
-struct UpNext: View {
-    @Bindable var s: Session
-    @Environment(\.p) private var p
-    var body: some View {
-        Card { VStack(alignment: .leading, spacing: 0) {
-            Text("Up next").font(.ui(13)).foregroundStyle(p.fg3).padding(.horizontal, 16).padding(.top, 10)
-            ForEach(s.queue) { q in HStack(spacing: 4) { Text(q.text).font(.ui(15)).foregroundStyle(p.fg).lineLimit(1); Spacer()
-                if s.running { Button("Steer") { withAnimation { s.queue.removeAll { $0 == q } }; Engine.steer(q.text, s) }.font(.ui(14, .medium)).foregroundStyle(p.accentText).frame(height: 44).padding(.horizontal, 8) }
-                Button { withAnimation(.snappy) { s.queue.removeAll { $0 == q } } } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg3).frame(width: 36, height: 44) }.accessibilityLabel("Remove")
-            }.padding(.leading, 16).padding(.trailing, 6) }
-        } }.buttonStyle(.plain).transition(.move(edge: .bottom).combined(with: .opacity))
-    }
-}
-
-struct Composer: View {
-    @Bindable var s: Session
-    @FocusState.Binding var typing: Bool
-    @Environment(\.p) private var p
-    @State private var text = ""
-    @State private var photos: [PhotosPickerItem] = []
-    @State private var images: [UIImage] = []
-    @State private var picking = false
-    private var open: Bool { typing || s.status == .new || !text.isEmpty || !images.isEmpty }
-    private var ready: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty || !s.comments.isEmpty }
-    private var hint: String { s.request != nil ? "Tell it what to do instead" : s.running ? "Add to this" : s.status == .new ? "Describe the work" : "Reply" }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if !images.isEmpty || !s.comments.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) {
-                    ForEach(Array(images.enumerated()), id: \.offset) { i, im in Image(uiImage: im).resizable().scaledToFill().frame(width: 58, height: 58).clipShape(.rect(cornerRadius: 12, style: .continuous)).overlay(alignment: .topTrailing) { Button { withAnimation { _ = images.remove(at: i) } } label: { Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette).foregroundStyle(p.inkFg, p.ink).font(.system(size: 18)).padding(3) }.accessibilityLabel("Remove photo") } }
-                    if !s.comments.isEmpty { HStack(spacing: 8) { Image(systemName: "text.bubble").font(.system(size: 13)); Text(s.comments.count == 1 ? "1 comment" : "\(s.comments.count) comments").font(.ui(14.5, .medium)); Button { withAnimation { s.comments = [] } } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3) }.accessibilityLabel("Remove comments") }.foregroundStyle(p.fg).padding(.horizontal, 13).frame(height: 36).background(p.fill, in: .capsule) }
-                }.padding(.horizontal, 14).padding(.top, 12) }
-            }
-            HStack(alignment: .center, spacing: 4) {
-                if !open { plus }
-                TextField(hint, text: $text, prompt: Text(hint).foregroundStyle(p.fg3), axis: .vertical).font(.ui(17)).foregroundStyle(p.fg).lineLimit(1...7).focused($typing).tint(p.accent)
-                    .padding(.leading, open ? 18 : 2).padding(.vertical, 14)
-                if !open { send }
-            }.padding(.trailing, open ? 16 : 7).padding(.leading, open ? 0 : 5)
-            if open {
-                HStack(spacing: 2) {
-                    plus
-                    Button { picking = true } label: { HStack(spacing: 6) { AgentMark(agent: s.model.agent, size: 15); Text(s.model.name).foregroundStyle(p.fg) }.chip() }
-                    Menu { Picker("Mode", selection: $s.mode) { ForEach(Mode.allCases, id: \.self) { m in Label { Text(m.rawValue); Text(m.hint) } icon: { Image(systemName: m.icon) }.tag(m) } } } label: { Text(s.mode.rawValue).foregroundStyle(s.mode == .bypass ? p.danger : s.mode == .plan ? p.accentText : p.fg2).chip() }
-                    Spacer(minLength: 0)
-                    send
-                }.padding(.leading, 5).padding(.trailing, 7).padding(.bottom, 7).transition(.opacity)
-            }
-        }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 27, style: .continuous))
-        .animation(.smooth(duration: 0.28), value: open)
-        .sheet(isPresented: $picking) { ModelSheet(s: s).environment(\.p, p) }
-        .onChange(of: photos) { _, items in Task { for i in items { if let d = try? await i.loadTransferable(type: Data.self), let im = UIImage(data: d) { withAnimation { images.append(im) } } }; if !items.isEmpty { photos = [] } } }
-        .onChange(of: s.mode) { _, m in if m == .bypass || m == .auto, s.request?.allows == true { Engine.answer(s, .allow) } }
-    }
-    private var plus: some View { PhotosPicker(selection: $photos, maxSelectionCount: 4, matching: .images) { Image(systemName: "plus").font(.system(size: 18, weight: .medium)).foregroundStyle(p.fg2).frame(width: 42, height: 42).contentShape(.circle) }.accessibilityLabel("Add photos") }
-
-    @ViewBuilder private var send: some View {
-        if s.running, s.request == nil, ready {
-            Button("Queue") { let t = take(); withAnimation(.smooth) { s.queue.append(.init(text: t.0)) } }.font(.ui(15.5, .medium)).foregroundStyle(p.fg2).padding(.horizontal, 10).frame(height: 42)
-            Button { Engine.steer(take().0, s) } label: { Text("Steer").font(.ui(15.5, .medium)).foregroundStyle(p.inkFg).padding(.horizontal, 17).frame(height: 40).background(p.ink, in: .capsule) }
-        } else if s.running, !ready {
-            Button { Engine.stop(s) } label: { RoundedRectangle(cornerRadius: 3.5).fill(p.fg).frame(width: 13, height: 13).frame(width: 40, height: 40).background(p.fill, in: .circle) }.accessibilityLabel("Stop").sensoryFeedback(.impact, trigger: s.status == .stopped)
-        } else {
-            Button { let t = take(); typing = false
-                if s.request != nil { Engine.answer(s, .instead(t.0)) } else { Engine.send(t.0, images: t.1, to: s); Island.last = s }
-            } label: { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).foregroundStyle(ready ? p.inkFg : p.fg3).frame(width: 40, height: 40).background(ready ? p.ink : p.fill, in: .circle) }.disabled(!ready).accessibilityLabel("Send")
-        }
-    }
-    private func take() -> (String, [UIImage]) {
-        var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        for c in s.comments { t += "\(t.isEmpty ? "" : "\n\n")\(c.path):\(c.line)\n\(c.text)" }
-        let i = images; text = ""; images = []; s.comments = []; return (t, i)
-    }
-}
-private extension View { func chip() -> some View { font(.ui(15, .medium)).lineLimit(1).padding(.horizontal, 9).frame(height: 42).contentShape(.rect) } }

@@ -241,8 +241,9 @@ let notifyAllowed: boolean | undefined;
  * A desktop notification. `tag` names what it's about: a browser replaces an earlier one with the same tag
  * rather than adding another. The desktop app passes it on as the notification's id and thread, which only
  * Linux uses (tauri-plugin-notification 2.7 ignores both on macOS and Windows): callers gather bursts instead.
+ * `session`: whose it is, for the phone, whose notifications outlive the app.
  */
-export async function notify(title: string, body: string, onClick?: () => void, opts: { tag?: string } = {}) {
+export async function notify(title: string, body: string, onClick?: () => void, opts: { tag?: string; session?: string } = {}) {
     if (isTauri) {
         try {
             const n = await import("@tauri-apps/plugin-notification");

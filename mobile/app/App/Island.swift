@@ -1,25 +1,28 @@
 import ActivityKit
 import UIKit
 
-/// The one session worth showing outside the app: what waits on you first, else what's working.
+/// The one session worth showing outside the app, as the core picks it (its `outside` view).
 @MainActor enum Island {
-    static var activity: Activity<CavvyActivity>?
-    /// The session last worked with here: the one you'd want to follow when you leave.
-    static var last: Session?
+    private static var activity: Activity<CavvyActivity>?
     /// The last run's are gone, so a new one can start.
-    static var swept = false
-    static func sync(ended: Bool = false) {
+    private static var swept = false
+    private static var ending: Task<Void, Never>?
+    static func sync() {
         let st = Store.shared
-        guard swept else { return }
-        guard st.island, ActivityAuthorizationInfo().areActivitiesEnabled else { end(); return }
-        let needs = st.sessions.filter { $0.status == .needs }, working = st.sessions.filter { $0.status == .working }
-        guard let s = (last.flatMap { l in l.running ? l : nil }) ?? needs.first ?? working.first ?? last else { return end() }
-        var state = CavvyActivity.ContentState(session: s.id.uuidString, title: s.title, project: "\(s.project) · \(s.machine)", line: s.live?.label ?? "Finished", detail: s.live?.detail ?? "", asks: s.status == .needs, allows: s.request?.allows ?? false, done: !s.running, since: s.turns.last?.started ?? .now, others: max(0, needs.count + working.count - 1))
-        if let r = s.request { state.line = r.line; state.detail = "" }
-        let c = ActivityContent(state: state, staleDate: nil)
-        if let a = activity, a.activityState == .active { Task { await a.update(c) } }
-        else if UIApplication.shared.applicationState == .active { activity = try? Activity.request(attributes: .init(), content: c) }
+        guard let v = st.outside?.v else { return }
+        if !swept { swept = true; activity = Activity<CavvyActivity>.activities.first; for a in Activity<CavvyActivity>.activities.dropFirst() { Task { await a.end(nil, dismissalPolicy: .immediate) } } }
+        guard st.island, ActivityAuthorizationInfo().areActivitiesEnabled else { return end() }
+        let live = ["needs", "working"].contains(v.status.str)
+        // Nothing is said of the list until it has come.
+        guard v.id.exists else { if st.sessions.v.loaded.bool { end() }; return }
+        guard live || activity != nil else { return }
+        let asks = v.status.str == "needs"
+        let state = CavvyActivity.ContentState(session: v.id.str, title: v.title.str, project: [v.project.string, v.on.string].compactMap { $0 }.joined(separator: " · "), line: v.off.string ?? v.line.str, detail: v.detail.str, asks: asks, ask: v.it.str, done: !live, since: v.since.date ?? .now, others: v.others.int ?? 0)
+        // What the phone last heard isn't news for long once it can't hear more.
+        let c = ActivityContent(state: state, staleDate: live ? .now + 600 : nil)
+        ending?.cancel()
+        if let a = activity, a.activityState == .active || a.activityState == .stale { Task { await a.update(c) }; if !live { ending = Task { try? await Task.sleep(for: .seconds(8)); if !Task.isCancelled { activity = nil; await a.end(c, dismissalPolicy: .after(.now + 900)) } } } }
+        else if live, UIApplication.shared.applicationState == .active { activity = try? Activity.request(attributes: .init(), content: c) }
     }
-    static func end() { let a = activity; activity = nil; Task { await a?.end(nil, dismissalPolicy: .immediate) } }
-    static func sweep() async { for a in Activity<CavvyActivity>.activities { await a.end(nil, dismissalPolicy: .immediate) } }
+    private static func end() { let a = activity; activity = nil; Task { await a?.end(nil, dismissalPolicy: .immediate) } }
 }

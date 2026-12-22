@@ -1,0 +1,360 @@
+import ImageIO
+import SwiftUI
+
+/// A machine's pictures of a page or a simulator, and what a finger does to them, on a socket of their own.
+@MainActor final class Pictures: NSObject {
+    let session: String
+    private(set) var size = CGSize.zero
+    var drew: (CGImage, CGSize) -> Void = { _, _ in }
+    /// The socket's open: what to ask for is asked again.
+    var opened: () -> Void = {}
+    private var socket: URLSessionWebSocketTask?
+    private var n = 0
+    private var on = false
+    private var waiting: (Data, CGSize)?
+    private var decoding = false
+    private static let web = URLSession(configuration: { let c = URLSessionConfiguration.ephemeral; c.connectionProxyDictionary = [:]; return c }())
+    private nonisolated static let work = DispatchQueue(label: "cavvy.pictures", qos: .userInteractive)
+    init(session: String) { self.session = session }
+
+    func start() { if !on { on = true; Task { await open() } } }
+    func stop() { on = false; socket?.cancel(with: .goingAway, reason: nil); socket = nil; waiting = nil }
+    private func open() async {
+        guard on, socket == nil else { return }
+        guard let r = try? await Store.engine.call("stream", ["id": session]), let u = URL(string: r.url.str) else { return again() }
+        guard on, socket == nil else { return }
+        let t = Self.web.webSocketTask(with: u, protocols: r.protocols.strings)
+        t.maximumMessageSize = 32 << 20
+        socket = t; t.resume()
+        opened(); listen(t)
+    }
+    private func again() { Task { try? await Task.sleep(for: .seconds(1)); await open() } }
+    private func listen(_ t: URLSessionWebSocketTask) {
+        Task {
+            while on, t === socket {
+                guard let m = try? await t.receive() else { if t === socket { socket = nil; again() }; return }
+                if case .data(let d) = m { frame(d) }
+            }
+        }
+    }
+    func say(_ method: String, _ p: [String: Any]) { send(["method": method, "params": p.merging(["id": session]) { a, _ in a }]) }
+    func call(_ method: String, _ p: [String: Any] = [:]) { n += 1; send(["id": n, "method": method, "params": p.merging(["id": session]) { a, _ in a }]) }
+    private func send(_ m: [String: Any]) { socket?.send(.string(jsonText(m))) { _ in } }
+
+    /// Its header's length, its header, its picture. Each is said to have come; only the latest is drawn.
+    private func frame(_ d: Data) {
+        guard d.count > 4 else { return }
+        let n = d.prefix(4).reduce(0) { $0 << 8 | Int($1) }
+        guard n > 0, n < 65_536, d.count > 4 + n, let h = try? JSONSerialization.jsonObject(with: d.subdata(in: 4..<(4 + n))) as? [String: Any], let f = h["frameId"] as? String else { return }
+        say((h["simulator"] as? Bool) == true ? "simulator.ack" : "browser.ack", ["frameId": f])
+        waiting = (d.subdata(in: (4 + n)..<d.count), CGSize(width: (h["width"] as? Double) ?? 0, height: (h["height"] as? Double) ?? 0))
+        decode()
+    }
+    private func decode() {
+        guard !decoding, let (d, s) = waiting else { return }
+        waiting = nil; decoding = true
+        Self.work.async {
+            let im = CGImageSourceCreateWithData(d as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) }
+            DispatchQueue.main.async { [self] in decoding = false; if let im, on { size = s; drew(im, s) }; decode() }
+        }
+    }
+}
+
+/// The picture, as large as fits, and the hand on it.
+final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDelegate {
+    enum Kind { case page, device }
+    let kind: Kind; let pictures: Pictures
+    private let picture = CALayer()
+    /// The page's size in its own points, or the device's in pixels.
+    private var shown = CGSize.zero
+    private var at = CGRect.zero
+    var tab: Int?
+    var wide = false { didSet { if wide != oldValue { zoom = 1; shift = .zero; watch() } } }
+    var corner: CGFloat = 0
+    var typing: (Bool) -> Void = { _ in }
+    var first: () -> Void = {}
+    private var zoom: CGFloat = 1, shift = CGPoint.zero
+    private var asked = CGSize.zero
+    private var due: DispatchWorkItem?
+    private var coast: CADisplayLink?, speed = CGPoint.zero, coastAt = CGPoint.zero
+
+    init(kind: Kind, pictures: Pictures) {
+        self.kind = kind; self.pictures = pictures
+        super.init(frame: .zero)
+        layer.addSublayer(picture); picture.contentsGravity = .resize; picture.masksToBounds = true; clipsToBounds = true
+        picture.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "transform": NSNull(), "cornerRadius": NSNull()]
+        pictures.drew = { [weak self] im, s in guard let self else { return }; let new = shown == .zero; picture.contents = im; if s != shown { shown = s; setNeedsLayout() }; if new { first() } }
+        pictures.opened = { [weak self] in self?.asked = .zero; self?.watch() }
+        isAccessibilityElement = true; accessibilityTraits = .allowsDirectInteraction
+        accessibilityLabel = kind == .page ? "Page" : "Simulator screen"
+        guard kind == .page else { return }
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped)), pan = UIPanGestureRecognizer(target: self, action: #selector(panned)), hold = UILongPressGestureRecognizer(target: self, action: #selector(pressed)), pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched)), two = UIPanGestureRecognizer(target: self, action: #selector(moved))
+        pan.maximumNumberOfTouches = 1; two.minimumNumberOfTouches = 2; two.delegate = self; pinch.delegate = self; hold.minimumPressDuration = 0.35
+        [tap, pan, hold, pinch, two].forEach(addGestureRecognizer)
+    }
+    required init?(coder _: NSCoder) { nil }
+    func gestureRecognizer(_ a: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith b: UIGestureRecognizer) -> Bool { a.numberOfTouches > 1 && b.numberOfTouches > 1 }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if shown.width > 0, shown.height > 0 {
+            let k = min(bounds.width / shown.width, bounds.height / shown.height)
+            let w = shown.width * k * zoom, h = shown.height * k * zoom
+            shift.x = min(max(shift.x, min(0, bounds.width - w)), 0); shift.y = min(max(shift.y, min(0, bounds.height - h)), 0)
+            at = CGRect(x: w <= bounds.width ? (bounds.width - w) / 2 : shift.x, y: h <= bounds.height ? (kind == .page ? 0 : (bounds.height - h) / 2) : shift.y, width: w, height: h)
+            picture.frame = at; picture.cornerRadius = at.width * corner
+        }
+        // After a drag of the keyboard or a turn has settled.
+        if bounds.size != asked { due?.cancel(); let d = DispatchWorkItem { [weak self] in self?.watch() }; due = d; DispatchQueue.main.asyncAfter(deadline: .now() + (asked == .zero ? 0 : 0.25), execute: d) }
+    }
+    /// Asks for pictures of what's drawn here, no larger than it's drawn.
+    func watch() {
+        guard bounds.width > 40, bounds.height > 40 else { return }
+        asked = bounds.size
+        let px = min(traitCollection.displayScale, 2.5)
+        if kind == .device { pictures.call("simulator.watch", ["side": Int(max(bounds.width, bounds.height) * px)]) }
+        else if wide { let k = 1280 / bounds.width; pictures.call("browser.watch", ["width": 1280, "height": Int(bounds.height * k), "scale": min(2, 2 * traitCollection.displayScale / k)]) }
+        else { pictures.call("browser.watch", ["width": Int(bounds.width), "height": Int(bounds.height), "scale": px]) }
+    }
+    func clear() { picture.contents = nil; shown = .zero }
+
+    // MARK: A page's: a tap clicks, a finger scrolls, one held drags, two look closer.
+
+    private func point(_ p: CGPoint) -> [String: Any]? {
+        guard at.width > 0 else { return nil }
+        let x = (p.x - at.minX) / at.width * shown.width, y = (p.y - at.minY) / at.height * shown.height
+        return x >= 0 && y >= 0 && x <= shown.width && y <= shown.height ? ["x": Double(x), "y": Double(y)] : nil
+    }
+    private func input(_ i: [String: Any]) { pictures.say(kind == .page ? "browser.input" : "simulator.input", (tab.map { ["tab": $0, "input": i] } ?? ["input": i])) }
+    private func mouse(_ t: String, _ p: [String: Any], down: Bool) { input(p.merging(["kind": "mouse", "type": t, "buttons": down ? 1 : 0, "clickCount": 1].merging(t == "move" ? [:] : ["button": "left"]) { a, _ in a }) { a, _ in a }) }
+    @objc private func tapped(_ g: UITapGestureRecognizer) {
+        stopCoast()
+        guard let p = point(g.location(in: self)) else { return }
+        mouse("move", p, down: false); mouse("down", p, down: true); mouse("up", p, down: false)
+    }
+    @objc private func pressed(_ g: UILongPressGestureRecognizer) {
+        guard let p = point(g.location(in: self)) else { return }
+        switch g.state {
+        case .began: UIImpactFeedbackGenerator(style: .medium).impactOccurred(); mouse("move", p, down: false); mouse("down", p, down: true)
+        case .changed: mouse("move", p, down: true)
+        case .ended, .cancelled, .failed: mouse("up", p, down: false)
+        default: break
+        }
+    }
+    private func wheel(_ d: CGPoint, _ p: CGPoint) {
+        guard let q = point(p), at.width > 0 else { return }
+        let k = shown.width / at.width
+        input(q.merging(["kind": "wheel", "deltaX": Double(-d.x * k), "deltaY": Double(-d.y * k)]) { a, _ in a })
+    }
+    @objc private func panned(_ g: UIPanGestureRecognizer) {
+        let p = g.location(in: self)
+        switch g.state {
+        case .began, .changed:
+            if g.state == .began { stopCoast(); coastAt = p }
+            wheel(g.translation(in: self), coastAt); g.setTranslation(.zero, in: self)
+        case .ended:
+            speed = g.velocity(in: self)
+            if hypot(speed.x, speed.y) > 120 { let l = CADisplayLink(target: self, selector: #selector(coasting)); l.preferredFrameRateRange = .init(minimum: 30, maximum: 60); l.add(to: .main, forMode: .common); coast = l }
+        default: break
+        }
+    }
+    @objc private func coasting(_ l: CADisplayLink) {
+        let dt = CGFloat(l.targetTimestamp - l.timestamp)
+        wheel(.init(x: speed.x * dt, y: speed.y * dt), coastAt)
+        let k = pow(0.998, dt * 1000); speed.x *= k; speed.y *= k
+        if hypot(speed.x, speed.y) < 24 { stopCoast() }
+    }
+    private func stopCoast() { coast?.invalidate(); coast = nil }
+    @objc private func pinched(_ g: UIPinchGestureRecognizer) {
+        let c = g.location(in: self), was = zoom
+        zoom = min(5, max(1, zoom * g.scale)); g.scale = 1
+        shift.x = c.x - (c.x - at.minX) * zoom / was; shift.y = c.y - (c.y - at.minY) * zoom / was
+        setNeedsLayout()
+    }
+    @objc private func moved(_ g: UIPanGestureRecognizer) { let t = g.translation(in: self); g.setTranslation(.zero, in: self); shift.x += t.x; shift.y += t.y; setNeedsLayout() }
+
+    // MARK: A device's: the finger is the finger.
+
+    private var finger: UITouch?
+    private func touch(_ phase: String, _ t: UITouch) {
+        guard at.width > 0 else { return }
+        let p = t.location(in: self)
+        input(["kind": "touch", "phase": phase, "x": Double(min(1, max(0, (p.x - at.minX) / at.width))), "y": Double(min(1, max(0, (p.y - at.minY) / at.height)))])
+    }
+    override func touchesBegan(_ s: Set<UITouch>, with e: UIEvent?) { guard kind == .device else { return super.touchesBegan(s, with: e) }; if finger == nil, let t = s.first, at.insetBy(dx: -14, dy: -14).contains(t.location(in: self)) { finger = t; touch("down", t) } }
+    override func touchesMoved(_ s: Set<UITouch>, with e: UIEvent?) { guard kind == .device else { return super.touchesMoved(s, with: e) }; if let f = finger, s.contains(f) { touch("move", f) } }
+    override func touchesEnded(_ s: Set<UITouch>, with e: UIEvent?) { guard kind == .device else { return super.touchesEnded(s, with: e) }; if let f = finger, s.contains(f) { touch("up", f); finger = nil } }
+    override func touchesCancelled(_ s: Set<UITouch>, with e: UIEvent?) { guard kind == .device else { return super.touchesCancelled(s, with: e) }; if let f = finger, s.contains(f) { touch("up", f); finger = nil } }
+
+    // MARK: Typing
+
+    override var canBecomeFirstResponder: Bool { true }
+    override func becomeFirstResponder() -> Bool { let r = super.becomeFirstResponder(); if r { typing(true) }; return r }
+    override func resignFirstResponder() -> Bool { let r = super.resignFirstResponder(); if r { typing(false) }; return r }
+    var hasText: Bool { true }
+    var autocorrectionType: UITextAutocorrectionType = .no
+    var autocapitalizationType: UITextAutocapitalizationType = .none
+    var spellCheckingType: UITextSpellCheckingType = .no
+    var smartQuotesType: UITextSmartQuotesType = .no
+    var smartDashesType: UITextSmartDashesType = .no
+    func key(_ k: String) {
+        if kind == .page { for t in ["down", "up"] { input(["kind": "key", "type": t, "key": k, "code": k]) } }
+        else { for d in [true, false] { input(["kind": "key", "code": k, "down": d]) } }
+    }
+    func insertText(_ t: String) { if t == "\n" { key("Enter") } else if t == "\t" { key("Tab") } else { input(["kind": "text", "text": t]) } }
+    func deleteBackward() { key("Backspace") }
+    func button(_ name: String) { input(["kind": "button", "name": name]) }
+
+    func gone() { stopCoast(); due?.cancel(); if let f = finger { touch("up", f) }; pictures.call(kind == .page ? "browser.unwatch" : "simulator.unwatch"); let p = pictures; DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { p.stop() } }
+}
+
+private struct GlassView: UIViewRepresentable {
+    let kind: Glass.Kind, session: String
+    var tab: Int?; var wide = false; var corner: CGFloat = 0
+    var made: (Glass) -> Void
+    func makeUIView(context _: Context) -> Glass { let g = Glass(kind: kind, pictures: Pictures(session: session)); g.tab = tab; g.wide = wide; g.corner = corner; g.pictures.start(); DispatchQueue.main.async { made(g) }; return g }
+    func updateUIView(_ g: Glass, context _: Context) { g.tab = tab; g.wide = wide; g.corner = corner }
+    static func dismantleUIView(_ g: Glass, coordinator _: ()) { g.gone() }
+}
+
+/// The session's browser, on its machine: the agent's tabs and yours.
+struct BrowserScreen: View {
+    let id: String
+    @Environment(Store.self) private var store
+    @Environment(\.p) private var p
+    @State private var glass: Glass?
+    @State private var address = ""
+    @FocusState private var editing: Bool
+    @State private var typing = false
+    @State private var drawn = false
+    @AppStorage("wide") private var wide = false
+    @State private var finding = false
+    @State private var find = ""
+    @State private var found = J()
+    @FocusState private var findOn: Bool
+    @State private var reply = ""
+    private func go(_ command: String, _ more: [String: Any] = [:]) { store.act("browser.do", more.merging(["id": id, "command": command]) { a, _ in a }) }
+    var body: some View {
+        Watch(name: "browser", params: ["id": id]) { v in
+            let t = v.tab
+            ZStack {
+                if t.exists, !v.onMac.bool {
+                    GlassView(kind: .page, session: id, tab: t.id.int, wide: wide) { g in glass = g; g.typing = { typing = $0 }; g.first = { drawn = true } }
+                    if t.crashed.bool { say("This page crashed", "Reload") { go("reload") } } else if !drawn { Late { Dots(color: p.fg3, size: 5) } }
+                } else {
+                    let s = v.status.str
+                    if !v.ready.bool && !v.status.exists { Late { Dots(color: p.fg3, size: 5) } }
+                    else { VStack(spacing: 8) {
+                        Text(v.onMac.bool ? "This page is open on your Mac." : s == "unavailable" ? "No browser to run" : s == "starting" ? "Starting the browser…" : s == "crashed" ? "The browser stopped" : "No page open").font(.ui(18, .medium)).foregroundStyle(p.fg2)
+                        if s == "unavailable" || s == "crashed", let e = v.error.string { Text(e).font(.ui(15)).foregroundStyle(p.fg3) }
+                    }.multilineTextAlignment(.center).padding(40) }
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 8) { ToastView(); bar(v, t) }.padding(.horizontal, 12).padding(.vertical, 8) }
+                .onChange(of: t.url.str, initial: true) { _, u in if !editing { address = u } }
+                .onChange(of: t.id.int) { drawn = drawn && t.exists; found = J(); finding = false }
+                .alert(host(t).map { "\($0) says" } ?? "The page says", isPresented: .init(get: { t.dialog.exists }, set: { _ in })) {
+                    if t.dialog.type.str == "prompt" { TextField(t.dialog.defaultPrompt.str, text: $reply) }
+                    if t.dialog.type.str != "alert" { Button("Cancel", role: .cancel) { answer(false, t) } }
+                    Button("OK") { answer(true, t) }
+                } message: { Text(t.dialog.message.str) }
+                .sheet(isPresented: .init(get: { t.choice.exists }, set: { if !$0 { store.act("browser.pick", ["id": id, "tab": t.id.int ?? 0, "list": t.choice.id.int ?? 0]) } })) { choice(t).environment(\.p, p) }
+                .toolbar {
+                    ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text(t.label.string ?? "Browser").font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1); if v.status.str == "agent", store.row(id).status.str == "working" { Text("Agent is using this tab").font(.ui(12.5)).foregroundStyle(p.accentText) } }.frame(maxWidth: 220) }
+                    ToolbarItem(placement: .topBarTrailing) { Menu {
+                        Button("New tab", systemImage: "plus") { go("new_tab"); editing = true }
+                        if t.exists {
+                            Toggle(isOn: $wide) { Label("Desktop width", systemImage: "desktopcomputer") }
+                            Button("Find in page", systemImage: "magnifyingglass") { finding = true; findOn = true }
+                            if t.url.str.hasPrefix("http") { Button("Open on this iPhone", systemImage: "safari") { store.act("browser.outside", ["id": id, "url": t.url.str]) }; Button("Copy address", systemImage: "square.on.square") { UIPasteboard.general.string = t.url.str } }
+                            Button("Close tab", systemImage: "xmark", role: .destructive) { go("close_tab", ["tab": t.id.int ?? 0]) }
+                        }
+                    } label: { Image(systemName: "ellipsis") }.disabled(v.status.str == "unavailable").accessibilityLabel("Browser actions") }
+                }
+        }.background { p.ground.ignoresSafeArea() }.navigationBarTitleDisplayMode(.inline).toolbarBackground(p.ground, for: .navigationBar).toolbarBackgroundVisibility(.visible, for: .navigationBar)
+    }
+    @ViewBuilder private func bar(_ v: J, _ t: J) -> some View {
+        if finding {
+            HStack(spacing: 4) {
+                TextField("Find in page", text: $find).font(.ui(16)).tint(p.accent).focused($findOn).autocorrectionDisabled().textInputAutocapitalization(.never).submitLabel(.search).onSubmit { look(1) }.onChange(of: find) { look(0) }.padding(.leading, 18)
+                if !find.isEmpty { Text("\(found.active.int ?? 0)/\(found.matches.int ?? 0)").font(.ui(14)).monospacedDigit().foregroundStyle(p.fg3) }
+                tool("chevron.up", "Previous") { look(-1) }; tool("chevron.down", "Next") { look(1) }
+                tool("xmark", "Done") { find = ""; finding = false; store.act("browser.find", ["id": id, "query": ""]) }
+            }.frame(height: 52).glassEffect(.regular, in: .capsule)
+        } else {
+            HStack(spacing: 0) {
+                if !editing {
+                    tool("chevron.left", "Back") { go("back") }.disabled(!t.back.bool).opacity(t.back.bool ? 1 : 0.35)
+                    if t.forward.bool { tool("chevron.right", "Forward") { go("forward") } }
+                }
+                TextField("Address, like localhost:3000", text: $address).font(.ui(16)).tint(p.accent).foregroundStyle(p.fg).focused($editing).keyboardType(.URL).textContentType(.URL).autocorrectionDisabled().textInputAutocapitalization(.never).submitLabel(.go)
+                    .onSubmit { let a = address.trimmingCharacters(in: .whitespaces); if !a.isEmpty { go("goto", ["url": a]) } }.padding(.leading, editing ? 18 : 4)
+                    .onChange(of: editing) { _, on in if on { DispatchQueue.main.async { UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil) } } else { address = t.url.str } }
+                if editing { tool("xmark", "Cancel") { editing = false } }
+                else {
+                    if t.loading.bool { Dots(color: p.fg3).frame(width: 44) } else if t.exists { tool("arrow.clockwise", "Reload") { go("reload") } }
+                    if t.exists { tool(typing ? "keyboard.chevron.compact.down" : "keyboard", "Keyboard") { if typing { _ = glass?.resignFirstResponder() } else { _ = glass?.becomeFirstResponder() } } }
+                    if v.tabs.list.count > 1 { Menu { ForEach(v.tabs.list, id: \.id.int) { x in Button { go("switch_tab", ["tab": x.id.int ?? 0]) } label: { Label(x.label.str, systemImage: x.on.bool ? "checkmark" : x.agent.bool ? "sparkle" : "globe") } } } label: { Text("\(v.tabs.list.count)").font(.ui(14, .semibold)).foregroundStyle(p.fg).frame(width: 25, height: 25).overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(p.fg, lineWidth: 1.6) }.frame(width: 46, height: 48).contentShape(.rect) }.accessibilityLabel("\(v.tabs.list.count) tabs") }
+                }
+            }.padding(.horizontal, 4).frame(height: 52).glassEffect(.regular.interactive(), in: .capsule).animation(.snappy(duration: 0.25), value: editing)
+        }
+    }
+    private func tool(_ i: String, _ l: String, _ f: @escaping () -> Void) -> some View { Button(action: f) { Image(systemName: i).font(.system(size: 16, weight: .medium)).foregroundStyle(p.fg).frame(width: 42, height: 48).contentShape(.rect) }.buttonStyle(.plain).accessibilityLabel(l) }
+    private func look(_ step: Int) { let q = find; Task { let r = await store.run("browser.find", ["id": id, "query": q, "step": step]); if q == find { found = r } } }
+    private func answer(_ yes: Bool, _ t: J) { store.act("browser.answer", ["id": id, "accept": yes, "tab": t.id.int ?? 0].merging(yes && t.dialog.type.str == "prompt" ? ["text": reply.isEmpty ? t.dialog.defaultPrompt.str : reply] : [:]) { a, _ in a }); reply = "" }
+    private func host(_ t: J) -> String? { URL(string: t.url.str)?.host() }
+    private func say(_ t: String, _ b: String, _ f: @escaping () -> Void) -> some View { VStack(spacing: 14) { Text(t).font(.ui(17)).foregroundStyle(p.fg2); Button(b, action: f).buttonStyle(Press(kind: .quiet, height: 44, wide: false)) }.frame(maxWidth: .infinity, maxHeight: .infinity).background(p.ground) }
+    private func choice(_ t: J) -> some View {
+        ScrollView { LazyVStack(alignment: .leading, spacing: 0) { ForEach(Array(t.choice.options.list.enumerated()), id: \.offset) { i, o in
+            Button { store.act("browser.pick", ["id": id, "index": i, "tab": t.id.int ?? 0, "list": t.choice.id.int ?? 0]) } label: { HStack(spacing: 12) { Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)).opacity(t.choice.selected.int == i ? 1 : 0); Text(o.label.str).font(.ui(17)); Spacer() }.foregroundStyle(p.fg).padding(.horizontal, 20).frame(minHeight: 50).contentShape(.rect) }.buttonStyle(.plain).disabled(o.disabled.bool).opacity(o.disabled.bool ? 0.4 : 1)
+        } }.padding(.top, 20) }.presentationDetents([.medium, .large]).presentationBackground(p.card)
+    }
+}
+
+/// The session's simulator, on its Mac.
+struct SimulatorScreen: View {
+    let id: String
+    @Environment(Store.self) private var store
+    @Environment(\.p) private var p
+    @State private var glass: Glass?
+    @State private var typing = false
+    @State private var drawn = false
+    private func go(_ command: String, _ udid: String? = nil) { store.act("simulator.do", ["id": id, "command": command].merging(udid.map { ["udid": $0] } ?? [:]) { a, _ in a }) }
+    var body: some View {
+        Watch(name: "simulator", params: ["id": id]) { v in
+            let n = v.note, on = v.status.str == "ready"
+            ZStack {
+                // Watching also tells of a device started elsewhere, so the socket's there before one runs.
+                if v.ready.bool { GlassView(kind: .device, session: id, corner: v.device.kind.str == "ipad" ? 0.03 : 0.12) { g in glass = g; g.typing = { typing = $0 }; g.first = { drawn = true } }.opacity(on ? 1 : 0).padding(.horizontal, 10).padding(.vertical, 6) }
+                if on, !drawn { Late { Dots(color: p.fg3, size: 5) } }
+                if n.exists {
+                    VStack(spacing: 14) {
+                        if !n.title.str.isEmpty { Text(n.title.str).font(.ui(18, .medium)).foregroundStyle(p.fg2) }
+                        if let d = n.detail.string { Text(d).font(.ui(15)).foregroundStyle(p.fg3) }
+                        if n.busy.bool { Late { Dots(color: p.fg3, size: 5) } }
+                        if n.start.bool { Button(n.show.bool ? "Show" : "Start") { if n.show.bool { go("select", v.device.id.str) } else { go("boot") } }.buttonStyle(Press(kind: .ink, wide: false)) }
+                        if n.retry.bool { Button("Try again") { glass?.watch() }.buttonStyle(Press(kind: .quiet, wide: false)) }
+                    }.multilineTextAlignment(.center).padding(40)
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onChange(of: "\(v.device.id.str)\(on)") { glass?.clear(); drawn = false; if on { glass?.watch() } }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    VStack(spacing: 8) {
+                        ToastView()
+                        if let t = v.taken.string { HStack { VStack(alignment: .leading, spacing: 1) { Text(t).foregroundStyle(p.fg2); Text("Taking control closes its apps").foregroundStyle(p.fg3) }.font(.ui(14)); Spacer(); Button("Take control") { go("take_control") }.font(.ui(15, .medium)).foregroundStyle(p.accentText) }.padding(.horizontal, 18).padding(.vertical, 9).glassEffect(.regular, in: .rect(cornerRadius: 24, style: .continuous)) }
+                        if on { HStack(spacing: 4) {
+                            tool("circle", "Home") { glass?.button("home") }.disabled(v.noButtons.bool); tool("lock", "Lock") { glass?.button("lock") }.disabled(v.noButtons.bool)
+                            tool(typing ? "keyboard.chevron.compact.down" : "keyboard", "Keyboard") { if typing { _ = glass?.resignFirstResponder() } else { _ = glass?.becomeFirstResponder() } }
+                        }.padding(.horizontal, 6).glassEffect(.regular.interactive(), in: .capsule) }
+                    }.padding(.horizontal, 12).padding(.vertical, 8)
+                }
+                .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        Menu { ForEach(v.devices.list, id: \.id.str) { d in Button { go(d.up.bool ? "select" : "boot", d.id.str) } label: { Label { Text(d.name.str); Text(d.detail.str) } icon: { if d.on.bool { Image(systemName: "checkmark") } } } } } label: { VStack(spacing: 1) { HStack(spacing: 5) { Text(v.device.name.string ?? "Simulator").font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1); if v.devices.list.count > 1 { Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(p.fg3) } }; if v.agent.bool { Text("Agent is using this").font(.ui(12.5)).foregroundStyle(p.accentText) } } }.disabled(v.devices.list.count < 2)
+                    }
+                    if on { ToolbarItem(placement: .topBarTrailing) { Menu { Button("Shut down", systemImage: "power", role: .destructive) { go("shutdown") } } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Simulator actions") } }
+                }
+        }.background { p.ground.ignoresSafeArea() }.navigationBarTitleDisplayMode(.inline)
+    }
+    private func tool(_ i: String, _ l: String, _ f: @escaping () -> Void) -> some View { Button(action: f) { Image(systemName: i).font(.system(size: 17, weight: .medium)).foregroundStyle(p.fg).frame(width: 58, height: 48).contentShape(.rect) }.buttonStyle(.plain).accessibilityLabel(l) }
+}

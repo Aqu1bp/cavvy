@@ -1,4 +1,4 @@
-// Bundles the phone's core (src/main.ts) as one script for JavaScriptCore: mobile/app/Resources/core.js.
+// Bundles the phone's core (src/main.ts) as one script for JavaScriptCore: mobile/app/Script/core.js.
 //
 //   bun mobile/core/build.ts            once
 //   bun mobile/core/build.ts --check    says what the bundle takes from the GUI's components (should be little)
@@ -11,7 +11,7 @@ import { dirname, join, relative, resolve } from "path";
 const here = import.meta.dir;
 const root = resolve(here, "..", "..");
 const gui = join(root, "gui", "src");
-const out = join(root, "mobile", "app", "Resources");
+const out = join(root, "mobile", "app", "Script");
 
 const STANDS_IN: Record<string, string> = {
     [join(gui, "lib", "platform")]: join(here, "src", "platform.ts"),

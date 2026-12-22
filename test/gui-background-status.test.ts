@@ -305,5 +305,5 @@ test("task endings close together go as one desktop notification, since the desk
     expect(combineEnded(["A", "B"])).toBe("2 background tasks ended:\nA\nB");
     expect(combineEnded(["A", "B", "C", "D", "E"])).toBe("5 background tasks ended:\nA\nB\nC\nand 2 more");
     const appSrc = readFileSync(new URL("../gui/src/state/app.ts", import.meta.url), "utf8");
-    expect(appSrc).toContain("void notify(batch.title, combineEnded(batch.bodies), reveal, { tag: batch.tags.length === 1 ? batch.tags[0] : `background:${sessionId}` });");
+    expect(appSrc).toContain("void notify(batch.title, combineEnded(batch.bodies), reveal, { tag: batch.tags.length === 1 ? batch.tags[0] : `background:${sessionId}`, session: sessionId });");
 });

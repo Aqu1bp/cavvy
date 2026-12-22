@@ -35,3 +35,6 @@ act({ "sheet.away": (p) => ASKS[p.page]?.away() });
 view("toasts", () => () =>
     toasts.map((t) => ({ id: t.id, level: t.level, text: t.message, count: t.count > 1 ? t.count : undefined, busy: t.running || undefined, actions: [t.action, ...(t.additionalActions ?? [])].filter((a) => a !== undefined).map((a) => a.label) })),
 );
+
+/** The session the window is on: one the core opened itself (a fork, a new session's first message) is one Swift goes to. */
+view("at", () => () => ({ id: app.activeId }));

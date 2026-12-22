@@ -80,7 +80,16 @@ act({
     "browser.answer": (p) => rpc.call("browser.dialog", { id: p.id, accept: p.accept, text: p.text, tab: p.tab }).catch(reportError),
     "browser.pick": (p) => rpc.call("browser.choose", { id: p.id, index: p.index, tab: p.tab, list: p.list }).catch(reportError),
     "browser.find": (p) => rpc.call("browser.find", { id: p.id, query: p.query, step: p.step, tab: p.tab }),
-    "browser.outside": (p) => openExternal(p.url),
+    /** On the phone itself: a page only that machine reaches comes over the connection, on a port here. */
+    async "browser.outside"(p) {
+        const u = new URL(p.url);
+        const m = machineOfKey(app.sessions.find((s) => s.id === p.id)?.machine ?? app.archived.find((s) => s.id === p.id)?.machine);
+        if (m && /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0|.+\.localhost)$/.test(u.hostname) && u.protocol === "http:") {
+            const port = await ask<number>("forward", { id: m.id, relay: m.relay, port: Number(u.port) || 80 });
+            return openExternal(`http://localhost:${port}${u.pathname}${u.search}${u.hash}`);
+        }
+        return openExternal(p.url);
+    },
     async "simulator.do"(p) {
         try {
             adoptSimulatorState(p.id, await rpc.call("simulator.command", { id: p.id, command: p.command, ...(p.udid && { udid: p.udid }) }));

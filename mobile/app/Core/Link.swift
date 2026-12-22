@@ -43,8 +43,10 @@ actor Link {
     func pair(_ text: String, name: String) async throws -> [String: Any] {
         guard let c = URLComponents(string: text), c.scheme == "cavvy", c.host == "pair", let id = c.queryItems?.first(where: { $0.name == "m" })?.value, let code = c.queryItems?.first(where: { $0.name == "c" })?.value else { throw LinkError(message: "That isn't a Cavvy code.") }
         let at = try address(id, c.queryItems?.first { $0.name == "r" }?.value)
+        // This phone's own trouble is said as that, not as the machine's.
+        let ep = try await endpoint()
         let conn: Connection
-        do { conn = try await within(25) { [ep = try await endpoint()] in try await ep.connect(addr: at, alpn: Self.pairAlpn) } } catch { throw LinkError(message: "Couldn't reach that machine. Keep the code on its screen and try again.", code: "away") }
+        do { conn = try await within(25) { try await ep.connect(addr: at, alpn: Self.pairAlpn) } } catch { throw LinkError(message: "Couldn't reach that machine. Keep the code on its screen and try again.", code: "away") }
         defer { try? conn.close(errorCode: 0, reason: Data("read".utf8)) }
         let r = try await Self.ask(conn, ["code": code, "name": name])
         guard r["ok"] as? Bool == true, let m = r["machine"] as? [String: Any] else { throw LinkError(message: "This code has expired. Show a new one on your Mac.", code: "expired") }
@@ -88,7 +90,12 @@ actor Link {
     }
 
     /// A port here that reaches `port` on machine `id`'s loopback (a dev server's page, shown on the phone).
-    func forward(_ id: String, relay: String?, port n: Int) async throws -> Int { try await port(id, relay, to: ["open": "port", "port": n]) }
+    /// `local`: that very port here, for a page that calls back on it.
+    func forward(_ id: String, relay: String?, port n: Int, local: Int = 0) async throws -> Int { try await port(id, relay, to: ["open": "port", "port": n], local: local) }
+    func unforward(_ id: String, port n: Int) {
+        let key = id + jsonText(["open": "port", "port": n]) + "@"
+        for (k, d) in doors where k.hasPrefix(key) { d.close(); doors[k] = nil }
+    }
 
     func disconnect(_ id: String) {
         for (k, d) in doors where k.hasPrefix(id) { d.close(); doors[k] = nil }
@@ -96,13 +103,13 @@ actor Link {
         if let t = up.removeValue(forKey: id) { Task { try? await t.value.close(errorCode: 0, reason: Data("bye".utf8)) } }
     }
 
-    /// iOS closes a suspended app's listening ports: made again as they're asked for.
-    func reopen() { for d in doors.values { d.close() }; doors = [:] }
+    /// iOS closes a suspended app's listening ports: those are made again as they're asked for.
+    func reopen() async { for (k, d) in doors where !(await d.answers()) { d.close(); if doors[k] === d { doors[k] = nil } } }
 
-    private func port(_ id: String, _ relay: String?, to head: [String: Any]) async throws -> Int {
-        let key = id + jsonText(head)
+    private func port(_ id: String, _ relay: String?, to head: [String: Any], local: Int = 0) async throws -> Int {
+        let key = id + jsonText(head) + (local > 0 ? "@\(local)" : "")
         if let d = doors[key], d.open { return d.port }
-        let d = try await Door { [weak self] in
+        let d = try await Door(on: local) { [weak self] in
             guard let self else { throw LinkError(message: "closed") }
             let s = try await self.connection(id, relay).openBi()
             try await s.send().writeAll(buf: Data((jsonText(head) + "\n").utf8))
@@ -144,9 +151,10 @@ final class Door: @unchecked Sendable {
     private(set) var open = true
     private static let queue = DispatchQueue(label: "cavvy.door")
 
-    init(_ stream: @escaping @Sendable () async throws -> BiStream) async throws {
+    init(on local: Int = 0, _ stream: @escaping @Sendable () async throws -> BiStream) async throws {
         let p = NWParameters.tcp
-        p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: UInt16(clamping: local)) ?? .any)
+        p.allowLocalEndpointReuse = local > 0
         (p.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)?.noDelay = true
         listener = try NWListener(using: p)
         listener.newConnectionHandler = { c in Door.carry(c, stream) }
@@ -166,6 +174,16 @@ final class Door: @unchecked Sendable {
         port = Int(listener.port?.rawValue ?? 0)
     }
     func close() { open = false; listener.cancel() }
+    func answers() async -> Bool {
+        guard open else { return false }
+        let c = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: UInt16(port))!, using: .tcp)
+        defer { c.cancel() }
+        return await withCheckedContinuation { k in
+            let once = Once()
+            c.stateUpdateHandler = { s in switch s { case .ready: once.run { k.resume(returning: true) }; case .waiting, .failed, .cancelled: once.run { k.resume(returning: false) }; default: break } }
+            c.start(queue: Self.queue)
+        }
+    }
 
     private static func carry(_ c: NWConnection, _ stream: @escaping @Sendable () async throws -> BiStream) {
         c.start(queue: queue)

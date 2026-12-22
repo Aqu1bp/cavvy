@@ -2092,7 +2092,7 @@ function onEvent(ev: ServerEvent) {
             if (focused() && app.activeId === ev.sessionId) return;
             if (ev.kind === "done" && focused()) return;
             // In a window on a server the machine is named, as it is for sessions on machines no window is on.
-            void notify(machine ? `${machine}: ${ev.title}` : ev.title, ev.body, () => void activate(ev.sessionId));
+            void notify(machine ? `${machine}: ${ev.title}` : ev.title, ev.body, () => void activate(ev.sessionId), { session: ev.sessionId });
             return;
         }
     }
@@ -2125,7 +2125,7 @@ function desktopEnded(sessionId: string, title: string, body: string, tag: strin
         gathering.set(sessionId, batch);
         setTimeout(() => {
             gathering.delete(sessionId);
-            void notify(batch.title, combineEnded(batch.bodies), reveal, { tag: batch.tags.length === 1 ? batch.tags[0] : `background:${sessionId}` });
+            void notify(batch.title, combineEnded(batch.bodies), reveal, { tag: batch.tags.length === 1 ? batch.tags[0] : `background:${sessionId}`, session: sessionId });
         }, COALESCE_MS);
     }
     g.bodies.push(body);

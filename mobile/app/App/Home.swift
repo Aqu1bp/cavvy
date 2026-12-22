@@ -3,59 +3,66 @@ import SwiftUI
 struct Home: View {
     @Environment(Store.self) private var store
     @Environment(\.p) private var p
-    @State private var find = false
-    @State private var renaming: Session?
+    @State private var renaming: J?
+    @State private var deleting: J?
     @State private var name = ""
     @State private var sift = Sift.all
 
-    /// Who needs you, then who's working, then the rest: pinned first, newest first.
-    private var list: [Session] {
-        store.needs + store.working + store.shown.filter { !$0.running }.sorted { ($0.pinned ? 1 : 0, $0.updated) > ($1.pinned ? 1 : 0, $1.updated) }
-    }
+    private func mine(_ l: J) -> [J] { l.list.filter { store.machine == nil || $0.machine.str == store.machine } }
 
     var body: some View {
-        let l = list.filter(sift.has)
+        let v = store.sessions.v, all = mine(v.rows), l = all.filter(sift.has), one = store.machines.count < 2
+        Group {
+        // Each its own: a list that gains its bars while it's covered keeps the room it had without them.
+        if store.machines.isEmpty { ScrollView { if v.exists { Pairing() } }.scrollBounceBehavior(.basedOnSize) } else {
         List {
-            ForEach(l) { row($0) }
-            if l.isEmpty { Text(sift.none).font(.ui(16)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).padding(.top, 180).plainRow() }
+            ForEach(l, id: \.id.str) { row($0, one) }
+            if l.isEmpty { Text(v.loaded.bool ? sift.none : "Connecting").font(.ui(16)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).padding(.top, 180).plainRow() }
+            if sift == .all { more("Snoozed", mine(v.snoozed), one); more("Settled", mine(v.settled), one) }
         }
         .listStyle(.plain).scrollContentBackground(.hidden).scrollEdgeEffectStyle(.soft, for: .all).environment(\.defaultMinListRowHeight, 0)
-        .animation(.smooth(duration: 0.45), value: store.shown.map { "\($0.id)\($0.status)" })
-        .background { Ground(veil: .home) }
-        .safeAreaBar(edge: .top) { FilterPills(on: $sift) }
+        .animation(.smooth(duration: 0.45), value: l.map { $0.id.str + $0.status.str })
+        .safeAreaBar(edge: .top) { FilterPills(on: $sift, rows: all) }
+        .refreshable { for m in store.machines { await store.run("machine.ask", ["key": m["key"].str]) } }
         .safeAreaBar(edge: .bottom) {
             VStack(spacing: 10) { ToastView(); start }.padding(.horizontal, 16).padding(.bottom, 4).background { Fade() }
         }
+        }
+        }
+        .background { Ground(veil: .home) }
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { machines }
-            ToolbarItem(placement: .principal) { Text(store.machine ?? "Sessions").font(.ui(17, .semibold)).foregroundStyle(p.fg).lineLimit(1).truncationMode(.middle).frame(maxWidth: 190).contentTransition(.opacity).accessibilityAddTraits(.isHeader) }
+            if !store.machines.isEmpty { ToolbarItem(placement: .topBarLeading) { machines } }
+            ToolbarItem(placement: .principal) { Text(store.machines.first { $0["key"].str == store.machine }?.name.str ?? "Sessions").font(.ui(17, .semibold)).foregroundStyle(p.fg).lineLimit(1).truncationMode(.middle).frame(maxWidth: 190).contentTransition(.opacity).accessibilityAddTraits(.isHeader) }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button("Search", systemImage: "magnifyingglass") { find = true }
-                Button("Settings", systemImage: "gearshape") { store.path.append(.settings) }
+                if !store.machines.isEmpty { Button("Search", systemImage: "magnifyingglass") { store.sheet("find") } }
+                Button("Settings", systemImage: "gearshape") { store.nav.go(.settings) }
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $find) { FindSheet().environment(\.p, p) }
         .alert("Rename session", isPresented: .init(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            TextField("Name", text: $name); Button("Cancel", role: .cancel) {}; Button("Rename") { if !name.isEmpty { renaming?.title = name } }
+            let id = renaming?.id.str ?? ""
+            TextField("Name", text: $name); Button("Cancel", role: .cancel) {}; Button("Suggest one") { store.act("regenerateTitle", ["id": id]) }; Button("Rename") { store.act("rename", ["id": id, "text": name]) }
         }
+        .confirmationDialog("Delete “\(deleting?.title.str ?? "")”?", isPresented: .init(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) { let id = deleting?.id.str ?? ""; Button("Delete", role: .destructive) { store.act("delete", ["id": id]) } }
     }
 
     private var machines: some View {
         @Bindable var store = store
+        let off = store.machines.contains { !$0.up.bool }
         return Menu {
             Picker("Machine", selection: $store.machine.animation(.smooth)) {
                 Label("All machines", systemImage: "square.stack.3d.up").tag(String?.none)
-                ForEach(store.machines) { m in Label { Text(m.name); if !m.up { Text(m.state) } } icon: { Image(systemName: m.icon) }.tag(String?.some(m.name)) }
+                ForEach(store.machines, id: \.key.str) { m in Label { Text(m.name.str); if let n = m.note.string { Text(n) } } icon: { Image(systemName: machineIcon(m)) }.tag(String?.some(m["key"].str)) }
             }
+            Button("Add a machine", systemImage: "plus") { store.sheet("pair") }
         } label: {
-            HStack(spacing: 8) { Mark(size: 19, c: p.fg, dot: p.accent); Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(p.fg3) }.padding(.horizontal, 4)
-        }.accessibilityLabel(store.machine ?? "All machines")
+            HStack(spacing: 8) { Mark(size: 19, c: p.fg, dot: off ? p.fg4 : p.accent); Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(p.fg3) }.padding(.horizontal, 4)
+        }.accessibilityLabel(store.machine == nil ? "All machines" : "One machine")
     }
 
     /// The message box, where it is in every session: here it starts one.
     private var start: some View {
-        Button { store.newSession() } label: {
+        Button { store.nav.go(.new) } label: {
             HStack(spacing: 10) {
                 Text("What should we work on?").font(.ui(17)).foregroundStyle(p.fg2).lineLimit(1).minimumScaleFactor(0.7)
                 Spacer()
@@ -65,24 +72,62 @@ struct Home: View {
         .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .capsule).accessibilityLabel("New session")
     }
 
-    private func row(_ s: Session) -> some View {
-        Button { store.path.append(.session(s)) } label: { SessionRow(s: s) }
-            .buttonStyle(RowPress()).plainRow(insets: 10)
-            .swipeActions(edge: .trailing, allowsFullSwipe: !s.running) {
-                if !s.running { Button("Archive", systemImage: "archivebox") { store.archive(s) }.tint(p.lineStrong) }
-                else { Button("Stop", systemImage: "stop.fill") { Engine.stop(s) }.tint(p.danger) }
-            }
-            .swipeActions(edge: .leading, allowsFullSwipe: s.request?.allows != true) {
-                if s.request?.allows == true { Button("Allow once", systemImage: "checkmark") { Engine.answer(s, .allow) }.tint(p.ok) }
-                else { Button(s.pinned ? "Unpin" : "Pin", systemImage: s.pinned ? "pin.slash" : "pin") { s.pinned.toggle() }.tint(p.lineStrong) }
-            }
-            .contextMenu { menu(s) }
+    @ViewBuilder private func more(_ t: String, _ l: [J], _ one: Bool) -> some View {
+        if !l.isEmpty {
+            Folded(title: t, count: l.count) { ForEach(l, id: \.id.str) { row($0, one) } }
+        }
     }
-    @ViewBuilder private func menu(_ s: Session) -> some View {
-        if s.request?.allows == true { Section(s.request!.line) { Button("Allow once", systemImage: "checkmark") { Engine.answer(s, .allow) }; Button("Deny", systemImage: "xmark", role: .destructive) { Engine.answer(s, .deny) } } }
-        Button("Rename", systemImage: "pencil") { name = s.title; renaming = s }
-        Button(s.pinned ? "Unpin" : "Pin", systemImage: "pin") { withAnimation { s.pinned.toggle() } }
-        if s.running { Button("Stop", systemImage: "stop.fill", role: .destructive) { Engine.stop(s) } } else { Button("Archive", systemImage: "archivebox") { store.archive(s) } }
+
+    private func row(_ s: J, _ one: Bool) -> some View {
+        let running = ["working", "needs"].contains(s.status.str)
+        return Button { store.nav.go(.session(s.id.str)) } label: { SessionRow(s: s, one: one).equatable() }
+            .buttonStyle(RowPress()).plainRow(insets: 10)
+            .swipeActions(edge: .trailing, allowsFullSwipe: !running) {
+                if !running { Button("Archive", systemImage: "archivebox") { store.act("archive", ["id": s.id.str]) }.tint(p.lineStrong); Button("Snooze", systemImage: "moon") { store.sheet("snooze", ["id": s.id.str]) }.tint(p.lineStrong) }
+                else { Button("Stop", systemImage: "stop.fill") { store.act("stopRow", ["id": s.id.str]) }.tint(p.danger) }
+            }
+            .swipeActions(edge: .leading, allowsFullSwipe: !s.allows.bool) {
+                if s.allows.bool { Button("Allow once", systemImage: "checkmark") { store.act("allow", ["id": s.id.str]) }.tint(p.ok) }
+                else { Button(s.pinned.bool ? "Unpin" : "Pin", systemImage: s.pinned.bool ? "pin.slash" : "pin") { store.act("pin", ["id": s.id.str, "on": !s.pinned.bool]) }.tint(p.lineStrong) }
+            }
+            .contextMenu { menu(s, running) }
+    }
+    @ViewBuilder private func menu(_ s: J, _ running: Bool) -> some View {
+        let at: [String: Any] = ["id": s.id.str]
+        if s.allows.bool { Section(s.ask.str) { Button("Allow once", systemImage: "checkmark") { store.act("allow", at) } } }
+        Button("Rename", systemImage: "pencil") { name = s.title.str; renaming = s }
+        Button(s.pinned.bool ? "Unpin" : "Pin", systemImage: s.pinned.bool ? "pin.slash" : "pin") { store.act("pin", ["id": s.id.str, "on": !s.pinned.bool]) }
+        if s.snoozed.exists { Button("Wake now", systemImage: "sun.max") { store.act("wake", at) } } else { Button("Snooze…", systemImage: "moon") { store.sheet("snooze", at) } }
+        if !running { Button(s.settled.bool ? "Move back up" : "Settle", systemImage: s.settled.bool ? "arrow.up" : "checkmark.circle") { store.act("settle", ["id": s.id.str, "on": !s.settled.bool]) } }
+        Button("Fork", systemImage: "arrow.triangle.branch") { store.act("fork", at) }
+        if running { Button("Stop", systemImage: "stop.fill", role: .destructive) { store.act("stopRow", at) } } else { Button("Archive", systemImage: "archivebox") { store.act("archive", at) } }
+        Button("Delete…", systemImage: "trash", role: .destructive) { deleting = s }
+    }
+}
+func machineIcon(_ m: J) -> String { m.kind.str == "mac" ? "laptopcomputer" : "server.rack" }
+
+/// Before anything's connected: the one thing to do.
+private struct Pairing: View {
+    @Environment(\.p) private var p
+    var body: some View {
+        VStack(spacing: 12) {
+            Mark(size: 58, c: p.fg, dot: p.accent).padding(.bottom, 14)
+            Text("Your sessions, here").font(.ui(28, .semibold)).tracking(-0.6).foregroundStyle(p.fg)
+            Text("On your Mac, open Cavvy's Settings and choose Phone. Then scan its code.").font(.ui(17)).lineSpacing(3).foregroundStyle(p.fg2).multilineTextAlignment(.center)
+            Button("Scan the code") { Store.shared.sheet("pair") }.buttonStyle(Press(kind: .ink, height: 52)).padding(.top, 18)
+        }.padding(.horizontal, 34).padding(.top, 150).frame(maxWidth: .infinity)
+    }
+}
+
+/// Sessions put aside, under a line that opens them.
+private struct Folded<C: View>: View {
+    let title: String, count: Int
+    @ViewBuilder let content: C
+    @State private var open = false
+    @Environment(\.p) private var p
+    var body: some View {
+        Button { withAnimation(.smooth(duration: 0.3)) { open.toggle() } } label: { HStack(spacing: 7) { Text(title); Text("\(count)").monospacedDigit(); Image(systemName: "chevron.right").font(.system(size: 10.5, weight: .semibold)).rotationEffect(.degrees(open ? 90 : 0)); Spacer() }.font(.ui(15)).foregroundStyle(p.fg3).padding(.horizontal, 18).frame(height: 46).contentShape(.rect) }.buttonStyle(.plain).plainRow()
+        if open { content }
     }
 }
 
@@ -95,17 +140,18 @@ enum Sift: CaseIterable, Identifiable {
     var id: Self { self }
     var name: String { switch self { case .all: "All"; case .needs: "Needs you"; case .working: "Working"; case .done: "Finished" } }
     var none: String { switch self { case .all: "No sessions yet"; case .needs: "Nothing needs you"; case .working: "Nothing is working"; case .done: "Nothing new has finished" } }
-    @MainActor func has(_ s: Session) -> Bool { switch self { case .all: true; case .needs: s.status == .needs; case .working: s.status == .working; case .done: s.status == .done } }
+    /// Which of these it's under is the core's to say.
+    func has(_ s: J) -> Bool { switch self { case .all: true; case .needs: s["in"].str == "needs"; case .working: s["in"].str == "working"; case .done: s["in"].str == "done" } }
 }
 
 struct FilterPills: View {
     @Binding var on: Sift
-    @Environment(Store.self) private var store
+    var rows: [J]
     @Environment(\.p) private var p
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 7) { ForEach(Sift.allCases) { f in
-                let n = store.shown.count { f.has($0) }
+                let n = rows.count { f.has($0) }
                 Button { withAnimation(.smooth(duration: 0.3)) { on = f } } label: {
                     HStack(spacing: 5) {
                         Text(f.name).foregroundStyle(on == f ? p.inkFg : p.fg)
@@ -118,50 +164,63 @@ struct FilterPills: View {
 }
 
 /// Whose it is, what it is, and where: the folder and the machine. The ring says how it stands; with Differentiate Without Color on, a mark does too.
-struct SessionRow: View {
-    @Bindable var s: Session
+struct SessionRow: View, Equatable {
+    var s: J; var one = false
     @Environment(\.p) private var p
     @Environment(\.dynamicTypeSize) private var big
     @Environment(\.accessibilityDifferentiateWithoutColor) private var shapes
-    private var ring: Color { switch s.status { case .needs: p.warn; case .working: p.working.opacity(0.7); case .done: p.ok; default: .clear } }
-    private var stands: String { switch s.status { case .needs: "Needs you. \(s.request?.line ?? "")"; case .working: "Working"; case .done: "Finished"; case .stopped: "Stopped"; default: "" } }
-    private var quiet: Bool { s.status == .idle || s.status == .stopped }
+    nonisolated static func == (a: SessionRow, b: SessionRow) -> Bool { a.s == b.s && a.one == b.one }
+    private var st: String { s.status.str }
+    private var fresh: Bool { s.fresh.bool }
+    private var ring: Color { if s.off.exists { return .clear }; return switch st { case "needs": p.warn; case "working": p.working.opacity(0.7); case "failed": p.danger; default: fresh ? p.ok : .clear } }
+    private var stands: String { switch st { case "needs": "Needs you. \(s.ask.str)"; case "working": "Working"; case "failed": "Failed"; default: fresh ? "Finished" : "" } }
+    private var quiet: Bool { ring == .clear }
+    private var place: String { [s.project.string, one ? nil : s.on.string, s.off.string].compactMap { $0 }.joined(separator: " · ") }
     var body: some View {
         HStack(spacing: 13) {
-            AgentMark(agent: s.model.agent, size: 21).opacity(quiet ? 0.6 : 1).frame(width: 44, height: 44).background(p.fill, in: .circle)
+            AgentMark(agent: s.provider.str, size: 21).opacity(quiet ? 0.6 : 1).frame(width: 44, height: 44).background(p.fill, in: .circle)
                 .overlay { Circle().strokeBorder(ring, lineWidth: 1.75) }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(s.title).font(.ui(17, quiet ? .regular : .medium)).foregroundStyle(quiet ? p.fg2 : p.fg).lineLimit(big.isAccessibilitySize ? 2 : 1)
+                    Text(s.title.str).font(.ui(17, quiet ? .regular : .medium)).foregroundStyle(quiet ? p.fg2 : p.fg).lineLimit(big.isAccessibilitySize ? 2 : 1)
                     Spacer(minLength: 0)
-                    if s.pinned { Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(p.fg3).accessibilityLabel("Pinned") }
+                    if s.pinned.bool { Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(p.fg3).accessibilityLabel("Pinned") }
                     if shapes { mark.alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + 6 } }
-                    TimelineView(.periodic(from: .now, by: 20)) { t in Text(ago(s.status == .working ? s.turns.last?.started ?? s.updated : s.updated, t.date)).font(.ui(14)).monospacedDigit().foregroundStyle(p.fg3) }
+                    if let z = s.snoozed.string { Text(z).font(.ui(14)).foregroundStyle(p.fg3) }
+                    else if let d = s.at.date { TimelineView(.periodic(from: .now, by: 20)) { t in Text(ago(d, t.date)).font(.ui(14)).monospacedDigit().foregroundStyle(p.fg3) } }
                 }
-                Text("\(s.project) · \(s.machine)").font(.ui(15)).foregroundStyle(p.fg3).lineLimit(1)
+                HStack(spacing: 8) { Text(s.making.bool ? "Making its worktree" : place).lineLimit(1); if let n = s.suggested.string { Text(n).foregroundStyle(p.accentText).lineLimit(1).fixedSize() } }.font(.ui(15)).foregroundStyle(p.fg3)
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 11).frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine).accessibilityValue(stands)
     }
     @ViewBuilder private var mark: some View {
-        switch s.status {
-        case .needs: Image(systemName: "exclamationmark").font(.system(size: 12, weight: .bold)).foregroundStyle(p.warn)
-        case .working: Dots(color: p.working, size: 3.6)
-        case .done: Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(p.ok)
-        default: EmptyView()
+        switch st {
+        case "needs": Image(systemName: "exclamationmark").font(.system(size: 12, weight: .bold)).foregroundStyle(p.warn)
+        case "working": Dots(color: p.working, size: 3.6)
+        case "failed": Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).foregroundStyle(p.danger)
+        default: if fresh { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(p.ok) }
         }
     }
 }
 
-/// "Editing src/auth/sso.ts": what it's doing, and on what.
-struct LiveWords: View {
-    var l: Live; var size: CGFloat
+struct ArchivedScreen: View {
+    @Environment(Store.self) private var store
     @Environment(\.p) private var p
+    @State private var q = ""
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(l.label).font(.ui(size)).foregroundStyle(p.working).fixedSize()
-            Text(l.detail).font(.code(size - 2)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.middle)
-        }
+        Watch(name: "archived") { v in
+            let l = v.rows.list.filter { q.isEmpty || $0.title.str.localizedCaseInsensitiveContains(q) || $0.project.str.localizedCaseInsensitiveContains(q) }
+            List {
+                ForEach(l, id: \.id.str) { s in
+                    Button { store.nav.go(.session(s.id.str)) } label: { SessionRow(s: s).equatable() }.buttonStyle(RowPress()).plainRow(insets: 10)
+                        .swipeActions(edge: .trailing) { Button("Unarchive", systemImage: "tray.and.arrow.up") { store.act("archive", ["id": s.id.str, "on": false]) }.tint(p.lineStrong) }
+                        .contextMenu { Button("Unarchive", systemImage: "tray.and.arrow.up") { store.act("archive", ["id": s.id.str, "on": false]) }; Button("Delete", systemImage: "trash", role: .destructive) { store.act("delete", ["id": s.id.str]) } }
+                }
+                if l.isEmpty, v.exists { Text(q.isEmpty ? "Nothing archived" : "No matches").font(.ui(16)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).padding(.top, 160).plainRow() }
+            }.listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 0).searchable(text: $q, prompt: "Search archived")
+        }.background { p.ground.ignoresSafeArea() }.safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
+            .navigationBarTitleDisplayMode(.inline).toolbar { ToolbarItem(placement: .principal) { Text("Archived").font(.ui(17, .semibold)).foregroundStyle(p.fg) } }
     }
 }

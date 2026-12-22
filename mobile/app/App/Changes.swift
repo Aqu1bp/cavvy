@@ -1,70 +1,96 @@
 import SwiftUI
 
-struct ChangesView: View {
-    @Bindable var s: Session; var open: String?
+/// What changed, file by file, each asked for as it's opened; a tap on a line writes a comment for the next message.
+struct ChangesScreen: View {
+    let id: String
     @Environment(Store.self) private var store
     @Environment(\.p) private var p
+    @Environment(\.nav) private var nav
     @State private var shut: Set<String> = []
-    @State private var at: (String, Int)?
-    @State private var note = ""
-    @State private var commit = false
-    @FocusState private var writing: Bool
+    @State private var opened: Set<String> = []
+    @State private var jumped = -1
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 14, pinnedViews: .sectionHeaders) { ForEach(s.files) { f in
-                    Section { if !shut.contains(f.path) { DiffLines(lines: f.lines, size: 12.5, tap: { l in withAnimation(.smooth(duration: 0.25)) { at = at?.0 == f.path && at?.1 == l.id ? nil : (f.path, l.id); note = "" }; writing = at != nil }, under: { l in under(f, l) }).padding(.top, -14) } }
-                    header: { Button { withAnimation(.smooth(duration: 0.28)) { _ = shut.remove(f.path) ?? { shut.insert(f.path); return "" }() } } label: { HStack(spacing: 10) { Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3).rotationEffect(.degrees(shut.contains(f.path) ? -90 : 0)); FileName(f: f) }.padding(.horizontal, 16).frame(height: 48).background(p.card).overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) } }.buttonStyle(.plain).id(f.path) }
-                } }.padding(.top, 6).padding(.bottom, 30)
-            }.onAppear { if let o = open { proxy.scrollTo(o, anchor: .top) } }
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .background { p.ground.ignoresSafeArea() }
-        .safeAreaBar(edge: .bottom) {
-            VStack(spacing: 10) { ToastView()
-                if !writing { HStack(spacing: 8) {
-                    if s.comments.isEmpty, let did = s.landed { Label(did, systemImage: "checkmark").font(.ui(16, .medium)).foregroundStyle(p.ok).frame(maxWidth: .infinity, minHeight: 50) }
-                    else if s.comments.isEmpty { Button("Commit") { commit = true }.buttonStyle(Press(kind: .ink, height: 50)) }
-                    else { Button("Send \(s.comments.count) comment\(s.comments.count == 1 ? "" : "s")") { sendNotes() }.buttonStyle(Press(kind: .ink, height: 50)) }
-                }.transition(.opacity) } }.padding(.horizontal, 16).padding(.bottom, 4).background { Fade() }
-        }
-        .scrollEdgeEffectStyle(.soft, for: .all)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text(s.files.count == 1 ? "1 changed file" : "\(s.files.count) changed files").font(.ui(16, .semibold)).foregroundStyle(p.fg); Counts(add: s.added, del: s.removed, size: 12.5) } } }
-        .sheet(isPresented: $commit) { CommitSheet(s: s).environment(\.p, p) }
+        Watch(name: "changes", params: ["id": id]) { v in
+            let files = v.files.list, many = files.count > 6
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 14, pinnedViews: .sectionHeaders) {
+                        if let c = v.commit.subject.string { Text(c).font(.ui(16, .medium)).foregroundStyle(p.fg).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16) }
+                        ForEach(v.notes.strings + [v.aside.string].compactMap { $0 }, id: \.self) { Text($0).font(.ui(14)).foregroundStyle(p.fg3).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16) }
+                        ForEach(files, id: \.key.str) { f in
+                            let k = f["key"].str, on = many ? opened.contains(k) : !shut.contains(k)
+                            Section { if on { FileDiff(id: id, key: k, dir: f.dir.str + f.name.str).padding(.top, -14) } } header: {
+                                Button { withAnimation(.smooth(duration: 0.28)) { if many { if opened.remove(k) == nil { opened.insert(k) } } else if shut.remove(k) == nil { shut.insert(k) } } } label: {
+                                    HStack(spacing: 10) { Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3).rotationEffect(.degrees(on ? 0 : -90)); FileName(f: f); if let n = f.comments.int { Text("\(n)").font(.ui(13, .medium)).foregroundStyle(p.accentText) } }
+                                        .padding(.horizontal, 16).frame(height: 48).background(p.card).overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }
+                                }.buttonStyle(.plain).id(k).contextMenu { Button("Open file", systemImage: "doc") { nav.go(.file(id, f.dir.str + f.name.str, nil)) }; Button("Mention in message", systemImage: "at") { store.act("mention", ["id": id, "path": f.dir.str + f.name.str]); nav.back() } }
+                            }
+                        }
+                        if let m = v.more.int { Text("\(m) more files").font(.ui(15)).foregroundStyle(p.fg3).padding() }
+                    }.padding(.top, 6).padding(.bottom, 30)
+                }
+                .onChange(of: v.jump.n.int, initial: true) { _, n in
+                    guard let n, n != jumped, let k = v.jump["key"].string else { return }
+                    if files.contains(where: { $0["key"].str == k }) { jumped = n; opened.insert(k); shut.remove(k); Task { try? await Task.sleep(for: .seconds(0.25)); withAnimation { proxy.scrollTo(k, anchor: .top) } } }
+                }
+                .overlay {
+                    if let e = v.error.string { note(e) } else if v.loading.bool || !v.exists { Late { Dots(color: p.fg3, size: 5) } }
+                    else if files.isEmpty { note(v.reason.string ?? "No changes") }
+                }
+            }
+            .refreshable { await store.run("changes.refresh"); try? await Task.sleep(for: .seconds(0.5)) }
+            .scrollDismissesKeyboard(.interactively).scrollEdgeEffectStyle(.soft, for: .all)
+            .background { p.ground.ignoresSafeArea() }
+            .safeAreaBar(edge: .bottom) {
+                VStack(spacing: 10) { ToastView()
+                    if let n = v.comments.int { Button("Write with \(n) comment\(n == 1 ? "" : "s")") { nav.back() }.buttonStyle(Press(kind: .ink, height: 50)) }
+                    else if !v.noCommit.exists, v.exists { HStack(spacing: 8) { Button("Commit") { store.act("changes.ask", ["id": id]) }.buttonStyle(Press(kind: .ink, height: 50)) } }
+                }.padding(.horizontal, 16).padding(.bottom, 4).background { Fade() }
+            }
+            .toolbar {
+                ToolbarItem(placement: .principal) { Button { store.sheet("changes-view", ["id": id]) } label: { VStack(spacing: 1) { HStack(spacing: 5) { Text(v.title.string ?? "Changes").font(.ui(16, .semibold)).foregroundStyle(p.fg); Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(p.fg3) }; if !files.isEmpty { Counts(add: v.add.int ?? 0, del: v.del.int ?? 0, size: 12.5) } else if let s = v.sub.string { Text(s).font(.ui(12.5)).foregroundStyle(p.fg3) } }.frame(maxWidth: 230) }.accessibilityHint("Which changes") }
+                ToolbarItem(placement: .topBarTrailing) { Menu { Button("Git", systemImage: "arrow.triangle.pull") { store.sheet("git", ["id": id]) }; Button("Refresh", systemImage: "arrow.clockwise") { store.act("changes.refresh") }; if many { Button(opened.isEmpty ? "Open all" : "Fold all", systemImage: opened.isEmpty ? "chevron.down" : "chevron.right") { withAnimation { opened = opened.isEmpty ? Set(files.map { $0["key"].str }) : [] } } } } label: { Image(systemName: "ellipsis") } }
+            }
+        }.navigationBarTitleDisplayMode(.inline)
     }
-    private func under(_ f: DiffFile, _ l: DiffLine) -> AnyView? {
-        let mine = s.comments.filter { $0.path == f.path && $0.line == l.no }
-        let writingHere = at?.0 == f.path && at?.1 == l.id
-        guard writingHere || (!mine.isEmpty && l.kind != .del) else { return nil }
-        return AnyView(VStack(spacing: 8) {
-            if l.kind != .del { ForEach(mine) { c in HStack(alignment: .firstTextBaseline) { Text(c.text).font(.ui(15)).foregroundStyle(p.fg); Spacer(); Button { withAnimation { s.comments.removeAll { $0 == c } } } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3).frame(width: 32, height: 24) }.buttonStyle(.plain).accessibilityLabel("Remove comment") }.padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 11).background(p.card, in: .rect(cornerRadius: 14, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(p.cardStroke) } } }
-            if writingHere { HStack(alignment: .bottom, spacing: 6) { TextField("Comment on line \(l.no)", text: $note, axis: .vertical).font(.ui(16)).focused($writing).tint(p.accent).padding(.leading, 14).padding(.vertical, 11)
-                Button { withAnimation(.smooth) { s.comments.append(.init(path: f.path, line: l.no, text: note)); at = nil }; writing = false } label: { Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold)).foregroundStyle(note.isEmpty ? p.fg3 : p.inkFg).frame(width: 34, height: 34).background(note.isEmpty ? p.fill : p.ink, in: .circle) }.buttonStyle(.plain).disabled(note.isEmpty).padding(5).accessibilityLabel("Add comment")
-            }.background(p.card, in: .rect(cornerRadius: 20, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(p.lineStrong) } }
-        }.padding(10))
-    }
-    private func sendNotes() {
-        let t = s.comments.map { "`\($0.path):\($0.line)` \($0.text)" }.joined(separator: "\n"); s.comments = []; store.path.removeLast()
-        if s.running { Engine.steer(t.replacingOccurrences(of: "`", with: ""), s) } else { Engine.send(t.replacingOccurrences(of: "`", with: ""), to: s, beats: s.files.contains { $0.path == Files.search.path } ? Scripts.reviewed : nil) }
-    }
+    private func note(_ t: String) -> some View { Text(t).font(.ui(16)).foregroundStyle(p.fg3).multilineTextAlignment(.center).padding(40) }
 }
 
-struct CommitSheet: View {
-    var s: Session
+private struct FileDiff: View {
+    let id: String, key: String, dir: String
     @Environment(\.p) private var p
-    @Environment(\.dismiss) private var dismiss
-    @State private var msg = ""
-    @State private var then = 1
-    @State private var busy = false
-    private let labels = ["Commit", "Commit and push", "Open pull request"]
+    @State private var at: Int?
+    @State private var note = ""
+    @FocusState private var writing: Bool
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack { Text("Commit").font(.ui(20, .semibold)).foregroundStyle(p.fg); Spacer(); HStack(spacing: 6) { Image(systemName: "arrow.triangle.branch").font(.system(size: 12)); Text(s.branch).font(.code(13)) }.foregroundStyle(p.fg3) }
-            TextField("Message", text: $msg, axis: .vertical).font(.ui(17)).lineLimit(2...5).tint(p.accent).padding(14).background(p.fill, in: .rect(cornerRadius: 16, style: .continuous))
-            VStack(spacing: 0) { ForEach(0..<3, id: \.self) { i in Button { withAnimation(.snappy(duration: 0.2)) { then = i } } label: { HStack { Text(labels[i]).font(.ui(17)).foregroundStyle(p.fg); Spacer(); Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).foregroundStyle(p.fg).opacity(then == i ? 1 : 0) }.frame(height: 46).contentShape(.rect) }.buttonStyle(.plain) } }
-            Button { busy = true; Task { try? await Task.sleep(for: .seconds(1.5)); withAnimation(.smooth) { s.commit = (["Committed", "Committed and pushed", "Pull request opened"][then], s.edits) }; dismiss() } } label: { if busy { Dots(color: p.inkFg, size: 5) } else { Text(labels[then]) } }.buttonStyle(Press(kind: .ink, height: 50)).disabled(msg.isEmpty)
-        }.padding(22).padding(.top, 4).tint(p.fg)
-        .onAppear { msg = s.title }.presentationDetents([.height(418)]).presentationBackground(p.card).allowsHitTesting(!busy)
+        Watch(name: "file-diff", params: ["id": id, "key": key]) { v in
+            VStack(spacing: 0) {
+                if let n = v.note.string { say(n) }
+                if let e = v.error.string { say(e) }
+                if v.loading.bool || !v.exists { HStack { Late { Dots(color: p.fg3) } }.frame(maxWidth: .infinity).frame(height: 60) }
+                ForEach(Array(v.pieces.list.enumerated()), id: \.offset) { _, x in HStack { Text(x.label.str).font(.ui(13.5)).foregroundStyle(p.fg3); Spacer(); Counts(add: x.add.int ?? 0, del: x.del.int ?? 0, size: 12) }.padding(.horizontal, 16).padding(.vertical, 8); DiffLines(lines: x.lines.list, size: 12.5) }
+                let hunks = v.hunks.list, starts = hunks.reduce(into: [0]) { $0.append($0.last! + $1.lines.list.count) }
+                ForEach(Array(hunks.enumerated()), id: \.offset) { i, h in
+                    gap(h.gap)
+                    DiffLines(lines: h.lines.list, size: 12.5, from: starts[i], tap: { n in withAnimation(.smooth(duration: 0.25)) { at = at == n ? nil : n; note = "" }; writing = at != nil }, under: { n, l in under(n, l, v.comments.list) })
+                }
+                gap(v.last)
+                if v.cut.bool { say("Too long to show all of it.") }
+            }.background(p.well)
+        }
+    }
+    private func say(_ t: String) -> some View { Text(t).font(.ui(14)).foregroundStyle(p.fg3).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 10) }
+    @ViewBuilder private func gap(_ g: J) -> some View {
+        if let n = g.n.int { Button { Store.shared.act("gap:\(id):\(key)", ["at": g.at.int ?? 0]) } label: { HStack(spacing: 8) { Image(systemName: "arrow.up.and.line.horizontal.and.arrow.down").font(.system(size: 11)); Text(n == 1 ? "1 line" : "\(n) lines") }.font(.ui(13)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).frame(height: 36).background(p.fill.opacity(0.5)).contentShape(.rect) }.buttonStyle(.plain).accessibilityLabel("Show \(n) hidden lines") }
+    }
+    private func under(_ n: Int, _ l: J, _ all: [J]) -> AnyView? {
+        let old = l[0].str == "-", no = (old ? l[1] : l[2]).int, mine = all.filter { $0.line.int == no && ($0.side.str == "del" || $0.side.str == "old") == old }
+        guard at == n || !mine.isEmpty else { return nil }
+        return AnyView(VStack(spacing: 8) {
+            ForEach(mine, id: \.id.str) { c in HStack(alignment: .firstTextBaseline) { Text(c.text.str).font(.ui(15)).foregroundStyle(p.fg); Spacer(); Button { Store.shared.act("comment.remove", ["id": id, "comment": c.id.str]) } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3).frame(width: 32, height: 24) }.buttonStyle(.plain).accessibilityLabel("Remove comment") }.padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 11).background(p.card, in: .rect(cornerRadius: 14, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(p.cardStroke) } }
+            if at == n { HStack(alignment: .bottom, spacing: 6) { TextField("Comment on line \(no ?? 0)", text: $note, axis: .vertical).font(.ui(16)).focused($writing).tint(p.accent).padding(.leading, 14).padding(.vertical, 11)
+                Button { Store.shared.act("comment:\(id):\(key)", ["from": n, "to": n, "text": note]); withAnimation(.smooth) { at = nil }; writing = false } label: { Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold)).foregroundStyle(note.isEmpty ? p.fg3 : p.inkFg).frame(width: 34, height: 34).background(note.isEmpty ? p.fill : p.ink, in: .circle) }.buttonStyle(.plain).disabled(note.isEmpty).padding(5).accessibilityLabel("Add comment")
+            }.background(p.card, in: .rect(cornerRadius: 20, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(p.lineStrong) } }
+        }.padding(10))
     }
 }

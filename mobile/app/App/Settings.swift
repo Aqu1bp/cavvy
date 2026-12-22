@@ -1,51 +1,5 @@
 import SwiftUI
 
-struct SettingsView: View {
-    @Environment(Store.self) private var store
-    @Environment(\.p) private var p
-    @State private var adding = false
-    var body: some View {
-        @Bindable var store = store
-        ScrollView {
-            VStack(alignment: .leading, spacing: 32) {
-                group("Machines") {
-                    ForEach(store.machines) { m in
-                        let n = store.sessions.count { $0.machine == m.name && $0.running }
-                        HStack(spacing: 14) { Image(systemName: m.icon).font(.system(size: 17)).foregroundStyle(m.up ? p.fg2 : p.fg4).frame(width: 26); Text(m.name).font(.ui(17)).foregroundStyle(m.up ? p.fg : p.fg3); Spacer(); Text(!m.up ? m.state : n > 0 ? "\(n) running" : m.state).font(.ui(15)).foregroundStyle(n > 0 ? p.working : p.fg3).contentTransition(.numericText()) }.frame(height: 52); rule
-                    }
-                    Button { adding = true } label: { HStack(spacing: 14) { Image(systemName: "plus").font(.system(size: 17, weight: .medium)).frame(width: 26); Text("Add a machine").font(.ui(17)); Spacer() }.foregroundStyle(p.accentText).frame(height: 52).contentShape(.rect) }.buttonStyle(.plain)
-                }
-                group("Plan usage") { VStack(spacing: 22) { ForEach([Agent.claude, .codex], id: \.self) { a in
-                    let l = store.limits.filter { $0.agent == a }
-                    VStack(alignment: .leading, spacing: 12) { HStack(spacing: 10) { AgentMark(agent: a, size: 17); Text(l[0].plan).font(.ui(17)).foregroundStyle(p.fg) }; ForEach(l) { LimitBar(l: $0) } }
-                } }.padding(.vertical, 12) }
-                group("This phone") {
-                    Button { store.path.append(.appearance) } label: { HStack { Text("Appearance").font(.ui(17)).foregroundStyle(p.fg); Spacer(); Text(store.theme.name).font(.ui(16)).foregroundStyle(p.fg3); Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg4) }.frame(height: 52).contentShape(.rect) }.buttonStyle(.plain); rule
-                    Toggle("Notify when one needs you", isOn: $store.notifyNeeds).row(); rule
-                    Toggle("Notify when one finishes", isOn: $store.notifyDone).row(); rule
-                    Toggle("Live Activity", isOn: $store.island).row().onChange(of: store.island) { Island.sync() }
-                }
-            }.font(.ui(17)).foregroundStyle(p.fg).tint(p.ok).padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 40)
-        }
-        .background { p.ground.ignoresSafeArea() }.navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .principal) { Text("Settings").font(.ui(17, .semibold)).foregroundStyle(p.fg) } }
-        .sheet(isPresented: $adding) { AddMachine().environment(\.p, p) }
-    }
-    private var rule: some View { Rectangle().fill(p.line).frame(height: 1) }
-    private func group<C: View>(_ t: String, @ViewBuilder _ c: () -> C) -> some View { VStack(alignment: .leading, spacing: 4) { Text(t).font(.ui(14, .medium)).foregroundStyle(p.fg3); VStack(alignment: .leading, spacing: 0, content: c) } }
-}
-private extension View { func row() -> some View { frame(height: 52) } }
-
-struct LimitBar: View {
-    var l: Limit; @Environment(\.p) private var p
-    var body: some View {
-        VStack(spacing: 7) {
-            HStack { Text(l.window).foregroundStyle(p.fg2); Spacer(); Text("\(Int(l.used * 100))%").foregroundStyle(l.used > 0.85 ? p.warn : p.fg); Text("resets \(l.resets.first!.isNumber ? "in " : "")\(l.resets)").foregroundStyle(p.fg3) }.font(.ui(14.5)).monospacedDigit()
-            GeometryReader { g in ZStack(alignment: .leading) { Capsule().fill(p.fill); Capsule().fill(l.used > 0.85 ? p.warn : p.fg2).frame(width: g.size.width * l.used) } }.frame(height: 5)
-        }.accessibilityElement(children: .combine)
-    }
-}
-
 struct AppearanceView: View {
     @Environment(Store.self) private var store
     @Environment(\.p) private var p
@@ -81,24 +35,4 @@ struct AppearanceView: View {
             }.frame(height: 226).clipShape(.rect(cornerRadius: 26, style: .continuous))
         }
     }
-}
-
-struct AddMachine: View {
-    @Environment(Store.self) private var store
-    @Environment(\.p) private var p
-    @Environment(\.dismiss) private var dismiss
-    @State private var host = ""
-    @State private var stage = 0
-    @FocusState private var on: Bool
-    private let steps = ["Connecting", "Installing Cavvy", "Signing in"]
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("Add a machine").font(.ui(24, .semibold)).tracking(-0.4).foregroundStyle(p.fg)
-            Text("Anything you can reach with SSH.").font(.ui(16)).foregroundStyle(p.fg2)
-            TextField("you@host", text: $host).font(.code(17)).tint(p.accent).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).focused($on).padding(.horizontal, 18).frame(height: 54).background(p.fill, in: .capsule).disabled(stage > 0)
-            Button { go() } label: { if stage > 0 { HStack(spacing: 10) { Dots(color: p.inkFg, size: 4.5); Rolling(value: stage) { Text(steps[min(stage, 3) - 1]) } } } else { Text("Connect") } }.buttonStyle(Press(kind: .ink, height: 52)).disabled(host.count < 3).allowsHitTesting(stage == 0)
-        }.padding(24).padding(.top, 6).presentationDetents([.height(290)]).presentationBackground(p.card).onAppear { on = true }
-    }
-    private func go() { on = false; Task { for i in 1...3 { withAnimation { stage = i }; try? await Task.sleep(for: .seconds(1.2)) }
-        let n = String(host.split(separator: "@").last ?? "server"); withAnimation { store.machines.append(.init(name: n, icon: "server.rack", state: "Connected")) }; dismiss() } }
 }

@@ -9,6 +9,7 @@ import { effortOf } from "../../../gui/src/lib/effort";
 import { short } from "./paths";
 import { machineOfKey } from "./hub";
 import type { Row } from "./rows";
+import { view } from "./view";
 
 interface Draft {
     title?: string;
@@ -34,6 +35,7 @@ interface Card {
     claim?: { at: number; seen: number };
     stale?: boolean;
 }
+
 const [cards, setCards] = createStore<Record<string, Card>>({});
 const attempts = new Map<string, number>();
 /** A claim this old with no word since may be taken over (the server's SUGGEST_LIMITS.staleClaimMs). */
@@ -163,3 +165,8 @@ export function openIt(session: string, id: string) {
     if (started) openStarted(session, started);
     return started?.sessionId;
 }
+
+view<{ id: string; task: string }>("suggestion", (p) => () => {
+    const s = suggestion(p.id, p.task);
+    return s ? suggestionRow(p.id, s) : null;
+});

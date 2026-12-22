@@ -15,15 +15,17 @@ private struct Words: View {
                     if s.done { Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(green) }
                     else { Text(s.since, style: .timer).font(.ui(13)).monospacedDigit().foregroundStyle(fg3).multilineTextAlignment(.trailing).frame(width: 60, alignment: .trailing) }
                 }
-                HStack(spacing: 6) {
-                    Text(s.line).font(.ui(14, s.asks ? .medium : .regular)).foregroundStyle(s.asks ? amber : s.done ? fg2 : Color(hex: 0xA6B7FF))
-                    Text(s.detail).font(.code(12.5)).foregroundStyle(fg3).lineLimit(1).truncationMode(.middle)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(s.line).lineLimit(1).font(.ui(14, s.asks ? .medium : .regular)).foregroundStyle(s.asks ? amber : s.done ? fg2 : Color(hex: 0xA6B7FF))
+                    if s.ask.isEmpty { Text(s.detail).font(.code(12.5)).foregroundStyle(fg3).lineLimit(1).truncationMode(.middle) }
                 }
+                // Whole, when it can be allowed from here.
+                if !s.ask.isEmpty { Text(s.detail).font(.code(12.5)).foregroundStyle(fg2).fixedSize(horizontal: false, vertical: true) }
             }
-            if s.allows {
+            if !s.ask.isEmpty {
                 HStack(spacing: 8) {
-                    Button(intent: AnswerIntent(session: s.session, allow: false)) { Text("Deny").font(.ui(15, .medium)).frame(maxWidth: .infinity).frame(height: 38).foregroundStyle(Color(hex: 0xFF7B69)).background(.white.opacity(0.09), in: .capsule) }
-                    Button(intent: AnswerIntent(session: s.session, allow: true)) { Text("Allow once").font(.ui(15, .medium)).frame(maxWidth: .infinity).frame(height: 38).foregroundStyle(Color(hex: 0x181716)).background(fg, in: .capsule) }
+                    Button(intent: AnswerIntent(session: s.session, ask: s.ask, allow: false)) { Text("Deny").font(.ui(15, .medium)).frame(maxWidth: .infinity).frame(height: 38).foregroundStyle(Color(hex: 0xFF7B69)).background(.white.opacity(0.09), in: .capsule) }
+                    Button(intent: AnswerIntent(session: s.session, ask: s.ask, allow: true)) { Text("Allow once").font(.ui(15, .medium)).frame(maxWidth: .infinity).frame(height: 38).foregroundStyle(Color(hex: 0x181716)).background(fg, in: .capsule) }
                 }.buttonStyle(.plain)
             } else if s.others > 0 {
                 Text("\(s.others) more running").font(.ui(12.5)).foregroundStyle(fg3)

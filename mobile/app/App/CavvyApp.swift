@@ -1,69 +1,93 @@
+import SafariServices
 import SwiftUI
 
 @main struct CavvyApp: App {
     @State private var store = Store.shared
     @Environment(\.scenePhase) private var phase
     init() {
-        AnswerIntent.act = { id, allow in
-            guard let s = Store.shared.sessions.first(where: { $0.id.uuidString == id }) else { return }
-            Engine.answer(s, allow ? .allow : .deny); try? await Task.sleep(for: .seconds(0.2))
-        }
+        Store.shared.start()
+        Alerts.start()
+        Background.start()
+        AnswerIntent.act = { id, ask, allow in await Alerts.answer(id, ask, allow) }
     }
     var body: some Scene {
         WindowGroup {
             Root().environment(store)
-                .task {
-                    guard store.sessions.isEmpty else { return }
-                    Task { await Island.sweep(); Island.swept = true; Island.sync() }; Engine.instant = true; store.seed(); try? await Task.sleep(for: .seconds(0.12)); Engine.instant = false; store.ready = true
-                    // Launch straight to a screen, for screenshots: -open sso | hooks | search | changes | settings | appearance | new
-                    let o = UserDefaults.standard.string(forKey: "open") ?? ""
-                    switch o {
-                    case "sso": store.path = [.session(store.sessions[0])]
-                    case "hooks": store.path = [.session(store.sessions[1])]
-                    case "flaky": store.path = [.session(store.sessions[2])]
-                    case "search": store.path = [.session(store.sessions[5])]
-                    case "changes": store.path = [.session(store.sessions[5]), .changes(store.sessions[5], nil)]
-                    case "settings": store.path = [.settings]
-                    case "appearance": store.path = [.settings, .appearance]
-                    case "plan": store.newSession(); if case .session(let s)? = store.path.last { s.mode = .plan; Engine.send("Let field reports be written offline", to: s) }
-                    case "new": store.newSession()
-                    default: break
-                    }
-                    #if DEBUG
-                    // For a capture script: the screen is up.
-                    try? await Task.sleep(for: .seconds(0.6)); try? Data().write(to: .temporaryDirectory.appending(path: "ready"))
-                    #endif
-                }
+                .onOpenURL { u in if u.host == "pair" { store.scanned = u.absoluteString; store.sheet("pair") } else if u.host == "session" { store.show(u.lastPathComponent) } else { debugGo(u) } }
         }
-        .onChange(of: phase) { _, now in
-            if now == .active { Island.sync() }
-            // The script plays on for a while with the app away, so the Live Activity has something to show.
-            if now == .background { var id = UIBackgroundTaskIdentifier.invalid; id = UIApplication.shared.beginBackgroundTask { UIApplication.shared.endBackgroundTask(id) } }
+        .onChange(of: phase) { was, now in
+            if now == .active { Background.back(); store.shown(true); Alerts.seen(); Island.sync() } else if now == .background { Alerts.seen(); Background.linger(); store.shown(false); Background.ask() }
         }
     }
+}
+
+/// Straight to a screen, in a debug build: cavvy://go/browser, cavvy://page/git, cavvy://sheet/models.
+@MainActor private func debugGo(_ u: URL) {
+    #if DEBUG
+    let st = Store.shared, id = st.current ?? "", n = u.lastPathComponent
+    var q: [String: Any] = Dictionary((URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "" as Any) }, uniquingKeysWith: { a, _ in a })
+    if u.host == "page" { if !id.isEmpty, q["id"] == nil { q["id"] = id }; st.nav.go(.page(n, jsonText(q))) }
+    else if u.host == "sheet" { if !id.isEmpty { q["id"] = id }; st.sheet(n, q) }
+    else if u.host == "home" { st.nav.path = [] }
+    else if u.host == "go" {
+        let r: Route? = switch n { case "changes": .changes(id); case "files": .files(id); case "search": .search(id); case "browser": .browser(id); case "simulator": .simulator(id); case "work": .work(id); case "aside": .aside(id); case "terminal": .terminal(jsonText(["id": id])); case "new": .new; case "settings": .settings; case "usage": .usage; case "archived": .archived; case "appearance": .appearance; case "file": .file(id, q["path"] as? String ?? "", nil); default: nil }
+        if n == "changes" { st.act("changes.open", ["id": id, "scope": "session"]) }
+        if let r { st.nav.go(r) }
+    }
+    #endif
 }
 
 struct Root: View {
     @Environment(Store.self) private var store
     @Environment(\.colorScheme) private var system
+    /// The session the stack is in, whatever's over it.
+    private var session: String? { for case .session(let id) in store.nav.path { return id }; return nil }
     var body: some View {
+        @Bindable var nav = store.nav
         @Bindable var store = store
         let p = store.theme.palette(store.theme.forced ?? store.scheme ?? system)
-        NavigationStack(path: $store.path) {
-            Group { if store.ready { Home() } else { p.ground.ignoresSafeArea() } }
-                .navigationDestination(for: Route.self) { r in
-                    switch r {
-                    case .session(let s): SessionView(s: s).id(s.id)
-                    case .changes(let s, let f): ChangesView(s: s, open: f)
-                    case .settings: SettingsView()
-                    case .appearance: AppearanceView()
-                    }
-                }
+        NavigationStack(path: $nav.path) {
+            Home().navigationDestination(for: Route.self) { Screen(route: $0) }
         }
+        .environment(\.nav, nav)
+        .modifier(SheetHost())
         .environment(\.p, p)
         .tint(p.fg)
         .preferredColorScheme(store.theme.forced ?? store.scheme)
         .animation(.smooth(duration: 0.5), value: store.theme)
         .sensoryFeedback(.warning, trigger: store.needs.count) { a, b in b > a }
+        .onChange(of: session) { _, id in if let id { store.current = id; store.act("activate", ["id": id]); Alerts.clear(id) } else { store.current = nil; store.act("leave") } }
+        .fullScreenCover(isPresented: .init(get: { store.page != nil }, set: { if !$0 { store.page = nil } })) { if let u = store.page { Safari(url: u).ignoresSafeArea() } }
+        .fullScreenCover(isPresented: .init(get: { !Viewer.shared.images.isEmpty }, set: { if !$0 { Viewer.shared.images = [] } })) { ViewerScreen() }
+    }
+}
+private struct Safari: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context _: Context) -> SFSafariViewController { SFSafariViewController(url: url) }
+    func updateUIViewController(_: SFSafariViewController, context _: Context) {}
+}
+
+struct Screen: View {
+    let route: Route
+    var body: some View {
+        switch route {
+        case .session(let id): SessionScreen(id: id).id(id)
+        case .new: StartScreen()
+        case .changes(let id): ChangesScreen(id: id)
+        case .files(let id): FilesScreen(id: id)
+        case .file(let id, let path, let line): FileScreen(id: id, path: path, line: line).id(path)
+        case .search(let id): SearchScreen(id: id)
+        case .browser(let id): BrowserScreen(id: id)
+        case .simulator(let id): SimulatorScreen(id: id)
+        case .work(let id): WorkScreen(id: id)
+        case .agent(let id, let a): AgentScreen(id: id, agent: a)
+        case .aside(let id): AsideScreen(id: id)
+        case .terminal(let at): TerminalScreen(at: J.parse(at).v as? [String: Any] ?? [:])
+        case .page(let n, let ps): PageView(name: n, params: J.parse(ps).v as? [String: Any] ?? [:])
+        case .settings: PageView(name: "settings", params: [:])
+        case .appearance: AppearanceView()
+        case .archived: ArchivedScreen()
+        case .usage: UsageScreen()
+        }
     }
 }

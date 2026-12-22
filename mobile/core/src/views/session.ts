@@ -1,7 +1,7 @@
 // One session's screen, but for its turns (views/turn.ts): what it's called and where it is, what it waits for you
 // on, what's queued, its steps and background work, and the message box.
 
-import { createMemo, createSignal } from "solid-js";
+import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { MODE_LABELS, type Interaction, type SessionState } from "@shared/protocol";
 import { sessionTitle } from "../../../../gui/src/components/Header";
 import { modelName, refLabel } from "../../../../gui/src/components/ModelPicker";
@@ -14,7 +14,7 @@ import { approvalChoices, approvalQuestion } from "../../../../gui/src/lib/appro
 import { agentRows, backgroundOf, commandRows, rowLive, rowMeta, rowProvider, rowTone, runnerName, stopTarget, workSection, type Placed, type WorkRow } from "../../../../gui/src/lib/background";
 import { uncleared } from "../../../../gui/src/lib/background-cleared";
 import { now } from "../../../../gui/src/lib/clock";
-import { signInCardFor } from "../../../../gui/src/lib/card-keys";
+import { signInCardFor, signInPressed } from "../../../../gui/src/lib/card-keys";
 import { contextView } from "../../../../gui/src/lib/context";
 import { effortLevels, effortOf, takesEffort } from "../../../../gui/src/lib/effort";
 import { duration, plural } from "../../../../gui/src/lib/format";
@@ -26,14 +26,16 @@ import { splitComments } from "../../../../gui/src/lib/review-comments";
 import { canStop } from "../../../../gui/src/lib/session-status";
 import { shortModelRef } from "../../../../gui/src/lib/tool-words";
 import { whereWorks, workingBranch } from "../../../../gui/src/lib/working-in";
-import { app, connFor, handleFor, loadAgent, loadAgentList, modelsFor, problemFor, providersFor } from "../../../../gui/src/state/app";
+import { app, connFor, handleFor, loadAgent, loadAgentList, modelsFor, openBeside, problemFor, providersFor, rpc } from "../../../../gui/src/state/app";
+import { respond } from "../../../../gui/src/state/actions";
+import { act } from "../act";
 import { boxView } from "../composer";
 import { short } from "../paths";
 import { diffOf, itemRows, runRows, todos, words, type Row, type Where } from "../rows";
 import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
 import { workSegments } from "../../../../gui/src/lib/live-line";
 import { view } from "../view";
-import { nameOn } from "./sessions";
+import { nameOn, sessionRow } from "./sessions";
 
 /** The first thing a session waits for you on, as a card. */
 export function cardOf(session: string, it: Interaction, count: number): Record<string, unknown> {
@@ -94,6 +96,20 @@ view<{ id: string }>("session", (p) => {
     const id = p.id;
     const h = createMemo(() => handleFor(id));
     const row = createMemo(() => app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id));
+    // A sign-in's page calls back on the machine: its port is brought over to this phone while the card asks (SignInCard.tsx).
+    const asks = createMemo(() => { const it = h()?.view.state.interactions[0]; return it?.kind === "signin" && it.forward && it.target ? { it: it.id, port: it.forward, target: it.target } : undefined; }, undefined, { equals: (a, b) => a?.it === b?.it && a?.port === b?.port && a?.target === b?.target });
+    createEffect(on(asks, (a) => {
+        // Only for a sign-in the user started here just now: a card can't have this phone listen by itself.
+        if (!a || Date.now() - signInPressed.at > 60_000) return;
+        const name = row()?.machine ?? "";
+        const said = (error?: string) => asking && void respond(id, a.it, { kind: "signin", action: "port", ...(error && { error }) });
+        let asking = true;
+        rpc.call("servers.forward", { name, port: a.port, target: a.target }).then(() => said(), (e: Error) => said(e.message));
+        onCleanup(() => {
+            asking = false;
+            void rpc.call("servers.unforward", { name, port: a.port }).catch(() => undefined);
+        });
+    }));
     return () => {
         const handle = h();
         const s = handle?.view.state;
@@ -177,5 +193,40 @@ view<{ id: string; agent: string }>("agent", (p) => {
         const rows: Row[] = [];
         for (const s of workSegments(groupBlocks(a.blocks ?? []))) rows.push(...(s.kind === "work" ? runRows(w, s.items) : itemRows(w, s.item)));
         return { name: a.description?.trim() || "Sub-agent", status: a.status, provider: agentProvider(a, h.view.state.model?.provider, h.view.agents), model: a.model && shortModelRef(a.model), prompt: a.prompt, since: live ? a.startedAt : undefined, time: live ? undefined : duration(Math.max(0, (a.endedAt ?? a.startedAt) - a.startedAt)), rows, stops: (live && a.taskId) || undefined };
+    };
+});
+
+/**
+ * The one session worth showing outside the app: what waits on you first, else the one last looked at while it works,
+ * else another that works, else that one, finished. An approval is opened, so what's allowed from the Lock Screen is
+ * what's written there.
+ */
+const [followed, follow] = createSignal<string>();
+act({ follow: (p) => void follow(p.id) });
+view("outside", () => {
+    const mine = createMemo(() => app.sessions.filter((s) => !s.archived && !s.settled).map(sessionRow));
+    const one = createMemo(() => {
+        const last = mine().find((r) => r.id === followed());
+        const of = (status: string) => (last?.status === status ? last : mine().find((r) => r.status === status));
+        return of("needs") ?? of("working") ?? last;
+    });
+    createEffect(on(() => { const r = one(); return r && (r.allows || r.status === "working") && connFor(r.id) === "open" && !handleFor(r.id) ? r.id : undefined; }, (id) => id && void openBeside(id).catch(() => undefined)));
+    return () => {
+        const r = one();
+        if (!r) return null;
+        const h = handleFor(r.id);
+        const s = h?.view.state;
+        const it = s?.interactions[0];
+        const card = r.status === "needs" && it ? cardOf(r.id, it, s!.interactions.length) : undefined;
+        const steps = s && stepsLine(s.todos, s.busy);
+        const what = card && it!.kind === "permission" ? ((card.command ?? card.code ?? card.body) as string | undefined) : undefined;
+        // All of what it would do is written there, or it's answered in the app.
+        const whole = what && what.length <= 160 && what.split("\n").length < 4 && !card!.diff && !card!.danger && !(card!.lines as string[]).length;
+        return {
+            id: r.id, title: r.title, project: r.project, on: r.on, status: r.status, since: r.at, fresh: r.fresh, off: r.off,
+            line: r.ask ?? (r.status === "working" ? (steps?.now ?? "Working") : r.status === "failed" ? "Stopped with an error" : "Finished"),
+            detail: what, it: whole ? it!.id : undefined,
+            others: mine().filter((x) => x.status === "needs" || x.status === "working").length - (r.status === "needs" || r.status === "working" ? 1 : 0),
+        };
     };
 });

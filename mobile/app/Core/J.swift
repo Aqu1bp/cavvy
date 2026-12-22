@@ -25,6 +25,6 @@ import Foundation
 }
 
 func jsonText(_ v: Any) -> String {
-    guard let d = try? JSONSerialization.data(withJSONObject: v, options: .fragmentsAllowed) else { return "null" }
+    guard let d = try? JSONSerialization.data(withJSONObject: v, options: [.fragmentsAllowed, .sortedKeys]) else { return "null" }
     return String(decoding: d, as: UTF8.self)
 }

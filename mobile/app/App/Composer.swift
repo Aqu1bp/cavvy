@@ -1,0 +1,223 @@
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The message box: a session's, or a new one's. Its text is the field's; the draft, what's attached and what's sent
+/// are the core's (mobile/core/src/composer.ts).
+struct Composer: View {
+    /// No session: a new one's.
+    var id: String?
+    /// The session's view, or Home's: its model, its mode, whether it's working.
+    var v: J
+    var box: J
+    @FocusState.Binding var typing: Bool
+    var open = false
+    var sent: (() -> Void)?
+    @Environment(\.p) private var p
+    @State private var text = ""
+    @State private var spot: TextSelection?
+    @State private var rev = -1
+    @State private var picks: [J] = []
+    @State private var asked = 0
+    @State private var photos: [PhotosPickerItem] = []
+    @State private var choosing = false
+    @State private var files = false
+    @State private var camera = false
+    private var store: Store { .shared }
+    private var at: [String: Any] { id.map { ["id": $0] } ?? [:] }
+    private var full: Bool { typing || open || !text.isEmpty || !box.attachments.list.isEmpty }
+    private var busy: Bool { v.busy.bool }
+    private var carded: Bool { box.answering.exists }
+    private var ready: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !box.attachments.list.isEmpty || !box.comments.list.isEmpty || (carded && !box.picked.list.isEmpty) }
+    private var hint: String { box.placeholder.string ?? (id == nil ? "Describe the work" : "Reply") }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !picks.isEmpty { menu }
+            if !box.attachments.list.isEmpty || !box.comments.list.isEmpty || box.blocked.exists { attached }
+            HStack(alignment: .center, spacing: 4) {
+                if !full { plus }
+                TextField(hint, text: $text, selection: $spot, prompt: Text(hint).foregroundStyle(p.fg3), axis: .vertical).font(.ui(17)).foregroundStyle(p.fg).lineLimit(1...7).focused($typing).tint(p.accent)
+                    .padding(.leading, full ? 18 : 2).padding(.vertical, 14)
+                if !full { send }
+            }.padding(.trailing, full ? 16 : 7).padding(.leading, full ? 0 : 5)
+            if full {
+                HStack(spacing: 2) {
+                    plus
+                    if !carded {
+                        Button { store.sheet("models", at) } label: { HStack(spacing: 6) { AgentMark(agent: v.model.provider.str, size: 15); Text(v.several.int.map { "\($0) models" } ?? v.model.name.str).foregroundStyle(p.fg) }.chip() }
+                        modes
+                    }
+                    Spacer(minLength: 0)
+                    send
+                }.padding(.leading, 5).padding(.trailing, 7).padding(.bottom, 7).transition(.opacity)
+            }
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 27, style: .continuous))
+        .animation(.smooth(duration: 0.28), value: full).animation(.smooth(duration: 0.22), value: picks.count).animation(.smooth(duration: 0.22), value: box.attachments)
+        .photosPicker(isPresented: $choosing, selection: $photos, maxSelectionCount: 8, matching: .images)
+        .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true) { r in for u in (try? r.get()) ?? [] { read(u) } }
+        .fullScreenCover(isPresented: $camera) { Camera { im in if let d = im.jpegData(compressionQuality: 0.85) { attach("Photo.jpg", "image/jpeg", d) } }.ignoresSafeArea() }
+        .onChange(of: photos) { _, items in guard !items.isEmpty else { return }; photos = []; Task { for i in items { if let d = try? await i.loadTransferable(type: Data.self) { photo(d) } } } }
+        .onChange(of: box.rev.int, initial: true) { _, n in if let n, n != rev { rev = n; if box.text.str != text { text = box.text.str } } }
+        .onChange(of: text) { was, now in changed(was, now) }
+        .onChange(of: spot) { look() }
+        .onChange(of: typing) { _, on in if !on { picks = [] } }
+    }
+
+    // MARK: Typing
+
+    private func changed(_ was: String, _ now: String) {
+        // A paste long enough to be a file is one, if the core says so.
+        if now.count - was.count > 1000 {
+            let head = was.commonPrefix(with: now), tail = String(was.dropFirst(head.count)), added = String(now.dropFirst(head.count).dropLast(tail.count))
+            Task { if await store.run("pasted", at.merging(["text": added]) { a, _ in a }).bool { text = was } else { store.tell("typed", at.merging(["text": now]) { a, _ in a }) } }
+            return
+        }
+        store.tell("typed", at.merging(["text": now]) { a, _ in a })
+        look()
+    }
+    private var cursor: Int {
+        if let s = spot, case .selection(let r) = s.indices, r.lowerBound <= text.endIndex { return text.utf16.distance(from: text.startIndex, to: min(r.upperBound, text.endIndex)) }
+        return text.utf16.count
+    }
+    /// What "/", "@" and "$" offer where the cursor is.
+    private func look() {
+        asked += 1; let mine = asked, at16 = cursor
+        let upto = String(decoding: Array(text.utf16.prefix(at16)), as: UTF16.self), word = upto.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""
+        guard typing, !carded, let c = word.first, "/@$".contains(c), upto.last?.isWhitespace != true else { picks = []; return }
+        Task { let r = await store.run("complete", at.merging(["text": text, "cursor": at16]) { a, _ in a }).list; if mine == asked { picks = Array(r.prefix(40)) } }
+    }
+    private func take(_ x: J) {
+        text = x.text.str; picks = []
+        let u = text.utf16, i = u.index(u.startIndex, offsetBy: min(x.at.int ?? u.count, u.count)); spot = .init(insertionPoint: i)
+    }
+    private var menu: some View {
+        ScrollView { LazyVStack(spacing: 0) { ForEach(Array(picks.enumerated()), id: \.offset) { _, x in
+            Button { take(x) } label: { HStack(spacing: 10) {
+                Image(systemName: x.kind.str == "file" ? (x.name.str.hasSuffix("/") ? "folder" : "doc") : x.kind.str == "resource" ? "powerplug" : x.kind.str == "skill" ? "sparkles" : "command").font(.system(size: 13)).foregroundStyle(p.fg3).frame(width: 20)
+                Text(x.name.str).font(.code(14)).foregroundStyle(p.fg).lineLimit(1).truncationMode(.head).layoutPriority(1)
+                if let d = x.detail.string { Text(d).font(.ui(14)).foregroundStyle(p.fg3).lineLimit(1) }
+                Spacer(minLength: 0)
+            }.padding(.horizontal, 16).frame(height: 40).contentShape(.rect) }
+        } }.padding(.vertical, 6) }.frame(maxHeight: 206).fixedSize(horizontal: false, vertical: true).scrollBounceBehavior(.basedOnSize)
+            .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }
+    }
+
+    // MARK: Attached
+
+    private var attached: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) {
+                ForEach(box.attachments.list, id: \.id.str) { a in
+                    HStack(spacing: 8) {
+                        Image(systemName: a.kind.str == "image" ? "photo" : a.kind.str == "refused" ? "exclamationmark.triangle" : "doc").font(.system(size: 13)).foregroundStyle(a.kind.str == "refused" ? p.danger : p.fg2)
+                        VStack(alignment: .leading, spacing: 0) { Text(a.name.str).font(.ui(14, .medium)).lineLimit(1).truncationMode(.middle); if let w = a.why.string { Text(w).font(.ui(12)).foregroundStyle(p.danger).lineLimit(1) } }.frame(maxWidth: 150, alignment: .leading)
+                        Button { store.act("detach", at.merging(["file": a.id.str]) { x, _ in x }) } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3).frame(width: 26, height: 36) }.accessibilityLabel("Remove \(a.name.str)")
+                    }.foregroundStyle(p.fg).padding(.leading, 13).padding(.trailing, 5).frame(minHeight: 38).background(p.fill, in: .capsule)
+                        .contextMenu { if a.pasted.bool { Button("Put back as text", systemImage: "text.alignleft") { store.act("pastedBack", at.merging(["file": a.id.str]) { x, _ in x }) } } }
+                }
+                let n = box.comments.list.count
+                if n > 0 { HStack(spacing: 8) { Image(systemName: "text.bubble").font(.system(size: 13)); Text(n == 1 ? "1 comment" : "\(n) comments").font(.ui(14, .medium)); Button { for c in box.comments.list { store.act("comment.remove", ["id": id ?? "", "comment": c.id.str]) } } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3).frame(width: 26, height: 36) }.accessibilityLabel("Remove comments") }.foregroundStyle(p.fg).padding(.leading, 13).padding(.trailing, 5).frame(height: 38).background(p.fill, in: .capsule) }
+            }.padding(.horizontal, 12) }
+            if let b = box.blocked.string { Text(b).font(.ui(13.5)).foregroundStyle(p.warn).padding(.horizontal, 18) }
+        }.padding(.top, 12)
+    }
+    private func attach(_ name: String, _ type: String, _ d: Data) { store.act("attach", at.merging(["name": name, "type": type, "data": d.base64EncodedString()]) { a, _ in a }) }
+    /// As a model reads it: a JPEG unless it's one already, no larger than it looks at.
+    private func photo(_ d: Data) {
+        let t = CGImageSourceCreateWithData(d as CFData, nil).flatMap(CGImageSourceGetType) as String? ?? ""
+        if ["public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp"].contains(t), d.count < 4 << 20 { return attach("Photo.\(UTType(t)?.preferredFilenameExtension ?? "jpg")", UTType(t)?.preferredMIMEType ?? "image/jpeg", d) }
+        guard let im = UIImage(data: d) else { return }
+        let k = min(1, 2400 / max(im.size.width, im.size.height)), size = CGSize(width: im.size.width * k, height: im.size.height * k), f = UIGraphicsImageRendererFormat(); f.scale = 1
+        if let j = UIGraphicsImageRenderer(size: size, format: f).image(actions: { _ in im.draw(in: .init(origin: .zero, size: size)) }).jpegData(compressionQuality: 0.85) { attach("Photo.jpg", "image/jpeg", j) }
+    }
+    private func read(_ u: URL) {
+        let ok = u.startAccessingSecurityScopedResource(); defer { if ok { u.stopAccessingSecurityScopedResource() } }
+        guard let d = try? Data(contentsOf: u) else { return store.act("say", ["text": "Couldn't read \(u.lastPathComponent)", "level": "error"]) }
+        attach(u.lastPathComponent, UTType(filenameExtension: u.pathExtension)?.preferredMIMEType ?? "", d)
+    }
+
+    // MARK: The buttons
+
+    private var plus: some View {
+        Menu {
+            if !carded || box.answering.attach.bool {
+                Button("Photos", systemImage: "photo.on.rectangle") { choosing = true }
+                if UIImagePickerController.isSourceTypeAvailable(.camera) { Button("Camera", systemImage: "camera") { camera = true } }
+                Button("Files", systemImage: "doc") { files = true }
+            }
+            if !carded {
+                Section {
+                    if ready { Button("Stash this message", systemImage: "tray.and.arrow.down") { store.act("stash", at) } }
+                    ForEach(box.stashes.list, id: \.i.int) { s in Button { store.act("unstash", at.merging(["i": s.i.int ?? 0]) { a, _ in a }) } label: { Label(s.text.str.isEmpty ? "\(s.files.int ?? 0) files" : String(s.text.str.prefix(60)), systemImage: "tray.and.arrow.up") } }
+                    Button("Earlier messages", systemImage: "clock.arrow.circlepath") { store.sheet("history", at) }
+                }
+            }
+        } label: { Image(systemName: "plus").font(.system(size: 18, weight: .medium)).foregroundStyle(p.fg2).frame(width: 42, height: 42).contentShape(.circle) }.accessibilityLabel("Add")
+    }
+    private var modes: some View {
+        let m = v.mode
+        return Menu { ForEach(m.all.list, id: \.id.str) { o in Button { store.act("mode", at.merging(["mode": o.id.str]) { a, _ in a }) } label: { Label { Text(o.name.str); Text(o.detail.str) } icon: { Image(systemName: o.id.str == m.id.str ? "checkmark" : modeIcon(o.id.str)) } }.disabled(o.off.bool) } }
+            label: { Text(m.name.str).foregroundStyle(m.id.str == "bypassPermissions" ? p.danger : m.id.str == "plan" ? p.accentText : p.fg2).chip() }.accessibilityLabel("Permission mode, \(m.name.str)")
+    }
+    private func submit(_ opposite: Bool = false) {
+        let t = text
+        Task {
+            let r = await store.run("submit", at.merging(["text": t, "opposite": opposite]) { a, _ in a })
+            if r.how.str != "kept" { sent?() }
+            if let made = r.id.string, id == nil { store.show(made) }
+        }
+        if id != nil { typing = false }
+    }
+    @ViewBuilder private var send: some View {
+        if box.sending.bool { Dots(color: p.fg2, size: 5).frame(width: 52, height: 42) }
+        else if busy, !carded, ready {
+            if let o = box.other.string { Button(o == "queue" ? "Queue" : "Steer") { submit(true) }.font(.ui(15.5, .medium)).foregroundStyle(p.fg2).padding(.horizontal, 10).frame(height: 42) }
+            Button { submit() } label: { Text(box.way.str == "queue" ? "Queue" : "Steer").font(.ui(15.5, .medium)).foregroundStyle(p.inkFg).padding(.horizontal, 17).frame(height: 40).background(p.ink, in: .capsule) }
+        } else if v.stops.bool, !ready {
+            Button { store.act("interrupt", at) } label: { RoundedRectangle(cornerRadius: 3.5).fill(p.fg).frame(width: 13, height: 13).frame(width: 40, height: 40).background(p.fill, in: .circle) }.accessibilityLabel("Stop").sensoryFeedback(.impact, trigger: busy)
+        } else {
+            Button { submit() } label: { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).foregroundStyle(ready ? p.inkFg : p.fg3).frame(width: 40, height: 40).background(ready ? p.ink : p.fill, in: .circle) }.disabled(!ready).accessibilityLabel(box.answering.send.string ?? "Send")
+        }
+    }
+}
+func modeIcon(_ m: String) -> String { switch m { case "default": "hand.raised"; case "acceptEdits": "square.and.pencil"; case "plan": "map"; case "auto": "checkmark.shield"; case "bypassPermissions": "exclamationmark.shield"; default: "circle" } }
+private extension View { func chip() -> some View { font(.ui(15, .medium)).lineLimit(1).padding(.horizontal, 9).frame(height: 42).contentShape(.rect) } }
+
+private struct Camera: UIViewControllerRepresentable {
+    var took: (UIImage) -> Void
+    @Environment(\.dismiss) private var dismiss
+    func makeCoordinator() -> C { C(self) }
+    func makeUIViewController(context: Context) -> UIImagePickerController { let c = UIImagePickerController(); c.sourceType = .camera; c.delegate = context.coordinator; return c }
+    func updateUIViewController(_: UIImagePickerController, context _: Context) {}
+    final class C: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let p: Camera; init(_ p: Camera) { self.p = p }
+        func imagePickerController(_: UIImagePickerController, didFinishPickingMediaWithInfo i: [UIImagePickerController.InfoKey: Any]) { if let im = i[.originalImage] as? UIImage { p.took(im) }; p.dismiss() }
+        func imagePickerControllerDidCancel(_: UIImagePickerController) { p.dismiss() }
+    }
+}
+
+/// Queued for after this turn: each can go now, back to the box, or away.
+struct UpNext: View {
+    var session: String; var queue: [J]
+    @Environment(\.p) private var p
+    private var store: Store { .shared }
+    var body: some View {
+        Card { VStack(alignment: .leading, spacing: 0) {
+            Text("Up next").font(.ui(13)).foregroundStyle(p.fg3).padding(.horizontal, 16).padding(.top, 10)
+            ForEach(Array(queue.enumerated()), id: \.element.id.str) { i, q in HStack(spacing: 4) {
+                Text(q.text.str).font(.ui(15)).foregroundStyle(p.fg).lineLimit(1); Spacer()
+                if q.joining.bool { Text(q.hint.str).font(.ui(14)).foregroundStyle(p.steer) }
+                else if let a = q.action.string { Button(a) { store.act("queueNow", ["id": session, "queue": q.id.str]) }.font(.ui(14, .medium)).foregroundStyle(p.accentText).frame(height: 44).padding(.horizontal, 8) }
+                Button { store.act("queueEdit", ["id": session, "queue": q.id.str]) } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg3).frame(width: 36, height: 44) }.accessibilityLabel("Remove")
+            }.padding(.leading, 16).padding(.trailing, 6).contentShape(.rect)
+                .contextMenu {
+                    Button("Edit", systemImage: "pencil") { store.act("queueEdit", ["id": session, "queue": q.id.str, "edit": true]) }
+                    if i > 0 { Button("Move up", systemImage: "arrow.up") { store.act("queueMove", ["id": session, "queue": q.id.str, "to": i - 1]) } }
+                    if i < queue.count - 1 { Button("Move down", systemImage: "arrow.down") { store.act("queueMove", ["id": session, "queue": q.id.str, "to": i + 1]) } }
+                } }
+        } }.buttonStyle(.plain).transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+}
