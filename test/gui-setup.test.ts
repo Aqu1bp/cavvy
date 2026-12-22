@@ -49,6 +49,7 @@ async function panel() {
         React: { Fragment: "Fragment" },
         For: "For", Show: "Show", Play: "Play", Plus: "Plus", RotateCw: "RotateCw", TerminalIcon: "TerminalIcon", X: "X", ChevronDown: "ChevronDown", PanelBottomClose: "PanelBottomClose", KeyRound: "KeyRound", Maximize2: "Maximize2", Minimize2: "Minimize2", MessageSquarePlus: "MessageSquarePlus", Copy: "Copy", ClipboardPaste: "ClipboardPaste", TextSelect: "TextSelect", Eraser: "Eraser",
         terminalMax: () => false, setTerminalMax() {}, setTerminalShown() {}, shellLayout: () => ({ terminal: { most: 560 } }), panelHold: () => undefined,
+        createMemo: (fn: () => unknown) => fn,
         createSignal: (initial: unknown) => {
             let value = initial;
             const read = () => value;

@@ -47,7 +47,7 @@ const subject = (selector: string) => [...(selector.split(/\s*[\s>+~]\s*/).pop()
 
 test("these are the sizes registered as not inherited", () => {
     // A new one is audited here too; add it once its readers set it themselves.
-    expect(new Set(sizes)).toEqual(new Set(["--rail-w", "--insp-w", "--insp-col", "--insp-bottom", "--term-h", "--dock-h", "--jump-room"]));
+    expect(new Set(sizes)).toEqual(new Set(["--rail-w", "--insp-w", "--insp-col", "--insp-bottom", "--dock-h", "--jump-room"]));
 });
 
 test("--jump-room is set on the conversation's scroller, the one box that reads it, while Latest shows", () => {
@@ -65,7 +65,7 @@ test("Home's cards are centred in the column by layout, not from its height: not
     expect(home.some((r) => [...r.decls.keys()].some((k) => k.startsWith("--home-h")))).toBe(false);
 });
 
-for (const name of ["--rail-w", "--insp-w", "--insp-col", "--insp-bottom", "--term-h", "--dock-h"]) {
+for (const name of ["--rail-w", "--insp-w", "--insp-col", "--insp-bottom", "--dock-h"]) {
     test(`no element takes ${name} with inherit (WebKit keeps it stale)`, () => {
         const inheriting = styles.flatMap((s) => s.rules.filter((r) => r.decls.get(name) === "inherit").map((r) => `${s.file}: ${r.selectors.join(", ")}`));
         expect(inheriting).toEqual([]);

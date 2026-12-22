@@ -9,7 +9,7 @@
 // when the tab is first shown.
 
 import "../styles/side-chat.css";
-import { CornerDownLeft, X } from "lucide-solid";
+import { CornerDownLeft, Trash2 } from "lucide-solid";
 import { createEffect, createResource, createSignal, on, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { lastAnswer } from "../lib/side-chat";
 import { columnSteps, PANE_NARROW } from "../lib/layout";
@@ -99,7 +99,6 @@ export default function SideChatPane(p: { handle: SessionHandle; views: ChatView
                     keyed
                     fallback={
                         <>
-                            <Head />
                             <div class="blank sc-none">
                                 <p class="blank-title">Ask about this session without adding to it.</p>
                             </div>
@@ -117,17 +116,6 @@ export default function SideChatPane(p: { handle: SessionHandle; views: ChatView
                 </Show>
             </div>
         </PaneContext.Provider>
-    );
-}
-
-/** The pane's title line, as the panel's other views have, and what it can do. */
-function Head(p: { children?: JSX.Element }) {
-    return (
-        <header class="inspector-head sc-head">
-            <h2 class="inspector-title">Side chat</h2>
-            <span class="grow" />
-            {p.children}
-        </header>
     );
 }
 
@@ -188,15 +176,15 @@ function Chat(p: { parent: SessionHandle; id: string; views: ChatViews }) {
 
     return (
         <>
-            <Head>
+            <header class="sc-head">
                 <button type="button" class="btn btn-sm sc-back" title="Attach the last answer, or what's selected, to your message" aria-label="Bring back" disabled={!answer()} onMouseDown={(e) => e.preventDefault()} onClick={bringBack}>
                     <CornerDownLeft size={13} />
                     <span class="sc-back-l">Bring back</span>
                 </button>
-                <button type="button" class="icon-btn icon-btn-sm" title="Close side chat" aria-label="Close side chat" onClick={close}>
-                    <X size={14} />
+                <button type="button" class="icon-btn icon-btn-sm" title="Discard side chat" aria-label="Discard side chat" onClick={close}>
+                    <Trash2 size={14} />
                 </button>
-            </Head>
+            </header>
             <div class="sc-body">
                 <Show when={h()}>
                     {(handle) => (

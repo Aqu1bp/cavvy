@@ -319,13 +319,27 @@ describe("Codex's account/rateLimits", () => {
         expect(JSON.stringify(r)).not.toMatch(/acct-123|"pro"|balance/);
     });
 
-    test("read at the limit with credits (#434): reached, using credits; the balance is never kept", () => {
+    test("Codex reports the account balance separately from whether turns go on (#434)", () => {
         for (const [name, update] of [["codex-read-credits.json", false], ["codex-update-credits.json", true]] as const) {
             const r = parseCodexRateLimits(fixture(name), { at, update })!;
             expect(r.limits).toMatchObject({ reached: true, credits: true, resetsAt: 1792160400_000 });
             expect(meterOf(r.limits, at)).toMatchObject({ reached: true, usingCredits: true });
-            expect(JSON.stringify(r)).not.toMatch(/917|balance|hasCredits|unlimited/);
+            expect(r.limits.creditBalance).toEqual({ amount: "917", at });
+            expect(limitLines(r.limits, at)).toContain("917 credits remaining");
+            expect(JSON.stringify(r)).not.toMatch(/hasCredits|unlimited/);
         }
+    });
+
+    test("only reported account credits count, independently of the subscription or a spending cap", () => {
+        const read = (balance: unknown, unlimited = false, limitId = "codex") =>
+            parseCodexRateLimits({ rateLimits: { limitId, spendControlReached: true, credits: { balance, unlimited, hasCredits: true } } }, { at })!.limits;
+        expect(read("15.2500")).toMatchObject({ creditBalance: { amount: "15.25", at }, credits: false, reached: false });
+        expect(limitLines(read("0.00"), at)).toEqual(["0 credits remaining"]);
+        expect(limitLines(read("0.0001"), at)).toEqual(["<0.01 credits remaining"]);
+        expect(limitLines(read("1"), at)).toEqual(["1 credit remaining"]);
+        expect(limitLines(read(null, true), at)).toEqual(["Unlimited credits"]);
+        expect(read("5", false, "spark").creditBalance).toBeUndefined();
+        for (const v of [null, undefined, "", "NaN", "private", "1e9", "9".repeat(100), {}]) expect(read(v).creditBalance).toBeUndefined();
     });
 
     test("credits as Codex's own TUI decides: hasCredits or unlimited, unless a workspace cap or spend control stopped it", () => {
@@ -364,10 +378,13 @@ describe("Codex's account/rateLimits", () => {
         const update = parseCodexRateLimits(fixture("codex-update-reached.json"), { update: true, at: at + 1 })!;
         expect(update.limits.credits).toBeUndefined();
         const kept = mergeLimits(read, update.limits, update.partial);
-        expect(kept).toMatchObject({ reached: true, credits: true });
+        expect(kept).toMatchObject({ reached: true, credits: true, creditBalance: { amount: "917", at } });
+        expect(mergeLimits(kept, { ...update.limits, accountId: "work" }, true).creditBalance).toBeUndefined();
+        expect(mergeLimits(kept, parseCodexRateLimits(fixture("codex-read.json"), { at: at + 3 })!.limits, false).creditBalance).toBeUndefined();
         expect(meterOf(kept, at + 1)!.usingCredits).toBe(true);
         // The turn then stops on the limit anyway (the credits ran out): the backend reports a hard stop.
         const stopped = mergeLimits(kept, { provider: "codex", accountId: "default", windows: [], reached: true, credits: false, at: at + 2 }, true);
+        expect(stopped.creditBalance).toBeUndefined();
         expect(stopped).toMatchObject({ reached: true, credits: false });
         expect(meterOf(stopped, at + 2)!.usingCredits).toBe(false);
         // A full read replaces it all.
@@ -881,8 +898,8 @@ describe("reset times in words", () => {
         expect(onCredits[0]).toBe("Limit reached · using credits");
         expect(onCredits[1]).toMatch(/^5-hour 100% reached · resets (?:at|on) .* \(in 2h 5m\)$/);
         expect(limitLines({ provider: "claude-code", windows: [], reached: true, credits: true, at: now }, now)).toEqual(["Limit reached · using credits"]);
-        // Credits that aren't needed yet aren't mentioned.
-        expect(limitLines({ ...credits, reached: false, windows: [] }, now)).toEqual([]);
+        // Having credits doesn't mean the account is using them.
+        expect(limitLines({ ...credits, reached: false, windows: [] }, now)).toEqual(["917 credits remaining"]);
         // A window whose reset has passed since the report: reset, with no figure, never "resets".
         const passed = limitLines({ provider: "claude-code", windows: [{ id: "five_hour", label: "5-hour", usedPercent: 100, resetsAt: now - 30 * 60_000, reached: true }, { id: "seven_day", label: "Weekly", usedPercent: 56, resetsAt: now + 3 * 86_400_000 }], reached: true, resetsAt: now - 30 * 60_000, at: now - 3 * 3_600_000 }, now);
         expect(passed[0]).toMatch(/^5-hour · reset at \S/);

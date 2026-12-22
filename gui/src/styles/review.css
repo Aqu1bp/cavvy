@@ -31,6 +31,21 @@
     min-width: 0;
 }
 
+/* Let the controls move together to the next line before the pickers lose their labels. */
+.review:not(.fv) .rv-bar {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: calc(44 * var(--sp));
+    padding-block: calc(7 * var(--sp));
+}
+
+.rv-tools {
+    display: flex;
+    align-items: center;
+    gap: inherit;
+    margin-left: auto;
+}
+
 .rv-view {
     max-width: calc(190 * var(--sp));
 }
@@ -273,6 +288,34 @@
 
 .rv-file-actions .icon-btn {
     color: var(--text-3);
+}
+
+/* Preserve the basename as long as possible, then truncate it inside the fold button. */
+.rv-file .path {
+    overflow: hidden;
+}
+
+.rv-file .path-base {
+    flex: 0 0 auto;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.rv-file-actions .rv-file-more {
+    display: none;
+}
+
+@container (max-width: 23em) {
+    .rv-file-actions > .icon-btn:not(.rv-file-more) {
+        display: none;
+    }
+    .rv-file-actions .rv-file-more {
+        display: inline-flex;
+    }
+    .rv-file .cfile-head {
+        gap: calc(4 * var(--sp));
+    }
 }
 
 .rv-file-actions .icon-btn:hover {

@@ -1,10 +1,5 @@
-// The side panel's lists of background work, for its Agents and Commands tabs:
-// what runs (Claude Code's or Codex's background sub-agents, shells and
-// monitors; tasks delegated to other models; Cavvy's own sub-agents, shells
-// and monitors), with Stop on each and Stop all. Esc stops only the turn: this
-// is where background work is stopped. Finished ones fold away under the
-// running ones, with how they ended, until cleared. The Agents tab lists each
-// sub-agent once (lib/background.ts agentRows), and a click opens it.
+// Background tasks in the side panel. A sub-agent appears once even when the CLI
+// reports it both as a task and as an agent (lib/background.ts agentRows).
 
 import { createEffect, createMemo, createSignal, For, Show, type JSX } from "solid-js";
 import { Bot, ChevronRight, Radar, Square, SquareTerminal, Workflow } from "lucide-solid";
@@ -20,30 +15,11 @@ import { AgentMark } from "./ui/AgentMark";
 import { agentStep } from "../lib/agent-marks";
 import { cleared, setCleared } from "../lib/background-cleared";
 
-/** The Agents tab: every sub-agent once, and tasks given to other models. Loaded when the panel first shows it. */
-export function AgentsPane(p: { handle: SessionHandle; rows: WorkRow[] }) {
-    return (
-        <Show when={p.rows.length || p.handle.view.agentsMore} fallback={<Blank title="No agents yet" />}>
-            <div class="bg">
-                <WorkList handle={p.handle} tab="agents" rows={p.rows} />
-            </div>
-        </Show>
-    );
-}
-
-/** What a pane shows with nothing in it: one quiet line (the design's Empty). */
-export function Blank(p: { title: string }) {
-    return (
-        <div class="blank">
-            <p class="blank-title">{p.title}</p>
-        </div>
-    );
-}
-
 /** A section of a pane: its title and count, a fold for the finished ones, and its action on the right. */
 export function Group(p: { title: string; count?: number; fold?: { open: boolean; toggle: () => void }; tag?: JSX.Element; action?: JSX.Element; children: JSX.Element }) {
     const open = () => !p.fold || p.fold.open;
-    const label = (
+    // Switching from a heading to a fold needs fresh nodes inside the button.
+    const Label = () => (
         <>
             <span class="bg-title">{p.title}</span>
             <Show when={p.count !== undefined}>
@@ -54,11 +30,11 @@ export function Group(p: { title: string; count?: number; fold?: { open: boolean
     return (
         <section class="bg-group">
             <header class="bg-head">
-                <Show when={p.fold} fallback={label}>
+                <Show when={p.fold} fallback={<Label />}>
                     {(f) => (
                         <button type="button" class="bg-fold" aria-expanded={f().open} onClick={() => f().toggle()}>
                             <ChevronRight size={12} class="chev" data-open={f().open || undefined} />
-                            {label}
+                            <Label />
                         </button>
                     )}
                 </Show>
@@ -136,7 +112,7 @@ function Item(p: { handle: SessionHandle; at: Placed }) {
             </Show>
             <Show when={target()}>
                 <button type="button" class="icon-btn icon-btn-sm" title="Stop" data-tip-side="left" aria-label={`Stop ${kindName(r()).toLowerCase()}: ${r().label}`} disabled={stopping()} onClick={() => void stop()}>
-                    <Square size={9} fill="currentColor" stroke-width={0} />
+                    <Square size={9} class="task-stop" fill="currentColor" />
                 </button>
             </Show>
         </div>
@@ -150,11 +126,11 @@ function Rows(p: { handle: SessionHandle; placed: Placed[] }) {
 }
 
 /**
- * A tab's background work: Running, with Stop all behind a confirm when more than one can stop; then the
+ * The current filter's background work: Running, with Stop all behind a confirm when more than one can stop; then the
  * finished ones, folded while something runs, with Clear finished. Not drawn when it has no rows.
- * `rows`: the tab's, without those cleared (uncleared).
+ * `rows`: the selected rows, without those cleared (uncleared).
  */
-export function WorkList(p: { handle: SessionHandle; tab: WorkTab; rows: WorkRow[] }) {
+export function WorkList(p: { handle: SessionHandle; tab: WorkTab | "all"; rows: WorkRow[] }) {
     const [confirm, setConfirm] = createSignal(false);
     /** The user's choice to show the finished ones while something runs; until then, folded. */
     const [showDone, setShowDone] = createSignal(false);
@@ -164,14 +140,14 @@ export function WorkList(p: { handle: SessionHandle; tab: WorkTab; rows: WorkRow
     const expanded = createMemo(() => !folds() || showDone());
     // Finished sub-agents the window was only told the number of (of turns it hasn't been sent): their rows are
     // asked for as the fold shows them.
-    const more = () => (p.tab === "agents" ? p.handle.view.agentsMore : undefined);
+    const more = () => (p.tab === "commands" ? undefined : p.handle.view.agentsMore);
     createEffect(() => {
         if (more() && expanded()) void loadAgentList(p.handle);
     });
-    const what = () => (p.tab === "agents" ? "agent" : "command");
+    const what = () => (p.tab === "agents" ? "agent" : p.tab === "commands" ? "command" : "task");
     const stopAll = async () => {
         const { tasks, agents } = stopAllOf(sec().running.map((x) => x.row));
-        await Promise.all([...(tasks.length ? [stopBackground(p.handle.id, tasks, p.tab === "commands")] : []), ...agents.map((id) => stopAgent(p.handle.id, id))]);
+        await Promise.all([...(tasks.length ? [stopBackground(p.handle.id, tasks, p.tab !== "agents")] : []), ...agents.map((id) => stopAgent(p.handle.id, id))]);
     };
     const clear = async () => {
         // All of them, those not here yet too.
@@ -179,14 +155,14 @@ export function WorkList(p: { handle: SessionHandle; tab: WorkTab; rows: WorkRow
         const id = p.handle.id;
         const keys = [...(cleared()[id] ?? []), ...sec().finished.map((x) => clearKey(x.row))];
         setCleared((c) => ({ ...c, [id]: keys }));
-        // The server keeps one list of finished tasks for both tabs: it's cleared once neither shows one.
+        // Only clear the shared history once no filter has finished tasks left.
         const tasks = backgroundOf(p.handle.view.state);
         if (endedAllCleared([...agentRows(tasks, p.handle.view.agents), ...commandRows(tasks)], new Set(keys))) void clearBackground(id);
     };
     const failed = () => sec().failed + (more()?.failed ?? 0);
     return (
         <Show when={p.rows.length || more()}>
-            <div class="bg-work" role="group" aria-label={p.tab === "agents" ? "Agents" : "Background commands"} onPointerEnter={() => setHeld(new Set(workSection(p.rows).finished.filter((x) => !x.depth).map((x) => x.row.key)))} onPointerLeave={() => setHeld(undefined)}>
+            <div class="bg-work" role="group" aria-label={p.tab === "all" ? "All background tasks" : p.tab === "agents" ? "Agents" : "Background commands"} onPointerEnter={() => setHeld(new Set(workSection(p.rows).finished.filter((x) => !x.depth).map((x) => x.row.key)))} onPointerLeave={() => setHeld(undefined)}>
                 <Show when={sec().running.length}>
                     <Group
                         title="Running"
@@ -225,7 +201,7 @@ export function WorkList(p: { handle: SessionHandle; tab: WorkTab; rows: WorkRow
                 </Show>
             </div>
             <ConfirmDialog open={confirm()} title={`Stop all background ${what()}s?`} confirmLabel="Stop all" onClose={() => setConfirm(false)} onConfirm={stopAll}>
-                {plural(sec().stoppable, what())} will stop, and won't report back. The current turn, if any, keeps going.
+                {plural(sec().stoppable, what())} will stop and won’t report back.
             </ConfirmDialog>
         </Show>
     );

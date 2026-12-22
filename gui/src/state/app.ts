@@ -13,7 +13,7 @@ import { allLinks, dropLink, LinkError, linkProblem, linkTo, opened, type LinkPr
 import { canReveal, credentials, focused, isElectron, machine, notify, isDesktop, showWindow, windowKey } from "../lib/platform";
 import { problemsToServer } from "../lib/problems";
 import { prefs, setPrefs } from "./prefs";
-import { backgroundOf, COALESCE_MS, combineEnded, noticeRoute, tabOf, workTabFor } from "../lib/background";
+import { COALESCE_MS, combineEnded, noticeRoute } from "../lib/background";
 import { mayCreateFiles } from "../lib/pathcache";
 import { listChanges } from "../lib/list-changes";
 // filelinks imports rpc from here: used only once events arrive, so the cycle is harmless.
@@ -23,12 +23,12 @@ export type { Toast } from "../lib/toasts";
 import { DelayedPending } from "../lib/delayed-pending";
 import { safeRenderText } from "../lib/render-error";
 import { afterFailedReopen } from "../lib/reopen";
-import { jumpTarget, setAgentFocus, setFindOpen, setInspectorPane, setJumpTarget, setSettingsTab, settingsTab } from "./ui";
+import { jumpTarget, setAgentFocus, setFindOpen, setInspectorPane, setReview, setJumpTarget, setSettingsTab, settingsTab } from "./ui";
 import { applyKeybindingsFile, keymap } from "./keybindings";
 import { orderSessions } from "../lib/session-order";
 import { composerStorage } from "../lib/drafts";
 import { pickedPatch, takePicked, type Picked } from "../lib/picked";
-import { composerDrafts } from "../lib/composer-draft";
+import { composerDrafts, composerStashes } from "../lib/composer-draft";
 import { onStep } from "../lib/stream-clock";
 import { waitedOn } from "../lib/waited-on";
 import { keyedTurn, placeBefore, restoredShown, transcriptPositions, type TurnKey } from "../lib/transcript-scroll";
@@ -59,8 +59,9 @@ export function linkedMachine(id: string): { on: string; link: Rpc } | undefined
 rpc.route = (method, params) => {
     // A session's own call names it `id`; one about something of a session's (a path in it), `sessionId`. Others'
     // ids (an account's, a terminal's) aren't sessions', whatever they're called.
-    // What this computer lends a server's session (offers.*) is this computer's own, whichever machine that session is on.
-    if (method.startsWith("offers.")) return undefined;
+    // What this computer lends a server's session (offers.*) is this computer's own, whichever machine that session is
+    // on. So are the pages it holds for a new session there (projects.browserMove).
+    if (method.startsWith("offers.") || method === "projects.browserMove") return undefined;
     const p = params as { id?: unknown; sessionId?: unknown } | undefined;
     const id = /^(session|browser|simulator)\./.test(method) && typeof p?.id === "string" ? p.id : typeof p?.sessionId === "string" ? p.sessionId : undefined;
     const link = id !== undefined ? away.get(id) : undefined;
@@ -1921,7 +1922,9 @@ export function forgetSession(id: string) {
     setSessionPresenceVersion((v) => v + 1);
     if (jumpTarget()?.sessionId === id) setJumpTarget(undefined);
     composerDrafts.delete(id);
+    composerStashes.delete(id);
     composerStorage.delete(id);
+    paths.delete(id);
     setApp("sessions", (l) => l.filter((s) => s.id !== id));
     setApp("archived", (l) => l.filter((s) => s.id !== id));
     if (handles.delete(id)) setHandleVersion((v) => v + 1);
@@ -2106,7 +2109,7 @@ function backgroundEnded(ev: Extract<ServerEvent, { type: "notify" }>) {
     toldEnded.add(tag);
     const reveal = () => {
         void activate(ev.sessionId);
-        revealBackground(ev.sessionId, ev.task?.id);
+        revealBackground(ev.sessionId);
     };
     desktopEnded(ev.sessionId, ev.title, ev.body, tag, reveal);
 }
@@ -2129,15 +2132,19 @@ function desktopEnded(sessionId: string, title: string, body: string, tag: strin
     g.tags.push(tag);
 }
 
-/** The side panel on a session's background work: on that task's tab, else Agents while a sub-agent runs, else Commands. */
-export function revealBackground(sessionId = app.activeId, taskId?: string) {
-    setAgentFocus(undefined);
-    setPrefs("panel", true);
-    const h = sessionId ? handleFor(sessionId) : undefined;
-    if (!h) return;
-    const tasks = backgroundOf(h.view.state);
-    const task = taskId ? tasks.find((t) => t.id === taskId) : undefined;
-    setInspectorPane(task ? tabOf(task) : workTabFor(tasks, h.view.agents));
+/** Counts each time the list is asked for: all of it shows again, whatever was filtered (TasksPane). */
+export const [backgroundAsked, setBackgroundAsked] = createSignal(0);
+
+/** Notifications, /tasks and the composer open the same combined list. */
+export function revealBackground(sessionId = app.activeId) {
+    if (!sessionId) return;
+    batch(() => {
+        setBackgroundAsked((n) => n + 1);
+        setAgentFocus(undefined);
+        setReview(undefined);
+        setInspectorPane("tasks");
+        setPrefs("panel", true);
+    });
 }
 
 /** How long the window waits for the first screen before it shows what there is (the splash, while the server starts). */

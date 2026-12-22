@@ -8,7 +8,7 @@ import { Check, ChevronDown, FolderOpen, KeyRound, ShieldQuestion } from "lucide
 import type { ProviderInfo } from "@shared/protocol";
 import { app, homeKey, homeOn, homeProjects, homeSettings, noModel, refreshProjects, reportError, rpcFor, serversUi, setHomeInspected, trustRequest } from "../state/app";
 import { chooseProject, connectCli, homeJumped, openProject, trustAndContinue } from "../state/actions";
-import { homeHeld, requestComposerFocus, setHomeHeld, setSettingsTab } from "../state/ui";
+import { homeHeld, paneDock, requestComposerFocus, setHomeHeld, setSettingsTab } from "../state/ui";
 import { ago, basename, tildify } from "../lib/format";
 import { isElectron, isWindowShown, machine } from "../lib/platform";
 import { now } from "../lib/clock";
@@ -135,8 +135,11 @@ export function Home() {
     onMount(() => {
         if (!stack || !scroller || typeof ResizeObserver === "undefined") return;
         const el = stack;
+        const box = scroller;
         let last: number | undefined;
         const ro = new ResizeObserver((entries) => {
+            // A floating panel ends above the composer here too, as over a conversation.
+            paneDock(el, box.parentElement!.clientHeight - box.offsetHeight);
             const top = el.getBoundingClientRect().top;
             const moved = entries.some((e) => e.target === el) && last !== undefined && Math.abs(top - last) > 1;
             if (moved && isWindowShown() && !homeJumped()) {
@@ -146,8 +149,8 @@ export function Home() {
             last = top;
         });
         ro.observe(el);
-        ro.observe(scroller);
-        onCleanup(() => ro.disconnect());
+        ro.observe(box);
+        onCleanup(() => (ro.disconnect(), paneDock(el, undefined)));
     });
 
     const togglePicker = (e: MouseEvent) => {
@@ -267,6 +270,7 @@ export function Home() {
                         <div class="home-row">
                             <span class="home-label">Project</span>
                             <button class="select home-select" title={app.homeCwd ? "Choose another folder" : undefined} aria-haspopup="menu" aria-expanded={pickerOpen()} onClick={togglePicker}>
+                                <FolderOpen size={16} />
                                 <span class="select-value">{app.homeCwd ? basename(app.homeCwd) : "Choose a project"}</span>
                                 <ChevronDown size={13} class="select-caret" />
                             </button>

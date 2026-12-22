@@ -10,7 +10,6 @@ import { activate, app, forgetSession, handleFor, machineOf, onScreen, openBesid
 import { RpcError } from "../lib/rpc";
 import { safeRenderText } from "../lib/render-error";
 import { agentFocus, inspectorPane, review, setAgentFocus, setInspectorPane, setReview, splitActions } from "./ui";
-import type { InspectorPane } from "../lib/inspector";
 
 export type Side = "left" | "right";
 /** `added`: the one dropped last, on `side`; `anchor`, the other. `on`, as saved: each one's machine ("" this computer). */
@@ -51,7 +50,7 @@ export function splitIds(s = split()): [string, string] | undefined {
 export const inSplit = (id: string | undefined, s = split()) => Boolean(id && s && (s.anchor === id || s.added === id));
 
 /** What each session in the split had in the side panel and on its stage, kept while the other is focused. */
-interface Kept { review?: ReturnType<typeof review>; pane?: InspectorPane; agent?: string }
+interface Kept { review?: ReturnType<typeof review>; pane?: ReturnType<typeof inspectorPane>; agent?: string }
 const [kept, setKept] = createRoot(() => createStore<Record<string, Kept | undefined>>({}));
 
 /** The sub-agent a pane shows: the focused one's is agentFocus; the other's, what it had when focus left it. */

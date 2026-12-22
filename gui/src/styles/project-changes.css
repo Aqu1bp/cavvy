@@ -1,0 +1,57 @@
+/* The folder's uncommitted files before a session (ProjectChanges). */
+.pc-list {
+    padding: calc(8 * var(--sp));
+}
+
+.pc-row {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: calc(10 * var(--sp));
+    min-height: calc(30 * var(--sp));
+    padding: 0 calc(8 * var(--sp));
+}
+
+.pc-row {
+    width: 100%;
+    border-radius: var(--radius-m);
+    text-align: left;
+}
+
+.pc-row:hover {
+    background: var(--fill-1);
+}
+
+.pc-row .path {
+    flex: 1;
+}
+
+.pc-fold {
+    flex: none;
+    margin-right: calc(-4 * var(--sp));
+    color: var(--text-3);
+}
+
+.pc-row[aria-expanded="true"] .pc-fold {
+    transform: rotate(90deg);
+}
+
+.pc-diff {
+    flex: none;
+    margin: calc(2 * var(--sp)) 0 calc(8 * var(--sp));
+    border: 1px solid var(--line);
+    border-radius: var(--radius-m);
+    overflow: hidden;
+}
+
+.pc-more {
+    margin: 0;
+    padding: calc(8 * var(--sp));
+    color: var(--text-3);
+    font-size: calc(12 * var(--sp));
+}
+
+/* The row that holds the diff's widest lines takes no height (as in the diff reader: review.css). */
+.pc-diff .dl.dv-sizer {
+    min-height: 0;
+}

@@ -4,7 +4,7 @@ import { batch, createSignal } from "solid-js";
 import { onAnother, adjacentSession, sidebarEntries, sidebarIds, SESSION_PAGE } from "../lib/session-order";
 import { sidebarOrder, unselect } from "./sidebar";
 import { sessionCount, sessionNames } from "../lib/rail-select";
-import type { ArchiveResult, CliSessionInfo, EditorInfo, EffortLevel, FollowUpMode, GitCommitHead, Interaction, InteractionResponse, PermissionModeId, ProviderInfo } from "@shared/protocol";
+import type { ArchiveResult, CliSessionInfo, EditorInfo, EffortLevel, FollowUpMode, GitCommitHead, Interaction, InteractionResponse, Methods, PermissionModeId, ProviderInfo } from "@shared/protocol";
 import { RpcError, type Rpc } from "../lib/rpc";
 import { UNDO_DELETE_MS } from "../lib/toasts";
 import { copyText, machine } from "../lib/platform";
@@ -15,7 +15,7 @@ import { refreshGitChanges } from "./changes";
 import { basename, plural } from "../lib/format";
 import { keepSentImages } from "./images";
 import { prefs, setPrefs } from "./prefs";
-import { freeRail, railOpen, requestComposerFocus, setAgentFocus, setArchiveRequest, setContextCardOpen, setFolderPickerOpen, setAskSideChat, setInspectorPane, setMcpOpen, setModePickerOpen, setModelPickerOpen, setRailOpen, review, setReview, setRewindOpen, setSettingsTab, setTerminalMax, shellLayout, splitActions } from "./ui";
+import { focusOutOfPanel, freeRail, railOpen, requestComposerFocus, setAgentFocus, setArchiveRequest, setContextCardOpen, setFolderPickerOpen, setAskSideChat, setInspectorPane, setMcpOpen, setModePickerOpen, setModelPickerOpen, setRailOpen, review, setReview, setRewindOpen, setSettingsTab, setPanelFull, shellLayout, splitActions } from "./ui";
 import { clientAction, slashName } from "../lib/commands";
 import { forkAnchor } from "../lib/fork";
 import { backgroundOf, stopOutcome, stopTasks } from "../lib/background";
@@ -237,8 +237,7 @@ export async function fork(id: string, at?: { index: number; text: string; turn:
 /** Show a sub-agent's own view, or (with none) the session's lineage in the panel. */
 export function openAgents(agentId?: string) {
     if (agentId) return void agentReady(agentId).then(() => setAgentFocus(agentId));
-    setAgentFocus(undefined);
-    setPrefs("panel", true);
+    revealBackground();
 }
 
 /**
@@ -253,7 +252,7 @@ export function openWaiting(id: string) {
     if (shellLayout().inspector.mode !== "dock") setPrefs("panel", false);
     setSettingsTab(undefined);
     setAgentFocus(undefined);
-    setTerminalMax(false);
+    setPanelFull(false);
     setRailOpen(false);
     return activate(id);
 }
@@ -328,6 +327,11 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
     let created = false;
     // Still on that Home (the same folder on the same machine): the session made from it is shown.
     const stillHome = () => app.activeId === undefined && app.homeCwd === cwd && homeOn() === at?.there?.on;
+    // The pages open on the new-session screen are the session's with its first message: before one the server takes
+    // as it is, so the agent finds them there; after one it may still refuse (a command, what's attached), which
+    // leaves Home as it was.
+    const plain = !attachments.length && !slashName(text);
+    const carry = (to: string) => created && cwd && handOver.pages?.(to, cwd, at?.there?.on);
     if (!opts.literal && text.startsWith("/") && clientCommand(id, text)) return "command";
     const unknown = (name: string) => {
         const to = { id, cwd, at, own };
@@ -335,6 +339,7 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
         toast(`Unknown command /${name}`, "warn", { label: "Send as message", run: async () => {
             // A failure is shown once, in this toast, with its retry.
             if (!(await send(text, attachments, { literal: true, to, throwErrors: true, accepted: opts.accepted }))) return false;
+            void carry(to.id!);
             if (created && stillHome()) setApp("activeId", to.id);
             opts.sent?.();
         } });
@@ -364,6 +369,7 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
         const wire = toWire(attachments);
         // To a fork still being made (it waits for it): if making it fails, the message goes back to where it was forked from.
         const forkOf = forkMakingOf(id);
+        if (plain) await carry(id);
         try {
             await rpc.call("session.send", { id, text, ...wire, literal: opts.literal || undefined, ...(opts.followUp ? { mode: opts.followUp } : {}) });
         } catch (e) {
@@ -373,6 +379,7 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
             return false;
         }
         opts.accepted?.(id);
+        if (!plain) void carry(id);
         // /btw from Home (the one client command that gets this far): asked in the new session's side chat, shown.
         if (created && !opts.literal && clientAction(text)) void openSideChat(id);
         // A final server refusal leaves the original Home composer and its draft in place.
@@ -395,6 +402,12 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
 function agentTrustReason(message: string): string {
     return message.replace(/\s*\(\/trust\)/, "");
 }
+
+/**
+ * What the new-session screen of folder `cwd` on machine `on` hands the session its first message makes: its browser's
+ * pages, once it has one (BrowserPane). Done when they're there, or it has waited long enough for them.
+ */
+export const handOver: { pages?: (sessionId: string, cwd: string, on?: string) => Promise<unknown> } = {};
 
 async function createIn(cwd: string, at: HomeAt, own?: { about: string }) {
     const link = at.there?.link ?? rpc;
@@ -828,11 +841,26 @@ export function archivedWithWorktree(id: string, r: Extract<ArchiveResult, { arc
 }
 
 /** The side panel's button and key. The diff reader is one of the panel's views: closing the panel closes it too. */
+export function openPanel() {
+    batch(() => {
+        setInspectorPane("picker");
+        setPrefs("panel", true);
+    });
+}
+
+export function collapsePanel() {
+    focusOutOfPanel();
+    batch(() => {
+        setPanelFull(false);
+        setReview(undefined);
+        splitActions.closeBesideReader?.();
+        setPrefs("panel", false);
+    });
+}
+
 export function togglePanel() {
-    if (review()) return batch(() => (setReview(undefined), setPrefs("panel", false)));
-    // Held open by the other session's diff reader (state/split.ts): closing it closes that too.
-    if (!prefs.panel && splitActions.closeBesideReader?.()) return;
-    setPrefs("panel", !prefs.panel);
+    if (shellLayout().inspector.open) collapsePanel();
+    else openPanel();
 }
 
 export function toggleSidebar() {
@@ -907,12 +935,12 @@ export function editorName(): string | undefined {
  * only what's inside its folders.
  */
 /** `gitToken`: a file a Git listing showed redacted (GitFileDiff.pathToken): the server opens it, `path` unused. `editor`: "finder" reveals it. */
-/** `cwd`: a folder open in Cavvy (a terminal's) the path is in, instead of a session's. */
-export async function openInEditor(path: string, line?: number, o: { col?: number; folder?: boolean; sessionId?: string; cwd?: string; gitToken?: string; editor?: string } = {}) {
+/** `cwd`: a folder open in Cavvy (a terminal's) the path is in, instead of a session's. `via`: who asks, when not the window's own connection. */
+export async function openInEditor(path: string, line?: number, o: { col?: number; folder?: boolean; sessionId?: string; cwd?: string; gitToken?: string; editor?: string; via?: (params: Methods["fs.open"]["params"]) => Promise<unknown> } = {}) {
     const sessionId = o.sessionId ?? app.activeId;
     if (!sessionId && !o.cwd) return;
     try {
-        await rpc.call("fs.open", { ...(o.cwd ? { cwd: o.cwd } : { sessionId }), ...(o.gitToken !== undefined ? { gitToken: o.gitToken } : { path }), line, col: o.col, folder: o.folder, ...(o.editor ? { editor: o.editor } : {}) });
+        await (o.via ?? ((params) => rpc.call("fs.open", params)))({ ...(o.cwd ? { cwd: o.cwd } : { sessionId }), ...(o.gitToken !== undefined ? { gitToken: o.gitToken } : { path }), line, col: o.col, folder: o.folder, ...(o.editor ? { editor: o.editor } : {}) });
     } catch (e) {
         const code = e instanceof RpcError ? e.code : undefined;
         if (code === "no_editor" || code === "not_installed")

@@ -14,12 +14,13 @@ import type { ServerSetup } from "../tools/server-tools";
 import { findRecipe, signInRecipes } from "../agent/sign-in-recipes";
 import { ACCOUNT_PROVIDERS, account, accountProvider, cliAccounts, accountSharingWarning, addAccount, defaultAccount, holdLogin, listAccounts, removeAccount, renameAccount, setDefaultAccount, registerAccountRoots, validAccountId } from "../providers/accounts";
 import { loginCommand } from "../backends/account-login";
-import { redactedError } from "./git-handles";
+import { GitHandles, redactedError } from "./git-handles";
 import { sessionWorktree } from "./session-worktrees";
 import { gitBranches, gitCreateBranch, gitFetch, gitPull, gitSwitch, gitSyncInfo, worktreeTop } from "./git-sync";
 import { gitPrWorktree, gitPullRequests } from "./git-pr";
 import { planLimitKey, type AccountInfo, type BackgroundTaskInfo, type GitBranchNameInfo, type OthersIn, type StartTaskResult, type SuggestedBy, type SuggestionAction, type TurnOther } from "./protocol";
 import { endedText } from "../agent/background";
+import { FileHistory } from "../agent/checkpoints";
 import { limitAccountLabel, mergeLimits, type MergeHow } from "../backends/limits";
 import { Terminals } from "./terminals";
 import { deleteScript, findScript, findSetupScript, listScripts, markUsed, reorderScripts, saveScript } from "./scripts";
@@ -28,7 +29,7 @@ import { RpcError } from "./rpc-error";
 export { RpcError };
 import { randomUUID } from "crypto";
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "fs";
-import { lstat } from "fs/promises";
+import { lstat, readdir, realpath, stat } from "fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { homedir, hostname, userInfo } from "os";
 import { APP_TITLE, APP_VERSION, cavvyHome, paths } from "../config/paths";
@@ -67,7 +68,7 @@ import { gitRoot, gitBranch } from "../util/git";
 import { createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
 import { defaultPlanPath, implementPrompt, planTitle, slugify, writePlanFile } from "./plans";
 import { billingOf, parseRunRequest, sessionWorktreeName, startRun, type RunHost, type RunRecord } from "./runs";
-import { readRegular } from "./git-changes";
+import { gitChanges, readRegular, replyLines } from "./git-changes";
 import { agentsByWorktree } from "./worktree-agents";
 import { holderOf } from "../agent/turn-places";
 import { madeWorktrees, type MadeWorktree } from "../agent/worktree-owners";
@@ -78,7 +79,7 @@ import { maskKey, redact, redactPrefix } from "../util/redact";
 import { errorProblem, type Problem } from "../util/problems";
 import { whole } from "../util/scrub";
 import { searchResources } from "../mcp/mentions";
-import { cleanTitle, modelSummary, promptTitle, Runtime } from "./runtime";
+import { cleanTitle, lentProfile, modelSummary, promptTitle, Runtime } from "./runtime";
 import { LENDABLE, lendKind, setLent, type Lendable } from "../tools/lent";
 import { browserToLend, macBrowserGoneMessage, OWN_BROWSER_TOOLS } from "../tools/browser-tools";
 import { OWN_SIMULATOR_TOOLS, simulatorsToLend } from "../tools/simulator-tools";
@@ -161,6 +162,8 @@ import { isAgentBackend } from "../backends/types";
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED } from "./git-generate";
 import { attachmentsDir, checkFiles, checkMedia, fileSaver, toWire, validImage } from "./attachments";
 import { sideChatCut, sideChatDir, sideChatsDir } from "../agent/side-chat";
+import { BrowserSession } from "../browser/session";
+import { PermissionChecker } from "../permissions/checker";
 import { BrowserError } from "../browser/page";
 import { SimulatorError } from "../simulator/simctl";
 import { simulatorOutlook } from "../simulator/session";
@@ -170,12 +173,14 @@ import { Alarm, checkSnoozeUntil, dueWakes, forget, nextWake, woken, type Snooze
 import { WorkingIndex } from "./working";
 import { keepAwake } from "../agent/keep-awake";
 import { searchProject } from "./project-search";
-import { readProjectFile } from "./file-view";
+import { readProjectFile, saveProjectFile } from "./file-view";
 import { thumbOf } from "./tool-images";
 
 export interface EngineOptions {
     /** How long without a turn running before memory is handed back (default SHRINK_IDLE_MS; tests). */
     shrinkIdleMs?: number;
+    /** How long after a session closes, with no turn running, before memory is handed back (default SHRINK_CLOSED_MS; tests). */
+    shrinkClosedMs?: number;
     /** --dangerously-skip-permissions: bypass mode may be chosen. */
     allowBypass?: boolean;
     /** The folder the server was started in. */
@@ -280,6 +285,8 @@ interface PlanCheck {
 const PURGE_EVERY_MS = 60 * 60 * 1000;
 /** How long without a turn running before the server hands memory back (idleNow). */
 const SHRINK_IDLE_MS = 5 * 60_000;
+/** How long after a session closes, with no turn running, before the server hands memory back (closedNow). */
+const SHRINK_CLOSED_MS = 60_000;
 /** How long opening a session waits for its model to be set up, so the snapshot has it (a slow provider's comes after). */
 const OPEN_MODEL_WAIT_MS = 2_000;
 
@@ -301,6 +308,8 @@ async function lentTitle(title: string): Promise<string> {
 const GUEST_IDLE_MS = 30 * 60_000;
 
 export interface EngineClient {
+    /** The project this window inspected on Home, before opening a session. */
+    homeProject?: string;
     send(ev: ServerEvent): void;
     /** Sessions this client has open. */
     subs: Set<string>;
@@ -788,6 +797,8 @@ export class Engine {
     /** Sessions with a turn running now (turnRunning), for handing memory back once none has for a while. */
     private turnsRunning = new Set<string>();
     private shrinkTimer?: ReturnType<typeof setTimeout>;
+    /** The wait under way is closedNow's (a later close starts it again), not a turn's. */
+    private shrinkForClosed = false;
 
     /**
      * No turn has run for SHRINK_IDLE_MS: the runtime hands back what the work left it holding (compiled code not run
@@ -797,10 +808,26 @@ export class Engine {
     private idleNow(id: string) {
         if (this.turnsRunning.delete(id) && !this.turnsRunning.size) this.o.onTurns?.(false);
         if (this.turnsRunning.size || this.stopping || this.shrinkTimer) return;
+        this.shrinkLater(this.o.shrinkIdleMs ?? SHRINK_IDLE_MS, false);
+    }
+
+    /**
+     * A session closed with no turn running: what it held is handed back a minute after the last one closes (a window
+     * closing several closes them one after another). Opening and closing sessions, searching or reading usage start
+     * no turn, so without this nothing they left was handed back. A turn's wait under way already will.
+     */
+    private closedNow() {
+        if (this.turnsRunning.size || this.stopping || (this.shrinkTimer && !this.shrinkForClosed)) return;
+        this.shrinkLater(this.o.shrinkClosedMs ?? SHRINK_CLOSED_MS, true);
+    }
+
+    private shrinkLater(ms: number, forClosed: boolean) {
+        clearTimeout(this.shrinkTimer);
+        this.shrinkForClosed = forClosed;
         this.shrinkTimer = setTimeout(() => {
             this.shrinkTimer = undefined;
             if (!this.turnsRunning.size && !this.stopping) Bun.shrink();
-        }, this.o.shrinkIdleMs ?? SHRINK_IDLE_MS);
+        }, ms);
         this.shrinkTimer.unref?.();
     }
 
@@ -881,6 +908,8 @@ export class Engine {
         await Promise.all([...this.runtimes.values()].map((r) => r.close().catch(() => undefined)).concat([...this.closing.values()]));
         keepAwake.releaseAll(this.runtimes.values());
         await terminalsStopped;
+        await Promise.all([...this.projectBrowsers.values()].map(({ browser }) => browser.dispose()));
+        this.projectBrowsers.clear();
         // What this Cavvy signed in on its servers ends with it.
         await Promise.race([this.serverLinks?.stopAll(), new Promise((r) => setTimeout(r, 3000))]);
         await Promise.race([Promise.all([...this.workspaces.values()].map((w) => w.mcp.closeAll().catch(() => undefined))), new Promise((r) => setTimeout(r, 1500))]);
@@ -963,6 +992,66 @@ export class Engine {
     private isBrowsingOnMac(sessionId: string): boolean {
         for (const set of this.macBrowsing.values()) if (set.has(sessionId)) return true;
         return false;
+    }
+
+    // One browser for the window's new-session screen. The window and its separate picture
+    // connection present the same key. A different project gets a fresh set of tabs.
+    // `server`: the project is a folder on that server: its pages open here, as its sessions' do.
+    private projectBrowsers = new Map<EngineClient, { id: string; key: string; server?: string; browser: BrowserSession }>();
+
+    private async projectBrowser(client: EngineClient, cwd: string, server?: string) {
+        // A server's folder: this machine's browser, set up as the one it lends that server's sessions (Runtime).
+        const root = server !== undefined ? await this.lendingFolder(client, server) : resolve(expandHome(cwd));
+        if (server === undefined && !isDir(root)) throw new RpcError("Project folder not found", "not_found");
+        const key = server !== undefined ? `${server}\0${cwd}` : root;
+        const old = this.projectBrowsers.get(client);
+        if (old?.key === key) return { id: old.id };
+        if (old) void old.browser.dispose();
+        const id = "project-" + randomUUID();
+        const config = loadSettings(root, { trusted: server === undefined && isTrusted(root) });
+        const settings = () => this.workspaces.get(root)?.settings ?? config;
+        const checker = new PermissionChecker(settings, root);
+        const browser = new BrowserSession({
+            root, settings, allowFile: false, far: this.away,
+            refuse: (url, approved) => checker.urlRefusal(url, approved),
+            ...(server !== undefined ? { profile: lentProfile(server), proxy: this.serverProxy(server) } : {}),
+        });
+        browser.onChange(() => client.send({ type: "browser.state", sessionId: id, state: browser.state() }));
+        this.projectBrowsers.set(client, { id, key, ...(server !== undefined ? { server } : {}), browser });
+        return { id };
+    }
+
+    /** The folder this machine's sessions for `name`'s are made in, once it's known that it lends that server its browser. */
+    private async lendingFolder(client: EngineClient, name: string): Promise<string> {
+        if (this.o.away) throw new RpcError("This machine lends nothing.", "unsupported");
+        if (!(await this.servers(client)).list().some((s) => s.name === name)) throw new RpcError(`No server is called ${name}.`, "invalid");
+        if (!browserToLend(loadSettings(homedir(), { trusted: false }))) throw new RpcError("This Mac's browser isn't available to lend right now.", "unavailable");
+        const folder = join(cavvyHome(), "guests", name);
+        mkdirSync(folder, { recursive: true });
+        return folder;
+    }
+
+    private browserFor(client: EngineClient, id: string, touch = false) {
+        const rt = this.runtimes.get(id);
+        if (rt) {
+            if (touch) this.guestTouched(rt);
+            return rt.browser;
+        }
+        for (const [owner, project] of this.projectBrowsers) {
+            if (project.id === id && (owner === client || (owner.window && owner.window === client.window && owner.signedInAs === client.signedInAs))) return project.browser;
+        }
+        return undefined;
+    }
+
+    private requireBrowser(client: EngineClient, id: unknown, touch = false) {
+        const browser = this.browserFor(client, str(id, "id"), touch);
+        if (!browser) throw new RpcError("That session isn't open", "not_open");
+        return browser;
+    }
+
+    private browserState(id: string, browser: BrowserSession) {
+        const rt = this.runtimes.get(id);
+        return rt ? this.browserStateFor(rt) : browser.state();
     }
 
     /** BrowserState for a session, adding `onMac: true` on a server when its pages are open on the lending Mac. */
@@ -2143,10 +2232,14 @@ export class Engine {
                 await this.removeOrphan(id, file, cwd).catch(() => undefined);
             })
             .finally(() => {
+                this.closedNow();
                 if (this.closing.get(id) === done) {
                     this.closing.delete(id);
                     this.closingIn.delete(id);
                 }
+                // Its files' history isn't kept for as long as the server runs, unless it's opened again meanwhile
+                // (the same history then) or its turn is still stopping (still saving to it).
+                if (!rt.closedMidTurn) void FileHistory.release(rt.session, () => !this.stopping && !this.runtimes.has(id) && !this.closing.has(id)).catch(() => undefined);
             });
         this.closing.set(id, done);
         this.closingIn.set(id, rt.folders);
@@ -2293,6 +2386,12 @@ export class Engine {
         this.dropHub(client);
         for (const [name, asker] of this.serverAskers) if (asker === client) this.serverAskers.delete(name);
         this.terminals.drop(client);
+        const project = this.projectBrowsers.get(client);
+        if (project) {
+            this.projectBrowsers.delete(client);
+            void project.browser.dispose();
+        }
+        for (const { browser } of this.projectBrowsers.values()) browser.unwatch(client);
         for (const rt of this.runtimes.values()) rt.browser.unwatch(client);
         for (const rt of this.runtimes.values()) rt.simulator.unwatch(client);
         this.setups.drop(client);
@@ -2370,6 +2469,7 @@ export class Engine {
                     // One a server's session is lent tools through: the session there gets a new one for its next call.
                     if (rt.guest) this.guestGone(rt);
                     await rt.close().catch(() => undefined);
+                    this.closedNow();
                 }
                 const file = unsaved ? findSessionAnywhere(id) : locateSession(id).file;
                 if (!file) return;
@@ -4358,7 +4458,7 @@ export class Engine {
         return { cwd: ws.cwd, roots: [ws.cwd, ...extra.map((d) => expandPath(d, ws.cwd))] };
     }
 
-    private async openInEditor(p: Record<string, any>): Promise<{ editor: string }> {
+    private async openInEditor(p: Record<string, any>, client?: EngineClient): Promise<{ editor: string }> {
         // A server has no screen to open one on, and the editor chosen in Settings is the user's own computer's.
         if (this.o.away) throw new RpcError("Editors can't open a server's files yet.", "unsupported");
         const id = optStr(p.editor) ?? this.guiSettings().editor;
@@ -4372,7 +4472,9 @@ export class Engine {
         const line = position(p.line, "line", MAX_LINE);
         const col = position(p.col, "col", MAX_COL);
         const folder = p.folder === true;
-        let { cwd, roots } = this.openScope(p);
+        // Before a session, the Files tab's project (fs.document's scope) is open enough: Home makes no workspace.
+        const home = p.sessionId === undefined && typeof p.cwd === "string" && resolve(p.cwd) === client?.homeProject ? client.homeProject : undefined;
+        let { cwd, roots } = home !== undefined && !this.workspaces.has(home) ? { cwd: home, roots: [home] } : this.openScope(p);
         // A file a Git listing showed redacted: the server knows where it is; it's confined as any path is.
         let target: string;
         if (p.gitToken !== undefined) {
@@ -4385,7 +4487,17 @@ export class Engine {
                 const w = await sessionWorktree(rt.ws.cwd, where.root).catch(() => undefined);
                 if (w && !w.current && w.real === where.root) ({ cwd, roots } = { cwd: w.real, roots: [w.real] });
             }
-        } else target = str(p.path, "path");
+        } else {
+            target = str(p.path, "path");
+            // Space at a name's end is trimmed further down (expandPath), which would open its neighbour: "a " would
+            // open "a". Where a file is named exactly so (the Files tab's), it's the one meant: space at the start
+            // survives once the path is whole, and one that ends in it isn't opened.
+            const loose = target.trim();
+            if (loose !== target && !isAbsolute(loose) && !loose.startsWith("~") && existsSync(resolve(cwd, target))) {
+                if (target !== target.trimEnd()) throw new RpcError("Invalid project path.", "invalid");
+                target = resolve(cwd, target);
+            }
+        }
         const named = p.gitToken !== undefined ? "That file" : p.path;
         let t: ReturnType<typeof confinePath>;
         try {
@@ -4718,54 +4830,50 @@ export class Engine {
                 return await simulatorCall(() => this.runtime(p.id).simulator.command(command, typeof p.udid === "string" ? p.udid : undefined));
             }
             case "browser.state": {
-                const rt = this.runtime(p.id);
-                return this.browserStateFor(rt);
+                const browser = this.requireBrowser(client, p.id);
+                return this.browserState(p.id, browser);
             }
             case "browser.watch": {
-                const rt = this.runtime(p.id);
+                const browser = this.requireBrowser(client, p.id);
                 // The pane's size, its scale: the page is sized to it.
                 let shownTab: number | undefined;
-                rt.browser.watch(client, (f, frameId) => {
+                browser.watch(client, (f, frameId) => {
                     // The first picture can beat the debounced tab announcement. Publish its tab first.
                     if (shownTab !== f.tab) {
                         shownTab = f.tab;
-                        client.send({ type: "browser.state", sessionId: rt.id, state: this.browserStateFor(rt) });
+                        client.send({ type: "browser.state", sessionId: p.id, state: this.browserState(p.id, browser) });
                     }
-                    client.send({ type: "browser.frame", sessionId: rt.id, frameId, tab: f.tab, data: f.data, width: f.width, height: f.height });
+                    client.send({ type: "browser.frame", sessionId: p.id, frameId, tab: f.tab, data: f.data, width: f.width, height: f.height });
                 }, { width: num(p.width, 0), height: num(p.height, 0), scale: num(p.scale, 1) });
-                return this.browserStateFor(rt);
+                return this.browserState(p.id, browser);
             }
             case "browser.unwatch":
-                this.runtimes.get(str(p.id, "id"))?.browser.unwatch(client);
+                this.browserFor(client, str(p.id, "id"))?.unwatch(client);
                 return null;
             case "browser.ack":
-                this.runtimes.get(str(p.id, "id"))?.browser.ack(client, str(p.frameId, "frameId"));
+                this.browserFor(client, str(p.id, "id"))?.ack(client, str(p.frameId, "frameId"));
                 return null;
             case "browser.input": {
-                const rt = this.runtime(p.id);
-                this.guestTouched(rt);
-                await rt.browser.input(p.input, typeof p.tab === "number" ? p.tab : undefined);
+                const browser = this.requireBrowser(client, p.id, true);
+                await browser.input(p.input, typeof p.tab === "number" ? p.tab : undefined);
                 return null;
             }
             case "browser.command": {
-                const rt = this.runtime(p.id);
-                this.guestTouched(rt);
-                await browserCall(() => rt.browser.command({ command: str(p.command, "command"), url: typeof p.url === "string" ? p.url : undefined, tab: typeof p.tab === "number" ? p.tab : undefined }));
-                return rt.browser.state();
+                const browser = this.requireBrowser(client, p.id, true);
+                await browserCall(() => browser.command({ command: str(p.command, "command"), url: typeof p.url === "string" ? p.url : undefined, tab: typeof p.tab === "number" ? p.tab : undefined }));
+                return browser.state();
             }
             case "browser.choose": {
-                const rt = this.runtime(p.id);
-                this.guestTouched(rt);
-                await browserCall(() => rt.browser.choose(typeof p.index === "number" ? p.index : undefined, typeof p.tab === "number" ? p.tab : undefined, typeof p.list === "number" ? p.list : undefined));
+                const browser = this.requireBrowser(client, p.id, true);
+                await browserCall(() => browser.choose(typeof p.index === "number" ? p.index : undefined, typeof p.tab === "number" ? p.tab : undefined, typeof p.list === "number" ? p.list : undefined));
                 return null;
             }
             case "browser.find":
-                return await browserCall(() => this.runtime(p.id).browser.find(str(p.query, "query"), typeof p.step === "number" ? p.step : 0, typeof p.tab === "number" ? p.tab : undefined));
+                return await browserCall(() => this.requireBrowser(client, p.id).find(str(p.query, "query"), typeof p.step === "number" ? p.step : 0, typeof p.tab === "number" ? p.tab : undefined));
             case "browser.dialog": {
                 if (typeof p.accept !== "boolean") throw new RpcError("accept must be a boolean");
-                const rt = this.runtime(p.id);
-                this.guestTouched(rt);
-                await browserCall(() => rt.browser.answerDialog(p.accept, typeof p.text === "string" ? p.text : undefined, typeof p.tab === "number" ? p.tab : undefined));
+                const browser = this.requireBrowser(client, p.id, true);
+                await browserCall(() => browser.answerDialog(p.accept, typeof p.text === "string" ? p.text : undefined, typeof p.tab === "number" ? p.tab : undefined));
                 return null;
             }
             case "terminal.arm":
@@ -5805,8 +5913,38 @@ export class Engine {
             }
             case "projects.recent":
                 return this.recentProjects();
-            case "projects.inspect":
-                return this.inspectProject(str(p.path, "path"), true);
+            case "projects.browser":
+                return this.projectBrowser(client, str(p.cwd, "cwd"), optStr(p.server));
+            case "projects.browserMove": {
+                const sessionId = str(p.sessionId, "sessionId");
+                const project = this.projectBrowsers.get(client);
+                const from = project?.browser.state();
+                if (!project || !from?.tabs.length) return null;
+                const urls = from.tabs.map((t) => t.url);
+                const active = Math.max(0, from.tabs.findIndex((t) => t.id === from.active));
+                let rt: Runtime;
+                if (project.server !== undefined) {
+                    // A server's session: the session here that lends it this machine's browser, as offers.moveBrowser opens one.
+                    if (!/^[\w.-]{1,120}$/.test(sessionId)) throw new RpcError("That isn't a session's id.", "invalid");
+                    await this.lendingFolder(client, project.server);
+                    if (!client.machine) (client.lentShown ??= new Set()).add(`${project.server}\0${sessionId}`);
+                    const opening = this.guestFor(project.server, { id: sessionId, title: optStr(p.title) ?? "" });
+                    if (!opening) throw new RpcError(`This Mac's browser is already in use by ${MAX_GUESTS} sessions on ${project.server}.`, "busy");
+                    rt = await opening;
+                    this.guestTouched(rt);
+                } else rt = this.runtime(sessionId);
+                // All of them or none (openTabs): refused, they stay where they are.
+                await browserCall(() => rt.browser.openTabs(urls, active));
+                if (this.projectBrowsers.get(client) === project) this.projectBrowsers.delete(client);
+                void project.browser.dispose();
+                if (project.server !== undefined) this.lentChanged(rt);
+                return { state: rt.browser.state(), ...(project.server !== undefined ? { id: rt.id } : {}) };
+            }
+            case "projects.inspect": {
+                const info = this.inspectProject(str(p.path, "path"), true);
+                if (p.home === true) client.homeProject = info.exists ? info.path : undefined;
+                return info;
+            }
             case "git.sync": {
                 const cwd = this.gitFolder(p.cwd);
                 const info = await gitSyncInfo(cwd);
@@ -5818,6 +5956,18 @@ export class Engine {
                 const list = await gitBranches(this.gitFolder(p.cwd));
                 const suggested = typeof p.sessionId === "string" ? this.runtimes.get(p.sessionId)?.branchFromTitle() : undefined;
                 return suggested && !list.local.some((b) => b.name === suggested) ? { ...list, suggested } : list;
+            }
+            case "git.changes": {
+                const cwd = this.gitFolder(p.cwd);
+                if (p.path !== undefined && (typeof p.path !== "string" || !p.path)) throw new RpcError("path must be a string", "invalid");
+                try {
+                    // Names are redacted as a session's are; nothing here is opened by its handle.
+                    // `path`: that file's lines, when its row is opened.
+                    const info = await gitChanges(cwd, { scope: "uncommitted", path: p.path });
+                    return new GitHandles().shown(p.path === undefined ? replyLines(info, { summary: true }) : info, cwd);
+                } catch (e) {
+                    throw redactedError(e);
+                }
             }
             case "git.fetch":
                 return await this.gitAction(p.cwd, false, (cwd) => gitFetch(cwd));
@@ -5881,7 +6031,9 @@ export class Engine {
                 const cwd = resolve(str(p.cwd, "cwd"));
                 const query = str(p.query ?? "", "query");
                 const ws = this.workspaces.get(cwd);
-                if (ws) return await ws.files.searchSoon(query, 12);
+                // The composer's @ shows a dozen; the Files tab's filter and Go to file ask for more.
+                const limit = Math.min(Math.max(Math.floor(Number(p.limit)) || 12, 1), 200);
+                if (ws) return await ws.files.searchSoon(query, limit);
                 // Home, before a session opens there: the folder's file names (listed, as for a session, nothing read).
                 if (!isDir(cwd) || [...this.removing].some((dir) => within(dir)(cwd))) return [];
                 const index = this.homeFiles.get(cwd) ?? new FileIndex(cwd);
@@ -5892,8 +6044,10 @@ export class Engine {
                     this.homeFiles.delete(old);
                     dropped.dispose();
                 }
-                return await index.searchSoon(query, 12);
+                return await index.searchSoon(query, limit);
             }
+            case "fs.children":
+                return await projectChildren(str(p.cwd, "cwd"), str(p.dir, "dir"));
             case "fs.dirs":
                 return listDirs(str(p.path, "path"));
             case "fs.mkdir":
@@ -5901,7 +6055,7 @@ export class Engine {
             case "editors.list":
                 return this.editorsList();
             case "fs.open":
-                return this.openInEditor(p);
+                return this.openInEditor(p, client);
             case "fs.exists":
                 return this.pathsExist(p);
             case "fs.image":
@@ -5914,6 +6068,24 @@ export class Engine {
                 this.fileSearches.get(client)?.abort();
                 this.fileSearches.delete(client);
                 return null;
+            case "fs.document":
+            case "fs.save": {
+                const cwd = resolve(str(p.cwd, "cwd"));
+                const root = p.sessionId === undefined ? client.homeProject : this.openScope(p).cwd;
+                if (cwd !== root) throw new RpcError("Reopen this project to access its files.", "not_open");
+                const path = str(p.path, "path");
+                // Space at its end would be trimmed away (expandPath), naming another file: "a " would open "a".
+                if (isAbsolute(path) || path !== path.trimEnd()) throw new RpcError("Invalid project path.", "invalid");
+                const abs = resolve(cwd, path);
+                if (!isInside(abs, cwd)) throw new RpcError("Choose a file in this project.", "outside");
+                if (method === "fs.document") {
+                    const file = await readProjectFile(abs, cwd, [cwd], true);
+                    // Read again by a viewer that holds it: only said to be the same, not sent.
+                    return typeof p.have === "string" && "rev" in file && file.rev === p.have ? { kind: "same" } : file;
+                }
+                await saveProjectFile(abs, cwd, str(p.version, "version"), str(p.text, "text"));
+                return null;
+            }
             case "fs.read": {
                 const { cwd, roots } = this.openScope(p);
                 return readProjectFile(checkPathInput(p.path), cwd, roots);
@@ -6094,6 +6266,38 @@ function isDir(p: string): boolean {
         return statSync(p).isDirectory();
     } catch {
         return false;
+    }
+}
+
+/** Browse one level, including empty folders that the recursive mention index doesn't have. */
+async function projectChildren(cwd: string, dir: string): Promise<string[]> {
+    try {
+        const root = await realpath(cwd);
+        const path = await realpath(resolve(root, dir));
+        if (!isInside(path, root)) throw new RpcError("Choose a folder in this project.");
+        const folders: string[] = [];
+        const files: string[] = [];
+        for (const entry of await readdir(path, { withFileTypes: true })) {
+            let kind: Pick<typeof entry, "isDirectory" | "isFile"> = entry;
+            if (entry.isSymbolicLink()) {
+                try {
+                    const target = await realpath(join(path, entry.name));
+                    if (!isInside(target, root)) continue;
+                    kind = await stat(target);
+                } catch {
+                    continue; // A broken link doesn't hide the rest of the folder.
+                }
+            }
+            if (kind.isDirectory()) folders.push(entry.name + "/");
+            else if (kind.isFile()) files.push(entry.name);
+        }
+        // Put ordinary folders before dot folders so .git isn't the default selection.
+        const byName = (a: string, b: string) => Number(a.startsWith(".")) - Number(b.startsWith(".")) || a.localeCompare(b);
+        const prefix = dir && !dir.endsWith("/") ? dir + "/" : dir;
+        return [...folders.sort(byName), ...files.sort(byName)].map((name) => prefix + name);
+    } catch (e) {
+        if (e instanceof RpcError) throw e;
+        throw new RpcError("Couldn’t open this folder.");
     }
 }
 
