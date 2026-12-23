@@ -12,6 +12,13 @@ export type SettingsTab = "general" | "appearance" | "providers" | "plugins" | "
 
 export const [paletteOpen, setPaletteOpen] = createSignal(false);
 export const [settingsTab, setSettingsTab] = createSignal<SettingsTab | undefined>();
+/**
+ * Home shows the ways to connect a model (components/Setup.tsx) in place of its card: from when this computer is
+ * found with none until the user goes on, so connecting the first doesn't take the screen away from the second.
+ */
+export const [setupOpen, setSetupOpen] = createSignal(false);
+/** Setting up fills the window (Setup.tsx): nothing of the user's is in Cavvy yet, so the sidebar has nothing to list. */
+export const [welcome, setWelcome] = createSignal(false);
 /** "Add account…" in the model picker: the CLI provider whose new-account form Settings → Providers opens. */
 export const [addAccountFor, setAddAccountFor] = createSignal<string | undefined>();
 export const [rewindOpen, setRewindOpen] = createSignal(false);
@@ -136,6 +143,8 @@ export const terminalActions: {
     serverSignedIn?: (server: string) => void;
     /** A sign-in on a machine other than the window's ended: what shows its accounts reads them again (state/servers.ts). */
     accountsChanged?: () => void;
+    /** While setting up shows: a sign-in in a terminal ended, and whether it's signed in now (state/setup.ts). */
+    loginEnded?: (provider: string, accountId: string) => Promise<boolean> | undefined;
     /** In a window on a server: `ask` in a terminal on the user's own computer, its panel made if there's none (App.tsx). */
     loginOnHome?: (ask: HomeLogin) => void;
     /** `server`: the sign-in is that CLI's on one of the user's servers, in a terminal here. */

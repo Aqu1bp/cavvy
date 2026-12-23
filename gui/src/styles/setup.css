@@ -1,0 +1,530 @@
+/* ---- Setup (components/Setup.tsx) ---------------------------------------
+   The first time, the whole window: the sky on the window's ground, and a sheet over its right side, as the
+   conversation's sheet lies beside the sidebar. Later (a user whose last model went), the steps alone, where Home's
+   card would be. Both steps are the same height, so the title stays where it is between them. */
+
+.setup {
+    --setup-sheet: max(56%, 600px);
+    --sheet-round: 14px;
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    container-type: size;
+}
+
+/* A step has the height of the first (its title, three rows of tiles, the way on), centred by it whichever step it is:
+   one that's shorter starts at the same line, and a tile that grows (why a key didn't work) moves nothing above it. */
+.setup-sheet {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) calc(521.5 * var(--sp)) minmax(0, 1fr);
+    justify-items: center;
+    overflow-y: auto;
+    padding: calc(var(--header-h) + 8 * var(--sp)) calc(40 * var(--sp)) calc(28 * var(--sp));
+}
+
+.setup[data-first] .setup-sheet {
+    left: auto;
+    width: var(--setup-sheet);
+    border-radius: var(--sheet-round) 0 0 var(--sheet-round);
+    background: var(--sheet);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18), -24px 0 60px -12px rgba(0, 0, 0, 0.34);
+}
+
+/* Nothing to list yet and nothing to call from it: the title bar's buttons wait for the first session. */
+[data-welcome][data-settings="off"] .main > .keep > .header {
+    visibility: hidden;
+}
+
+/* The sidebar isn't there, rather than sliding away. */
+[data-welcome] .win {
+    transition: none;
+}
+
+/* ---- The sky ---- */
+
+.setup-sky {
+    /* How much of it the sheet's rounded edge lies over, in px (SetupSky.tsx centres in the rest). */
+    --under: 14;
+    position: absolute;
+    inset: 0 calc(var(--setup-sheet) - var(--sheet-round)) 0 0;
+    overflow: hidden;
+    background: #0a0f18;
+    /* The mark and the trails' heads are light on any of its hours. */
+    color: #f4f6fa;
+    --logo-dot: #5b8cff;
+}
+
+.setup-sky > canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    transition: opacity 400ms var(--ease-out);
+}
+
+.setup-sky[data-ready] > canvas {
+    opacity: 1;
+}
+
+.setup.instant .setup-sky > canvas {
+    transition: none;
+}
+
+.setup-sky-mark,
+.setup-sky-head {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: flex;
+}
+
+.setup-sky-mark > .cavvy-mark {
+    overflow: visible;
+}
+
+/* The mark is drawn as the stars set off: its arc first, then its dot. */
+.setup:not(.instant) .setup-sky-mark path {
+    stroke-dasharray: 70;
+    animation: setup-mark 1100ms var(--ease-in-out) backwards;
+}
+
+.setup:not(.instant) .setup-sky-mark circle {
+    transform-origin: 43.2px 21.27px;
+    animation: setup-dot 420ms 900ms var(--ease-out) backwards;
+}
+
+@keyframes setup-mark {
+    from { stroke-dashoffset: -70; }
+    to { stroke-dashoffset: 0; }
+}
+
+@keyframes setup-dot {
+    from { transform: scale(0); }
+    to { transform: none; }
+}
+
+.setup-sky-head {
+    opacity: 0;
+}
+
+/* No room for both: the steps have the window. */
+@container (max-width: 940px) {
+    .setup-sky {
+        display: none;
+    }
+
+    .setup[data-first] .setup-sheet {
+        width: 100%;
+        border-radius: 0;
+        box-shadow: none;
+    }
+}
+
+/* ---- A step ---- */
+
+.setup-col {
+    grid-row: 2;
+    align-self: start;
+    display: flex;
+    flex-direction: column;
+    width: calc(484 * var(--sp));
+    max-width: 100%;
+    animation: setup-step 320ms var(--ease-out);
+}
+
+@keyframes setup-step {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: none; }
+}
+
+/* Drawn before the window came up, at launch: it's all there when the window is. */
+.setup.instant .setup-col {
+    animation: none;
+}
+
+.setup-head {
+    padding-bottom: calc(26 * var(--sp));
+}
+
+.setup-title {
+    font-size: calc(30 * var(--sp));
+    font-weight: 600;
+    letter-spacing: -0.032em;
+    line-height: 1.15;
+}
+
+.setup-lede {
+    margin-top: calc(8 * var(--sp));
+    color: var(--text-2);
+    font-size: calc(15 * var(--sp));
+    letter-spacing: -0.006em;
+}
+
+.setup-bad {
+    color: var(--red);
+}
+
+/* ---- Agents ---- */
+
+.setup-tiles {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: minmax(calc(112 * var(--sp)), auto);
+    gap: calc(10 * var(--sp));
+}
+
+.setup-tile {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: calc(13 * var(--sp)) calc(14 * var(--sp)) calc(12 * var(--sp));
+    border-radius: calc(12 * var(--sp));
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+    transition: background 140ms, box-shadow 140ms;
+}
+
+.setup-tile[data-on] {
+    background: var(--card);
+    box-shadow: inset 0 0 0 1.5px var(--ink), 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+.setup-tile[data-press]:hover {
+    background: var(--fill-1);
+}
+
+.setup-tile[data-on][data-press]:hover {
+    background: var(--card);
+}
+
+/* The whole tile takes the click; what it says lies over it and lets the click through. */
+.setup-tile-hit {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+}
+
+.setup-tile > :not(.setup-tile-hit) {
+    position: relative;
+    pointer-events: none;
+}
+
+.setup-tile :is(button, form, .selectable):not(.setup-tile-hit) {
+    pointer-events: auto;
+}
+
+.setup-tile-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    height: calc(26 * var(--sp));
+    margin-bottom: auto;
+}
+
+.setup-tile-icon {
+    flex: none;
+}
+
+.setup-tile-key {
+    margin: calc(2 * var(--sp));
+    color: var(--text-2);
+}
+
+.setup-tile-at {
+    display: flex;
+    align-items: center;
+    gap: calc(4 * var(--sp));
+}
+
+.setup-tile-at > .btn {
+    margin: calc(-3 * var(--sp)) 0;
+}
+
+/* Its words, not its padding, end at the tile's edge. */
+.setup-tile-at > .btn:last-child {
+    margin-right: calc(-8 * var(--sp));
+}
+
+.setup-tile-name {
+    margin-top: calc(14 * var(--sp));
+    font-size: calc(14 * var(--sp));
+    font-weight: 550;
+    letter-spacing: -0.008em;
+}
+
+.setup-tile-sub {
+    min-height: calc(18 * var(--sp));
+    margin-top: calc(2 * var(--sp));
+    overflow: hidden;
+    color: var(--text-3);
+    font-size: calc(12 * var(--sp));
+    line-height: calc(18 * var(--sp));
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.setup-tile-sub > .mono {
+    font-size: calc(11.5 * var(--sp));
+}
+
+/* Why something didn't work, in the CLI's own words: all of it, on as many lines as it takes. */
+.setup-tile-sub.setup-bad {
+    color: var(--red);
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+/* What a click on the tile does. */
+.setup-do {
+    color: var(--text-2);
+    font-size: calc(12.5 * var(--sp));
+    font-weight: 500;
+}
+
+.setup-tile[data-press]:hover .setup-do {
+    color: var(--text);
+}
+
+.setup-tick {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: calc(20 * var(--sp));
+    height: calc(20 * var(--sp));
+    border-radius: var(--round);
+    box-shadow: inset 0 0 0 1.5px var(--line-strong);
+}
+
+.setup-tick[data-on] {
+    background: var(--ink);
+    box-shadow: none;
+    color: var(--on-ink);
+}
+
+.setup-page {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(4 * var(--sp));
+    color: var(--accent-text);
+    font-size: calc(12 * var(--sp));
+    font-weight: 500;
+}
+
+.setup-page:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+.setup-code {
+    display: flex;
+    align-items: center;
+    gap: calc(2 * var(--sp));
+}
+
+.setup-code > code {
+    color: var(--text);
+    font-size: calc(13 * var(--sp));
+    letter-spacing: 0.04em;
+}
+
+.setup-code > .setup-page {
+    margin-left: auto;
+}
+
+.setup-field {
+    display: flex;
+    gap: calc(6 * var(--sp));
+    margin-top: calc(18 * var(--sp));
+}
+
+.setup-field + .setup-tile-sub {
+    margin-top: calc(7 * var(--sp));
+}
+
+.setup-field > .input {
+    flex: 1;
+    min-width: 0;
+}
+
+.setup-go {
+    width: calc(32 * var(--sp));
+    padding: 0;
+}
+
+/* ---- Folders ---- */
+
+.setup-folders {
+    display: grid;
+    gap: calc(8 * var(--sp));
+}
+
+.setup-folder {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-areas:
+        "icon name from ago"
+        "icon path from ago";
+    align-items: center;
+    column-gap: calc(12 * var(--sp));
+    width: 100%;
+    height: calc(58 * var(--sp));
+    padding: 0 calc(16 * var(--sp));
+    border-radius: calc(12 * var(--sp));
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+    text-align: left;
+    transition: background 140ms, box-shadow 140ms;
+}
+
+.setup-folder:hover:not(:disabled) {
+    background: var(--fill-1);
+}
+
+/* The one with the keyboard, which Enter opens: marked as a chosen agent is. */
+.setup-folder:focus-visible {
+    outline: none;
+    background: var(--card);
+    box-shadow: inset 0 0 0 1.5px var(--ink);
+}
+
+.setup-folder-icon {
+    grid-area: icon;
+    color: var(--text-3);
+}
+
+.setup-folder-name {
+    grid-area: name;
+    align-self: end;
+    overflow: hidden;
+    font-size: calc(14 * var(--sp));
+    font-weight: 550;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.setup-folder-path {
+    grid-area: path;
+    align-self: start;
+    overflow: hidden;
+    color: var(--text-3);
+    font-size: calc(11.5 * var(--sp));
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.setup-folder-from {
+    grid-area: from;
+    display: flex;
+    gap: calc(5 * var(--sp));
+    color: var(--text-2);
+}
+
+.setup-folder-ago {
+    grid-area: ago;
+    min-width: calc(26 * var(--sp));
+    color: var(--text-3);
+    font-size: calc(12 * var(--sp));
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+
+/* Any other folder: one line. */
+.setup-other {
+    grid-template-areas: "icon name from ago";
+    height: calc(50 * var(--sp));
+}
+
+.setup-other > .setup-folder-name {
+    align-self: center;
+    color: var(--text-2);
+    font-weight: 500;
+}
+
+.setup-pick {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: calc(12 * var(--sp));
+    width: 100%;
+    height: calc((3 * 112 + 2 * 10) * var(--sp));
+    border-radius: calc(12 * var(--sp));
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+    color: var(--text);
+    font-size: calc(14 * var(--sp));
+    font-weight: 550;
+    transition: background 140ms;
+}
+
+.setup-pick:hover {
+    background: var(--fill-1);
+}
+
+/* ---- The way on ---- */
+
+.setup-foot {
+    display: flex;
+    align-items: center;
+    gap: calc(16 * var(--sp));
+    min-height: calc(36 * var(--sp));
+    margin-top: calc(24 * var(--sp));
+}
+
+.setup-next {
+    height: calc(36 * var(--sp));
+    min-width: calc(112 * var(--sp));
+    margin-left: auto;
+    padding: 0 calc(18 * var(--sp));
+}
+
+.setup-quiet {
+    color: var(--text-2);
+    font-weight: 500;
+}
+
+.setup-quiet:hover {
+    color: var(--text);
+}
+
+.setup-problem {
+    margin-left: auto;
+    font-size: calc(12 * var(--sp));
+}
+
+.setup-problem + .setup-next {
+    margin-left: 0;
+}
+
+/* A short window: less air above the tiles, and the lot scrolls when it still doesn't fit. */
+@container (max-height: 660px) {
+    .setup-head {
+        padding-bottom: calc(18 * var(--sp));
+    }
+
+    .setup-foot {
+        margin-top: calc(16 * var(--sp));
+    }
+}
+
+/* ---- Done: from the sky to the app in one crossfade (Setup.tsx) ---- */
+
+:root[data-setup-done]::view-transition-old(root),
+:root[data-setup-done]::view-transition-new(root) {
+    animation-duration: 520ms;
+    animation-timing-function: var(--ease-in-out);
+}
+
+:root[data-setup-done] :is(.win, .win-rail, .home-stack) {
+    transition: none;
+    animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .setup-col,
+    .setup .setup-sky-mark :is(path, circle) {
+        animation: none;
+    }
+}

@@ -35,6 +35,8 @@ import { keyedTurn, placeBefore, restoredShown, transcriptPositions, type TurnKe
 
 // On a server, the window talks to the Cavvy there; this computer's own Cavvy says where that is (lib/machines.ts).
 export const serversUi = () => import("../components/Servers");
+/** Setting up (a model, a first project), in place of Home's card: fetched when it's first needed. */
+export const setupUi = () => import("../components/Setup");
 /** Why a window on a server isn't connected, in a few words, for the banner that says it's reconnecting. */
 export const [connNote, setConnNote] = createSignal<string>();
 export const rpc = new Rpc(machine ? async (stream?: boolean) => (await serversUi()).machineCredentials(stream) : credentials, windowKey);
@@ -620,6 +622,8 @@ export interface AppState {
     sessions: SessionSummary[];
     archived: SessionSummary[];
     sessionsLoaded: boolean;
+    /** The recent projects have been asked for and answered: with no folder then, there's none to start in. */
+    projectsLoaded: boolean;
     sessionsError: boolean;
     models: ProviderModels[];
     modelsLoading: boolean;
@@ -646,6 +650,7 @@ export interface AppState {
 
 const SEEN_KEY = "cavvy.seen";
 const NAVIGATION_KEY = "cavvy.navigation";
+const FIRST_FOLDER_KEY = "cavvy.firstFolder";
 
 /**
  * The session the window was showing as it loaded, and the machine it's on ("" this computer), when that isn't the
@@ -684,6 +689,7 @@ export const [app, setApp] = createStore<AppState>({
     sessions: [],
     archived: [],
     sessionsLoaded: false,
+    projectsLoaded: false,
     sessionsError: false,
     models: [],
     modelsLoading: false,
@@ -1797,13 +1803,30 @@ export async function refreshProviders() {
     setApp("providers", reconcile(await rpc.call("providers.list", {}), { key: "id" }));
 }
 
+/** Setting up opened this folder. The recent ones are those with sessions, so until it has one it's kept here. */
+export function keepFirstFolder() {
+    try {
+        if (app.homeCwd) localStorage.setItem(FIRST_FOLDER_KEY, app.homeCwd);
+    } catch {}
+}
+
+async function firstFolder(): Promise<string | undefined> {
+    try {
+        const path = localStorage.getItem(FIRST_FOLDER_KEY);
+        return path && (await rpc.call("projects.inspect", { path })).exists ? path : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 export async function refreshProjects() {
     const projects = await rpc.call("projects.recent", {});
     setApp("projects", reconcile(projects, { key: "path" }));
     if (!app.homeCwd) {
-        const start = app.hello?.startCwd;
-        setApp("homeCwd", start ?? projects[0]?.path);
+        const start = app.hello?.startCwd ?? projects[0]?.path ?? (machine ? undefined : await firstFolder());
+        setApp("homeCwd", start);
     }
+    setApp("projectsLoaded", true);
 }
 
 let watchingEditor = false;
@@ -2072,6 +2095,10 @@ function onEvent(ev: ServerEvent) {
             // In a window on a server, this computer's Cavvy says (lib/machines.ts): the server's has no app to update.
             if (!machine) setApp("update", reconcile(ev.info));
             return;
+        case "providers.signIn":
+            // A sign-in the setup screen started: its own code hears how it goes.
+            void setupUi().then((m) => m.onCliSignIn(ev));
+            return;
         case "models.changed":
             void refreshProviders().catch(() => undefined);
             // A provider removed resets the defaults that named it, and changes what Automatic picks.
@@ -2217,6 +2244,8 @@ export function start() {
                 ahead = undefined;
                 reportError(e);
             }
+            // The first run's screen is a picture: drawn too, or SHOW_WINDOW_MS is up.
+            if (!machine && !app.homeCwd && !app.projects.length) await setupUi().then((m) => m.drawn, () => undefined);
             // The first screen is drawn, with what it shows: the window comes up on it.
             showWindow();
         })();

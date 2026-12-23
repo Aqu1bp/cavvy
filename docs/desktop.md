@@ -37,6 +37,21 @@ It's signed with Cavvy's own certificate, not by an Apple developer account, and
 
 After that, Cavvy updates itself to each new release. When one is out, a download icon shows beside Settings, and Settings → About links its release notes. Click the icon: Cavvy downloads the release in the background and checks it, then restarts into the new version. It asks first if sessions are working. Keep Cavvy in Applications: it can't replace itself from the disk image. [App updates](app-updates.md) lists the checks. `bun run gui:demo --update release` walks through it with a stand-in release.
 
+## Setting up
+
+The first time, Cavvy opens on setup, over the whole window. The night sky beside the steps gets a star trail for each agent you connect; the sidebar comes with your first project.
+
+1. **Welcome to Cavvy.** Each coding agent Cavvy can use has a tile that says how it stands on this computer.
+   - Installed and signed in: its account and plan, already picked. Click a tile to leave it out. One with only free models, or billed to an API key, starts unpicked. Once connected, turn it off in Settings → Providers.
+   - Not signed in: **Sign in** opens Claude Code's or Codex's sign-in page in your browser and waits there; **Cancel** stops it. Other agents sign in in the terminal panel.
+   - Not installed: **Install** runs the agent's own installer in the background.
+   - Or add an API key: the provider is recognized from the key, and the key is checked before it's kept. **More providers** opens Settings → Providers.
+
+   **Continue** (or Enter) connects what's picked, and goes on once the first is ready. **Use a server**, on both steps, is for working on another machine: nothing is needed on this one.
+2. **Open a project.** The folders you last used with Claude Code or Codex are offered, newest first (Enter opens the first), or choose any folder. Cavvy reads the folder names from those tools' session history and changes nothing there. Skipped when a project is already open.
+
+The first step comes back, beside the sidebar and without the sky, whenever no model is connected, such as after the last one is turned off in Settings. A window on a server doesn't show it: connect models there in Settings → Providers. `bun run gui:demo --setup` walks through it with stand-ins.
+
 ## Using it
 
 - `⌘K` (`Ctrl+K`) searches sessions, projects and actions; `⌘N` new session, `⌘B` sidebar, `⌘.` side panel, `⌘/` model, `⌘[` `⌘]` previous/next session, `⌘,` settings, `` Ctrl+` `` terminal.
