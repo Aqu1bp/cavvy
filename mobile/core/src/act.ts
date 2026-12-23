@@ -1,6 +1,7 @@
 // The table of what the app does, by name: Swift calls these, and so do the rows and buttons of a page (page.ts).
 
 import { getOwner, onCleanup } from "solid-js";
+import { toJson } from "./view";
 
 type Params = Record<string, any>;
 export const calls: Record<string, (p: Params) => unknown> = {};
@@ -17,7 +18,7 @@ export function call(id: number, name: string, params: string) {
         return fn(params ? JSON.parse(params) : {});
     };
     run().then(
-        (v) => native.done(id, true, JSON.stringify(v ?? null)),
-        (e) => native.done(id, false, JSON.stringify({ message: (e as Error)?.message ?? String(e), code: (e as { code?: string })?.code })),
+        (v) => native.done(id, true, toJson(v)),
+        (e) => native.done(id, false, toJson({ message: (e as Error)?.message ?? String(e), code: (e as { code?: string })?.code })),
     );
 }

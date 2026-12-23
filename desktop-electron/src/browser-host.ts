@@ -65,6 +65,9 @@ const SIZE_WAIT_MS = 500;
 /** The most `painted` waits for a page to draw at a new size. */
 const PAINT_WAIT_MS = 2000;
 
+/** A size a page is laid out at, and its screen's scale. */
+type PageSize = { width: number; height: number; scale: number };
+
 interface Tab {
     targetId: string;
     sid: string;
@@ -109,7 +112,7 @@ interface Tab {
     children: Map<string, string | undefined>;
     frozen: boolean;
     /** The size the GUI last laid it out at (`sized`), and what waits for the next. */
-    size?: string;
+    size?: PageSize;
     resized?: () => void;
     /** The size it's to be streamed at (Cavvy.setSize). */
     asked?: { width: number; height: number };
@@ -221,6 +224,8 @@ export class BrowserHost {
     /** Counts the times a page became the person's (theirs). */
     private personSeq = 0;
     private attaching: string[] = [];
+    /** Tabs being made, by key, each with the size the GUI laid it out at meanwhile: it says each size once. */
+    private making = new Map<string, PageSize | undefined>();
     private attachWaiters = new Map<string, { partition: string; resolve: (wc: WebContents) => void }>();
     private closing = false;
     /** Each tab's DevTools window, by the GUI's key for the tab. */
@@ -574,10 +579,11 @@ export class BrowserHost {
     }
 
     /** The GUI laid a tab's webview out at this size: its page's real viewport. */
-    sized(key: string, size: { width: number; height: number; scale: number }) {
+    sized(key: string, size: PageSize) {
         const tab = this.tabsByKey.get(key);
+        if (this.making.has(key)) this.making.set(key, size);
         if (!tab || tab.closed) return;
-        tab.size = `${size.width}x${size.height}`;
+        tab.size = size;
         this.event(tab.channel, "Cavvy.viewSize", size, tab.sid);
         tab.resized?.();
     }
@@ -601,7 +607,12 @@ export class BrowserHost {
         tab.asked = asked;
         const size = asked && this.drawn(asked);
         this.toGui({ type: "size", key: tab.key, size });
-        if (!size || this.onScreen.has(tab.key) || tab.size === `${size.width}x${size.height}`) return;
+        if (!size) return;
+        // It has the size it keeps: said again, as the page may take it for the one asked for.
+        if (this.onScreen.has(tab.key) || (tab.size?.width === size.width && tab.size.height === size.height)) {
+            if (tab.size) this.event(tab.channel, "Cavvy.viewSize", tab.size, tab.sid);
+            return;
+        }
         await new Promise<void>((r) => {
             tab.resized = r;
             setTimeout(r, SIZE_WAIT_MS);
@@ -952,6 +963,7 @@ export class BrowserHost {
         const wc = await new Promise<WebContents>((resolve, reject) => {
             const timer = setTimeout(() => {
                 this.attachWaiters.delete(key);
+                this.making.delete(key);
                 reject(new Error("The window didn't make the tab"));
             }, 10_000);
             this.attachWaiters.set(key, {
@@ -961,6 +973,7 @@ export class BrowserHost {
                     resolve(w);
                 },
             });
+            this.making.set(key, undefined);
             this.toGui({ type: "create", key, partition: channel.partition });
         });
         if (channel.proxy) wc.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
@@ -975,7 +988,8 @@ export class BrowserHost {
         if (wc.isLoading()) await new Promise<void>((r) => wc.once("did-stop-loading", () => r()));
         wc.debugger.attach("1.3");
         const { targetInfo } = (await wc.debugger.sendCommand("Target.getTargetInfo")) as { targetInfo: { targetId: string } };
-        const tab: Tab = { targetId: targetInfo.targetId, sid: `desktop-${n}`, key, wc, channel, openerId, agentInputs: 0, closed: false, usedAt: Date.now(), personAt: 0, agentAt: 0, popups: new Set(), children: new Map(), frozen: false, hidden: false };
+        const tab: Tab = { targetId: targetInfo.targetId, sid: `desktop-${n}`, key, wc, channel, openerId, agentInputs: 0, closed: false, usedAt: Date.now(), personAt: 0, agentAt: 0, popups: new Set(), children: new Map(), frozen: false, hidden: false, size: this.making.get(key) };
+        this.making.delete(key);
         // Its channel closed while it was being made (its server removed, say): the page goes, not left open unowned.
         if (channel.closed) {
             this.closeTab(tab, false);

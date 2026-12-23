@@ -214,8 +214,9 @@ view<{ id: string; agent: string }>("agent", (p) => {
         for (const s of workSegments(groupBlocks(a.blocks ?? []))) rows.push(...(s.kind === "work" ? runRows(w, s.items) : itemRows(w, s.item)));
         const report = live ? undefined : a.report?.trim();
         const ended = a.blocks?.at(-1);
-        // What it handed back, unless that's the words it ended on.
-        if (report && !(ended?.t === "text" && ended.id !== a.turnAfter && ended.text.trim() === report)) rows.push({ k: "text", id: "report", md: words(w, report) });
+        // What it handed back, unless that's the words it ended on (a hook's note can come after them).
+        const spoke = a.blocks?.findLast((b) => b.t !== "notice");
+        if (report && !(spoke?.t === "text" && spoke.id !== a.turnAfter && spoke.text.trim() === report)) rows.push({ k: "text", id: "report", md: words(w, report) });
         const now = a.status === "waiting" ? { key: "wait", kind: "wait", label: "Waiting for you" } : live ? liveLine({ blocks: a.blocks ?? [], activity: undefined, interactions: [], showThinking: prefs.showThinking, cwd: h.view.state.cwd, home: homeIn(h.view.state.cwd) }) : undefined;
         const thought = ended?.t === "thinking" && ended.durationMs === undefined ? ended.id : undefined;
         if (now) rows.push({ k: "live", id: "live", ...now, steps: undefined, opens: undefined, step: "toolId" in now || now.kind === "think" ? liveStep(now as LiveLineState, a.blocks ?? [], thought) : undefined });

@@ -151,12 +151,14 @@ test("it takes the size it's streamed at while the window doesn't show it, and t
     expect(asked).toEqual([{ width: 402, height: 664 }, undefined]);
 
     // The window shows it: it isn't waited for.
+    await Bun.sleep(10);
     lays = false;
     host.shown([key]);
     heard.length = 0;
     const from = performance.now();
     await size({ width: 402, height: 664 });
-    expect(heard).toEqual(["answered"]);
+    // What it has is said again.
+    expect(heard).toEqual(["Cavvy.viewSize 1280", "answered"]);
     expect(performance.now() - from).toBeLessThan(200);
 
     // No larger than the window can draw, and by its size as that changes.
@@ -171,4 +173,36 @@ test("it takes the size it's streamed at while the window doesn't show it, and t
     await size({});
     host.windowSized();
     expect(asked.slice(2)).toEqual([undefined]);
+});
+
+test("a size it's given while it's being made is known: a stream at that size starts at once, with the page told", async () => {
+    const gui = new EventEmitter();
+    const page = new Page();
+    const win = {
+        getContentSize: () => [1200, 900],
+        webContents: {
+            getZoomFactor: () => 1.5,
+            isDestroyed: () => false,
+            send: (_channel: string, msg: { type: string; key: string; partition: string }) => {
+                if (msg.type !== "create") return;
+                gui.emit("will-attach-webview", { preventDefault() {} }, {}, { src: `about:blank#${msg.key}`, partition: msg.partition });
+                // Said once, before the tab is one.
+                host.sized(msg.key, { width: 1040, height: 780, scale: 2 });
+                gui.emit("did-attach-webview", {}, page);
+            },
+        },
+    };
+    host = new BrowserHost(() => win as any) as any;
+    host.watch(gui);
+    host.receive(JSON.stringify({ channel: "c", open: { profile: "p" } }));
+    const channel = host.channels.get("c");
+    await host.command(channel, { id: 1, method: "Target.createTarget", params: { url: "about:blank" } });
+    const [sessionId] = host.tabsBySid.keys();
+    const heard: string[] = [];
+    host.event = (_channel: unknown, method: string, p: { width: number }) => heard.push(`${method} ${p.width}`);
+    host.answer = () => heard.push("answered");
+    const from = performance.now();
+    await host.command(channel, { id: 2, method: "Cavvy.setSize", params: { width: 1100, height: 2000 }, sessionId });
+    expect(heard).toEqual(["Cavvy.viewSize 1040", "answered"]);
+    expect(performance.now() - from).toBeLessThan(200);
 });

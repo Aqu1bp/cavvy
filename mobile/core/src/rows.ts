@@ -254,7 +254,7 @@ function agentRows(w: Where, runs: AgentRun[], d = 1): Row[] {
     const on = open(w, key, live);
     const count = (s: AgentRun["status"]) => runs.filter((a) => a.status === s).length;
     const meta = (["waiting", "done", "failed", "stopped"] as const).map((s) => (count(s) && (s !== "done" || live) ? `${count(s)} ${s === "waiting" ? "needs you" : AGENT_STATUS[s].toLowerCase()}` : "")).filter(Boolean).join(" · ");
-    return [{ k: "step", id: key, d, icon: "agent", verb: `${live ? "Running" : "Ran"} ${plural(runs.length, "sub-agent")}`, meta: meta || undefined, live: live || undefined, opens: true, folds: true, open: on || undefined }, ...(on ? runs.map((a) => row(a, d + 1)) : [])];
+    return [{ k: "step", id: key, d, icon: "agent", verb: `${live ? "Running" : "Ran"} ${plural(runs.length, "sub-agent")}`, meta: meta || undefined, live: live || undefined, of: runs.map((a) => a.id), opens: true, folds: true, open: on || undefined }, ...(on ? runs.map((a) => row(a, d + 1)) : [])];
 }
 
 /** The sub-agents a run of calls started. */

@@ -34,3 +34,18 @@ globalThis.back = () => setSession({ title: "Plum again" });`);
     runInContext("back()", ctx);
     expect(said.at(-1)).toEqual(["a", "Plum again"]);
 });
+
+test("what a view shows is JSON Swift reads, with half a character in it too", async () => {
+    const entry = join(dir, "json.ts");
+    writeFileSync(entry, `import { toJson } from ${JSON.stringify(join(root, "mobile/core/src/view.ts"))};
+globalThis.toJson = toJson;`);
+    const ctx = createContext({ native: {}, console });
+    runInContext(readFileSync((await buildCore({ entry, outdir: dir, name: "json.js" })).path, "utf8"), ctx);
+    const json = (v: unknown) => (ctx.toJson as (v: unknown) => string)(v);
+    // Cut within an emoji: its first half, or its second.
+    expect(JSON.parse(json({ text: "a \u{1f600}".slice(0, 3) }))).toEqual({ text: "a \ufffd" });
+    expect(JSON.parse(json(["\u{1f600}b".slice(1)]))).toEqual(["\ufffdb"]);
+    // A whole one, and the words "\\ud83d" typed out, are as they were.
+    for (const v of ["\u{1f600}", "\\ud83d", "\\\\ud83d \u{1f600}"]) expect(JSON.parse(json(v))).toBe(v);
+    expect(json(undefined)).toBe("null");
+});
