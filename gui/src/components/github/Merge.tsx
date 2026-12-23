@@ -57,7 +57,7 @@ export function MergeCard(p: { place: Place; pull: GhPull; onTab: (tab: "files" 
     /** GitHub lets it in, though a check that isn't required failed. */
     const failing = () => (v().checks?.failed ?? 0) > 0;
     /** It could be merged, and something says not to. */
-    const held = () => failing() || by("changes").length > 0;
+    const held = () => failing() || v().reviewers.some((r) => r.state === "changes");
     const tone = () => (v().state === "merged" ? "merged" : v().state === "closed" ? "closed" : v().state === "draft" ? "draft" : m().status === "conflicts" || held() ? "stopped" : ready() || m().status === "queued" ? "ready" : "waiting");
     const title = () => {
         if (v().state === "merged") return "Merged";
@@ -77,7 +77,7 @@ export function MergeCard(p: { place: Place; pull: GhPull; onTab: (tab: "files" 
                     <Show when={v().checks && checksTotal(v().checks!)} fallback={<Show when={!m().missing}><Line icon={<CircleDashed size={15} class="gh-faint" />}><span class="gh-dim">No checks</span></Line></Show>}>
                         <Line icon={<CheckRing counts={v().checks} />} go={() => p.onTab("checks")} end={<Show when={v().checks!.failed}><button class="link-btn" onClick={() => p.onJob("checks")}>Fix</button></Show>}>{checkWords(v().checks!)}</Line>
                     </Show>
-                    <Show when={m().missing}>{(names) => <Line icon={<Clock size={15} class="gh-faint" />}>Waiting for {names().length > 3 ? `${names().length} required checks` : list(names())}</Line>}</Show>
+                    <Show when={m().missing}>{(names) => <Line icon={<Clock size={15} class="gh-faint" />}><span title={names().join("\n")}>Waiting for {names().length > 3 ? `${names().length} required checks` : names().join(", ")}</span></Line>}</Show>
                     <Show when={by("changes").length}><Line icon={<CircleX size={15} class="gh-bad" />}>{list(by("changes"))} asked for changes</Line></Show>
                     <Show when={by("approved").length}><Line icon={<CircleCheck size={15} class="gh-good" />}>Approved by {list(by("approved"))}</Line></Show>
                     <Show when={!by("changes").length && (waiting().length || v().decision === "required")}><Line icon={<Clock size={15} class="gh-faint" />}>{waiting().length ? `Waiting for ${list(waiting())}` : "Needs a review"}</Line></Show>
