@@ -51,20 +51,23 @@ type Shown = { error?: unknown; at: number; load: () => unknown } | undefined;
 /** The same for a view: undefined until it's been connected to. `shown`: what's on screen from there. */
 function placed(at: () => At | undefined, shown?: () => Shown[]) {
     const [place, setPlace] = createSignal<Place>();
-    createEffect(on([at, () => reachable(at()?.on)], ([a], prev) => {
+    const up = createMemo(() => reachable(at()?.on));
+    createEffect(on([at, up], ([a, there], prev) => {
         let live = true;
-        onCleanup(() => (live = false));
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        onCleanup(() => ((live = false), clearTimeout(timer)));
         if (!a) return void setPlace(undefined);
         const key = `${a.on}\n${a.cwd}`;
         if (untrack(place)?.key !== key) setPlace(machineOfKey(a.on) && found.get(key));
         const away = prev?.[1] === false;
-        void placeOf(a).then((p) => {
+        const go = (): unknown => placeOf(a).then((p) => {
             found.set(key, p);
             if (!live) return;
             setPlace(p);
             // Connected again: what couldn't be read meanwhile, or may have changed, is read again.
             untrack(() => shown?.().forEach((e) => { if (e && (e.error || (away && Date.now() - e.at > 5000))) void e.load(); }));
-        }, () => undefined);
+        }, () => { if (live && there) timer = setTimeout(go, 3000); });
+        go();
     }));
     /** Nothing came of it yet, and that machine can't be reached. */
     const away = (): Failure | undefined => { const a = at(); return a && !place() && isAway(a.on) ? { text: machineOfKey(a.on) ? `Can't reach ${nameOn(a.on)}.` : "That machine was removed." } : undefined; };
@@ -767,7 +770,7 @@ view<One>("gh-guide", (o) => {
     act({
         [`gh.guide.write:${oneKey(o)}`]: write,
         [`gh.guide.read:${oneKey(o)}`]: (p) => { const g = entry()?.data?.guide; if (g && place()) gh.markStep(place()!, o.number, g.at, p.i, p.on); },
-        [`gh.guide.again:${oneKey(o)}`]: () => { const p = place(); return entry()?.load() ?? (p && gh.pullEntry(p, o.number).load()); },
+        [`gh.guide.again:${oneKey(o)}`]: () => { const p = place(); const e = entry(); return e ? read(e) : (p && gh.pullEntry(p, o.number).load()); },
     });
     return () => {
         const [p, v, e] = [place(), pull(), entry()];

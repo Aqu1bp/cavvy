@@ -70,6 +70,8 @@ struct GithubDiff: View {
     @MainActor private static var unsent: [String: [Unsent]] = [:]
     @MainActor private static var shown: Set<UUID> = []
     @State private var me = UUID()
+    /// The lines it was last put back among.
+    @State private var drawn = ""
     private var noted: String { "\(path)\n\(at["on"] ?? "")\n\(at["cwd"] ?? "")\n\(at["number"] ?? 0)" }
     @FocusState private var writing: Bool
     private var store: Store { .shared }
@@ -113,6 +115,7 @@ struct GithubDiff: View {
     }
     /// Its lines came, or are others now: what's written goes back to its own, or waits for a line to be picked again.
     private func found(_ v: J) {
+        drawn = v.of.str
         let marks = v.hunks.list.flatMap(\.lines.list).map(mark), all = Self.unsent[noted] ?? []
         let mine = all.firstIndex { $0.by == me } ?? all.firstIndex { u in !Self.shown.contains(u.by) && (u.from.map(marks.contains) ?? false || u.head != head(v)) }
         guard let mine else { from = nil; return }
@@ -125,7 +128,7 @@ struct GithubDiff: View {
         if u.by == me, from == a, to == b { return }
         from = nil
         // Once they're laid out: put in as they first are, the lines under it are cut off.
-        Task { try? await Task.sleep(for: .seconds(0.05)); withAnimation(.smooth(duration: 0.25)) { from = a; to = b } }
+        Task { [now = v.of.str] in try? await Task.sleep(for: .seconds(0.05)); guard drawn == now, from == nil else { return }; withAnimation(.smooth(duration: 0.25)) { from = a; to = b } }
     }
     private func say(_ t: String) -> some View { Text(t).font(.ui(14)).foregroundStyle(p.fg3).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 10) }
     private func tap(_ n: Int, _ hunk: Range<Int>) {
