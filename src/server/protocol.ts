@@ -1671,7 +1671,7 @@ export interface UsageCostTypes { input: number; cacheRead: number; cacheWrite: 
 export interface UsageTotals {
     inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number;
     cost: number; planEquivalent: number; unknown: boolean;
-    /** Part of the cost is at a guessed price: a newer model, priced like its family's latest Cavvy knows. */
+    /** Part of the cost is at an estimated price: a newer model, priced from a public list nobody has checked or like its family's latest. */
     estimated?: boolean;
     costByType: UsageCostTypes; cacheSavings: number;
 }

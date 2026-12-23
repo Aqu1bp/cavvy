@@ -760,6 +760,20 @@ describe("engine", () => {
         await engine.stop();
     });
 
+    test("a model's price that changed in any part is a change, and the same one again isn't", async () => {
+        const provider = getProvider("openai")!;
+        let output = 40;
+        const engine = new Engine({ listModels: async () => [{ provider, status: "ok" as const, models: [{ provider: "openai", id: "gpt-t", pricing: { input: 8, output } }] }] });
+        const events: string[] = [];
+        engine.clients.add({ subs: new Set<string>(), send: (e: { type: string }) => events.push(e.type) } as never);
+        const changes = async () => { events.length = 0; await engine.refreshListings(true); return events.filter((e) => e === "models.changed").length; };
+        await changes();
+        expect(await changes()).toBe(0);
+        output = 30;
+        expect(await changes()).toBe(1);
+        await engine.stop();
+    });
+
     test("with nothing cached, the picker waits for the providers", async () => {
         const provider = getProvider("anthropic")!;
         const engine = new Engine({ listModels: async (o) => (o?.cachedOnly ? [] : [{ provider, status: "ok" as const, models: [{ provider: "anthropic", id: "claude-new" }] }]) });

@@ -1397,7 +1397,7 @@ export class Engine {
         if (this.refreshing && !force && !ids) return this.refreshing;
         const p = Promise.resolve(pathSettling).then(() => (this.o.listModels ?? listAllModels)({ refresh: force, ...(ids ? { refreshIds: ids } : {}) }))
             .then((l) => {
-                const key = (x: ProviderListing[]) => JSON.stringify(x.map((y) => [y.provider.id, y.status, y.models.map((m) => [m.id, m.contextWindow, m.pricing?.input])]));
+                const key = (x: ProviderListing[]) => JSON.stringify(x.map((y) => [y.provider.id, y.status, y.models.map((m) => [m.id, m.contextWindow, m.pricing])]));
                 const changed = key(l) !== key(this.listings);
                 this.listings = l;
                 this.listed = true;
