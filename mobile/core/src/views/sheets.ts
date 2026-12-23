@@ -41,14 +41,15 @@ view("sheets", () => () => ({
 act({ "sheet.away": (p) => (ASKS[p.page] ?? ASKS.settings)!.away() });
 
 view("toasts", () => {
-    // Refused for want of a connection: that answers a tap, and goes. The screen's title says when it's back.
-    createEffect(() => {
-        const t = toasts.find((x) => x.message === "Not connected");
-        // Said again: from then.
-        if (!t || !t.count) return;
-        const timer = setTimeout(() => dismissToast(t.id), 4000);
-        onCleanup(() => clearTimeout(timer));
-    });
+    // For want of a connection: that answers a tap, and goes. The screen's title says when it's back.
+    for (const [said, ms] of [["Not connected", 4000], ["Disconnected from Cavvy server", 8000]] as const)
+        createEffect(() => {
+            const t = toasts.find((x) => x.message === said);
+            // Said again: from then.
+            if (!t || !t.count) return;
+            const timer = setTimeout(() => dismissToast(t.id), ms);
+            onCleanup(() => clearTimeout(timer));
+        });
     return () => toasts.map((t) => ({ id: t.id, level: t.level, text: t.message, count: t.count > 1 ? t.count : undefined, busy: t.running || undefined, actions: [t.action, ...(t.additionalActions ?? [])].filter((a) => a !== undefined).map((a) => a.label) }));
 });
 

@@ -91,7 +91,7 @@ struct AsideScreen: View {
                 if let talk, talk.id == v.id.string {
                     Conversation(t: talk, dock: AnyView(VStack(spacing: 10) {
                         ToastView()
-                        if talk.live.v.card.exists, !(tight && typing) { RequestCard(session: talk.id, c: talk.live.v.card, compact: typing, picked: talk.box.v.picked.strings) }
+                        if talk.live.v.card.exists { RequestCard(session: talk.id, c: talk.live.v.card, compact: typing, picked: talk.box.v.picked.strings).putAway(tight && typing).id(talk.live.v.card.id.str) }
                         Composer(id: talk.id, v: talk.live.v, box: talk.box.v, typing: $typing, sent: { talk.sends += 1 }).putAway(tight && talk.live.v.card.exists && !typing)
                     }), pill: nil).environment(\.aside, true)
                 } else {

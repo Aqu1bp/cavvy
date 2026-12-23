@@ -209,7 +209,7 @@ struct SessionRow: View, Equatable {
     var body: some View {
         HStack(spacing: 13) {
             if let chosen { Image(systemName: chosen ? "checkmark.circle.fill" : "circle").font(.system(size: 22)).foregroundStyle(chosen ? p.accent : p.fg4).transition(.move(edge: .leading).combined(with: .opacity)) }
-            AgentMark(agent: s.provider.str, size: 21).opacity(quiet ? 0.6 : 1).frame(width: 44, height: 44).background(p.fill, in: .circle)
+            AgentMark(agent: s.provider.str, size: 21, named: true).opacity(quiet ? 0.6 : 1).frame(width: 44, height: 44).background(p.fill, in: .circle)
                 .overlay { Circle().strokeBorder(ring, lineWidth: 1.75) }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {

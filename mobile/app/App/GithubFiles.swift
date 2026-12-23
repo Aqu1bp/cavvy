@@ -65,8 +65,11 @@ struct GithubDiff: View {
     @State private var from: Int?
     @State private var to = 0
     @State private var note = ""
-    /// What isn't sent yet, by file: folded, or moved to another step of a guide, it's still there.
-    @MainActor private static var notes: [String: String] = [:]
+    /// What isn't sent yet and the lines it's on, by file: folded, or moved to another step of a guide, it's still there.
+    private struct Unsent { var by: UUID, note: String, from: String?, to: String?, head: String }
+    @MainActor private static var unsent: [String: [Unsent]] = [:]
+    @MainActor private static var shown: Set<UUID> = []
+    @State private var me = UUID()
     private var noted: String { "\(path)\n\(at["on"] ?? "")\n\(at["cwd"] ?? "")\n\(at["number"] ?? 0)" }
     @FocusState private var writing: Bool
     private var store: Store { .shared }
@@ -86,11 +89,36 @@ struct GithubDiff: View {
                 }
                 if v.cut.bool { say("Too long to show all of it.") }
             }.background(p.well)
-                // Other lines by the same numbers now: which one it's about is picked again, what was written stays.
-                .onChange(of: v.of.string) { was, _ in if was != nil { from = nil } }
+                .onChange(of: v.of.string, initial: true) { _, now in if now != nil { found(v) } }
+                .onChange(of: note) { keep(note, v) }.onChange(of: from) { keep(note, v) }.onChange(of: to) { keep(note, v) }
         }
-        .onChange(of: hunks) { from = nil }
-        .onAppear { note = Self.notes[noted] ?? "" }.onChange(of: note) { Self.notes[noted] = note.isEmpty ? nil : note }
+        .onAppear { Self.shown.insert(me) }.onDisappear { Self.shown.remove(me) }
+    }
+    /// A line by what it is, wherever it's drawn.
+    private func mark(_ l: J) -> String { "\(l[0].str)\((l[0].str == "-" ? l[1] : l[2]).int ?? 0) \(l[3].str)" }
+    private func head(_ v: J) -> String { String(v.of.str.prefix { $0 != " " }) }
+    private func keep(_ said: String, _ v: J) {
+        var all = Self.unsent[noted] ?? []
+        all.removeAll { $0.by == me }
+        if !said.isEmpty {
+            let lines = v.hunks.list.flatMap(\.lines.list), at = from.flatMap { lines.indices.contains($0) && lines.indices.contains(to) ? (mark(lines[$0]), mark(lines[to])) : nil }
+            all.append(.init(by: me, note: said, from: at?.0, to: at?.1, head: head(v)))
+        }
+        Self.unsent[noted] = all.isEmpty ? nil : all
+    }
+    /// Its lines came, or are others now: what's written goes back to its own, or waits for a line to be picked again.
+    private func found(_ v: J) {
+        let marks = v.hunks.list.flatMap(\.lines.list).map(mark), all = Self.unsent[noted] ?? []
+        let mine = all.firstIndex { $0.by == me } ?? all.firstIndex { u in !Self.shown.contains(u.by) && (u.from.map(marks.contains) ?? false || u.head != head(v)) }
+        guard let mine else { from = nil; return }
+        let u = all[mine], a = u.from.flatMap(marks.firstIndex), b = u.to.flatMap(marks.firstIndex)
+        Self.unsent[noted]?[mine].by = me
+        note = u.note
+        guard let a, let b else { from = nil; return }
+        if u.by == me, from == a, to == b { return }
+        from = nil
+        // Once they're laid out: put in as they first are, the lines under it are cut off.
+        Task { try? await Task.sleep(for: .seconds(0.05)); withAnimation(.smooth(duration: 0.25)) { from = a; to = b } }
     }
     private func say(_ t: String) -> some View { Text(t).font(.ui(14)).foregroundStyle(p.fg3).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 10) }
     private func tap(_ n: Int, _ hunk: Range<Int>) {
@@ -106,7 +134,7 @@ struct GithubDiff: View {
         guard box || !here.isEmpty else { return nil }
         return AnyView(VStack(spacing: 8) {
             ForEach(Array(here.enumerated()), id: \.offset) { _, x in if x.thread.exists { GithubThread(t: x.thread, at: at, inDiff: true) } else { draft(x.draft) } }
-            if box { write(v, all).revealed("writing \(path)") }
+            if box { write(v, all).revealed("writing \(key)", on: writing) }
         }.padding(10))
     }
     private func write(_ v: J, _ all: [J]) -> some View {
@@ -119,7 +147,7 @@ struct GithubDiff: View {
     private func send(_ now: Bool, _ v: J) {
         let said = note, q: [String: Any] = ["from": from ?? 0, "to": to, "text": said, "now": now, "of": v.of.str]
         // Not taken: it's there for the lines picked next.
-        Task { if !(await store.run("gh.comment:\(key)", q).bool), note.isEmpty { note = said } }
+        Task { if !(await store.run("gh.comment:\(key)", q).bool), note.isEmpty { note = said; keep(said, v) } }
         withAnimation(.smooth) { from = nil }; note = ""; writing = false
     }
     private func draft(_ d: J, lost: Bool = false) -> some View {

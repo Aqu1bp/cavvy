@@ -3,10 +3,12 @@ import SwiftUI
 /// Whose it is, by its mark.
 struct AgentMark: View {
     var agent: String; var size: CGFloat = 14
+    /// Said by VoiceOver: where nothing beside it says whose it is.
+    var named = false
     @Environment(\.p) private var p
     private var id: String { String(agent.split(separator: "@").first ?? "") }
     var body: some View {
-        if !id.isEmpty, UIImage(named: id) != nil { Image(id).resizable().scaledToFit().frame(width: size, height: size).foregroundStyle(p.fg2).accessibilityHidden(true) }
+        if !id.isEmpty, UIImage(named: id) != nil { Image(id).resizable().scaledToFit().frame(width: size, height: size).foregroundStyle(p.fg2).accessibilityLabel(id.replacingOccurrences(of: "-", with: " ").capitalized).accessibilityHidden(!named) }
         else { Image(systemName: "sparkle").font(.system(size: size * 0.8)).foregroundStyle(p.fg3).frame(width: size, height: size).accessibilityHidden(true) }
     }
 }
@@ -143,12 +145,13 @@ struct Floor: View {
 extension EnvironmentValues { @Entry var reveal: ScrollViewProxy? = nil }
 extension View {
     func revealing(_ p: ScrollViewProxy) -> some View { environment(\.reveal, p) }
-    func revealed(_ id: String) -> some View { modifier(Revealed(name: id)) }
+    /// `on`: it's what's being written in.
+    func revealed(_ id: String, on: Bool) -> some View { modifier(Revealed(name: id, on: on)) }
 }
 private struct Revealed: ViewModifier {
-    let name: String
+    let name: String, on: Bool
     @Environment(\.reveal) private var reveal
-    private func show() { withAnimation(.smooth(duration: 0.25)) { reveal?.scrollTo(name, anchor: .bottom) } }
+    private func show() { guard on else { return }; withAnimation(.smooth(duration: 0.25)) { reveal?.scrollTo(name, anchor: .bottom) } }
     func body(content: Content) -> some View {
         content.id(name)
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in show() }
@@ -165,7 +168,7 @@ extension View {
     /// A field answers only on its line of text: this has the room around it answer too.
     func tapsToType(_ go: @escaping () -> Void) -> some View { background { Color.clear.contentShape(.rect).onTapGesture(perform: go) } }
     /// Takes no room, and is still there: taken out, a field just tapped would lose the keyboard.
-    func putAway(_ away: Bool) -> some View { frame(height: away ? 0 : nil).opacity(away ? 0 : 1).allowsHitTesting(!away).accessibilityHidden(away) }
+    func putAway(_ away: Bool) -> some View { frame(height: away ? 0 : nil).padding(.top, away ? -10 : 0).opacity(away ? 0 : 1).allowsHitTesting(!away).accessibilityHidden(away) }
 }
 private struct RoomToType: ViewModifier {
     @Binding var tight: Bool

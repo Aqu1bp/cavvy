@@ -120,7 +120,7 @@ struct SessionView: View {
     private var dock: some View {
         VStack(spacing: 10) {
             ToastView()
-            if v.card.exists, !(tight && typing) { RequestCard(session: t.id, c: v.card, compact: typing, picked: t.box.v.picked.strings).transition(.move(edge: .bottom).combined(with: .opacity)).id(v.card.id.str) }
+            if v.card.exists { RequestCard(session: t.id, c: v.card, compact: typing, picked: t.box.v.picked.strings).putAway(tight && typing).transition(.move(edge: .bottom).combined(with: .opacity)).id(v.card.id.str) }
             else if !typing { Strip(id: t.id, v: v) }
             if !v.queue.list.isEmpty, !tight { UpNext(session: t.id, queue: v.queue.list) }
             if find.v.on.bool { FindBar(id: t.id, v: find.v).transition(.opacity) } else if !v.error.exists { Composer(id: t.id, v: v, box: t.box.v, typing: $typing, sent: { t.sends += 1 }).putAway(tight && v.card.exists && !typing) }

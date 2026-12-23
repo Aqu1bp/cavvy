@@ -50,7 +50,11 @@ struct SheetScreen: View {
         NavigationStack(path: $nav.path) {
             c().safeAreaInset(edge: .bottom) { if !own { ToastView().padding(.horizontal, 16) } }.navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { store.away(a) } } }
-                .navigationDestination(for: Route.self) { Screen(route: $0) }
+                .navigationDestination(for: Route.self) { r in
+                    // These have no buttons of their own at the foot to say it over.
+                    let bare = switch r { case .step, .worked: true; default: false }
+                    Screen(route: r).safeAreaInset(edge: .bottom) { if bare { ToastView().padding(.horizontal, 16) } }
+                }
         }
         .scrollEdgeEffectStyle(.soft, for: .all).environment(\.nav, nav).environment(\.inSheet, true).presentationDetents(d == .large ? [.large] : [d, .large]).presentationDragIndicator(d == .large ? .hidden : .visible)
     }

@@ -197,7 +197,7 @@ private struct SecretFields: View {
     @Environment(\.tight) private var tight
     @State private var value = ""
     @State private var shown = false
-    private func hand() { guard value.count >= 8 else { return }; let v = value; value = ""; done(v) }
+    private func hand() { if value.count >= 8 { done(value) } }
     var body: some View {
         VStack(alignment: .leading, spacing: 3) { (Text("Provide ").font(.ui(17, .semibold)) + Text(c.title.str).font(.code(15, .medium)) + Text("?").font(.ui(17, .semibold))).foregroundStyle(p.fg); if !tight { Text(c.sub.str).font(.ui(14)).foregroundStyle(p.fg3) } }
         if !tight { Text(c.text.str).font(.ui(15)).foregroundStyle(p.fg2) }
@@ -219,8 +219,12 @@ private struct SignInFields: View {
     @State private var value = ""
     private func send(_ a: String, _ more: [String: Any] = [:]) { Store.shared.act("signin", ["id": session, "it": c.id.str, "do": more.merging(["action": a]) { x, _ in x }]) }
     private func open() { if let u = c.url.string { Store.shared.act("open", ["url": u]) } }
+    @State private var sending = false
     private var typed: String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private func hand() { let v = typed; guard !v.isEmpty, !c.busy.bool else { return }; value = ""; send("submit", ["value": v]) }
+    private func hand() { let v = typed; guard !v.isEmpty, !sending, !c.busy.bool else { return }; sending = true
+        // Not taken: it's still there to send again.
+        Task { if await Store.shared.run("signin", ["id": session, "it": c.id.str, "do": ["action": "submit", "value": v]]).bool, typed == v { value = "" }; sending = false }
+    }
     private var site: String { c.site.str.isEmpty ? "the page" : String(c.site.str.split(separator: "/").first ?? "") }
     private func ink(_ t: String, _ f: @escaping () -> Void) -> some View { Button(t, action: f).buttonStyle(Press(kind: .ink, height: 48)) }
     private func quiet(_ t: String, _ f: @escaping () -> Void) -> some View { Button(t, action: f).buttonStyle(Press(kind: .quiet, height: 46)) }
@@ -253,7 +257,7 @@ private struct SignInFields: View {
                 }
             case "paste", "token":
                 Group { if step == "token" { SecureField("Token", text: $value) } else { TextField("Paste the code from the page", text: $value) } }.submitLabel(.go).onSubmit(hand).font(.code(15)).textInputAutocapitalization(.never).autocorrectionDisabled().tint(p.accent).padding(.horizontal, 16).frame(height: 46).background(p.fill, in: .capsule)
-                (tight ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 8))) { ink(c.busy.bool ? "Signing in" : step == "token" ? "Sign in" : "Continue", hand).disabled(typed.isEmpty || c.busy.bool)
+                (tight ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 8))) { ink(sending || c.busy.bool ? "Signing in" : step == "token" ? "Sign in" : "Continue", hand).disabled(typed.isEmpty || sending || c.busy.bool)
                     HStack(spacing: 8) { later; if step == "paste" { quiet("Open page", open) } else if let u = c.tokenUrl.string { quiet("New token") { Store.shared.act("open", ["url": u]) } }; if step == "token", c.back.bool { quiet("Back") { send("back") } } } }
             case "typed":
                 ScrollView { Text(c.term.str).font(.code(12)).foregroundStyle(p.fg2).frame(maxWidth: .infinity, alignment: .leading).padding(12) }.defaultScrollAnchor(.bottom).frame(maxHeight: height == .compact ? 56 : 170).background(p.well, in: .rect(cornerRadius: 13, style: .continuous))

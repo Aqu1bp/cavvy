@@ -44,16 +44,21 @@ const goHere = (a: At | undefined) => (setEntering(undefined), setHere(a), a ? l
 const madeOf = (a: At, link: NonNullable<Place["at"]["there"]>["link"]): Place => gh.placeOf(a.cwd, { there: { on: a.on, link }, mode: homeOn() === a.on ? homeAt().mode : undefined });
 /** For something done there: once that machine is connected. */
 const placeOf = async (a: At) => madeOf(a, await linkFor(a.on));
-/** The same for a view: undefined until it's connected. */
-function placed(at: () => At | undefined) {
+/** Where they were found: what's been read there shows in a view opened while that machine is away. */
+const found = new Map<string, Place>();
+/** The same for a view: undefined until it's been connected to. */
+function placed(at: () => At | undefined, shown?: () => (Entry<object> | undefined)[]) {
     const [place, setPlace] = createSignal<Place>();
     createEffect(on([at, () => reachable(at()?.on)], ([a]) => {
         let live = true;
         onCleanup(() => (live = false));
         if (!a) return void setPlace(undefined);
-        if (untrack(place)?.key !== `${a.on}\n${a.cwd}`) setPlace(undefined);
-        void placeOf(a).then((p) => live && setPlace(p), () => undefined);
+        const key = `${a.on}\n${a.cwd}`;
+        if (untrack(place)?.key !== key) setPlace(machineOfKey(a.on) && found.get(key));
+        void placeOf(a).then((p) => (found.set(key, p), live && setPlace(p)), () => undefined);
     }));
+    // Back: what couldn't be read meanwhile, or may have changed, is read again. (`shown`: what's on screen from there.)
+    createEffect(on(() => reachable(at()?.on), (up, was) => { if (up && was === false) untrack(() => shown?.().forEach((e) => { if (e && (e.error || Date.now() - e.at > 5000)) void e.load(); })); }));
     /** Nothing came of it yet, and that machine can't be reached. */
     const away = (): Failure | undefined => { const a = at(); return a && !place() && isAway(a.on) ? { text: machineOfKey(a.on) ? `Can't reach ${nameOn(a.on)}.` : "That machine was removed." } : undefined; };
     return { place, away };
@@ -91,7 +96,7 @@ const issueLine = (v: GhIssueRow) => ({
 });
 
 view<{ kind: Kind }>("gh-list", ({ kind }) => {
-    const { place, away } = placed(here);
+    const { place, away } = placed(here, () => [list(), views()]);
     const list = createMemo(() => { const p = place(); return p && gh.listEntry(p, kind, queryOf(here()!, kind)); });
     const views = createMemo(() => { const p = place(); return p && gh.viewsEntry(p); });
     createEffect(on(list, (l) => void l?.load()));
@@ -319,7 +324,7 @@ function mergeOf(v: GhPull, o: One) {
 view<One & { url?: string; either?: boolean }>("gh-item", (o) => {
     const [kind, setKind] = createSignal<Kind>(o.kind);
     const one = createMemo((): One => ({ on: o.on, cwd: o.cwd, kind: kind(), number: o.number }));
-    const { place, away } = placed(() => o);
+    const { place, away } = placed(() => o, () => [entry()]);
     const entry = createMemo(() => { const p = place(); return p && entryOf(p, one()); });
     live(entry);
     const data = () => entry()?.data as GhPull | GhIssue | undefined;
@@ -601,7 +606,7 @@ const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const fileTag = (f: { from?: string; status?: string }) => (f.from ? `from ${f.from}` : f.status === "added" ? "New" : f.status === "deleted" ? "Deleted" : undefined);
 /** Its files, read when first needed and again when it has new commits or another base (Files.tsx useFiles). */
 function filesOf(o: One) {
-    const { place, away } = placed(() => o);
+    const { place, away } = placed(() => o, () => [files()]);
     const pull = () => (place() ? gh.pullEntry(place()!, o.number).data : undefined);
     const files = createMemo(() => (place() ? gh.filesEntry(place()!, o.number) : undefined));
     const marks = () => { const p = untrack(place); if (p) void gh.freshMarks(p, o.number); };
@@ -634,8 +639,8 @@ view<One & { path: string; hunks?: number[] }>("gh-file", (o) => {
     const all = () => (place() ? gh.filesEntry(place()!, o.number).data : undefined);
     const diff = createMemo(() => { const f = all()?.files.find((x) => x.path === o.path); return f && (o.hunks ? { ...f, hunks: o.hunks.map((i) => f.hunks[i]).filter((h) => h !== undefined) } : f); });
     const flat = createMemo(() => (diff()?.hunks ?? []).flatMap((h, hunk) => h.lines.map((l) => ({ l, hunk }))));
-    /** Which lines are drawn: the commit's, by where they are in it. The base can move without a new name or commit. */
-    const of = createMemo(() => all() && [all()!.headOid, ...(diff()?.hunks ?? []).map((h) => `${h.lines[0]?.a ?? ""},${h.lines[0]?.b ?? ""},${h.lines.length}`)].join(" "));
+    /** Which lines are drawn: the commit's, by where each is in it. The base can move without a new name or commit. */
+    const of = createMemo(() => all() && `${all()!.headOid} ${flat().length} ${flat().reduce((n, { l }) => (Math.imul(Math.imul(n, 31) + (l.a ?? -1), 31) + (l.b ?? -1)) | 0, 7)}`);
     act({
         /** On the lines from `from` to `to`, counted over all that was drawn (`of`). Whether it's taken. */
         [`gh.comment:${o.hunks ?? ""}:${o.path}:${oneKey(o)}`](p) {
@@ -749,6 +754,7 @@ view<One>("gh-guide", (o) => {
         setFailed(undefined);
         gh.writeGuide(p, gh.asOf(v)).catch((e) => setFailed(gh.failureOf(e).text));
     };
+    createEffect(on(() => reachable(o.on), (up, was) => { if (up && was === false && untrack(entry)?.error) void untrack(entry)!.load(); }));
     // One being written when this was left: waited for again.
     createEffect(on(entry, (e) => { if (e) void (e.at ? Promise.resolve() : e.load()).then(() => { if (e.data?.writing) write(); }); }));
     act({
