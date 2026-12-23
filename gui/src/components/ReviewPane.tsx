@@ -25,6 +25,7 @@ import { plural, since } from "../lib/format";
 import { incompleteLine } from "../lib/turn-places";
 import { dirOf, nameOf } from "../lib/inspector";
 import { Counts, DiffView, type DiffComments } from "./blocks/DiffView";
+import { CommentBox, CommentCard } from "./blocks/DiffComments";
 import { expand, gaps, shapeOf } from "../lib/diff-expand";
 import { buildComment } from "../lib/review-comments";
 import { findPick, pickGone, pickHeld, pickKey, pickParams, type ReviewPick } from "../lib/review-pick";
@@ -945,6 +946,8 @@ function DiffReader(p: { handle: SessionHandle }) {
 
     /** A file's comments: by its handle when its name was shown redacted (another may show the same), else by name. They wait in this session's composer until the next message. */
     const commentsFor = (f: Row): DiffComments => ({
+        card: CommentCard,
+        box: CommentBox,
         get list() {
             return reviewComments.list(id()).filter((c) => (f.pathToken ? c.fileKey === f.pathToken : !c.fileKey && same(c.path, f.path)));
         },

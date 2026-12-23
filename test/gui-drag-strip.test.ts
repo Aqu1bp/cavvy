@@ -10,8 +10,8 @@ const read = (path: string) => readFileSync(resolve(import.meta.dir, "..", path)
 
 test("what only passes under the drag strip unseen cuts no hole in it", () => {
     const rule = /\.app\.electron :is\(button[^{]*\{[^}]*no-drag/.exec(read("gui/src/styles/base.css"))?.[0] ?? "";
-    // Scrolled content: the sidebar's list, the side panel's and the diff reader's body, a Settings page under its bar.
-    expect(rule).toContain(":not(:is(.side-list, .insp-body, .settings-main) *)");
+    // Scrolled content: the sidebar's list, the side panel's and the diff reader's body, a Settings page and a pull request under their bars.
+    expect(rule).toContain(":not(:is(.side-list, .insp-body, .settings-main, .gh-main) *)");
     // Covered: the title bar under Settings.
     expect(rule).toContain(':not([data-settings="on"] .header *)');
 });

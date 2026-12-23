@@ -119,7 +119,7 @@ function isLink(p: string): boolean {
 
 /** What isCavvyConfig looks for in a path. */
 /** Tools whose yes covers only the call it answered (see approve). */
-const ONE_CALL_APPROVAL = new Set(["GitCommit", "GitPush", "CreatePullRequest", "BrowserAct", "BrowserEval", "SimulatorAct", "ComputerSnapshot", "ComputerAct"]);
+const ONE_CALL_APPROVAL = new Set(["GitCommit", "GitPush", "CreatePullRequest", "CommentOnPullRequest", "UpdatePullRequest", "MergePullRequest", "BrowserAct", "BrowserEval", "SimulatorAct", "ComputerSnapshot", "ComputerAct"]);
 /** What a simulator is told that acts on whatever runs there then: ending an app, a link opened in one, the device shut down or taken back. */
 const ONE_CALL_CONTROLS = new Set(["shutdown", "terminate", "open_url", "take_control"]);
 const oneCall = (tool: Tool<any>, input: any) =>
@@ -644,10 +644,13 @@ export class PermissionChecker {
                     const d = this.forApp(t.app, input);
                     return d.behavior === "ask" && asks ? { ...d, reason: asks } : d;
                 }
-                // GitCommit, GitPush, CreatePullRequest: "don't ask again" allows the tool in this project.
+                // A merge can't be taken back and each one is its own decision: asked every time. Only a rule someone wrote themselves (above) allows it.
+                if (tool.name === "MergePullRequest") return { behavior: "ask", everyTime: true, ...(mode === "auto" ? { reason: "Merging always asks in auto mode." } : {}) };
+                // GitCommit, GitPush, CreatePullRequest and the like: "don't ask again" allows the tool in this project.
                 const suggestions = [tool.name === "SimulatorControl" ? `SimulatorControl(${t.action})` : tool.name];
                 // Publishing reaches other people and can't be taken back: auto mode's reviewer doesn't decide it, the user does.
                 if (tool.name === "GitPush" || tool.name === "CreatePullRequest") return { behavior: "ask", suggestions, ...(mode === "auto" ? { everyTime: true, reason: "Pushing to the remote always asks in auto mode." } : {}) };
+                if (tool.name === "CommentOnPullRequest" || tool.name === "UpdatePullRequest") return { behavior: "ask", suggestions, ...(mode === "auto" ? { everyTime: true, reason: "Changing a pull request always asks in auto mode." } : {}) };
                 return mode === "auto" ? { behavior: "ask", needsClassifier: true, suggestions } : { behavior: "ask", suggestions };
             }
             case "network": {
@@ -1096,6 +1099,8 @@ const TOOL_NOUNS: Record<string, string> = {
     GitCommit: "commits",
     GitPush: "pushes",
     CreatePullRequest: "pull requests",
+    CommentOnPullRequest: "pull request comments",
+    UpdatePullRequest: "pull request changes",
 };
 
 /** What allowing a tool for good allows, in words: "browser actions", "create issue from github"; never mcp__… or BrowserAct. */

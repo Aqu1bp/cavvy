@@ -11,7 +11,13 @@ import type { Attachment } from "../lib/attachments";
 export type SettingsTab = "general" | "appearance" | "providers" | "plugins" | "usage" | "shortcuts" | "about";
 
 export const [paletteOpen, setPaletteOpen] = createSignal(false);
-export const [settingsTab, setSettingsTab] = createSignal<SettingsTab | undefined>();
+/** What covers the conversation: a section of Settings, or the GitHub screen ("github"), which leaves the rail in view. */
+export const [settingsTab, setSettingsTab] = createSignal<SettingsTab | "github" | undefined>();
+/** What the GitHub screen (components/github) shows: a list, or one of its items; `cwd`, `sessionId`: whose repository (default: the one in view). */
+export interface GithubTarget { page: "pulls" | "issues"; number?: number; tab?: "files" | "checks" | "guide"; cwd?: string; sessionId?: string; /** The pull request meant, when its repository may not be this project's: it's opened on GitHub then. */ url?: string; /** Named in text: what it is isn't known until it's read. */ either?: boolean; /** Where Back goes. */ from?: GithubTarget }
+export const [github, setGithub] = createSignal<GithubTarget>({ page: "pulls" });
+export const openGithub = (to: GithubTarget) => batch(() => (setGithub(to), setSettingsTab("github")));
+export const onGithub = () => settingsTab() === "github";
 /**
  * Home shows the ways to connect a model (components/Setup.tsx) in place of its card: from when this computer is
  * found with none until the user goes on, so connecting the first doesn't take the screen away from the second.

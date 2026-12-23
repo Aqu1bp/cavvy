@@ -6,12 +6,12 @@
 // them all, under Needs you, with what they ask, until answered.
 
 import { batch, createEffect, createMemo, createSignal, ErrorBoundary, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, untrack, type JSX } from "solid-js";
-import { Archive, ArchiveRestore, Check, CheckCheck, ChevronsDownUp, ChevronRight, ChevronsUpDown, Folder, FolderOpen, FolderPlus, ListFilter, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Square, SquarePen, Trash2, Undo2, Unplug, X } from "lucide-solid";
+import { Archive, ArchiveRestore, Check, CheckCheck, CircleDot, GitPullRequestArrow, ChevronsDownUp, ChevronRight, ChevronsUpDown, Folder, FolderOpen, FolderPlus, ListFilter, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Square, SquarePen, Trash2, Undo2, Unplug, X } from "lucide-solid";
 import type { SessionSummary } from "@shared/protocol";
 import { activate, app, handleFor, isUnread, refreshSessions, reportError, warmFor } from "../state/app";
 import { archive, archiveSessions, chooseProject, deleteSessions, newSession, openProject, openWaiting, pin, rename, settle, settleSessions, toggleSidebar } from "../state/actions";
 import { prefs, setPrefs } from "../state/prefs";
-import { agentFocus, railFree, requestComposerFocus, setDeletedOpen, setPaletteOpen, setRailDrag, setSettingsTab, settingsTab } from "../state/ui";
+import { github, onGithub, openGithub, agentFocus, railFree, requestComposerFocus, setDeletedOpen, setPaletteOpen, setRailDrag, setSettingsTab, settingsTab } from "../state/ui";
 import { frameDrag } from "../lib/drag";
 import { ago, monogram, projectColor, since, wakeTime } from "../lib/format";
 import { byRunOrder, dayOf, folderOf, holdSidebar, isSnoozed, listedOnce, machineLabel, projectOf, revealDay, revealProject, sidebarEntries, sidebarIds, SESSION_PAGE, toggleProject, type DayLabel, type SidebarEntry } from "../lib/session-order";
@@ -827,6 +827,12 @@ export function Sidebar() {
                     <span class="nav-row-label">Search</span>
                     <NavKey action="app:commandPalette" />
                 </button>
+                <For each={[["pulls", GitPullRequestArrow, "Pull requests"], ["issues", CircleDot, "Issues"]] as const}>{([page, Icon, label]) =>
+                    <button class="nav-row" aria-current={onGithub() && github().page === page ? "page" : undefined} onClick={() => openGithub({ page })}>
+                        <Icon size={16} />
+                        <span class="nav-row-label">{label}</span>
+                    </button>}
+                </For>
             </div>
 
             <nav ref={listEl} class="sidebar-list side-list" data-group={prefs.groupBy} aria-label="Session list" onKeyDown={onRailKey}

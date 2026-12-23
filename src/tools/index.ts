@@ -10,6 +10,7 @@ import { COMPUTER_TOOLS } from "./computer-tools";
 import { GlobTool, GrepTool, LSTool } from "./search-tools";
 import { WebFetchTool, WebSearchTool } from "./web-tools";
 import { GitCommitTool, GitPushTool, CreatePullRequestTool, WatchPullRequestTool, UnwatchPullRequestTool } from "./git-tools";
+import { GITHUB_TOOLS } from "./github-tools";
 import { TodoWriteTool, ExitPlanModeTool, AskUserQuestionTool, RequestSecretTool, TaskTool, TaskStatusTool, ListModelsTool } from "./meta-tools";
 import { EnterWorktreeTool, ExitWorktreeTool } from "./worktree-tools";
 import { RequestSignInTool } from "./sign-in-tools";
@@ -40,6 +41,7 @@ export const BUILTIN_TOOLS: Tool<any>[] = [
     CreatePullRequestTool,
     WatchPullRequestTool,
     UnwatchPullRequestTool,
+    ...GITHUB_TOOLS,
     EnterWorktreeTool,
     ExitWorktreeTool,
     TodoWriteTool,

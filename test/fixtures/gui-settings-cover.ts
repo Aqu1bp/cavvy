@@ -22,7 +22,7 @@ test("opening and leaving Settings keeps the session view, rail and inspector mo
         prefs: { sidebar: true, panel: true }, isTauri: false, isDesktop: false, isElectron: false, machine: undefined, connNote: () => undefined, serversUi: () => new Promise(() => {}), document: { activeElement: composer }, onMount() {}, setEnterSends() {}, actionOf: () => undefined, skipCovered() {},
         railDrag: () => undefined, welcome: () => false, railYields: () => false, inspectorDocking: () => false, tracksSliding: () => false, columnSteps, COLUMN_NARROW, COLUMN_SHORT, shellLayout: () => ({ railMode: "dock", railShown: true, sheet: { w: 1100, h: 860 }, column: { w: 740, h: 860 }, inspector: { open: true, mode: "dock", width: 360, short: false, bottom: 8 }, terminal: { shown: false, height: 0, maximized: false, most: 560 } }),
         gitDialog: () => undefined,
-        settingsTab, following: () => false, mcpOpen: () => undefined, planDialog: () => undefined, commitRequest: () => undefined, rewindOpen: () => false, archiveRequest: () => undefined, folderPickerOpen: () => undefined, viewedImage: () => undefined, agentFocus: () => undefined, review: () => undefined, setAgentFocus() {}, setReview() {}, panelFull: () => false, setPanelFull() {}, attentionCount: () => 0,
+        settingsTab, onGithub: () => settingsTab() === "github", GithubPage: () => null, following: () => false, mcpOpen: () => undefined, planDialog: () => undefined, commitRequest: () => undefined, rewindOpen: () => false, archiveRequest: () => undefined, folderPickerOpen: () => undefined, viewedImage: () => undefined, agentFocus: () => undefined, review: () => undefined, setAgentFocus() {}, setReview() {}, panelFull: () => false, setPanelFull() {}, attentionCount: () => 0,
         deletedOpen: () => false,
         ...Object.fromEntries(tags.map((tag) => [tag, () => { mounts[tag] = (mounts[tag] ?? 0) + 1; return node(tag); }])),
         ...noSplit, Panes: singlePane((tag) => { mounts[tag] = (mounts[tag] ?? 0) + 1; return node(tag); }),
@@ -72,7 +72,7 @@ test("a menu of the covered session opened while Settings is up (a shortcut, say
         settingsTab: tab, usePane: () => ({ parked: () => false }), document: doc, window: doc, requestAnimationFrame() {}, mountMenu: () => () => {}, placePopover: () => undefined, sp: (n: number) => n,
         renderer: { ...solid, ...renderer, Portal: (p: any) => p.children },
     });
-    const covered = { closest: (sel: string) => (sel.includes(".settings-sheet") ? null : covered) };
+    const covered = { closest: (sel: string) => (sel.includes("[data-covered]") ? covered : null) };
     const root = node("root");
     const dispose = renderer.render(() => Popover({ get open() { return open(); }, onClose: () => { closes++; setOpen(false); }, anchor: () => covered, children: "menu" }), root);
     try {
@@ -84,6 +84,11 @@ test("a menu of the covered session opened while Settings is up (a shortcut, say
         expect(closes).toBe(1);
         // And Settings opening over it closes it.
         setTab("general");
+        expect(closes).toBe(2);
+        // The sidebar isn't covered by the pull requests screen: its menus open beside it.
+        covered.closest = () => null;
+        setTab("github");
+        setOpen(true);
         expect(closes).toBe(2);
     } finally { dispose(); }
 });
@@ -104,7 +109,7 @@ test("⌘F under Settings does nothing: neither the conversation's find nor the 
         actionOf: (e: any) => (e.key === "f" && e.metaKey ? "app:find" : undefined), openFind: () => { finds++; }, blocked: () => false, railOpen: () => false,
         railDrag: () => undefined, welcome: () => false, railYields: () => false, inspectorDocking: () => false, tracksSliding: () => false, columnSteps, COLUMN_NARROW, COLUMN_SHORT, shellLayout: () => ({ railMode: "dock", railShown: true, sheet: { w: 1100, h: 860 }, column: { w: 740, h: 860 }, inspector: { open: false, mode: "dock", width: 360, short: false, bottom: 8 }, terminal: { shown: false, height: 0, maximized: false, most: 560 } }),
         gitDialog: () => undefined,
-        settingsTab, following: () => false, mcpOpen: () => undefined, planDialog: () => undefined, commitRequest: () => undefined, rewindOpen: () => false, archiveRequest: () => undefined, folderPickerOpen: () => undefined, viewedImage: () => undefined, agentFocus: () => undefined, review: () => undefined, setAgentFocus() {}, setReview() {}, panelFull: () => false, setPanelFull() {}, attentionCount: () => 0,
+        settingsTab, onGithub: () => settingsTab() === "github", GithubPage: () => null, following: () => false, mcpOpen: () => undefined, planDialog: () => undefined, commitRequest: () => undefined, rewindOpen: () => false, archiveRequest: () => undefined, folderPickerOpen: () => undefined, viewedImage: () => undefined, agentFocus: () => undefined, review: () => undefined, setAgentFocus() {}, setReview() {}, panelFull: () => false, setPanelFull() {}, attentionCount: () => 0,
         deletedOpen: () => false,
         ...Object.fromEntries(tags.map((tag) => [tag, () => node(tag)])),
         ...noSplit, Panes: singlePane(),
