@@ -177,7 +177,7 @@ struct FilterPills: View {
                     HStack(spacing: 5) {
                         Text(f.name).foregroundStyle(on == f ? p.inkFg : p.fg)
                         if f != .all, n > 0 { Text("\(n)").monospacedDigit().foregroundStyle(on == f ? p.inkFg.opacity(0.65) : f == .needs ? p.warn : p.fg3).contentTransition(.numericText()) }
-                    }.lineLimit(1).fixedSize().font(.ui(14.5, .medium)).padding(.horizontal, 12).frame(height: 36).background(on == f ? p.ink : .clear, in: .capsule).contentShape(.capsule)
+                    }.lineLimit(1).fixedSize().font(.ui(14.5, .medium)).padding(.horizontal, 12).padding(.vertical, 5).frame(minHeight: 36).background(on == f ? p.ink : .clear, in: .capsule).contentShape(.capsule)
                 }.buttonStyle(.plain).glassEffect(on == f ? .identity : .regular, in: .capsule).accessibilityAddTraits(on == f ? .isSelected : [])
             } }
     }
