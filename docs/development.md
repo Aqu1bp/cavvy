@@ -21,6 +21,7 @@ bun run test ./test/foo.test.ts    # the test files for what you changed; CI run
 | `src/mcp` | MCP client, and the MCP server that offers Cavvy's own tools to the agent CLIs |
 | `src/browser` | The browser the agent's tools and the Browser pane share: a headless Chrome for each project, or the desktop app's own pages |
 | `src/simulator` | Xcode's iOS simulators, for the agent's tools and the Simulator pane |
+| `src/computer` | The apps on the user's Mac, for the agent's tools, and the helper app that reads and uses them |
 | `src/servers` | Cavvy on your servers: setting one up, connecting over SSH, syncing, and what runs there (`cavvy host`) |
 | `src/themes` | Themes: the built-in ones, your own files, and the tools an agent makes one with |
 | `src/plugins` | Plugins: installing them, marketplaces, and what an enabled one adds |
@@ -41,7 +42,7 @@ bun run test ./test/foo.test.ts    # the test files for what you changed; CI run
 
 ## Adding features
 
-Anything in the core (`src/agent`, `src/tools`, `src/providers`, `src/permissions`, `src/mcp`, and `src/backends`, `src/browser` and `src/simulator`, which they use) reaches both apps by itself. Something you see or click needs a part in each: the terminal's in `src/ui` and `src/commands`, the GUI's in `src/server/runtime.ts` (which plays the role of `src/ui/app.ts`) and `gui/`. Keeping the logic in the core and the two front ends thin keeps them from drifting apart.
+Anything in the core (`src/agent`, `src/tools`, `src/providers`, `src/permissions`, `src/mcp`, and `src/backends`, `src/browser`, `src/simulator` and `src/computer`, which they use) reaches both apps by itself. Something you see or click needs a part in each: the terminal's in `src/ui` and `src/commands`, the GUI's in `src/server/runtime.ts` (which plays the role of `src/ui/app.ts`) and `gui/`. Keeping the logic in the core and the two front ends thin keeps them from drifting apart.
 
 ## Servers over a slow link
 
@@ -49,7 +50,7 @@ Anything in the core (`src/agent`, `src/tools`, `src/providers`, `src/permission
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every pull request that isn't a draft, every push to `main`, and each pull request merged into another branch: the typechecks, the GUI build, the performance budgets, and the test suite split across eight machines by `scripts/test-shard.ts` using each file's time from `test/timings.json`. A new file counts as the median file until the timings are refreshed. To refresh them, download a recent `main` run's reports and rewrite the file:
+`.github/workflows/ci.yml` runs on every pull request that isn't a draft, every push to `main`, and each pull request merged into another branch: the typechecks, the GUI build, the performance budgets, and the test suite split across eight machines by `scripts/test-shard.ts` using each file's time from `test/timings.json`. When the computer use helper changed (`src/computer/helper.swift`), it's also compiled for both kinds of Mac, with the compiler a release uses. A new file counts as the median file until the timings are refreshed. To refresh them, download a recent `main` run's reports and rewrite the file:
 
 ```bash
 gh run download <run-id> -p 'junit-*' -D /tmp/junit

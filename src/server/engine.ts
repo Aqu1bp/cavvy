@@ -34,7 +34,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "pat
 import { homedir, hostname, userInfo } from "os";
 import { APP_TITLE, APP_VERSION, cavvyHome, paths } from "../config/paths";
 import { LEGACY } from "../config/legacy";
-import { JsonFileError, loadedUnreadable, loadScope, loadScopeChecked, loadSettings, readJson, readJsonCached, settingsPath, unreadableSettings, updateSettings, worktreeSettings, writeJson, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
+import { computerUseEnabled, JsonFileError, loadedUnreadable, loadScope, loadScopeChecked, loadSettings, readJson, readJsonCached, settingsPath, unreadableSettings, updateSettings, worktreeSettings, writeJson, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
 import { forgetTrustInside, isTrusted, projectConfigSummary, trustedByUser, trustFolder, trustForSession, trustIsOwn, trustUntilExit } from "../config/trust";
 import { fireHooks, hooksFor } from "../agent/hooks";
 import { findSessionAnywhere, heldSessionFolders, listAllSessions, Session, SessionInUseError, sessionFolder, sessionHolder, sessionLabel, newSessionId, type Line } from "../agent/session";
@@ -165,6 +165,7 @@ import { sideChatCut, sideChatDir, sideChatsDir } from "../agent/side-chat";
 import { BrowserSession } from "../browser/session";
 import { PermissionChecker } from "../permissions/checker";
 import { BrowserError } from "../browser/page";
+import { askForAccess, computerAccess, helperLikely } from "../computer/helper";
 import { SimulatorError } from "../simulator/simctl";
 import { simulatorOutlook } from "../simulator/session";
 import { TitleQueue } from "./title-queue";
@@ -4433,6 +4434,7 @@ export class Engine {
             webSearch: s.webSearch,
             browser: s.browser?.enabled,
             simulator: s.simulator?.enabled,
+            computerUse: computerUseEnabled(s) || undefined,
             allowBypass: bypassOn || undefined,
             // Not the switch's doing (a server, or the flag): there it has nothing to do.
             bypassAlways: onServer() || Boolean(this.o.allowBypass) || undefined,
@@ -4465,6 +4467,7 @@ export class Engine {
                 const { enabled: _, ...rest } = s.browser ?? {};
                 s.browser = patch.browser === false ? { ...rest, enabled: false } : Object.keys(rest).length ? rest : undefined;
             }
+            if ("computerUse" in patch) s.computerUse = patch.computerUse === true ? { enabled: true } : undefined;
             if ("simulator" in patch) s.simulator = patch.simulator === false ? { enabled: false } : undefined;
             if ("defaultMode" in patch || "allowBypass" in patch) {
                 const perms = (s.permissions ??= {});
@@ -4873,6 +4876,15 @@ export class Engine {
                 }
                 return null;
             }
+            case "computer.access": {
+                if (!helperLikely() || onServer()) return { available: false };
+                // Not when it can't be had (a build that fails says so to the agent that tries).
+                return { available: true, ...(p.look === true ? await computerAccess().catch(() => ({})) : {}) };
+            }
+            case "computer.ask":
+                if (!helperLikely() || onServer()) throw new RpcError("Computer use isn't available here.");
+                await askForAccess(p.what === "screen" ? "screen" : "control");
+                return null;
             case "simulator.state":
                 return await simulatorCall(() => this.runtime(p.id).simulator.refresh());
             case "simulator.watch": {

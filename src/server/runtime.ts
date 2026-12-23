@@ -19,6 +19,7 @@ import { BROWSER_TOOL_HEADINGS } from "../tools/browser-tools";
 import { BrowserSession } from "../browser/session";
 import { SimulatorSession } from "../simulator/session";
 import { SIMULATOR_TOOL_HEADINGS } from "../tools/simulator-tools";
+import { COMPUTER_TOOL_HEADINGS } from "../tools/computer-tools";
 import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, wakesFrom, type Wake } from "../agent/wakes";
 import { turnDuration } from "./duration";
 import { existsSync, readFileSync, realpathSync } from "fs";
@@ -4179,6 +4180,11 @@ export class Runtime {
         } else if (SIMULATOR_TOOL_HEADINGS[tool.name]) {
             // What it does ("Start iPhone 17", "Tap e4 on the simulator") heads the prompt where the preview says.
             it.heading = req.preview?.summary ? redact(req.preview.summary) : SIMULATOR_TOOL_HEADINGS[tool.name]!;
+        } else if (COMPUTER_TOOL_HEADINGS[tool.name]) {
+            // What it does in which app ("Click button "Save" in Notes"), and a long text it types in full.
+            it.heading = req.preview?.summary ? redact(req.preview.summary) : COMPUTER_TOOL_HEADINGS[tool.name]!;
+            if (req.preview?.body) it.command = redact(req.preview.body);
+            if (suggestions.length && decision.grant) it.options.push({ id: "always", label: `Always allow ${redact(decision.grant.label)} in ${projectName}`, short: `Always allow ${redact(decision.grant.label)}` });
         } else if (BROWSER_TOOL_HEADINGS[tool.name]) {
             it.heading = BROWSER_TOOL_HEADINGS[tool.name]!;
             if (tool.name === "BrowserNavigate") it.url = String(input.url ?? "");
@@ -6615,7 +6621,7 @@ export class Runtime {
             killAllShells({ state: this.toolState }),
             this.toolState.lsp?.dispose(),
             this.toolState.browser?.dispose(),
-            this.toolState.simulator?.dispose(),
+            this.toolState.simulator?.dispose(), this.toolState.computer?.dispose(),
             commit,
         ]);
         try {
