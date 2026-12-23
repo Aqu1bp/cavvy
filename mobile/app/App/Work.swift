@@ -113,7 +113,7 @@ struct AsideScreen: View {
         HStack(alignment: .bottom, spacing: 6) {
             TextField("Ask anything", text: .init(get: { text }, set: { store.asideText[id] = $0.isEmpty ? nil : $0 }), axis: .vertical).disabled(asking).font(.ui(17)).foregroundStyle(p.fg).tint(p.accent).lineLimit(1...8).focused($typing).padding(.leading, 18).padding(.vertical, 13)
             Button { store.askAside(id) } label: { Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)).foregroundStyle(p.inkFg).frame(width: 36, height: 36).background(p.ink, in: .circle) }.buttonStyle(.plain).disabled(empty || asking).opacity(empty ? 0.35 : 1).padding(6).accessibilityLabel("Send")
-        }.glassEffect(.regular, in: .rect(cornerRadius: 26, style: .continuous))
+        }.pane(26)
     }
     /// Written while it opened, or not sent: in its own box now.
     private func kept(_ n: String) { if !asking, !text.isEmpty { store.tell("giveBack", ["id": n, "text": text]); store.asideText[id] = nil } }

@@ -100,7 +100,7 @@ struct ToastView: View {
             .font(.ui(15, .medium)).buttonStyle(.plain).padding(.leading, 18).padding(.trailing, bad ? 10 : 18).padding(.vertical, 11)
             // Backed, so it reads over a page or a picture of any colour.
             .background(p.card.opacity(0.82), in: .rect(cornerRadius: 22, style: .continuous))
-            .glassEffect(.regular.tint(bad ? p.danger.opacity(0.18) : nil), in: .rect(cornerRadius: 22, style: .continuous))
+            .pane(22, tint: bad ? p.danger.opacity(0.18) : nil)
             .contextMenu { Button("Copy", systemImage: "square.on.square") { UIPasteboard.general.string = t.text.str } }
             .transition(.move(edge: .bottom).combined(with: .opacity))
         } }.animation(.snappy, value: store.toasts.v)

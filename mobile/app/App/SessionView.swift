@@ -144,7 +144,7 @@ private struct FindBar: View {
                 button("chevron.down", "Next match") { step(1) }.disabled((v.n.int ?? 0) < 2)
                 button("xmark", "Close") { on = false; store.act("inside") }
             }
-        }.padding(.trailing, 6).frame(height: 52).glassEffect(.regular, in: .capsule)
+        }.padding(.trailing, 6).frame(height: 52).pane()
             .onAppear { text = v.text.str; if text.isEmpty { on = true } }.onChange(of: v.text.str) { _, t in if t != text, !on { text = t } }
     }
     private func step(_ by: Int) { store.tell("inside.step", ["by": by]) }
@@ -156,7 +156,7 @@ private struct NextPill: View {
     @Environment(\.p) private var p
     var body: some View {
         Button { Store.shared.show(n.id.str) } label: { HStack(spacing: 8) { Circle().fill(p.warn).frame(width: 7, height: 7); Text(n.title.str).font(.ui(15, .medium)).foregroundStyle(p.fg).lineLimit(1); Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3) }.padding(.horizontal, 16).frame(height: 40) }
-            .buttonStyle(.plain).glassEffect(.regular, in: .capsule).accessibilityLabel("Next: \(n.title.str) needs you")
+            .buttonStyle(.plain).pane().accessibilityLabel("Next: \(n.title.str) needs you")
     }
 }
 
@@ -235,7 +235,7 @@ struct Conversation: View {
             VStack(spacing: 10) {
                 if find.on.bool {} else if !low {
                     Button { low = true; withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } } label: { Image(systemName: "arrow.down").font(.system(size: 15, weight: .semibold)).foregroundStyle(p.fg).frame(width: 40, height: 40) }
-                        .buttonStyle(.plain).glassEffect(.regular, in: .circle).transition(.scale(0.6).combined(with: .opacity)).accessibilityLabel("Latest")
+                        .buttonStyle(.plain).pane().transition(.scale(0.6).combined(with: .opacity)).accessibilityLabel("Latest")
                 } else if let pill { pill.transition(.move(edge: .bottom).combined(with: .opacity)) }
                 dock
             }.padding(.horizontal, 12).padding(.bottom, 4).background { if !v.error.exists { Fade() } }.animation(.smooth(duration: 0.3), value: low).animation(.smooth(duration: 0.35), value: v.card.id.str)
@@ -329,15 +329,15 @@ private struct Strip: View {
                 if let n = v.schedules.int { pill { store.sheet("schedules", ["id": id]) } label: { Image(systemName: "clock"); Text(n == 1 ? "1 scheduled" : "\(n) scheduled") } }
                 ForEach(v.watches.list, id: \.id.str) { w in
                     Menu { if let u = w.url.string { Button("Open", systemImage: "arrow.up.right") { store.act("open", ["url": u]) } }; if w.kind.str == "sign-in" { Button("Sign in", systemImage: "person.badge.key") { store.act("askSignIn", ["id": id, "watch": w.id.str]) } }; Button("Stop watching", systemImage: "xmark", role: .destructive) { store.act("stopWatch", ["id": id, "watch": w.id.str]) } }
-                        label: { face { Image(systemName: w.kind.str == "sign-in" ? "person.badge.key" : "arrow.triangle.pull"); Text(w.label.str).lineLimit(1); if let d = w.detail.string { Text(d).foregroundStyle(p.fg3).lineLimit(1) } } }.glassEffect(.regular, in: .capsule)
+                        label: { face { Image(systemName: w.kind.str == "sign-in" ? "person.badge.key" : "arrow.triangle.pull"); Text(w.label.str).lineLimit(1); if let d = w.detail.string { Text(d).foregroundStyle(p.fg3).lineLimit(1) } } }.pane()
                 }
                 if let t = v.context.tone.string { pill { store.sheet("context", ["id": id]) } label: { Image(systemName: "circle.dashed").foregroundStyle(t == "danger" ? p.danger : p.warn); Text("\(v.context.pct.int ?? 0)% context") } }
-                ForEach(v.secrets.strings, id: \.self) { n in Menu { Button("Forget it", systemImage: "trash", role: .destructive) { store.act("forgetSecret", ["id": id, "name": n]) } } label: { face { Image(systemName: "key"); Text(n).font(.code(13)) } }.glassEffect(.regular, in: .capsule) }
+                ForEach(v.secrets.strings, id: \.self) { n in Menu { Button("Forget it", systemImage: "trash", role: .destructive) { store.act("forgetSecret", ["id": id, "name": n]) } } label: { face { Image(systemName: "key"); Text(n).font(.code(13)) } }.pane() }
             }.padding(.horizontal, 4) }.scrollIndicators(.hidden).scrollClipDisabled().scrollBounceBehavior(.basedOnSize, axes: .horizontal).transition(.opacity)
         }
     }
     private func face<C: View>(@ViewBuilder _ c: () -> C) -> some View { HStack(spacing: 7, content: c).font(.ui(14, .medium)).foregroundStyle(p.fg2).padding(.horizontal, 14).frame(height: 36).contentShape(.capsule) }
-    private func pill<C: View>(_ f: @escaping () -> Void, @ViewBuilder label: () -> C) -> some View { Button(action: f) { face(label) }.buttonStyle(.plain).glassEffect(.regular, in: .capsule) }
+    private func pill<C: View>(_ f: @escaping () -> Void, @ViewBuilder label: () -> C) -> some View { Button(action: f) { face(label) }.buttonStyle(.plain).pane() }
 }
 struct StepRing: View {
     var done: Double; var of: Double

@@ -154,8 +154,8 @@ struct ViewerScreen: View {
     var body: some View {
         TabView(selection: $v.at) { ForEach(Array(v.images.enumerated()), id: \.offset) { i, im in Zoom(image: im).ignoresSafeArea().tag(i) } }
             .tabViewStyle(.page(indexDisplayMode: v.images.count > 1 ? .automatic : .never)).background(.black).ignoresSafeArea()
-            .overlay(alignment: .topLeading) { Button { v.images = [] } label: { Image(systemName: "xmark").font(.system(size: 16, weight: .semibold)).frame(width: 44, height: 44) }.buttonStyle(.plain).glassEffect(.regular.interactive(), in: .circle).padding(16).accessibilityLabel("Close") }
-            .overlay(alignment: .topTrailing) { if v.images.indices.contains(v.at) { ShareLink(item: Image(uiImage: v.images[v.at]), preview: .init("Image", image: Image(uiImage: v.images[v.at]))) { Image(systemName: "square.and.arrow.up").font(.system(size: 16, weight: .semibold)).frame(width: 44, height: 44) }.buttonStyle(.plain).glassEffect(.regular.interactive(), in: .circle).padding(16) } }
+            .overlay(alignment: .topLeading) { Button { v.images = [] } label: { Image(systemName: "xmark").font(.system(size: 16, weight: .semibold)).frame(width: 44, height: 44) }.buttonStyle(.plain).pane().padding(16).accessibilityLabel("Close") }
+            .overlay(alignment: .topTrailing) { if v.images.indices.contains(v.at) { ShareLink(item: Image(uiImage: v.images[v.at]), preview: .init("Image", image: Image(uiImage: v.images[v.at]))) { Image(systemName: "square.and.arrow.up").font(.system(size: 16, weight: .semibold)).frame(width: 44, height: 44) }.buttonStyle(.plain).pane().padding(16) } }
             .environment(\.colorScheme, .dark)
     }
 }

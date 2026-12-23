@@ -64,7 +64,7 @@ struct Home: View {
         func one(_ t: String, _ i: String, _ c: Color, _ f: @escaping () -> Void) -> some View { Button(action: f) { VStack(spacing: 4) { Image(systemName: i).font(.system(size: 17)); Text(t).font(.ui(12.5, .medium)) }.foregroundStyle(ids.isEmpty ? p.fg4 : c).frame(maxWidth: .infinity).frame(height: 54).contentShape(.rect) }.buttonStyle(.plain) }
         let back = !ids.isEmpty && ids.allSatisfy { store.row($0).settled.bool }
         return HStack(spacing: 0) { one(back ? "Back in play" : "Settle", back ? "arrow.up" : "checkmark.circle", p.fg) { go("settle") }; one("Archive", "archivebox", p.fg) { go("archive") }; one("Delete", "trash", p.danger) { go("delete") } }
-            .disabled(ids.isEmpty).padding(.horizontal, 10).glassEffect(.regular, in: .capsule)
+            .disabled(ids.isEmpty).padding(.horizontal, 10).pane()
     }
 
     private var machines: some View {
@@ -90,7 +90,7 @@ struct Home: View {
                 Image(systemName: "plus").font(.system(size: 17, weight: .semibold)).foregroundStyle(p.inkFg).frame(width: 40, height: 40).background(p.ink, in: .circle)
             }.padding(.leading, 22).padding(.trailing, 7).frame(height: 54).contentShape(.capsule)
         }
-        .buttonStyle(.plain).glassEffect(.regular, in: .capsule).accessibilityLabel("New session")
+        .buttonStyle(.plain).pane().accessibilityLabel("New session")
     }
 
     @ViewBuilder private func more(_ t: String, _ l: [J], _ one: Bool) -> some View {
@@ -183,7 +183,7 @@ struct FilterPills: View {
                         Text(f.name).foregroundStyle(on == f ? p.inkFg : p.fg)
                         if f != .all, n > 0 { Text("\(n)").monospacedDigit().foregroundStyle(on == f ? p.inkFg.opacity(0.65) : f == .needs ? p.warn : p.fg3).contentTransition(.numericText()) }
                     }.lineLimit(1).fixedSize().font(.ui(14.5, .medium)).padding(.horizontal, 12).padding(.vertical, 5).frame(minHeight: 36).background(on == f ? p.ink : .clear, in: .capsule).contentShape(.capsule)
-                }.buttonStyle(.plain).glassEffect(on == f ? .identity : .regular, in: .capsule).accessibilityAddTraits(on == f ? .isSelected : [])
+                }.buttonStyle(.plain).pane(when: on != f).accessibilityAddTraits(on == f ? .isSelected : [])
             } }
     }
 }

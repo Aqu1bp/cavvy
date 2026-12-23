@@ -272,7 +272,7 @@ struct PairScreen: View {
     private func close() { store.sheets.removeAll { $0.page == "pair" } }
     var body: some View {
         VStack(spacing: 0) {
-            HStack { Button { close() } label: { Image(systemName: "xmark").font(.system(size: 16, weight: .semibold)).foregroundStyle(p.fg).frame(width: 44, height: 44) }.buttonStyle(.plain).glassEffect(.regular.interactive(), in: .circle).accessibilityLabel("Close"); Spacer() }.padding(16)
+            HStack { Button { close() } label: { Image(systemName: "xmark").font(.system(size: 16, weight: .semibold)).foregroundStyle(p.fg).frame(width: 44, height: 44) }.buttonStyle(.plain).pane().accessibilityLabel("Close"); Spacer() }.padding(16)
             Spacer(minLength: 0)
             ZStack {
                 switch state {

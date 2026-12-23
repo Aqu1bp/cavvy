@@ -63,7 +63,7 @@ struct Composer: View {
         }
         .buttonStyle(.plain)
         // Never .interactive(), here or on anything else a menu opens over: that glass takes the menu's touches.
-        .glassEffect(.regular, in: .rect(cornerRadius: 27, style: .continuous))
+        .pane(27)
         .animation(.smooth(duration: 0.28), value: full).animation(.smooth(duration: 0.22), value: picks.count).animation(.smooth(duration: 0.22), value: box.attachments)
         .photosPicker(isPresented: $choosing, selection: $photos, maxSelectionCount: 8, matching: .images)
         .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true) { r in let to = box.draft.str; Task { for u in (try? r.get()) ?? [] { attach(await Picked.file(u), u.lastPathComponent, to) } } }
