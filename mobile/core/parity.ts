@@ -19,6 +19,6 @@ export const NOT_ON_PHONE: Record<string, string> = {
     "browser.watch": PICTURES, "browser.unwatch": PICTURES, "browser.ack": PICTURES, "browser.typing": PICTURES, "browser.input": PICTURES,
     "simulator.watch": PICTURES, "simulator.unwatch": PICTURES, "simulator.ack": PICTURES, "simulator.input": PICTURES,
     "themes.remove": "the phone has its own themes", "keybindings.create": "there's no keyboard to bind",
-    "projects.forget": UNASKED, "fs.read": UNASKED, "fs.files": "the phone lists a folder at a time",
+    "projects.forget": UNASKED, "fs.files": "the phone lists a folder at a time",
     "plugins.logo": "the phone shows a plugin's name",
 };
