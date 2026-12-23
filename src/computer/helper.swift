@@ -1678,6 +1678,7 @@ final class Marks {
             let level = NSWindow.Level(all[i][kCGWindowLayer as String] as? Int ?? 0)
             if m.panel.level != level { m.panel.level = level }
             if !m.shown || i == 0 || ids[i - 1] != CGWindowID(m.panel.windowNumber) { m.panel.order(.above, relativeTo: Int(m.window)) }
+            sharpen(m)
             if !m.shown, let l = m.panel.contentView?.layer { fade(l, from: 0, to: 1, 0.25) }
             m.shown = true
         }
@@ -1686,6 +1687,13 @@ final class Marks {
         next.tolerance = moving ? 0 : 0.03
         RunLoop.main.add(next, forMode: .common)
         timer = next
+    }
+
+    /// Draws a mark as sharp as the screen it's on: the window may have moved to another.
+    private func sharpen(_ m: Mark) {
+        let scale = m.panel.backingScaleFactor
+        guard m.ring.contentsScale != scale else { return }
+        now { for l in [m.halo, m.ring, m.tab, m.tab.words, m.cursor, m.cursor.sublayers![0], m.label, m.label.words] { l.contentsScale = scale } }
     }
 
     private func place(_ m: Mark, _ f: CGRect) {
@@ -1701,7 +1709,6 @@ final class Marks {
             for l in [m.halo, m.ring] { l.frame = CGRect(x: 0, y: 0, width: f.width + 2 * g, height: f.height + 2 * g) }
             // Its place is from the window's top.
             m.cursor.position.y += down
-            for l in [m.halo, m.ring, m.tab, m.tab.words, m.cursor, m.cursor.sublayers![0], m.label, m.label.words] { l.contentsScale = m.panel.backingScaleFactor }
             // Not drawn round space the user sees nothing in, for the moment it takes to know.
             for l in [m.halo, m.ring, m.tab] as [CALayer] { l.opacity = own ? 0 : 1 }
         }
