@@ -34,9 +34,12 @@ interface One extends At { kind: Kind; number: number }
 
 const HERE = "phone.github";
 const kept = (): At | undefined => { try { return JSON.parse(localStorage.getItem(HERE) ?? "null") ?? undefined; } catch { return undefined; } };
+/** Which project is being looked for. */
+const [entering, setEntering] = createSignal<number>();
+let enters = 0;
 /** The project the lists are of. */
 const [here, setHere] = createSignal<At | undefined>(kept(), { equals: (a, b) => a?.on === b?.on && a?.cwd === b?.cwd });
-const goHere = (a: At | undefined) => (setHere(a), a ? localStorage.setItem(HERE, JSON.stringify(a)) : localStorage.removeItem(HERE));
+const goHere = (a: At | undefined) => (setEntering(undefined), setHere(a), a ? localStorage.setItem(HERE, JSON.stringify(a)) : localStorage.removeItem(HERE));
 
 const madeOf = (a: At, link: NonNullable<Place["at"]["there"]>["link"]): Place => gh.placeOf(a.cwd, { there: { on: a.on, link }, mode: homeOn() === a.on ? homeAt().mode : undefined });
 /** For something done there: once that machine is connected. */
@@ -113,15 +116,15 @@ view<{ kind: Kind }>("gh-list", ({ kind }) => {
             at: a, project: a && basename(a.cwd), machine: machineList().length > 1 ? nameOn(a?.on) : undefined, query: a ? queryOf(a, kind) : OPEN,
             views: [...builtIn.map((v) => ({ name: v.name, query: v.query, on: q === v.query || undefined })), ...mine.map((v) => ({ id: v.id, name: v.name, query: v.query, on: q === v.query || undefined }))],
             save: (q && ![...builtIn, ...mine].some((v) => v.query === q)) || undefined,
-            loading: (Boolean(a) && !d && !error) || undefined, busy: l?.loading || undefined, trouble: stuck ? trouble(error, a) : undefined, old: !stuck && error ? error.text : undefined,
+            loading: entering() !== undefined || (Boolean(a) && !d && !error) || undefined, busy: l?.loading || undefined, trouble: stuck ? trouble(error, a) : undefined, old: !stuck && error ? error.text : undefined,
             groups: stuck ? [] : groups, more: d?.next && !stuck ? plural(d.total, "result") : undefined, paging: paging() || undefined,
             empty: d && !stuck && !groups.length ? (q === OPEN ? (kind === "pr" ? "No open pull requests" : "No open issues") : "Nothing matches") : undefined,
         };
     };
 });
 
-let soon: ReturnType<typeof setTimeout> | undefined;
-const search = (a: At, kind: Kind, q: string) => (clearTimeout(soon), void setLeft((m) => ({ ...m, [listKey(a, kind)]: q })));
+const soon: Partial<Record<Kind, ReturnType<typeof setTimeout>>> = {};
+const search = (a: At, kind: Kind, q: string) => (clearTimeout(soon[kind]), void setLeft((m) => ({ ...m, [listKey(a, kind)]: q })));
 act({
     /** The lists are gone to: of a session's project, or of the one they were last on, unless the list of sessions shows another machine alone. */
     async "gh.enter"(p) {
@@ -135,8 +138,17 @@ act({
         if (was && known(was.on) && (!p.on || p.on === was.on)) return;
         const on = known(p.on) ? (p.on as string) : (homeOn() ?? machineList().find((m) => reachable(m.key))?.key ?? machineList()[0]?.key);
         if (on === undefined) return goHere(undefined);
-        const cwd = homeOn() === on && app.homeCwd ? app.homeCwd : (await (await linkFor(on)).call("projects.recent", {})).find((x) => x.git && x.exists)?.path;
-        goHere(cwd ? { on, cwd } : undefined);
+        if (homeOn() === on && app.homeCwd) return goHere({ on, cwd: app.homeCwd });
+        // Not the other machine's meanwhile.
+        goHere(undefined);
+        const mine = ++enters;
+        setEntering(mine);
+        try {
+            const cwd = (await (await linkFor(on)).call("projects.recent", {})).find((x) => x.git && x.exists)?.path;
+            if (entering() === mine) goHere(cwd ? { on, cwd } : undefined);
+        } finally {
+            if (entering() === mine) setEntering(undefined);
+        }
     },
     "gh.place": (p) => goHere({ on: p.on, cwd: p.cwd }),
     /** Another folder: a project from now on, and the one shown. */
@@ -153,9 +165,10 @@ act({
     "gh.find"(p) {
         const a = here();
         if (!a) return;
-        clearTimeout(soon);
+        const kind = p.kind as Kind;
+        clearTimeout(soon[kind]);
         if (p.now) return search(a, p.kind, p.text);
-        soon = setTimeout(() => search(a, p.kind, p.text), 450);
+        soon[kind] = setTimeout(() => search(a, p.kind, p.text), 450);
     },
     async "gh.more"(p) {
         const a = here();
@@ -259,16 +272,18 @@ function live(entry: () => Entry<GhPull> | Entry<GhIssue> | undefined) {
     createEffect(on(entry, (e) => { if (e && Date.now() - e.at > 5000) void e.load(); }));
     let tries = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let due = false;
     createEffect(() => {
         const e = entry();
         void e?.at;
+        due = false;
         const d = e?.data;
         clearTimeout(timer);
         if (!e || e.loading || !isPull(d)) return;
         const wait = d.merge.status === "checking" ? (tries < 6 ? 1500 * 2 ** tries++ : undefined) : ((tries = 0), readIn(d, Date.now()));
-        if (wait !== undefined) timer = setTimeout(() => { if (!document.hidden) void e.load(); }, wait);
+        if (wait !== undefined) timer = setTimeout(() => { if (document.hidden) due = true; else void e.load(); }, wait);
     });
-    const back = () => { const e = entry(); if (e && !document.hidden && Date.now() - e.at > 15_000) void e.load(); };
+    const back = () => { const e = entry(); if (e && !document.hidden && (due || Date.now() - e.at > 15_000)) void e.load(); };
     document.addEventListener("visibilitychange", back);
     onCleanup(() => (clearTimeout(timer), document.removeEventListener("visibilitychange", back)));
 }
@@ -416,6 +431,9 @@ view<Write>("gh-write", (o) => {
     // Kept as it's typed, by where it goes, as the window does.
     const where = o.what === "comment" ? `comment:${o.kind === "issue" ? "i" : "p"}${o.number}` : o.what === "reply" ? `reply:${o.id}` : undefined;
     createEffect(on(place, (p) => { if (p && where === undefined && own() === undefined) setOwn((o.what === "draft" ? gh.reviewDrafts(p, gh.pullEntry(p, o.number).data!).find((c) => c.id === o.id)?.text : commentOf(p, o, o.id ?? "")) ?? ""); }));
+    // Whose it's written for: the folder's repository can be another one by the time it's sent.
+    let repo: string | undefined;
+    createEffect(() => { const p = place(); repo ??= p && (entryOf(p, o).data as GhPull | GhIssue | undefined)?.about.repo; });
     const text = () => { const p = place(); return where === undefined ? own() : p && gh.typed(p, where); };
     const key = `${o.what}:${o.id ?? ""}:${oneKey(o)}`;
     act({
@@ -431,7 +449,7 @@ view<Write>("gh-write", (o) => {
             if (!action) return;
             setBusy(true);
             try {
-                await gh.act(p, o.number, action, { issue: o.kind === "issue" });
+                await gh.act(p, o.number, action, { issue: o.kind === "issue", repo });
                 if (where !== undefined) gh.sentText(p, where, said);
                 return { close: 1 };
             } catch {
@@ -501,9 +519,10 @@ page<One>("gh-edit", (o) => {
     const [title, setTitle] = createSignal(untrack(() => ""));
     const [base, setBase] = createSignal<string>();
     const [busy, setBusy] = createSignal(false);
-    let filled = false;
-    createEffect(() => { const d = v(); if (d && !filled) { filled = true; setTitle(d.title); setBase(isPull(d) ? d.base : undefined); } });
-    const change = () => { const d = v(); if (!d) return undefined; const [t, b] = [title().trim(), base()?.trim()]; const next = { ...(t && t !== d.title ? { title: t } : {}), ...(isPull(d) && b && b !== d.base ? { base: b } : {}) }; return t && Object.keys(next).length ? next : undefined; };
+    /** As it was when this opened: only what's changed here is sent, whatever it became meanwhile. */
+    const [was, setWas] = createSignal<{ title: string; base?: string; repo: string }>();
+    createEffect(() => { const d = v(); if (d && !untrack(was)) { const w = { title: d.title, base: isPull(d) ? d.base : undefined, repo: d.about.repo }; setTitle(w.title), setBase(w.base), setWas(w); } });
+    const change = () => { const w = was(); if (!w) return undefined; const [t, b] = [title().trim(), base()?.trim()]; const next = { ...(t && t !== w.title ? { title: t } : {}), ...(w.base !== undefined && b && b !== w.base ? { base: b } : {}) }; return t && Object.keys(next).length ? next : undefined; };
     act({
         "gh.edit.title": (p) => void setTitle(p.text), "gh.edit.base": (p) => void setBase(p.text),
         async "gh.edit.save"() {
@@ -511,7 +530,7 @@ page<One>("gh-edit", (o) => {
             if (!next || busy()) return;
             setBusy(true);
             try {
-                await gh.act(place()!, o.number, { do: "edit", ...next }, { issue: o.kind === "issue" });
+                await gh.act(place()!, o.number, { do: "edit", ...next }, { issue: o.kind === "issue", repo: was()!.repo });
                 return { close: 1 };
             } catch {
                 // Said already.
@@ -635,7 +654,7 @@ view<One & { path: string; hunks?: number[] }>("gh-file", (o) => {
         const threads = v.threads.filter((t) => t.path === d.path).flatMap((t) => { const c = threadComment(t, d); const i = c && on_(c); return i === undefined ? [] : [{ i, thread: threadOf(t, repo) }]; });
         const drafts = gh.reviewDrafts(p, v).filter((c) => c.path === d.path).map((c) => ({ i: locate(c, lines), draft: { id: c.id, at: linesLabel(c), md: words(c.text, repo), going: gh.isGoing(c.id) || undefined } }));
         return {
-            note: d.note ?? (d.hunks.length ? undefined : "No lines to show"), cut: d.truncated || undefined, hunks: d.hunks.map((h) => ({ lines: diffRows({ ...d, hunks: [h] }).lines })), waiting: gh.waitingFor(p, v).length || undefined,
+            of: `${all()!.headOid} ${all()!.base}`, note: d.note ?? (d.hunks.length ? undefined : "No lines to show"), cut: d.truncated || undefined, hunks: d.hunks.map((h) => ({ lines: diffRows({ ...d, hunks: [h] }).lines })), waiting: gh.waitingFor(p, v).length || undefined,
             on: [...threads, ...drafts.filter((x) => x.i !== undefined)], lost: o.hunks ? undefined : drafts.filter((x) => x.i === undefined).map((x) => x.draft),
         };
     };
@@ -653,6 +672,9 @@ page<One>("gh-review", (o) => {
     const { place } = placed(() => o);
     const v = () => (place() ? gh.pullEntry(place()!, o.number).data : undefined);
     const [verdict, setVerdict] = createSignal<Verdict>("comment");
+    /** The commit it was begun on. */
+    let seen: string | undefined;
+    createEffect(() => { seen ??= v()?.headOid; });
     const [busy, setBusy] = createSignal(false);
     act({
         "gh.review.as": (p) => void setVerdict(p.verdict),
@@ -661,7 +683,9 @@ page<One>("gh-review", (o) => {
             if (busy() || !v()) return;
             setBusy(true);
             try {
-                return (await gh.sendReview(place()!, v()!, verdict())) ? { close: 1 } : undefined;
+                if (await gh.sendReview(place()!, v()!, verdict(), seen)) return { close: 1 };
+                seen = v()?.headOid;
+                return undefined;
             } finally {
                 setBusy(false);
             }
@@ -690,8 +714,10 @@ page<One>("gh-review", (o) => {
 view<One>("gh-checks", (o) => {
     const { place, away } = placed(() => o);
     return () => {
-        const v = place() ? gh.pullEntry(place()!, o.number).data : undefined;
-        if (!v) return { loading: !away() || undefined, trouble: trouble(away(), o) };
+        const e = place() && gh.pullEntry(place()!, o.number);
+        const v = e?.data;
+        const error = away() ?? e?.error;
+        if (!v) return { loading: !error || undefined, trouble: trouble(error, o) };
         const all = v.checkRuns;
         const pending = all.some((c) => c.status === "pending");
         const line = timeline(all, pending ? Date.now() : 0);
@@ -729,7 +755,7 @@ view<One>("gh-guide", (o) => {
     return () => {
         const [p, v, e] = [place(), pull(), entry()];
         const g = e?.data?.guide;
-        const error = away() ?? e?.error;
+        const error = away() ?? (v || !p ? e?.error : gh.pullEntry(p, o.number).error);
         if (!p || !v || !e?.data) return { loading: !error || undefined, trouble: trouble(error, o) };
         const writing = Boolean(e.data.writing) || undefined;
         if (!g) return { none: true, writing, files: plural(v.files, "file"), failed: failed() };

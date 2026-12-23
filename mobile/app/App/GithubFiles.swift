@@ -19,7 +19,7 @@ struct GithubFiles: View {
                             if let o = v.old.string { Old(text: o) { again() } }
                             if v.trouble.exists { Trouble(t: v.trouble, at: at) { again() } }
                             if !all.isEmpty { HStack(spacing: 12) { Bar(share: Double(v.viewed.int ?? 0) / Double(max(1, all.count))); Text("\(v.viewed.int ?? 0) of \(all.count) viewed").font(.ui(14)).foregroundStyle(p.fg3).monospacedDigit().fixedSize() } }
-                            if all.count > 12 { HStack(spacing: 9) { Image(systemName: "magnifyingglass").foregroundStyle(p.fg3); TextField("Find a file", text: $find).font(.ui(16)).tint(p.accent).autocorrectionDisabled().textInputAutocapitalization(.never) }.padding(.horizontal, 16).frame(height: 42).background(p.fill, in: .capsule) }
+                            if all.count > 12 || !find.isEmpty { HStack(spacing: 9) { Image(systemName: "magnifyingglass").foregroundStyle(p.fg3); TextField("Find a file", text: $find).font(.ui(16)).tint(p.accent).autocorrectionDisabled().textInputAutocapitalization(.never) }.padding(.horizontal, 16).frame(height: 42).background(p.fill, in: .capsule) }
                         }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 10)
                         ForEach(files, id: \.path.str) { f in
                             let k = f.path.str, on = folds[k] ?? !(f.viewed.bool || many)
@@ -82,6 +82,8 @@ struct GithubDiff: View {
                 }
                 if v.cut.bool { say("Too long to show all of it.") }
             }.background(p.well)
+                // Other lines by the same numbers now: which one it's about is picked again, what was written stays.
+                .onChange(of: v.of.string) { was, _ in if was != nil { from = nil } }
         }
     }
     private func say(_ t: String) -> some View { Text(t).font(.ui(14)).foregroundStyle(p.fg3).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 10) }
@@ -231,7 +233,7 @@ struct GithubGuide: View {
             VStack(spacing: 0) { ForEach(s.parts.list, id: \.path.str) { f in
                 let k = "\(i) \(f.path.str)", on = folds[k] ?? !(s.rest.bool || read)
                 Button { withAnimation(.smooth(duration: 0.28)) { folds[k] = !on } } label: { FileLine(f: f, on: on).padding(.horizontal, 18).frame(height: 48).background(p.card).contentShape(.rect) }.buttonStyle(.plain)
-                if on { GithubDiff(at: at, path: f.path.str, hunks: f.hunks.exists ? f.hunks.list.compactMap(\.int) : nil) } else { Rectangle().fill(p.line).frame(height: 1) }
+                if on { GithubDiff(at: at, path: f.path.str, hunks: f.hunks.exists ? f.hunks.list.compactMap(\.int) : nil).id("\(f.path.str) \(f.hunks.list.compactMap(\.int))") } else { Rectangle().fill(p.line).frame(height: 1) }
             } }
             Button { store.act("gh.guide.read:\(key)", ["i": i, "on": !read]); if !read, i + 1 < n { Task { try? await Task.sleep(for: .seconds(0.15)); withAnimation { proxy.scrollTo(i + 1, anchor: .top) } } } } label: { Label(read ? "Read" : "Mark as read", systemImage: "checkmark") }.buttonStyle(Press(kind: .quiet, height: 42, wide: false)).padding(.horizontal, 18)
         }.padding(.top, 28).id(i)

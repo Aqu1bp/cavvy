@@ -260,7 +260,7 @@ act({
         if (p.keep && settled()) return setGoing(undefined), renew(homeOn()), { on: true };
         const wanted = [p.on, localStorage.getItem(LAST)].find((k) => k && machineOfKey(k)) as string | undefined;
         while (mine === homing) {
-            const key = machineOfKey(wanted)?.key ?? machineList()[0]?.key;
+            const key = (machineOfKey(wanted) ?? machineOfKey(homeOn()) ?? machineList()[0])?.key;
             if (key !== undefined && homeOn() === key && settled() && overviewOf(key) === "connected") return setGoing(undefined), renew(key), { on: true };
             if (going() !== key) setGoing(key);
             const how = key === undefined ? undefined : overviewOf(key);

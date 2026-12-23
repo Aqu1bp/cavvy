@@ -44,6 +44,7 @@ describe("checks", () => {
         const d = (over: object) => ({ state: "open", merge: { status: "ready" }, updatedAt: 0, ...over }) as unknown as GhPull;
         expect(readIn(d({ checks: { passed: 1, failed: 0, pending: 1 } }), 1e6)).toBe(20_000);
         expect(readIn(d({}), 5000)).toBe(8000);
+        expect(readIn(d({ merge: { status: "ready", auto: { by: "me", method: "squash" } } }), 5000)).toBe(8000);
         expect(readIn(d({}), 61_000)).toBeUndefined();
         expect(readIn(d({ state: "merged" }), 5000)).toBeUndefined();
         expect(readIn(d({ checks: { passed: 1, failed: 0, pending: 0 } }), 5000)).toBeUndefined();

@@ -62,8 +62,8 @@ export function pullGroups(pulls: readonly GhPullRow[], me: string, grouped: boo
 export const checksTotal = (c: GhCheckCounts) => c.passed + c.failed + c.pending;
 /** How soon (ms) what GitHub is still at is read again. Its checks come some seconds after a push: none yet may be too early. */
 export function readIn(d: GhPull, now: number): number | undefined {
-    if (d.checks?.pending || d.merge.status === "queued" || (d.merge.auto && d.state === "open")) return 20_000;
-    return (d.state === "open" || d.state === "draft") && !(d.checks && checksTotal(d.checks)) && now - d.updatedAt < 60_000 ? 8000 : undefined;
+    if ((d.state === "open" || d.state === "draft") && !(d.checks && checksTotal(d.checks)) && now - d.updatedAt < 60_000) return 8000;
+    return d.checks?.pending || d.merge.status === "queued" || (d.merge.auto && d.state === "open") ? 20_000 : undefined;
 }
 /** "2 of 14 failed", "3 of 14 running", "14 passed". */
 export function checkWords(c: GhCheckCounts): string {

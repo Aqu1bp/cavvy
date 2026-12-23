@@ -76,8 +76,8 @@ export interface Entry<T> {
     at: number;
     /** Read again; one already being read is waited on, unless something was changed since it was asked for. */
     load(): Promise<void>;
-    /** A change shown before GitHub says it: what's being read meanwhile is out of date. */
-    set(change: (data: T) => void): void;
+    /** A change shown before GitHub says it: what's being read meanwhile is out of date, and so is all that's read for `hold` ms. */
+    set(change: (data: T) => void, hold?: number): void;
     /** Put in whole (the next page of a list). */
     put(data: T): void;
 }
@@ -100,6 +100,7 @@ function entry<T extends object>(key: string, id: string | undefined, read: () =
     const [s, set] = createStore<{ data?: T; error?: Failure; loading: boolean; at: number }>({ loading: false, at: 0 });
     let running: Promise<void> | undefined;
     let version = 0;
+    let held = 0;
     const load = async (): Promise<void> => {
         if (running) return running;
         // It only fills a gap: GitHub's answer, or a failure to get one, is said over it.
@@ -107,6 +108,7 @@ function entry<T extends object>(key: string, id: string | undefined, read: () =
         running = (async () => {
             set("loading", true);
             for (;;) {
+                for (let left; (left = held - Date.now()) > 0; ) await new Promise((r) => setTimeout(r, left));
                 const asked = version;
                 try {
                     const data = await read();
@@ -132,8 +134,9 @@ function entry<T extends object>(key: string, id: string | undefined, read: () =
         get loading() { return s.loading; },
         get at() { return s.at; },
         load,
-        set(change) {
+        set(change, hold = 0) {
             version++;
+            if (hold) held = Date.now() + hold;
             if (s.data) set("data", produce(change as (d: any) => void) as any);
         },
         put(data) {
@@ -240,13 +243,13 @@ function ended(p: Place, number: number, kind: "pr" | "issue") {
  * One thing done on GitHub. `show`: how it looks at once. Read again after it, whichever way it went; a failure is said
  * and thrown, for what asked to keep what was typed.
  */
-export async function act(p: Place, number: number, action: GhAction, o: { issue?: boolean; show?: (d: any) => void; quiet?: boolean; /** Nothing on the page depends on it but what `show` changed. */ still?: boolean; /** GitHub goes on saying the old for this long (ms) after it's done: `show` waits for a yes, and it's read again after that. */ settles?: number } = {}): Promise<GhActed> {
+export async function act(p: Place, number: number, action: GhAction, o: { issue?: boolean; show?: (d: any) => void; quiet?: boolean; /** The repository it was shown from, for what took a while to write: the folder's can be another one since. */ repo?: string; /** Nothing on the page depends on it but what `show` changed. */ still?: boolean; /** GitHub goes on saying the old for this long (ms) after it's done: `show` waits for a yes, and it's read again after that. */ settles?: number } = {}): Promise<GhActed> {
     const e: Entry<any> = o.issue ? issueEntry(p, number) : pullEntry(p, number);
     if (o.show && !o.settles) e.set(o.show);
     if (action.do === "viewed") (marks++, marking++);
-    const repo = e.data?.about.repo;
+    const repo = o.repo ?? e.data?.about.repo;
     try {
-        const done = await linkOf(p).call("github.act", { cwd: p.cwd, repo: e.data?.about.repo, number, action });
+        const done = await linkOf(p).call("github.act", { cwd: p.cwd, repo, number, action });
         if (done.note) toast(done.note, "warn");
         if (done.merged || (action.do === "state" && !action.open)) ended(p, number, o.issue ? "issue" : "pr");
         if (o.still) return done;
@@ -255,8 +258,8 @@ export async function act(p: Place, number: number, action: GhAction, o: { issue
             if (o.settles) o.show?.(d);
             // The folder moved to another repository meanwhile: this number is another's there.
             if (d.about.repo === repo) landed(d, action, Date.now());
-        });
-        if (o.settles) setTimeout(() => (e.set(() => undefined), void e.load()), o.settles);
+        }, o.settles);
+        if (o.settles) setTimeout(() => void e.load(), o.settles);
         else void e.load();
         return done;
     } catch (error) {
@@ -475,8 +478,8 @@ export async function setViewed(p: Place, number: number, path: string, on: bool
 }
 
 export type Verdict = "comment" | "approve" | "changes";
-/** Sends the review: its verdict, what's written for it, and the comments waiting. Whether it went; if not, why is said. */
-export async function sendReview(p: Place, pull: GhPull, said: Verdict): Promise<boolean> {
+/** Sends the review: its verdict, what's written for it, and the comments waiting. `seen`: the commit it was begun on. Whether it went; if not, why is said. */
+export async function sendReview(p: Place, pull: GhPull, said: Verdict, seen = pull.headOid): Promise<boolean> {
     const files = filesEntry(p, pull.number);
     const drafts = waitingFor(p, pull);
     const words = reviewBody(p, pull);
@@ -490,7 +493,7 @@ export async function sendReview(p: Place, pull: GhPull, said: Verdict): Promise
     const [of, head] = [asOf(pull), pull.headOid];
     try {
         // The files and the page can be of two commits (either is read by itself): one of them hasn't been looked at.
-        if (files.data && files.data.headOid !== head) {
+        if (seen !== head || (files.data && files.data.headOid !== head)) {
             void files.load();
             void pullEntry(p, pull.number).load();
             toast("New commits were pushed since you looked. Check them, then try again.", "error");

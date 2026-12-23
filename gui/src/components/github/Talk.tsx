@@ -111,7 +111,7 @@ export function Thread(p: { place: Place; number: number; thread: GhThread; /** 
                 <div class="gh-thread-body"><For each={t().comments}>{(c) => <Said place={p.place} number={p.number} comment={c} review compact />}</For><Show when={t().more}><button class="link-btn gh-thread-more" onClick={() => void openExternal(t().comments[0]!.url!)}>{plural(t().more!, "more comment")} on GitHub</button></Show></div>
                 <Show when={replying()} fallback={
                     <div class="gh-thread-foot">
-                        <button class="gh-reply" onClick={() => setReplying(true)}>Reply…</button>
+                        <Show when={t().comments[0]?.databaseId}><button class="gh-reply" onClick={() => setReplying(true)}>Reply…</button></Show>
                         <Show when={t().canResolve}><button class="btn btn-sm" onClick={() => setResolved(!t().resolved)}>{t().resolved ? "Reopen" : "Resolve"}</button></Show>
                     </div>
                 }>

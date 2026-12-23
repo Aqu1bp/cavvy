@@ -228,9 +228,12 @@ export function FinishReview(p: { place: Place; pull: GhPull }) {
     const files = () => filesEntry(p.place, p.pull.number);
     const parts = () => reviewParts(drafts(), files().data?.files ?? [], body());
     const ready = () => verdict() === "approve" || Boolean(parts().body || parts().comments.length);
+    /** The commit it was begun on. */
+    let seen = "";
     const send = async (close: () => void) => {
         setBusy(true);
-        if (await sendReview(p.place, p.pull, verdict())) (setVerdict("comment"), close());
+        if (await sendReview(p.place, p.pull, verdict(), seen)) (setVerdict("comment"), close());
+        else seen = p.pull.headOid;
         setBusy(false);
     };
     const OPTIONS: { value: Verdict; label: string }[] = [{ value: "comment", label: "Comment" }, { value: "approve", label: "Approve" }, { value: "changes", label: "Ask for changes" }];
@@ -238,7 +241,7 @@ export function FinishReview(p: { place: Place; pull: GhPull }) {
     return (
         <Drop label="Review" class={`btn btn-sm ${drafts().length ? "btn-primary" : ""}`} dialog width={400} trigger={trigger()}>
             {(close) => (
-                <div class="gh-finish">
+                <div class="gh-finish" ref={() => (seen = p.pull.headOid)}>
                     <Show when={!p.pull.mine}>
                         <div class="gh-verdicts" role="radiogroup" aria-label="Verdict"><For each={OPTIONS}>{(o) => <button type="button" role="radio" aria-checked={verdict() === o.value} data-verdict={o.value} onClick={() => setVerdict(o.value)}>{o.label}</button>}</For></div>
                     </Show>

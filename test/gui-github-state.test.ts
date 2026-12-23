@@ -1,0 +1,79 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { dismissToast, toasts } from "../gui/src/state/app";
+import { RpcError } from "../gui/src/lib/rpc";
+import type { Place } from "../gui/src/state/github";
+import type { GhPull } from "../src/server/github/types";
+
+// What it reads and listens to as it's loaded; nothing is left for the test files after this one.
+const none = { document: { hidden: false, addEventListener() {} }, window: { addEventListener() {} }, localStorage: { getItem: () => null, setItem() {} } };
+const was = Object.keys(none).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)] as const);
+for (const [k, value] of Object.entries(none)) Object.defineProperty(globalThis, k, { configurable: true, value });
+const { act, placeOf, pullEntry, rerun, sendReview } = await import("../gui/src/state/github");
+const back = (these: typeof was) => { for (const [k, d] of these) d ? Object.defineProperty(globalThis, k, d) : Reflect.deleteProperty(globalThis, k); };
+back(was.filter(([k]) => k !== "document"));
+afterAll(() => {
+    for (const t of [...toasts]) dismissToast(t.id);
+    back(was);
+});
+
+const pull = (over: object = {}) => ({
+    number: 12, title: "One", body: "", state: "open", headOid: "a", base: "main", mine: false, events: [], threads: [], reviewers: [], checkRuns: [], merge: { status: "ready" },
+    about: { repo: "me/one", me: "me", canWrite: true, methods: ["squash"] }, ...over,
+}) as unknown as GhPull;
+let n = 0;
+/** A project on a machine that answers with `answers`, and what it was asked. */
+function setup(answers: Record<string, (p: any) => unknown>) {
+    const asked: { method: string; p: any }[] = [];
+    const link = { call: async (method: string, p: any) => (asked.push({ method, p }), answers[method]!(p)) };
+    const place = placeOf(`/repo${++n}`, { there: { on: "box", link: link as never }, mode: undefined } as never) as Place;
+    return { place, asked, of: (m: string) => asked.filter((a) => a.method === m) };
+}
+
+describe("a pull request in the app", () => {
+    test("written for one repository, it isn't sent to another the folder has moved to", async () => {
+        let now = pull();
+        const { place, of } = setup({ "github.pull": () => now, "github.act": (p) => { if (p.repo !== now.about.repo) throw new RpcError("moved", "moved"); return {}; } });
+        const e = pullEntry(place, 12);
+        await e.load();
+        const { repo } = e.data!.about;
+        now = pull({ about: { ...now.about, repo: "me/two" } });
+        await e.load();
+        await expect(act(place, 12, { do: "edit", body: "for one" }, { repo, quiet: true })).rejects.toThrow("moved");
+        expect(of("github.act")[0]!.p.repo).toBe("me/one");
+        await act(place, 12, { do: "comment", body: "for two" });
+        expect(of("github.act")[1]!.p.repo).toBe("me/two");
+    });
+
+    test("an approval begun on one commit isn't given to the next", async () => {
+        let now = pull();
+        const { place, of } = setup({ "github.pull": () => now, "github.files": () => ({ headOid: now.headOid, base: "main", files: [], more: 0 }), "github.act": () => ({}) });
+        const e = pullEntry(place, 12);
+        await e.load();
+        const seen = e.data!.headOid;
+        now = pull({ headOid: "b" });
+        await e.load();
+        expect(await sendReview(place, e.data!, "approve", seen)).toBe(false);
+        expect(of("github.act")).toEqual([]);
+        expect(toasts.at(-1)?.message).toStartWith("New commits were pushed");
+        expect(await sendReview(place, e.data!, "approve", "b")).toBe(true);
+        expect(of("github.act")[0]!.p.action.head).toBe("b");
+    });
+
+    test("run again, its checks wait: what's read right after says there are none", async () => {
+        const failed = { checks: { passed: 1, failed: 1, pending: 0 }, checkRuns: [{ id: "c", name: "c", group: "CI", status: "failed", run: 5 }] };
+        let answer: (() => void) | undefined;
+        let slow = false;
+        const { place, of } = setup({ "github.pull": () => (slow ? new Promise((r) => (answer = () => r(pull()))) : pull(failed)), "github.act": () => ({}) });
+        const e = pullEntry(place, 12);
+        await e.load();
+        slow = true;
+        // One is being read as it's run again.
+        void e.load();
+        await Promise.resolve();
+        await rerun(place, e.data!);
+        answer!();
+        await new Promise((r) => setTimeout(r, 50));
+        expect(e.data!.checks).toMatchObject({ failed: 0, pending: 1 });
+        expect(of("github.pull").length).toBe(2);
+    });
+});
