@@ -1795,6 +1795,11 @@ pages.setEventHandler {
     if !helper.apps.values.contains(where: \.told) { paging = false; pages.schedule(deadline: .distantFuture) }
 }
 for t in [quiet, pages] { t.schedule(deadline: .distantFuture); t.activate() }
+// Once the user has been in it, an app is only as active as macOS says: left again, it has to be told anew.
+let visits = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: nil) { n in
+    let pid = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+    work.async { if let pid, helper.told?.pid == pid { helper.told = nil } }
+}
 Thread.detachNewThread {
     while let line = readLine(strippingNewline: true) {
         guard let c = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
