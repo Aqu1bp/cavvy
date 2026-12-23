@@ -1,7 +1,7 @@
 // Settings: the phone's own, and each machine's, over that machine's connection. What each setting says and offers is
 // as the window's Settings has it (gui/src/components/Settings.tsx).
 
-import { createSignal, onCleanup } from "solid-js";
+import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { MODE_LABELS, type ComputerAccessState, type EditorInfo, type GuiSettings, type HelloResult, type ProviderModels, type TrashedSessionSummary } from "@shared/protocol";
 import { modelName, refLabel } from "../../../../gui/src/components/ModelPicker";
 import { effortLevels } from "../../../../gui/src/lib/effort";
@@ -156,20 +156,22 @@ page<{ key: string }>("conversation", ({ key }) => {
         return link.call("computer.access", { look: (await link.call("settings.get", {})).computerUse === true });
     });
     // Allowed on the Mac, whenever that is: looked for while the page is open, for a few minutes.
+    const missing = () => Boolean(s.get()?.computerUse && (access.get()?.control === false || access.get()?.screen === false));
     let open = true, watching = false;
     onCleanup(() => (open = false));
     const watch = async () => {
         if (watching) return;
         watching = true;
-        for (let i = 0; i < 100 && open && s.get()?.computerUse && (access.get()?.control === false || access.get()?.screen === false); i++) {
+        for (let i = 0; i < 100 && open && missing(); i++) {
             await new Promise((r) => setTimeout(r, 2000));
             if (open) await access.again();
         }
         watching = false;
     };
+    createEffect(() => missing() && void untrack(watch));
     act({
         "talk.on": (p) => s.update({ [p.name]: p.on } as GuiSettings).then(() => (p.name === "computerUse" ? access.again() : undefined)),
-        "talk.allow": async (p) => { await (await linkFor(key)).call("computer.ask", { what: p.what }); await access.again(); void watch(); },
+        "talk.allow": async (p) => { await (await linkFor(key)).call("computer.ask", { what: p.what }); await access.again(); },
         "talk.set": (p) => s.update({ [p.name]: p.name === "autoSettleDays" ? Number(p.value) : p.name === "idleCompaction" ? (p.value === "always" ? "always" : p.value !== "off") : p.value } as GuiSettings),
     });
     const on = (id: string, label: string, name: keyof GuiSettings, value: boolean, more: Partial<PageRow> = {}): PageRow => ({ k: "toggle", id, label, on: value, do: ["talk.on", { name }], ...more });

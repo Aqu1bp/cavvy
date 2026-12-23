@@ -138,7 +138,15 @@ view<At & { path: string; line?: number }>("file", ({ id, path: given, line }) =
         const have = had?.content && "rev" in had.content ? had.content.rev : undefined;
         let got: { content?: FileContent; error?: string };
         try {
-            const r = await inProject(link, cwd, id, async () => (away ? { ...(await link.call("fs.read", { ...scope, path })), version: undefined } : link.call("fs.document", { ...scope, path, ...(have && { have }) })));
+            const r = await inProject(link, cwd, id, async () => {
+                const outside = async () => ({ ...(await link.call("fs.read", { ...scope, path: given })), version: undefined });
+                if (away) return outside();
+                return link.call("fs.document", { ...scope, path, ...(have && { have }) }).catch((e) => {
+                    // Under the folder by its name, but a link to one of the session's other folders.
+                    if (given !== path && (e as { code?: string }).code === "outside") return outside();
+                    throw e;
+                });
+            });
             got = r.kind === "same" ? had! : { content: r };
         } catch (e) {
             got = afterFailure(had, e, (error) => ({ error }));

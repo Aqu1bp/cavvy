@@ -1,7 +1,7 @@
 // The work of a turn, opened in a panel over the conversation: its steps, and one of them with what came of it (a command
 // and its output, an edit, a thought).
 
-import { createMemo } from "solid-js";
+import { createEffect, createMemo, createSignal, on, untrack } from "solid-js";
 import type { Block, Turn } from "@shared/protocol";
 import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
 import { workedLabel, workSegments } from "../../../../gui/src/lib/live-line";
@@ -17,6 +17,13 @@ function where(session: string, blocks: readonly Block[]): Where | undefined {
     return { session, state: v.state, agents: v.agents, thinking, flat: true };
 }
 
+/** A turn long past comes with what its steps show left out: asked for. Whether it's still waited for. */
+function whole(session: string, folded: () => string | undefined): () => boolean {
+    const [failed, setFailed] = createSignal(false);
+    createEffect(on(folded, (id) => id && void loadTurn(handleFor(session), id).then(() => setFailed(untrack(folded) === id))));
+    return () => Boolean(folded()) && !failed();
+}
+
 view<{ session: string; ids: string[] }>("step", ({ session, ids }) => {
     // A turn put away while it's read (a compaction, a long session) leaves what was there.
     const blocks = createMemo<Block[]>((had) => {
@@ -25,17 +32,14 @@ view<{ session: string; ids: string[] }>("step", ({ session, ids }) => {
         const list = all.find((l) => l.some((b) => b.id === ids[0]));
         return list ? ids.flatMap((id) => list.find((b) => b.id === id) ?? []) : had;
     }, []);
-    // A turn long past comes with what its steps show left out: asked for, and waited for.
-    const folded = createMemo(() => {
-        const t = handleFor(session)?.view.turns.find((t) => t.folded && t.blocks.some((b) => b.id === ids[0]));
-        if (t) queueMicrotask(() => void loadTurn(handleFor(session), t.id));
-        return Boolean(t);
-    });
+    const folded = createMemo(() => handleFor(session)?.view.turns.find((t) => t.folded && t.blocks.some((b) => b.id === ids[0]))?.id);
+    const loading = whole(session, folded);
     return () => {
         const [first, ...also] = blocks();
         const w = where(session, blocks());
         const row = w && first && opened(w, first, also);
-        return row ? (folded() ? { ...row, parts: [], loading: true } : row) : null;
+        if (!row || !folded()) return row ?? null;
+        return { ...row, parts: loading() ? [] : [{ k: "part", id: "failed", p: "note", text: "Couldn't load this step." }], loading: loading() || undefined };
     };
 });
 
@@ -45,9 +49,9 @@ view<{ session: string; turn?: string; agent?: string; run?: string }>("worked",
     const blocks = createMemo<Block[]>((had) => {
         const v = handleFor(session)?.view;
         const t = turn();
-        if (t?.folded) queueMicrotask(() => void loadTurn(handleFor(session), t.id));
         return (agent ? v?.agents.find((a) => a.id === agent)?.blocks : t?.blocks) ?? had;
     }, []);
+    const loading = whole(session, () => (turn()?.folded ? id : undefined));
     const segs = createMemo(() => {
         const t = turn();
         return workSegments(agent || !t ? groupBlocks(blocks()) : turnItems(t, t.id === handleFor(session)?.view.turns.at(-1)?.id));
@@ -67,6 +71,6 @@ view<{ session: string; turn?: string; agent?: string; run?: string }>("worked",
         const t = turn();
         if (!t) return null;
         const end = all.findLastIndex((s) => s.kind === "work") + 1;
-        return { title: workedLabel(t.startedAt, t.endedAt) ?? "Work log", loading: t.folded || undefined, rows: all.slice(0, end).flatMap((s) => (s.kind === "work" ? workRows(w, s.items) : s.interim ? itemRows(w, s.item) : [])) };
+        return { title: workedLabel(t.startedAt, t.endedAt) ?? "Work log", loading: loading() || undefined, rows: all.slice(0, end).flatMap((s) => (s.kind === "work" ? workRows(w, s.items) : s.interim ? itemRows(w, s.item) : [])) };
     };
 });

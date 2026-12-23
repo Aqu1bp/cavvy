@@ -57,18 +57,28 @@ private struct MdBlock: View, Equatable {
     }
 }
 
+/// As wide as it is, up to `width`, and as tall as its lines then are: a frame's `maxWidth` in a list that scrolls
+/// sideways is given the height of one line.
+private struct Upto: Layout {
+    var width: CGFloat
+    private func fit(_ v: LayoutSubview) -> CGSize { let whole = v.sizeThatFits(.unspecified); return whole.width <= width ? whole : v.sizeThatFits(.init(width: width, height: nil)) }
+    func sizeThatFits(proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize { subviews.first.map(fit) ?? .zero }
+    func placeSubviews(in r: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) { if let v = subviews.first { v.place(at: r.origin, proposal: .init(fit(v))) } }
+}
+
 private struct MdTable: View {
     var b: J; var size: CGFloat
     @Environment(\.found) private var found
     @Environment(\.p) private var p
     var body: some View {
-        let right = b.right.list
+        // So that two or three columns fit across the phone: past that, it scrolls.
+        let right = b.right.list, widest: CGFloat = b.head.list.count < 3 ? 225 : 190
         ScrollView(.horizontal) {
             Grid(alignment: .topLeading, horizontalSpacing: 20, verticalSpacing: 0) {
                 GridRow { ForEach(Array(b.head.list.enumerated()), id: \.offset) { i, c in Text(runs(c, p, size, bold: true).marking(found, p)).padding(.vertical, 8).gridColumnAlignment(right.indices.contains(i) && right[i].bool ? .trailing : .leading) } }
                 ForEach(Array(b.rows.list.enumerated()), id: \.offset) { _, r in
                     Rectangle().fill(p.line).frame(height: 1).gridCellUnsizedAxes(.horizontal)
-                    GridRow { ForEach(Array(r.list.enumerated()), id: \.offset) { _, c in Text(runs(c, p, size).marking(found, p)).frame(maxWidth: 260, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding(.vertical, 8) } }
+                    GridRow { ForEach(Array(r.list.enumerated()), id: \.offset) { _, c in Upto(width: widest) { Text(runs(c, p, size).marking(found, p)) }.padding(.vertical, 8) } }
                 }
             }.font(.ui(size)).padding(.horizontal, 2)
         }.scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal)

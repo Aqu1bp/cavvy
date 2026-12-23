@@ -194,7 +194,7 @@ private final class Stage: @unchecked Sendable {
     func leave(_ s: Spot) { change { spots.removeAll { $0 === s } } }
     func busy(_ w: Float) { lock.lock(); work = w; lock.unlock() }
     private func due() -> [Spot] {
-        if away || pipeline == nil { return [] }
+        if away || pipeline == nil || queue == nil { return [] }
         let top = spots.last { $0.ground }
         return spots.filter { (!$0.ground || $0 === top) && $0.size.width > 0 && $0.kind != .none && (!$0.still || $0.dirty) }
     }

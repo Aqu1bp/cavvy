@@ -25,6 +25,8 @@ import { queueRow } from "../../../../gui/src/lib/queue";
 import { splitComments } from "../../../../gui/src/lib/review-comments";
 import { canStop } from "../../../../gui/src/lib/session-status";
 import { shortModelRef } from "../../../../gui/src/lib/tool-words";
+import { prefs } from "../../../../gui/src/state/prefs";
+import { homeIn } from "../paths";
 import { whereWorks, workingBranch } from "../../../../gui/src/lib/working-in";
 import { activate, app, connFor, handleFor, loadAgent, loadAgentList, modelsFor, openBeside, providersFor, rpc, wasDeleted } from "../../../../gui/src/state/app";
 import { respond } from "../../../../gui/src/state/actions";
@@ -197,7 +199,8 @@ view<{ id: string; agent: string }>("agent", (p) => {
     // Being written while nothing has come after it: once a step has, all of it is shown.
     const last = createMemo(() => {
         const end = busy() ? run()?.blocks?.at(-1) : undefined;
-        return end?.t === "text" ? end.id : undefined;
+        // Asked something more, what it ended on before is said already.
+        return end?.t === "text" && end.id !== run()?.turnAfter ? end.id : undefined;
     });
     const paced = pace((id) => run()?.blocks?.find((b): b is TextBlock => b.id === id && b.t === "text")?.text ?? "", (id) => last() === id);
     return () => {
@@ -206,10 +209,16 @@ view<{ id: string; agent: string }>("agent", (p) => {
         if (!h || !a) return null;
         if (!asked) (asked = true), queueMicrotask(() => void loadAgent(h, a.id));
         const live = a.status === "running" || a.status === "waiting";
-        const w: Where = { session: p.id, state: h.view.state, agents: h.view.agents, writing: last(), paced: (id) => paced(id, live) };
+        const w: Where = { session: p.id, state: h.view.state, agents: h.view.agents, writing: last(), hideLive: live, paced: (id) => paced(id, live) };
         const rows: Row[] = [];
         for (const s of workSegments(groupBlocks(a.blocks ?? []))) rows.push(...(s.kind === "work" ? runRows(w, s.items) : itemRows(w, s.item)));
-        return { name: a.description?.trim() || "Sub-agent", status: a.status, provider: agentProvider(a, h.view.state.model?.provider, h.view.agents), model: a.model && shortModelRef(a.model), prompt: a.prompt, since: live ? a.startedAt : undefined, time: live ? undefined : duration(Math.max(0, (a.endedAt ?? a.startedAt) - a.startedAt)), rows, stops: (live && a.taskId) || undefined };
+        const report = live ? undefined : a.report?.trim();
+        // What it handed back, unless that's the words it ended on.
+        if (report && !a.blocks?.some((b) => b.t === "text" && b.text.trim() === report)) rows.push({ k: "text", id: "report", md: words(w, report) });
+        const now = a.status === "waiting" ? { key: "wait", kind: "wait", label: "Waiting for you" } : live ? liveLine({ blocks: a.blocks ?? [], activity: undefined, interactions: [], showThinking: prefs.showThinking, cwd: h.view.state.cwd, home: homeIn(h.view.state.cwd) }) : undefined;
+        if (now) rows.push({ k: "live", id: "live", ...now, steps: undefined, opens: undefined });
+        const took = duration(Math.max(0, (a.endedAt ?? a.startedAt) - a.startedAt));
+        return { name: a.description?.trim() || "Sub-agent", status: a.status, provider: agentProvider(a, h.view.state.model?.provider, h.view.agents), model: a.model && shortModelRef(a.model), prompt: a.prompt, since: live ? a.startedAt : undefined, time: live ? undefined : a.status === "failed" ? `Failed after ${took}` : a.status === "stopped" ? `Stopped after ${took}` : took, rows, stops: (live && a.taskId) || undefined };
     };
 });
 

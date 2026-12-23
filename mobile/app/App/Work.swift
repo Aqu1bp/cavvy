@@ -63,13 +63,12 @@ struct AgentScreen: View {
             ScrollView { VStack(alignment: .leading, spacing: 18) {
                 if let q = v.prompt.string { Text(q).font(.ui(16)).lineSpacing(4).foregroundStyle(p.fg).lineLimit(whole ? nil : 6).padding(.horizontal, 16).padding(.vertical, 11).background(p.bubble, in: .rect(cornerRadius: 20, style: .continuous)).onTapGesture { withAnimation(.smooth) { whole.toggle() } } }
                 RowList(session: id, agent: agent, rows: v.rows.list)
-                if v.since.exists, v.rows.list.isEmpty { Waiting(text: "Working", size: 15.5) }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(20) }.defaultScrollAnchor(v.since.exists ? .bottom : .top, for: .sizeChanges)
                 .toolbar {
                     ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text(v.name.str).font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1); HStack(spacing: 5) { if let m = v.model.string { Text(m) }; if let s = v.since.double { Clock(since: s) } else if let t = v.time.string { Text(t) } }.font(.ui(12.5)).foregroundStyle(p.fg3) }.frame(maxWidth: 220) }
                     if v.stops.exists { ToolbarItem(placement: .topBarTrailing) { Button("Stop", systemImage: "stop.fill") { store.act("stopAgent", ["id": id, "agent": agent]) } } }
                 }
-        }.environment(\.session, id).background { Floor() }.navigationBarTitleDisplayMode(.inline).safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
+        }.environment(\.session, id).modifier(Links(session: id)).background { Floor() }.navigationBarTitleDisplayMode(.inline).safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
     }
 }
 
