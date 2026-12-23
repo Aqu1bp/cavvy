@@ -244,7 +244,10 @@ describe("one pull request", () => {
     test("read whole: outdated threads have no line but keep their code, and its stack is in it", async () => {
         const thread = (id: string, over = {}) => ({ id, path: "a.ts", line: 4, startLine: 2, diffSide: "RIGHT", isResolved: false, viewerCanResolve: true, comments: { totalCount: 4, nodes: [{ id: `${id}c`, databaseId: 5, body: "why", author: { login: "ann" }, diffHunk: "@@ -1 +1 @@\n+a" }] }, ...over });
         answer = (s) => ({ out: { data: s.query!.includes("open:pullRequests") ? { repository: {
-            open: { nodes: [{ number: 7, headRefName: "b", baseRefName: "a", state: "OPEN" }, { number: 6, headRefName: "a", baseRefName: "main", state: "OPEN" }] },
+            open: { nodes: [{ number: 7, headRefName: "b", baseRefName: "a", state: "OPEN" }, { number: 6, headRefName: "a", baseRefName: "main", state: "OPEN" }, { number: 5, headRefName: "z", baseRefName: "main", state: "OPEN" }] },
+        } } : s.query!.includes("p6:pullRequest(number:6)") ? { repository: {
+            // Only the stack's own are asked how they stand: 5 isn't in it.
+            p7: null, p6: s.query!.includes("number:5") ? null : { reviewDecision: "APPROVED", commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS", contexts: { checkRunCountsByState: [{ state: "SUCCESS", count: 4 }] } } } }] } },
         } } : { viewer: { login: "me" }, repository: {
             nameWithOwner: "example/project", viewerPermission: "WRITE", squashMergeAllowed: true, rebaseMergeAllowed: true, viewerDefaultMergeMethod: "MERGE", defaultBranchRef: { name: "main" },
             pullRequest: { number: 7, title: "T", state: "OPEN", commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { checkRunCountsByState: [{ state: "SUCCESS", count: 2 }, { state: "FAILURE", count: 1 }] } } } }] }, headRefName: "b", baseRefName: "a", headRefOid: HEAD, baseRefOid: HEAD, id: "PR_1", body: "Uses ghp_" + "a1B2".repeat(9), viewerDidAuthor: true, reviewRequests: { nodes: [{ requestedReviewer: { __typename: "User", login: "me" } }] },
@@ -255,7 +258,7 @@ describe("one pull request", () => {
         expect(p.threads).toMatchObject([{ line: 4, startLine: 2, side: "new", canResolve: true, more: 3 }, { outdated: true, hunk: "@@ -1 +1 @@\n+a" }]);
         expect(p.threads[1]!.line).toBeUndefined();
         expect(p).toMatchObject({ reviewAsked: true, checks: { passed: 2, failed: 1, pending: 0 }, moreChecks: 2, earlier: 5, mine: true });
-        expect(p.stack.map((s) => s.number)).toEqual([6, 7]);
+        expect(p.stack).toMatchObject([{ number: 6, depth: 0, decision: "approved", checks: { passed: 4, failed: 0, pending: 0 } }, { number: 7, depth: 1 }]);
         // The person's usual method isn't allowed here: the first that is.
         expect(p.about).toMatchObject({ methods: ["squash", "rebase"], method: "squash", canWrite: true });
         expect(p.body).not.toContain("a1B2a1B2");

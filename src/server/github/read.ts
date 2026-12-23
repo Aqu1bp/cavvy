@@ -240,8 +240,8 @@ const thread = (v: any): GhThread => {
     };
 };
 
-/** What its stack is found in. A third of the time when asked with the rest. */
-const OPEN_QUERY = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){open:pullRequests(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title state isDraft headRefName baseRefName isCrossRepository reviewDecision commits(last:1){nodes{commit{${COUNTS}}}}}}}}`;
+/** What its stack is found in: only names, as with their checks it takes seconds in a busy repository. */
+const OPEN_QUERY = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){open:pullRequests(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title state isDraft headRefName baseRefName isCrossRepository}}}}`;
 const PULL_QUERY = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){${REPO}
  pullRequest(number:$number){${ROW} id url body createdAt mergedAt closedAt mergedBy{${ACTOR}} headRefOid baseRefOid viewerDidAuthor viewerCanUpdate
   mergeStateStatus isInMergeQueue isMergeQueueEnabled viewerCanEnableAutoMerge viewerCanMergeAsAdmin viewerCanUpdateBranch
@@ -263,20 +263,31 @@ const PULL_QUERY = `query($owner:String!,$name:String!,$number:Int!){viewer{logi
    ... on ReviewRequestedEvent{id createdAt actor{${ACTOR}} requestedReviewer{... on User{login} ... on Bot{login} ... on Team{name}}} ${ISSUE_EVENTS}}}
  }}}`;
 
+type InStack = Omit<GhStackItem, "depth"> & { fork?: true };
+const stackItem = (p: any): InStack => ({ number: p.number, title: text(p.title, 400), state: pullState(p), head: text(p.headRefName, 300), base: text(p.baseRefName, 300), ...(p.isCrossRepository ? { fork: true as const } : {}) });
+/** A stack with how each one stands: its checks and its reviews. */
+async function standing(gh: Github, stack: (GhStackItem & { fork?: true })[]): Promise<GhStackItem[]> {
+    if (!stack.length) return [];
+    const d = await gh.query(`query($owner:String!,$name:String!){repository(owner:$owner,name:$name){${stack.map((s) => `p${s.number}:pullRequest(number:${s.number}){reviewDecision commits(last:1){nodes{commit{${COUNTS}}}}}`).join(" ")}}}`);
+    return stack.map(({ fork: _, ...s }) => {
+        const p = d.repository?.[`p${s.number}`];
+        const [dec, checks] = [decision(p?.reviewDecision), counts(nodes(p?.commits)[0]?.commit?.statusCheckRollup)];
+        return { ...s, ...(dec ? { decision: dec } : {}), ...(checks ? { checks } : {}) };
+    });
+}
+
 export async function readPull(gh: Github, number: number): Promise<GhPull> {
-    const [d, others] = await Promise.all([gh.query(PULL_QUERY, { number }), gh.query(OPEN_QUERY)]);
+    const listed = async () => {
+        const open = nodes((await gh.query(OPEN_QUERY)).repository?.open).map(stackItem);
+        return { open, stack: open.some((p) => p.number === number) ? await standing(gh, stackOf(open, number)) : undefined };
+    };
+    const [d, others] = await Promise.all([gh.query(PULL_QUERY, { number }), listed()]);
     const v = d.repository?.pullRequest;
     if (!v) throw ghFail(`No pull request #${number} in ${gh.repo}.`, "not_found");
     const about = repoOf(gh, d.viewer?.login, d.repository);
     v.autoMergeRequest = v.auto;
-    const stackable = (p: any): Omit<GhStackItem, "depth"> & { fork?: true } => {
-        const c = counts(nodes(p.commits)[0]?.commit?.statusCheckRollup);
-        const dec = decision(p.reviewDecision);
-        return { number: p.number, title: text(p.title, 400), state: pullState(p), head: text(p.headRefName, 300), base: text(p.baseRefName, 300), ...(dec ? { decision: dec } : {}), ...(c ? { checks: c } : {}), ...(p.isCrossRepository ? { fork: true as const } : {}) };
-    };
-    const open = nodes(others.repository?.open).map(stackable);
-    // One merged or closed has no place in what's open.
-    const stack = pullState(v) === "open" || pullState(v) === "draft" ? stackOf(open.some((p) => p.number === number) ? open : [...open, stackable(v)], number).map(({ fork: _, ...s }) => s) : [];
+    // One merged or closed has no place in what's open; one not among the newest hundred is added to them.
+    const stack = pullState(v) === "open" || pullState(v) === "draft" ? (others.stack ?? (await standing(gh, stackOf([...others.open, stackItem(v)], number)))) : [];
     const contexts = nodes(v.runs)[0]?.commit?.statusCheckRollup?.contexts;
     const checkRuns = checksOf(nodes(contexts));
     const row = pullRow(v, nodes(v.reviewRequests).some((r) => r.requestedReviewer?.login === about.me));
