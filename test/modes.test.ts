@@ -150,4 +150,47 @@ describe("the mode sessions start in", () => {
         expect(defaultMode({}, CAVVY_HOME).mode).toBe("default");
         rmSync(join(home, ".cavvy"), { recursive: true, force: true });
     });
+
+    // A Bun before 1.4 doesn't say whether it's a compiled program: there it goes by its name.
+    test.skipIf((Bun.isStandaloneExecutable as boolean | undefined) === undefined)("run from source, the pretend server's program counts whatever Bun is named: the app's own is named cavvy", async () => {
+        const { constants, copyFileSync, mkdirSync, realpathSync, writeFileSync } = await import("fs");
+        const home = join(realpathSync(CAVVY_HOME), "named");
+        const build = join(home, ".cavvy", "server", "builds", "0123456789ab");
+        mkdirSync(build, { recursive: true });
+        const program = join(build, "cavvy");
+        writeFileSync(program, "");
+        // A copy, not a link: process.execPath is the file a link leads to.
+        const bun = join(home, "cavvy");
+        copyFileSync(process.execPath, bun, constants.COPYFILE_FICLONE);
+        const role = join(import.meta.dir, "..", "src", "servers", "role.ts");
+        const asked = (env: Record<string, string>) => {
+            const r = Bun.spawnSync([bun, "--no-env-file", "-e", `console.log(process.execPath, (await import(${JSON.stringify(role)})).onServer())`], { env: { HOME: home, BUN_BE_BUN: "1", ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+            return r.stdout.toString().trim() || r.stderr.toString();
+        };
+        expect(asked({ CAVVY_SERVER_PROGRAM: program })).toBe(`${bun} true`);
+        expect(asked({})).toBe(`${bun} false`);
+        rmSync(home, { recursive: true, force: true });
+    });
+
+    // Built as a server's program is (src/servers/build.ts), bytecode included: what a module knows of itself differs there.
+    // The app's own Bun, being a compiled program itself, can't compile one.
+    test.skipIf(!/[/\\]bun$/.test(process.execPath))("compiled, it's a server's only from a server's install, whatever it's named and whatever the environment says", async () => {
+        const { copyFileSync, mkdirSync, realpathSync, writeFileSync } = await import("fs");
+        const home = join(realpathSync(CAVVY_HOME), "compiled");
+        const build = join(home, ".cavvy", "server", "builds", "0123456789ab");
+        mkdirSync(build, { recursive: true });
+        const entry = join(home, "entry.ts");
+        writeFileSync(entry, `import { onServer } from ${JSON.stringify(join(import.meta.dir, "..", "src", "servers", "role.ts"))};\nconsole.log(onServer());\n`);
+        const installed = join(build, "cavvy");
+        const made = Bun.spawnSync([process.execPath, "build", "--compile", "--minify", "--bytecode", "--outfile", installed, entry], { cwd: home, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+        expect([made.exitCode, made.exitCode ? made.stderr.toString() : ""]).toEqual([0, ""]);
+        const asked = (program: string, env: Record<string, string> = {}) => Bun.spawnSync([program], { env: { HOME: home, ...env }, stdin: "ignore", stdout: "pipe", stderr: "ignore" }).stdout.toString().trim();
+        expect(asked(installed)).toBe("true");
+        // The user's own copy, outside the install: not even when told it stands for the installed one.
+        const own = join(home, "cavvy");
+        copyFileSync(installed, own);
+        expect(asked(own)).toBe("false");
+        expect(asked(own, { CAVVY_SERVER_PROGRAM: installed })).toBe("false");
+        rmSync(home, { recursive: true, force: true });
+    });
 });
