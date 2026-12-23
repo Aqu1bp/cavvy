@@ -171,6 +171,8 @@ export interface GhMergeState {
     /** Auto-merge is on, and who turned it on. */
     auto?: { by: string; method: GhMergeMethod };
     canAuto?: true;
+    /** Checks the base requires that nothing has reported yet: GitHub lists none of them. */
+    missing?: string[];
 }
 export interface GhPull extends GhPullRow {
     /** GraphQL's id. */

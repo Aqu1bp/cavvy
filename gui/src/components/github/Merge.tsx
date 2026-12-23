@@ -56,7 +56,9 @@ export function MergeCard(p: { place: Place; pull: GhPull; onTab: (tab: "files" 
     const ready = () => m().status === "ready";
     /** GitHub lets it in, though a check that isn't required failed. */
     const failing = () => (v().checks?.failed ?? 0) > 0;
-    const tone = () => (v().state === "merged" ? "merged" : v().state === "closed" ? "closed" : v().state === "draft" ? "draft" : m().status === "conflicts" || failing() ? "stopped" : ready() || m().status === "queued" ? "ready" : "waiting");
+    /** It could be merged, and something says not to. */
+    const held = () => failing() || by("changes").length > 0;
+    const tone = () => (v().state === "merged" ? "merged" : v().state === "closed" ? "closed" : v().state === "draft" ? "draft" : m().status === "conflicts" || held() ? "stopped" : ready() || m().status === "queued" ? "ready" : "waiting");
     const title = () => {
         if (v().state === "merged") return "Merged";
         if (v().state === "closed") return "Closed";
@@ -64,6 +66,7 @@ export function MergeCard(p: { place: Place; pull: GhPull; onTab: (tab: "files" 
         if (m().status === "queued") return "In the merge queue";
         if (m().auto) return "Merges when ready";
         if (ready() && failing()) return "Checks failed";
+        if (ready() && held()) return "Changes requested";
         return { ready: "Ready to merge", blocked: "Not ready to merge", conflicts: "Has conflicts", behind: "Behind its base", draft: "Still a draft", checking: "Checking…", queued: "" }[m().status];
     };
     return (
@@ -71,9 +74,10 @@ export function MergeCard(p: { place: Place; pull: GhPull; onTab: (tab: "files" 
             <header><GitMerge size={16} /><h3>{title()}</h3><Show when={!live() && v().endedAt}><span class="gh-dim"><Show when={v().endedBy}>{v().endedBy} · </Show><When at={v().endedAt!} /></span></Show></header>
             <Show when={live()}>
                 <div class="gh-merge-lines">
-                    <Show when={v().checks && checksTotal(v().checks!)} fallback={<Line icon={<CircleDashed size={15} class="gh-faint" />}><span class="gh-dim">No checks</span></Line>}>
+                    <Show when={v().checks && checksTotal(v().checks!)} fallback={<Show when={!m().missing}><Line icon={<CircleDashed size={15} class="gh-faint" />}><span class="gh-dim">No checks</span></Line></Show>}>
                         <Line icon={<CheckRing counts={v().checks} />} go={() => p.onTab("checks")} end={<Show when={v().checks!.failed}><button class="link-btn" onClick={() => p.onJob("checks")}>Fix</button></Show>}>{checkWords(v().checks!)}</Line>
                     </Show>
+                    <Show when={m().missing}>{(names) => <Line icon={<Clock size={15} class="gh-faint" />}>Waiting for {names().length > 3 ? `${names().length} required checks` : list(names())}</Line>}</Show>
                     <Show when={by("changes").length}><Line icon={<CircleX size={15} class="gh-bad" />}>{list(by("changes"))} asked for changes</Line></Show>
                     <Show when={by("approved").length}><Line icon={<CircleCheck size={15} class="gh-good" />}>Approved by {list(by("approved"))}</Line></Show>
                     <Show when={!by("changes").length && (waiting().length || v().decision === "required")}><Line icon={<Clock size={15} class="gh-faint" />}>{waiting().length ? `Waiting for ${list(waiting())}` : "Needs a review"}</Line></Show>
@@ -97,10 +101,10 @@ export function MergeCard(p: { place: Place; pull: GhPull; onTab: (tab: "files" 
                             <Show when={about().canWrite}>
                                 <Show when={!m().auto} fallback={<div class="gh-merge-row"><span class="gh-dim grow">{METHODS[m().auto!.method].does}, by {m().auto!.by}</span><button class="btn btn-sm" disabled={Boolean(busy())} onClick={() => void run("auto", { do: "auto-merge", head: v().headOid, base: v().base })}>Turn off</button></div>}>
                                     <div class="gh-split">
-                                        <Show when={!ready() && m().canAuto} fallback={<button class="btn grow" classList={{ "btn-primary": !failing() }} disabled={!ready() || Boolean(busy())} onClick={() => ask()}>{m().queue ? "Merge when ready" : METHODS[how()].does}</button>}>
-                                            <button class="btn grow" classList={{ "btn-primary": !failing() }} disabled={Boolean(busy())} onClick={() => void run("auto", { do: "auto-merge", method: how(), head: v().headOid, base: v().base }, "Merges once it's ready")}><Show when={busy()}><Spinner size={12} /></Show>Merge when ready</button>
+                                        <Show when={!ready() && m().canAuto} fallback={<button class="btn grow" classList={{ "btn-primary": !held() }} disabled={!ready() || Boolean(busy())} onClick={() => ask()}>{m().queue ? "Merge when ready" : METHODS[how()].does}</button>}>
+                                            <button class="btn grow" classList={{ "btn-primary": !held() }} disabled={Boolean(busy())} onClick={() => void run("auto", { do: "auto-merge", method: how(), head: v().headOid, base: v().base }, "Merges once it's ready")}><Show when={busy()}><Spinner size={12} /></Show>Merge when ready</button>
                                         </Show>
-                                        <Drop label="How to merge" class={`btn ${failing() ? "" : "btn-primary "}gh-split-more`} trigger={<Caret />} width={250}>
+                                        <Drop label="How to merge" class={`btn ${held() ? "" : "btn-primary "}gh-split-more`} trigger={<Caret />} width={250}>
                                             {(close) => (
                                                 <>
                                                     <Show when={!m().queue}><div class="menu-label">How to merge</div><For each={about().methods}>{(x) => <button class="menu-item" role="menuitemradio" aria-checked={how() === x} onClick={() => (setMethod(x), close())}><span class="menu-check"><Show when={how() === x}><Check size={14} /></Show></span><span class="menu-item-name">{METHODS[x].name}</span></button>}</For></Show>

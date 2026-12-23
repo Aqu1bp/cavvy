@@ -240,7 +240,7 @@ function ended(p: Place, number: number, kind: "pr" | "issue") {
  * One thing done on GitHub. `show`: how it looks at once. Read again after it, whichever way it went; a failure is said
  * and thrown, for what asked to keep what was typed.
  */
-export async function act(p: Place, number: number, action: GhAction, o: { issue?: boolean; show?: (d: any) => void; quiet?: boolean; /** Nothing on the page depends on it but what `show` changed. */ still?: boolean } = {}): Promise<GhActed> {
+export async function act(p: Place, number: number, action: GhAction, o: { issue?: boolean; show?: (d: any) => void; quiet?: boolean; /** Nothing on the page depends on it but what `show` changed. */ still?: boolean; /** How long GitHub goes on saying the old: it's read again after that (ms). */ settles?: number } = {}): Promise<GhActed> {
     const e: Entry<any> = o.issue ? issueEntry(p, number) : pullEntry(p, number);
     if (o.show) e.set(o.show);
     if (action.do === "viewed") (marks++, marking++);
@@ -251,7 +251,8 @@ export async function act(p: Place, number: number, action: GhAction, o: { issue
         if (o.still) return done;
         // Read before this landed, or while it did: GitHub's answer from after it counts.
         e.set(() => undefined);
-        void e.load();
+        if (o.settles) setTimeout(() => (e.set(() => undefined), void e.load()), o.settles);
+        else void e.load();
         return done;
     } catch (error) {
         e.set(() => undefined);

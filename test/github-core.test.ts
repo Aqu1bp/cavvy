@@ -231,6 +231,13 @@ describe("one pull request", () => {
         expect(s({ mergeable: "UNKNOWN", mergeStateStatus: "UNKNOWN" })).toBe("checking");
         expect(s({ isDraft: true, mergeable: "CONFLICTING" })).toBe("draft");
         expect(mergeOf({ mergeStateStatus: "BLOCKED", viewerCanMergeAsAdmin: true, viewerCanEnableAutoMerge: true }, about)).toMatchObject({ admin: true, canAuto: true });
+        // Required checks nothing has reported aren't among its checks: they're named, unless the list wasn't read whole.
+        const waits = (told: any[], more = false, state = "BLOCKED") => mergeOf({ mergeStateStatus: state, baseRef: { refUpdateRule: { requiredStatusCheckContexts: ["build", "lint"] } }, runs: { nodes: [{ commit: { statusCheckRollup: told.length ? { contexts: { pageInfo: { hasNextPage: more }, nodes: told } } : null } }] } }, about).missing;
+        expect(waits([])).toEqual(["build", "lint"]);
+        expect(waits([{ name: "build" }])).toEqual(["lint"]);
+        expect(waits([{ name: "build" }, { context: "lint" }])).toBeUndefined();
+        expect(waits([{ name: "build" }], true)).toBeUndefined();
+        expect(waits([], false, "CLEAN")).toBeUndefined();
         expect(mergeOf({ viewerCanEnableAutoMerge: true }, { autoMerge: false } as GhRepo).canAuto).toBeUndefined();
     });
     test("the conversation: merging isn't also closing, a review being written and an empty one are left out", () => {

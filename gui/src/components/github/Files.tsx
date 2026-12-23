@@ -266,7 +266,15 @@ export function FinishReview(p: { place: Place; pull: GhPull }) {
             }
             const { comments, body: all } = parts();
             const [sent, words] = [drafts(), body()];
-            await act(p.place, p.pull.number, { do: "review", verdict: said, body: all, head, comments }, { quiet: true });
+            // Answered: no longer waited for. GitHub says they still are for up to a second.
+            const show = (d: GhPull) => {
+                const me = d.about.me;
+                const r = d.reviewers.find((x) => x.login.toLowerCase() === me.toLowerCase());
+                const state = said === "approve" ? "approved" : said === "changes" ? "changes" : (r?.state ?? "commented");
+                if (r) (delete r.asked, (r.state = state));
+                else if (!d.mine) d.reviewers.push({ login: me, state });
+            };
+            await act(p.place, p.pull.number, { do: "review", verdict: said, body: all, head, comments }, { quiet: true, show, settles: 1500 });
             clearReview(p.place, of, sent, words);
             setVerdict("comment");
             close();

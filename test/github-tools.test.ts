@@ -190,7 +190,7 @@ describe("merging", () => {
         const shown: any = await MergePullRequestTool.preview!(input, ctx());
         expect(shown.summary).toBe("example/project#7 into main");
         expect(shown.body).toContain("retry at aaaaaaa");
-        expect(shown.body).toContain("Merge with squash, then delete retry");
+        expect(shown.body).toContain("Squash and merge, then delete retry");
         expect(shown.body).toContain("1 failed");
         const r = await run(MergePullRequestTool, input);
         expect(String(r.content)).toStartWith("Merged example/project#7 into main (squash).");

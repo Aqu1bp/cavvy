@@ -76,6 +76,7 @@ async function preview(ctx: ToolContext, input: Ref, body: string | ((p: GhPull)
     }
 }
 
+const HOW: Record<GhMergeMethod, string> = { squash: "Squash and merge", merge: "Merge with a merge commit", rebase: "Rebase and merge" };
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 const quote = (s: string, n = 2000) => clip(s.trim(), n).split("\n").map((l) => `  ${l}`).join("\n");
 
@@ -86,7 +87,7 @@ export function describePull(p: GhPull): string {
     const open = p.threads.filter((t) => !t.resolved);
     const out = [
         `#${p.number} ${p.title} (${p.state})\n${p.url}\n${p.head} into ${p.base}, by ${p.author.login}, +${p.added} -${p.removed} in ${p.files} files, head ${p.headOid.slice(0, 7)}`,
-        `Merge: ${p.merge.status}${p.merge.status === "ready" && p.checks?.failed ? ", though checks failed" : ""}${p.merge.auto ? `, auto-merge on (${p.merge.auto.method})` : ""}`,
+        `Merge: ${p.merge.status}${p.merge.status === "ready" && p.checks?.failed ? ", though checks failed" : ""}${p.merge.missing ? `, waiting for required checks nothing has reported: ${p.merge.missing.join(", ")}` : ""}${p.merge.auto ? `, auto-merge on (${p.merge.auto.method})` : ""}`,
         checks.length ? `Checks: ${p.checks?.passed ?? 0} passed, ${p.checks?.failed ?? 0} failed, ${p.checks?.pending ?? 0} pending${p.moreChecks ? ` (${p.moreChecks} of them not listed: gh pr checks ${p.number})` : ""}${failed.map((c) => `\n  failed: ${c.group} / ${c.name}${c.required ? " (required)" : ""}${c.job ? `, log: gh run view --job ${c.job} --log-failed` : c.url ? `, ${c.url}` : ""}`).join("")}` : "Checks: none",
     ];
     if (p.reviewers.length) out.push(`Reviewers: ${p.reviewers.map((r) => `${r.login} (${r.asked ? "asked" : r.state === "changes" ? "changes requested" : r.state})`).join(", ")}`);
@@ -279,7 +280,7 @@ export const MergePullRequestTool: Tool<MergeInput> = {
             const c = p.checks;
             return {
                 summary: `${gh.repo}#${number} into ${p.base}`,
-                body: [`${p.title}\n${p.head} at ${p.headOid.slice(0, 7)}, +${p.added} -${p.removed}`, `${i.when_ready ? "Once it's ready, merge" : "Merge"} with ${i.method ?? p.about.method}${i.delete_branch ? `, then delete ${p.head}` : ""}`, c ? `Checks: ${c.passed} passed, ${c.failed} failed, ${c.pending} pending` : ""].filter(Boolean).join("\n"),
+                body: [`${p.title}\n${p.head} at ${p.headOid.slice(0, 7)}, +${p.added} -${p.removed}`, `${i.when_ready ? "Once it's ready: " : ""}${HOW[i.method ?? p.about.method]}${i.delete_branch ? `, then delete ${p.head}` : ""}`, c ? `Checks: ${c.passed} passed, ${c.failed} failed, ${c.pending} pending` : ""].filter(Boolean).join("\n"),
             };
         } catch {
             // Asked about without its commit: a yes to this prompt merges nothing (run).

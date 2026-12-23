@@ -224,8 +224,12 @@ export function mergeOf(v: any, about: GhRepo): GhMergeState {
     const s = v.mergeStateStatus;
     const status: GhMergeState["status"] = v.isInMergeQueue ? "queued" : v.isDraft ? "draft" : v.mergeable === "CONFLICTING" || s === "DIRTY" ? "conflicts" : v.mergeable === "UNKNOWN" || s === "UNKNOWN" ? "checking" : s === "BEHIND" ? "behind" : s === "BLOCKED" ? "blocked" : "ready";
     const auto = v.autoMergeRequest;
+    const contexts = nodes(v.runs)[0]?.commit?.statusCheckRollup?.contexts;
+    const told = new Set(nodes(contexts).map((c) => c.name ?? c.context));
+    // Past the first hundred, one that isn't among them may only not have been read.
+    const missing = status === "blocked" && !contexts?.pageInfo?.hasNextPage ? ((v.baseRef?.refUpdateRule?.requiredStatusCheckContexts ?? []) as string[]).filter((c) => !told.has(c)).map((c) => text(c, 200)) : [];
     return {
-        status, ...(v.viewerCanMergeAsAdmin && status === "blocked" ? { admin: true as const } : {}), ...(v.isMergeQueueEnabled ? { queue: true as const } : {}), ...(v.viewerCanUpdateBranch ? { canUpdate: true as const } : {}),
+        status, ...(missing.length ? { missing } : {}), ...(v.viewerCanMergeAsAdmin && status === "blocked" ? { admin: true as const } : {}), ...(v.isMergeQueueEnabled ? { queue: true as const } : {}), ...(v.viewerCanUpdateBranch ? { canUpdate: true as const } : {}),
         ...(auto ? { auto: { by: actor(auto.enabledBy).login, method: METHOD[auto.mergeMethod] ?? "merge" } } : {}), ...(v.viewerCanEnableAutoMerge && about.autoMerge ? { canAuto: true as const } : {}),
     };
 }
@@ -245,7 +249,7 @@ const OPEN_QUERY = `query($owner:String!,$name:String!){repository(owner:$owner,
 const PULL_QUERY = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){${REPO}
  pullRequest(number:$number){${ROW} id url body createdAt mergedAt closedAt mergedBy{${ACTOR}} headRefOid baseRefOid viewerDidAuthor viewerCanUpdate
   mergeStateStatus isInMergeQueue isMergeQueueEnabled viewerCanEnableAutoMerge viewerCanMergeAsAdmin viewerCanUpdateBranch
-  auto:autoMergeRequest{mergeMethod enabledBy{${ACTOR}}}
+  auto:autoMergeRequest{mergeMethod enabledBy{${ACTOR}}} baseRef{refUpdateRule{requiredStatusCheckContexts}}
   assignees(first:20){nodes{${ACTOR}}}
   reviewRequests(first:40){nodes{requestedReviewer{__typename ... on User{login} ... on Bot{login} ... on Mannequin{login} ... on Team{name slug}}}}
   latestReviews(first:60){nodes{state submittedAt author{${ACTOR}}}} latestOpinionatedReviews(first:60){nodes{state submittedAt author{${ACTOR}}}}
