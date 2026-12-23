@@ -140,3 +140,15 @@ test("a tool with no words of its own is said by its name in words, never as the
     expect(toolLabel(call({ name: "Read", title: "Read(a.ts)" }))).toEqual({ verb: "Read", arg: "a.ts" });
     expect(runningVerb(call({ name: "Grep", status: "queued" }))).toBe("Then search");
 });
+
+test("a Mac app's calls say what was done, in which app", () => {
+    const act = (input: Record<string, unknown>, output?: string) => toolLabel(call({ name: "ComputerAct", input, output }));
+    expect(act({ app: "Notes", action: "click", ref: "e1" }, 'Clicked button "Save" [e1]\n\nNotes, window "x"')).toEqual({ verb: "Click", arg: 'button "Save" in Notes' });
+    expect(act({ app: "Notes", action: "type", ref: "e2", text: "hi", submit: true }, 'Typed "hi" into text field "Title" and pressed Return [e2]')).toEqual({ verb: "Type into", arg: 'text field "Title" in Notes' });
+    expect(act({ app: "com.apple.Notes", action: "menu", menu: "File > Save" })).toEqual({ verb: "Choose", arg: "File > Save in Notes" });
+    expect(act({ app: "Notes", action: "press", key: "cmd+s" })).toEqual({ verb: "Press", arg: "cmd+s in Notes" });
+    expect(act({ app: "Notes", action: "select", ref: "e4", text: "Large" })).toEqual({ verb: "Select", arg: "Large in Notes" });
+    expect(act({ app: "Notes", action: "open" })).toEqual({ verb: "Open", arg: "Notes" });
+    expect(toolLabel(call({ name: "mcp__cavvy__computer_snapshot", input: { app: "com.apple.TextEdit" } }))).toEqual({ verb: "Read", arg: "TextEdit" });
+    expect(toolLabel(call({ name: "ComputerSnapshot", input: {} }))).toEqual({ verb: "Read", arg: "open apps" });
+});

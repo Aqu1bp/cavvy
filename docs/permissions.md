@@ -91,3 +91,5 @@ In Auto mode the reviewer is told what you said yes to earlier in the session, a
   }
 }
 ```
+
+Rules for the apps on your Mac (`Computer(Notes)`) are in [Computer use](computer-use.md#permissions).

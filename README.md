@@ -86,6 +86,7 @@ In the terminal app, `/login` adds an API key (or `/login claude-code`, `/login 
 | [Browser](docs/browser.md) | The browser tools and the Browser pane |
 | [Themes](docs/themes.md) | Colours and animated scenes for the window, made by agents |
 | [Simulator](docs/simulator.md) | iOS simulators the agent drives, and the Simulator pane |
+| [Computer use](docs/computer-use.md) | Agents using the apps on your Mac, in the background |
 | [Sub-agents on other models](docs/sub-agents.md) | Delegating a task to another provider's model |
 | [Other sessions](docs/other-sessions.md) | The agent listing, reading, messaging and starting your other sessions |
 | [Suggested tasks](docs/suggested-tasks.md) | Cards an agent raises for unrelated problems it comes across, to start as new sessions |
