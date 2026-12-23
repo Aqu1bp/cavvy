@@ -14,11 +14,11 @@ import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../
 import { setPrefs } from "../../../gui/src/state/prefs";
 import { comparePicks, rewindTarget, setComparePicks, setReview, setRewindOpen } from "../../../gui/src/state/ui";
 import { act } from "./act";
-import { attach, attachedText, boxFor, complete, detach, forgetCommands, history, pasted, pastedBack, setGoing, stash, submit, typed, unstash } from "./composer";
+import { attach, attachedText, boxFor, complete, detach, forgetCommands, going, history, pasted, pastedBack, setGoing, stash, submit, typed, unstash } from "./composer";
 import { sendToSeveral } from "./compare";
 import { fetched, setOpen } from "./folds";
 import { bulkPlan } from "../../../gui/src/lib/rail-select";
-import { addMachine, askAgain, forgets, heard, machineList, machineOfKey, onWake, removeMachine, renameMachine } from "./hub";
+import { addMachine, askAgain, forgets, heard, machineList, machineOfKey, onWake, overviewOf, removeMachine, renameMachine } from "./hub";
 import { sendAnswer } from "./outside";
 import { copyText, openExternal } from "./platform";
 import { ask } from "./shims";
@@ -50,6 +50,17 @@ function renew(on: string | undefined) {
 
 /** Counts where the app went: a machine asked about for a new session, and left meanwhile, isn't gone to. */
 let homing = 0;
+/** The one of those that was a machine picked by hand. */
+let pickedAt = 0;
+/** Where the last new session was started, or was last asked for. */
+const LAST = "phone.on";
+/** A new session goes to machine `key`, in the folder it was last in there, unless it's sent elsewhere meanwhile (`mine`). */
+async function goTo(key: string, mine: number, cwd?: string) {
+    renew(key);
+    const link = await linkFor(key);
+    const list = await link.call("projects.recent", {});
+    if (mine === homing) batch(() => (homeOnLink(key, cwd ?? lastProject(key) ?? list[0]?.path ?? "", link), setGoing(undefined)));
+}
 
 /** Its session's window view, opened if it isn't: a row's Allow, say. */
 const opened = async (id: string) => handleFor(id) ?? (await openBeside(id));
@@ -179,6 +190,7 @@ act({
         const r = await (comparePicks()?.length ? sendToSeveral(p.text, p.draft) : submit(undefined, p));
         // The next one starts there too, not in the worktree this one got; unless another folder was picked meanwhile.
         if (r.how === "sent" && on && cwd && lastProject(on) === had) localStorage.setItem(`phone.project.${on}`, cwd);
+        if (r.how === "sent" && on) localStorage.setItem(LAST, on);
         return r;
     },
     attach: (p) => attach(p.id, p as never),
@@ -232,16 +244,42 @@ act({
     "suggest.open": (p) => openIt(p.id, p.task),
 
     // ---- a new session
-    /** `keep`: the machine a new session was already asked for on (/new in one) stays. */
+    /**
+     * Its screen is up: on machine `on` (the one the list shows alone), else the last one used, else the first in the
+     * list. That one is named at once and waited for while it connects: the first to answer isn't where the work was
+     * meant to go. With it away, the first that's there, unless something is written: that was for this one.
+     * `keep`: where the core already put it (/new in a session) stays. Whether it's somewhere.
+     */
+    async "start.on"(p) {
+        const mine = ++homing, until = Date.now() + 12_000;
+        const settled = () => machineOfKey(homeOn()) && app.homeCwd;
+        if (p.keep && settled()) return setGoing(undefined), renew(homeOn()), { on: true };
+        const wanted = [p.on, localStorage.getItem(LAST)].find((k) => k && machineOfKey(k)) as string | undefined;
+        while (mine === homing) {
+            const key = machineOfKey(wanted)?.key ?? machineList()[0]?.key;
+            if (key !== undefined && homeOn() === key && settled()) return setGoing(undefined), renew(key), { on: true };
+            if (going() !== key) setGoing(key);
+            const how = key === undefined ? undefined : overviewOf(key);
+            const other = machineList().find((m) => m.key !== key && overviewOf(m.key) === "connected")?.key;
+            const waits = how === undefined || how === "connecting" || how === "connected";
+            const b = boxFor(undefined).draft;
+            const to = how === "connected" ? key : (waits && Date.now() < until) || b.text().trim() || b.attachments().length ? undefined : other;
+            if (to !== undefined) await (setGoing(to), goTo(to, mine)).catch(() => undefined);
+            if (mine === homing && going() !== undefined) await new Promise((r) => setTimeout(r, 200));
+            else if (mine === homing) return { on: true };
+        }
+        return { on: homing === pickedAt };
+    },
+    /** Its screen is gone before it was somewhere: nothing waits any more. */
+    "start.leave": () => void homing++,
     async homeOn(p) {
-        const mine = ++homing;
-        renew(p.keep && homeOn() !== undefined ? homeOn() : p.machine);
-        if (machineOfKey(homeOn()) && app.homeCwd && (p.keep || homeOn() === p.machine)) return void setGoing(undefined);
+        const mine = (pickedAt = ++homing);
+        localStorage.setItem(LAST, p.machine);
+        renew(p.machine);
+        if (homeOn() === p.machine && machineOfKey(p.machine) && app.homeCwd) return void setGoing(undefined);
         setGoing(p.machine);
         try {
-            const link = await linkFor(p.machine);
-            const list = await link.call("projects.recent", {});
-            if (mine === homing) batch(() => (homeOnLink(p.machine, p.cwd ?? lastProject(p.machine) ?? list[0]?.path ?? "", link), setGoing(undefined)));
+            await goTo(p.machine, mine, p.cwd);
         } finally {
             // It didn't answer: back on the one before it. With none, it stays the one asked for, with what's written.
             if (mine === homing && homeOn() !== undefined) setGoing(undefined);

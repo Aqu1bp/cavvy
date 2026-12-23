@@ -191,6 +191,19 @@ describe("the core on its own", () => {
         expect(had).not.toBe("home@Mac");
     });
 
+    test("a new session is for the machine it was meant for, and one picked meanwhile wins", async () => {
+        const over = (id: number) => done.has(id);
+        void call("start.on", { on: "Gone" });
+        const first = calls;
+        await settle();
+        // None is there yet, so it's nowhere: it waits, and a pick ends that.
+        expect(over(first)).toBe(false);
+        void call("homeOn", { machine: "Box" });
+        await settle();
+        expect(views.get("v3").draft).toBe("home@Box");
+        expect(kept.get("phone.on")).toBe("Box");
+    });
+
     test("reads UTF-8 as a browser does", () => {
         const samples = [[0x68, 0x69], [0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x98, 0x80], [0xef, 0xbb, 0xbf, 0x41], [0xc0, 0x80], [0xe0, 0x80, 0x80], [0xed, 0xa0, 0x80], [0xf4, 0x90, 0x80, 0x80], [0xe2, 0x82], [0xf0, 0x9f, 0x41], [0xff, 0x41, 0x80]];
         expect(runInContext("String(TextDecoder)", ctx)).not.toContain("native code");

@@ -13,8 +13,6 @@ struct Composer: View {
     @FocusState.Binding var typing: Bool
     var open = false
     var sent: (() -> Void)?
-    /// Whether there's text in it.
-    var written: Binding<Bool> = .constant(false)
     @Environment(\.p) private var p
     @State private var text = ""
     @State private var spot: TextSelection?
@@ -67,7 +65,6 @@ struct Composer: View {
         // Never .interactive(), here or on anything else a menu opens over: that glass takes the menu's touches.
         .pane(27)
         .animation(.smooth(duration: 0.28), value: full).animation(.smooth(duration: 0.22), value: picks.count).animation(.smooth(duration: 0.22), value: box.attachments)
-        .onChange(of: text.isEmpty, initial: true) { written.wrappedValue = !text.isEmpty }
         .photosPicker(isPresented: $choosing, selection: $photos, maxSelectionCount: 8, matching: .images)
         .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true) { r in let to = box.draft.str; Task { for u in (try? r.get()) ?? [] { attach(await Picked.file(u), u.lastPathComponent, to) } } }
         .fullScreenCover(isPresented: $camera) { Camera { im in let to = box.draft.str; Task { attach(await Picked.taken(im), "that picture", to) } }.ignoresSafeArea() }
