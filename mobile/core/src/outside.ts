@@ -6,13 +6,13 @@ import type { Interaction } from "../../../src/server/protocol";
 function linesOn(text: string, wide: number): number {
     const width = (w: string) => [...w].reduce((n, c) => n + (c.codePointAt(0)! > 0x2e7f ? 2 : 1), 0);
     return text.split("\n").reduce((n, line) => {
-        // Where on the line it is; none of it is taken yet below 0.
-        let at = -1;
+        let at = 0;
         n++;
-        for (const w of line.replaceAll("\t", "    ").split(" ").map(width)) {
-            if (at >= 0 && at + 1 + w > wide) n++, (at = -1);
-            at += 1 + w;
-            for (; at > wide; at -= wide) n++;
+        // Spaces take their room, at the end of a line too.
+        for (const part of line.replaceAll("\t", "    ").match(/ +|[^ ]+/g) ?? []) {
+            const w = width(part);
+            if (at && part[0] !== " " && at + w > wide) n++, (at = 0);
+            for (at += w; at > wide; at -= wide) n++;
         }
         return n;
     }, 0);
@@ -53,5 +53,5 @@ export async function sendAnswer(open: () => Promise<unknown>, send: () => Promi
         p.then(done, failed).finally(() => clearTimeout(t));
     });
     if (!(await within(open().then(() => true, () => false), false)) || Date.now() >= until) return "no";
-    return within(send().then(() => "yes" as const, (e: { code?: string; message?: string }) => (e?.code === "expired" ? "gone" : e?.message === "Not connected" ? "no" : "unsure")), "unsure");
+    return within(send().then(() => "yes" as const, (e: { code?: string; message?: string }) => (e?.code === "expired" ? "gone" : e?.code !== "disconnected" || e.message === "Not connected" ? "no" : "unsure")), "unsure");
 }

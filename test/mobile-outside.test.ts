@@ -12,6 +12,8 @@ test("a command that's written out whole can be allowed there", () => {
     // Too long for the room, or with something in it that doesn't show.
     expect(ask({ command: "x ".repeat(400) }, { command: "x ".repeat(400) }).it).toBeUndefined();
     expect(ask({ command: "ls \u202e; rm -r x" }, { command: "ls ; rm -r x" }).it).toBeUndefined();
+    const spaced = `echo x\n${" ".repeat(38 * 7)}x`;
+    expect(ask({ command: spaced }, { command: spaced }).it).toBeUndefined();
     // Dangerous, or with more to say than the command.
     expect(ask({ command: "ls" }, { code: "ls", danger: "Looks destructive." }).it).toBeUndefined();
     expect(ask({ command: "ls" }, { code: "ls", lines: ["It gets `$TOKEN` in its environment."] }).it).toBeUndefined();
@@ -50,6 +52,7 @@ test("an answer from outside: what came of it, and nothing sent once it was give
     expect(await sendAnswer(now, fails({ code: "expired" }), soon())).toBe("gone");
     expect(await sendAnswer(now, fails({ code: "disconnected", message: "Not connected" }), soon())).toBe("no");
     expect(await sendAnswer(now, fails({ code: "disconnected", message: "Connection lost" }), soon())).toBe("unsure");
+    expect(await sendAnswer(now, fails({ code: "busy" }), soon())).toBe("no");
     expect(await sendAnswer(now, never, soon(), 20)).toBe("unsure");
     expect(await sendAnswer(fails({}), now, soon())).toBe("no");
     // Opened only after it was given up: it isn't sent then.

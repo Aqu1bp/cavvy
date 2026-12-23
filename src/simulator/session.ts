@@ -480,6 +480,8 @@ export class SimulatorSession {
     private paneText?: Promise<void>;
     /** Taps from a phone being made, the last of them. */
     private tapping?: Promise<void>;
+    /** How many windows stopped watching so far. */
+    private left = 0;
     /** Where the person's finger is down, and the keys they hold: let go when their window goes. */
     private finger?: { x: number; y: number };
     private keysHeld = new Set<number>();
@@ -619,6 +621,7 @@ export class SimulatorSession {
     }
 
     unwatch(key: object) {
+        this.left++;
         this.feed.remove(key);
         this.sides.delete(key);
         this.videos.delete(key);
@@ -633,10 +636,7 @@ export class SimulatorSession {
 
     /** Lifts a finger and releases keys the person left down (their window closed mid-touch). */
     private letGo() {
-        if (this.watched) return;
-        // What waits for a tap to end comes after this: looked at again then.
-        if (this.tapping) void this.tapping.then(() => this.letGo());
-        if (!this.finger && !this.keysHeld.size) return;
+        if (this.watched || (!this.finger && !this.keysHeld.size)) return;
         const helper = this.udid ? attached.get(this.udid)?.helper : undefined;
         if (helper?.running) {
             if (this.finger) helper.send({ op: "touch", phase: "up", ...this.finger });
@@ -700,7 +700,12 @@ export class SimulatorSession {
                     await done;
                     break;
                 }
-                if (this.tapping) await this.tapping;
+                if (this.tapping) {
+                    const { left, udid } = this;
+                    await this.tapping;
+                    // Nobody would lift it, or not there.
+                    if (left !== this.left || udid !== this.udid) break;
+                }
                 this.finger = input.phase === "up" ? undefined : { x: input.x, y: input.y };
                 // A move goes unanswered so the next follows at once; a touch going down or up is waited for, in order.
                 if (input.phase === "move") helper.send({ op: "touch", phase: "move", x: input.x, y: input.y });

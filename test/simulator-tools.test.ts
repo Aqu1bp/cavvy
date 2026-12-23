@@ -438,8 +438,7 @@ for await (const line of console) {
         await Bun.sleep(5);
         s.unwatch(key);
         await both;
-        await Bun.sleep(150);
-        expect(sent("touch")).toEqual(["down", "up", "down", "up"]);
+        expect(sent("touch")).toEqual(["down", "up"]);
         s.dispose();
     });
 

@@ -29,8 +29,8 @@ import UserNotifications
         let on = Store.shared.machines.count > 1 ? r.on.string : nil
         c.subtitle = on ?? ""
         if let session {
-            c.userInfo = ["session": session]; c.threadIdentifier = session; remember(session)
-            if !answered { turn[session, default: 0] += 1 }
+            c.userInfo = ["session": session]; c.threadIdentifier = session
+            if !answered { remember(session); turn[session, default: 0] += 1 }
             if r.status.str == "needs", !answered { return await asks(session, c) }
         }
         try? await UNUserNotificationCenter.current().add(.init(identifier: answered ? id : session ?? id, content: c, trigger: nil))
@@ -78,7 +78,7 @@ import UserNotifications
             if how != "yes", how != "gone" { try? await Task.sleep(for: .seconds(0.5)) }
         }
         let title = st.row(session).title.str
-        if how == "gone", !sent { await say(id: session + ".answer", title: title, body: "Already answered", session: session, answered: true) }
+        if how == "gone", !sent { await say(id: session + ".answer", title: title, body: "No longer waiting for your answer", session: session, answered: true) }
         else if how != "yes", how != "gone" { await say(id: session + ".answer", title: title, body: sent ? "Your answer may not have reached it. Open Cavvy to check." : "Your answer didn't reach it. Open Cavvy to answer.", session: session, answered: true) }
         try? await Task.sleep(for: .seconds(1.5))
     }
