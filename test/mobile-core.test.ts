@@ -188,6 +188,10 @@ test("what a link stands for is its own text's", async () => {
     const quoted = (url: string) => JSON.stringify(markdown(`[Guide][docs]\n\n> [docs]: ${url}`));
     expect(quoted("https://three.example.com")).toContain("three.example.com");
     expect(quoted("https://four.example.com")).toContain("four.example.com");
+    // Several in a row, the address on the next line.
+    const row = (url: string) => JSON.stringify(markdown(`[Guide][docs]\n\n[a]: https://a.example\n[docs]:\n  ${url}`));
+    expect(row("https://five.example.com")).toContain("five.example.com");
+    expect(row("https://six.example.com")).toContain("six.example.com");
 });
 
 test("a coloured line is said as lengths and kinds", async () => {

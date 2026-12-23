@@ -79,11 +79,9 @@ struct AsideScreen: View {
     @Environment(\.p) private var p
     @Environment(\.nav) private var nav
     @State private var talk: Talk?
-    /// Kept while the app runs: there's no chat yet to have it as its draft.
-    @State private var text: String
-    @State private var asking = false
     @FocusState private var typing: Bool
-    init(id: String) { self.id = id; _text = State(initialValue: Store.shared.asideText[id] ?? "") }
+    private var asking: Bool { store.asideAsked.contains(id) }
+    private var text: String { store.asideText[id] ?? "" }
     var body: some View {
         Watch(name: "aside", params: ["id": id]) { v in
             ZStack {
@@ -98,8 +96,8 @@ struct AsideScreen: View {
                         .safeAreaBar(edge: .bottom) { VStack(spacing: 10) { ToastView(); first }.padding(.horizontal, 12).padding(.bottom, 6) }
                 }
             }
-            .onChange(of: text) { _, t in store.asideText[id] = t.isEmpty ? nil : t }
-            .onChange(of: v.id.string, initial: true) { _, n in if let n { if talk?.id != n { talk = Talk(n) }; asking = false; kept(n) } else { talk = nil } }
+            .onChange(of: v.id.string, initial: true) { _, n in if let n { if talk?.id != n { talk = Talk(n) }; kept(n) } else { talk = nil } }
+            .onChange(of: asking) { if let talk { kept(talk.id) } }
             .toolbar {
                 ToolbarItem(placement: .principal) { Text("Side chat").font(.ui(17, .semibold)).foregroundStyle(p.fg) }
                 if v.id.exists { ToolbarItem(placement: .topBarTrailing) { Menu {
@@ -111,15 +109,11 @@ struct AsideScreen: View {
     }
     private var first: some View {
         HStack(alignment: .bottom, spacing: 6) {
-            TextField("Ask anything", text: $text, axis: .vertical).font(.ui(17)).foregroundStyle(p.fg).tint(p.accent).lineLimit(1...8).focused($typing).padding(.leading, 18).padding(.vertical, 13)
-            Button(action: ask) { Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)).foregroundStyle(p.inkFg).frame(width: 36, height: 36).background(p.ink, in: .circle) }.buttonStyle(.plain).disabled(empty || asking).opacity(empty ? 0.35 : 1).padding(6).accessibilityLabel("Send")
+            TextField("Ask anything", text: .init(get: { text }, set: { store.asideText[id] = $0.isEmpty ? nil : $0 }), axis: .vertical).disabled(asking).font(.ui(17)).foregroundStyle(p.fg).tint(p.accent).lineLimit(1...8).focused($typing).padding(.leading, 18).padding(.vertical, 13)
+            Button { store.askAside(id) } label: { Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)).foregroundStyle(p.inkFg).frame(width: 36, height: 36).background(p.ink, in: .circle) }.buttonStyle(.plain).disabled(empty || asking).opacity(empty ? 0.35 : 1).padding(6).accessibilityLabel("Send")
         }.glassEffect(.regular, in: .rect(cornerRadius: 26, style: .continuous))
     }
     /// Written while it opened, or not sent: in its own box now.
-    private func kept(_ n: String) { if !text.isEmpty { store.tell("giveBack", ["id": n, "text": text]); text = "" } }
+    private func kept(_ n: String) { if !asking, !text.isEmpty { store.tell("giveBack", ["id": n, "text": text]); store.asideText[id] = nil } }
     private var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    private func ask() {
-        let q = text; asking = true; text = ""
-        Task { if !(await store.run("aside.ask", ["id": id, "text": q]).bool) { asking = false; let back = [q, store.asideText[id] ?? ""].filter { !$0.isEmpty }.joined(separator: "\n"); text = back; if let talk { kept(talk.id) } else { store.asideText[id] = back } } }
-    }
 }

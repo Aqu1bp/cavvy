@@ -35,6 +35,8 @@ struct Composer: View {
     private var busy: Bool { v.busy.bool }
     private var carded: Bool { box.answering.exists }
     private var ready: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !box.attachments.list.isEmpty || !box.comments.list.isEmpty || (carded && !box.picked.list.isEmpty) }
+    /// A new one with no machine yet: it can be written, not sent or given files.
+    private var nowhere: Bool { id == nil && !v.on.exists }
     private var hint: String { box.placeholder.string ?? (id == nil ? "Describe the work" : "Reply") }
 
     var body: some View {
@@ -180,7 +182,7 @@ struct Composer: View {
                     Button("Earlier messages", systemImage: "clock.arrow.circlepath") { store.sheet("history", at) }
                 }
             }
-        } label: { Image(systemName: "plus").font(.system(size: 18, weight: .medium)).foregroundStyle(p.fg2).frame(width: 42, height: 42).contentShape(.circle) }.accessibilityLabel("Add")
+        } label: { Image(systemName: "plus").font(.system(size: 18, weight: .medium)).foregroundStyle(p.fg2).frame(width: 42, height: 42).contentShape(.circle) }.disabled(nowhere).accessibilityLabel("Add")
     }
     private var modes: some View {
         let m = v.mode
@@ -188,13 +190,13 @@ struct Composer: View {
             label: { Text(m.name.str).foregroundStyle(m.id.str == "bypassPermissions" ? p.danger : m.id.str == "plan" ? p.accentText : p.fg2).chip() }.accessibilityLabel("Permission mode, \(m.name.str)")
     }
     private func submit(_ opposite: Bool = false) {
-        let t = text
+        let t = text, from = store.writingOn
         Task {
             let r = await store.run("submit", says(t).merging(["opposite": opposite]) { a, _ in a })
             // Gone elsewhere while it was being made: it's in the list.
-            if r.home.bool { store.home() } else if let made = r.id.string, id == nil, store.nav.path.last == .new { store.show(made) }
+            if r.home.bool { store.home() } else if let made = r.id.string, id == nil, store.writingOn == from, store.nav.path.last == .new { store.show(made) }
         }
-        if box.blocked.string == nil { sent?() }
+        if !carded, box.blocked.string == nil { sent?() }
         if id != nil { typing = false }
     }
     @ViewBuilder private var send: some View {
@@ -205,7 +207,7 @@ struct Composer: View {
         } else if v.stops.bool, !ready {
             Button { store.act("interrupt", at) } label: { RoundedRectangle(cornerRadius: 3.5).fill(p.fg).frame(width: 13, height: 13).frame(width: 40, height: 40).background(p.fill, in: .circle) }.accessibilityLabel("Stop").sensoryFeedback(.impact, trigger: busy)
         } else {
-            Button { submit() } label: { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).foregroundStyle(ready ? p.inkFg : p.fg3).frame(width: 40, height: 40).background(ready ? p.ink : p.fill, in: .circle) }.disabled(!ready).accessibilityLabel(box.answering.send.string ?? "Send")
+            Button { submit() } label: { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).foregroundStyle(ready && !nowhere ? p.inkFg : p.fg3).frame(width: 40, height: 40).background(ready && !nowhere ? p.ink : p.fill, in: .circle) }.disabled(!ready || nowhere).accessibilityLabel(box.answering.send.string ?? "Send")
         }
     }
 }

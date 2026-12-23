@@ -1,7 +1,7 @@
 // Markdown as blocks and runs for Swift to draw: the window's lexer (marked) and its rules for text still arriving
 // (settle), safe links, and paths that are files (gui/src/lib/markdown.ts). A finished block is worked out once.
 
-import { Marked, type Token, type Tokens } from "marked";
+import { Marked, type Token, type Tokens, type TokensList } from "marked";
 import { numericColumn, openFence, parsePathRef, settle, type PathLookup } from "../../../gui/src/lib/markdown";
 
 /** Text with its marks: bold, italic, struck, code; a link's address, or a file's path and line. */
@@ -164,21 +164,23 @@ function read(raw: string, tokens: Token[], lookup: PathLookup | undefined, pend
     return out;
 }
 
-/** What each reply still arriving was lexed as: only what follows its last blank line is lexed again. */
-const arriving = new Map<string, { text: string; from: number; tokens: Token[] }>();
+/** What each reply still arriving was lexed as: only what follows its last blank line is lexed again. `links`: what "[docs]" stands for so far. */
+const arriving = new Map<string, { text: string; from: number; tokens: Token[]; links: object }>();
 
 /** `id`: the text's block, while it streams. `pending` is given the paths nobody has asked the server about yet. */
 export function markdown(text: string, o: { streaming?: boolean; id?: string; lookup?: PathLookup; pending?: Set<string> } = {}): Md[] {
     const pending = o.pending ?? new Set<string>();
     try {
         let tokens: Token[];
+        let links: object;
         let frozen = 0;
         if (o.streaming && o.id) {
             const was = arriving.get(o.id);
-            const base = was && text.startsWith(was.text.slice(0, was.from)) ? was : { text: "", from: 0, tokens: [] as Token[] };
+            const base = was && text.startsWith(was.text.slice(0, was.from)) ? was : { text: "", from: 0, tokens: [] as Token[], links: {} };
             const rest = settle(text.slice(base.from));
             const tail = openFence(rest) ?? md.lexer(rest);
             tokens = [...base.tokens, ...tail];
+            links = { ...base.links, ...(tail as Partial<TokensList>).links };
             frozen = base.tokens.length;
             // Plain blocks with a blank line after them can't change any more.
             let at = base.from, keep = 0;
@@ -186,16 +188,18 @@ export function markdown(text: string, o: { streaming?: boolean; id?: string; lo
                 at += tail[i]!.raw.length;
                 if (tail[i]!.type === "space" || !/\n\n$/.test(text.slice(0, at)) || !["paragraph", "heading", "hr", "code"].includes(tail[i]!.type)) continue;
                 keep = i + 1;
-                arriving.set(o.id, { text, from: at, tokens: [...base.tokens, ...tail.slice(0, keep)] });
+                arriving.set(o.id, { text, from: at, tokens: [...base.tokens, ...tail.slice(0, keep)], links });
             }
-            if (!keep && !was) arriving.set(o.id, { text, from: 0, tokens: [] });
+            if (!keep && !was) arriving.set(o.id, { text, from: 0, tokens: [], links: {} });
         } else {
             if (o.id) arriving.delete(o.id);
-            tokens = md.lexer(text);
+            const all = md.lexer(text);
+            tokens = all;
+            links = all.links;
         }
-        // What "[docs]" stands for is this text's own, also where it's said in a list or a quote.
-        const links = (text.match(/^.*\[[^\]\n]+\]:.*(?:\n.*)?$/gm) ?? []).join("\n");
-        return tokens.flatMap((t, i) => (t.type === "space" || t.type === "def" ? [] : read(`${t.type}\0${t.raw}`, [t], o.lookup, pending, Boolean(o.streaming) && i >= frozen && i === tokens.length - 1, links)));
+        // What "[docs]" stands for is this text's own.
+        const own = Object.keys(links).length ? JSON.stringify(links) : "";
+        return tokens.flatMap((t, i) => (t.type === "space" || t.type === "def" ? [] : read(`${t.type}\0${t.raw}`, [t], o.lookup, pending, Boolean(o.streaming) && i >= frozen && i === tokens.length - 1, own)));
     } catch {
         return [{ k: "p", r: [{ t: text }] }];
     }

@@ -10,7 +10,7 @@ import { composerDrafts, createComposerDraft } from "../../../gui/src/lib/compos
 import { composerStorage, privateText } from "../../../gui/src/lib/drafts";
 import { splitComments, takesComments, withComments } from "../../../gui/src/lib/review-comments";
 import { respond, send } from "../../../gui/src/state/actions";
-import { app, connFor, handleFor, homeDraftKey, homeOn, homeSettings, machineOf, machinesInside, modelsFor, rpc, rpcFor, showSending, toast, wasDeleted } from "../../../gui/src/state/app";
+import { app, connFor, handleFor, homeDraftKey, homeOn, homeSettings, machineOf, machinesInside, modelsFor, rpc, rpcFor, setApp, showSending, toast, wasDeleted } from "../../../gui/src/state/app";
 import { aroundOf, reviewComments } from "../../../gui/src/state/review-comments";
 
 const HOME = "home";
@@ -66,7 +66,7 @@ function makeBox(session: string | undefined) {
             if (!d.text.trim() && !d.attachments.length) return;
             let waits = false;
             draft.edit(base(), (now) => ((waits = restoreWaits(now.text, false)) ? now : { text: now.text.trim() ? withDraft(now.text, d.text, true) : d.text, attachments: [...now.attachments, ...d.attachments] }));
-            if (waits) draft.putBack({ key: base(), draft: d }), toast("Your answer is in the stash", "info");
+            if (waits) draft.putBack({ key: base(), draft: d }), toast("What you wrote is in the stash", "info");
         };
         /** Counts the changes the core made to the text: the field takes it then. */
         const [rev, setRev] = createSignal(0);
@@ -173,12 +173,13 @@ export function boxView(session: string | undefined) {
     };
 }
 
-/** Whether a new session's draft is still the one on screen: it's another machine's once Home is on that one. */
-export const placed = (b: Box, draft: string | undefined) => b.session !== undefined || !draft || draft === HOME || draft === b.key();
+/** Why a new session's draft (`draft`: the one on screen) can't be sent: it's on no machine yet, or on another one by now. */
+export const misplaced = (b: Box, draft: string | undefined) => (b.session !== undefined ? undefined : homeOn() === undefined ? "Not sent: not connected" : draft && draft !== b.key() ? "Not sent: the machine changed" : undefined);
 /** `ask`: the card it was typed for ("" for none), where another has come up since: it stays that one's. `draft`: which it was. */
 export function typed(session: string | undefined, text: string, ask?: string, draft?: string) {
     const b = boxFor(session);
-    if (!placed(b, draft)) return b.draft.edit(draft!, (d) => ({ ...d, text }));
+    // What was typed with no machine yet went to the one it's on now, as it was then.
+    if (session === undefined && draft && draft !== b.key()) return draft === HOME ? undefined : b.draft.edit(draft, (d) => ({ ...d, text }));
     if (ask === undefined || ask === (b.card()?.id ?? "")) return b.draft.setText(text);
     b.draft.edit(ask ? `${b.base()}${CARD}${ask}` : b.base(), (d) => ({ ...d, text }));
 }
@@ -189,14 +190,12 @@ const thumbs = new WeakMap<Attachment, string>();
 /** `size` alone, with no data: one too large to read, for what's said of it. */
 export async function attach(session: string | undefined, f: { name: string; type: string; data?: string; size?: number; thumb?: string; draft?: string }) {
     const b = boxFor(session);
-    // Picked before a new session had a machine, and read after: for the one it's on.
-    const place = () => (f.draft === undefined || (f.draft === HOME && !session) ? b.key() : f.draft);
-    const to = place();
+    const to = f.draft ?? b.key();
     const file = new File(f.data ? [fromBase64(f.data) as BlobPart] : [], f.name, { type: f.type });
     if (f.data === undefined) Object.defineProperty(file, "size", { value: f.size });
     const a = await readAttachment(file, to === b.key() ? b.draft.attachments() : (composerDrafts.get(to)?.attachments ?? []));
     if (f.thumb && a.kind === "image") thumbs.set(a, f.thumb);
-    b.draft.edit(place(), (d) => ({ ...d, attachments: [...d.attachments, a] }));
+    b.draft.edit(to, (d) => ({ ...d, attachments: [...d.attachments, a] }));
     return { id: attachmentId(a) };
 }
 export function detach(session: string | undefined, id: string) {
@@ -257,7 +256,8 @@ export async function submit(session: string | undefined, o: { text?: string; op
     const b = boxFor(session);
     // Answered elsewhere as it was written, or one came up: what was written was for what was on screen.
     if (o.ask !== undefined && o.ask !== (b.card()?.id ?? "")) return typed(session, o.text ?? "", o.ask), toast(o.ask ? "Already answered" : "Not sent: it has a question first"), { how: "kept" };
-    if (!placed(b, o.draft)) return typed(session, o.text ?? "", undefined, o.draft), toast("Not sent: another machine was picked"), { how: "kept" };
+    const why = misplaced(b, o.draft);
+    if (why) return typed(session, o.text ?? "", undefined, o.draft), toast(why), { how: "kept" };
     if (o.text !== undefined && o.text !== b.draft.text()) b.draft.setText(o.text);
     if (connFor(session) !== "open") return toast("Not sent: not connected"), { how: "kept" };
     const it = b.state()?.interactions[0];
@@ -309,6 +309,8 @@ export async function submit(session: string | undefined, o: { text?: string; op
             localStorage.removeItem(SENT + session);
             if (!ok) b.draft.putBack(at), b.setRev((n) => n + 1);
         } else if (ok) clear(ok === "command");
+        // The window goes to what it made. Here the screen it was sent from does, if it's still the one up.
+        if (!session && made !== undefined && app.activeId === made) setApp("activeId", undefined);
         if (card) ok ? b.setPicked([]) : (b.answering(), b.unanswered(at));
         // /new, /clear: the window went to a new session's screen.
         return { how: ok === "command" ? "command" : ok ? "sent" : "kept", id: made, home: (ok === "command" && session !== undefined && app.activeId === undefined) || undefined };

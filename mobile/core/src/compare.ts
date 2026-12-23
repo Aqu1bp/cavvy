@@ -10,7 +10,7 @@ import { createEffect, createRoot, createSignal, on } from "solid-js";
 import { activate, app, homeShownMode, homeSettings, linkedMachine, modelsFor, refreshSessions, rpcFor, toast } from "../../../gui/src/state/app";
 import { comparePicks, setComparePicks } from "../../../gui/src/state/ui";
 import { act } from "./act";
-import { boxFor, placed, typed } from "./composer";
+import { boxFor, misplaced, typed } from "./composer";
 import { page, type PageRow } from "./page";
 
 let link: Rpc | undefined;
@@ -27,7 +27,8 @@ export const closeRun = () => (run.sheet()?.phase.kind === "starting" ? void set
 
 export async function sendToSeveral(text: string | undefined, draft?: string): Promise<{ how: "sent" | "kept" }> {
     const b = boxFor(undefined);
-    if (!placed(b, draft)) return typed(undefined, text ?? "", undefined, draft), toast("Not sent: another machine was picked"), { how: "kept" };
+    const why = misplaced(b, draft);
+    if (why) return typed(undefined, text ?? "", undefined, draft), toast(why), { how: "kept" };
     // The same text again would be another draft to the run that's to clear it.
     if (text !== undefined && text !== b.draft.text()) b.draft.setText(text);
     // One is still starting: that's what's shown.

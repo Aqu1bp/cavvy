@@ -225,17 +225,14 @@ view("folder-changes", () => {
     };
 });
 view<{ key: string }>("folder-diff", ({ key }) => {
-    const [got, setGot] = createSignal<File>();
-    const [error, setError] = createSignal<string>();
-    const [gone, setGone] = createSignal(false);
-    createEffect(on(folder.get, () => {
-        const cwd = app.homeCwd;
-        if (cwd) rpcFor(undefined).call("git.changes", { cwd, path: key }).then((g) => { const f = g.files.find((x) => x.path === key); setGot(f); setGone(!f); setError(undefined); }, (e) => (setGot(undefined), setError((e as Error).message)));
-    }));
+    // `null`: it has no changes any more.
+    const got = asked(() => (app.homeCwd ? rpcFor(undefined).call("git.changes", { cwd: app.homeCwd, path: key }).then((g) => g.files.find((x) => x.path === key) ?? null) : undefined));
+    createEffect(on(folder.get, () => void got.again(), { defer: true }));
     return () => {
-        const s = got();
-        if (gone()) return { gone: true };
-        if (!s) return error() ? { error: error() } : { loading: true };
+        const s = got.get();
+        if (got.error()) return { error: got.error() };
+        if (s === null) return { gone: true };
+        if (!s) return { loading: true };
         return { note: s.note ?? (s.hunks.length ? undefined : "No lines to show"), cut: s.truncated || undefined, add: s.added, del: s.removed, hunks: s.hunks.map((h) => ({ lines: diffRows({ ...s, hunks: [h] }).lines })) };
     };
 });

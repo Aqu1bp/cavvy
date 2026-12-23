@@ -49,17 +49,6 @@ function renew(on: string | undefined) {
 
 /** Counts where the app went: a machine asked about for a new session, and left meanwhile, isn't gone to. */
 let homing = 0;
-/** The last of those, for a message sent before its machine answered. */
-let finding: Promise<unknown> = Promise.resolve();
-async function place(p: { machine: string; cwd?: string; keep?: boolean }) {
-    const mine = ++homing;
-    renew(p.keep && homeOn() !== undefined ? homeOn() : p.machine);
-    if (machineOfKey(homeOn()) && app.homeCwd && (p.keep || homeOn() === p.machine)) return;
-    const link = await linkFor(p.machine);
-    const list = await link.call("projects.recent", {});
-    if (mine !== homing) return;
-    homeOnLink(p.machine, p.cwd ?? lastProject(p.machine) ?? list[0]?.path ?? "", link);
-}
 
 /** Its session's window view, opened if it isn't: a row's Allow, say. */
 const opened = async (id: string) => handleFor(id) ?? (await openBeside(id));
@@ -177,14 +166,7 @@ act({
 
     // ---- the message box
     typed: (p) => typed(p.id, p.text, p.ask, p.draft),
-    async submit(p) {
-        if (p.id) return submit(p.id, p);
-        // A new session's machine still being asked: it waits for that, and never goes to the session that was open before.
-        const there = await Promise.race([finding.then(() => true, () => true), new Promise<boolean>((r) => setTimeout(() => r(false), 5000))]);
-        if (!there) return toast("Not sent: not connected"), { how: "kept" };
-        if (app.activeId !== undefined) setApp("activeId", undefined);
-        return comparePicks()?.length ? sendToSeveral(p.text, p.draft) : submit(undefined, p);
-    },
+    submit: (p) => (comparePicks()?.length && !p.id ? sendToSeveral(p.text, p.draft) : submit(p.id, p)),
     attach: (p) => attach(p.id, p as never),
     detach: (p) => detach(p.id, p.file),
     pasted: (p) => pasted(p.id, p.text),
@@ -236,7 +218,15 @@ act({
 
     // ---- a new session
     /** `keep`: the machine a new session was already asked for on (/new in one) stays. */
-    homeOn: (p) => (finding = place(p as { machine: string; cwd?: string; keep?: boolean })),
+    async homeOn(p) {
+        const mine = ++homing;
+        renew(p.keep && homeOn() !== undefined ? homeOn() : p.machine);
+        if (machineOfKey(homeOn()) && app.homeCwd && (p.keep || homeOn() === p.machine)) return;
+        const link = await linkFor(p.machine);
+        const list = await link.call("projects.recent", {});
+        if (mine !== homing) return;
+        homeOnLink(p.machine, p.cwd ?? lastProject(p.machine) ?? list[0]?.path ?? "", link);
+    },
     async project(p) {
         await openProject(p.path, true);
         const on = homeOn();

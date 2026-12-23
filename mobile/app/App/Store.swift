@@ -154,8 +154,15 @@ struct Asked: Identifiable, Equatable {
     var current: String?
     var sheets: [Asked] = []
     var page: URL?
-    /// A side chat's first question, not sent yet, by its session.
-    @ObservationIgnored var asideText: [String: String] = [:]
+    /// A side chat's first question, by its session, until it's there; and those on their way. No chat has it as its draft yet.
+    var asideText: [String: String] = [:]
+    private(set) var asideAsked: Set<String> = []
+    func askAside(_ id: String) {
+        guard let q = asideText[id], asideAsked.insert(id).inserted else { return }
+        Task { let ok = await run("aside.ask", ["id": id, "text": q]).bool; if ok { asideText[id] = nil }; asideAsked.remove(id) }
+    }
+    /// The new-session screen that's up: a message sent from an earlier one doesn't take it along.
+    @ObservationIgnored var writingOn = 0
     /// A pairing link the app was opened with.
     var scanned: String?
 
@@ -171,7 +178,7 @@ struct Asked: Identifiable, Equatable {
     /// The core went to a session itself: a fork, a new session's first message, a suggestion opened.
     private func follow() {
         guard let id = at.v.id.string, !nav.path.contains(.session(id)) else { return }
-        if case .session? = nav.path.first { nav.path = [.session(id)] } else if nav.path == [.new] { nav.path = [.session(id)] }
+        if case .session? = nav.path.first { nav.path = [.session(id)] } else if nav.path == [.new] { nav.path = [.session(id)] } else if nav.path.first == .new { act("leave") }
     }
     func sheet(_ page: String, _ p: [String: Any] = [:]) { let a = Asked(page: page, params: J(p), core: false); if !sheets.contains(a) { sheets.append(a) } }
     func away(_ a: Asked) {
