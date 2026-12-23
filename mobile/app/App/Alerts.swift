@@ -30,7 +30,7 @@ import UserNotifications
         c.subtitle = on ?? ""
         if let session {
             c.userInfo = ["session": session]; c.threadIdentifier = session; remember(session)
-            turn[session, default: 0] += 1
+            if !answered { turn[session, default: 0] += 1 }
             if r.status.str == "needs", !answered { return await asks(session, c) }
         }
         try? await UNUserNotificationCenter.current().add(.init(identifier: answered ? id : session ?? id, content: c, trigger: nil))
@@ -56,7 +56,7 @@ import UserNotifications
         await say()
     }
     /// Read on the phone or answered elsewhere: it needn't be said any more.
-    static func clear(_ session: String) { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [session, session + ".answer"]) }
+    static func clear(_ session: String) { turn[session, default: 0] += 1; UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [session, session + ".answer"]) }
 
     /// Allow or deny, from the Lock Screen: that request, or none.
     static func answer(_ session: String, _ ask: String, _ allow: Bool) async {
@@ -65,28 +65,21 @@ import UserNotifications
         func there() -> Bool { let r = st.row(session); return !st.standing && r.exists && !r.off.exists && st.machines.contains { $0["key"].str == r.machine.str && $0.up.bool } }
         // The app may have stood still since it was asked, its connections gone without its knowing: they're made again, and
         // it's said again if it was lost on the way. iOS gives about half a minute.
-        var ok = false, sent = false, gone = false
+        // What came of it, and whether it may have got there with word of that lost.
+        var how = "no", sent = false
         let until = Date.now + 22
-        while !ok, !gone, .now < until {
+        while !["yes", "gone"].contains(how), .now < until {
             await Store.link.reopen(); await Store.link.networkChanged()
             await st.run("reach", ["key": st.row(session).machine.str])
             for _ in 0..<8 where !there() { try? await Task.sleep(for: .seconds(0.25)) }
             guard there() else { continue }
-            if st.row(session).status.str != "needs" { gone = true; break }
-            let first = !sent
-            sent = true
-            // A connection that goes just then could be waited on for good.
-            let r = try? await within(8) { await st.run("respond", ["id": session, "it": ask, "response": ["kind": "permission", "choice": allow ? "yes" : "no"]]) }
-            ok = r?.bool ?? false
-            if ok { break }
-            // Refused, as it's no longer asked: it may ask for something else by now, which this isn't an answer to.
-            let left = await st.run("pending", ["id": session]).ids
-            if r != nil, left.exists, !left.strings.contains(ask) { gone = true; sent = !first; break }
-            try? await Task.sleep(for: .seconds(0.5))
+            how = st.row(session).status.str == "needs" ? await st.run("answer", ["id": session, "it": ask, "allow": allow, "until": (until.timeIntervalSince1970 + 3) * 1000]).str : "gone"
+            if how == "unsure" { sent = true }
+            if how != "yes", how != "gone" { try? await Task.sleep(for: .seconds(0.5)) }
         }
-        // Gone after it was sent once: that was taken, though word of it was lost.
-        if gone, !sent { await say(id: session + ".answer", title: st.row(session).title.str, body: "Already answered", session: session, answered: true) }
-        else if !ok, !gone { await say(id: session, title: st.row(session).title.str, body: "Your answer didn't reach it. Open Cavvy to answer.", session: session, answered: true) }
+        let title = st.row(session).title.str
+        if how == "gone", !sent { await say(id: session + ".answer", title: title, body: "Already answered", session: session, answered: true) }
+        else if how != "yes", how != "gone" { await say(id: session + ".answer", title: title, body: sent ? "Your answer may not have reached it. Open Cavvy to check." : "Your answer didn't reach it. Open Cavvy to answer.", session: session, answered: true) }
         try? await Task.sleep(for: .seconds(1.5))
     }
 
@@ -119,11 +112,10 @@ import UserNotifications
         // Not the async one: that ends off the main thread, where UIKit then stops the app.
         func userNotificationCenter(_: UNUserNotificationCenter, didReceive r: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
             let about = r.notification.request.content.userInfo, did = r.actionIdentifier
-            guard let s = about["session"] as? String else { return done() }
-            let ask = about["ask"] as? String
+            let s = about["session"] as? String, ask = about["ask"] as? String
             nonisolated(unsafe) let done = done
             Task { @MainActor in
-                if let ask, ["yes", "no"].contains(did) { await Alerts.answer(s, ask, did == "yes") } else { Store.shared.show(s) }
+                if let s, let ask, ["yes", "no"].contains(did) { await Alerts.answer(s, ask, did == "yes") } else if let s { Store.shared.show(s) }
                 done()
             }
         }
@@ -203,8 +195,9 @@ import UserNotifications
         Task {
             var said = ("", ""), waits = 0, idle = 0
             // What ended is said before the app sleeps, and one may go straight on with something else. Half an hour of only waiting for you is enough: the notification is there, and still works.
-            while held === t, idle < 3, waits < 900 {
+            while held === t, waits < 900 {
                 idle = going.isEmpty ? idle + 1 : 0
+                if idle == 3 { break }
                 waits = going.contains { $0.status.str == "working" } ? 0 : waits + 1
                 t.progress.completedUnitCount += 1
                 let w = words()

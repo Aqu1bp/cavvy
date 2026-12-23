@@ -633,7 +633,10 @@ export class SimulatorSession {
 
     /** Lifts a finger and releases keys the person left down (their window closed mid-touch). */
     private letGo() {
-        if (this.watched || (!this.finger && !this.keysHeld.size)) return;
+        if (this.watched) return;
+        // What waits for a tap to end comes after this: looked at again then.
+        if (this.tapping) void this.tapping.then(() => this.letGo());
+        if (!this.finger && !this.keysHeld.size) return;
         const helper = this.udid ? attached.get(this.udid)?.helper : undefined;
         if (helper?.running) {
             if (this.finger) helper.send({ op: "touch", phase: "up", ...this.finger });

@@ -6,11 +6,12 @@ import type { Interaction } from "../../../src/server/protocol";
 function linesOn(text: string, wide: number): number {
     const width = (w: string) => [...w].reduce((n, c) => n + (c.codePointAt(0)! > 0x2e7f ? 2 : 1), 0);
     return text.split("\n").reduce((n, line) => {
-        let at = 0;
+        // Where on the line it is; none of it is taken yet below 0.
+        let at = -1;
         n++;
         for (const w of line.replaceAll("\t", "    ").split(" ").map(width)) {
-            if (at && at + 1 + w > wide) n++, (at = 0);
-            at += (at ? 1 : 0) + w;
+            if (at >= 0 && at + 1 + w > wide) n++, (at = -1);
+            at += 1 + w;
             for (; at > wide; at -= wide) n++;
         }
         return n;
@@ -40,4 +41,17 @@ export function outsideWords(it: Extract<Interaction, { kind: "permission" }>, c
     // A notebook's edit does more than its lines say.
     const whole = ((full && it.toolName !== "NotebookEdit") || (shell && !d && !why)) && plain && linesOn(what, wide) <= most && !card.danger && !(card.lines as string[]).length;
     return { detail: what, it: whole ? it.id : undefined };
+}
+
+/**
+ * An answer given outside the app. `yes`: it was taken. `gone`: it had been answered, or is asked no more. `no`: it
+ * wasn't sent, and won't be later. `unsure`: it was sent, and nothing came back. Each part gets `most` ms, till `until`.
+ */
+export async function sendAnswer(open: () => Promise<unknown>, send: () => Promise<unknown>, until: number, most = 8000): Promise<"yes" | "gone" | "no" | "unsure"> {
+    const within = <T>(p: Promise<T>, late: T) => new Promise<T>((done, failed) => {
+        const t = setTimeout(() => done(late), Math.max(0, Math.min(most, until - Date.now())));
+        p.then(done, failed).finally(() => clearTimeout(t));
+    });
+    if (!(await within(open().then(() => true, () => false), false)) || Date.now() >= until) return "no";
+    return within(send().then(() => "yes" as const, (e: { code?: string; message?: string }) => (e?.code === "expired" ? "gone" : e?.message === "Not connected" ? "no" : "unsure")), "unsure");
 }

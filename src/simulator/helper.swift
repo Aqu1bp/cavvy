@@ -414,8 +414,9 @@ var videoPassed = 0
 let videoPasses = 5
 var lastVideo = Date.distantPast
 var videoMade = (0, 0, 0, 0)
-/// Pictures in a row that couldn't be made.
+/// Pictures in a row that couldn't be made, and that the encoder left out to keep to its rate.
 var videoFailed = 0
+var videoDropped = 0
 
 func endVideo() {
     if let v = video { VTCompressionSessionInvalidate(v) }
@@ -495,6 +496,7 @@ func pumpVideo() {
         screenQueue.async {
             if d == nil { videoWanted += 1; return failed() }
             videoFailed = 0
+            videoDropped = 0
             videoBusy = false
             pumpVideo()
         }
@@ -504,6 +506,9 @@ func pumpVideo() {
         if status == noErr, flags.contains(.frameDropped) {
             screenQueue.async {
                 videoWanted += 1
+                videoDropped += 1
+                // For several seconds: it isn't the rate.
+                if videoDropped >= 150 { videoDropped = 0; return failed() }
                 videoKey = videoKey || key
                 if still { videoPassed -= 1 } else { videoDirty = true }
                 screenQueue.asyncAfter(deadline: .now() + 1 / videoFps) { videoBusy = false; pumpVideo() }

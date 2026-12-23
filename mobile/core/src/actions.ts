@@ -19,6 +19,7 @@ import { sendToSeveral } from "./compare";
 import { fetched, setOpen } from "./folds";
 import { bulkPlan } from "../../../gui/src/lib/rail-select";
 import { addMachine, askAgain, forgets, heard, machineList, machineOfKey, onWake, removeMachine, renameMachine } from "./hub";
+import { sendAnswer } from "./outside";
 import { copyText, openExternal } from "./platform";
 import { ask } from "./shims";
 import { dismiss, editSuggestion, openIt, restore, startIt } from "./suggest";
@@ -146,8 +147,9 @@ act({
     },
 
     // ---- what it waits for
-    /** From the Lock Screen too, with nothing open yet. */
     respond: async (p) => (await opened(p.id), respond(p.id, p.it, p.response as InteractionResponse)),
+    /** From the Lock Screen or a notification, with nothing open yet. */
+    answer: (p) => sendAnswer(() => opened(p.id), () => rpc.call("session.respond", { id: p.id, interactionId: p.it, response: { kind: "permission", choice: p.allow ? "yes" : "no" } }), p.until),
     pickAnswer(p) {
         const b = boxFor(p.id);
         const it = b.state()?.interactions[0];
