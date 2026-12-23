@@ -52,11 +52,11 @@ mock.module("../../gui/src/state/app", () => ({
             composer = mount(value ?? "home");
         }
     },
-    activate: noop, agentReady: async () => {}, dropHandle: noop, forkMakingOf: () => undefined, forkSession: noop, handleFor: noop, importCliSession: noop, markSeen: noop, noModel: () => false, refreshModels: noop, refreshProjects: noop,
+    activate: noop, agentReady: async () => {}, dropHandle: noop, rowOf: noop, forkMakingOf: () => undefined, forkSession: noop, handleFor: noop, importCliSession: noop, markSeen: noop, noModel: () => false, refreshModels: noop, refreshProjects: noop,
     refreshProviders: noop, refreshSessions: noop, refreshSettings: noop, requestTrust: noop, revealBackground: noop, serversUi: noop,
 }));
 // No servers here: the window is on this computer.
-mock.module("../../gui/src/lib/platform", () => ({ copyText: noop, pickFolder: noop, machine: undefined, electron: undefined }));
+mock.module("../../gui/src/lib/platform", () => ({ copyText: noop, pickFolder: noop, machine: undefined, isPhone: false, electron: undefined }));
 mock.module("../../gui/src/state/prefs", () => ({ prefs: {}, setPrefs: noop }));
 mock.module("../../gui/src/state/ui", () => ({
     setContextCardOpen: (open: boolean) => contextOpenings.push(open),

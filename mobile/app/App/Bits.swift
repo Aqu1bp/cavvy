@@ -65,9 +65,15 @@ struct Fade: View {
     var body: some View { LinearGradient(stops: [.init(color: p.ground.opacity(0), location: 0), .init(color: p.ground.opacity(0.82), location: 0.42), .init(color: p.ground.opacity(0.96), location: 1)], startPoint: .top, endPoint: .bottom).padding(.top, -34).ignoresSafeArea().allowsHitTesting(false) }
 }
 
+/// As the Mac's list says it (gui/src/lib/format.ts `ago`): to the nearest, and a date past a week.
 func ago(_ d: Date, _ now: Date = .now) -> String {
-    let s = Int(now.timeIntervalSince(d))
-    return s < 60 ? "now" : s < 3600 ? "\(s / 60)m" : s < 86400 ? "\(s / 3600)h" : "\(s / 86400)d"
+    let s = max(0, now.timeIntervalSince(d).rounded()), n = { (by: Double) in Int((s / by).rounded()) }
+    if s < 45 { return "now" }
+    if s < 3600 { return "\(max(1, n(60)))m" }
+    if s < 86400 { return "\(n(3600))h" }
+    if s < 86400 * 7 { return "\(n(86400))d" }
+    let day = Date.FormatStyle.dateTime.day().month(.abbreviated)
+    return d.formatted(Calendar.current.isDate(d, equalTo: now, toGranularity: .year) ? day : day.year())
 }
 func span(_ s: Int) -> String { s < 60 ? "\(s)s" : s < 3600 ? "\(s / 60)m \(s % 60)s" : "\(s / 3600)h \(s / 60 % 60)m" }
 

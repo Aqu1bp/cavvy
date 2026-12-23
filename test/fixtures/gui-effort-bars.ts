@@ -129,10 +129,10 @@ test("the model picker's effort: a change the server refuses goes back to the le
         noModel: () => false,
         setApp: (key: string, field: string, value: string) => { if (key === "settings" && field === "effort") setSessionEffort(value); },
         agentReady: async () => {},
-        ...names(["activate", "awayUnopened", "connFor", "createSession", "homeCwdAfter", "homeHere", "homeModeOf", "homeShownMode", "homeDraftKey", "homeKey", "asksOwnWorktree", "setHomeDirect", "setHomeMaking", "homeOn", "homeOnMachine", "machineFor", "rpcFor", "setHomeAwayMode", "updateHomeSettings", "dropHandle", "forkMakingOf", "forkSession", "handleFor", "importCliSession", "markSeen", "refreshModels", "refreshProjects", "refreshProviders", "refreshSessions", "refreshSettings", "requestTrust", "revealBackground", "serversUi"]),
+        ...names(["activate", "awayUnopened", "connFor", "createSession", "homeCwdAfter", "homeHere", "homeModeOf", "homeShownMode", "homeDraftKey", "homeKey", "asksOwnWorktree", "setHomeDirect", "setHomeMaking", "homeOn", "homeOnMachine", "machineFor", "rpcFor", "setHomeAwayMode", "updateHomeSettings", "dropHandle", "rowOf", "forkMakingOf", "forkSession", "handleFor", "importCliSession", "markSeen", "refreshModels", "refreshProjects", "refreshProviders", "refreshSessions", "refreshSettings", "requestTrust", "revealBackground", "serversUi"]),
     }));
     // No servers here: the window is on this computer.
-    mock.module("../../gui/src/lib/platform", () => ({ ...names(["copyText", "pickFolder"]), machine: undefined, electron: undefined }));
+    mock.module("../../gui/src/lib/platform", () => ({ ...names(["copyText", "pickFolder"]), machine: undefined, isPhone: false, electron: undefined }));
     mock.module("../../gui/src/state/prefs", () => ({ prefs: {}, setPrefs: stub }));
     mock.module("../../gui/src/state/ui", () => ({
         ...names(["freeRail", "railOpen", "focusOutOfPanel", "requestComposerFocus", "setAgentFocus", "setArchiveRequest", "setContextCardOpen", "setFolderPickerOpen", "setMcpOpen", "setModePickerOpen", "setModelPickerOpen", "setRailOpen", "review", "setReview", "setRewindOpen", "setSettingsTab", "setPanelFull", "setInspectorPane", "setAskSideChat"]),
