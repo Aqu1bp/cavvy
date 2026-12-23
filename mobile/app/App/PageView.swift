@@ -26,7 +26,7 @@ struct PageView: View {
             .refreshing(v.refresh.exists) { await store.run(v.refresh[0].str, v.refresh[1].v as? [String: Any] ?? [:]) }
             .safeAreaBar(edge: .bottom) {
                 VStack(spacing: 10) {
-                    if !inSheet { ToastView() }
+                    ToastView()
                     if !v.buttons.list.isEmpty { Buttons(list: v.buttons.list) }
                 }.padding(.horizontal, 16).padding(.bottom, 6)
             }

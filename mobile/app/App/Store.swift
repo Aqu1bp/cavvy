@@ -18,9 +18,11 @@ import UserNotifications
 /// Draws from a view: `content` is given what it says, empty until it has said something.
 struct Watch<C: View>: View {
     let name: String; var params: [String: Any] = [:]
+    /// What in `params` can change while it's up: asked again with them then.
+    var key = ""
     @ViewBuilder let content: (J) -> C
     @State private var live: Live?
-    var body: some View { content(live?.v ?? J()).onAppear { if live == nil { live = Live(name, params) } } }
+    var body: some View { content(live?.v ?? J()).onAppear { if live == nil { live = Live(name, params) } }.onChange(of: key) { live = Live(name, params) } }
 }
 
 enum Route: Hashable {

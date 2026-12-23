@@ -64,12 +64,15 @@ struct GithubDiff: View {
     @State private var from: Int?
     @State private var to = 0
     @State private var note = ""
+    /// What isn't sent yet, by file: folded, or moved to another step of a guide, it's still there.
+    @MainActor private static var notes: [String: String] = [:]
+    private var noted: String { "\(path)\n\(at["on"] ?? "")\n\(at["cwd"] ?? "")\n\(at["number"] ?? 0)" }
     @FocusState private var writing: Bool
     private var store: Store { .shared }
     private var params: [String: Any] { var q = at; q["path"] = path; if let hunks { q["hunks"] = hunks }; return q }
     private var key: String { "\(hunks.map { $0.map(String.init).joined(separator: ",") } ?? ""):\(path):\(at["on"] ?? "")\n\(at["cwd"] ?? "")\n\(at["kind"] ?? "")\n\(at["number"] ?? 0)" }
     var body: some View {
-        Watch(name: "gh-file", params: params) { v in
+        Watch(name: "gh-file", params: params, key: hunks.map { "\($0)" } ?? "") { v in
             VStack(spacing: 0) {
                 if let n = v.note.string { say(n) }
                 if v.gone.bool { say("No changes left in it.") }
@@ -84,7 +87,9 @@ struct GithubDiff: View {
             }.background(p.well)
                 // Other lines by the same numbers now: which one it's about is picked again, what was written stays.
                 .onChange(of: v.of.string) { was, _ in if was != nil { from = nil } }
-        }.id(hunks).onChange(of: hunks) { from = nil }
+        }
+        .onChange(of: hunks) { from = nil }
+        .onAppear { note = Self.notes[noted] ?? "" }.onChange(of: note) { Self.notes[noted] = note.isEmpty ? nil : note }
     }
     private func say(_ t: String) -> some View { Text(t).font(.ui(14)).foregroundStyle(p.fg3).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 10) }
     private func tap(_ n: Int, _ hunk: Range<Int>) {

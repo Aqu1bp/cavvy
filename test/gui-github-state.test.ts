@@ -57,6 +57,7 @@ describe("a pull request in the app", () => {
         expect(toasts.at(-1)?.message).toStartWith("New commits were pushed");
         expect(await sendReview(place, e.data!, "approve", "b")).toBe(true);
         expect(of("github.act")[0]!.p.action.head).toBe("b");
+        expect(toasts.some((t) => t.message.startsWith("New commits were pushed"))).toBe(false);
     });
 
     test("sent before its files are there, it's still of the commit it was begun on", async () => {

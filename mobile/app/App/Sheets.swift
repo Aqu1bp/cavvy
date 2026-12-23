@@ -32,26 +32,26 @@ struct SheetScreen: View {
             case "goal": stack(.medium) { GoalView(id: id ?? "") }
             case "schedules": stack(.medium) { SchedulesView(id: id ?? "") }
             case "history": stack(.large) { HistoryView(id: id) }
-            case "suggestion": stack(.large) { SuggestionEditor(session: a.params.session.str, task: a.params.task.str) }
-            case "usage": stack(.large) { UsageScreen() }
+            case "suggestion": stack(.large, own: true) { SuggestionEditor(session: a.params.session.str, task: a.params.task.str) }
+            case "usage": stack(.large, own: true) { UsageScreen() }
             case "appearance": stack(.large) { AppearanceView() }
             case "find": FindSheet()
             case "terminal": stack(.large) { TerminalScreen(at: params) }
-            case "aside": stack(.large) { AsideScreen(id: id ?? "") }
-            case "gh-write": stack(.large) { GithubWrite(at: params) }
-            case "work": stack(.large) { WorkScreen(id: id ?? "") }
-            default: stack(a.page == "snooze" ? .height(484) : small.contains(a.page) ? .medium : .large) { PageView(name: a.page, params: params) }
+            case "aside": stack(.large, own: true) { AsideScreen(id: id ?? "") }
+            case "gh-write": stack(.large, own: true) { GithubWrite(at: params) }
+            case "work": stack(.large, own: true) { WorkScreen(id: id ?? "") }
+            default: stack(a.page == "snooze" ? .height(484) : small.contains(a.page) ? .medium : .large, own: true) { PageView(name: a.page, params: params) }
             }
         }.presentationBackground(p.card).tint(p.fg).onAppear { nav.dismiss = { store.away(a) } }
     }
     private let small: Set = ["trust", "archive", "snooze", "context", "changes-view", "modes", "scripts", "gh-projects", "gh-pick", "gh-edit", "gh-review"]
-    private func stack<C: View>(_ d: PresentationDetent, @ViewBuilder _ c: () -> C) -> some View {
+    /// `own`: what's in it says what happened itself, over its buttons.
+    private func stack<C: View>(_ d: PresentationDetent, own: Bool = false, @ViewBuilder _ c: () -> C) -> some View {
         NavigationStack(path: $nav.path) {
-            c().navigationBarTitleDisplayMode(.inline)
+            c().safeAreaInset(edge: .bottom) { if !own { ToastView().padding(.horizontal, 16) } }.navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { store.away(a) } } }
                 .navigationDestination(for: Route.self) { Screen(route: $0) }
         }
-        .safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
         .scrollEdgeEffectStyle(.soft, for: .all).environment(\.nav, nav).environment(\.inSheet, true).presentationDetents(d == .large ? [.large] : [d, .large]).presentationDragIndicator(d == .large ? .hidden : .visible)
     }
 }
@@ -138,7 +138,7 @@ private struct SuggestionEditor: View {
                 }
             }.padding(22) }.background(p.card.ignoresSafeArea())
                 .onChange(of: r.title.exists, initial: true) { _, on in if on, !filled { title = r.title.str; prompt = r.prompt.str; DispatchQueue.main.async { filled = true } } }
-                .safeAreaBar(edge: .bottom) { VStack(spacing: 8) { if let m = r.message.string ?? r.blocked.string { Text(m).font(.ui(14)).foregroundStyle(p.fg3) }; Button("Start") { store.act("suggest.start", ["id": session, "task": task]); nav.back() }.buttonStyle(Press(kind: .ink, height: 50)).disabled(r.blocked.exists) }.padding(.horizontal, 16).padding(.bottom, 6) }
+                .safeAreaBar(edge: .bottom) { VStack(spacing: 8) { ToastView(); if let m = r.message.string ?? r.blocked.string { Text(m).font(.ui(14)).foregroundStyle(p.fg3) }; Button("Start") { store.act("suggest.start", ["id": session, "task": task]); nav.back() }.buttonStyle(Press(kind: .ink, height: 50)).disabled(r.blocked.exists) }.padding(.horizontal, 16).padding(.bottom, 6) }
         }.navigationTitle("Suggested task")
     }
     private func row<C: View>(_ l: String, _ v: String, @ViewBuilder _ c: () -> C) -> some View { Menu(content: c) { HStack { Text(l).font(.ui(17)).foregroundStyle(p.fg); Spacer(); Text(v).font(.ui(16)).foregroundStyle(p.fg3).lineLimit(1); Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(p.fg4) }.frame(minHeight: 52).contentShape(.rect) } }

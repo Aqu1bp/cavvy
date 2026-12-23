@@ -301,10 +301,10 @@ struct GithubWrite: View {
                 // Once the field is there to take it.
                 .task(id: filled && !looks) { if filled, !looks { try? await Task.sleep(for: .seconds(0.3)); on = true } }
                 .onChange(of: looks) { store.act("gh.preview:\(k)", ["on": looks]) }
-                .safeAreaBar(edge: .bottom) { HStack(spacing: 8) {
+                .safeAreaBar(edge: .bottom) { VStack(spacing: 10) { ToastView(); HStack(spacing: 8) {
                     Button(looks ? "Write" : "Preview") { looks.toggle() }.buttonStyle(Press(kind: .quiet, height: 48, wide: false)).disabled(text.isEmpty && !looks)
                     Button { store.perform(J(["gh.send:\(k)"]), in: nav) } label: { Text(v.send.str).shine(v.busy.bool) }.buttonStyle(Press(kind: .ink, height: 48)).disabled(!v.ready.bool)
-                }.padding(.horizontal, 16).padding(.bottom, 8) }
+                } }.padding(.horizontal, 16).padding(.bottom, 8) }
                 .navigationTitle(v.title.str)
         }
     }

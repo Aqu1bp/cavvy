@@ -5,7 +5,7 @@ import { batch, createMemo, createRoot, createSignal, untrack } from "solid-js";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import type { DiffLine, FileDiff, GhAction, GhActed, GhChoices, GhFile, GhFiles, GhGuide, GhIssue, GhIssueRow, GhLabel, GhList, GhPull, GhPullRow, GhView } from "@shared/protocol";
 import { RpcError } from "../lib/rpc";
-import { app, createSession, homeAt, homeOn, homeProjects, linkedMachine, machineProjectsAgain, refreshProjects, requestTrust, rpc, rpcFor, setApp, toast, type HomeAt } from "./app";
+import { app, createSession, dismissToast, homeAt, homeOn, homeProjects, linkedMachine, machineProjectsAgain, refreshProjects, requestTrust, rpc, rpcFor, setApp, toast, toasts, type HomeAt } from "./app";
 import { chooseProject } from "./actions";
 import { github, gitModule, openGithub, requestComposerFocus, setSettingsTab } from "./ui";
 import { basename, plural } from "../lib/format";
@@ -477,6 +477,8 @@ export async function setViewed(p: Place, number: number, path: string, on: bool
     }
 }
 
+/** As the machine says it too (src/server/github/act.ts). */
+const MOVED = "New commits were pushed since you looked. Check them, then try again.";
 export type Verdict = "comment" | "approve" | "changes";
 /** Sends the review: its verdict, what's written for it, and the comments waiting. `seen`: the commit it was begun on. Whether it went; if not, why is said ("moved": there are new commits, and it's of those from now on). */
 export async function sendReview(p: Place, pull: GhPull, said: Verdict, seen = pull.headOid): Promise<boolean | "moved"> {
@@ -496,7 +498,7 @@ export async function sendReview(p: Place, pull: GhPull, said: Verdict, seen = p
         if (seen !== head || (files.data && files.data.headOid !== head)) {
             void files.load();
             void pullEntry(p, pull.number).load();
-            toast("New commits were pushed since you looked. Check them, then try again.", "error");
+            toast(MOVED, "error");
             return "moved";
         }
         const { comments, body } = reviewParts(drafts, files.data?.files ?? [], words);
@@ -512,6 +514,7 @@ export async function sendReview(p: Place, pull: GhPull, said: Verdict, seen = p
         };
         await act(p, of.number, { do: "review", verdict: said, body, head, comments }, { quiet: true, show, settles: 1500 });
         clearReview(p, of, drafts, words);
+        for (const t of toasts.filter((x) => x.message === MOVED)) dismissToast(t.id);
         toast(said === "approve" ? "Approved" : "Review sent", "success");
         return true;
     } catch (e) {

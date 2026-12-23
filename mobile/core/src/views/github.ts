@@ -634,7 +634,8 @@ view<One & { path: string; hunks?: number[] }>("gh-file", (o) => {
     const all = () => (place() ? gh.filesEntry(place()!, o.number).data : undefined);
     const diff = createMemo(() => { const f = all()?.files.find((x) => x.path === o.path); return f && (o.hunks ? { ...f, hunks: o.hunks.map((i) => f.hunks[i]).filter((h) => h !== undefined) } : f); });
     const flat = createMemo(() => (diff()?.hunks ?? []).flatMap((h, hunk) => h.lines.map((l) => ({ l, hunk }))));
-    const of = () => all() && `${all()!.headOid} ${all()!.base}`;
+    /** Which lines are drawn: the commit's, by where they are in it. The base can move without a new name or commit. */
+    const of = createMemo(() => all() && [all()!.headOid, ...(diff()?.hunks ?? []).map((h) => `${h.lines[0]?.a ?? ""},${h.lines[0]?.b ?? ""},${h.lines.length}`)].join(" "));
     act({
         /** On the lines from `from` to `to`, counted over all that was drawn (`of`). Whether it's taken. */
         [`gh.comment:${o.hunks ?? ""}:${o.path}:${oneKey(o)}`](p) {
