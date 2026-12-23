@@ -109,7 +109,8 @@ test("a model released since this Cavvy was built gets its price from the public
     const before = process.env.CAVVY_PRICES_URL;
     process.env.CAVVY_PRICES_URL = `http://127.0.0.1:${server.port}/`;
     try {
-        const row = async (model: string) => (await usageSummary(1, now)).rows.find(r => r.model === model)!;
+        // As the Usage page asks (UsageView.tsx).
+        const row = async (model: string) => (await usageSummary(1, now, [], { brief: true })).rows.find(r => r.model === model)!;
         // The list can't be had: a name nobody knows has no price, a new number of a known one has its family's.
         expect(await row("gemini-newname-high")).toMatchObject({ cost: 0, unknown: true });
         expect(await row("gpt-9-astra")).toMatchObject({ cost: 1.6, unknown: false, estimated: true });

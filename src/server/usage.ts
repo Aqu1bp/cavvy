@@ -226,7 +226,7 @@ export async function usageSummary(days: UsageDays, now = Date.now(), limits: Pl
     }
     // A model released since this Cavvy was built: its price is asked for (at most once a day), and the figures are
     // made again with it.
-    if (newModel && !brief && !opts.asked && (await Promise.race([refreshLivePrices(), Bun.sleep(PRICE_WAIT).then(() => false)]))) return usageSummary(days, now, limits, { ...opts, asked: true });
+    if (newModel && !opts.asked && (await Promise.race([refreshLivePrices(), Bun.sleep(PRICE_WAIT).then(() => false)]))) return usageSummary(days, now, limits, { ...opts, asked: true });
     for (const r of rows.values()) r.sessions = sessions.get(r)?.size ?? 0;
     for (const r of accounts.values()) r.sessions = sessions.get(r)?.size ?? 0;
     if (buckets) for (const r of buckets.values()) r.sessions = sessions.get(r)?.size ?? 0;
