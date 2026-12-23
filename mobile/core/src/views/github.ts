@@ -634,15 +634,18 @@ view<One & { path: string; hunks?: number[] }>("gh-file", (o) => {
     const all = () => (place() ? gh.filesEntry(place()!, o.number).data : undefined);
     const diff = createMemo(() => { const f = all()?.files.find((x) => x.path === o.path); return f && (o.hunks ? { ...f, hunks: o.hunks.map((i) => f.hunks[i]).filter((h) => h !== undefined) } : f); });
     const flat = createMemo(() => (diff()?.hunks ?? []).flatMap((h, hunk) => h.lines.map((l) => ({ l, hunk }))));
+    const of = () => all() && `${all()!.headOid} ${all()!.base}`;
     act({
-        /** On the lines from `from` to `to`, counted over all that's drawn. */
+        /** On the lines from `from` to `to`, counted over all that was drawn (`of`). Whether it's taken. */
         [`gh.comment:${o.hunks ?? ""}:${o.path}:${oneKey(o)}`](p) {
             const [d, v, lines] = [diff(), pull(), flat()];
             const at = Math.min(p.from, p.to), end = Math.max(p.from, p.to);
             const hunk = lines[at]?.hunk;
-            if (!d || !v || hunk === undefined || !p.text.trim()) return;
+            if (!d || !v || hunk === undefined || !p.text.trim()) return false;
+            if (p.of !== of()) return toast("These lines changed. Pick them again.", "error"), false;
             const some = (from: number, to: number) => lines.slice(Math.max(0, from), to).filter((x) => x.hunk === hunk).map((x) => x.l);
             gh.comment(place()!, v, d, all()!.headOid, { lines: some(at, end + 1), before: some(at - 2, at), after: some(end + 1, end + 3), text: p.text }, p.now);
+            return true;
         },
     });
     return () => {
@@ -654,7 +657,7 @@ view<One & { path: string; hunks?: number[] }>("gh-file", (o) => {
         const threads = v.threads.filter((t) => t.path === d.path).flatMap((t) => { const c = threadComment(t, d); const i = c && on_(c); return i === undefined ? [] : [{ i, thread: threadOf(t, repo) }]; });
         const drafts = gh.reviewDrafts(p, v).filter((c) => c.path === d.path).map((c) => ({ i: locate(c, lines), draft: { id: c.id, at: linesLabel(c), md: words(c.text, repo), going: gh.isGoing(c.id) || undefined } }));
         return {
-            of: `${all()!.headOid} ${all()!.base}`, note: d.note ?? (d.hunks.length ? undefined : "No lines to show"), cut: d.truncated || undefined, hunks: d.hunks.map((h) => ({ lines: diffRows({ ...d, hunks: [h] }).lines })), waiting: gh.waitingFor(p, v).length || undefined,
+            of: of(), note: d.note ?? (d.hunks.length ? undefined : "No lines to show"), cut: d.truncated || undefined, hunks: d.hunks.map((h) => ({ lines: diffRows({ ...d, hunks: [h] }).lines })), waiting: gh.waitingFor(p, v).length || undefined,
             on: [...threads, ...drafts.filter((x) => x.i !== undefined)], lost: o.hunks ? undefined : drafts.filter((x) => x.i === undefined).map((x) => x.draft),
         };
     };
@@ -683,9 +686,9 @@ page<One>("gh-review", (o) => {
             if (busy() || !v()) return;
             setBusy(true);
             try {
-                if (await gh.sendReview(place()!, v()!, verdict(), seen)) return { close: 1 };
-                seen = v()?.headOid;
-                return undefined;
+                const sent = await gh.sendReview(place()!, v()!, verdict(), seen);
+                if (sent === "moved") seen = v()?.headOid;
+                return sent === true ? { close: 1 } : undefined;
             } finally {
                 setBusy(false);
             }
@@ -750,7 +753,7 @@ view<One>("gh-guide", (o) => {
     act({
         [`gh.guide.write:${oneKey(o)}`]: write,
         [`gh.guide.read:${oneKey(o)}`]: (p) => { const g = entry()?.data?.guide; if (g && place()) gh.markStep(place()!, o.number, g.at, p.i, p.on); },
-        [`gh.guide.again:${oneKey(o)}`]: () => entry()?.load(),
+        [`gh.guide.again:${oneKey(o)}`]: () => { const p = place(); return entry()?.load() ?? (p && gh.pullEntry(p, o.number).load()); },
     });
     return () => {
         const [p, v, e] = [place(), pull(), entry()];

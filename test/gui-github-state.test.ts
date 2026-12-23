@@ -8,7 +8,7 @@ import type { GhPull } from "../src/server/github/types";
 const none = { document: { hidden: false, addEventListener() {} }, window: { addEventListener() {} }, localStorage: { getItem: () => null, setItem() {} } };
 const was = Object.keys(none).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)] as const);
 for (const [k, value] of Object.entries(none)) Object.defineProperty(globalThis, k, { configurable: true, value });
-const { act, placeOf, pullEntry, rerun, sendReview } = await import("../gui/src/state/github");
+const { act, filesEntry, placeOf, pullEntry, rerun, sendReview, setReviewDrafts } = await import("../gui/src/state/github");
 const back = (these: typeof was) => { for (const [k, d] of these) d ? Object.defineProperty(globalThis, k, d) : Reflect.deleteProperty(globalThis, k); };
 back(was.filter(([k]) => k !== "document"));
 afterAll(() => {
@@ -52,11 +52,27 @@ describe("a pull request in the app", () => {
         const seen = e.data!.headOid;
         now = pull({ headOid: "b" });
         await e.load();
-        expect(await sendReview(place, e.data!, "approve", seen)).toBe(false);
+        expect(await sendReview(place, e.data!, "approve", seen)).toBe("moved");
         expect(of("github.act")).toEqual([]);
         expect(toasts.at(-1)?.message).toStartWith("New commits were pushed");
         expect(await sendReview(place, e.data!, "approve", "b")).toBe(true);
         expect(of("github.act")[0]!.p.action.head).toBe("b");
+    });
+
+    test("sent before its files are there, it's still of the commit it was begun on", async () => {
+        let now = pull();
+        let files: () => unknown = () => { throw new RpcError("Not yet"); };
+        const { place, of } = setup({ "github.pull": () => now, "github.files": () => files(), "github.act": () => ({}) });
+        const e = pullEntry(place, 12);
+        await e.load();
+        setReviewDrafts(place, e.data!, () => [{ id: "d", path: "a.ts", text: "hm", snippet: "x", start: { side: "new", line: 1 }, end: { side: "new", line: 1 }, created: 1 } as never]);
+        now = pull({ headOid: "b" });
+        await e.load();
+        expect(await sendReview(place, e.data!, "approve", "a")).toBe(false);
+        files = () => ({ headOid: "b", base: "main", files: [], more: 0 });
+        await filesEntry(place, 12).load();
+        expect(await sendReview(place, e.data!, "approve", "a")).toBe("moved");
+        expect(of("github.act")).toEqual([]);
     });
 
     test("run again, its checks wait: what's read right after says there are none", async () => {
@@ -74,6 +90,10 @@ describe("a pull request in the app", () => {
         answer!();
         await new Promise((r) => setTimeout(r, 50));
         expect(e.data!.checks).toMatchObject({ failed: 0, pending: 1 });
+        expect(of("github.pull").length).toBe(2);
+        // Something done meanwhile that GitHub needs less time for doesn't cut that short.
+        await act(place, 12, { do: "comment", body: "hi" }, { settles: 1 });
+        await new Promise((r) => setTimeout(r, 50));
         expect(of("github.pull").length).toBe(2);
     });
 });

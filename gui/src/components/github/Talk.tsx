@@ -5,7 +5,7 @@ import type { GhActor, GhComment, GhEvent, GhIssue, GhPull, GhThread } from "@sh
 import { plain } from "../../lib/find-text";
 import { EVENT_WORDS, looseThreads, reviewed, timelineRows, type TimelineRow } from "../../lib/github";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
-import { act, sentText, setTyped, settle, typed, type Place } from "../../state/github";
+import { act, issueEntry, pullEntry, sentText, setTyped, settle, typed, type Place } from "../../state/github";
 import { openExternal, copyText } from "../../lib/platform";
 import { plural } from "../../lib/format";
 import { Avatar, Drop, Item, ReviewIcon, REVIEW_WORDS, When, Words, Writer } from "./bits";
@@ -17,11 +17,17 @@ export function Said(p: { place: Place; number: number; issue?: boolean; comment
     const [busy, setBusy] = createSignal(false);
     const c = () => p.comment;
     const o = () => ({ issue: p.issue });
+    /** Whose it was as it was begun: the folder's repository can be another one by the time it's saved. */
+    let repo: string | undefined;
+    const edit = () => {
+        repo = (p.issue ? issueEntry(p.place, p.number) : pullEntry(p.place, p.number)).data?.about.repo;
+        setEditing(c().body);
+    };
     const save = async () => {
         const body = editing()!.trim();
         setBusy(true);
         try {
-            await act(p.place, p.number, p.description ? { do: "edit", body } : { do: "edit-comment", comment: c().id, review: p.review, body }, o());
+            await act(p.place, p.number, p.description ? { do: "edit", body } : { do: "edit-comment", comment: c().id, review: p.review, body }, { ...o(), repo });
             setEditing(undefined);
         } catch {
             // Said already; what was written stays to try again.
@@ -42,7 +48,7 @@ export function Said(p: { place: Place; number: number; issue?: boolean; comment
                     <Drop label="More" class="icon-btn icon-btn-sm gh-said-more" trigger={<MoreHorizontal size={14} />} width={190}>
                         {(close) => (
                             <>
-                                <Show when={canEdit()}><Item icon={<Pencil size={14} />} onPick={() => (close(), setEditing(c().body))}>Edit</Item></Show>
+                                <Show when={canEdit()}><Item icon={<Pencil size={14} />} onPick={() => (close(), edit())}>Edit</Item></Show>
                                 <Show when={c().url}><Item onPick={() => (close(), void openExternal(c().url!))}>Open on GitHub</Item></Show>
                                 <Item onPick={() => (close(), void copyText(c().body))}>Copy text</Item>
                                 <Show when={c().mine && !p.description}><Item danger onPick={() => (close(), setDeleting(true))}>Delete…</Item></Show>

@@ -193,7 +193,7 @@ export function Files(p: { place: Place; pull: GhPull; /** A file (and thread) t
                         <div class="gh-progress" role="progressbar" aria-label="Files viewed" aria-valuemin={0} aria-valuemax={all().length} aria-valuenow={viewed()}><i style={{ width: `${all().length ? (viewed() / all().length) * 100 : 0}%` }} /></div>
                         <span class="gh-tree-count">{viewed()} of {all().length} viewed</span><span class="grow" /><LayoutPick />
                     </div>
-                    <Show when={all().length > 12}><label class="gh-tree-find"><Search size={12} /><input value={q()} placeholder="Find a file" aria-label="Find a file" spellcheck={false} onInput={(e) => setQ(e.currentTarget.value)} /></label></Show>
+                    <Show when={all().length > 12 || q()}><label class="gh-tree-find"><Search size={12} /><input value={q()} placeholder="Find a file" aria-label="Find a file" spellcheck={false} onInput={(e) => setQ(e.currentTarget.value)} /></label></Show>
                     <nav class="gh-tree-rows" aria-label="Files">
                         <For each={rows()}>{(r) => (
                             <Show when={r.file} fallback={<div class="gh-tree-dir" style={{ "--d": r.depth }}><span class="truncate">{r.name}</span></div>}>
@@ -232,8 +232,9 @@ export function FinishReview(p: { place: Place; pull: GhPull }) {
     let seen = "";
     const send = async (close: () => void) => {
         setBusy(true);
-        if (await sendReview(p.place, p.pull, verdict(), seen)) (setVerdict("comment"), close());
-        else seen = p.pull.headOid;
+        const sent = await sendReview(p.place, p.pull, verdict(), seen);
+        if (sent === true) (setVerdict("comment"), close());
+        else if (sent === "moved") seen = p.pull.headOid;
         setBusy(false);
     };
     const OPTIONS: { value: Verdict; label: string }[] = [{ value: "comment", label: "Comment" }, { value: "approve", label: "Approve" }, { value: "changes", label: "Ask for changes" }];

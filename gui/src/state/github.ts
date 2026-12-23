@@ -136,7 +136,7 @@ function entry<T extends object>(key: string, id: string | undefined, read: () =
         load,
         set(change, hold = 0) {
             version++;
-            if (hold) held = Date.now() + hold;
+            if (hold) held = Math.max(held, Date.now() + hold);
             if (s.data) set("data", produce(change as (d: any) => void) as any);
         },
         put(data) {
@@ -478,8 +478,8 @@ export async function setViewed(p: Place, number: number, path: string, on: bool
 }
 
 export type Verdict = "comment" | "approve" | "changes";
-/** Sends the review: its verdict, what's written for it, and the comments waiting. `seen`: the commit it was begun on. Whether it went; if not, why is said. */
-export async function sendReview(p: Place, pull: GhPull, said: Verdict, seen = pull.headOid): Promise<boolean> {
+/** Sends the review: its verdict, what's written for it, and the comments waiting. `seen`: the commit it was begun on. Whether it went; if not, why is said ("moved": there are new commits, and it's of those from now on). */
+export async function sendReview(p: Place, pull: GhPull, said: Verdict, seen = pull.headOid): Promise<boolean | "moved"> {
     const files = filesEntry(p, pull.number);
     const drafts = waitingFor(p, pull);
     const words = reviewBody(p, pull);
@@ -497,7 +497,7 @@ export async function sendReview(p: Place, pull: GhPull, said: Verdict, seen = p
             void files.load();
             void pullEntry(p, pull.number).load();
             toast("New commits were pushed since you looked. Check them, then try again.", "error");
-            return false;
+            return "moved";
         }
         const { comments, body } = reviewParts(drafts, files.data?.files ?? [], words);
         // Answered: no longer waited for. GitHub says they still are for up to a second.
@@ -517,7 +517,9 @@ export async function sendReview(p: Place, pull: GhPull, said: Verdict, seen = p
     } catch (e) {
         again(e, p, of.number);
         toast(failureOf(e).text, "error");
-        return false;
+        if (failureOf(e).code !== "stale") return false;
+        await pullEntry(p, of.number).load();
+        return "moved";
     }
 }
 

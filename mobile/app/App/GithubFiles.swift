@@ -84,7 +84,7 @@ struct GithubDiff: View {
             }.background(p.well)
                 // Other lines by the same numbers now: which one it's about is picked again, what was written stays.
                 .onChange(of: v.of.string) { was, _ in if was != nil { from = nil } }
-        }
+        }.id(hunks).onChange(of: hunks) { from = nil }
     }
     private func say(_ t: String) -> some View { Text(t).font(.ui(14)).foregroundStyle(p.fg3).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 10) }
     private func tap(_ n: Int, _ hunk: Range<Int>) {
@@ -107,10 +107,15 @@ struct GithubDiff: View {
         let a = min(from ?? 0, to), b = max(from ?? 0, to), empty = note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(alignment: .leading, spacing: 10) {
             TextField(a == b ? "Comment on line \(number(a, all))" : "Comment on lines \(number(a, all)) to \(number(b, all))", text: $note, axis: .vertical).font(.ui(16)).focused($writing).tint(p.accent).lineLimit(2...)
-            HStack(spacing: 8) { Button("Comment now") { send(true) }.buttonStyle(Press(kind: .quiet, height: 38)); Button(v.waiting.exists ? "Add to review" : "Start a review") { send(false) }.buttonStyle(Press(kind: .ink, height: 38)) }.disabled(empty)
+            HStack(spacing: 8) { Button("Comment now") { send(true, v) }.buttonStyle(Press(kind: .quiet, height: 38)); Button(v.waiting.exists ? "Add to review" : "Start a review") { send(false, v) }.buttonStyle(Press(kind: .ink, height: 38)) }.disabled(empty)
         }.padding(14).background(p.card, in: .rect(cornerRadius: 18, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(p.lineStrong) }
     }
-    private func send(_ now: Bool) { store.act("gh.comment:\(key)", ["from": from ?? 0, "to": to, "text": note, "now": now]); withAnimation(.smooth) { from = nil }; note = ""; writing = false }
+    private func send(_ now: Bool, _ v: J) {
+        let said = note, q: [String: Any] = ["from": from ?? 0, "to": to, "text": said, "now": now, "of": v.of.str]
+        // Not taken: it's there for the lines picked next.
+        Task { if !(await store.run("gh.comment:\(key)", q).bool), note.isEmpty { note = said } }
+        withAnimation(.smooth) { from = nil }; note = ""; writing = false
+    }
     private func draft(_ d: J, lost: Bool = false) -> some View {
         var q = at; q["draft"] = d.id.str
         return Card(radius: 16) { VStack(alignment: .leading, spacing: 8) {
@@ -233,7 +238,7 @@ struct GithubGuide: View {
             VStack(spacing: 0) { ForEach(s.parts.list, id: \.path.str) { f in
                 let k = "\(i) \(f.path.str)", on = folds[k] ?? !(s.rest.bool || read)
                 Button { withAnimation(.smooth(duration: 0.28)) { folds[k] = !on } } label: { FileLine(f: f, on: on).padding(.horizontal, 18).frame(height: 48).background(p.card).contentShape(.rect) }.buttonStyle(.plain)
-                if on { GithubDiff(at: at, path: f.path.str, hunks: f.hunks.exists ? f.hunks.list.compactMap(\.int) : nil).id("\(f.path.str) \(f.hunks.list.compactMap(\.int))") } else { Rectangle().fill(p.line).frame(height: 1) }
+                if on { GithubDiff(at: at, path: f.path.str, hunks: f.hunks.exists ? f.hunks.list.compactMap(\.int) : nil) } else { Rectangle().fill(p.line).frame(height: 1) }
             } }
             Button { store.act("gh.guide.read:\(key)", ["i": i, "on": !read]); if !read, i + 1 < n { Task { try? await Task.sleep(for: .seconds(0.15)); withAnimation { proxy.scrollTo(i + 1, anchor: .top) } } } } label: { Label(read ? "Read" : "Mark as read", systemImage: "checkmark") }.buttonStyle(Press(kind: .quiet, height: 42, wide: false)).padding(.horizontal, 18)
         }.padding(.top, 28).id(i)
