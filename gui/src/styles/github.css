@@ -112,7 +112,7 @@
 .gh-count {
     min-width: calc(16 * var(--sp));
     padding: 0 calc(4 * var(--sp));
-    border-radius: 99px;
+    border-radius: calc(99 * var(--sp));
     background: color-mix(in srgb, currentColor 18%, transparent);
     font-size: calc(11 * var(--sp));
     line-height: calc(16 * var(--sp));
@@ -156,7 +156,7 @@
     gap: calc(5 * var(--sp));
     height: calc(24 * var(--sp));
     padding: 0 calc(10 * var(--sp)) 0 calc(8 * var(--sp));
-    border-radius: 99px;
+    border-radius: calc(99 * var(--sp));
     background: var(--fill-1);
     color: var(--fg-2);
     font-size: calc(12.5 * var(--sp));
@@ -178,7 +178,7 @@
     height: calc(18 * var(--sp));
     padding: 0 calc(7 * var(--sp)) 0 calc(6 * var(--sp));
     overflow: hidden;
-    border-radius: 99px;
+    border-radius: calc(99 * var(--sp));
     background: hsl(var(--h) var(--s) 50% / 0.11);
     color: var(--fg-2);
     font-size: calc(11.5 * var(--sp));
@@ -199,8 +199,8 @@
 .gh-check-icon[data-status="failed"] { color: var(--danger); }
 .gh-check-icon[data-status="pending"] { color: var(--warn-mark); }
 
-.gh-diffbar { display: inline-flex; gap: 2px; }
-.gh-diffbar i { width: calc(7 * var(--sp)); height: calc(7 * var(--sp)); border-radius: 2px; background: var(--fill-3); }
+.gh-diffbar { display: inline-flex; gap: calc(2 * var(--sp)); }
+.gh-diffbar i { width: calc(7 * var(--sp)); height: calc(7 * var(--sp)); border-radius: calc(2 * var(--sp)); background: var(--fill-3); }
 .gh-diffbar i[data-t="add"] { background: var(--ok); }
 .gh-diffbar i[data-t="del"] { background: var(--danger); }
 
@@ -219,7 +219,7 @@
 .gh-trouble-do { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: calc(8 * var(--sp)); }
 
 .gh-wait { display: flex; flex-direction: column; padding: calc(4 * var(--sp)) 0; }
-.gh-wait i { display: block; width: var(--w); height: calc(11 * var(--sp)); margin: calc(22 * var(--sp)) calc(16 * var(--sp)); border-radius: 99px; background: var(--fill-1); }
+.gh-wait i { display: block; width: var(--w); height: calc(11 * var(--sp)); margin: calc(22 * var(--sp)) calc(16 * var(--sp)); border-radius: calc(99 * var(--sp)); background: var(--fill-1); }
 
 /* ---------- lists ---------- */
 
@@ -228,7 +228,7 @@
 .gh-list-bar { display: flex; flex-wrap: wrap; align-items: center; gap: calc(8 * var(--sp)); margin-bottom: calc(18 * var(--sp)); }
 .gh-views { display: flex; flex-wrap: wrap; gap: calc(2 * var(--sp)); }
 
-.gh-view { height: calc(28 * var(--sp)); padding: 0 calc(11 * var(--sp)); border-radius: 99px; color: var(--fg-2); font-size: calc(13 * var(--sp)); white-space: nowrap; transition: background 0.1s; }
+.gh-view { height: calc(28 * var(--sp)); padding: 0 calc(11 * var(--sp)); border-radius: calc(99 * var(--sp)); color: var(--fg-2); font-size: calc(13 * var(--sp)); white-space: nowrap; transition: background 0.1s; }
 .gh-view:hover { background: var(--fill-1); }
 .gh-view[aria-pressed="true"] { background: var(--fill-2); color: var(--fg); font-weight: 500; }
 .gh-view-own { position: relative; display: inline-flex; }
@@ -288,7 +288,7 @@
     top: 0;
     bottom: 0;
     left: calc(23.25 * var(--sp));
-    width: 1.5px;
+    width: calc(1.5 * var(--sp));
     background: var(--line-strong);
 }
 .gh-row:not([data-above])[data-below]::before { top: 50%; }
@@ -367,7 +367,7 @@ li:hover > .gh-on-hover, .gh-on-hover:focus-visible { opacity: 1; }
 .gh-ref:hover:not(:disabled) .truncate { text-decoration: underline; text-underline-offset: 2px; }
 
 .gh-stack { position: relative; }
-.gh-stack::before { content: ""; position: absolute; top: calc(16 * var(--sp)); bottom: calc(15 * var(--sp)); left: calc(14.25 * var(--sp)); width: 1.5px; background: var(--line-strong); }
+.gh-stack::before { content: ""; position: absolute; top: calc(16 * var(--sp)); bottom: calc(15 * var(--sp)); left: calc(14.25 * var(--sp)); width: calc(1.5 * var(--sp)); background: var(--line-strong); }
 .gh-stack button { position: relative; display: flex; align-items: center; gap: calc(9 * var(--sp)); width: 100%; padding: calc(6 * var(--sp)) calc(8 * var(--sp)); border-radius: var(--radius-m); text-align: left; }
 .gh-stack button:hover { background: var(--fill-1); }
 .gh-stack [data-here] button { background: var(--fill-1); font-weight: 500; }
@@ -462,7 +462,7 @@ button.gh-merge-text:hover { color: var(--fg); text-decoration: underline; text-
 .gh-files-wait { padding: calc(24 * var(--sp)); }
 .gh-tree, .gh-guide-nav { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--line); }
 .gh-tree-head { display: flex; flex-wrap: wrap; align-items: center; gap: calc(8 * var(--sp)); flex: none; padding: calc(12 * var(--sp)) calc(14 * var(--sp)) calc(8 * var(--sp)); }
-.gh-progress { flex: 0 0 100%; height: calc(3 * var(--sp)); overflow: hidden; border-radius: 99px; background: var(--fill-2); }
+.gh-progress { flex: 0 0 100%; height: calc(3 * var(--sp)); overflow: hidden; border-radius: calc(99 * var(--sp)); background: var(--fill-2); }
 .gh-progress i { display: block; height: 100%; border-radius: inherit; background: var(--ok); transition: width var(--dur-panel) var(--ease); }
 .gh-tree-count { color: var(--fg-3); font-size: calc(12 * var(--sp)); font-variant-numeric: tabular-nums; }
 .gh-tree-find { display: flex; align-items: center; gap: calc(6 * var(--sp)); flex: none; height: calc(28 * var(--sp)); margin: 0 calc(12 * var(--sp)) calc(6 * var(--sp)); padding: 0 calc(8 * var(--sp)); border-radius: var(--radius-s); background: var(--fill-1); color: var(--fg-3); }
@@ -509,7 +509,7 @@ button.gh-merge-text:hover { color: var(--fg); text-decoration: underline; text-
 .gh-checks-head h2 { font-size: calc(18 * var(--sp)); font-weight: 600; letter-spacing: -0.01em; }
 .gh-checks-head .gh-dim { font-size: calc(13 * var(--sp)); }
 .gh-checkbar { display: flex; gap: calc(3 * var(--sp)); height: calc(6 * var(--sp)); margin: calc(16 * var(--sp)) 0 calc(26 * var(--sp)); }
-.gh-checkbar i { min-width: calc(8 * var(--sp)); border-radius: 99px; background: var(--fill-3); }
+.gh-checkbar i { min-width: calc(8 * var(--sp)); border-radius: calc(99 * var(--sp)); background: var(--fill-3); }
 .gh-checkbar [data-tone="passed"] { background: var(--ok); }
 .gh-checkbar [data-tone="failed"] { background: var(--danger); }
 .gh-checkbar [data-tone="pending"] { background: var(--warn-mark); }
@@ -521,8 +521,8 @@ button.gh-merge-text:hover { color: var(--fg); text-decoration: underline; text-
 .gh-check-name { display: flex; align-items: center; gap: calc(8 * var(--sp)); min-width: 0; }
 .gh-check-took { color: var(--fg-3); font-size: calc(12 * var(--sp)); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 /* When each ran, beside the others. */
-.gh-gantt { position: relative; height: calc(6 * var(--sp)); border-radius: 99px; background: var(--fill-1); }
-.gh-gantt i { position: absolute; top: 0; bottom: 0; min-width: calc(4 * var(--sp)); border-radius: 99px; background: color-mix(in srgb, var(--ok) 62%, var(--card)); }
+.gh-gantt { position: relative; height: calc(6 * var(--sp)); border-radius: calc(99 * var(--sp)); background: var(--fill-1); }
+.gh-gantt i { position: absolute; top: 0; bottom: 0; min-width: calc(4 * var(--sp)); border-radius: calc(99 * var(--sp)); background: color-mix(in srgb, var(--ok) 62%, var(--card)); }
 .gh-gantt i[data-status="failed"] { background: var(--danger); }
 .gh-gantt i[data-status="pending"] { background: var(--warn-mark); }
 .gh-gantt i[data-status="cancelled"] { background: var(--line-strong); }
@@ -555,7 +555,7 @@ button.gh-merge-text:hover { color: var(--fg); text-decoration: underline; text-
 .gh-guide-sum { flex: none; padding: 0 0 calc(24 * var(--sp)) calc(38 * var(--sp)); }
 .gh-guide-sum .gh-md { font-size: calc(15 * var(--sp)); }
 .gh-step { position: relative; flex: none; padding-bottom: calc(34 * var(--sp)); scroll-margin-top: calc(18 * var(--sp)); }
-.gh-step:not(:last-child)::before { content: ""; position: absolute; top: calc(30 * var(--sp)); bottom: calc(-4 * var(--sp)); left: calc(11.25 * var(--sp)); width: 1.5px; background: var(--line); }
+.gh-step:not(:last-child)::before { content: ""; position: absolute; top: calc(30 * var(--sp)); bottom: calc(-4 * var(--sp)); left: calc(11.25 * var(--sp)); width: calc(1.5 * var(--sp)); background: var(--line); }
 .gh-step > header { display: flex; align-items: center; gap: calc(14 * var(--sp)); margin-bottom: calc(8 * var(--sp)); }
 .gh-step > header .gh-step-n { width: calc(24 * var(--sp)); height: calc(24 * var(--sp)); font-size: calc(12.5 * var(--sp)); }
 .gh-step h2 { font-size: calc(17 * var(--sp)); font-weight: 600; letter-spacing: -0.008em; text-wrap: balance; }
