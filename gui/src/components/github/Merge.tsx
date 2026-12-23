@@ -80,7 +80,7 @@ export function MergeCard(p: { place: Place; pull: GhPull; onTab: (tab: "files" 
                     <Show when={open()}><Line icon={<MessageSquare size={15} class="gh-faint" />} go={() => p.onTab("files")} end={<button class="link-btn" onClick={() => p.onJob("comments")}>Address</button>}>{plural(open(), "open thread")}</Line></Show>
                     <Show when={m().status === "conflicts"} fallback={
                         <Show when={m().canUpdate} fallback={<Show when={ready()}><Line icon={<CircleCheck size={15} class="gh-good" />}>No conflicts with <span class="mono">{v().base}</span></Line></Show>}>
-                            <Line icon={<TriangleAlert size={15} class="gh-warn" />} end={<button class="link-btn" disabled={Boolean(busy())} onClick={() => void run("update", { do: "update-branch", head: v().headOid }, "Branch updated")}>{busy() === "update" ? "Updating…" : "Update"}</button>}>Behind <span class="mono">{v().base}</span></Line>
+                            <Line icon={<TriangleAlert size={15} class="gh-warn" />} end={<button class="link-btn" disabled={Boolean(busy())} onClick={() => void run("update", { do: "update-branch", head: v().headOid, base: v().base }, "Branch updated")}>{busy() === "update" ? "Updating…" : "Update"}</button>}>Behind <span class="mono">{v().base}</span></Line>
                         </Show>
                     }><Line icon={<TriangleAlert size={15} class="gh-warn" />} end={<button class="link-btn" onClick={() => p.onJob("conflicts")}>Resolve</button>}>Conflicts with <span class="mono">{v().base}</span></Line></Show>
                 </div>

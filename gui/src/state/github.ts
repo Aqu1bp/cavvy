@@ -1,9 +1,9 @@
 // What the Pull requests and Issues screens read and do. Each list, pull request, its files and so on is an entry kept
 // while the app runs: shown at once when come back to, read again behind it. What the person does shows at once too, and
 // is put right by what GitHub says next.
-import { batch, createMemo, createRoot, createSignal } from "solid-js";
+import { batch, createMemo, createRoot, createSignal, untrack } from "solid-js";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
-import type { GhAction, GhActed, GhChoices, GhFiles, GhGuide, GhIssue, GhIssueRow, GhList, GhPull, GhPullRow, GhView } from "@shared/protocol";
+import type { GhAction, GhActed, GhChoices, GhFile, GhFiles, GhGuide, GhIssue, GhIssueRow, GhList, GhPull, GhPullRow, GhView } from "@shared/protocol";
 import { RpcError } from "../lib/rpc";
 import { app, createSession, homeAt, homeOn, homeProjects, linkedMachine, machineProjectsAgain, refreshProjects, requestTrust, rpc, rpcFor, setApp, toast, type HomeAt } from "./app";
 import { chooseProject } from "./actions";
@@ -152,8 +152,31 @@ const at = (p: Place, what: string) => `${p.key}\n${what}`;
 export const listEntry = (p: Place, kind: "pr" | "issue", query: string) => entry<GhList>(at(p, `list:${kind}:${query}`), "number", () => linkOf(p).call("github.list", { cwd: p.cwd, kind, query }), query.trim() === OPEN ? () => linkOf(p).call("github.kept", { cwd: p.cwd, kind }).then((r) => r.list) : undefined);
 export const pullEntry = (p: Place, number: number) => entry<GhPull>(at(p, `pull:${number}`), "id", () => linkOf(p).call("github.pull", { cwd: p.cwd, number }));
 export const issueEntry = (p: Place, number: number) => entry<GhIssue>(at(p, `issue:${number}`), "id", () => linkOf(p).call("github.issue", { cwd: p.cwd, number }));
-export const filesEntry = (p: Place, number: number) => entry<GhFiles>(at(p, `files:${number}`), undefined, () => linkOf(p).call("github.files", { cwd: p.cwd, number, count: (pullEntry(p, number).data ?? rowOf(p, "pr", number))?.files }));
+const readFiles = (p: Place, number: number) => linkOf(p).call("github.files", { cwd: p.cwd, number, count: (pullEntry(p, number).data ?? rowOf(p, "pr", number))?.files });
+export const filesEntry = (p: Place, number: number) => entry<GhFiles>(at(p, `files:${number}`), undefined, () => readFiles(p, number));
+/** Marks being sent, and sent: what was read across one can be from before it. */
+let marks = 0;
+const marksRead = new WeakMap<Entry<GhFiles>, number>();
+/** What's marked as viewed, when it was read a while ago: github.com has the same marks. The changes stay as they are, whatever was pushed: that's said, and shown when asked for. */
+export async function freshMarks(p: Place, number: number): Promise<void> {
+    const e = filesEntry(p, number);
+    if (!e.data || e.loading || Date.now() - Math.max(e.at, marksRead.get(e) ?? 0) < 15_000) return;
+    marksRead.set(e, Date.now());
+    const [was, sent] = [e.data.headOid, marks];
+    const now = await readFiles(p, number).catch(() => undefined);
+    if (!now || sent !== marks || now.headOid !== was || e.data?.headOid !== was) return;
+    const by = new Map(now.files.map((f) => [f.path, f]));
+    const differs = (f: GhFile) => { const n = by.get(f.path); return Boolean(n) && (Boolean(n!.viewed) !== Boolean(f.viewed) || Boolean(n!.changed) !== Boolean(f.changed)); };
+    if (e.data.files.some(differs)) e.set((d) => { for (const f of d.files) if (differs(f)) {
+        const n = by.get(f.path)!;
+        n.viewed ? (f.viewed = true) : delete f.viewed;
+        n.changed ? (f.changed = true) : delete f.changed;
+    } });
+}
 export const choicesEntry = (p: Place) => entry<GhChoices>(at(p, "choices"), "name", () => linkOf(p).call("github.choices", { cwd: p.cwd }));
+/** The choices of the repository something is in: the folder's can be another one since they were read. */
+export const choicesOf = (p: Place, repo: string) => { const d = choicesEntry(p).data; return d?.repo === repo ? d : undefined; };
+export const needChoices = (p: Place, repo: string) => untrack(() => { if (!choicesOf(p, repo)) void choicesEntry(p).load(); });
 export const viewsEntry = (p: Place) => entry<{ all: GhView[] }>(at(p, "views"), "id", async () => ({ all: await linkOf(p).call("github.views", { cwd: p.cwd }) }));
 export const guideEntry = (p: Place, number: number) => entry<{ guide?: GhGuide; writing?: boolean }>(at(p, `guide:${number}`), "title", () => linkOf(p).call("github.guide", { cwd: p.cwd, number }));
 
@@ -190,11 +213,11 @@ export async function saveView(p: Place, view: Partial<GhView> & { id: string })
 }
 export const checkLog = (p: Place, job: string) => linkOf(p).call("github.checkLog", { cwd: p.cwd, job }).then((r) => r.text);
 export const newIssue = (p: Place, issue: { repo: string; title: string; body: string; labels: string[]; assignees: string[] }) => linkOf(p).call("github.createIssue", { cwd: p.cwd, ...issue });
-export async function writeGuide(p: Place, number: number): Promise<void> {
+export async function writeGuide(p: Place, { number, about }: Pick<GhPull, "number" | "about">): Promise<void> {
     const e = guideEntry(p, number);
     e.set((d) => { d.writing = true; });
     try {
-        e.put(await linkOf(p).call("github.guide", { cwd: p.cwd, number, write: true }));
+        e.put(await linkOf(p).call("github.guide", { cwd: p.cwd, repo: about.repo, number, write: true }));
     } catch (error) {
         e.set((d) => { d.writing = false; });
         throw error;
@@ -218,6 +241,7 @@ function ended(p: Place, number: number, kind: "pr" | "issue") {
 export async function act(p: Place, number: number, action: GhAction, o: { issue?: boolean; show?: (d: any) => void; quiet?: boolean; /** Nothing on the page depends on it but what `show` changed. */ still?: boolean } = {}): Promise<GhActed> {
     const e: Entry<any> = o.issue ? issueEntry(p, number) : pullEntry(p, number);
     if (o.show) e.set(o.show);
+    if (action.do === "viewed") marks++;
     try {
         const done = await linkOf(p).call("github.act", { cwd: p.cwd, repo: e.data?.about.repo, number, action });
         if (done.note) toast(done.note, "warn");
@@ -232,6 +256,8 @@ export async function act(p: Place, number: number, action: GhAction, o: { issue
         void e.load();
         if (!o.quiet) toast(failureOf(error).text, "error");
         throw error;
+    } finally {
+        if (action.do === "viewed") marks++;
     }
 }
 /** For a click with nothing to keep: a failure has been said already. */
@@ -273,7 +299,8 @@ export async function signIn(p: Place, then: () => void): Promise<void> {
     setSettingsTab(undefined);
     try {
         if ((await linkOf(p).call("session.askSignIn", { id: app.activeId!, target: "gh" })) !== "signed-in") return;
-        openGithub(back);
+        // On the project it was left on, which leaving it forgot.
+        batch(() => (setPicked(p), openGithub(back)));
         then();
     } catch (e) {
         toast(failureOf(e).text, "error");
@@ -329,16 +356,18 @@ const keep = (what: keyof Drafts, key: string) => {
 };
 window.addEventListener("pagehide", save);
 
-const prKey = (p: Place, n: number) => at(p, String(n));
-export const reviewDrafts = (p: Place, n: number): readonly ReviewComment[] => drafts.review[prKey(p, n)]?.comments ?? [];
-export const reviewBody = (p: Place, n: number) => drafts.review[prKey(p, n)]?.body ?? "";
-export function setReviewDrafts(p: Place, n: number, change: (list: readonly ReviewComment[]) => ReviewComment[]) {
+/** With its repository: the folder's can become another, whose pull request of that number isn't the one commented on. */
+type Of = Pick<GhPull, "number" | "about">;
+const prKey = (p: Place, n: Of) => at(p, `${n.about.repo}#${n.number}`);
+export const reviewDrafts = (p: Place, n: Of): readonly ReviewComment[] => drafts.review[prKey(p, n)]?.comments ?? [];
+export const reviewBody = (p: Place, n: Of) => drafts.review[prKey(p, n)]?.body ?? "";
+export function setReviewDrafts(p: Place, n: Of, change: (list: readonly ReviewComment[]) => ReviewComment[]) {
     setDrafts("review", prKey(p, n), { comments: change(reviewDrafts(p, n)) });
     keep("review", prKey(p, n));
 }
-export const setReviewBody = (p: Place, n: number, body: string) => (setDrafts("review", prKey(p, n), { comments: [...reviewDrafts(p, n)], body }), keep("review", prKey(p, n)));
+export const setReviewBody = (p: Place, n: Of, body: string) => (setDrafts("review", prKey(p, n), { comments: [...reviewDrafts(p, n)], body }), keep("review", prKey(p, n)));
 /** What a review sent goes; what was written since stays. */
-export function clearReview(p: Place, n: number, sent: readonly ReviewComment[], body: string) {
+export function clearReview(p: Place, n: Of, sent: readonly ReviewComment[], body: string) {
     const left = reviewDrafts(p, n).filter((c) => !sent.some((s) => s.id === c.id && s.text === c.text));
     const words = reviewBody(p, n) === body ? "" : reviewBody(p, n);
     setDrafts("review", prKey(p, n), left.length || words ? { comments: left, body: words } : undefined!);

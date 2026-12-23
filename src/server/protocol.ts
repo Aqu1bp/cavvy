@@ -3055,7 +3055,7 @@ export interface Methods {
     "github.act": { params: { cwd: string; sessionId?: string; repo?: string; number: number; action: GhAction }; result: GhActed };
     "github.createIssue": { params: { cwd: string; sessionId?: string; repo?: string; title: string; body?: string; labels?: string[]; assignees?: string[] }; result: { number: number; url: string } };
     /** The guide kept for a pull request, and whether one is being written. `write`: write it now (a model's one-off), and answer once it's there. */
-    "github.guide": { params: { cwd: string; sessionId?: string; number: number; write?: boolean }; result: { guide?: GhGuide; writing?: boolean } };
+    "github.guide": { params: { cwd: string; sessionId?: string; repo?: string; number: number; write?: boolean }; result: { guide?: GhGuide; writing?: boolean } };
     /** The views saved for the repository. `save`: keep one first; without a name, forget it. */
     "github.views": { params: { cwd: string; sessionId?: string; save?: Partial<GhView> & { id: string } }; result: GhView[] };
     "session.gitPublishInfo": { params: { id: string }; result: GitPublishInfo };

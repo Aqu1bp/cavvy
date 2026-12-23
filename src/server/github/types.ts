@@ -70,8 +70,8 @@ export interface GhIssueRow {
     comments: number;
     createdAt: number;
     updatedAt: number;
-    /** Pull requests that close it. */
-    pulls: { number: number; state: GhPullState }[];
+    /** Pull requests that close it. `repo`: when it's in another repository. */
+    pulls: { number: number; state: GhPullState; repo?: string }[];
 }
 export interface GhList {
     repo: string;
@@ -258,7 +258,7 @@ export type GhAction =
     | { do: "state"; open: boolean; dropped?: boolean }
     | { do: "merge"; method: GhMergeMethod; head: string; base: string; deleteBranch?: boolean; admin?: boolean }
     | { do: "auto-merge"; method?: GhMergeMethod; head: string; base: string }
-    | { do: "update-branch"; head: string }
+    | { do: "update-branch"; head: string; base: string }
     | { do: "viewed"; path: string; viewed: boolean; head: string }
     | { do: "rerun"; run: string };
 /** `note`: what else happened that the person should know ("The branch couldn't be deleted"). */

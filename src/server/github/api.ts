@@ -53,8 +53,8 @@ export interface Github {
     run(args: string[]): Promise<{ out: string; err: string; code: number }>;
 }
 
-/** Folders whose repository and sign-in were checked lately: a screen's calls come in a row, and each check is a process. */
-const checked = new Map<string, { at: number; repo: string; ready: boolean }>();
+/** Folders whose sign-in was checked lately: a screen's calls come in a row, and it's a request to GitHub each time. */
+const checked = new Map<string, { at: number; ready: boolean }>();
 const CHECKED_MS = 60_000;
 
 /**
@@ -62,14 +62,15 @@ const CHECKED_MS = 60_000;
  * asking first whether gh is signed in, a request to GitHub of its own (0.4 s): the first call says so just as well.
  */
 export async function github(cwd: string, signal?: AbortSignal, straight = false): Promise<Github> {
+    // Looked up each time (some 20 ms, no network): a switch to a branch of another remote makes it another repository.
+    const repo = await githubDeps.repo(cwd);
     let hit = checked.get(cwd);
-    if (!hit || Date.now() - hit.at > CHECKED_MS) checked.set(cwd, (hit = { at: Date.now(), repo: await githubDeps.repo(cwd), ready: false }));
+    if (!hit || Date.now() - hit.at > CHECKED_MS) checked.set(cwd, (hit = { at: Date.now(), ready: false }));
     const here = hit;
     if (!here.ready && !straight) {
         await githubDeps.ready(cwd);
         here.ready = true;
     }
-    const { repo } = here;
     const [owner, name] = repo.split("/") as [string, string];
     const call = async (args: string[], input?: string) => {
         const r = await githubDeps.gh(cwd, args, signal, input).catch(async (e) => {

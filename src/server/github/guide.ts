@@ -28,8 +28,14 @@ export function guidePrompt(pr: Pick<GhPull, "title" | "body" | "head" | "base">
     const parts = files.map((f, i) => {
         const head = `F${i + 1} ${f.path} (${f.from ? `renamed from ${f.from}` : f.status}, +${f.added} -${f.removed})${f.note ? ` ${f.note}` : ""}`;
         let room = Math.min(left, share);
-        const hunks = f.hunks.map((h, n) => {
+        let cut = 0;
+        const hunks = f.hunks.flatMap((h, n) => {
             const at = `F${i + 1}.${n + 1} @@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`;
+            // Where each one is takes room too: there can be thousands. The first is always named.
+            if (n && (cut || room <= at.length)) return (cut++, []);
+            const own = Math.min(room, at.length + 1);
+            room -= own;
+            left -= own;
             const lines: string[] = [];
             for (const l of h.lines) {
                 const line = `${l.t === "add" ? "+" : l.t === "del" ? "-" : " "}${l.text.slice(0, 400)}`;
@@ -44,7 +50,7 @@ export function guidePrompt(pr: Pick<GhPull, "title" | "body" | "head" | "base">
             }
             return [at, ...lines].join("\n");
         });
-        return [head, ...hunks].join("\n");
+        return [head, ...hunks, ...(cut ? [`F${i + 1}.${f.hunks.length - cut + 1} to F${i + 1}.${f.hunks.length} (cut)`] : [])].join("\n");
     });
     return redact(`Title: ${pr.title}\nInto ${pr.base} from ${pr.head}\n\nDescription:\n${pr.body.slice(0, 6000) || "(none)"}\n\nChanges:\n${parts.join("\n\n")}`);
 }

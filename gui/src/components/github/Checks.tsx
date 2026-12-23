@@ -53,7 +53,8 @@ function Check(p: { place: Place; check: GhCheck; bar?: { left: number; width: n
     const c = () => p.check;
     const [open, setOpen] = createSignal(false);
     const [log, setLog] = createSignal<{ text?: string; error?: string }>();
-    const readable = () => Boolean(c().job) && c().status !== "pending" && c().status !== "skipped";
+    /** Its log says why it failed: only a failed one's is read here. */
+    const readable = () => Boolean(c().job) && c().status === "failed";
     const read = () => {
         setLog(undefined);
         checkLog(p.place, c().job!).then((text) => setLog({ text: stripAnsi(text) }), (e) => setLog({ error: failureOf(e).text }));

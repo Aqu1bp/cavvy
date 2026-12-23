@@ -48,7 +48,7 @@ const ROW = `number title state isDraft isCrossRepository headRefName baseRefNam
  author{${ACTOR}} labels(first:12){nodes{name color}} comments{totalCount} reviewThreads{totalCount} autoMergeRequest{enabledAt}
  commits(last:1){nodes{commit{${COUNTS}}}}`;
 const ISSUE_ROW = `number title state stateReason createdAt updatedAt author{${ACTOR}} labels(first:12){nodes{name color}} assignees(first:8){nodes{${ACTOR}}} comments{totalCount}
- closedByPullRequestsReferences(first:5,includeClosedPrs:true){nodes{number state isDraft}}`;
+ closedByPullRequestsReferences(first:5,includeClosedPrs:true){nodes{number state isDraft repository{nameWithOwner}}} repository{nameWithOwner}`;
 
 export function pullRow(v: any, asked = false): GhPullRow {
     const checks = counts(nodes(v.commits)[0]?.commit?.statusCheckRollup);
@@ -67,7 +67,7 @@ export function issueRow(v: any): GhIssueRow {
     return {
         number: v.number, title: text(v.title, 400), state: issueState(v), author: actor(v.author), labels: labelsOf(v.labels), assignees: nodes(v.assignees).map(actor),
         comments: v.comments?.totalCount ?? 0, createdAt: time(v.createdAt), updatedAt: time(v.updatedAt),
-        pulls: nodes(v.closedByPullRequestsReferences).map((p) => ({ number: p.number, state: pullState(p) })),
+        pulls: nodes(v.closedByPullRequestsReferences).map((p) => ({ number: p.number, state: pullState(p), ...(p.repository?.nameWithOwner && p.repository.nameWithOwner !== v.repository?.nameWithOwner ? { repo: p.repository.nameWithOwner } : {}) })),
     };
 }
 
@@ -88,7 +88,7 @@ export async function listGithub(gh: Github, kind: "pr" | "issue", query: string
     const inbox = pr && query.trim() === OPEN && !after;
     const q = (words: string) => searchQuery(gh.repo, kind, words);
     // Three searches in one question are done in a row, twice as long as asked side by side.
-    const waiting = async (words: string) => (inbox ? (await gh.query(`query($q:String!){found:search(type:ISSUE,query:$q,first:30){${page}}}`, { q: q(words) })).found : undefined);
+    const waiting = async (words: string) => (inbox ? (await gh.query(`query($q:String!){found:search(type:ISSUE,query:$q,first:${PAGE}){${page}}}`, { q: q(words) })).found : undefined);
     const [d, forMe, mine] = await Promise.all([
         gh.query(`query($owner:String!,$name:String!,$q:String!,$after:String){viewer{login} repository(owner:$owner,name:$name){defaultBranchRef{name}} all:search(type:ISSUE,query:$q,first:${PAGE},after:$after){issueCount ${page}}}`, { q: q(query), after: after ?? null }),
         waiting("is:open review-requested:@me"),
@@ -184,7 +184,8 @@ export function checksOf(items: any[]): GhCheck[] {
     for (const v of items) {
         const c = check(v);
         if (!c) continue;
-        const key = `${c.group}\0${c.name}`;
+        // By the workflow itself: two can have the same name.
+        const key = `${v.checkSuite?.workflowRun?.workflow?.id ?? c.group}\0${c.name}`;
         const was = newest.get(key);
         // One skipped by a later event of the same workflow (a label, a merge) doesn't stand for the one that ran.
         const newer = !was || (c.status === "skipped") === (was.status === "skipped") ? (c.startedAt ?? 0) >= (was?.startedAt ?? 0) : was.status === "skipped";
@@ -251,7 +252,7 @@ const PULL_QUERY = `query($owner:String!,$name:String!,$number:Int!){viewer{logi
   pending:reviews(states:PENDING,first:1){totalCount}
   closingIssuesReferences(first:10){nodes{number title state stateReason repository{nameWithOwner}}}
   runs:commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){totalCount pageInfo{hasNextPage endCursor} nodes{__typename
-   ... on CheckRun{databaseId name status conclusion detailsUrl startedAt completedAt isRequired(pullRequestNumber:$number) checkSuite{app{name slug} workflowRun{databaseId workflow{name}}}}
+   ... on CheckRun{databaseId name status conclusion detailsUrl startedAt completedAt isRequired(pullRequestNumber:$number) checkSuite{app{name slug} workflowRun{databaseId workflow{id name}}}}
    ... on StatusContext{context state targetUrl description createdAt isRequired(pullRequestNumber:$number)}}}}}}}
   threads:reviewThreads(last:100){totalCount nodes{id isResolved isOutdated path line startLine diffSide viewerCanResolve viewerCanUnresolve comments(first:100){totalCount nodes{${COMMENT} state diffHunk pullRequestReview{id}}}}}
   timelineItems(last:150,itemTypes:[ISSUE_COMMENT,PULL_REQUEST_REVIEW,PULL_REQUEST_COMMIT,MERGED_EVENT,CLOSED_EVENT,REOPENED_EVENT,READY_FOR_REVIEW_EVENT,CONVERT_TO_DRAFT_EVENT,HEAD_REF_FORCE_PUSHED_EVENT,RENAMED_TITLE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT,REVIEW_REQUESTED_EVENT]){filteredCount nodes{__typename

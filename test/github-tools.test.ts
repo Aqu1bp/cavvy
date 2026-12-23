@@ -141,6 +141,12 @@ test("a comment on lines, and a branch update, are for the commit there was when
     expect(String((await run(CommentOnPullRequestTool, comment)).content)).toContain("New commits");
     await run(UpdatePullRequestTool, update);
     expect(did).toEqual([`PUT pulls/7/update-branch {"expected_head_sha":"${A}"}`]);
+    // From the base it had then too.
+    const again = { update_branch: true };
+    await UpdatePullRequestTool.preview!(again, ctx());
+    base = "release";
+    expect(String((await run(UpdatePullRequestTool, again)).content)).toContain("It merges into release now, not main");
+    expect(did).toHaveLength(1);
 });
 
 describe("updating", () => {
@@ -165,6 +171,9 @@ describe("updating", () => {
         const half = fake();
         githubToolDeps.open = async () => ({ ...half, query: (async (q: string, v: any) => { if (v?.id === "THREAD_2") throw ghFail("GitHub said no."); return half.query(q, v); }) as Github["query"] });
         expect(String((await run(UpdatePullRequestTool, { resolve_threads: ["THREAD_1", "THREAD_2"] })).content)).toEndWith("Done before that:\n- Resolved a.ts:3 (bob)");
+        githubToolDeps.open = async () => fake();
+        refuse = "labels/wip";
+        expect(String((await run(UpdatePullRequestTool, { add_labels: ["bug"], remove_labels: ["old", "wip"] })).content)).toEndWith("Done before that:\n- Add labels: bug\n- Removed the label old");
     });
     test("nothing to change, or a list that isn't one, is refused", () => {
         expect(UpdatePullRequestTool.validate!({}, ctx())).toBe("Say what to change.");

@@ -249,7 +249,7 @@ export function Issue(p: { place: Place; number: number }) {
                                             } />
                                         </div>
                                         <aside class="gh-side">
-                                            <Show when={d().pulls.length}><section class="gh-part"><header><h3>Pull requests</h3></header><ul class="gh-people">{d().pulls.map((x) => <li><button class="gh-ref" onClick={() => openGithub({ page: "pulls", number: x.number })}><PullIcon state={x.state} size={14} /><span>#{x.number}</span><span class="gh-dim">{PULL_WORDS[x.state]}</span></button></li>)}</ul></section></Show>
+                                            <Show when={d().pulls.length}><section class="gh-part"><header><h3>Pull requests</h3></header><ul class="gh-people">{d().pulls.map((x) => <li><button class="gh-ref" disabled={Boolean(x.repo)} onClick={() => openGithub({ page: "pulls", number: x.number })}><PullIcon state={x.state} size={14} /><span>{x.repo ?? ""}#{x.number}</span><span class="gh-dim">{PULL_WORDS[x.state]}</span></button></li>)}</ul></section></Show>
                                             <Assignees place={p.place} of={d()} issue />
                                             <Labels place={p.place} of={d()} issue />
                                         </aside>

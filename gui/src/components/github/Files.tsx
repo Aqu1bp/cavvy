@@ -11,7 +11,7 @@ import { plural } from "../../lib/format";
 import { openExternal } from "../../lib/platform";
 import { toast } from "../../state/app";
 import { reviewSplit, setReviewSplit } from "../../state/ui";
-import { act, clearReview, failureOf, filesEntry, isGoing, reviewBody, reviewDrafts, setReviewBody, sendAlone, setReviewDrafts, type Place } from "../../state/github";
+import { act, clearReview, failureOf, filesEntry, freshMarks, isGoing, pullEntry, reviewBody, reviewDrafts, setReviewBody, sendAlone, setReviewDrafts, type Place } from "../../state/github";
 import { Thread } from "./Talk";
 import { Drop, Trouble, Waiting, Words, Writer } from "./bits";
 import "../../styles/review.css";
@@ -38,8 +38,9 @@ function DraftCard(p: Parameters<NonNullable<DiffComments["card"]>>[0]) {
 
 /** Refused because of newer commits: they're read, to be looked at. */
 const again = (e: unknown, place: Place, number: number) => { if (failureOf(e).code === "stale") void filesEntry(place, number).load(); };
+type Of = Pick<GhPull, "number" | "about">;
 /** What waits for the review: not one on its way by itself. */
-const waitingFor = (place: Place, number: number) => reviewDrafts(place, number).filter((c) => !isGoing(c.id));
+const waitingFor = (place: Place, of: Of) => reviewDrafts(place, of).filter((c) => !isGoing(c.id));
 
 /** What a file's diff needs to show threads and take comments. */
 function commentsFor(o: { place: Place; pull: () => GhPull; diff: () => FileDiff; head: () => string }): DiffComments {
@@ -47,11 +48,11 @@ function commentsFor(o: { place: Place; pull: () => GhPull; diff: () => FileDiff
     const list = createMemo(() => {
         const d = o.diff();
         const threads = o.pull().threads.filter((t) => t.path === d.path).flatMap((t) => threadComment(t, d) ?? []);
-        return [...threads, ...reviewDrafts(o.place, n()).filter((c) => c.path === d.path)];
+        return [...threads, ...reviewDrafts(o.place, o.pull()).filter((c) => c.path === d.path)];
     });
     /** Set by "Comment now" for the comment being added. */
     let direct = false;
-    const change = (id: string, text?: string) => setReviewDrafts(o.place, n(), (all) => (text === undefined ? all.filter((c) => c.id !== id) : all.map((c) => (c.id === id ? { ...c, text } : c))));
+    const change = (id: string, text?: string) => setReviewDrafts(o.place, o.pull(), (all) => (text === undefined ? all.filter((c) => c.id !== id) : all.map((c) => (c.id === id ? { ...c, text } : c))));
     return {
         get list() { return list(); },
         add(lines, text, around) {
@@ -59,7 +60,7 @@ function commentsFor(o: { place: Place; pull: () => GhPull; diff: () => FileDiff
             direct = false;
             const c = buildComment({ id: crypto.randomUUID(), path: o.diff().path, lines, before: around?.before, after: around?.after, text });
             if (!c) return;
-            setReviewDrafts(o.place, n(), (all) => [...all, c]);
+            setReviewDrafts(o.place, o.pull(), (all) => [...all, c]);
             const d = now ? draftOf(c, o.diff()) : undefined;
             if (!d) return;
             // It waits with the review until GitHub has it: a failure leaves it there rather than lose it.
@@ -73,7 +74,7 @@ function commentsFor(o: { place: Place; pull: () => GhPull; diff: () => FileDiff
         },
         box: (b) => {
             const [text, setText] = createSignal(untrack(() => b.initial) ?? "");
-            const waiting = () => waitingFor(o.place, n()).length;
+            const waiting = () => waitingFor(o.place, o.pull()).length;
             return <div class="gh-thread gh-thread-write dc-box" onPointerDown={(e) => e.stopPropagation()}>
                 <Writer value={text()} onInput={(v) => (setText(v), b.onText?.(v))} placeholder="Comment" label={`Comment on ${b.label}`} submit={waiting() ? "Add to review" : "Start a review"} rows={2} autofocus={b.autofocus !== false} onSubmit={() => b.onSubmit(text().trim())} onCancel={() => b.onCancel()}
                     extra={<button type="button" class="btn btn-sm btn-ghost" disabled={!text().trim()} onClick={() => ((direct = true), b.onSubmit(text().trim()))}>Comment now</button>} />
@@ -97,7 +98,7 @@ export function FileCard(p: { place: Place; pull: GhPull; file: GhFile; head: st
         io.observe(el!);
         onCleanup(() => io.disconnect());
     });
-    const threads = () => p.pull.threads.filter((t) => t.path === p.file.path && !t.resolved).length + reviewDrafts(p.place, p.pull.number).filter((c) => c.path === p.file.path).length;
+    const threads = () => p.pull.threads.filter((t) => t.path === p.file.path && !t.resolved).length + reviewDrafts(p.place, p.pull).filter((c) => c.path === p.file.path).length;
     const comments = commentsFor({ place: p.place, pull: () => p.pull, diff, head: () => p.head });
     return (
         <section ref={(e) => ((el = e), p.ref?.(e))} class="cfile rv-file" classList={{ closed: p.closed, instant: true }} data-path={p.file.path} style={{ "--rows": rows() }} aria-label={p.file.path}>
@@ -130,11 +131,15 @@ export function LayoutPick() {
     );
 }
 
-/** The files as this pull request has them now, read when first needed and again when it has new commits or another base. */
+/** The files as this pull request has them now, read when first needed and again when it has new commits or another base; their marks, whenever they're come back to. */
 const moved = (f: GhFiles, pull: GhPull) => f.headOid !== pull.headOid || f.base !== pull.base;
 export function useFiles(place: () => Place, pull: () => GhPull) {
     const files = createMemo(() => filesEntry(place(), pull().number));
-    createEffect(on(files, (f) => { if (!f.data || moved(f.data, untrack(pull))) void f.load(); }));
+    const marks = () => void freshMarks(place(), pull().number);
+    createEffect(on(files, (f) => { if (!f.data || moved(f.data, untrack(pull))) void f.load(); else untrack(marks); }));
+    const back = () => { if (!document.hidden) marks(); };
+    onMount(() => window.addEventListener("focus", back));
+    onCleanup(() => window.removeEventListener("focus", back));
     return files;
 }
 
@@ -237,8 +242,8 @@ type Verdict = "comment" | "approve" | "changes";
 export function FinishReview(p: { place: Place; pull: GhPull }) {
     const [verdict, setVerdict] = createSignal<Verdict>("comment");
     const [busy, setBusy] = createSignal(false);
-    const drafts = () => waitingFor(p.place, p.pull.number);
-    const body = () => reviewBody(p.place, p.pull.number);
+    const drafts = () => waitingFor(p.place, p.pull);
+    const body = () => reviewBody(p.place, p.pull);
     const files = () => filesEntry(p.place, p.pull.number);
     const parts = () => reviewParts(drafts(), files().data?.files ?? [], body());
     const ready = () => verdict() === "approve" || Boolean(parts().body || parts().comments.length);
@@ -249,11 +254,16 @@ export function FinishReview(p: { place: Place; pull: GhPull }) {
             // Which lines the comments are on is known from the files: without them they'd all go in the text.
             if (drafts().length && !files().data) await files().load();
             if (drafts().length && !files().data) return void toast(files().error?.text ?? "The files couldn't be read", "error");
+            // The files and the page can be of two commits (either is read by itself): one of them hasn't been looked at.
+            if (files().data && files().data!.headOid !== p.pull.headOid) {
+                void files().load();
+                void pullEntry(p.place, p.pull.number).load();
+                return void toast("New commits were pushed since you looked. Check them, then try again.", "error");
+            }
             const { comments, body: all } = parts();
             const [sent, words] = [drafts(), body()];
-            // The commit whose files were shown, when they were: newer ones since then refuse it.
-            await act(p.place, p.pull.number, { do: "review", verdict: said, body: all, head: files().data?.headOid ?? p.pull.headOid, comments }, { quiet: true });
-            clearReview(p.place, p.pull.number, sent, words);
+            await act(p.place, p.pull.number, { do: "review", verdict: said, body: all, head: p.pull.headOid, comments }, { quiet: true });
+            clearReview(p.place, p.pull, sent, words);
             setVerdict("comment");
             close();
             toast(said === "approve" ? "Approved" : "Review sent", "success");
@@ -273,7 +283,7 @@ export function FinishReview(p: { place: Place; pull: GhPull }) {
                     <Show when={!p.pull.mine}>
                         <div class="gh-verdicts" role="radiogroup" aria-label="Verdict"><For each={OPTIONS}>{(o) => <button type="button" role="radio" aria-checked={verdict() === o.value} data-verdict={o.value} onClick={() => setVerdict(o.value)}>{o.label}</button>}</For></div>
                     </Show>
-                    <Writer value={body()} onInput={(v) => setReviewBody(p.place, p.pull.number, v)} placeholder={drafts().length ? "Say something about it all (optional)" : "What do you think?"} submit={verdict() === "approve" ? "Approve" : verdict() === "changes" ? "Ask for changes" : "Send review"} rows={4} autofocus ready={ready()} busy={busy()} onSubmit={() => ready() && void send(close)} />
+                    <Writer value={body()} onInput={(v) => setReviewBody(p.place, p.pull, v)} placeholder={drafts().length ? "Say something about it all (optional)" : "What do you think?"} submit={verdict() === "approve" ? "Approve" : verdict() === "changes" ? "Ask for changes" : "Send review"} rows={4} autofocus ready={ready()} busy={busy()} onSubmit={() => ready() && void send(close)} />
                     <Show when={drafts().length && files().data}><p class="gh-dim gh-finish-note">With {plural(parts().comments.length, "comment")} on lines<Show when={parts().moved}>. {plural(parts().moved, "comment")} on changed lines {parts().moved === 1 ? "goes" : "go"} in the text</Show></p></Show>
                 </div>
             )}

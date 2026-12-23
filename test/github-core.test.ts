@@ -2,7 +2,7 @@
 // and what is refused. GitHub is a stand-in here: no network and no gh.
 
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate } from "./helpers/isolate";
 
@@ -10,7 +10,7 @@ const iso = isolate();
 const { forgetGithub, ghError, github, githubDeps } = await import("../src/server/github/api");
 const { parsePatch } = await import("../src/server/github/patch");
 const { stackOf } = await import("../src/server/github/stack");
-const { checksOf, counts, events, fileOf, listGithub, logTail, mergeOf, pullRow, readCheckLog, readFiles, readPull, reviewersOf, searchQuery } = await import("../src/server/github/read");
+const { checksOf, counts, events, fileOf, issueRow, listGithub, logTail, mergeOf, pullRow, readCheckLog, readFiles, readPull, reviewersOf, searchQuery } = await import("../src/server/github/read");
 const { actOnGithub, createIssue } = await import("../src/server/github/act");
 const { guidePrompt, parseGuide } = await import("../src/server/github/guide");
 const { RpcError } = await import("../src/server/rpc-error");
@@ -82,6 +82,16 @@ describe("reaching GitHub", () => {
         await open();
         expect(checks).toBe(2);
         githubDeps.ready = async () => {};
+    });
+
+    test("a folder that moved to another repository's branch is that one's at once", async () => {
+        await open();
+        githubDeps.repo = async () => "fork/project";
+        try {
+            expect((await open()).repo).toBe("fork/project");
+        } finally {
+            githubDeps.repo = async () => "example/project";
+        }
     });
 
     test("the app's screens don't ask first; signed out or without gh, the first call says so", async () => {
@@ -191,6 +201,15 @@ describe("one pull request", () => {
         expect(list[0]).toMatchObject({ job: "4", run: "99", group: "CI" });
         // Only a web address becomes a link.
         expect(list[1]!.url).toBeUndefined();
+    });
+    test("checks of two workflows with one name are two checks", () => {
+        const of = (id: string) => ({ app: { slug: "github-actions" }, workflowRun: { databaseId: 1, workflow: { id, name: "CI" } } });
+        const list = checksOf([run("build", { databaseId: 1, conclusion: "FAILURE", checkSuite: of("W1") }), run("build", { databaseId: 2, startedAt: "2026-12-01T11:00:00Z", checkSuite: of("W2") })]);
+        expect(list.map((c) => c.status)).toEqual(["failed", "passed"]);
+    });
+    test("an issue's pull request in another repository says which", () => {
+        const pr = (nameWithOwner: string) => ({ number: 42, state: "OPEN", repository: { nameWithOwner } });
+        expect(issueRow({ number: 1, title: "T", state: "OPEN", repository: { nameWithOwner: "o/r" }, closedByPullRequestsReferences: { nodes: [pr("o/r"), pr("o/other")] } }).pulls).toEqual([{ number: 42, state: "open" }, { number: 42, state: "open", repo: "o/other" }]);
     });
     test("reviewers: a later comment doesn't take back a verdict; asked again keeps it; the author isn't one", () => {
         const at = "2026-12-01T10:00:00Z";
@@ -434,6 +453,11 @@ describe("review guides", () => {
         expect(p).toContain("F200 src/f199.ts");
         expect(p).toContain("… (cut)");
     });
+    test("nor do thousands of small changes go past it", () => {
+        const p = guidePrompt({ title: "T", body: "", head: "h", base: "main" }, Array.from({ length: 200 }, (_, i) => file(`src/f${i}.ts`, 40, 3)));
+        expect(p.length).toBeLessThan(120_000);
+        expect(p).toMatch(/\nF200\.\d+ to F200\.40 \(cut\)/);
+    });
 });
 
 describe("what's kept", () => {
@@ -444,6 +468,18 @@ describe("what's kept", () => {
         expect(githubViews("o/other")).toEqual([]);
         expect(() => saveGithubView("o/r", { id: "v2", name: " ", kind: "pr", query: "" })).toThrow("name");
         expect(saveGithubView("o/r", { id: "v1" })).toEqual([]);
+    });
+    test("a list that can't be kept isn't a failure", () => {
+        const list = { repo: "o/full", base: "main", me: "me", total: 1, pulls: [{ number: 7 }] } as any;
+        keepList("o/full", "pr", list);
+        const at = join(process.env.CAVVY_HOME!, "github", "lists.json");
+        chmodSync(at, 0o400);
+        try {
+            expect(() => keepList("o/full", "pr", list)).not.toThrow();
+            expect(() => dropKept("o/full", 7)).not.toThrow();
+        } finally {
+            chmodSync(at, 0o600);
+        }
     });
     test("a views file that can't be read is said, never written over", () => {
         saveGithubView("o/r", { id: "v1", name: "Bugs", kind: "pr", query: "" });

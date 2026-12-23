@@ -4670,7 +4670,12 @@ export class Engine {
         const read = parseGuide(textOf(res), changes.files);
         if (!read) throw new RpcError("Couldn't write the guide.", "draft_failed");
         const guide: GhGuide = { headOid: changes.headOid, base: changes.base, model: modelRef(model), at: Date.now(), ...read };
-        keepGuide(gh.repo, number, guide);
+        try {
+            keepGuide(gh.repo, number, guide);
+        } catch (e) {
+            // It's written and paid for: shown all the same.
+            this.failed(`Keep the guide for #${number}: ${(e as Error)?.message ?? e}`, e);
+        }
         return guide;
     }
 
@@ -4715,6 +4720,7 @@ export class Engine {
                 sameRepo();
                 return createIssue(gh, { title: p.title, body: p.body, labels: p.labels, assignees: p.assignees });
             case "github.guide":
+                sameRepo();
                 return this.githubGuide(gh, number(), p.write === true);
             case "github.views": {
                 if (p.save === undefined) return githubViews(gh.repo);

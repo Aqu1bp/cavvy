@@ -17,7 +17,7 @@ export function Guide(p: { place: Place; pull: GhPull }) {
     const writing = () => Boolean(e().data?.writing);
     const write = () => {
         setFailed(undefined);
-        writeGuide(p.place, p.pull.number).catch((x) => setFailed(failureOf(x).text));
+        writeGuide(p.place, p.pull).catch((x) => setFailed(failureOf(x).text));
     };
     createEffect(on(e, (x) => {
         // One being written when this was left: waited for again.

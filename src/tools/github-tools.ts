@@ -178,12 +178,15 @@ type UpdateInput = Ref & {
     add_reviewers?: string[]; remove_reviewers?: string[]; add_labels?: string[]; remove_labels?: string[]; resolve_threads?: string[]; update_branch?: boolean;
 };
 /** Each change a call asks for, in words and as what's done. */
-function changesOf(i: UpdateInput, threads: readonly GhThread[] = []): { say: string; /** Said once it's done, when that's less than `say`. */ done?: string; act: GhAction | ((head: string) => GhAction) }[] {
+function changesOf(i: UpdateInput, threads: readonly GhThread[] = []): { say: string; /** Said once it's done, when that's less than `say`. */ done?: string; act: GhAction | ((head: string, base: string) => GhAction) }[] {
     const out: ReturnType<typeof changesOf> = [];
     if (i.title !== undefined) out.push({ say: `Title: ${i.title}`, act: { do: "edit", title: i.title } });
     if (i.base !== undefined) out.push({ say: `Merge into ${i.base}`, act: { do: "edit", base: i.base } });
-    if (i.add_reviewers?.length || i.remove_reviewers?.length) out.push({ say: [i.add_reviewers?.length ? `Ask ${i.add_reviewers.join(", ")} for a review` : "", i.remove_reviewers?.length ? `Stop asking ${i.remove_reviewers.join(", ")}` : ""].filter(Boolean).join("\n"), act: { do: "reviewers", add: i.add_reviewers, remove: i.remove_reviewers } });
-    if (i.add_labels?.length || i.remove_labels?.length) out.push({ say: [i.add_labels?.length ? `Add labels: ${i.add_labels.join(", ")}` : "", i.remove_labels?.length ? `Remove labels: ${i.remove_labels.join(", ")}` : ""].filter(Boolean).join("\n"), act: { do: "labels", add: i.add_labels, remove: i.remove_labels } });
+    // One request each: when a later one is refused, what the earlier ones did is said.
+    if (i.add_reviewers?.length) out.push({ say: `Ask ${i.add_reviewers.join(", ")} for a review`, act: { do: "reviewers", add: i.add_reviewers } });
+    if (i.remove_reviewers?.length) out.push({ say: `Stop asking ${i.remove_reviewers.join(", ")}`, act: { do: "reviewers", remove: i.remove_reviewers } });
+    if (i.add_labels?.length) out.push({ say: `Add labels: ${i.add_labels.join(", ")}`, act: { do: "labels", add: i.add_labels } });
+    for (const [n, l] of (i.remove_labels ?? []).entries()) out.push({ say: n ? "" : `Remove labels: ${i.remove_labels!.join(", ")}`, done: `Removed the label ${l}`, act: { do: "labels", remove: [l] } });
     // Every one is named, on one line: a terminal's prompt shows only so many.
     const settled = i.resolve_threads ?? [];
     const named = settled.map((id) => {
@@ -191,7 +194,7 @@ function changesOf(i: UpdateInput, threads: readonly GhThread[] = []): { say: st
         return t ? `${t.path.length > 40 ? `…${t.path.slice(-39)}` : t.path}${t.line ? `:${t.line}` : ""} (${t.comments[0]!.author.login})` : id;
     });
     for (const [n, id] of settled.entries()) out.push({ say: n ? "" : `Resolve ${settled.length} review thread${settled.length === 1 ? "" : "s"}: ${named.join(", ")}`, done: `Resolved ${named[n]}`, act: { do: "resolve", thread: id, resolved: true } });
-    if (i.update_branch) out.push({ say: "Update its branch from the base", act: (head) => ({ do: "update-branch", head }) });
+    if (i.update_branch) out.push({ say: "Update its branch from the base", act: (head, base) => ({ do: "update-branch", head, base: i.base ?? base }) });
     if (i.draft !== undefined) out.push({ say: i.draft ? "Turn it into a draft" : "Mark it ready for review", act: { do: "ready", ready: !i.draft } });
     if (i.state !== undefined) out.push({ say: i.state === "closed" ? "Close it" : "Reopen it", act: { do: "state", open: i.state === "open" } });
     if (i.body !== undefined) out.push({ say: `Description:\n${i.body}`, act: { do: "edit", body: i.body } });
@@ -235,13 +238,13 @@ export const UpdatePullRequestTool: Tool<UpdateInput> = {
     async run(i, ctx) {
         const done: string[] = [];
         try {
-            const { gh, number, head } = await approved(ctx, i);
+            const { gh, number, head, base } = await approved(ctx, i);
             const threads = i.resolve_threads?.length ? (await readPull(gh, number)).threads : [];
             // A thread's id says nothing of where it is: one of another pull request isn't what the user was asked about.
             const strange = i.resolve_threads?.find((id) => !threads.some((t) => t.id === id));
             if (strange) throw new Error(`#${number} has no review thread ${strange}. Read it again for its threads. Nothing was done.`);
             for (const c of changesOf(i, threads)) {
-                await actOnGithub(gh, number, typeof c.act === "function" ? c.act(head) : c.act);
+                await actOnGithub(gh, number, typeof c.act === "function" ? c.act(head, base) : c.act);
                 done.push(c.done ?? c.say.split("\n")[0]!);
             }
             return { content: `Updated ${gh.repo}#${number}:\n${done.map((d) => `- ${d}`).join("\n")}`, display: { summary: `#${number}` } };

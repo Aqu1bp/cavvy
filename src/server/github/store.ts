@@ -67,8 +67,12 @@ export function keepList(repo: string, kind: "pr" | "issue", list: GhList) {
     const { [repo.toLowerCase()]: was, ...rest } = readLists();
     // The one looked at last is last; the oldest go. Its next page isn't kept: that place in the list is soon another.
     const { next: _, ...kept } = list;
-    mkdirSync(dir(), { recursive: true });
-    writeJson(listsFile(), Object.fromEntries([...Object.entries(rest).slice(-(MAX_LISTS - 1)), [repo.toLowerCase(), { ...was, [kind]: kept }]]), 0o600);
+    try {
+        mkdirSync(dir(), { recursive: true });
+        writeJson(listsFile(), Object.fromEntries([...Object.entries(rest).slice(-(MAX_LISTS - 1)), [repo.toLowerCase(), { ...was, [kind]: kept }]]), 0o600);
+    } catch {
+        // A full disk, say: what was read, or done on GitHub, isn't a failure for it.
+    }
 }
 /** Merged or closed: not open the next time either. */
 export function dropKept(repo: string, number: number) {

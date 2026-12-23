@@ -203,9 +203,12 @@ export async function actOnGithub(gh: Github, number: number, a: GhAction): Prom
             await gh.query(`mutation($id:ID!,$method:PullRequestMergeMethod!,$head:GitObjectID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:$method,expectedHeadOid:$head}){clientMutationId}}`, { id: t.id, method: a.method.toUpperCase(), head: oid(a.head) }, true);
             return {};
         }
-        case "update-branch":
-            await gh.rest("PUT", `pulls/${number}/update-branch`, { expected_head_sha: oid(a.head) });
+        case "update-branch": {
+            const head = oid(a.head);
+            sameBase((await target(gh, number)).baseRefName, a.base);
+            await gh.rest("PUT", `pulls/${number}/update-branch`, { expected_head_sha: head });
             return {};
+        }
         case "viewed": {
             if (typeof a.path !== "string" || !a.path) throw ghFail("Which file?", "invalid");
             const head = oid(a.head);

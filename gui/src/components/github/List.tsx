@@ -48,7 +48,7 @@ function IssueLine(p: { issue: GhIssueRow; onOpen: (n: number) => void }) {
                 <span class="gh-row-title"><span class="gh-row-name">{v().title}</span><For each={v().labels}>{(l) => <Label label={l} />}</For></span>
                 <span class="gh-row-sub"><span class="gh-num">#{v().number}</span><span>{v().author.login}</span><When at={v().updatedAt} /></span>
             </span>
-            <span class="gh-row-end"><For each={v().pulls.slice(0, 2)}>{(x) => <span class="gh-row-flag"><PullIcon state={x.state} size={13} />#{x.number}</span>}</For></span>
+            <span class="gh-row-end"><For each={v().pulls.filter((x) => !x.repo).slice(0, 2)}>{(x) => <span class="gh-row-flag"><PullIcon state={x.state} size={13} />#{x.number}</span>}</For></span>
             <span class="gh-row-talk"><Show when={v().comments}><MessageSquare size={12} />{v().comments}</Show></span>
             <span class="gh-row-people"><For each={v().assignees.slice(0, 3)}>{(a) => <Avatar who={a} size={22} />}</For></span>
         </button>
@@ -72,7 +72,8 @@ export function List(p: { place: Place; kind: "pr" | "issue"; base?: string }) {
     const list = createMemo(() => listEntry(p.place, p.kind, query()));
     const views = createMemo(() => viewsEntry(p.place));
     createEffect(on(list, (l) => void l.load()));
-    createEffect(on(views, (v) => { if (!v.at) void v.load(); }));
+    // Again when the folder's repository is another one: they're the repository's.
+    createEffect(on(() => [views(), list().data?.repo] as const, ([v]) => void v.load()));
     const builtIn = () => (p.kind === "pr" ? PULL_VIEWS : ISSUE_VIEWS);
     const own = () => (views().data?.all ?? []).filter((v) => v.kind === p.kind);
     const known = () => [...builtIn(), ...own()].some((v) => v.query === query().trim());
@@ -81,7 +82,7 @@ export function List(p: { place: Place; kind: "pr" | "issue"; base?: string }) {
     const issues = () => list().data?.issues ?? [];
     const count = () => (p.kind === "pr" ? (list().data?.pulls?.length ?? 0) : issues().length);
     /** Nothing to show, or something only the person can put right: said in the list's place, with what to do. */
-    const stuck = () => Boolean(list().error && (!list().data || /^(sign_in|gh_missing|needs_trust|not_github)$/.test(list().error!.code ?? "")));
+    const stuck = () => Boolean(list().error && (!list().data || /^(sign_in|gh_missing|needs_trust|not_github|not_found|invalid)$/.test(list().error!.code ?? "")));
     const [paging, setPaging] = createSignal(false);
     const more = async () => {
         setPaging(true);

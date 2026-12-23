@@ -3,7 +3,7 @@ import { For, Show, type JSX } from "solid-js";
 import { Plus, RotateCcw, X } from "lucide-solid";
 import type { GhActor, GhIssue, GhLabel, GhPull } from "@shared/protocol";
 import { openGithub } from "../../state/ui";
-import { act, choicesEntry, doing, type Place } from "../../state/github";
+import { act, choicesEntry, choicesOf, doing, needChoices, type Place } from "../../state/github";
 import { Avatar, CheckRing, Drop, IssueIcon, Label, Picker, PullIcon, ReviewIcon } from "./bits";
 
 export function Part(p: { title: string; add?: JSX.Element; children: JSX.Element }) {
@@ -28,7 +28,7 @@ export function Reviewers(p: { place: Place; pull: GhPull }) {
         } }));
     };
     return (
-        <Part title="Reviewers" add={<Show when={may()}><Drop {...add("Ask for a review")} >{() => (void (c().at || c().load()), <Picker failed={c().error?.text} retry={() => void c().load()} items={c().data?.people.filter((x) => !same(x, p.pull.author.login))} name={(x) => x} on={asked} toggle={(x, on) => ask(x, on)} placeholder="Ask for a review" none="No one to ask" draw={(x) => <><Avatar who={{ login: x }} size={18} />{x}</>} />)}</Drop></Show>}>
+        <Part title="Reviewers" add={<Show when={may()}><Drop {...add("Ask for a review")} >{() => (needChoices(p.place, p.pull.about.repo), <Picker failed={c().error?.text} retry={() => void c().load()} items={choicesOf(p.place, p.pull.about.repo)?.people.filter((x) => !same(x, p.pull.author.login))} name={(x) => x} on={asked} toggle={(x, on) => ask(x, on)} placeholder="Ask for a review" none="No one to ask" draw={(x) => <><Avatar who={{ login: x }} size={18} />{x}</>} />)}</Drop></Show>}>
             <ul class="gh-people">
                 <For each={p.pull.reviewers} fallback={<li class="gh-dim">No one yet</li>}>{(r) => (
                     <li>
@@ -49,7 +49,7 @@ export function Labels(p: { place: Place; of: GhPull | GhIssue; issue?: boolean 
     const toggle = (l: GhLabel, add: boolean) => doing(act(p.place, p.of.number, { do: "labels", ...(add ? { add: [l.name] } : { remove: [l.name] }) }, { issue: p.issue, show: (d: GhPull) => { d.labels = add ? [...d.labels, { ...l }] : d.labels.filter((x) => !same(x.name, l.name)); } }));
     return (
         <Show when={canTriage(p.of) || p.of.labels.length}>
-            <Part title="Labels" add={<Show when={canTriage(p.of)}><Drop {...add("Labels")}>{() => (void (c().at || c().load()), <Picker failed={c().error?.text} retry={() => void c().load()} items={c().data?.labels} name={(l) => l.name} on={on} toggle={toggle} placeholder="Find a label" none="No labels" draw={(l) => <Label label={l} />} />)}</Drop></Show>}>
+            <Part title="Labels" add={<Show when={canTriage(p.of)}><Drop {...add("Labels")}>{() => (needChoices(p.place, p.of.about.repo), <Picker failed={c().error?.text} retry={() => void c().load()} items={choicesOf(p.place, p.of.about.repo)?.labels} name={(l) => l.name} on={on} toggle={toggle} placeholder="Find a label" none="No labels" draw={(l) => <Label label={l} />} />)}</Drop></Show>}>
                 <div class="gh-labels"><For each={p.of.labels} fallback={<span class="gh-dim">None</span>}>{(l) => <Label label={l} />}</For></div>
             </Part>
         </Show>
@@ -62,7 +62,7 @@ export function Assignees(p: { place: Place; of: GhPull | GhIssue; issue?: boole
     const toggle = (login: string, add: boolean) => doing(act(p.place, p.of.number, { do: "assignees", ...(add ? { add: [login] } : { remove: [login] }) }, { issue: p.issue, show: (d: GhPull) => { d.assignees = add ? [...d.assignees, { login }] : d.assignees.filter((x) => !same(x.login, login)); } }));
     return (
         <Show when={canTriage(p.of) || people().length}>
-            <Part title="Assignees" add={<Show when={canTriage(p.of)}><Drop {...add("Assignees")}>{() => (void (c().at || c().load()), <Picker failed={c().error?.text} retry={() => void c().load()} items={c().data?.people} name={(x) => x} on={(x) => people().some((a) => same(a.login, x))} toggle={toggle} placeholder="Assign someone" none="No one to assign" draw={(x) => <><Avatar who={{ login: x }} size={18} />{x}</>} />)}</Drop></Show>}>
+            <Part title="Assignees" add={<Show when={canTriage(p.of)}><Drop {...add("Assignees")}>{() => (needChoices(p.place, p.of.about.repo), <Picker failed={c().error?.text} retry={() => void c().load()} items={choicesOf(p.place, p.of.about.repo)?.people} name={(x) => x} on={(x) => people().some((a) => same(a.login, x))} toggle={toggle} placeholder="Assign someone" none="No one to assign" draw={(x) => <><Avatar who={{ login: x }} size={18} />{x}</>} />)}</Drop></Show>}>
                 <ul class="gh-people"><For each={people()} fallback={<li class="gh-dim">No one</li>}>{(a) => <li><Avatar who={a} size={20} /><span class="truncate">{a.login}</span></li>}</For></ul>
             </Part>
         </Show>
