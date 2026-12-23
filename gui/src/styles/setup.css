@@ -12,17 +12,17 @@
     container-type: size;
 }
 
-/* A step has the height of the first (its title, three rows of tiles, the way on), centred by it whichever step it is:
-   one that's shorter starts at the same line, and a tile that grows (why a key didn't work) moves nothing above it. */
+/* A step has at least the height of the second, the taller one, centred by it whichever step it is: both start at the
+   same line, and a tile that grows a little (why a key didn't work) moves nothing above it. More tiles make it taller. */
 .setup-sheet {
     position: absolute;
     inset: 0;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) calc(521.5 * var(--sp)) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(calc(573.5 * var(--sp)), auto) minmax(0, 1fr);
     justify-items: center;
     overflow-y: auto;
-    padding: calc(var(--header-h) + 8 * var(--sp)) calc(40 * var(--sp)) calc(28 * var(--sp));
+    padding: calc(var(--header-h) + 8 * var(--sp)) calc(40 * var(--sp)) 0;
 }
 
 .setup[data-first] .setup-sheet {
@@ -133,6 +133,8 @@
     flex-direction: column;
     width: calc(484 * var(--sp));
     max-width: 100%;
+    /* Taller than its row, it scrolls: with room under its last buttons. */
+    padding-bottom: calc(28 * var(--sp));
     animation: setup-step 320ms var(--ease-out);
 }
 
@@ -175,6 +177,11 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-auto-rows: minmax(calc(112 * var(--sp)), auto);
     gap: calc(10 * var(--sp));
+}
+
+/* A fourth row (a key's tile): each is shorter, so Continue stays in the window it opens in. */
+.setup-tiles:has(> :nth-child(7)) {
+    grid-auto-rows: minmax(calc(88 * var(--sp)), auto);
 }
 
 .setup-tile {
