@@ -92,7 +92,7 @@ const [homeAway, setHomeAway] = createSignal<{ on: string; cwd: string; link: Rp
 const [awayModes, setAwayModes] = createStore<Record<string, PermissionModeId>>({});
 /** Each other machine's recent projects, for Home's project menu while it's on that machine. */
 const [machineProjects, setMachineProjects] = createStore<Record<string, ProjectInfo[]>>({});
-function machineProjectsAgain(on: string, link: Rpc): Promise<unknown> {
+export function machineProjectsAgain(on: string, link: Rpc): Promise<unknown> {
     return link.call("projects.recent", {}).then((p) => setMachineProjects(on, reconcile(p, { key: "path" })), () => undefined);
 }
 /** Each other machine's settings, for Home on it: the model, effort and permission mode a session made there starts with. */

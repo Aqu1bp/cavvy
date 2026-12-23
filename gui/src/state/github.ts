@@ -1,0 +1,373 @@
+// What the Pull requests and Issues screens read and do. Each list, pull request, its files and so on is an entry kept
+// while the app runs: shown at once when come back to, read again behind it. What the person does shows at once too, and
+// is put right by what GitHub says next.
+import { batch, createMemo, createRoot, createSignal } from "solid-js";
+import { createStore, produce, reconcile, unwrap } from "solid-js/store";
+import type { GhAction, GhActed, GhChoices, GhFiles, GhGuide, GhIssue, GhIssueRow, GhList, GhPull, GhPullRow, GhView } from "@shared/protocol";
+import { RpcError } from "../lib/rpc";
+import { app, createSession, homeAt, homeOn, homeProjects, linkedMachine, machineProjectsAgain, refreshProjects, requestTrust, rpc, rpcFor, setApp, toast, type HomeAt } from "./app";
+import { chooseProject } from "./actions";
+import { github, gitModule, openGithub, requestComposerFocus, setSettingsTab } from "./ui";
+import { basename, plural } from "../lib/format";
+import { issuePrompt, jobPrompt, OPEN, type Job } from "../lib/github";
+import type { ReviewComment } from "../lib/review-comments";
+
+// ---- Whose repository ----
+
+/** A project's folder, on the machine it's on. */
+export interface Place {
+    key: string;
+    cwd: string;
+    name: string;
+    at: HomeAt;
+}
+export const placeOf = (cwd: string, at: HomeAt): Place => ({ key: `${at.there?.on ?? ""}\n${cwd}`, cwd, name: basename(cwd), at });
+const linkOf = (p: Place) => p.at.there?.link ?? rpc;
+
+/** The project in view: the session's (not the worktree it works in), else Home's. */
+function inView(sessionId = app.activeId): Place | undefined {
+    const s = sessionId ? [...app.sessions, ...app.archived].find((x) => x.id === sessionId) : undefined;
+    const cwd = s ? (s.run?.cwd ?? s.from ?? s.cwd) : app.homeCwd;
+    if (!cwd) return undefined;
+    return placeOf(cwd, sessionId === undefined ? homeAt() : { ...homeAt(), there: linkedMachine(sessionId) });
+}
+const [picked, setPicked] = createSignal<Place>();
+export const place = createRoot(() => createMemo<Place | undefined>(() => {
+    const to = github();
+    return to.cwd ? placeOf(to.cwd, to.sessionId ? { ...homeAt(), there: linkedMachine(to.sessionId) } : homeAt()) : (picked() ?? inView());
+}, undefined, { equals: (a, b) => a?.key === b?.key }));
+export const choosePlace = (p: Place) => batch(() => (setPicked(p), openGithub({ page: github().page })));
+/** Opened for a folder of its own: it stays that one's while the screen is gone through. */
+export const holdPlace = () => { if (github().cwd) setPicked(place()); };
+/** Leaving the screen: next time it opens on what's in view then. */
+export const forgetPlace = () => setPicked(undefined);
+/** The projects to pick from: Home's machine's, and the one shown. */
+export function places(): Place[] {
+    const at = homeAt();
+    const all = homeProjects().filter((p) => p.git && p.exists).map((p) => placeOf(p.path, homeOn() === undefined ? { mode: at.mode } : at));
+    const now = place();
+    return now && !all.some((p) => p.key === now.key) ? [now, ...all] : all;
+}
+/** Another folder chosen: a project from now on, and the one this screen shows. */
+export async function addPlace(): Promise<void> {
+    const at = homeAt();
+    const on = homeOn();
+    const path = await chooseProject(true);
+    if (!path) return;
+    try {
+        const info = await (on === undefined ? rpc : rpcFor(undefined)).call("projects.remember", { path });
+        if (!info.exists) return toast(`${path} isn't a folder`, "error");
+        void (on === undefined ? refreshProjects() : machineProjectsAgain(on, rpcFor(undefined)));
+        choosePlace(placeOf(info.path, at));
+    } catch (e) {
+        toast(failureOf(e).text, "error");
+    }
+}
+
+// ---- Entries ----
+
+export interface Failure { text: string; code?: string; folder?: string }
+export const failureOf = (e: unknown): Failure => ({ text: e instanceof Error ? e.message : String(e), ...(e instanceof RpcError ? { code: e.code, folder: e.folder } : {}) });
+export interface Entry<T> {
+    data: T | undefined;
+    error: Failure | undefined;
+    loading: boolean;
+    /** When it was last read. */
+    at: number;
+    /** Read again; one already being read is waited on, unless something was changed since it was asked for. */
+    load(): Promise<void>;
+    /** A change shown before GitHub says it: what's being read meanwhile is out of date. */
+    set(change: (data: T) => void): void;
+    /** Put in whole (the next page of a list). */
+    put(data: T): void;
+}
+const entries = new Map<string, Entry<any>>();
+/** A long sitting reads many: the ones not shown for longest go. A pull request's files can be megabytes: only a few. */
+const MAX_ENTRIES = 80;
+const MAX_FILES = 6;
+
+/**
+ * `id`: what tells the rows of its lists apart, so only what changed is drawn again; none: replaced whole (a diff's
+ * lines, too many to compare). `kept`: how it was last time, to show while the first read is under way.
+ */
+function entry<T extends object>(key: string, id: string | undefined, read: () => Promise<T>, kept?: () => Promise<T | undefined>): Entry<T> {
+    const known = entries.get(key);
+    if (known) {
+        entries.delete(key);
+        entries.set(key, known);
+        return known;
+    }
+    const [s, set] = createStore<{ data?: T; error?: Failure; loading: boolean; at: number }>({ loading: false, at: 0 });
+    let running: Promise<void> | undefined;
+    let version = 0;
+    const load = async (): Promise<void> => {
+        if (running) return running;
+        // It only fills a gap: GitHub's answer, or a failure to get one, is said over it.
+        if (kept && !s.data) void kept().then((d) => { if (d && !s.data) set("data", (id ? reconcile(d, { key: id }) : d) as any); }, () => undefined);
+        running = (async () => {
+            set("loading", true);
+            for (;;) {
+                const asked = version;
+                try {
+                    const data = await read();
+                    if (asked !== version) continue;
+                    batch(() => {
+                        set("data", (id ? reconcile(data, { key: id }) : data) as any);
+                        set({ error: undefined, at: Date.now() });
+                    });
+                } catch (e) {
+                    if (asked !== version) continue;
+                    set("error", failureOf(e));
+                }
+                break;
+            }
+            set("loading", false);
+            running = undefined;
+        })();
+        return running;
+    };
+    const made: Entry<T> = {
+        get data() { return s.data; },
+        get error() { return s.error; },
+        get loading() { return s.loading; },
+        get at() { return s.at; },
+        load,
+        set(change) {
+            version++;
+            if (s.data) set("data", produce(change as (d: any) => void) as any);
+        },
+        put(data) {
+            version++;
+            set("data", (id ? reconcile(data, { key: id }) : data) as any);
+        },
+    };
+    entries.set(key, made);
+    while (entries.size > MAX_ENTRIES) entries.delete(entries.keys().next().value!);
+    const files = [...entries.keys()].filter((k) => k.includes("\nfiles:"));
+    for (const k of files.slice(0, -MAX_FILES)) entries.delete(k);
+    return made;
+}
+
+const at = (p: Place, what: string) => `${p.key}\n${what}`;
+export const listEntry = (p: Place, kind: "pr" | "issue", query: string) => entry<GhList>(at(p, `list:${kind}:${query}`), "number", () => linkOf(p).call("github.list", { cwd: p.cwd, kind, query }), query.trim() === OPEN ? () => linkOf(p).call("github.kept", { cwd: p.cwd, kind }).then((r) => r.list) : undefined);
+export const pullEntry = (p: Place, number: number) => entry<GhPull>(at(p, `pull:${number}`), "id", () => linkOf(p).call("github.pull", { cwd: p.cwd, number }));
+export const issueEntry = (p: Place, number: number) => entry<GhIssue>(at(p, `issue:${number}`), "id", () => linkOf(p).call("github.issue", { cwd: p.cwd, number }));
+export const filesEntry = (p: Place, number: number) => entry<GhFiles>(at(p, `files:${number}`), undefined, () => linkOf(p).call("github.files", { cwd: p.cwd, number, count: (pullEntry(p, number).data ?? rowOf(p, "pr", number))?.files }));
+export const choicesEntry = (p: Place) => entry<GhChoices>(at(p, "choices"), "name", () => linkOf(p).call("github.choices", { cwd: p.cwd }));
+export const viewsEntry = (p: Place) => entry<{ all: GhView[] }>(at(p, "views"), "id", async () => ({ all: await linkOf(p).call("github.views", { cwd: p.cwd }) }));
+export const guideEntry = (p: Place, number: number) => entry<{ guide?: GhGuide; writing?: boolean }>(at(p, `guide:${number}`), "title", () => linkOf(p).call("github.guide", { cwd: p.cwd, number }));
+
+/** One as a list has it: enough to show at once what was clicked, while the rest is read. */
+export function rowOf<K extends "pr" | "issue">(p: Place, kind: K, number: number): (K extends "pr" ? GhPullRow : GhIssueRow) | undefined {
+    for (const [key, e] of entries) {
+        if (!key.startsWith(at(p, `list:${kind}:`))) continue;
+        const rows: { number: number }[] | undefined = kind === "pr" ? e.data?.pulls : e.data?.issues;
+        const row = rows?.find((r) => r.number === number);
+        if (row) return row as any;
+    }
+    return undefined;
+}
+/** About to be opened (the pointer rests on it): read now, so it's there on the click. */
+export function ahead(p: Place, kind: "pr" | "issue", number: number) {
+    const e = kind === "pr" ? pullEntry(p, number) : issueEntry(p, number);
+    if (!e.data && !e.error) void e.load();
+}
+
+/** The list's next page, after the rows it has. */
+export async function moreOf(p: Place, kind: "pr" | "issue", query: string): Promise<void> {
+    const e = listEntry(p, kind, query);
+    const was = e.data;
+    if (!was?.next) return;
+    const next = await linkOf(p).call("github.list", { cwd: p.cwd, kind, query, after: was.next });
+    if (e.data?.next !== was.next) return;
+    const join = <R extends { number: number }>(a: readonly R[] | undefined, b: readonly R[] | undefined) => a && [...a, ...(b ?? []).filter((r) => !a.some((x) => x.number === r.number))];
+    const now = unwrap(e.data) as GhList;
+    e.put({ ...now, pulls: join(now.pulls, next.pulls), issues: join(now.issues, next.issues), next: next.next });
+}
+/** Kept, or without a name forgotten. */
+export async function saveView(p: Place, view: Partial<GhView> & { id: string }): Promise<void> {
+    viewsEntry(p).put({ all: await linkOf(p).call("github.views", { cwd: p.cwd, save: view }) });
+}
+export const checkLog = (p: Place, job: string) => linkOf(p).call("github.checkLog", { cwd: p.cwd, job }).then((r) => r.text);
+export const newIssue = (p: Place, issue: { repo: string; title: string; body: string; labels: string[]; assignees: string[] }) => linkOf(p).call("github.createIssue", { cwd: p.cwd, ...issue });
+export async function writeGuide(p: Place, number: number): Promise<void> {
+    const e = guideEntry(p, number);
+    e.set((d) => { d.writing = true; });
+    try {
+        e.put(await linkOf(p).call("github.guide", { cwd: p.cwd, number, write: true }));
+    } catch (error) {
+        e.set((d) => { d.writing = false; });
+        throw error;
+    }
+}
+
+// ---- Doing things ----
+
+/** Merged or closed here: out of the lists of open ones at once, not when they're next read. */
+function ended(p: Place, number: number, kind: "pr" | "issue") {
+    for (const [key, e] of entries) if (key.startsWith(at(p, `list:${kind}:`)) && /is:open/i.test(key)) e.set((d: GhList) => {
+        if (d.pulls) d.pulls = d.pulls.filter((x) => x.number !== number);
+        if (d.issues) d.issues = d.issues.filter((x) => x.number !== number);
+    });
+}
+
+/**
+ * One thing done on GitHub. `show`: how it looks at once. Read again after it, whichever way it went; a failure is said
+ * and thrown, for what asked to keep what was typed.
+ */
+export async function act(p: Place, number: number, action: GhAction, o: { issue?: boolean; show?: (d: any) => void; quiet?: boolean; /** Nothing on the page depends on it but what `show` changed. */ still?: boolean } = {}): Promise<GhActed> {
+    const e: Entry<any> = o.issue ? issueEntry(p, number) : pullEntry(p, number);
+    if (o.show) e.set(o.show);
+    try {
+        const done = await linkOf(p).call("github.act", { cwd: p.cwd, repo: e.data?.about.repo, number, action });
+        if (done.note) toast(done.note, "warn");
+        if (done.merged || (action.do === "state" && !action.open)) ended(p, number, o.issue ? "issue" : "pr");
+        if (o.still) return done;
+        // Read before this landed, or while it did: GitHub's answer from after it counts.
+        e.set(() => undefined);
+        void e.load();
+        return done;
+    } catch (error) {
+        e.set(() => undefined);
+        void e.load();
+        if (!o.quiet) toast(failureOf(error).text, "error");
+        throw error;
+    }
+}
+/** For a click with nothing to keep: a failure has been said already. */
+export const doing = (work: Promise<unknown>) => void work.catch(() => undefined);
+
+/** A session on the pull request, in a worktree of its own, with `job` ready to send. */
+export async function workOn(p: Place, pull: GhPull, job: Job): Promise<void> {
+    const go = async (): Promise<void> => {
+        try {
+            const made = await linkOf(p).call("git.prWorktree", { cwd: p.cwd, pr: pull.url });
+            await (await gitModule()).openPrSession(made, p.at, jobPrompt(job, pull));
+            toast(made.reused ? `Opened #${pull.number} in ${made.branch}` : `Checked out #${pull.number} on ${made.branch}`, "success");
+        } catch (e) {
+            const f = failureOf(e);
+            if (f.code === "needs_trust") return requestTrust(f.folder ?? p.cwd, () => void go(), undefined, undefined, linkOf(p), p.at.there?.on);
+            toast(f.text, "error");
+        }
+    };
+    await go();
+}
+/** A session on an issue, in a worktree of its own where the project can have one. */
+export async function startIssue(p: Place, issue: GhIssue): Promise<void> {
+    try {
+        const h = await createSession(p.cwd, p.at, { about: `#${issue.number} ${issue.title}` });
+        setApp("activeId", h.id);
+        h.addDraft({ text: issuePrompt(issue) });
+        requestComposerFocus();
+    } catch (e) {
+        const f = failureOf(e);
+        if (f.code === "needs_trust") return requestTrust(f.folder ?? p.cwd, () => void startIssue(p, issue), undefined, undefined, linkOf(p), p.at.there?.on);
+        toast(f.text, "error");
+    }
+}
+export const trustPlace = (p: Place, folder: string | undefined, then: () => void) => requestTrust(folder ?? p.cwd, then, undefined, undefined, linkOf(p), p.at.there?.on);
+/** Signing in to GitHub is a card in the session in view: it's shown there, and the screen comes back once it's done. */
+export const canSignIn = (p: Place) => app.activeId !== undefined && (linkedMachine(app.activeId)?.on ?? "") === (p.at.there?.on ?? "");
+export async function signIn(p: Place, then: () => void): Promise<void> {
+    const back = github();
+    setSettingsTab(undefined);
+    try {
+        if ((await linkOf(p).call("session.askSignIn", { id: app.activeId!, target: "gh" })) !== "signed-in") return;
+        openGithub(back);
+        then();
+    } catch (e) {
+        toast(failureOf(e).text, "error");
+    }
+}
+
+// ---- What's being written ----
+
+const KEPT = "cavvy.github.drafts";
+interface Drafts {
+    /** Comments waiting for the review, by pull request. */
+    review: Record<string, { comments: ReviewComment[]; body?: string }>;
+    /** Text typed and not sent, by where. */
+    text: Record<string, string>;
+    /** Steps of a guide the person has been through, by pull request and guide. */
+    read: Record<string, number[]>;
+}
+function kept(): Drafts {
+    try {
+        const v = JSON.parse(localStorage.getItem(KEPT) ?? "{}");
+        return { review: v.review ?? {}, text: v.text ?? {}, read: v.read ?? {} };
+    } catch {
+        return { review: {}, text: {}, read: {} };
+    }
+}
+const [drafts, setDrafts] = createStore<Drafts>(kept());
+let saving: ReturnType<typeof setTimeout> | undefined;
+/** What this window changed since it last saved: only that is written, over what other windows have saved. */
+const changed = new Set<readonly [keyof Drafts, string]>();
+function save() {
+    clearTimeout(saving);
+    if (!changed.size) return;
+    try {
+        const all: Record<keyof Drafts, Record<string, any>> = kept();
+        const now: Record<keyof Drafts, Record<string, any>> = unwrap(drafts);
+        for (const [what, key] of changed) {
+            const v = now[what][key];
+            delete all[what][key];
+            if (v !== undefined) all[what][key] = v;
+        }
+        // The newest few hundred: a draft for something long gone isn't kept for good.
+        const last = <V>(r: Record<string, V>, n: number) => Object.fromEntries(Object.entries(r).slice(-n));
+        localStorage.setItem(KEPT, JSON.stringify({ review: last(all.review, 50), text: last(all.text, 100), read: last(all.read, 100) }));
+        changed.clear();
+    } catch {
+        // Full or refused: it's kept while the app runs.
+    }
+}
+const keep = (what: keyof Drafts, key: string) => {
+    changed.add([what, key]);
+    clearTimeout(saving);
+    saving = setTimeout(save, 300);
+};
+window.addEventListener("pagehide", save);
+
+const prKey = (p: Place, n: number) => at(p, String(n));
+export const reviewDrafts = (p: Place, n: number): readonly ReviewComment[] => drafts.review[prKey(p, n)]?.comments ?? [];
+export const reviewBody = (p: Place, n: number) => drafts.review[prKey(p, n)]?.body ?? "";
+export function setReviewDrafts(p: Place, n: number, change: (list: readonly ReviewComment[]) => ReviewComment[]) {
+    setDrafts("review", prKey(p, n), { comments: change(reviewDrafts(p, n)) });
+    keep("review", prKey(p, n));
+}
+export const setReviewBody = (p: Place, n: number, body: string) => (setDrafts("review", prKey(p, n), { comments: [...reviewDrafts(p, n)], body }), keep("review", prKey(p, n)));
+/** What a review sent goes; what was written since stays. */
+export function clearReview(p: Place, n: number, sent: readonly ReviewComment[], body: string) {
+    const left = reviewDrafts(p, n).filter((c) => !sent.some((s) => s.id === c.id && s.text === c.text));
+    const words = reviewBody(p, n) === body ? "" : reviewBody(p, n);
+    setDrafts("review", prKey(p, n), left.length || words ? { comments: left, body: words } : undefined!);
+    keep("review", prKey(p, n));
+}
+/** Comments on their way by themselves ("Comment now"), by id: they're in no review meanwhile. */
+const [going, setGoing] = createSignal<ReadonlySet<string>>(new Set());
+export const isGoing = (id: string) => going().has(id);
+export async function sendAlone(id: string, work: () => Promise<unknown>) {
+    setGoing((s) => new Set(s).add(id));
+    try {
+        return await work();
+    } finally {
+        setGoing((s) => new Set([...s].filter((x) => x !== id)));
+    }
+}
+export const typed = (p: Place, where: string) => drafts.text[at(p, where)] ?? "";
+export const setTyped = (p: Place, where: string, text: string) => (setDrafts("text", at(p, where), text || undefined!), keep("text", at(p, where)));
+/** It was sent: gone from its box, unless more was typed since. */
+export const sentText = (p: Place, where: string, text: string) => { if (typed(p, where) === text) setTyped(p, where, ""); };
+export const stepsRead = (p: Place, n: number, guide: number): readonly number[] => drafts.read[at(p, `${n}:${guide}`)] ?? [];
+export const markStep = (p: Place, n: number, guide: number, step: number, on: boolean) => {
+    const was = stepsRead(p, n, guide);
+    setDrafts("read", at(p, `${n}:${guide}`), on ? [...was.filter((x) => x !== step), step] : was.filter((x) => x !== step));
+    keep("read", at(p, `${n}:${guide}`));
+};
+
+/** What a merge does unless told otherwise, as last chosen. */
+const [deletesBranch, setDeletes] = createSignal(localStorage.getItem("cavvy.github.deleteBranch") !== "no");
+export { deletesBranch };
+export const setDeletesBranch = (on: boolean) => (setDeletes(on), localStorage.setItem("cavvy.github.deleteBranch", on ? "yes" : "no"));
+export const filesWord = (n: number) => plural(n, "file");

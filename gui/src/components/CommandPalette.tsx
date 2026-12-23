@@ -6,7 +6,7 @@ import { activate, app, handleFor, reportError, restoredFrom, rpc, sessionPresen
 import { archive, chooseProject, exportSession, fork, newSession, openProject, openReview, setMode, togglePanel, toggleSidebar } from "../state/actions";
 import { prefs, setPrefs } from "../state/prefs";
 import { terminalOpen, setTerminalOpen } from "../state/terminal";
-import { openGit, paletteOpen, setAgentFocus, setJumpTarget, setModelPickerOpen, setPaletteOpen, setRewindOpen, setSettingsTab } from "../state/ui";
+import { openGithub, openGit, paletteOpen, setAgentFocus, setJumpTarget, setModelPickerOpen, setPaletteOpen, setRewindOpen, setSettingsTab } from "../state/ui";
 import { ago, tildify } from "../lib/format";
 import { MODES } from "./ModePicker";
 import { Dialog } from "./ui/Dialog";
@@ -150,6 +150,8 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
                 },
             },
             { id: "branch", section: "Actions", label: "Switch branch…", keywords: "git checkout pull", kbd: shortcut("app:switchBranch"), run: () => openGit("openBranches") },
+            { id: "pulls", section: "Actions", label: "Pull requests", keywords: "github pr review merge", run: () => openGithub({ page: "pulls" }) },
+            { id: "issues", section: "Actions", label: "Issues", keywords: "github bugs", run: () => openGithub({ page: "issues" }) },
             { id: "pr", section: "Actions", label: "Work on a pull request…", keywords: "github pr checkout", run: () => openGit("openPullRequests") },
             { id: "model", section: "Actions", label: "Switch model…", kbd: shortcut("chat:modelPicker"), run: () => setModelPickerOpen(true) },
             { id: "sidebar", section: "Actions", label: "Toggle sidebar", kbd: shortcut("app:toggleSidebar"), run: toggleSidebar },

@@ -3,7 +3,7 @@ import type { GitPrInfo } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { rpc } from "../state/app";
 import { sessionReadReady } from "../state/changes";
-import { openExternal } from "../lib/platform";
+import { openGithub } from "../state/ui";
 import { GitPullRequest } from "lucide-solid";
 import { PublishDialog } from "./PublishDialog";
 
@@ -44,7 +44,7 @@ export function PublishStatus(p: { handle: SessionHandle; shown?: boolean; reque
                         <span class="rv-pr-num">#{r().number}</span> {r().title}
                         <span class="dim"> · {r().state} · {r().checks} checks</span>
                     </span>
-                    <button class="link-btn" onClick={() => void openExternal(r().url)}>Open</button>
+                    <button class="link-btn" onClick={() => openGithub({ page: "pulls", number: r().number, url: r().url })}>Open</button>
                 </div>
             )}
         </Show>

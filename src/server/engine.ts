@@ -18,6 +18,12 @@ import { GitHandles, redactedError } from "./git-handles";
 import { sessionWorktree } from "./session-worktrees";
 import { gitBranches, gitCreateBranch, gitFetch, gitPull, gitSwitch, gitSyncInfo, worktreeTop } from "./git-sync";
 import { gitPrWorktree, gitPullRequests } from "./git-pr";
+import { github, type Github } from "./github/api";
+import { actOnGithub, createIssue } from "./github/act";
+import { GUIDE_SYSTEM, guidePrompt, parseGuide } from "./github/guide";
+import { listGithub, OPEN, readCheckLog, readChoices, readFiles, readIssue, readPull } from "./github/read";
+import { dropKept, githubViews, keepGuide, keepList, keptList, readGuide, saveGithubView } from "./github/store";
+import type { GhGuide } from "./github/types";
 import { planLimitKey, type AccountInfo, type BackgroundTaskInfo, type GitBranchNameInfo, type OthersIn, type StartTaskResult, type SuggestedBy, type SuggestionAction, type TurnOther } from "./protocol";
 import { endedText } from "../agent/background";
 import { FileHistory } from "../agent/checkpoints";
@@ -4599,6 +4605,95 @@ export class Engine {
         return { branch, model: modelRef(model) };
     }
 
+    /** Guides being written, by repository and number: asked for again (another window, the screen left and come back to), it's the same one. */
+    private guides = new Map<string, Promise<GhGuide>>();
+
+    /** The guide kept for a pull request; `write`: a new one, by the project's model (the user asked for it: it isn't a session's cost). */
+    private async githubGuide(gh: Github, number: number, write: boolean): Promise<{ guide?: GhGuide; writing?: boolean }> {
+        const key = `${gh.repo.toLowerCase()}#${number}`;
+        const under = this.guides.get(key);
+        if (!write) return { guide: readGuide(gh.repo, number), ...(under ? { writing: true } : {}) };
+        if (under) return { guide: await under };
+        const work = this.writeGuide(gh, number).finally(() => this.guides.delete(key));
+        this.guides.set(key, work);
+        return { guide: await work };
+    }
+
+    private async writeGuide(gh: Github, number: number): Promise<GhGuide> {
+        const settings = this.workspaces.get(gh.cwd)?.settings ?? loadSettings(gh.cwd, { trusted: isTrusted(gh.cwd) });
+        // The model the project works with, not a small one: what comes first and what's worth checking takes judgement.
+        const model = (settings.model && resolveModelInfo(settings.model)) || (this.fallbackModel && resolveModelInfo(this.fallbackModel)) || defaultModelFrom(this.listings);
+        const none = () => new RpcError("Choose a model in Settings to write a guide.", "no_model");
+        if (!model) throw none();
+        const client = await clientFor(model.provider).catch(() => { throw none(); });
+        const [pr, changes] = await Promise.all([readPull(gh, number), readFiles(gh, number)]);
+        if (!changes.files.length) throw new RpcError("This pull request changes no files.", "invalid");
+        const res = await client
+            .stream({ model, system: GUIDE_SYSTEM, messages: [{ role: "user", content: [{ type: "text", text: guidePrompt(pr, changes.files) }] }], tools: [], maxTokens: 8000, effort: "low", lightweight: true, signal: AbortSignal.timeout(180_000) }, () => {})
+            .catch((e) => {
+                if (e instanceof WholeTurnsOnly) throw new RpcError(`${providerLabel(model.provider)} can't write a guide. Choose another default model in Settings.`, "no_model");
+                this.failed(`Write a guide for #${number}: ${(e as Error)?.message ?? e}`, e);
+                throw new RpcError("Couldn't write the guide.", "draft_failed");
+            });
+        const read = parseGuide(textOf(res), changes.files);
+        if (!read) throw new RpcError("Couldn't write the guide.", "draft_failed");
+        const guide: GhGuide = { headOid: changes.headOid, base: changes.base, model: modelRef(model), at: Date.now(), ...read };
+        keepGuide(gh.repo, number, guide);
+        return guide;
+    }
+
+    private async githubCall(method: string, p: Record<string, any>): Promise<unknown> {
+        const gh = await github(this.gitFolder(p.cwd), undefined, true);
+        const number = () => {
+            if (!Number.isSafeInteger(p.number) || p.number <= 0) throw new RpcError("number must be a pull request's or issue's", "invalid");
+            return p.number as number;
+        };
+        // What's on screen can be another repository's: the folder's branch, and with it its remote, changed since.
+        const sameRepo = () => {
+            if (p.repo !== undefined && String(p.repo).toLowerCase() !== gh.repo.toLowerCase()) throw new RpcError(`This folder's repository is ${gh.repo} now. Go back to the list.`, "moved");
+        };
+        switch (method) {
+            case "github.list": {
+                const kind = p.kind === "issue" ? "issue" : "pr";
+                const query = typeof p.query === "string" ? p.query.slice(0, 500) : "";
+                const list = await listGithub(gh, kind, query, optStr(p.after));
+                if (query.trim() === OPEN && !p.after) keepList(gh.repo, kind, list);
+                return list;
+            }
+            case "github.kept":
+                return { list: keptList(gh.repo, p.kind === "issue" ? "issue" : "pr") };
+            case "github.pull":
+                return readPull(gh, number());
+            case "github.files":
+                return readFiles(gh, number(), Number.isSafeInteger(p.count) ? p.count : 0);
+            case "github.issue":
+                return readIssue(gh, number());
+            case "github.choices":
+                return readChoices(gh);
+            case "github.checkLog":
+                return { text: await readCheckLog(gh, str(p.job, "job")) };
+            case "github.act":
+                sameRepo();
+                if (!p.action || typeof p.action !== "object") throw new RpcError("action is missing", "invalid");
+                return actOnGithub(gh, number(), p.action).then((done) => {
+                    if (done.merged || (p.action.do === "state" && !p.action.open)) dropKept(gh.repo, number());
+                    return done;
+                });
+            case "github.createIssue":
+                sameRepo();
+                return createIssue(gh, { title: p.title, body: p.body, labels: p.labels, assignees: p.assignees });
+            case "github.guide":
+                return this.githubGuide(gh, number(), p.write === true);
+            case "github.views": {
+                if (p.save === undefined) return githubViews(gh.repo);
+                if (!p.save || typeof p.save !== "object") throw new RpcError("save must be a view", "invalid");
+                return saveGithubView(gh.repo, p.save);
+            }
+            default:
+                throw new RpcError(`Unknown method ${method}`, "unknown_method");
+        }
+    }
+
     /** Go to file: the session's folder's files (the @-mention listing, folders left out) best matching the query. */
     private async findFiles(p: Record<string, any>): Promise<{ paths: string[] }> {
         const { cwd, roots } = this.openScope(p);
@@ -5984,6 +6079,18 @@ export class Engine {
             }
             case "git.pullRequests":
                 return await gitPullRequests(this.gitFolder(p.cwd));
+            case "github.list":
+            case "github.kept":
+            case "github.pull":
+            case "github.files":
+            case "github.issue":
+            case "github.choices":
+            case "github.checkLog":
+            case "github.act":
+            case "github.createIssue":
+            case "github.guide":
+            case "github.views":
+                return await this.githubCall(method, p);
             case "git.prWorktree": {
                 const pr = text(p.pr, "pr", 400);
                 return await this.gitAction(p.cwd, false, (cwd) => gitPrWorktree(cwd, pr, this.o.log));
@@ -6022,6 +6129,11 @@ export class Engine {
                 return await startRun(this.runHost(), parseRunRequest(p, { validImage, resolvePath: (path) => resolve(expandHome(path)) }));
             case "projects.trust":
                 return this.trustProject(str(p.path, "path"), Boolean(p.trust));
+            case "projects.remember": {
+                const info = this.inspectProject(str(p.path, "path"));
+                if (info.exists) this.remember(info.path);
+                return info;
+            }
             case "projects.forget": {
                 const path = resolve(str(p.path, "path"));
                 updateStore((s) => (s.recent = (s.recent ?? []).filter((r) => r.path !== path)));

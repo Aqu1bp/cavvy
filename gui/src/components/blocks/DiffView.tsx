@@ -7,7 +7,7 @@ import { langOf, plural } from "../../lib/format";
 import { escapeHtml } from "../../lib/markdown";
 import { AROUND, buildComment, linesPhrase, lineRef, locate, type ReviewComment } from "../../lib/review-comments";
 import { Heights, joinRanges, rowsIn, widest, wrappedLines } from "../../lib/diff-window";
-import { CommentBox, CommentCard, type CommentEdits } from "./DiffComments";
+import type { CommentBox, CommentCard, CommentEdits } from "./DiffComments";
 import { oneSided } from "../../lib/review-stack";
 
 /** `h`: which hunk the line is in. A comment's lines stay inside one, where the numbers run on. */
@@ -95,6 +95,9 @@ export interface DiffComments {
     add: (lines: DiffLine[], text: string, around?: { before: DiffLine[]; after: DiffLine[] }) => void;
     edit: (id: string, text: string) => void;
     remove: (id: string) => void;
+    /** What draws a comment, and the box for a new one: they come with the diffs that take comments, not with every window. */
+    card: typeof CommentCard;
+    box: typeof CommentBox;
 }
 
 /**
@@ -462,16 +465,18 @@ function DiffViewContent(p: DiffProps) {
     const anchoredAt = createSelector(() => placed().at, (idx: number, at: ReadonlyMap<number, unknown>) => at.has(idx));
     const hasSlot = (idx: number) => anchoredAt(idx) || draftAt(idx);
     /** What goes under a row: the comments that end on it, and the one being written. */
+    const Card: typeof CommentCard = (c) => p.comments!.card(c);
+    const Box: typeof CommentBox = (b) => p.comments!.box(b);
     const Slot = (s: { idx: number }) => (
         <div class="rv-after" data-slot>
             <For each={placed().at.get(s.idx) ?? []}>
-                {(x) => <CommentCard id={x.c.id} edits={edits} label={rangeLabel(x.lo, s.idx)} text={x.c.text} onEdit={(t) => p.comments!.edit(x.c.id, t)} onRemove={() => {
+                {(x) => <Card id={x.c.id} edits={edits} label={rangeLabel(x.lo, s.idx)} text={x.c.text} onEdit={(t) => p.comments!.edit(x.c.id, t)} onRemove={() => {
                     setHovered(undefined);
                     p.comments!.remove(x.c.id);
                 }} onHover={(on) => setHovered(on ? { lo: x.lo, hi: s.idx } : undefined)} />}
             </For>
             <Show when={draftAt(s.idx)}>
-                <CommentBox label={rangeLabel(draft()!.lo, draft()!.hi)} initial={draftText} autofocus={takeBoxFocus()} onText={(text) => (draftText = text)} onSubmit={submit} onCancel={() => closeDraft(true)} />
+                <Box label={rangeLabel(draft()!.lo, draft()!.hi)} initial={draftText} autofocus={takeBoxFocus()} onText={(text) => (draftText = text)} onSubmit={submit} onCancel={() => closeDraft(true)} />
             </Show>
         </div>
     );
@@ -911,7 +916,7 @@ function DiffViewContent(p: DiffProps) {
                 <div class="rv-orphans" data-find-skip>
                     <div class="rv-orphans-head">{plural(placed().outdated.length, "comment")} on lines that have changed since</div>
                     <For each={placed().outdated}>
-                        {(c) => <CommentCard id={c.id} edits={edits} label={linesPhrase(c)} text={c.text} outdated snippet={c.snippet} onEdit={(t) => p.comments!.edit(c.id, t)} onRemove={() => p.comments!.remove(c.id)} />}
+                        {(c) => <Card id={c.id} edits={edits} label={linesPhrase(c)} text={c.text} outdated snippet={c.snippet} onEdit={(t) => p.comments!.edit(c.id, t)} onRemove={() => p.comments!.remove(c.id)} />}
                     </For>
                 </div>
             </Show>

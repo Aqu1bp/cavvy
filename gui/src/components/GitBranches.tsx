@@ -370,15 +370,16 @@ function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
 }
 
 /** A new session in the pull request's worktree, its composer holding the pull request to work on. */
-async function openPrSession(made: GitPrWorktree, at: HomeAt): Promise<void> {
+/** `text`: what its message box starts with (default: which pull request it is). */
+export async function openPrSession(made: GitPrWorktree, at: HomeAt, text?: string): Promise<void> {
     try {
         const h = await createSession(made.path, at);
         setApp("activeId", h.id);
-        h.addDraft({ text: `Pull request #${made.pr.number}: ${made.pr.title}\n${made.pr.url}\n\n` });
+        h.addDraft({ text: text ?? `Pull request #${made.pr.number}: ${made.pr.title}\n${made.pr.url}\n\n` });
         requestComposerFocus();
     } catch (e) {
         // The worktree has project configuration of its own: trusted first, then the session.
-        if (e instanceof RpcError && e.code === "needs_trust") return requestTrust(made.path, () => void openPrSession(made, at), undefined, undefined, at.there?.link ?? rpc, at.there?.on);
+        if (e instanceof RpcError && e.code === "needs_trust") return requestTrust(made.path, () => void openPrSession(made, at, text), undefined, undefined, at.there?.link ?? rpc, at.there?.on);
         throw e;
     }
 }

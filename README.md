@@ -83,6 +83,7 @@ In the terminal app, `/login` adds an API key (or `/login claude-code`, `/login 
 | [The terminal app](docs/terminal.md) | Shortcuts, commands, rewinding and forking, the status line, notifications |
 | [Desktop app and GUI](docs/desktop.md) | Building, installing and updating, using it, the terminal panel, project scripts, security |
 | [Changes, worktrees and comparing models](docs/git.md) | The review pane, committing and pushing, pull requests, worktrees, one task on several models |
+| [Pull requests and issues](docs/github.md) | Reviewing, merging and guides in the app, issues, and what agents can do on GitHub |
 | [Browser](docs/browser.md) | The browser tools and the Browser pane |
 | [Themes](docs/themes.md) | Colours and animated scenes for the window, made by agents |
 | [Simulator](docs/simulator.md) | iOS simulators the agent drives, and the Simulator pane |
