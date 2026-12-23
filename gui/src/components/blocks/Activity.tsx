@@ -32,7 +32,7 @@ import {
     Smartphone,
     SquareTerminal,
     Wrench,
-    X, Ban, Brain, GitCommitHorizontal, ArrowUpFromLine, GitPullRequestArrow } from "lucide-solid";
+    X, Ban, Brain, GitCommitHorizontal, ArrowUpFromLine, GitPullRequestArrow, Laptop } from "lucide-solid";
 import type { AgentRun, Block, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
 import { duration, firstChangedLine, plural, sleepSeconds, stripAnsi } from "../../lib/format";
 import { commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel } from "../../lib/tool-words";
@@ -117,6 +117,7 @@ export function ToolIcon(p: { name: string; size?: number; agent?: boolean }) {
             <Match when={p.agent}><Bot size={s()} /></Match>
             <Match when={kind().startsWith("Browser")}><Globe size={s()} /></Match>
             <Match when={kind().startsWith("Simulator")}><Smartphone size={s()} /></Match>
+            <Match when={kind().startsWith("Computer")}><Laptop size={s()} /></Match>
             <Match when={kind().startsWith("Theme")}><Layers size={s()} /></Match>
             <Match when={p.name === "Read"}><FileText size={s()} /></Match>
             <Match when={p.name === "Grep" || p.name === "Glob"}><Search size={s()} /></Match>

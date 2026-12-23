@@ -12,6 +12,7 @@ const { BrowserNavigateTool, BrowserActTool, BrowserEvalTool } = await import(".
 const { registerSecret, unregisterSecret } = await import("../src/util/redact");
 const { startDemoSite } = await import("../scripts/demo-site");
 const { checkUrl } = await import("../src/browser/url-policy");
+const { formatLogs } = await import("../src/browser/logs");
 const root = tempDir("cavvy-browser-regressions-");
 const sessions: InstanceType<typeof BrowserSession>[] = [];
 const session = (opts: object = {}) => {
@@ -181,6 +182,182 @@ describe.skipIf(!chromePath)("browser regressions with Chrome", () => {
             server.stop(true);
         }
     }, 30_000);
+
+    test("workers run and answer: dedicated, one inside another, in a frame from another site, shared and service", async () => {
+        const js: Record<string, string> = {
+            "/worker.js": `fetch("/data").then((r) => r.text()).then(postMessage)`,
+            "/nested.js": `new Worker("/worker.js").onmessage = (e) => postMessage(e.data)`,
+            "/shared.js": `onconnect = (e) => fetch("/data").then((r) => r.text()).then((t) => e.ports[0].postMessage(t))`,
+            "/service.js": `oninstall = () => skipWaiting(); onactivate = (e) => e.waitUntil(clients.claim()); onmessage = (e) => fetch("/data").then((r) => r.text()).then((t) => e.source.postMessage(t))`,
+        };
+        const server = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch(req) {
+                const path = new URL(req.url).pathname;
+                if (js[path]) return new Response(js[path], { headers: { "content-type": "text/javascript" } });
+                if (path === "/data") return new Response("answered");
+                return new Response(path === "/frame" ? `<script>new Worker("/worker.js").onmessage = (e) => parent.postMessage(e.data, "*")</script>` : "<h1>Workers</h1>", { headers: { "content-type": "text/html" } });
+            },
+        });
+        try {
+            const page = await session().page();
+            const answer = (start: string) => page.evaluate(`new Promise((done, fail) => { const heard = (e) => done(e.data); setTimeout(() => done("nothing"), 8000); ${start} })`);
+            // On a blank page, from a blob: nothing of it goes over the network.
+            expect(await answer(`new Worker(URL.createObjectURL(new Blob(["postMessage('answered')"]))).onmessage = heard`)).toBe('"answered"');
+            await page.goto(`http://127.0.0.1:${server.port}/`);
+            expect(await answer(`new Worker("/worker.js").onmessage = heard`), "dedicated").toBe('"answered"');
+            // Its script and what it fetched are in the log, answered.
+            const logged = (path: string) => page.network.entries.filter((e) => new URL(e.url).pathname === path).map((e) => [e.status, e.done]);
+            await until(() => page.inflight === 0, () => `the worker's requests to finish: ${JSON.stringify(page.network.entries)}`);
+            expect([logged("/worker.js"), logged("/data")]).toEqual([[[200, true]], [[200, true]]]);
+            expect(await answer(`new Worker("/nested.js").onmessage = heard`), "nested").toBe('"answered"');
+            expect(await answer(`new SharedWorker("/shared.js").port.onmessage = heard`), "shared").toBe('"answered"');
+            expect(await answer(`navigator.serviceWorker.onmessage = heard; navigator.serviceWorker.register("/service.js").then(() => navigator.serviceWorker.ready).then((r) => r.active.postMessage("go"), fail)`), "service").toBe('"answered"');
+            expect(await answer(`onmessage = heard; const f = document.createElement("iframe"); f.src = "http://localhost:${server.port}/frame"; document.body.append(f)`), "in a frame").toBe('"answered"');
+        } finally {
+            server.stop(true);
+        }
+    }, 60_000);
+
+    test("a worker can't read a file outside the project, nor can one it starts", async () => {
+        const outside = join(tempDir("cavvy-browser-worker-outside-"), "secret.js");
+        writeFileSync(outside, "self.secret = 'leaked'");
+        writeFileSync(join(root, "worker.html"), "<h1>Worker</h1>");
+        const page = await session().page();
+        await page.goto(pathToFileURL(join(root, "worker.html")).href);
+        const reads = `try { importScripts(${JSON.stringify(pathToFileURL(outside).href)}); postMessage(secret) } catch (e) { postMessage("refused") }`;
+        const starts = `new Worker(URL.createObjectURL(new Blob([${JSON.stringify(reads)}]))).onmessage = (e) => postMessage(e.data)`;
+        for (const [n, code] of [reads, starts].entries()) {
+            expect(await page.evaluate(`new Promise((done) => { setTimeout(() => done("nothing"), 8000); new Worker(URL.createObjectURL(new Blob([${JSON.stringify(code)}]))).onmessage = (e) => done(e.data) })`)).toBe('"refused"');
+            // Refused by the policy, not by Chrome alone.
+            expect(page.console.entries.filter((e) => e.text.startsWith("Blocked a load of file:") && e.text.includes("secret.js"))).toHaveLength(n + 1);
+        }
+    }, 30_000);
+
+    test("a frame from another site and a shared worker leave nothing to wait for once they've loaded", async () => {
+        const release: (() => void)[] = [];
+        let hold = false;
+        const server = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            async fetch(req) {
+                const path = new URL(req.url).pathname;
+                if (path === "/shared.js" && hold) await new Promise<void>((r) => release.push(r));
+                if (path === "/shared.js") return new Response(`onconnect = (e) => { e.ports[0].postMessage("answered"); if (self.name === "brief") close(); }`, { headers: { "content-type": "text/javascript", "cache-control": "no-store" } });
+                if (path === "/none.js") return new Response("", { status: 404 });
+                if (path === "/slow") await new Promise<void>((r) => release.push(r));
+                return new Response(`<h1>${path}</h1>`, { headers: { "content-type": "text/html" } });
+            },
+        });
+        try {
+            const b = session();
+            const page = await b.page();
+            const other = await b.openTab();
+            const log = (path: string) => page.network.entries.filter((e) => new URL(e.url).pathname === path).map((e) => [e.status ?? e.failure, e.done]);
+            const frame = (path: string) => page.evaluate(`{ const f = document.createElement("iframe"); f.id = "f${path.slice(1)}"; f.src = "http://localhost:${server.port}${path}"; document.body.append(f); 1 }`);
+            const nothingLeft = (what: string) => until(() => page.inflight === 0, () => `${what} to be done: ${JSON.stringify(page.network.entries)}`);
+            await page.goto(`http://127.0.0.1:${server.port}/`);
+            await nothingLeft("the page");
+            await other.goto(`http://127.0.0.1:${server.port}/`);
+
+            await frame("/frame");
+            await until(() => log("/frame").length === 1, "the frame to be asked for");
+            await nothingLeft("the frame");
+            expect(log("/frame")).toEqual([[200, true]]);
+            // One still loading is waited for.
+            await frame("/slow");
+            await until(() => release.length === 1, "the slow frame to be asked for");
+            await page.settle(undefined, 700);
+            expect(page.inflight).toBe(1);
+            release[0]!();
+            await nothingLeft("the slow frame");
+
+            expect(await page.evaluate(`new Promise((done) => { new SharedWorker("/shared.js").port.onmessage = (e) => done(e.data) })`)).toBe('"answered"');
+            await nothingLeft("the shared worker");
+            expect(formatLogs("network", page.console, page.network)).toContain(`GET loaded http://127.0.0.1:${server.port}/shared.js`);
+            // A dedicated worker with the script of a shared one that runs, in this tab or another, is waited for all the same.
+            await Bun.sleep(1000);
+            for (const [n, p] of [page, other].entries()) {
+                hold = true;
+                await p.evaluate(`new Worker("/shared.js"); 1`);
+                await until(() => release.length === n + 2, "its script to be asked for");
+                await Bun.sleep(1300);
+                expect(p.inflight).toBe(1);
+                hold = false;
+                release[n + 1]!();
+                await until(() => p.inflight === 0, "the dedicated worker to be done");
+            }
+            // One that ends as soon as it has answered did start.
+            expect(await page.evaluate(`new Promise((done) => { new SharedWorker("/shared.js", "brief").port.onmessage = (e) => done(e.data) })`)).toBe('"answered"');
+            await nothingLeft("the brief one");
+            expect(log("/shared.js").every(([failure]) => failure === undefined || failure === 200), JSON.stringify(log("/shared.js"))).toBe(true);
+            // One with no script to run says so.
+            await page.evaluate(`new SharedWorker("/none.js"); 1`);
+            await until(() => log("/none.js").length === 1, "its script to be asked for");
+            await nothingLeft("the worker that can't start");
+            expect(log("/none.js")).toEqual([["the worker didn't start", true]]);
+        } finally {
+            for (const r of release) r();
+            server.stop(true);
+        }
+    }, 60_000);
+
+    test("a service worker from before the browser started is ready for the first page that asks, however it's reached", async () => {
+        const seen: string[] = [];
+        const server = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            async fetch(req) {
+                const path = new URL(req.url).pathname;
+                seen.push(`${req.method} ${path}${req.method === "POST" ? ` ${await req.text()}` : ""}`);
+                const html = (body: string) => new Response(body, { headers: { "content-type": "text/html" } });
+                // No fetch handler: with one, Chrome mostly had it loaded in time.
+                if (path === "/sw.js") return new Response(`oninstall = () => skipWaiting(); onactivate = (e) => e.waitUntil(clients.claim())`, { headers: { "content-type": "text/javascript" } });
+                if (path === "/shell") return html(`<iframe src="/app/"></iframe>`);
+                if (path === "/app/") return html(`<script>navigator.serviceWorker.register("/sw.js", { scope: "/app/" }); navigator.serviceWorker.ready.then(() => { top.document.title = "ready" })</script>`);
+                if (path === "/embeds") return html(`<iframe src="http://127.0.0.1:${server.port}/"></iframe>`);
+                if (path === "/elsewhere") return html(`<form method="post" action="http://127.0.0.1:${server.port}/form"><input name="k" value="v"></form>`);
+                return html(`<script>navigator.serviceWorker.register("/sw.js"); navigator.serviceWorker.ready.then(() => { document.title = "ready" })</script>`);
+            },
+        });
+        const project = tempDir("cavvy-browser-saved-worker-");
+        const there = `http://127.0.0.1:${server.port}`;
+        /** A browser started anew on the same profile, and closed after. */
+        const visit = async (go: (page: any) => Promise<unknown>, root = project, at = there) => {
+            const b = session({ root });
+            try {
+                const page = await b.page();
+                seen.length = 0;
+                await go(page);
+                await until(() => page.url.startsWith(at), "the page to open");
+                const ready = await page.evaluate(`new Promise((done) => { const t = setInterval(() => document.title && done(document.title), 20); setTimeout(() => { clearInterval(t); done("never") }, 4000) })`);
+                return { ready, documents: seen.filter((s) => !/sw\.js|favicon|elsewhere/.test(s)), log: page.network.entries.map((e: any) => [new URL(e.url).pathname, e.status]).filter(([p]: any) => p !== "/favicon.ico" && p !== "/elsewhere") };
+            } finally {
+                await b.dispose();
+            }
+        };
+        try {
+            const opened = { ready: '"ready"', documents: ["GET /"], log: [["/", 200]] };
+            expect(await visit((page) => page.goto(`${there}/`)), "registering it").toEqual(opened);
+            expect(await visit((page) => page.goto(`${there}/`)), "opened").toEqual(opened);
+            // In a frame of the same site, outside whose worker's scope the page is.
+            const apart = tempDir("cavvy-browser-saved-frame-");
+            for (const when of ["registering it", "in a frame"]) expect((await visit((page) => page.goto(`${there}/shell`), apart)).ready, when).toBe('"ready"');
+            // Saved by a frame on another site as well, which Chrome keeps apart from the site's own.
+            const both = tempDir("cavvy-browser-saved-both-");
+            await visit((page) => page.goto(`http://localhost:${server.port}/embeds`), both, `http://localhost:${server.port}`);
+            for (const when of ["with only the frame's saved", "with both saved"]) expect(await visit((page) => page.goto(`${there}/`), both), when).toEqual(opened);
+            // From another site, with a form: the site gets it once, whole.
+            const sent = await visit(async (page) => {
+                await page.goto(`http://localhost:${server.port}/elsewhere`);
+                await page.evaluate("document.forms[0].submit()");
+            });
+            expect(sent, "sent by a form").toEqual({ ready: '"ready"', documents: ["POST /form k=v"], log: [["/form", 200]] });
+        } finally {
+            server.stop(true);
+        }
+    }, 90_000);
 
     test("two sessions in one project continue streaming as both pages change", async () => {
         const a = session(), b = session();

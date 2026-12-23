@@ -1491,6 +1491,8 @@ export interface ProviderInfo {
         path?: string;
         /** The CLI's own sign-in command, for when it isn't signed in. */
         signIn: string;
+        /** Cavvy can run that sign-in itself and show it in the window (providers.signIn); the others' is in a terminal. */
+        signInHere?: true;
         install: string;
         /** Settings can install it, in a terminal (CliInfo.installCommand). */
         installable?: boolean;
@@ -1508,6 +1510,30 @@ export interface ProviderInfo {
         /** Its named instances (src/providers/instances.ts), each a provider of its own in the model picker. */
         instances?: AgentInstanceInfo[];
     };
+}
+
+/** What a window shows of a CLI's sign-in: a sign-in card's steps, without what a session adds. */
+export type CliSignInView = Omit<SignInInteraction, "kind" | "id" | "toolId" | "machine">;
+
+/** A CLI's sign-in started from a window (providers.signIn). */
+export interface CliSignIn {
+    provider: string;
+    /** How it stands now; left out as it ends. */
+    view?: CliSignInView;
+    /** in: signed in, and turned on. later: the user put it off. stopped: no window was left to show it. */
+    end?: "in" | "later" | "stopped";
+    /** It's signed in, but couldn't be turned on: why. */
+    error?: string;
+}
+
+/** A folder the user has worked in with Claude Code or Codex in a terminal, offered as a first project. */
+export interface SuggestedProject {
+    path: string;
+    name: string;
+    /** When it was last used there. */
+    at: number;
+    /** The CLIs whose history has it. */
+    from: string[];
 }
 
 /** A named instance of an agent CLI: "Claude Code · OpenRouter". */
@@ -1673,7 +1699,7 @@ export interface UsageCostTypes { input: number; cacheRead: number; cacheWrite: 
 export interface UsageTotals {
     inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number;
     cost: number; planEquivalent: number; unknown: boolean;
-    /** Part of the cost is at a guessed price: a newer model, priced like its family's latest Cavvy knows. */
+    /** Part of the cost is at an estimated price: a newer model, priced from a public list nobody has checked or like its family's latest. */
     estimated?: boolean;
     costByType: UsageCostTypes; cacheSavings: number;
 }
@@ -2155,6 +2181,8 @@ export interface GuiSettings {
     browser?: boolean;
     /** The Simulator tools and pane (false turns them off; true, the default, is stored as unset). */
     simulator?: boolean;
+    /** Agents may use this Mac's apps (off, the default, is stored as unset). */
+    computerUse?: boolean;
     allowBypass?: boolean;
     /** Bypass can always be chosen here (one of the user's servers): the switch that allows it has nothing to do. */
     bypassAlways?: boolean;
@@ -2301,6 +2329,13 @@ export interface BrowserState {
 
 /** What the pane's address bar and tab strip can ask for. */
 export type BrowserCommand = "goto" | "back" | "forward" | "reload" | "new_tab" | "switch_tab" | "close_tab";
+
+/** Computer use on this machine: whether it can be offered (the user's own Mac), and which of macOS's permissions its helper has. */
+export interface ComputerAccessState {
+    available: boolean;
+    control?: boolean;
+    screen?: boolean;
+}
 
 // ---------------------------------------------------------------------------
 // The simulator (src/simulator): Xcode's iOS simulators, seen and used from the GUI's Simulator pane.
@@ -2574,6 +2609,8 @@ export type ServerEvent =
     /** `after`: after what's typed in the composer (a steer handed back), not before it. */
     | { type: "draft"; sessionId: string; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[]; after?: true }
     | { type: "models.changed" }
+    /** A CLI's sign-in started with providers.signIn, to the windows that asked: how it stands (`view`), or how it ended. */
+    | ({ type: "providers.signIn" } & CliSignIn)
     /** A project's scripts changed (in any window); `project` is ProjectScripts.project. */
     | { type: "scripts.changed"; project: string }
     /** An agent CLI reported where the user's plan stands. */
@@ -2816,6 +2853,12 @@ export interface Methods {
     "browser.choose": { params: { id: string; index?: number; tab?: number; list?: number }; result: null };
     /** The pane's find bar, in a page of the headless browser: `query` ("" clears what it marked); `step` 0 searches anew, 1 and -1 go to the next and previous match. `active` counts from 1 (0: none). */
     "browser.find": { params: { id: string; query: string; step?: number; tab?: number }; result: { matches: number; active: number } };
+    /**
+     * Whether computer use can be offered here, and with `look` (which starts its helper) what macOS allows it.
+     * `computer.ask` has macOS ask for one, and opens its page in System Settings.
+     */
+    "computer.access": { params: { look?: boolean }; result: ComputerAccessState };
+    "computer.ask": { params: { what: "control" | "screen" }; result: null };
     /** The session's simulator: its device, whether it runs, and the devices there are (looked up again). */
     "simulator.state": { params: { id: string }; result: SimulatorState };
     /**
@@ -3118,6 +3161,19 @@ export interface Methods {
     "providers.removeKey": { params: { provider: string }; result: { reset: ModelSettingName[] } };
     /** Turn on an agent CLI provider after checking (with the CLI) that it's installed and signed in. */
     "providers.connectCli": { params: { provider: string }; result: { description: string; warning?: string; model?: string } };
+    /**
+     * Signs an agent CLI in on this machine, with its own sign-in, and turns it on: Cavvy runs the command and this
+     * window is sent how it stands (the `providers.signIn` event) until it ends, at once when it's signed in already.
+     * Refused ("unsupported") for a CLI whose sign-in Cavvy can't run itself.
+     */
+    "providers.signIn": { params: { provider: string }; result: null };
+    /** A step the user took in one: starting over, putting it off, or the code its page gave. */
+    "providers.signInAct": { params: { provider: string; action: SignInAction }; result: null };
+    /**
+     * Installs an agent CLI on this machine with its own installer, in the background: providers.list says while it
+     * runs (`installing`) and why it failed (`installError`). One that failed before is tried again.
+     */
+    "providers.install": { params: { provider: string }; result: { installed: boolean } };
     /** Set all of an agent CLI's environment variables (those left out are removed). It has to be turned on. */
     "providers.setEnv": { params: { provider: string; vars: AgentEnvVar[] }; result: null };
     /** Add a named instance of an agent CLI (`base`: claude-code, codex, …); its models are listed with its setup. */
@@ -3139,6 +3195,8 @@ export interface Methods {
      */
     "projects.browserMove": { params: { sessionId: string; title?: string }; result: { state: BrowserState; id?: string } | null };
     "projects.inspect": { params: { path: string; home?: boolean }; result: ProjectInfo };
+    /** Folders the user's Claude Code and Codex history names, newest first: a first project to offer when there are none. */
+    "projects.suggested": { params: Record<string, never>; result: SuggestedProject[] };
     "projects.worktrees": { params: { path: string }; result: WorktreeInfo[] };
     /** `git worktree add -b`, with the repository's hooks off. */
     "projects.createWorktree": { params: CreateWorktreeParams; result: CreateWorktreeResult };

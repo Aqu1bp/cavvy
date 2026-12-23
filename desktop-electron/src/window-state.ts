@@ -43,6 +43,15 @@ export function restorable(saved: unknown, displays: readonly Rect[]): WindowSta
     return seen ? { ...state, x, y } : state;
 }
 
+/** Where a window with no place of its own goes when it isn't all on one display: the middle of the first, no bigger than it. Undefined: it's fine where it is. */
+export function broughtBack(at: Rect, displays: readonly Rect[]): Rect | undefined {
+    const main = displays[0];
+    if (!main || displays.some((d) => overlap(at, d).width >= at.width && overlap(at, d).height >= at.height)) return undefined;
+    const width = Math.min(at.width, main.width);
+    const height = Math.min(at.height, main.height);
+    return { x: main.x + Math.round((main.width - width) / 2), y: main.y + Math.round((main.height - height) / 2), width, height };
+}
+
 function overlap(a: Rect, b: Rect): { width: number; height: number } {
     return {
         width: Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)),

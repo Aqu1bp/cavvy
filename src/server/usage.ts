@@ -1,9 +1,12 @@
 // Local-only history. CLI transcripts are authoritative for CLI providers;
-// Cavvy records supply API providers. No authentication or network requests.
+// Cavvy records supply API providers. No authentication, and one network request: the public price list, when a
+// model has no price here (providers/live-prices.ts).
 import { fastPriceGuessed, usageCostParts } from "../providers/pricing";
 import { resolveModelInfo } from "../providers/models";
 import { anthropicPricing } from "../providers/anthropic-models";
-import { catalogPrice } from "../providers/price-catalog";
+import { fastPrices } from "../providers/fast-mode";
+import { refreshLivePrices } from "../providers/live-prices";
+import { catalogPrice, notListed, priceChanges } from "../providers/price-catalog";
 import { getProvider, readAgentConfig } from "../providers/registry";
 import type { ModelInfo } from "../providers/types";
 import { USAGE_DAYS, type UsageDays, type UsageSummary, type UsageTotals, type UsageRow, type UsageSource, type UsageSourceRow, type UsageBucket, type UsageAccountRow, type UsageDetailBucket, type PlanLimits } from "./protocol";
@@ -62,7 +65,12 @@ function onPlan(provider: string): boolean {
     return !(cfg?.env || cfg?.secretEnv);
 }
 
-export async function usageSummary(days: UsageDays, now = Date.now(), limits: PlanLimits[] = [], opts: { brief?: boolean } = {}): Promise<UsageSummary> {
+/** How long Usage waits for a new model's price before showing without it (it's there the next time). */
+const PRICE_WAIT = 4000;
+/** What a CLI calls a model it doesn't name: no list has these. */
+const ALIASES = new Set(["default", "opus", "sonnet", "haiku", "fable", "unknown"]);
+
+export async function usageSummary(days: UsageDays, now = Date.now(), limits: PlanLimits[] = [], opts: { brief?: boolean; asked?: boolean } = {}): Promise<UsageSummary> {
     const since = now - days * 86_400_000;
     const brief = opts.brief === true;
     const interval = days === 1 ? "hour" : "day";
@@ -93,27 +101,38 @@ export async function usageSummary(days: UsageDays, now = Date.now(), limits: Pl
     while (scan.more && Date.now() - started < usageBounds.totalMs) { scan = await scanUsage(since, { deferFiles: true }); note ??= scan.note; }
     const scannedFiles = scan.more ? attributeUsage(since) : scan.files;
     let truncated = note ?? scan.truncated;
-    const modelInfo = (provider: string, id: string): ModelInfo | undefined => {
-        const key = `${provider}:${id}`;
+    const changes = new Map<string, number[]>();
+    const guessed = new WeakSet<ModelInfo>(), fastGuessed = new WeakSet<ModelInfo>();
+    let newModel = false;
+    // A model as of when the turn ran: priced at what it cost then.
+    const modelInfo = (provider: string, id: string, at: number): ModelInfo | undefined => {
+        const name = `${provider}:${id}`;
+        const base = baseCli(provider);
+        const claude = base === "claude-code" || provider === "anthropic";
+        let days = changes.get(name);
+        if (!days) {
+            changes.set(name, days = priceChanges(base, id));
+            if (!ALIASES.has(id) && !(base === "codex" && UNLISTED.has(id)) && notListed(base, id) && !(claude && anthropicPricing(id)?.estimated === false)) newModel = true;
+        }
+        const key = `${name}\0${days.findIndex((d) => at < d)}`;
         if (!models.has(key)) {
             // Concrete models pin historical records to their own price. An
             // alias without a recorded resolution has no historical evidence;
             // do not silently price it as today's default model.
-            // A price of the tables' own first, then the catalog's list price for the model (providers/price-catalog.ts),
-            // then a family's latest as a guess.
-            const listed = catalogPrice(baseCli(provider), id);
-            if (baseCli(provider) === "claude-code" || provider === "anthropic") {
-                const known = anthropicPricing(id);
-                const pricing = known && !known.estimated ? known.pricing : listed?.pricing ?? known?.pricing;
-                // The catalog's price comes with its own long-prompt rates (or none), not the family's.
-                const tier = listed && pricing === listed.pricing ? { pricingLong: listed.pricingLong, longContextThreshold: listed.longContextThreshold } : {};
-                models.set(key, pricing ? { ...resolveModelInfo(`anthropic:${id}`), provider: "anthropic", id, pricing, ...tier, pricingEstimated: (pricing === known?.pricing && known.estimated) || undefined } : undefined);
-            } else {
-                const found = resolveModelInfo(`${baseCli(provider) === "codex" ? "openai" : provider}:${id}`);
-                // Its long-prompt rates too, where a table has the model's price and not those.
-                if (!found?.pricing) models.set(key, listed ? { ...(found ?? { provider, id }), ...listed } : found);
-                else models.set(key, !found.pricingLong && listed?.pricingLong ? { ...found, pricingLong: listed.pricingLong, longContextThreshold: listed.longContextThreshold } : found);
-            }
+            // The catalog's price for the model first, then one of the tables' own, then what the catalog or, for a
+            // Claude model, the tables can only estimate (providers/price-catalog.ts).
+            const listed = catalogPrice(base, id, at);
+            const known = claude ? anthropicPricing(id) : undefined;
+            const found = claude ? (listed || known ? { ...resolveModelInfo(`anthropic:${id}`), provider: "anthropic", id } : undefined) : resolveModelInfo(`${base === "codex" ? "openai" : provider}:${id}`);
+            const own = claude ? known && !known.estimated : found?.pricing && !found.pricingEstimated;
+            const use = listed && !(listed.pricingEstimated && own) ? listed : undefined;
+            const { fastPricing, fastPricingLong, estimated: fastEstimated } = fastPrices(base, id, at) ?? {};
+            const info: ModelInfo | undefined = found || use
+                ? { ...(found ?? { provider, id }), ...(use ? { pricingLong: undefined, longContextThreshold: undefined, pricingEstimated: undefined, ...use } : {}), ...(fastPricing ? { fastPricing, fastPricingLong } : {}) }
+                : undefined;
+            if (info && (use ? use.pricingEstimated : known?.estimated)) guessed.add(info);
+            if (info && fastEstimated) fastGuessed.add(info);
+            models.set(key, info);
         }
         return models.get(key);
     };
@@ -123,7 +142,7 @@ export async function usageSummary(days: UsageDays, now = Date.now(), limits: Pl
         v.outputTokens = r.usage.outputTokens;
         v.cacheReadTokens = r.usage.cacheReadTokens ?? 0;
         v.cacheWriteTokens = r.usage.cacheWriteTokens ?? 0;
-        const info = modelInfo(provider, id);
+        const info = modelInfo(provider, id, r.at);
         const parts = usageCostParts(r.usage, info);
         const partsSum = parts ? parts.input + parts.output + parts.cacheRead + parts.cacheWrite + parts.webSearch : 0;
         const hasReported = typeof r.usage.cost === "number";
@@ -135,9 +154,10 @@ export async function usageSummary(days: UsageDays, now = Date.now(), limits: Pl
         const recorded = unpriced || (source === "api" && r.cost > 0);
         v.cost = recorded ? r.cost : estUsd;
         v.unknown = unpriced || (estUnknown && !r.cost);
-        // Priced by Cavvy (now, or when the turn was saved) from a family's latest: the "~" in Usage. Not a provider's own figure.
-        const guessed = ((baseCli(provider) === "claude-code" || provider === "anthropic") && info?.pricingEstimated) || (r.usage.fastMode && fastPriceGuessed(info));
-        if (guessed && !unpriced && v.cost > 0 && !hasReported) v.estimated = true;
+        // Priced by Cavvy (now, or when the turn was saved) from a price nobody has checked or a family's latest: the "~" in
+        // Usage. Not a provider's own figure.
+        const estimated = (info && guessed.has(info)) || (r.usage.fastMode && (fastPriceGuessed(info) || (info && fastGuessed.has(info))));
+        if (estimated && !unpriced && v.cost > 0 && !hasReported) v.estimated = true;
         v.planEquivalent = source === "api" ? 0 : v.cost;
         if (parts && !unpriced) {
             const scale = partsSum > 0 ? v.cost / partsSum : 0;
@@ -205,6 +225,9 @@ export async function usageSummary(days: UsageDays, now = Date.now(), limits: Pl
             if (!isApi && (id === "default" || id === "opus" || id === "sonnet" || id === "haiku")) approxPriced++;
         }
     }
+    // A model released since this Cavvy was built: its price is asked for (at most once a day), and the figures are
+    // made again with it.
+    if (newModel && !opts.asked && (await Promise.race([refreshLivePrices(), Bun.sleep(PRICE_WAIT).then(() => false)]))) return usageSummary(days, now, limits, { ...opts, asked: true });
     for (const r of rows.values()) r.sessions = sessions.get(r)?.size ?? 0;
     for (const r of accounts.values()) r.sessions = sessions.get(r)?.size ?? 0;
     if (buckets) for (const r of buckets.values()) r.sessions = sessions.get(r)?.size ?? 0;

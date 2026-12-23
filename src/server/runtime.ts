@@ -20,6 +20,7 @@ import { BROWSER_TOOL_HEADINGS } from "../tools/browser-tools";
 import { BrowserSession } from "../browser/session";
 import { SimulatorSession } from "../simulator/session";
 import { SIMULATOR_TOOL_HEADINGS } from "../tools/simulator-tools";
+import { COMPUTER_TOOL_HEADINGS } from "../tools/computer-tools";
 import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, wakesFrom, type Wake } from "../agent/wakes";
 import { turnDuration } from "./duration";
 import { existsSync, readFileSync, realpathSync } from "fs";
@@ -380,6 +381,8 @@ export function opDelay(o: SessionOp, shown: () => boolean): number {
 }
 /** A tool call still under way is written to the UI log this often at most (its end at once): ops come every flush. */
 const LIVE_STEP_MS = 2000;
+/** How long after a reply a run still going reads as "Working" (SessionRuntime.replyOver). */
+const REPLY_OVER_MS = 1000;
 
 interface Pending {
     interaction: Interaction;
@@ -734,6 +737,10 @@ export class Runtime {
     private activityCall?: { id: string; label: string };
     /** A retry kept what streamed (AgentEvent retry `keep`): the next words in the open block say it's writing again. */
     private writingAgain = false;
+    /** A reply's text is still arriving. Not openText: a steer closes that block while the reply goes on. */
+    private replyStreaming = false;
+    /** Until a finished reply reads as working again (replyOver). */
+    private replyTimer?: ReturnType<typeof setTimeout>;
     /** Background shell id -> the description of the call that started it, whole (a block's input is cut). */
     private shellDescriptions = new Map<string, string>();
     /** Each sub-agent's label (how its permission prompts name it) and its open text block while it writes. */
@@ -2994,6 +3001,19 @@ export class Runtime {
     }
 
     /** Ends the text or thinking block being streamed. */
+    /**
+     * A reply is whole and the run may go on with nothing to show for a long while (Codex says nothing while it
+     * writes a call's input): it reads as working again, not as writing, which shows no line. Held back, since
+     * a turn's last reply is followed by its end at once, and the line would flash.
+     */
+    private replyOver() {
+        this.replyStreaming = false;
+        clearTimeout(this.replyTimer);
+        this.replyTimer = setTimeout(() => {
+            if (!this.replyStreaming && this.view.state.activity?.label === "Writing") this.activity("Working");
+        }, REPLY_OVER_MS);
+    }
+
     private closeOpen() {
         if (this.openThinking) {
             const b = this.blockIn(this.turnId, this.openThinking);
@@ -3029,6 +3049,7 @@ export class Runtime {
                 break;
             }
             case "text": {
+                this.replyStreaming = true;
                 if (this.continuationText) {
                     this.closeOpen();
                     this.openText = this.continuationText.id;
@@ -3109,6 +3130,7 @@ export class Runtime {
             }
             case "assistant":
                 this.finishResponse(e.message);
+                this.replyOver();
                 break;
             case "tool_start": {
                 this.argsSoFar.delete(e.call.id);
@@ -4159,6 +4181,11 @@ export class Runtime {
         } else if (SIMULATOR_TOOL_HEADINGS[tool.name]) {
             // What it does ("Start iPhone 17", "Tap e4 on the simulator") heads the prompt where the preview says.
             it.heading = req.preview?.summary ? redact(req.preview.summary) : SIMULATOR_TOOL_HEADINGS[tool.name]!;
+        } else if (COMPUTER_TOOL_HEADINGS[tool.name]) {
+            // What it does in which app ("Click button "Save" in Notes"), and a long text it types in full.
+            it.heading = req.preview?.summary ? redact(req.preview.summary) : COMPUTER_TOOL_HEADINGS[tool.name]!;
+            if (req.preview?.body) it.command = redact(req.preview.body);
+            if (suggestions.length && decision.grant) it.options.push({ id: "always", label: `Always allow ${redact(decision.grant.label)} in ${projectName}`, short: `Always allow ${redact(decision.grant.label)}` });
         } else if (BROWSER_TOOL_HEADINGS[tool.name]) {
             it.heading = BROWSER_TOOL_HEADINGS[tool.name]!;
             if (tool.name === "BrowserNavigate") it.url = String(input.url ?? "");
@@ -4683,7 +4710,10 @@ export class Runtime {
         this.queueUpdated();
         const attachments = take.flatMap((q) => q.attachments ?? []);
         // What the agent CLI said before them goes first, so their prompt's place in the session is where it lands.
+        // An ACP one files its reply so far as a whole one to do that: the reply itself goes on.
+        const streaming = this.replyStreaming;
         record?.();
+        this.replyStreaming = streaming;
         const turn = this.drainedTurn(take.map((q) => q.text).filter((t) => t.trim()).join("\n\n"), attachments);
         if (id !== undefined) this.steeredTurns.set(id, turn.id);
         // Prepared as a sent prompt's are: the user hears what the model may not take (said in their turn).
@@ -4747,6 +4777,8 @@ export class Runtime {
         this.op({ op: "turn", turn });
         if (prev && this.backendTurns.has(prev)) this.backendTurns.set(turn.id, this.segment);
         this.turnId = turn.id;
+        // Nothing is being written in the new turn: a reply's "Writing" would leave it blank.
+        if (!this.replyStreaming && this.view.state.activity?.label === "Writing") this.activity("Working");
         // After a finished answer they start a turn of their own: the one before can be forked now. (Claude
         // Code and Codex take them in the middle of theirs, before its answer is recorded: it's still running.)
         if (!steering && last?.role === "assistant") this.runStart = this.session.messageCount;
@@ -6569,6 +6601,7 @@ export class Runtime {
         this.cancelInteractions();
         this.toolState.secrets?.clear();
         this.signIns.dispose();
+        clearTimeout(this.replyTimer);
         stopWatchers(this.toolState);
         this.toolState.wakes?.dispose();
         if (this.shellTimer) clearInterval(this.shellTimer);
@@ -6589,7 +6622,7 @@ export class Runtime {
             killAllShells({ state: this.toolState }),
             this.toolState.lsp?.dispose(),
             this.toolState.browser?.dispose(),
-            this.toolState.simulator?.dispose(),
+            this.toolState.simulator?.dispose(), this.toolState.computer?.dispose(),
             commit,
         ]);
         try {
