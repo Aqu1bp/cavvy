@@ -352,10 +352,10 @@ describe("a scene's motion", () => {
         expect(meadow.filter((l) => l.width === 40).every((l) => frameFor(l, px) === SMOOTH_MS)).toBe(true);
         expect(meadow.filter((l) => l.width === 1600).every((l) => frameFor(l, px) >= 100)).toBe(true);
         expect(meadow.filter((l) => l.width! >= 240 && l.width! <= 420).every((l) => frameFor(l, px) >= 100)).toBe(true);
-        const rain = await layers("night-rain");
-        // The rain falls a sheet's height in seconds; the lights breathe.
-        expect(rain.filter((l) => l.height === 2000).every((l) => frameFor(l, px) === SMOOTH_MS)).toBe(true);
-        expect(rain.filter((l) => l.height === 670).every((l) => frameFor(l, px) >= 100)).toBe(true);
+        // The stars turn, and the bright trails go round while the agent works, at 20 a second.
+        const stars = await layers("star-trails");
+        expect(stars.length).toBeGreaterThan(1);
+        expect(stars.every((l) => frameFor(l, px) === STEP_MS)).toBe(true);
         // A turn counts as far as the edge goes, a fade by how much it fades in a step.
         const turn = (duration: number) => frameFor({ svg: "", width: 1000, height: 1000, motion: { duration, keyframes: [{ rotate: 0 }, { rotate: 10 }] } }, px);
         expect(turn(600)).toBe(200);
@@ -408,9 +408,9 @@ describe("the theme files", () => {
             const theme = checkTheme(minimal()).theme as Theme;
             saveTheme("mine", theme, dir);
             writeFileSync(join(dir, "broken.json"), "{ nope");
-            writeFileSync(join(dir, "glowworms.json"), JSON.stringify(theme));
+            writeFileSync(join(dir, "fireflies.json"), JSON.stringify(theme));
             const list = listThemes(dir);
-            expect(list.map((e) => e.id)).toEqual(["broken", "glowworms", "mine"]);
+            expect(list.map((e) => e.id)).toEqual(["broken", "fireflies", "mine"]);
             expect(list[0]!.problems![0]).toStartWith("isn't JSON");
             expect(list[1]!.problems![0]).toContain("built-in");
             expect(list[2]!.theme!.name).toBe("Test");
@@ -446,7 +446,7 @@ describe("the theme tools", () => {
         const ui = { showTheme: async () => ({ sent: 1, report: { request: "r", shown: true, scheme: "dark" as const } }) };
         const project = mkdtempSync(join(tmpdir(), "cavvy-project-"));
         const state = { cwd: project, projectRoot: project };
-        writeFileSync(join(project, "rain.json"), JSON.stringify({ ...minimal({ name: "From File" }), dark: { ...(minimal().dark as object), layers: [{ copy: "night-rain:dark:0" }] } }));
+        writeFileSync(join(project, "rain.json"), JSON.stringify({ ...minimal({ name: "From File" }), dark: { ...(minimal().dark as object), layers: [{ copy: "fireflies:dark:0" }] } }));
         const ok = await themeSet({ id: "from-file", file: "rain.json" }, { ui, state });
         expect(ok.isError).toBeUndefined();
         expect(JSON.parse(readFileSync(join(home, "themes", "from-file.json"), "utf8")).dark.layers[0].svg).toContain("<svg");
@@ -555,9 +555,9 @@ describe("the theme tools", () => {
         expect(engine.themeShowing()).toEqual({ id: null });
         await engine.handle(onServer, "themes.showing", { id: "orbit", scheme: "dark" });
         expect(engine.themeShowing()).toEqual({ id: "orbit", scheme: "dark" });
-        const shown = engine.showTheme("night-rain", undefined, undefined, 2000);
+        const shown = engine.showTheme("fireflies", undefined, undefined, 2000);
         const apply = heard.find((e) => e.type === "theme.apply") as Extract<ServerEvent, { type: "theme.apply" }> | undefined;
-        expect(apply?.id).toBe("night-rain");
+        expect(apply?.id).toBe("fireflies");
         await engine.handle(onServer, "themes.report", { request: apply!.request, shown: true, scheme: "dark" });
         expect((await shown).report?.shown).toBe(true);
         // A connection with no window (the terminal, a script) isn't one.
@@ -570,7 +570,7 @@ describe("the theme tools", () => {
         const { themeList } = await tools();
         saveTheme("listed", checkTheme(minimal({ name: "Listed" })).theme!, join(home, "themes"));
         const first = async (now: { id: string | null; scheme?: "light" | "dark" } | undefined) => (await themeList({}, { ui: { themeShowing: () => now } })).text.split("\n")[0];
-        expect(await first({ id: "night-rain", scheme: "dark" })).toBe("Showing now: night-rain (Night Rain), its dark look.");
+        expect(await first({ id: "fireflies", scheme: "dark" })).toBe("Showing now: fireflies (Fireflies), its dark look.");
         expect(await first({ id: "listed", scheme: "dark" })).toBe("Showing now: listed (Listed), its dark look.");
         expect(await first({ id: null, scheme: "light" })).toBe("Showing now: no theme (Cavvy's own light look).");
         // A window that hasn't said: it has no theme (one with a theme says as it starts).
@@ -657,24 +657,24 @@ describe("the theme tools", () => {
 
     test("a theme's JSON comes without its long layers, which can be read one at a time or reused by reference", async () => {
         const { themeList, themeSet } = await tools();
-        const full = await BUILTINS.find((b) => b.id === "night-rain")!.load();
-        const one = (await themeList({ id: "night-rain" })).text;
+        const full = await BUILTINS.find((b) => b.id === "star-trails")!.load();
+        const one = (await themeList({ id: "star-trails" })).text;
         expect(one.length).toBeLessThan(15_000);
         const short = JSON.parse(one) as Theme;
         expect(short.dark!.colors).toEqual(full.dark!.colors);
         const long = full.dark!.layers!.findIndex((l) => l.svg.length > 1500);
-        expect(short.dark!.layers![long]!.svg).toContain(`"night-rain:dark:${long}"`);
-        expect((await themeList({ id: "night-rain", layer: `dark.${long}` })).text).toBe(full.dark!.layers![long]!.svg);
-        expect((await themeList({ id: "night-rain", layer: "dark.99" })).isError).toBe(true);
-        // Night Rain in purple: its colours changed, its layers reused as they are, one moved.
+        expect(short.dark!.layers![long]!.svg).toContain(`"star-trails:dark:${long}"`);
+        expect((await themeList({ id: "star-trails", layer: `dark.${long}` })).text).toBe(full.dark!.layers![long]!.svg);
+        expect((await themeList({ id: "star-trails", layer: "dark.99" })).isError).toBe(true);
+        // Star Trails in purple: its colours changed, its layers reused as they are, one moved.
         const ui = { showTheme: async () => ({ sent: 1, report: { request: "r", shown: true, scheme: "dark" as const } }) };
-        const layers = full.dark!.layers!.map((_, i) => ({ copy: `night-rain:dark:${i}`, ...(i === long ? { x: 40 } : {}) }));
-        const r = await themeSet({ id: "purple-rain", theme: { name: "Purple Rain", dark: { colors: { background: "#140c1f", text: "#efe8f8", accent: "#b48cff" }, layers } } }, { ui });
+        const layers = full.dark!.layers!.map((_, i) => ({ copy: `star-trails:dark:${i}`, ...(i === long ? { x: 40 } : {}) }));
+        const r = await themeSet({ id: "purple-trails", theme: { name: "Purple Trails", dark: { colors: { background: "#140c1f", text: "#efe8f8", accent: "#b48cff" }, layers } } }, { ui });
         expect(r.isError).toBeUndefined();
-        const saved = JSON.parse(readFileSync(join(home, "themes", "purple-rain.json"), "utf8")) as Theme;
+        const saved = JSON.parse(readFileSync(join(home, "themes", "purple-trails.json"), "utf8")) as Theme;
         expect(saved.dark!.layers![0]!.svg).toBe(full.dark!.layers![0]!.svg);
         expect(saved.dark!.layers![long]!.x).toBe(40);
-        const bad = await themeSet({ id: "bad-copy", theme: { name: "B", dark: { colors: { background: "#101418", text: "#eef2f6" }, layers: [{ copy: "nope:dark:0" }, { copy: "night-rain" }] } } }, { ui });
+        const bad = await themeSet({ id: "bad-copy", theme: { name: "B", dark: { colors: { background: "#101418", text: "#eef2f6" }, layers: [{ copy: "nope:dark:0" }, { copy: "star-trails" }] } } }, { ui });
         expect(bad.text).toContain("layers[0].copy");
         expect(bad.text).toContain("layers[1].copy must be");
         // Every problem at once: a bad copy doesn't hide the rest, and later layers keep their numbers.
@@ -707,10 +707,10 @@ describe("the first paint (theme-boot.js)", () => {
         });
         return { dataset, style };
     }
-    const cache = JSON.stringify({ id: "glowworms", only: "dark", scened: true, vars: { dark: { "--fg": "#e2f1f2", "--win-tint": "transparent" } } });
+    const cache = JSON.stringify({ id: "fireflies", only: "dark", scened: true, vars: { dark: { "--fg": "#e2f1f2", "--win-tint": "transparent" } } });
 
     test("paints the theme's colours, in the one scheme it's made for, before the app loads", () => {
-        const { dataset, style } = boot({ "cavvy.prefs": JSON.stringify({ scheme: "light", themeId: "glowworms" }), "cavvy.theme": cache }, false);
+        const { dataset, style } = boot({ "cavvy.prefs": JSON.stringify({ scheme: "light", themeId: "fireflies" }), "cavvy.theme": cache }, false);
         expect(dataset.theme).toBe("dark");
         expect(dataset.themeOnly).toBe("dark");
         expect(dataset.themed).toBe("scene");

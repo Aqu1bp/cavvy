@@ -50,7 +50,7 @@ Making it look good
 - Choose the background from the scene's own colours, and an accent that belongs to it.
 - Give it depth: two or three planes moving at different speeds (far slow, near faster).
 
-ThemeSet saves it under an id (lowercase letters, digits and hyphens) and shows it at once. A theme a script draws (rain drop by drop, a starfield) needn't be written out in the call: have the script write the theme's JSON to a .json file in the project or the temp folder, and give ThemeSet its path as file instead of theme. Saving again under the same id replaces it, and the window changes as you go: show a first version early, then refine it. To start from an existing theme (built in or the user's), ThemeList with its id gives its JSON, long layers left out; ThemeList with id and layer ("dark.3") gives one layer's SVG. To reuse a layer without writing it out, give { "copy": "<id>:<light or dark>:<index>" } in its place, with any other layer keys to change (x, opacity, motion…): "night-rain:dark:4".`;
+ThemeSet saves it under an id (lowercase letters, digits and hyphens) and shows it at once. A theme a script draws (rain drop by drop, a starfield) needn't be written out in the call: have the script write the theme's JSON to a .json file in the project or the temp folder, and give ThemeSet its path as file instead of theme. Saving again under the same id replaces it, and the window changes as you go: show a first version early, then refine it. To start from an existing theme (built in or the user's), ThemeList with its id gives its JSON, long layers left out; ThemeList with id and layer ("dark.3") gives one layer's SVG. To reuse a layer without writing it out, give { "copy": "<id>:<light or dark>:<index>" } in its place, with any other layer keys to change (x, opacity, motion…): "fireflies:dark:4".`;
 
 const served = (text: string) => text.replaceAll("ThemeList", "theme_list").replaceAll("ThemeSet", "theme_set");
 
@@ -112,7 +112,7 @@ async function withCopies(raw: unknown): Promise<{ theme: unknown; problems: str
             }
             const m = typeof copy === "string" ? /^([a-z0-9][a-z0-9-]{0,47}):(light|dark):(\d{1,3})$/.exec(copy.trim()) : null;
             if (!m) {
-                problems.push(`${scheme}.layers[${i}].copy must be "<theme id>:<light or dark>:<layer index>", like "night-rain:dark:4"`);
+                problems.push(`${scheme}.layers[${i}].copy must be "<theme id>:<light or dark>:<layer index>", like "fireflies:dark:4"`);
                 layers.push(stand(l));
                 continue;
             }

@@ -184,7 +184,8 @@ function Tile(p: { id?: string; name: string; theme?: Theme; problem?: string; o
                 <Art look={shown()?.look} scheme={shown()?.scheme ?? chosenScheme()} moving={hover() && prefs.themeMotion} />
                 <span class="tile-foot">
                     <span class="tile-name">{p.name}</span>
-                    <Show when={p.problem} fallback={<Show when={only()}><span class="tag">{only() === "dark" ? "Dark only" : "Light only"}</span></Show>}>
+                    {/* The one showing leaves its name the room: Color scheme above says it. */}
+                    <Show when={p.problem} fallback={<Show when={!on() && only()}><span class="tag">{only() === "dark" ? "Dark only" : "Light only"}</span></Show>}>
                         <span class="tag" data-tone="red">
                             <TriangleAlert size={10} />
                             Has an error
