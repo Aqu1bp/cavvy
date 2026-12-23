@@ -10,6 +10,7 @@ import { snoozeChoices } from "../../../../gui/src/lib/snooze";
 import { app, connFor, connOn, isUnread, problemFor } from "../../../../gui/src/state/app";
 import { machineList, machineOfKey, onMachines, overviewOf, waitingOn } from "../hub";
 import { prefs } from "../../../../gui/src/state/prefs";
+import { act } from "../act";
 import { view } from "../view";
 
 const [rev, setRev] = createSignal(0);
@@ -70,6 +71,12 @@ export function sessionRow(s: SessionSummary) {
 /** Needs you, then what's working, then the rest by day, each as the window orders them. */
 const rank = (r: ReturnType<typeof sessionRow>) => (r.status === "needs" ? 0 : r.status === "working" ? 1 : 2);
 
+/** Left while a session works, the app stays running to hear that it's needed: iOS shows a banner as long. This phone's own. */
+const STAYS = "phone.stays";
+const [stays, setStays] = createSignal(localStorage.getItem(STAYS) !== "0");
+export { stays };
+act({ "phone.stays": (p) => (localStorage.setItem(STAYS, p.on ? "1" : "0"), void setStays(!!p.on)) });
+
 view("sessions", () => () => {
     today();
     const now = Date.now();
@@ -77,7 +84,7 @@ view("sessions", () => () => {
     const shown = ordered.filter((s) => !s.settled && !isSnoozed(s));
     const rows = shown.map((s) => ({ ...sessionRow(s), day: dayOf(s, now) })).sort((a, b) => rank(a) - rank(b) || (rank(a) === 2 ? DAYS.indexOf(a.day) - DAYS.indexOf(b.day) : 0));
     return {
-        conn: app.conn, loaded: app.sessionsLoaded, early: early() || undefined, quiet: !prefs.notifications || undefined, machines: machineRows(), rows,
+        conn: app.conn, loaded: app.sessionsLoaded, early: early() || undefined, quiet: !prefs.notifications || undefined, stays: (prefs.notifications && stays()) || undefined, machines: machineRows(), rows,
         settled: ordered.filter((s) => s.settled && !isSnoozed(s)).map(sessionRow), snoozed: ordered.filter(isSnoozed).map(sessionRow), archived: app.archived.length,
     };
 });

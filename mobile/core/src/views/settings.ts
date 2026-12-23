@@ -13,7 +13,7 @@ import { MODES } from "../../../../gui/src/components/ModePicker";
 import { act } from "../act";
 import { machineList } from "../hub";
 import { asked, page, type Page, type PageRow } from "../page";
-import { machineRows, nameOn } from "./sessions";
+import { machineRows, nameOn, stays } from "./sessions";
 import { learnHome } from "./terminal";
 
 page<{ tab?: string }>("settings", () => {
@@ -43,6 +43,7 @@ page<{ tab?: string }>("settings", () => {
                     title: "This iPhone",
                     rows: [
                         { k: "toggle", id: "notifications", label: "Notifications", detail: "When a session finishes or needs you", on: prefs.notifications, do: ["phone.notifications"] },
+                        prefs.notifications && { k: "toggle", id: "stays", label: "Stay connected", detail: "After you leave, while a session works", on: stays(), do: ["phone.stays"] },
                         { k: "row", id: "appearance", label: "Appearance", do: ["go", { page: "appearance" }] },
                         { k: "toggle", id: "thinking", label: "Show thinking", detail: "The model's reasoning, when the provider shares it", on: prefs.showThinking, do: ["phone.thinking"] },
                         { k: "toggle", id: "activity", label: "Expand tool activity", detail: "Show every step of a finished turn", on: prefs.expandActivity, do: ["phone.activity"] },

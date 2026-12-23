@@ -42,7 +42,7 @@ targets:
         NSLocalNetworkUsageDescription: To reach your Mac directly when it's on the same network.
         CFBundleURLTypes: [{ CFBundleURLName: dev.cavvy.pair, CFBundleURLSchemes: [cavvy] }]
         UIBackgroundModes: [fetch]
-        BGTaskSchedulerPermittedIdentifiers: [dev.cavvy.look]
+        BGTaskSchedulerPermittedIdentifiers: [dev.cavvy.look, $(PRODUCT_BUNDLE_IDENTIFIER).work.*]
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UIAppFonts: [Geist-Regular.ttf, Geist-Medium.ttf, Geist-SemiBold.ttf, GeistMono-Regular.ttf, GeistMono-Medium.ttf]

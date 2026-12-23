@@ -11,7 +11,7 @@ import UIKit
         let st = Store.shared
         guard let v = st.outside?.v else { return }
         if !swept { swept = true; activity = Activity<CavvyActivity>.activities.first; for a in Activity<CavvyActivity>.activities.dropFirst() { Task { await a.end(nil, dismissalPolicy: .immediate) } } }
-        guard st.island, ActivityAuthorizationInfo().areActivitiesEnabled else { return end() }
+        guard st.island, !Background.kept, ActivityAuthorizationInfo().areActivitiesEnabled else { return end() }
         let away = v.status.str == "away", live = ["needs", "working"].contains(v.status.str)
         // Nothing is said of the list until it has come.
         guard v.id.exists else { if st.sessions.v.loaded.bool { end() }; return }

@@ -141,4 +141,53 @@ import UserNotifications
         stay = UIApplication.shared.beginBackgroundTask { MainActor.assumeIsolated { back() } }
     }
     static func back() { if stay != .invalid { UIApplication.shared.endBackgroundTask(stay); stay = .invalid } }
+
+    // MARK: For as long as a session works
+
+    private static let works = (Bundle.main.bundleIdentifier ?? "") + ".work.on"
+    private static var held: BGContinuedProcessingTask?
+    private static var known = false
+    /// Kept running, with a line of iOS's own that says so: the app's needn't.
+    static var kept: Bool { held != nil }
+    private static var going: [J] { Store.shared.rows.filter { ["working", "needs"].contains($0.status.str) } }
+    /// Left while a session works: half a minute is too short to hear that it needs you. iOS lets the app run on with it,
+    /// if that's asked for before it's off the screen, and shows a banner with a way to stop it.
+    static func keep() {
+        guard held == nil, Store.shared.sessions.v.stays.bool, going.contains(where: { $0.status.str == "working" }) else { return }
+        if !known {
+            known = true
+            BGTaskScheduler.shared.register(forTaskWithIdentifier: works, using: .main) { t in MainActor.assumeIsolated { if let t = t as? BGContinuedProcessingTask { hold(t) } else { t.setTaskCompleted(success: true) } } }
+        }
+        let (title, line) = words()
+        let r = BGContinuedProcessingTaskRequest(identifier: works, title: title, subtitle: line)
+        r.strategy = .fail
+        try? BGTaskScheduler.shared.submit(r)
+    }
+    private static func words() -> (String, String) {
+        let v = Store.shared.outside.v, n = going.count
+        return (n > 1 ? "\(n) sessions" : v.title.string ?? "Cavvy", v.off.string ?? v.line.string ?? "Working")
+    }
+    private static func hold(_ t: BGContinuedProcessingTask) {
+        // Back already, by the time iOS came to it.
+        guard UIApplication.shared.applicationState != .active else { return t.setTaskCompleted(success: true) }
+        held = t
+        t.expirationHandler = { MainActor.assumeIsolated { if held === t { release() } } }
+        // How far it is can't be known, only that it goes on.
+        t.progress.totalUnitCount = -1
+        Island.sync()
+        Task {
+            var said = ("", ""), waits = 0
+            // Half an hour of only waiting for you is enough: the notification is there, and still works.
+            while held === t, !going.isEmpty, waits < 900 {
+                waits = going.contains { $0.status.str == "working" } ? 0 : waits + 1
+                t.progress.completedUnitCount += 1
+                let w = words()
+                if w != said { said = w; t.updateTitle(w.0, subtitle: w.1) }
+                try? await Task.sleep(for: .seconds(2))
+            }
+            // What ended is said before the app sleeps.
+            if held === t { try? await Task.sleep(for: .seconds(3)); if held === t { release() } }
+        }
+    }
+    static func release() { held?.setTaskCompleted(success: true); held = nil; BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: works) }
 }
