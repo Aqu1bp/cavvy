@@ -27,15 +27,18 @@ describe("fast mode capabilities", () => {
         expect(apiFastModeInfo("custom", "gpt-6-astra", "https://api.openai.com/v1").supportsFastMode).toBeUndefined();
         expect(apiFastModeInfo("openai", "gpt-6-astra", "https://api.openai.com.example/v1").supportsFastMode).toBeUndefined();
         expect(apiFastModeInfo("anthropic", "claude-opus-5-5", "https://api.anthropic.com").supportsFastMode).toBe(true);
+        expect(apiFastModeInfo("anthropic", "claude-fable-5-2", "https://api.anthropic.com")).toEqual({ supportsFastMode: true, fastPricing: { input: 16, output: 80, cacheRead: 0.4, cacheWrite: 20 } });
         const opus = apiFastModeInfo("anthropic", "claude-opus-5-5", "https://api.anthropic.com");
         expect(opus.fastPricing?.cacheRead).toBe(0.4);
         expect(costOf({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 1_000_000, fastMode: true }, { provider: "anthropic", id: "claude-opus-5-5", ...opus }).usd).toBe(0.4);
-        for (const id of ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-4-6", "claude-opus-4-7"]) expect(apiFastModeInfo("anthropic", id, "https://api.anthropic.com").supportsFastMode).toBeUndefined();
+        for (const id of ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8"]) expect(apiFastModeInfo("anthropic", id, "https://api.anthropic.com").supportsFastMode).toBeUndefined();
     });
     test("a fast price without the Claude API offering fast mode prices a turn and doesn't offer it", () => {
         const opus = apiFastModeInfo("anthropic", "claude-opus-5-6", "https://api.anthropic.com");
         expect(opus.supportsFastMode).toBeUndefined();
         expect(costOf({ inputTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 1_000_000, fastMode: true }, { provider: "anthropic", id: "claude-opus-5-6", ...opus })).toMatchObject({ usd: 48.4, unknown: false });
+        // Withdrawn on 2026-11-30.
+        expect(apiFastModeInfo("anthropic", "claude-opus-4-8", "https://api.anthropic.com")).toEqual({ fastPricing: { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 } });
     });
     test("Codex current catalog is authoritative, with conservative legacy fallback", () => {
         // Codex 0.163's catalog: the fast tier is "priority", with "fast" kept as an extra name.
@@ -102,7 +105,7 @@ describe("fast service requests and actual billing tier", () => {
             await p.stream({ ...r, fastMode: false }, () => {});
             expect("speed" in bodies[1]).toBe(false);
             expect(betas[1]).not.toContain("fast-mode");
-            await p.stream(request("anthropic", "claude-opus-4-8", true), () => {});
+            await p.stream(request("anthropic", "claude-fable-5-2", true), () => {});
             expect(bodies[2].speed).toBe("fast");
             expect(betas[2]).toContain("fast-mode-2026-02-01");
             await p.stream(request("anthropic", "claude-sonnet-5-5", true), () => {});

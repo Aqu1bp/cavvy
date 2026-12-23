@@ -2,9 +2,10 @@
 // priced as, and what the generator keeps from a price list.
 import { expect, test } from "bun:test";
 import { isolate } from "./helpers/isolate";
-import { catalogPrice } from "../src/providers/price-catalog";
-import { PRICES } from "../src/providers/price-catalog.data";
-import { keepRetired, render, toCatalog } from "../scripts/update-prices";
+import { catalogPrice, notListed, priceChanges } from "../src/providers/price-catalog";
+import { FAST_PRICES, FAST_PRICES_BEFORE, PRICES, PRICES_BEFORE } from "../src/providers/price-catalog.data";
+import { toCatalog, toFast } from "../src/providers/price-list";
+import { merge, render } from "../scripts/update-prices";
 import { costOf } from "../src/providers/pricing";
 
 // A home of its own, before anything reads settings: the model lookup below reads the listing cache.
@@ -16,7 +17,8 @@ const FIX = {
     google: { "gemini-n": [3, 15, 0.15, null] },
     anthropic: { "claude-o-5": [4, 20, 0.2, 5] },
 };
-const at = (provider: string, id: string) => catalogPrice(provider, id, FIX);
+const none = { prices: {}, before: {}, fast: {}, fastBefore: {} };
+const at = (provider: string, id: string) => catalogPrice(provider, id, Date.now(), { ...none, prices: FIX });
 
 test("a CLI's model is priced as its maker's, under the id the CLI gives it", () => {
     // Codex's are OpenAI's.
@@ -33,7 +35,7 @@ test("a CLI's model is priced as its maker's, under the id the CLI gives it", ()
     expect(at("opencode", "opencode/claude-o-5")?.pricing).toMatchObject({ input: 4, output: 20 });
     expect(at("vertex", "google/gemini-n")?.pricing).toMatchObject({ input: 3, output: 15 });
     // An API provider's models are its own, whatever they're called: only a CLI that serves several makers' goes by the name.
-    expect(catalogPrice("mistral", "gpt-s", { ...FIX, mistral: { "gpt-s": [9, 9, null, null] } })?.pricing).toMatchObject({ input: 9 });
+    expect(catalogPrice("mistral", "gpt-s", Date.now(), { ...none, prices: { ...FIX, mistral: { "gpt-s": [9, 9, null, null] } } })?.pricing).toMatchObject({ input: 9 });
     expect(at("gemini", "claude-o-5")).toBeUndefined();
     // Not a model anyone lists a price for: nothing, never a guess. Nor a gateway's or a local server's, whatever it's called.
     expect(at("codex", "codex-auto-review")).toBeUndefined();
@@ -63,22 +65,68 @@ test("the generator keeps priced models of the first-party vendors, with the fir
     expect(catalog.openai).toEqual({ "gpt-z": [2, 10, 0.2, null, 272_000, 4, 15, 0.4, null] });
     expect(catalog.google).toEqual({ "gem-a": [3, 15, null, 1] });
     expect(Object.keys(catalog)).not.toContain("someoneelse");
-    expect(render(catalog, "2026-01-01")).toContain('"gpt-z": [2,10,0.2,null,272000,4,15,0.4,null],');
+    expect(toFast({ openai: { models: { "gpt-z": { cost: { input: 2, output: 10 }, experimental: { modes: { fast: { cost: { input: 4, output: 20 } } } } }, "gpt-y": { cost: { input: 2, output: 10 } } } } }).openai).toEqual({ "gpt-z": [4, 20, null, null] });
+    expect(render({ prices: catalog, before: {}, fast: {}, fastBefore: {} }, "2026-01-01")).toContain('"gpt-z": [2,10,0.2,null,272000,4,15,0.4,null],');
 });
 
-test("a model the list no longer has keeps its price; one it still has takes the new one", () => {
+test("the updater keeps what a model cost: a changed price with the day it ended, a dropped model's last one", () => {
     const last = { openai: { "gpt-old": [1, 2, null, null], "gpt-s": [2, 10, 0.1, null] }, mistral: { "m-old": [3, 4, null, null] } };
-    const { catalog, kept } = keepRetired({ openai: { "gpt-s": [3, 12, 0.1, null], "gpt-new": [5, 6, null, null] } }, last);
-    expect(catalog).toEqual({ openai: { "gpt-new": [5, 6, null, null], "gpt-old": [1, 2, null, null], "gpt-s": [3, 12, 0.1, null] }, mistral: { "m-old": [3, 4, null, null] } });
-    // Sorted, so a rerun changes only what changed.
-    expect(Object.keys(catalog.openai!)).toEqual(["gpt-new", "gpt-old", "gpt-s"]);
-    expect(kept).toEqual(["openai/gpt-old", "mistral/m-old"]);
-    expect(keepRetired(catalog, catalog)).toEqual({ catalog, kept: [] });
+    const fresh = { openai: { "gpt-s": [3, 12, 0.1, null], "gpt-new": [5, 6, null, null] } };
+    const { rows, before } = merge(fresh, last, { openai: { "gpt-s": [["2026-01-01", [9, 9, null, null]]] } }, "2026-06-01", "keep");
+    expect(rows).toEqual({ openai: { "gpt-new": [5, 6, null, null], "gpt-old": [1, 2, null, null], "gpt-s": [3, 12, 0.1, null] }, mistral: { "m-old": [3, 4, null, null] } });
+    expect(before).toEqual({ openai: { "gpt-s": [["2026-01-01", [9, 9, null, null]], ["2026-06-01", [2, 10, 0.1, null]]] } });
+    // Sorted, so a rerun changes only what changed; and one with nothing new changes nothing.
+    expect(Object.keys(rows.openai!)).toEqual(["gpt-new", "gpt-old", "gpt-s"]);
+    expect(merge(fresh, rows, before, "2026-06-08", "keep")).toMatchObject({ rows, before });
+    // Fast mode withdrawn: its price ends, so it isn't offered.
+    expect(merge({ openai: {} }, { openai: { "gpt-s": [4, 20, null, null] } }, {}, "2026-06-01", "end")).toMatchObject({ rows: { openai: {} }, before: { openai: { "gpt-s": [["2026-06-01", [4, 20, null, null]]] } } });
+});
+
+test("a day set by hand for a price that ends later is left alone by the updater", () => {
+    const before = { google: { "gem-f": [["2027-01-01", [1, 5, null, null]]] as [string, number[]][] } };
+    const now = { google: { "gem-f": [2, 10, null, null] } };
+    expect(merge({ google: { "gem-f": [2, 11, null, null] } }, now, before, "2026-12-24", "keep").before).toEqual(before);
+});
+
+test("a turn is priced at what its model cost then", () => {
+    const lists = { ...none, prices: { openai: { "gpt-s": [5, 30, null, null] } }, before: { openai: { "gpt-s": [["2026-01-01", [1, 2, null, null]], ["2026-12-01", [4, 20, null, null]]] as [string, number[]][] } } };
+    const on = (day: string) => catalogPrice("codex", "gpt-s-high", Date.parse(day), lists)?.pricing.input;
+    expect(on("2025-12-31T23:59:59Z")).toBe(1);
+    expect(on("2026-01-01T00:00:00Z")).toBe(4);
+    expect(on("2026-11-30T23:59:59Z")).toBe(4);
+    expect(on("2026-12-01T00:00:00Z")).toBe(5);
+    expect(priceChanges("codex", "gpt-s", lists)).toEqual([Date.parse("2026-01-01"), Date.parse("2026-12-01")]);
+});
+
+test("a model the catalog doesn't have: models.dev's price, else its family's newest, both estimates; a known one keeps its own", () => {
+    const lists = { ...none, prices: { openai: { "gpt-6.2-astra": [8, 40, null, null], "gpt-6-astra": [10, 50, null, null], "gpt-6.10-astra": [7, 35, null, null] }, google: { "gemini-4-neon": [3, 15, null, null] }, anthropic: { "claude-opus-5": [5, 25, null, null] } } };
+    const live = { prices: { openai: { "gpt-6.2-astra": [99, 99, null, null], "gpt-6.4-astra": [6, 30, null, null] }, google: { "gemini-newname": [1, 5, null, null] } }, fast: {} };
+    const price = (provider: string, id: string, l: object = lists) => catalogPrice(provider, id, Date.now(), l as typeof lists);
+    // Its number is read as one: 6.10 is newer than 6.2.
+    expect(price("codex", "gpt-7-astra")).toEqual({ pricing: { input: 7, output: 35 }, pricingEstimated: true });
+    expect(price("antigravity", "gemini-5-neon-high")).toEqual({ pricing: { input: 3, output: 15 }, pricingEstimated: true });
+    // A name nobody has heard of isn't guessed, nor a Claude model here (anthropic-models.ts does those).
+    expect(price("antigravity", "gemini-newname-high")).toBeUndefined();
+    expect(price("codex", "gpt-7-nova")).toBeUndefined();
+    expect(price("claude-code", "claude-opus-9")).toBeUndefined();
+    expect(notListed("antigravity", "gemini-newname-high", lists)).toBe(true);
+    const asked = { ...lists, live };
+    expect(price("antigravity", "gemini-newname-high", asked)).toEqual({ pricing: { input: 1, output: 5 }, pricingEstimated: true });
+    expect(price("codex", "gpt-6.4-astra", asked)).toEqual({ pricing: { input: 6, output: 30 }, pricingEstimated: true });
+    expect(price("codex", "gpt-6.2-astra", asked)).toEqual({ pricing: { input: 8, output: 40 } });
+    expect(notListed("antigravity", "gemini-newname-high", asked)).toBe(false);
+    expect(notListed("openrouter", "anything", lists)).toBe(false);
 });
 
 test("the catalog in the repository is whole", () => {
-    const rows = Object.values(PRICES).flatMap((v) => Object.values(v));
-    expect(rows.length).toBeGreaterThan(50);
+    expect(Object.values(PRICES).flatMap((v) => Object.values(v)).length).toBeGreaterThan(50);
+    const ended = [PRICES_BEFORE, FAST_PRICES_BEFORE].flatMap((b) => Object.values(b).flatMap((v) => Object.values(v)));
+    for (const was of ended) {
+        const days = was.map(([until]) => until);
+        expect(days.every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d)))).toBe(true);
+        expect(days).toEqual([...new Set(days)].sort());
+    }
+    const rows = [...[PRICES, FAST_PRICES].flatMap((t) => Object.values(t).flatMap((v) => Object.values(v))), ...ended.flat().map(([, row]) => row)];
     for (const r of rows) {
         expect(r.length === 4 || r.length === 9).toBe(true);
         expect(typeof r[0] === "number" && typeof r[1] === "number").toBe(true);

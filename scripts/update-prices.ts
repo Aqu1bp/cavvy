@@ -1,100 +1,104 @@
 // Writes src/providers/price-catalog.data.ts from models.dev's public list (no key): the list prices of the
-// first-party providers' models, per million tokens, with cache rates and the long-prompt tier where there is one.
-// The app reads the file it ships with; it never fetches prices itself.
+// first-party providers' models, per million tokens, with cache rates, the long-prompt tier and the fast price where
+// there is one.
 //
 //   bun run prices:update            fetch and write
 //   bun run prices:update --check    exit 1 when the file would change (nothing written)
 //
-// The hand-kept tables (anthropic-models.ts, openai-responses.ts) still win where they have a price: they hold what
-// a list doesn't say (fast mode, Sonnet 4's long rates). This fills in the rest.
-//
-// A model the list no longer has keeps the price it had: Usage prices past sessions from this file, and one that ran
-// a retired model would otherwise lose its price.
+// Usage prices past sessions from this file, so nothing a model once cost is thrown away: a price that changes is kept
+// with the day it ended, and a model the list drops keeps its last one. The day is the one this ran on. When the
+// maker gives another (a promotion's last day, a rise announced ahead), correct it in the file: later runs leave it.
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { PRICES } from "../src/providers/price-catalog.data";
+import { FAST_PRICES, FAST_PRICES_BEFORE, PRICES, PRICES_BEFORE } from "../src/providers/price-catalog.data";
+import { PRICE_LIST, toCatalog, toFast, type Ended, type PriceListAnswer, type Row, type Rows } from "../src/providers/price-list";
 
-export const SOURCE = "https://models.dev/api.json";
-/** models.dev's provider ids for the vendors whose own prices these are. */
-export const VENDORS = ["anthropic", "openai", "google", "xai", "deepseek", "mistral"] as const;
+const sorted = <T>(o: Record<string, T>): Record<string, T> => Object.fromEntries(Object.keys(o).sort().map((k) => [k, o[k]!]));
+const same = (a: Row, b: Row) => JSON.stringify(a) === JSON.stringify(b);
 
-type Cost = { input?: number; output?: number; cache_read?: number; cache_write?: number; tiers?: { input?: number; output?: number; cache_read?: number; cache_write?: number; tier?: { type?: string; size?: number } }[] };
-/** [input, output, cacheRead, cacheWrite] and, with a long-prompt tier, [threshold, input, output, cacheRead, cacheWrite] after it; null where the list has no rate. */
-export type Row = (number | null)[];
-
-const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
-
-/** The catalog's rows from models.dev's answer: priced text models only, ids sorted so a rerun changes only what changed. */
-export function toCatalog(api: Record<string, { models?: Record<string, { cost?: Cost }> }>): Record<string, Record<string, Row>> {
-    const out: Record<string, Record<string, Row>> = {};
-    for (const vendor of VENDORS) {
-        const rows: Record<string, Row> = {};
-        for (const id of Object.keys(api[vendor]?.models ?? {}).sort()) {
-            const c = api[vendor]!.models![id]!.cost;
-            if (!c || num(c.input) === null || num(c.output) === null) continue;
-            // A model that costs nothing isn't a price to estimate with.
-            if (c.input === 0 && c.output === 0) continue;
-            const row: Row = [c.input!, c.output!, num(c.cache_read), num(c.cache_write)];
-            const long = (c.tiers ?? []).filter((t) => t.tier?.type === "context" && num(t.tier.size) && num(t.input) !== null && num(t.output) !== null).sort((a, b) => a.tier!.size! - b.tier!.size!)[0];
-            if (long) row.push(long.tier!.size!, long.input!, long.output!, num(long.cache_read), num(long.cache_write));
-            rows[id.toLowerCase()] = row;
+/**
+ * The new list over the last one. A row that changed goes to `before`, ended `today`. One the list no longer has stays
+ * as it was (`dropped: "keep"`: a retired model), or ends too (`"end"`: fast mode withdrawn, so it isn't offered).
+ */
+export function merge(fresh: Rows, last: Rows, before: Ended, today: string, dropped: "keep" | "end"): { rows: Rows; before: Ended; notes: string[] } {
+    const rows: Rows = {}, ended: Ended = {}, notes: string[] = [];
+    for (const vendor of new Set([...Object.keys(fresh), ...Object.keys(last), ...Object.keys(before)])) {
+        const now = { ...fresh[vendor] }, past = Object.fromEntries(Object.entries(before[vendor] ?? {}).map(([id, was]) => [id, [...was]]));
+        for (const [id, row] of Object.entries(last[vendor] ?? {})) {
+            const next = Object.hasOwn(now, id) ? now[id]! : undefined;
+            if (next && same(next, row)) continue;
+            if (!next && dropped === "keep") {
+                now[id] = row;
+                notes.push(`${vendor}/${id}: no longer listed, kept`);
+                continue;
+            }
+            // An end still to come was written by hand: the price until then is the one there, not this.
+            if (!past[id]?.some(([until]) => until >= today)) (past[id] ??= []).push([today, row]);
+            notes.push(`${vendor}/${id}: ${JSON.stringify(row)} -> ${next ? JSON.stringify(next) : "none"}`);
         }
-        out[vendor] = rows;
+        rows[vendor] = sorted(now);
+        if (Object.keys(past).length) ended[vendor] = sorted(past);
     }
-    return out;
+    return { rows, before: ended, notes };
 }
 
-/** The new list's rows, with the ones only the last catalog had (models since retired) kept as they were; and which those are. */
-export function keepRetired(fresh: Record<string, Record<string, Row>>, last: Record<string, Record<string, Row>>): { catalog: Record<string, Record<string, Row>>; kept: string[] } {
-    const catalog: Record<string, Record<string, Row>> = {};
-    const kept: string[] = [];
-    for (const vendor of new Set([...Object.keys(fresh), ...Object.keys(last)])) {
-        const now = fresh[vendor] ?? {}, before = last[vendor] ?? {};
-        for (const id of Object.keys(before)) if (!Object.hasOwn(now, id)) kept.push(`${vendor}/${id}`);
-        const all = { ...before, ...now };
-        catalog[vendor] = Object.fromEntries(Object.keys(all).sort().map((id) => [id, all[id]!]));
-    }
-    return { catalog, kept };
-}
+export interface CatalogFile { prices: Rows; before: Ended; fast: Rows; fastBefore: Ended }
 
-export function render(catalog: Record<string, Record<string, Row>>, date: string): string {
-    const lines = [
-        "// Generated by scripts/update-prices.ts from models.dev: don't edit by hand, run `bun run prices:update`.",
+export function render(c: CatalogFile, date: string): string {
+    const table = (name: string, type: string, by: Record<string, Record<string, unknown>>) => [
+        `export const ${name}: ${type} = {`,
+        ...Object.entries(by).flatMap(([vendor, rows]) => [`    ${JSON.stringify(vendor)}: {`, ...Object.entries(rows).map(([id, row]) => `        ${JSON.stringify(id)}: ${JSON.stringify(row)},`), "    },"]),
+        "};",
+        "",
+    ];
+    return [
+        "// Generated by scripts/update-prices.ts from models.dev: run `bun run prices:update`. By hand, only the days in the",
+        "// *_BEFORE tables: when a price ended, where the maker says another day than the one the script saw it on.",
         "// USD per million tokens: [input, output, cacheRead, cacheWrite], then a long-prompt tier's",
         "// [threshold, input, output, cacheRead, cacheWrite] where there is one. null: the list has no rate.",
         "",
+        'import type { Ended, Rows } from "./price-list";',
+        "",
         `export const PRICES_UPDATED = ${JSON.stringify(date)};`,
         "",
-        "export const PRICES: Record<string, Record<string, (number | null)[]>> = {",
-    ];
-    for (const [vendor, rows] of Object.entries(catalog)) {
-        lines.push(`    ${JSON.stringify(vendor)}: {`);
-        for (const [id, row] of Object.entries(rows)) lines.push(`        ${JSON.stringify(id)}: ${JSON.stringify(row)},`);
-        lines.push("    },");
-    }
-    lines.push("};", "");
-    return lines.join("\n");
+        ...table("PRICES", "Rows", c.prices),
+        "/** What a model cost until a day (UTC), oldest first: a turn is priced at what it cost then. */",
+        ...table("PRICES_BEFORE", "Ended", c.before),
+        "/** The models with a fast mode on their maker's own API, and what it costs. */",
+        ...table("FAST_PRICES", "Rows", c.fast),
+        ...table("FAST_PRICES_BEFORE", "Ended", c.fastBefore),
+    ].join("\n");
+}
+
+export function update(answer: PriceListAnswer, last: CatalogFile, today: string): { file: CatalogFile; count: number; notes: string[] } {
+    const fresh = toCatalog(answer), fast = toFast(answer);
+    const p = merge(fresh, last.prices, last.before, today, "keep");
+    const f = merge(fast, last.fast, last.fastBefore, today, "end");
+    return {
+        file: { prices: p.rows, before: p.before, fast: f.rows, fastBefore: f.before },
+        count: Object.values(fresh).reduce((n, rows) => n + Object.keys(rows).length, 0),
+        notes: [...p.notes, ...f.notes.map((n) => `fast ${n}`)],
+    };
 }
 
 if (import.meta.main) {
-    const file = join(import.meta.dir, "..", "src", "providers", "price-catalog.data.ts");
-    const res = await fetch(SOURCE);
-    if (!res.ok) throw new Error(`${SOURCE} answered ${res.status}`);
-    const fresh = toCatalog(await res.json());
-    const count = Object.values(fresh).reduce((n, rows) => n + Object.keys(rows).length, 0);
+    const res = await fetch(PRICE_LIST);
+    if (!res.ok) throw new Error(`${PRICE_LIST} answered ${res.status}`);
+    const last: CatalogFile = { prices: PRICES, before: PRICES_BEFORE, fast: FAST_PRICES, fastBefore: FAST_PRICES_BEFORE };
+    const today = new Date().toISOString().slice(0, 10);
+    const { file, count, notes } = update((await res.json()) as PriceListAnswer, last, today);
     // A list that lost most of its models is a broken answer, not a price change.
     if (count < 50) throw new Error(`only ${count} priced models in the answer: not written`);
-    const { catalog, kept } = keepRetired(fresh, PRICES);
-    if (kept.length) console.log(`kept, no longer listed: ${kept.join(", ")}`);
-    const same = render(catalog, "") === render(PRICES, "");
+    for (const n of notes) console.log(n);
+    const unchanged = render(file, "") === render(last, "");
     if (process.argv.includes("--check")) {
-        console.log(same ? `prices are current (${count} models)` : "prices have changed: run `bun run prices:update`");
-        process.exit(same ? 0 : 1);
+        console.log(unchanged ? `prices are current (${count} models)` : "prices have changed: run `bun run prices:update`");
+        process.exit(unchanged ? 0 : 1);
     }
-    if (same) console.log(`no change (${count} models)`);
+    if (unchanged) console.log(`no change (${count} models)`);
     else {
-        writeFileSync(file, render(catalog, new Date().toISOString().slice(0, 10)));
+        writeFileSync(join(import.meta.dir, "..", "src", "providers", "price-catalog.data.ts"), render(file, today));
         console.log(`wrote ${count} models to src/providers/price-catalog.data.ts`);
     }
 }

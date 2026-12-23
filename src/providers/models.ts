@@ -11,7 +11,9 @@ import { AnthropicProvider } from "./anthropic";
 import { OpenAICompatProvider, compatModelInfo } from "./openai-compat";
 import { apiFastModeInfo } from "./fast-mode";
 import { OpenAIResponsesProvider, responsesModelInfo } from "./openai-responses";
-import { catalogPrice } from "./price-catalog";
+import { refreshLivePrices } from "./live-prices";
+import { catalogPrice, notListed } from "./price-catalog";
+import { PRICES_UPDATED } from "./price-catalog.data";
 import { allProviders, getProvider, providerLabel, readAgentConfig, readVertexConfig, resolveBaseUrl, type ProviderDef } from "./registry";
 import { VertexProvider, forgetTokens } from "./vertex";
 import { anthropicPricing, anthropicTraits, ANTHROPIC_BUDGET_EFFORTS } from "./anthropic-models";
@@ -268,6 +270,7 @@ export async function listAllModels(opts: ListOptions = {}): Promise<ProviderLis
     }
     const listings = results.filter((x): x is ProviderListing => Boolean(x)).map(withOwnModels);
     enrichPricing(listings);
+    if (!opts.cachedOnly) learnPrices(listings);
     if (dirty) writeCache(cache);
     return listings;
 }
@@ -335,7 +338,8 @@ function enrichPricing(listings: ProviderListing[]) {
         const vendor = OPENROUTER_VENDOR[l.provider.id];
         if (vendor === undefined) continue;
         for (const m of l.models) {
-            if (m.pricing) continue;
+            const listed = m.pricing ?? catalogPrice(l.provider.id, m.id);
+            if (listed && !("pricingEstimated" in listed)) continue;
             const match = byId.get(normId(`${vendor}${m.id}`));
             if (match?.pricing) {
                 m.pricing = match.pricing;
@@ -343,20 +347,32 @@ function enrichPricing(listings: ProviderListing[]) {
                 m.contextWindow ??= match.contextWindow;
             }
         }
-        // Not on OpenRouter either (or it isn't set up): the catalog's list price, on a copy. The listing's own
-        // models are what's cached, and a price kept there would outlive the catalog it came from.
-        l.models = l.models.map(withCatalogPrice);
     }
+    // The catalog's price, on a copy. The listing's own models are what's cached, and a price kept there would outlive
+    // the catalog it came from.
+    for (const l of listings) if (FIRST_PARTY.has(l.provider.id)) l.models = l.models.map(withCatalogPrice);
 }
 
+const FIRST_PARTY = new Set(["anthropic", ...Object.keys(OPENROUTER_VENDOR)]);
+/** Its own API gives its prices, which is better than any list. */
+const LISTS_PRICES = new Set(["xai"]);
+
 /**
- * A first-party API provider's model with the catalog's list price (price-catalog.ts), where its own listing, our
- * tables and OpenRouter have none. A copy: read from the catalog each time, never saved with the listing.
+ * A first-party API provider's model with the catalog's price (price-catalog.ts), over one saved with its listing
+ * (which may be older); a price the catalog only estimates is used where there's no other. A copy, never saved.
  */
 function withCatalogPrice<M extends ModelInfo | undefined>(m: M): M {
-    if (!m || m.pricing || OPENROUTER_VENDOR[m.provider] === undefined) return m;
+    if (!m || !FIRST_PARTY.has(m.provider) || (m.pricing && LISTS_PRICES.has(m.provider))) return m;
     const listed = catalogPrice(m.provider, m.id);
-    return listed ? { ...m, ...listed } : m;
+    if (!listed || (listed.pricingEstimated && m.pricing)) return m;
+    const { pricing: _, pricingLong: _l, longContextThreshold: _t, pricingEstimated: _e, ...rest } = m;
+    return { ...rest, ...listed } as M;
+}
+
+/** A listed model released since the catalog was written has a price only models.dev can say: asked in the background, for the next look. */
+function learnPrices(listings: ProviderListing[]) {
+    const since = Date.parse(PRICES_UPDATED);
+    if (listings.some((l) => FIRST_PARTY.has(l.provider.id) && l.models.some((m) => (m.created ?? 0) >= since && notListed(m.provider, m.id)))) void refreshLivePrices();
 }
 
 // ---------------------------------------------------------------------------
@@ -422,7 +438,7 @@ export async function lookupModel(ref: string, signal?: AbortSignal): Promise<Mo
 
 /** Suggested defaults, in order of preference, per provider. */
 const PREFERRED: Record<string, RegExp[]> = {
-    anthropic: [/^claude-opus-5-5$/, /^claude-sonnet-5-5$/, /^claude-opus/, /^claude-sonnet/],
+    anthropic: [/^claude-opus-5-6$/, /^claude-sonnet-5-6$/, /^claude-opus/, /^claude-sonnet/],
     openai: [/^gpt-6\.1-sol$/, /^gpt-6-sol$/, /^gpt-6-astra$/, /^gpt-\d/],
     gemini: [/pro-latest$/, /-pro$/, /pro/, /flash/],
     // Listed newest first: the newest released model that isn't a lite one.

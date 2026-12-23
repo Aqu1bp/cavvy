@@ -112,7 +112,7 @@ const SHORT: Record<UsageSource, string> = { "claude-code": "Claude Code", codex
 /** Counted by provider, not by account: a key's usage, and a plan CLI's that Cavvy recorded itself. */
 const byProvider = (s: UsageSource) => s === "api" || s === "plans";
 const amount = (r: Pick<UsageTotals, "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "cost">, m: Metric) => (m === "tokens" ? processed(r) : r.cost);
-/** A cost as a figure: "$X+" when part of it had no price, "—" when none did, "~$X" when part is at a guessed price. Never "$0" for unpriced usage. */
+/** A cost as a figure: "$X+" when part of it had no price, "—" when none did, "~$X" when part is at an estimated price. Never "$0" for unpriced usage. */
 const costFigure = (r: { cost: number; unknown: boolean; estimated?: boolean }) => (r.unknown && !r.cost ? "—" : `${r.estimated ? "~" : ""}${usd(r.cost)}${r.unknown ? "+" : ""}`);
 const figure = (r: Parameters<typeof amount>[0] & { unknown: boolean }, m: Metric) => (m === "tokens" ? tokens(processed(r)) : costFigure(r));
 
@@ -196,7 +196,7 @@ export function UsageDashboard(p: { data: UsageSummary; metric: Metric }) {
         <p class="usage-foot">
             Costs are at API list prices, not what a plan bills.
             <Show when={p.data.totals.unknown}> Costs leave out unpriced usage; the Tokens view includes it.</Show>
-            <Show when={p.data.totals.estimated}> ~ marks a guessed price.</Show>
+            <Show when={p.data.totals.estimated}> ~ marks an estimated price.</Show>
             {p.data.approxDated ? ` Times are approximate for ${plural(p.data.approxDated, "older record")}.` : ""}{p.data.approxPriced ? ` ${plural(p.data.approxPriced, "record")} may be unpriced.` : ""}
         </p>
         </></Show>
