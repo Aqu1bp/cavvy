@@ -3,7 +3,7 @@ import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, t
 import { ArrowRight, ExternalLink, GitPullRequestDraft, Link, MoreHorizontal, Pencil, Play } from "lucide-solid";
 import type { GhIssue, GhIssueRow, GhPull, GhPullRow, GhThread } from "@shared/protocol";
 import { copyText, openExternal } from "../../lib/platform";
-import type { Job } from "../../lib/github";
+import { readIn, type Job } from "../../lib/github";
 import { plural } from "../../lib/format";
 import { github, openGithub, setSettingsTab } from "../../state/ui";
 import { act, doing, filesEntry, issueEntry, pullEntry, rowOf, startIssue, workOn, type Entry, type Place } from "../../state/github";
@@ -60,7 +60,7 @@ export function Pull(p: { place: Place; number: number }) {
         if (!d) return undefined;
         if (d.merge.status === "checking") return tries < 6 ? 1500 * 2 ** tries++ : undefined;
         tries = 0;
-        return d.checks?.pending || d.merge.status === "queued" || (d.merge.auto && d.state === "open") ? 20_000 : undefined;
+        return readIn(d, Date.now());
     });
     // A session's branch can be pushed to another repository than the project's: the same number there is another pull request.
     createEffect(() => {

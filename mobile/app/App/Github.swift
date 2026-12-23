@@ -11,7 +11,7 @@ extension Palette {
 /// Under a bar at the top: what scrolls by there doesn't show through it.
 struct TopFade: View {
     @Environment(\.p) private var p
-    var body: some View { LinearGradient(stops: [.init(color: p.ground.opacity(0.96), location: 0), .init(color: p.ground.opacity(0.9), location: 0.75), .init(color: p.ground.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom).padding(.bottom, -14).ignoresSafeArea().allowsHitTesting(false) }
+    var body: some View { LinearGradient(stops: [.init(color: p.ground.opacity(0.96), location: 0), .init(color: p.ground.opacity(0.94), location: 0.88), .init(color: p.ground.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom).padding(.bottom, -10).ignoresSafeArea().allowsHitTesting(false) }
 }
 extension Nav {
     /// To one of them; back to it when it's among the screens already open.

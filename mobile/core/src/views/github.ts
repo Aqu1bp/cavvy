@@ -8,7 +8,7 @@ import { ISSUE_WORDS, PULL_WORDS, REVIEW_WORDS } from "../../../../gui/src/compo
 import { canTriage } from "../../../../gui/src/components/github/Side";
 import { plain } from "../../../../gui/src/lib/find-text";
 import { basename, duration, plural, stripAnsi } from "../../../../gui/src/lib/format";
-import { checkGroups, checksTotal, checkWords, EVENT_WORDS, githubWords, ISSUE_VIEWS, looseThreads, mergeAsk, mergeFacts, METHODS, OPEN, PULL_VIEWS, pullGroups, refOf, reviewed, reviewParts, threadComment, timeline, timelineRows, type Job } from "../../../../gui/src/lib/github";
+import { checkGroups, checksTotal, checkWords, EVENT_WORDS, githubWords, ISSUE_VIEWS, looseThreads, mergeAsk, mergeFacts, METHODS, OPEN, PULL_VIEWS, pullGroups, readIn, refOf, reviewed, reviewParts, threadComment, timeline, timelineRows, type Job } from "../../../../gui/src/lib/github";
 import { modelName } from "../../../../gui/src/lib/model-name";
 import { lineRef, linesLabel, locate, type ReviewComment } from "../../../../gui/src/lib/review-comments";
 import { app, homeAt, homeOn, linkFor, rpc, toast } from "../../../../gui/src/state/app";
@@ -22,7 +22,7 @@ import { asked, page, type PageRow } from "../page";
 import { short } from "../paths";
 import { diffRows } from "../rows";
 import { view } from "../view";
-import { nameOn, reachable } from "./sessions";
+import { isAway, nameOn, reachable } from "./sessions";
 
 /** A project's folder and the machine it's on: whose repository. */
 interface At { on: string; cwd: string }
@@ -52,7 +52,7 @@ function placed(at: () => At | undefined) {
         void placeOf(a).then((p) => live && setPlace(p), () => undefined);
     }));
     /** Nothing came of it yet, and that machine can't be reached. */
-    const away = (): Failure | undefined => { const a = at(); return a && !place() && !reachable(a.on) ? { text: `Can't reach ${nameOn(a.on)}.` } : undefined; };
+    const away = (): Failure | undefined => { const a = at(); return a && !place() && isAway(a.on) ? { text: `Can't reach ${nameOn(a.on)}.` } : undefined; };
     return { place, away };
 }
 /** What went wrong reading, with the way on (bits.tsx Trouble). */
@@ -241,7 +241,7 @@ async function while_(o: One, what: string, run: () => Promise<unknown>) {
     try {
         const r = await run();
         // Till it shows what came of it: a merged one mustn't offer to merge meanwhile.
-        await entryOf(await placeOf(o), o).load();
+        if (what !== "rerun") await entryOf(await placeOf(o), o).load();
         return r;
     } finally {
         setDoings(({ [k]: _, ...d }) => d);
@@ -265,7 +265,7 @@ function live(entry: () => Entry<GhPull> | Entry<GhIssue> | undefined) {
         const d = e?.data;
         clearTimeout(timer);
         if (!e || e.loading || !isPull(d)) return;
-        const wait = d.merge.status === "checking" ? (tries < 6 ? 1500 * 2 ** tries++ : undefined) : ((tries = 0), d.checks?.pending || d.merge.status === "queued" || (d.merge.auto && d.state === "open") ? 20_000 : undefined);
+        const wait = d.merge.status === "checking" ? (tries < 6 ? 1500 * 2 ** tries++ : undefined) : ((tries = 0), readIn(d, Date.now()));
         if (wait !== undefined) timer = setTimeout(() => { if (!document.hidden) void e.load(); }, wait);
     });
     const back = () => { const e = entry(); if (e && !document.hidden && Date.now() - e.at > 15_000) void e.load(); };
@@ -370,8 +370,8 @@ act({
     async "gh.start"(p) { if (doings()[oneKey(p as One)]) return; const at = await placeOf(p as One); const v = gh.issueEntry(at, p.number).data; return v && made(() => gh.startIssue(at, v, working(p as One))); },
     /** Come back to a list; nothing when it has gone meanwhile (a session opened over it). */
     "gh.seen": (p) => seen[p.kind as Kind]?.(),
-    "gh.state": (p) => onIt(p as One, { do: "state", open: p.open, ...(p.dropped ? { dropped: true } : {}) }),
-    "gh.draft": (p) => onIt(p as One, { do: "ready", ready: false }),
+    "gh.state": (p) => while_(p as One, "state", () => onIt(p as One, { do: "state", open: p.open, ...(p.dropped ? { dropped: true } : {}) })),
+    "gh.draft": (p) => while_(p as One, "state", () => onIt(p as One, { do: "ready", ready: false })),
     "gh.ready": (p) => while_(p as One, "ready", async () => { const { p: at, v } = await pullOf(p as One); await gh.mergeWith(at, v, { do: "ready", ready: true }); }),
     "gh.merge": (p) => while_(p as One, "merge", async () => { const { p: at, v } = await pullOf(p as One); await gh.mergeWith(at, v, { do: "merge", ...p.ask }); }),
     /** With a way of merging, on; without, off. */
@@ -380,15 +380,18 @@ act({
     "gh.method": (p) => void setMethods((m) => ({ ...m, [oneKey(p as One)]: p.method })),
     "gh.deletes": (p) => void gh.setDeletesBranch(p.on),
     "gh.settle": async (p) => gh.settle(await placeOf(p as One), p.number, p.thread, p.resolved),
-    "gh.delete": (p) => onIt(p as One, { do: "delete-comment", comment: p.comment, review: p.review }),
+    "gh.delete": (p) => onIt(p as One, { do: "delete-comment", comment: p.comment, review: p.review }, { show: (d: GhPull | GhIssue) => {
+        d.events = d.events.filter((e) => e.id !== p.comment);
+        if (isPull(d)) for (const t of d.threads) t.comments = t.comments.filter((c) => c.id !== p.comment);
+        if (isPull(d)) d.threads = d.threads.filter((t) => t.comments.length);
+    } }),
     async "gh.copy"(p) {
         const c = commentOf(await placeOf(p as One), p as One, p.comment);
         return c && { text: c };
     },
     async "gh.rerun"(p) {
         const { p: at, v } = await pullOf(p as One);
-        const runs = [...new Set(v.checkRuns.flatMap((c) => (c.status === "failed" && c.run ? [c.run] : [])))];
-        await while_(p as One, "rerun", () => Promise.all(runs.map((run) => gh.act(at, p.number, { do: "rerun", run }))).catch(() => undefined));
+        await while_(p as One, "rerun", () => gh.rerun(at, v).catch(() => undefined));
     },
     "gh.log": async (p) => ({ text: stripAnsi(await gh.checkLog(await placeOf(p as One), p.job)) }),
 });
@@ -638,7 +641,7 @@ view<One & { path: string; hunks?: number[] }>("gh-file", (o) => {
     };
 });
 act({
-    "gh.viewed": async (p) => gh.setViewed(await placeOf(p as One), p.number, p.path, p.on),
+    "gh.viewed": async (p) => gh.setViewed(await placeOf(p as One), p.number, p.path, p.viewed),
     async "gh.draft.remove"(p) {
         const { p: at, v } = await pullOf(p as One);
         gh.setReviewDrafts(at, v, (all) => all.filter((c) => c.id !== p.draft));

@@ -9,7 +9,7 @@ import { app, createSession, homeAt, homeOn, homeProjects, linkedMachine, machin
 import { chooseProject } from "./actions";
 import { github, gitModule, openGithub, requestComposerFocus, setSettingsTab } from "./ui";
 import { basename, plural } from "../lib/format";
-import { draftOf, issuePrompt, jobPrompt, OPEN, reviewParts, type Job } from "../lib/github";
+import { draftOf, issuePrompt, jobPrompt, landed, OPEN, reviewParts, type Job } from "../lib/github";
 import { buildComment, type ReviewComment } from "../lib/review-comments";
 
 // ---- Whose repository ----
@@ -244,13 +244,18 @@ export async function act(p: Place, number: number, action: GhAction, o: { issue
     const e: Entry<any> = o.issue ? issueEntry(p, number) : pullEntry(p, number);
     if (o.show && !o.settles) e.set(o.show);
     if (action.do === "viewed") (marks++, marking++);
+    const repo = e.data?.about.repo;
     try {
         const done = await linkOf(p).call("github.act", { cwd: p.cwd, repo: e.data?.about.repo, number, action });
         if (done.note) toast(done.note, "warn");
         if (done.merged || (action.do === "state" && !action.open)) ended(p, number, o.issue ? "issue" : "pr");
         if (o.still) return done;
         // Read before this landed, or while it did: GitHub's answer from after it counts.
-        e.set((o.settles && o.show) || (() => undefined));
+        e.set((d) => {
+            if (o.settles) o.show?.(d);
+            // The folder moved to another repository meanwhile: this number is another's there.
+            if (d.about.repo === repo) landed(d, action, Date.now());
+        });
         if (o.settles) setTimeout(() => (e.set(() => undefined), void e.load()), o.settles);
         else void e.load();
         return done;
@@ -290,6 +295,18 @@ export function askReview(p: Place, number: number, login: string, on: boolean, 
 export const setLabel = (p: Place, number: number, l: GhLabel, add: boolean, issue?: boolean) => doing(act(p, number, { do: "labels", ...(add ? { add: [l.name] } : { remove: [l.name] }) }, { issue, show: (d: GhPull) => { d.labels = add ? [...d.labels, { ...l }] : d.labels.filter((x) => !same(x.name, l.name)); } }));
 export const setAssignee = (p: Place, number: number, login: string, add: boolean, issue?: boolean) => doing(act(p, number, { do: "assignees", ...(add ? { add: [login] } : { remove: [login] }) }, { issue, show: (d: GhPull) => { d.assignees = add ? [...d.assignees, { login }] : d.assignees.filter((x) => !same(x.login, login)); } }));
 export const settle = (p: Place, number: number, thread: string, resolved: boolean) => doing(act(p, number, { do: "resolve", thread, resolved }, { show: (d: GhPull) => { const x = d.threads.find((y) => y.id === thread); if (x) x.resolved = resolved; } }));
+
+/** The runs with a failed job that can go again. */
+export const failedRuns = (v: GhPull) => [...new Set(v.checkRuns.flatMap((c) => (c.status === "failed" && c.run ? [c.run] : [])))];
+/** Runs what failed again. For some seconds after, GitHub lists no checks at all (3 to 4 when measured): till then they're shown as waiting. */
+export const rerun = (p: Place, v: GhPull) => Promise.all(failedRuns(v).map((run) => act(p, v.number, { do: "rerun", run }, { settles: 6000, show: (d: GhPull) => {
+    const again = d.checkRuns.filter((c) => c.run === run && c.status === "failed");
+    for (const c of again) {
+        c.status = "pending";
+        for (const k of ["note", "startedAt", "endedAt", "job"] as const) delete c[k];
+    }
+    if (d.checks) d.checks = { ...d.checks, failed: d.checks.failed - again.length, pending: d.checks.pending + again.length };
+} })));
 
 /** A session on the pull request, in a worktree of its own, with `job` ready to send. */
 export async function workOn(p: Place, pull: GhPull, job: Job, busy?: (on: boolean) => void): Promise<void> {

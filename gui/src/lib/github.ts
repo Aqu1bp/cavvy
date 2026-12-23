@@ -1,6 +1,6 @@
 // What the Pull requests and Issues screens work out from what GitHub said (components/github): how a list is grouped,
 // where a comment sits in a diff, when each check ran, and what an agent is asked. Pure, so it's tested without a page.
-import type { DiffLine, FileDiff, GhCheck, GhCheckCounts, GhDraftComment, GhEvent, GhFile, GhIssue, GhMergeMethod, GhPull, GhPullRow, GhThread } from "@shared/protocol";
+import type { DiffLine, FileDiff, GhAction, GhCheck, GhCheckCounts, GhDraftComment, GhEvent, GhFile, GhIssue, GhMergeMethod, GhPull, GhPullRow, GhThread } from "@shared/protocol";
 import { stackOf } from "../../../src/server/github/stack";
 import { plural } from "./format";
 import { AROUND, buildComment, lineRef, locate, type ReviewComment } from "./review-comments";
@@ -60,6 +60,11 @@ export function pullGroups(pulls: readonly GhPullRow[], me: string, grouped: boo
 // ---- Checks ----
 
 export const checksTotal = (c: GhCheckCounts) => c.passed + c.failed + c.pending;
+/** How soon (ms) what GitHub is still at is read again. Its checks come some seconds after a push: none yet may be too early. */
+export function readIn(d: GhPull, now: number): number | undefined {
+    if (d.checks?.pending || d.merge.status === "queued" || (d.merge.auto && d.state === "open")) return 20_000;
+    return (d.state === "open" || d.state === "draft") && !(d.checks && checksTotal(d.checks)) && now - d.updatedAt < 60_000 ? 8000 : undefined;
+}
 /** "2 of 14 failed", "3 of 14 running", "14 passed". */
 export function checkWords(c: GhCheckCounts): string {
     const n = checksTotal(c);
@@ -174,6 +179,25 @@ export function timelineRows(events: readonly GhEvent[]): TimelineRow[] {
 export function looseThreads(events: readonly GhEvent[], threads: readonly GhThread[]): GhThread[] {
     const shown = new Set(events.filter((e) => e.t === "review").map((e) => e.id));
     return threads.filter((t) => !t.review || !shown.has(t.review));
+}
+
+/** What was just said, shown from GitHub's yes until it's read again: `d` changes. The ids stand in until then. */
+export function landed(d: GhPull | GhIssue, a: GhAction, at: number): void {
+    const threads = "threads" in d ? d.threads : [];
+    const id = `sent:${at}`;
+    const mine = (n: number, body: string) => ({ id: `${id}:${n}`, author: { login: d.about.me }, body, at });
+    if (a.do === "comment") d.events.push({ t: "comment", ...mine(0, a.body) });
+    else if (a.do === "reply") threads.find((t) => t.comments[0]?.databaseId === a.comment)?.comments.push(mine(0, a.body));
+    else if (a.do === "edit-comment") {
+        const c = [...d.events, ...threads.flatMap((t) => t.comments)].find((x) => x.id === a.comment);
+        if (c && "body" in c) c.body = a.body;
+    } else if (a.do === "edit") {
+        if (a.title !== undefined) d.title = a.title;
+        if (a.body !== undefined) d.body = a.body;
+    } else if (a.do === "review" && "threads" in d) {
+        d.events.push({ t: "review", id, author: { login: d.about.me }, state: a.verdict === "approve" ? "approved" : a.verdict === "changes" ? "changes" : "commented", body: a.body, at });
+        a.comments.forEach((c, i) => d.threads.push({ id: `${id}:t${i}`, path: c.path, line: c.line, startLine: c.startLine, side: c.side, resolved: false, outdated: false, canResolve: false, comments: [mine(i, c.body)], review: id }));
+    }
 }
 
 // ---- Comments on lines ----

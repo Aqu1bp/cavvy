@@ -82,13 +82,14 @@ struct GithubItem: View {
 
     private func talk(_ v: J, _ me: [String: Any], _ pull: Bool) -> some View {
         let on = me["on"] as? String ?? ""
-        return ScrollView {
+        let last = v.rows.list.last ?? J()
+        return ScrollViewReader { to in ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
                 if let o = v.old.string { Old(text: o) { store.act("gh.again", me) } }
                 if v.title.exists { Hero(v: v, pull: pull, on: on) { tab = "files" } }
                 if v.trouble.exists { Trouble(t: v.trouble, at: me) { store.act("gh.again", me) } }
                 if v.loaded.bool {
-                    if v.merge.exists { MergeCard(m: v.merge, at: me, busy: v.busy.str, mine: v.mine.bool, tab: { tab = $0 }, job: { work($0, me) }) }
+                    if v.merge.exists, v.state.str != "closed" { MergeCard(m: v.merge, at: me, busy: v.busy.str, mine: v.mine.bool, tab: { tab = $0 }, job: { work($0, me) }) }
                     facts(v, me, pull, on)
                     Said(s: v.about, at: me, about: true, edits: v.edits.bool, whole: false)
                     if let e = v.earlier.string { HStack(spacing: 5) { Text("\(e)."); Button("See on GitHub") { store.act("open", ["url": v.url.str]) }.foregroundStyle(p.accentText).buttonStyle(.plain) }.font(.ui(14.5)).foregroundStyle(p.fg3) }
@@ -96,6 +97,8 @@ struct GithubItem: View {
                 } else if !v.trouble.exists { Late { Waiting() }.frame(maxWidth: .infinity).padding(.top, v.title.exists ? 30 : 120) }
             }.padding(.horizontal, 18).padding(.top, 8).padding(.bottom, 30)
         }.scrollEdgeEffectStyle(.soft, for: .all).refreshable { await store.run("gh.again", me) }
+        // Just said: it goes to the end of the page, which may be far below.
+        .onChange(of: last.id.string) { was, now in if was != nil, let now, last.said.who.login.str == v.me.login.str, let at = last.said.at.date, at.timeIntervalSinceNow > -60 { withAnimation(.smooth) { to.scrollTo(now, anchor: .bottom) } } } }
     }
 
     /// Who reviews it, who has it, its labels, what it's stacked with and what it closes.
@@ -133,7 +136,7 @@ private struct Hero: View {
         let c = p.state(v.state.str)
         VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 8) {
-                HStack(spacing: 5) { Image(systemName: stateIcon(v.state.str, pull: pull)).font(.system(size: 12, weight: .semibold)); Text(v.stateWord.str).font(.ui(14, .medium)) }.foregroundStyle(c).padding(.horizontal, 10).frame(height: 27).background(c.opacity(0.14), in: .capsule)
+                HStack(spacing: 5) { Image(systemName: stateIcon(v.state.str, pull: pull)).font(.system(size: 12, weight: .semibold)); Text(v.stateWord.str).font(.ui(14, .medium)) }.shine(v.busy.str == "state").foregroundStyle(c).padding(.horizontal, 10).frame(height: 27).background(c.opacity(0.14), in: .capsule)
                 Face(who: v.who, on: on, size: 20); Text(v.who.login.str).foregroundStyle(p.fg2).lineLimit(1); Text(v.updated.date.map { "· \(ago($0))" } ?? "").fixedSize()
             }.font(.ui(14.5)).foregroundStyle(p.fg3)
             Text(v.title.str).font(.ui(22, .semibold)).tracking(-0.4).foregroundStyle(p.fg).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).accessibilityAddTraits(.isHeader)

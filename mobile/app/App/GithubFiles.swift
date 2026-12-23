@@ -38,7 +38,7 @@ struct GithubFiles: View {
         let k = f.path.str
         return HStack(spacing: 0) {
             Button { withAnimation(.smooth(duration: 0.28)) { folds[k] = !on } } label: { FileLine(f: f, on: on).padding(.leading, 16).frame(height: 48).contentShape(.rect) }.buttonStyle(.plain)
-            Button { let v = !f.viewed.bool; withAnimation(.smooth(duration: 0.28)) { folds[k] = !v }; var q = at; q["path"] = k; q["on"] = v; Task { if !(await store.run("gh.viewed", q).bool) { folds[k] = v } } } label: { Image(systemName: f.viewed.bool ? "checkmark.circle.fill" : f.changed.bool ? "arrow.trianglehead.clockwise" : "circle").font(.system(size: 19)).foregroundStyle(f.viewed.bool ? p.ok : f.changed.bool ? p.warn : p.fg4).frame(width: 52, height: 48).contentShape(.rect) }.buttonStyle(.plain).accessibilityLabel(f.changed.bool ? "Changed since you viewed it" : "Viewed").accessibilityAddTraits(f.viewed.bool ? .isSelected : [])
+            Button { let v = !f.viewed.bool; withAnimation(.smooth(duration: 0.28)) { folds[k] = !v }; var q = at; q["path"] = k; q["viewed"] = v; Task { if !(await store.run("gh.viewed", q).bool) { folds[k] = v } } } label: { Image(systemName: f.viewed.bool ? "checkmark.circle.fill" : f.changed.bool ? "arrow.trianglehead.clockwise" : "circle").font(.system(size: 19)).foregroundStyle(f.viewed.bool ? p.ok : f.changed.bool ? p.warn : p.fg4).frame(width: 52, height: 48).contentShape(.rect) }.buttonStyle(.plain).accessibilityLabel(f.changed.bool ? "Changed since you viewed it" : "Viewed").accessibilityAddTraits(f.viewed.bool ? .isSelected : [])
         }.background(p.card).overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }.id(k)
     }
 }

@@ -23,6 +23,8 @@ export const dayTurned = () => setToday(new Date().toDateString());
 export const nameOn = (key: string | undefined) => (rev(), machineOfKey(key)?.name ?? key);
 /** Whether machine `key` answers now. */
 export const reachable = (key: string | undefined) => (rev(), key !== undefined && overviewOf(key) === "connected");
+/** It was tried and isn't there; not while it's still being connected to. */
+export const isAway = (key: string | undefined) => { rev(); const s = key === undefined ? undefined : overviewOf(key); return s === undefined ? !machineList().some((m) => m.key === key) : s !== "connected" && s !== "connecting"; };
 /** Why a session isn't being heard from, as its screens say it (undefined: it is, or it's too soon to say). */
 export function awayLine(id: string): string | undefined {
     const machine = (app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id))?.machine;
