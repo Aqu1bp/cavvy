@@ -3,14 +3,14 @@
 // is put right by what GitHub says next.
 import { batch, createMemo, createRoot, createSignal, untrack } from "solid-js";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
-import type { GhAction, GhActed, GhChoices, GhFile, GhFiles, GhGuide, GhIssue, GhIssueRow, GhList, GhPull, GhPullRow, GhView } from "@shared/protocol";
+import type { DiffLine, FileDiff, GhAction, GhActed, GhChoices, GhFile, GhFiles, GhGuide, GhIssue, GhIssueRow, GhLabel, GhList, GhPull, GhPullRow, GhView } from "@shared/protocol";
 import { RpcError } from "../lib/rpc";
 import { app, createSession, homeAt, homeOn, homeProjects, linkedMachine, machineProjectsAgain, refreshProjects, requestTrust, rpc, rpcFor, setApp, toast, type HomeAt } from "./app";
 import { chooseProject } from "./actions";
 import { github, gitModule, openGithub, requestComposerFocus, setSettingsTab } from "./ui";
 import { basename, plural } from "../lib/format";
-import { issuePrompt, jobPrompt, OPEN, type Job } from "../lib/github";
-import type { ReviewComment } from "../lib/review-comments";
+import { draftOf, issuePrompt, jobPrompt, OPEN, reviewParts, type Job } from "../lib/github";
+import { buildComment, type ReviewComment } from "../lib/review-comments";
 
 // ---- Whose repository ----
 
@@ -25,7 +25,7 @@ export const placeOf = (cwd: string, at: HomeAt): Place => ({ key: `${at.there?.
 const linkOf = (p: Place) => p.at.there?.link ?? rpc;
 
 /** The project in view: the session's (not the worktree it works in), else Home's. */
-function inView(sessionId = app.activeId): Place | undefined {
+export function inView(sessionId = app.activeId): Place | undefined {
     const s = sessionId ? [...app.sessions, ...app.archived].find((x) => x.id === sessionId) : undefined;
     const cwd = s ? (s.run?.cwd ?? s.from ?? s.cwd) : app.homeCwd;
     if (!cwd) return undefined;
@@ -266,9 +266,35 @@ export async function act(p: Place, number: number, action: GhAction, o: { issue
 /** For a click with nothing to keep: a failure has been said already. */
 export const doing = (work: Promise<unknown>) => void work.catch(() => undefined);
 
+/** A merge, or something on the way to one: what came of it is said; `done`: when GitHub says nothing more of it. */
+export async function mergeWith(p: Place, v: GhPull, action: GhAction, done?: string): Promise<void> {
+    try {
+        const r = await act(p, v.number, action);
+        if (r.queued) toast("Added to the merge queue", "success");
+        else if (r.merged) toast(r.moved?.length ? `Merged. ${r.moved.map((n) => `#${n}`).join(", ")} moved to ${v.base}` : `Merged #${v.number}`, "success");
+        else if (done) toast(done, "success");
+    } catch {
+        // Said already.
+    }
+}
+export const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+export function askReview(p: Place, number: number, login: string, on: boolean, team?: boolean) {
+    const id = team ? `team/${login}` : login;
+    doing(act(p, number, { do: "reviewers", ...(on ? { add: [id] } : { remove: [id] }) }, { show: (d: GhPull) => {
+        const r = d.reviewers.find((x) => same(x.login, login));
+        if (on) r ? (r.asked = true) : d.reviewers.push({ login, asked: true });
+        else if (r?.state) delete r.asked;
+        else d.reviewers = d.reviewers.filter((x) => x !== r);
+    } }));
+}
+export const setLabel = (p: Place, number: number, l: GhLabel, add: boolean, issue?: boolean) => doing(act(p, number, { do: "labels", ...(add ? { add: [l.name] } : { remove: [l.name] }) }, { issue, show: (d: GhPull) => { d.labels = add ? [...d.labels, { ...l }] : d.labels.filter((x) => !same(x.name, l.name)); } }));
+export const setAssignee = (p: Place, number: number, login: string, add: boolean, issue?: boolean) => doing(act(p, number, { do: "assignees", ...(add ? { add: [login] } : { remove: [login] }) }, { issue, show: (d: GhPull) => { d.assignees = add ? [...d.assignees, { login }] : d.assignees.filter((x) => !same(x.login, login)); } }));
+export const settle = (p: Place, number: number, thread: string, resolved: boolean) => doing(act(p, number, { do: "resolve", thread, resolved }, { show: (d: GhPull) => { const x = d.threads.find((y) => y.id === thread); if (x) x.resolved = resolved; } }));
+
 /** A session on the pull request, in a worktree of its own, with `job` ready to send. */
-export async function workOn(p: Place, pull: GhPull, job: Job): Promise<void> {
+export async function workOn(p: Place, pull: GhPull, job: Job, busy?: (on: boolean) => void): Promise<void> {
     const go = async (): Promise<void> => {
+        busy?.(true);
         try {
             const made = await linkOf(p).call("git.prWorktree", { cwd: p.cwd, pr: pull.url });
             await (await gitModule()).openPrSession(made, p.at, jobPrompt(job, pull));
@@ -277,12 +303,15 @@ export async function workOn(p: Place, pull: GhPull, job: Job): Promise<void> {
             const f = failureOf(e);
             if (f.code === "needs_trust") return requestTrust(f.folder ?? p.cwd, () => void go(), undefined, undefined, linkOf(p), p.at.there?.on);
             toast(f.text, "error");
+        } finally {
+            busy?.(false);
         }
     };
     await go();
 }
 /** A session on an issue, in a worktree of its own where the project can have one. */
-export async function startIssue(p: Place, issue: GhIssue): Promise<void> {
+export async function startIssue(p: Place, issue: GhIssue, busy?: (on: boolean) => void): Promise<void> {
+    busy?.(true);
     try {
         const h = await createSession(p.cwd, p.at, { about: `#${issue.number} ${issue.title}` });
         setApp("activeId", h.id);
@@ -290,8 +319,10 @@ export async function startIssue(p: Place, issue: GhIssue): Promise<void> {
         requestComposerFocus();
     } catch (e) {
         const f = failureOf(e);
-        if (f.code === "needs_trust") return requestTrust(f.folder ?? p.cwd, () => void startIssue(p, issue), undefined, undefined, linkOf(p), p.at.there?.on);
+        if (f.code === "needs_trust") return requestTrust(f.folder ?? p.cwd, () => void startIssue(p, issue, busy), undefined, undefined, linkOf(p), p.at.there?.on);
         toast(f.text, "error");
+    } finally {
+        busy?.(false);
     }
 }
 export const trustPlace = (p: Place, folder: string | undefined, then: () => void) => requestTrust(folder ?? p.cwd, then, undefined, undefined, linkOf(p), p.at.there?.on);
@@ -389,6 +420,89 @@ export async function sendAlone(id: string, work: () => Promise<unknown>) {
         setGoing((s) => new Set([...s].filter((x) => x !== id)));
     }
 }
+
+// ---- Reviewing ----
+
+/** The files read are of another commit, or against another branch, than the pull request is now. */
+export const moved = (f: GhFiles, pull: GhPull) => f.headOid !== pull.headOid || f.base !== pull.base;
+/** Refused because of newer commits: they're read, to be looked at. */
+const again = (e: unknown, p: Place, number: number) => { if (failureOf(e).code === "stale") void filesEntry(p, number).load(); };
+/** What waits for the review: not one on its way by itself. */
+export const waitingFor = (p: Place, of: Of) => reviewDrafts(p, of).filter((c) => !isGoing(c.id));
+
+/** A comment on lines of `diff`, as it was at commit `head`: into the review, or (`now`) sent by itself. */
+export function comment(p: Place, pull: GhPull, diff: FileDiff, head: string, on: { lines: readonly DiffLine[]; before?: readonly DiffLine[]; after?: readonly DiffLine[]; text: string }, now?: boolean) {
+    const c = buildComment({ id: crypto.randomUUID(), path: diff.path, ...on });
+    if (!c) return;
+    setReviewDrafts(p, pull, (all) => [...all, c]);
+    const d = now ? draftOf(c, diff) : undefined;
+    if (!d) return;
+    // It waits with the review until GitHub has it: a failure leaves it there rather than lose it.
+    const of = asOf(pull);
+    void sendAlone(c.id, () => act(p, of.number, { do: "review", verdict: "comment", body: "", head, comments: [d] })).then(() => setReviewDrafts(p, of, (all) => all.filter((x) => x.id !== c.id)), (e) => again(e, p, of.number));
+}
+
+/** Marks a file as viewed or not: shown at once, and put back when it's refused (false). */
+export async function setViewed(p: Place, number: number, path: string, on: boolean): Promise<boolean> {
+    const files = filesEntry(p, number);
+    const show = (v: boolean) => files.set((d) => { const f = d.files.find((x) => x.path === path); if (f) (v ? (f.viewed = true) : delete f.viewed), delete f.changed; });
+    show(on);
+    try {
+        await act(p, number, { do: "viewed", path, viewed: on, head: files.data!.headOid }, { still: true });
+        return true;
+    } catch (e) {
+        show(!on);
+        again(e, p, number);
+        return false;
+    }
+}
+
+export type Verdict = "comment" | "approve" | "changes";
+/** Sends the review: its verdict, what's written for it, and the comments waiting. Whether it went; if not, why is said. */
+export async function sendReview(p: Place, pull: GhPull, said: Verdict): Promise<boolean> {
+    const files = filesEntry(p, pull.number);
+    const drafts = waitingFor(p, pull);
+    const words = reviewBody(p, pull);
+    // Which lines the comments are on is known from the files: without them they'd all go in the text. Not waited for
+    // here: what's sent is what was on screen as this was pressed.
+    if (drafts.length && !files.data) {
+        toast(files.error?.text ?? "Still reading the files", files.error ? "error" : "info");
+        void files.load();
+        return false;
+    }
+    const [of, head] = [asOf(pull), pull.headOid];
+    try {
+        // The files and the page can be of two commits (either is read by itself): one of them hasn't been looked at.
+        if (files.data && files.data.headOid !== head) {
+            void files.load();
+            void pullEntry(p, pull.number).load();
+            toast("New commits were pushed since you looked. Check them, then try again.", "error");
+            return false;
+        }
+        const { comments, body } = reviewParts(drafts, files.data?.files ?? [], words);
+        // Answered: no longer waited for. GitHub says they still are for up to a second.
+        const show = (d: GhPull) => {
+            // The folder moved to another repository meanwhile: this number is another's there.
+            if (d.about.repo !== of.about.repo) return;
+            const me = d.about.me;
+            const r = d.reviewers.find((x) => same(x.login, me));
+            const state = said === "approve" ? "approved" : said === "changes" ? "changes" : (r?.state ?? "commented");
+            if (r) (delete r.asked, (r.state = state));
+            else if (!d.mine) d.reviewers.push({ login: me, state });
+        };
+        await act(p, of.number, { do: "review", verdict: said, body, head, comments }, { quiet: true, show, settles: 1500 });
+        clearReview(p, of, drafts, words);
+        toast(said === "approve" ? "Approved" : "Review sent", "success");
+        return true;
+    } catch (e) {
+        again(e, p, of.number);
+        toast(failureOf(e).text, "error");
+        return false;
+    }
+}
+
+// ---- Text ----
+
 export const typed = (p: Place, where: string) => drafts.text[at(p, where)] ?? "";
 export const setTyped = (p: Place, where: string, text: string) => (setDrafts("text", at(p, where), text || undefined!), keep("text", at(p, where)));
 /** It was sent: gone from its box, unless more was typed since. */

@@ -466,6 +466,7 @@ struct FileName: View {
 struct DiffLines: View {
     var lines: [J], path: String; var size: CGFloat = 12.5; var from = 0
     var tap: ((Int) -> Void)?
+    var picked: ClosedRange<Int>?
     var under: ((Int, J) -> AnyView?)?
     @Environment(\.p) private var p
     private func text(_ l: J) -> String { l[3].str.replacingOccurrences(of: "\t", with: "  ") }
@@ -491,7 +492,7 @@ struct DiffLines: View {
                     Text(paint(text(l), runs(i, k), p, size)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.vertical, size * 0.22).padding(.trailing, 10)
-                .background { Rectangle().fill(k == "+" ? p.addBg : k == "-" ? p.delBg : .clear).padding(.vertical, -0.34) }
+                .background { Rectangle().fill(picked?.contains(from + i) == true ? p.accentSoft : k == "+" ? p.addBg : k == "-" ? p.delBg : .clear).padding(.vertical, -0.34) }
                 .overlay(alignment: .leading) { if k != " " { Rectangle().fill(k == "+" ? p.addFg : p.delFg).frame(width: 2.5).padding(.vertical, -0.34) } }
                 .contentShape(.rect).onTapGesture { tap?(from + i) }.allowsHitTesting(tap != nil)
                 .accessibilityElement(children: .combine).accessibilityLabel("\(k == "+" ? "Added" : k == "-" ? "Removed" : "Line") \((k == "-" ? l[1] : l[2]).int ?? 0): \(l[3].str)")

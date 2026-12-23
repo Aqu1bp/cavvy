@@ -38,12 +38,13 @@ struct SheetScreen: View {
             case "find": FindSheet()
             case "terminal": stack(.large) { TerminalScreen(at: params) }
             case "aside": stack(.large) { AsideScreen(id: id ?? "") }
+            case "gh-write": stack(.large) { GithubWrite(at: params) }
             case "work": stack(.large) { WorkScreen(id: id ?? "") }
             default: stack(a.page == "snooze" ? .height(484) : small.contains(a.page) ? .medium : .large) { PageView(name: a.page, params: params) }
             }
         }.presentationBackground(p.card).tint(p.fg).onAppear { nav.dismiss = { store.away(a) } }
     }
-    private let small: Set = ["trust", "archive", "snooze", "context", "changes-view", "modes", "scripts"]
+    private let small: Set = ["trust", "archive", "snooze", "context", "changes-view", "modes", "scripts", "gh-projects", "gh-pick", "gh-edit", "gh-review"]
     private func stack<C: View>(_ d: PresentationDetent, @ViewBuilder _ c: () -> C) -> some View {
         NavigationStack(path: $nav.path) {
             c().navigationBarTitleDisplayMode(.inline)

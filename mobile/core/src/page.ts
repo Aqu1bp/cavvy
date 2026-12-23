@@ -19,6 +19,9 @@ export interface PageRow {
     /** An SF Symbol, or whose mark it has. */
     icon?: string;
     provider?: string;
+    /** A label's colour, six hex digits; or whose picture, as machine `on` gets it. */
+    dot?: string;
+    face?: { login: string; on: string; team?: boolean };
     /** Chosen, of the rows beside it. */
     on?: boolean;
     off?: boolean;

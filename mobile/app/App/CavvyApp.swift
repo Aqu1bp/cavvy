@@ -35,8 +35,9 @@ import SwiftUI
     else if u.host == "turn" { for case let s as UIWindowScene in UIApplication.shared.connectedScenes { s.requestGeometryUpdate(.iOS(interfaceOrientations: n == "side" ? .landscapeRight : .portrait)) } }
     else if u.host == "session" { st.nav.path = [.session(n)] }
     else if u.host == "go" {
-        let r: Route? = switch n { case "changes": .changes(id); case "folder": .changes(""); case "files": .files(id); case "search": .search(id); case "browser": .browser(id); case "simulator": .simulator(id); case "work": .work(id); case "aside": .aside(id); case "terminal": .terminal(jsonText(["id": id])); case "new": .new; case "settings": .settings; case "usage": .usage; case "archived": .archived; case "appearance": .appearance; case "file": .file(id, q["path"] as? String ?? "", nil); default: nil }
+        let r: Route? = switch n { case "changes": .changes(id); case "folder": .changes(""); case "files": .files(id); case "search": .search(id); case "browser": .browser(id); case "simulator": .simulator(id); case "work": .work(id); case "aside": .aside(id); case "terminal": .terminal(jsonText(["id": id])); case "new": .new; case "settings": .settings; case "usage": .usage; case "archived": .archived; case "pulls": .github("pr"); case "issues": .github("issue"); case "item": .item(q["p"] as? String ?? ""); case "appearance": .appearance; case "file": .file(id, q["path"] as? String ?? "", nil); default: nil }
         if n == "changes" { st.act("changes.open", ["id": id, "scope": "session"]) }
+        if n == "pulls" || n == "issues" { st.act("gh.enter", ["session": id].filter { !$0.value.isEmpty }) }
         if let r { st.nav.go(r) }
     }
     #endif
@@ -95,6 +96,8 @@ struct Screen: View {
         case .appearance: AppearanceView()
         case .archived: ArchivedScreen()
         case .usage: UsageScreen()
+        case .github(let k): GithubScreen(kind: k)
+        case .item(let at): GithubItem(at: J.parse(at)).id(at)
         }
     }
 }

@@ -5,13 +5,11 @@ import { Check, ChevronRight, Columns2, MessageSquare, Pencil, Rows2, Search, Tr
 import type { FileDiff, GhFile, GhFiles, GhPull } from "@shared/protocol";
 import { unwrap } from "solid-js/store";
 import { DiffView, Counts, type DiffComments } from "../blocks/DiffView";
-import { buildComment } from "../../lib/review-comments";
-import { draftOf, fileTree, reviewParts, threadComment } from "../../lib/github";
+import { fileTree, reviewParts, threadComment } from "../../lib/github";
 import { plural } from "../../lib/format";
 import { openExternal } from "../../lib/platform";
-import { toast } from "../../state/app";
 import { reviewSplit, setReviewSplit } from "../../state/ui";
-import { act, asOf, clearReview, failureOf, filesEntry, freshMarks, isGoing, pullEntry, reviewBody, reviewDrafts, setReviewBody, sendAlone, setReviewDrafts, type Of, type Place } from "../../state/github";
+import { comment, filesEntry, freshMarks, isGoing, moved, reviewBody, reviewDrafts, sendReview, setReviewBody, setReviewDrafts, setViewed, waitingFor, type Place, type Verdict } from "../../state/github";
 import { Thread } from "./Talk";
 import { Drop, Trouble, Waiting, Words, Writer } from "./bits";
 import "../../styles/review.css";
@@ -36,11 +34,6 @@ function DraftCard(p: Parameters<NonNullable<DiffComments["card"]>>[0]) {
     );
 }
 
-/** Refused because of newer commits: they're read, to be looked at. */
-const again = (e: unknown, place: Place, number: number) => { if (failureOf(e).code === "stale") void filesEntry(place, number).load(); };
-/** What waits for the review: not one on its way by itself. */
-const waitingFor = (place: Place, of: Of) => reviewDrafts(place, of).filter((c) => !isGoing(c.id));
-
 /** What a file's diff needs to show threads and take comments. */
 function commentsFor(o: { place: Place; pull: () => GhPull; diff: () => FileDiff; head: () => string }): DiffComments {
     const n = () => o.pull().number;
@@ -51,20 +44,13 @@ function commentsFor(o: { place: Place; pull: () => GhPull; diff: () => FileDiff
     });
     /** Set by "Comment now" for the comment being added. */
     let direct = false;
-    const change = (id: string, text?: string, of: Of = o.pull()) => setReviewDrafts(o.place, of, (all) => (text === undefined ? all.filter((c) => c.id !== id) : all.map((c) => (c.id === id ? { ...c, text } : c))));
+    const change = (id: string, text?: string) => setReviewDrafts(o.place, o.pull(), (all) => (text === undefined ? all.filter((c) => c.id !== id) : all.map((c) => (c.id === id ? { ...c, text } : c))));
     return {
         get list() { return list(); },
         add(lines, text, around) {
             const now = direct;
             direct = false;
-            const c = buildComment({ id: crypto.randomUUID(), path: o.diff().path, lines, before: around?.before, after: around?.after, text });
-            if (!c) return;
-            setReviewDrafts(o.place, o.pull(), (all) => [...all, c]);
-            const d = now ? draftOf(c, o.diff()) : undefined;
-            if (!d) return;
-            // It waits with the review until GitHub has it: a failure leaves it there rather than lose it.
-            const of = asOf(o.pull());
-            void sendAlone(c.id, () => act(o.place, n(), { do: "review", verdict: "comment", body: "", head: o.head(), comments: [d] })).then(() => change(c.id, undefined, of), (e) => again(e, o.place, n()));
+            comment(o.place, o.pull(), o.diff(), o.head(), { lines, before: around?.before, after: around?.after, text }, now);
         },
         edit: (id, text) => change(id, text),
         remove: (id) => change(id),
@@ -132,7 +118,6 @@ export function LayoutPick() {
 }
 
 /** The files as this pull request has them now, read when first needed and again when it has new commits or another base; their marks, whenever they're come back to. */
-const moved = (f: GhFiles, pull: GhPull) => f.headOid !== pull.headOid || f.base !== pull.base;
 export function useFiles(place: () => Place, pull: () => GhPull) {
     const files = createMemo(() => filesEntry(place(), pull().number));
     const marks = () => void freshMarks(place(), pull().number);
@@ -168,14 +153,11 @@ export function Files(p: { place: Place; pull: GhPull; /** A file (and thread) t
         cards.get(path)?.scrollIntoView({ block: "start" });
     };
     const view = (path: string, on: boolean) => {
-        const back = !on;
-        const show = (v: boolean) => files().set((d) => { const f = d.files.find((x) => x.path === path); if (f) (v ? (f.viewed = true) : delete f.viewed), delete f.changed; });
         const top = cards.get(path);
-        show(on);
+        void setViewed(p.place, p.pull.number, path, on).then((ok) => { if (!ok) fold(path, !on); });
         fold(path, on);
         // Folded above the view, the next file comes up under the pointer.
         if (on && top && scroller && top.offsetTop < scroller.scrollTop) scroller.scrollTop = top.offsetTop - 14;
-        act(p.place, p.pull.number, { do: "viewed", path, viewed: on, head: files().data!.headOid }, { still: true }).catch((e) => (show(back), fold(path, back), again(e, p.place, p.pull.number)));
     };
     let frame = 0;
     onCleanup(() => cancelAnimationFrame(frame));
@@ -237,7 +219,6 @@ export function Files(p: { place: Place; pull: GhPull; /** A file (and thread) t
 /** Files past what's read here. */
 export const MoreFiles = (p: { of?: GhFiles; url: string }) => <Show when={p.of?.more}><p class="rv-more">{plural(p.of!.more, "more file")} <button class="link-btn" onClick={() => void openExternal(`${p.url}/files`)}>on GitHub</button></p></Show>;
 
-type Verdict = "comment" | "approve" | "changes";
 /** Ends a review: its verdict, a word, and the comments waiting. */
 export function FinishReview(p: { place: Place; pull: GhPull }) {
     const [verdict, setVerdict] = createSignal<Verdict>("comment");
@@ -248,46 +229,9 @@ export function FinishReview(p: { place: Place; pull: GhPull }) {
     const parts = () => reviewParts(drafts(), files().data?.files ?? [], body());
     const ready = () => verdict() === "approve" || Boolean(parts().body || parts().comments.length);
     const send = async (close: () => void) => {
-        // Which lines the comments are on is known from the files: without them they'd all go in the text. Not waited for
-        // here: what's sent is what was on screen as this was pressed.
-        if (drafts().length && !files().data) {
-            toast(files().error?.text ?? "Still reading the files", files().error ? "error" : "info");
-            return void files().load();
-        }
         setBusy(true);
-        const said = verdict();
-        const [of, head] = [asOf(p.pull), p.pull.headOid];
-        try {
-            // The files and the page can be of two commits (either is read by itself): one of them hasn't been looked at.
-            if (files().data && files().data!.headOid !== head) {
-                void files().load();
-                void pullEntry(p.place, p.pull.number).load();
-                return void toast("New commits were pushed since you looked. Check them, then try again.", "error");
-            }
-            const { comments, body: all } = parts();
-            const [sent, words] = [drafts(), body()];
-            const repo = p.pull.about.repo;
-            // Answered: no longer waited for. GitHub says they still are for up to a second.
-            const show = (d: GhPull) => {
-                // The folder moved to another repository meanwhile: this number is another's there.
-                if (d.about.repo !== repo) return;
-                const me = d.about.me;
-                const r = d.reviewers.find((x) => x.login.toLowerCase() === me.toLowerCase());
-                const state = said === "approve" ? "approved" : said === "changes" ? "changes" : (r?.state ?? "commented");
-                if (r) (delete r.asked, (r.state = state));
-                else if (!d.mine) d.reviewers.push({ login: me, state });
-            };
-            await act(p.place, p.pull.number, { do: "review", verdict: said, body: all, head, comments }, { quiet: true, show, settles: 1500 });
-            clearReview(p.place, of, sent, words);
-            setVerdict("comment");
-            close();
-            toast(said === "approve" ? "Approved" : "Review sent", "success");
-        } catch (e) {
-            again(e, p.place, p.pull.number);
-            toast(failureOf(e).text, "error");
-        } finally {
-            setBusy(false);
-        }
+        if (await sendReview(p.place, p.pull, verdict())) (setVerdict("comment"), close());
+        setBusy(false);
     };
     const OPTIONS: { value: Verdict; label: string }[] = [{ value: "comment", label: "Comment" }, { value: "approve", label: "Approve" }, { value: "changes", label: "Ask for changes" }];
     const trigger = (): JSX.Element => <>{drafts().length ? "Finish review" : "Review"}<Show when={drafts().length}><span class="gh-count">{drafts().length}</span></Show></>;

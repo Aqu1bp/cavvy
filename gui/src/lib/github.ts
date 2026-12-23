@@ -1,7 +1,8 @@
 // What the Pull requests and Issues screens work out from what GitHub said (components/github): how a list is grouped,
 // where a comment sits in a diff, when each check ran, and what an agent is asked. Pure, so it's tested without a page.
-import type { DiffLine, FileDiff, GhCheck, GhCheckCounts, GhDraftComment, GhFile, GhIssue, GhPull, GhPullRow, GhThread } from "@shared/protocol";
+import type { DiffLine, FileDiff, GhCheck, GhCheckCounts, GhDraftComment, GhEvent, GhFile, GhIssue, GhMergeMethod, GhPull, GhPullRow, GhThread } from "@shared/protocol";
 import { stackOf } from "../../../src/server/github/stack";
+import { plural } from "./format";
 import { AROUND, buildComment, lineRef, locate, type ReviewComment } from "./review-comments";
 
 // ---- Lists ----
@@ -93,6 +94,86 @@ export function timeline(checks: readonly GhCheck[], now: number): { from: numbe
             return { left: Math.min(left, 100 - width), width };
         },
     };
+}
+
+// ---- Merging ----
+
+export const METHODS: Record<GhMergeMethod, { does: string; name: string }> = {
+    squash: { does: "Squash and merge", name: "Squash into one commit" },
+    merge: { does: "Merge", name: "Merge commit" },
+    rebase: { does: "Rebase and merge", name: "Rebase onto the base" },
+};
+const names = (all: string[]) => (all.length > 2 ? `${all.slice(0, 2).join(", ")} and ${all.length - 2} more` : all.join(" and "));
+
+/** Whether a pull request can merge and what stands in the way, in words; `picked`: the way of merging chosen by hand. */
+export function mergeFacts(v: GhPull, picked?: GhMergeMethod) {
+    const m = v.merge;
+    const live = v.state === "open" || v.state === "draft";
+    const ready = m.status === "ready";
+    /** GitHub lets it in, though a check that isn't required failed. */
+    const failing = (v.checks?.failed ?? 0) > 0;
+    /** One asked again still stands against it until they answer. */
+    const against = v.reviewers.filter((r) => r.state === "changes").map((r) => r.login);
+    const approved = v.reviewers.filter((r) => r.state === "approved" && !r.asked).map((r) => r.login);
+    const waiting = v.reviewers.filter((r) => r.asked).map((r) => r.login);
+    const threads = v.threads.filter((t) => !t.resolved).length;
+    /** It could be merged, and something says not to. */
+    const held = failing || against.length > 0;
+    /** Merged by GitHub later: the branch can't be deleted from here then. */
+    const later = Boolean(m.queue) || (!ready && Boolean(m.canAuto));
+    const title = () => {
+        if (v.state === "merged") return "Merged";
+        if (v.state === "closed") return "Closed";
+        if (v.state === "draft") return "Still a draft";
+        if (m.status === "queued") return "In the merge queue";
+        if (m.auto) return "Merges when ready";
+        if (ready && failing) return "Checks failed";
+        if (ready && held) return "Changes requested";
+        return { ready: "Ready to merge", blocked: "Not ready to merge", conflicts: "Has conflicts", behind: "Behind its base", draft: "Still a draft", checking: "Checking…", queued: "" }[m.status];
+    };
+    return {
+        live, ready, held, later,
+        how: picked && v.about.methods.includes(picked) ? picked : v.about.method,
+        canDelete: !v.fork && v.about.canWrite && !v.about.deletesBranch,
+        /** An admin can merge it past the rules. */
+        past: Boolean(m.admin) && !ready && m.status !== "conflicts",
+        tone: v.state === "merged" ? "merged" : v.state === "closed" ? "closed" : v.state === "draft" ? "draft" : m.status === "conflicts" || held ? "stopped" : ready || m.status === "queued" ? "ready" : "waiting",
+        title: title(),
+        checks: v.checks && checksTotal(v.checks) ? checkWords(v.checks) : undefined,
+        missing: m.missing && `Waiting for ${m.missing.length > 3 ? `${m.missing.length} required checks` : m.missing.join(", ")}`,
+        against: against.length ? `${names(against)} asked for changes` : undefined,
+        approved: approved.length ? `Approved by ${names(approved)}` : undefined,
+        waiting: waiting.length ? `Waiting for ${names(waiting)}` : !against.length && v.decision === "required" ? "Needs a review" : undefined,
+        threads: threads ? plural(threads, "open thread") : undefined,
+        base: m.status === "conflicts" ? ("conflicts" as const) : m.canUpdate ? ("behind" as const) : ready ? ("clear" as const) : undefined,
+    };
+}
+/** What's asked before a merge. */
+export const mergeAsk = (a: { admin?: true; base: string; method: GhMergeMethod }, queue?: boolean) => (a.admin ? "Merge past the requirements?" : queue ? `Add to ${a.base}'s merge queue?` : `${METHODS[a.method].does} into ${a.base}?`);
+
+// ---- What was said and done ----
+
+export const EVENT_WORDS: Record<Extract<GhEvent, { t: "event" }>["what"], string> = {
+    merged: "merged this into", closed: "closed this", reopened: "reopened this", ready: "marked this ready for review", draft: "turned this into a draft", pushed: "force-pushed", renamed: "renamed this to",
+    "auto-merge": "turned on auto-merge", "auto-merge-off": "turned off auto-merge", asked: "asked for a review from",
+};
+export const reviewed = (state: Extract<GhEvent, { t: "review" }>["state"]) => (state === "approved" ? "approved" : state === "changes" ? "asked for changes" : state === "dismissed" ? "reviewed (dismissed)" : "reviewed");
+export type TimelineRow = { key: string; kind: "commits"; commits: Extract<GhEvent, { t: "commit" }>[] } | { key: string; kind: "one"; event: Exclude<GhEvent, { t: "commit" }> };
+/** From first to last, commits in a row together. */
+export function timelineRows(events: readonly GhEvent[]): TimelineRow[] {
+    const out: TimelineRow[] = [];
+    for (const e of events) {
+        const last = out.at(-1);
+        if (e.t !== "commit") out.push({ key: e.id, kind: "one", event: e });
+        else if (last?.kind === "commits") last.commits.push(e);
+        else out.push({ key: e.id, kind: "commits", commits: [e] });
+    }
+    return out;
+}
+/** Threads whose review isn't among these events (older, or a lone comment's). */
+export function looseThreads(events: readonly GhEvent[], threads: readonly GhThread[]): GhThread[] {
+    const shown = new Set(events.filter((e) => e.t === "review").map((e) => e.id));
+    return threads.filter((t) => !t.review || !shown.has(t.review));
 }
 
 // ---- Comments on lines ----

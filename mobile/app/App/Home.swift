@@ -48,7 +48,10 @@ struct Home: View {
             ToolbarItem(placement: .principal) { Text(picked.map { $0.isEmpty ? "Select sessions" : "\($0.count) selected" } ?? store.machines.first { $0["key"].str == store.machine }?.name.str ?? "Sessions").font(.ui(17, .semibold)).foregroundStyle(p.fg).lineLimit(1).truncationMode(.middle).frame(maxWidth: 190).contentTransition(.opacity).accessibilityAddTraits(.isHeader) }
             if picked == nil { ToolbarItemGroup(placement: .topBarTrailing) {
                 if !store.machines.isEmpty { Button("Search", systemImage: "magnifyingglass") { store.sheet("find") } }
-                Button("Settings", systemImage: "gearshape") { store.nav.go(.settings) }
+                Menu {
+                    if !store.machines.isEmpty { Button("Pull requests", systemImage: "arrow.triangle.pull") { store.github("pr", in: store.nav) }; Button("Issues", systemImage: "smallcircle.filled.circle") { store.github("issue", in: store.nav) } }
+                    Section { Button("Settings", systemImage: "gearshape") { store.nav.go(.settings) } }
+                } label: { Image(systemName: "ellipsis") }.accessibilityLabel("More")
             } } else { ToolbarItem(placement: .topBarTrailing) { let all = l.map(\.id.str); Button(picked == Set(all) ? "None" : "All") { picked = picked == Set(all) ? [] : Set(all) } } }
         }
         .navigationBarTitleDisplayMode(.inline)

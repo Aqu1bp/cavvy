@@ -28,6 +28,8 @@ enum Route: Hashable {
     /// A step of a session's work, and a turn's whole work (or a run of it): what the panel shows.
     case step(String, [String]), worked(String, String)
     case terminal(String), page(String, String), settings, appearance, archived, usage
+    /// Pull requests or issues ("pr", "issue"), and one of them.
+    case github(String), item(String)
     /// A page by the core's name for it: a screen of its own where it has one.
     static func to(_ page: String, _ p: J) -> Route {
         switch page {
@@ -146,6 +148,8 @@ struct Asked: Identifiable, Equatable {
             if let id = r["open"].string { show(id) }
             else if r["home"].bool { home() }
             else if let n = r["close"].int { nav.back(n) }
+            // An issue just made: to it, from the list under the sheet.
+            else if r.made.exists { nav.back(); self.nav.item(["on": r.on.str, "cwd": r.cwd.str, "kind": "issue", "number": r.made.int ?? 0]) }
             else if closes { nav.back() }
         }
     }
@@ -178,6 +182,8 @@ struct Asked: Identifiable, Equatable {
     /// To a new session where the core put it: on that machine, in that folder.
     func home() { clear(); placed = true; nav.path = [.new] }
     @ObservationIgnored var placed = false
+    /// To the lists: a session's project's, or the last one's.
+    func github(_ kind: String, session: String? = nil, in nav: Nav) { var q: [String: Any] = [:]; q["session"] = session; q["on"] = machine; act("gh.enter", q); nav.go(.github(kind)) }
     func enter(_ id: String) { act("activate", ["id": id]) }
     private func clear() { for s in sheets { away(s) } }
     /// From New session to what it made. A side chat asked for with it is the core's own and stays; the sheets of the screen it was sent from go.
@@ -185,7 +191,7 @@ struct Asked: Identifiable, Equatable {
     /// The core went to a session itself: a fork, a new session's first message, a suggestion opened. Not from the list, which opens what it's given.
     private func follow() {
         guard let id = at.v.id.string, !nav.path.contains(.session(id)) else { return }
-        if case .session? = nav.path.first { nav.path = [.session(id)] } else if nav.path == [.new] { made(id) } else if nav.path.first == .new { act("leave") }
+        if case .session? = nav.path.first { nav.path = [.session(id)] } else if case .github? = nav.path.first { nav.path = [.session(id)] } else if nav.path == [.new] { made(id) } else if nav.path.first == .new { act("leave") }
     }
     func sheet(_ page: String, _ p: [String: Any] = [:]) { let a = Asked(page: page, params: J(p), core: false); if !sheets.contains(a) { sheets.append(a) } }
     func away(_ a: Asked) {

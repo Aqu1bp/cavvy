@@ -30,7 +30,7 @@ struct PageView: View {
                     if !v.buttons.list.isEmpty { Buttons(list: v.buttons.list) }
                 }.padding(.horizontal, 16).padding(.bottom, 6)
             }
-            .toolbar { ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text(v.title.str).font(.ui(v.sub.exists ? 16 : 17, .semibold)).foregroundStyle(p.fg).lineLimit(1).truncationMode(.middle); if let s = v.sub.string { Text(s).font(.ui(12.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.middle) } }.frame(maxWidth: 250) } }
+            .toolbar { ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text(v.title.str).font(.ui(v.sub.exists ? 16 : 17, .semibold)).foregroundStyle(p.fg).lineLimit(1).truncationMode(.middle).minimumScaleFactor(v.title.str.count > 28 ? 0.8 : 1); if let s = v.sub.string { Text(s).font(.ui(12.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.middle) } }.frame(maxWidth: 250) } }
         }
         .navigationBarTitleDisplayMode(.inline)
         .background { (inSheet ? p.card : p.ground).ignoresSafeArea() }
@@ -68,7 +68,7 @@ private struct PageSection: View {
             let rows = s.rows.list
             VStack(alignment: .leading, spacing: 0) { ForEach(Array(rows.enumerated()), id: \.element.id.str) { i, r in
                 PageRow(r: r).equatable()
-                if i < rows.count - 1, lined(r), lined(rows[i + 1]) { Rectangle().fill(p.line).frame(height: 1).padding(.leading, r.icon.exists || r.provider.exists ? 38 : 0) }
+                if i < rows.count - 1, lined(r), lined(rows[i + 1]) { Rectangle().fill(p.line).frame(height: 1).padding(.leading, r.icon.exists || r.provider.exists || r.face.exists || r.dot.exists ? 38 : 0) }
             } }
             if let f = s.foot.string { Text(f).font(.ui(13.5)).foregroundStyle(p.fg3).padding(.top, 4).fixedSize(horizontal: false, vertical: true) }
         }
@@ -139,7 +139,7 @@ private struct PageRow: View, Equatable {
         return HStack(spacing: 0) {
             Act(r: r) { busy in
                 HStack(spacing: 13) {
-                    if let i = r.provider.string { AgentMark(agent: i, size: 19).frame(width: 25) } else if let i = r.icon.string { Image(systemName: i).font(.system(size: 16)).foregroundStyle(r.tone.exists ? ink : p.fg2).frame(width: 25) }
+                    if r.face.exists { Face(who: r.face, on: r.face.on.str, size: 25) } else if let c = r.dot.string { Circle().fill(Color(hex: UInt32(c, radix: 16) ?? 0x888888)).frame(width: 13, height: 13).frame(width: 25) } else if let i = r.provider.string { AgentMark(agent: i, size: 19).frame(width: 25) } else if let i = r.icon.string { Image(systemName: i).font(.system(size: 16)).foregroundStyle(r.tone.exists ? ink : p.fg2).frame(width: 25) }
                     words.shine(busy)
                     Spacer(minLength: 8)
                     if r.add.exists || r.del.exists { Counts(add: r.add.int ?? 0, del: r.del.int ?? 0) }

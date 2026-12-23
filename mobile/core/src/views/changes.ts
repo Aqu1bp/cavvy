@@ -12,6 +12,7 @@ import { pieceDiffs, shownFor, SINCE } from "../../../../gui/src/lib/review-stac
 import { pickScope, pickWorktree, ownOnScreen, requestWorktree, type ReviewPlace } from "../../../../gui/src/lib/worktree-work";
 import { app, handleFor, homeOn, rpc, rpcFor, toast, type SessionHandle } from "../../../../gui/src/state/app";
 import { changedOutside, commitUnavailable, fetchGitChanges, refreshGitChanges, sessionReadReady, sessionShown, useGitChanges, type ReviewScope } from "../../../../gui/src/state/changes";
+import { inView } from "../../../../gui/src/state/github";
 import { setPrefs, prefs } from "../../../../gui/src/state/prefs";
 import { newCommentId, reviewComments } from "../../../../gui/src/state/review-comments";
 import { review, setReview, setCommitRequest } from "../../../../gui/src/state/ui";
@@ -22,7 +23,7 @@ import { diffRows } from "../rows";
 import { view } from "../view";
 
 type File = GitFileDiff;
-const prLine = (p: GitPrInfo) => ({ num: `#${p.number}`, text: p.title, state: `${p.state} · ${p.checks} checks`, url: p.url });
+const prLine = (p: GitPrInfo) => ({ num: `#${p.number}`, text: p.title, state: `${p.state} · ${p.checks} checks`, url: p.url, number: p.number });
 /** A collapsed folder or a nested repository can't be. */
 const canCommit = (f: File) => f.kind !== "folder" && f.kind !== "repo";
 const keyOf = (f: File) => f.pathToken ?? f.path;
@@ -115,7 +116,7 @@ view<{ id: string }>("changes", ({ id }) => {
                 const cut = f.path.lastIndexOf("/");
                 return { key: keyOf(f), dir: cut >= 0 ? f.path.slice(0, cut + 1) : undefined, name: f.path.slice(cut + 1), add: f.added, del: f.removed, kind: kindOf(f), tag: fileTag(f), since: f.since && SINCE[f.since], comments: comments.filter((c) => (c.fileKey ?? c.path) === keyOf(f)).length || undefined, opens: (here && opens(f)) || undefined };
             }),
-            jump: x.jump(), foot, pr: scope !== "branch" || x.away() ? undefined : typeof x.pr() === "object" ? prLine(x.pr() as GitPrInfo) : x.pr() ? { text: "Couldn't check the pull request" } : undefined, comments: comments.length || undefined, spaces: !prefs.reviewIgnoreWhitespace, git: g?.repo,
+            jump: x.jump(), foot, pr: scope !== "branch" || x.away() ? undefined : typeof x.pr() === "object" ? { ...prLine(x.pr() as GitPrInfo), on: inView(id)?.at.there?.on, cwd: inView(id)?.cwd } : x.pr() ? { text: "Couldn't check the pull request" } : undefined, comments: comments.length || undefined, spaces: !prefs.reviewIgnoreWhitespace, git: g?.repo,
         };
     };
 });

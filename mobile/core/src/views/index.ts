@@ -20,3 +20,4 @@ import "./plugins";
 import "./usage";
 import "./sheets";
 import "./servers";
+import "./github";

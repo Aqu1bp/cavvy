@@ -106,7 +106,9 @@ struct SessionView: View {
                 Button("Side chat", systemImage: "bubble.left.and.bubble.right") { nav.go(.aside(t.id)) }
                 if v.hasWork.bool { Button("Background work", systemImage: "square.stack.3d.up") { nav.go(.work(t.id)) } }
                 Button { store.sheet("mcp", ["id": t.id]) } label: { Label("MCP servers", systemImage: "powerplug"); if let n = v.mcp.on.int { Text(v.mcp.bad.int.map { $0 == 1 ? "1 needs attention" : "\($0) need attention" } ?? "\(n) connected") } }
-                Button("Git", systemImage: "arrow.triangle.pull") { store.sheet("git", ["id": t.id]) }
+                Button("Git", systemImage: "arrow.triangle.branch") { store.sheet("git", ["id": t.id]) }
+                // Its pull requests, with the issues beside them.
+                Button("GitHub", systemImage: "arrow.triangle.pull") { store.github("pr", session: t.id, in: nav) }
             }
         } label: {
             Image(systemName: "square.grid.2x2").overlay(alignment: .topTrailing) { if x.browser.unseen.bool || x.simulator.unseen.bool { Circle().fill(p.accent).frame(width: 8, height: 8).offset(x: 4, y: -3) } }
