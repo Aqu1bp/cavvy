@@ -248,14 +248,16 @@ export function FinishReview(p: { place: Place; pull: GhPull }) {
     const parts = () => reviewParts(drafts(), files().data?.files ?? [], body());
     const ready = () => verdict() === "approve" || Boolean(parts().body || parts().comments.length);
     const send = async (close: () => void) => {
+        // Which lines the comments are on is known from the files: without them they'd all go in the text. Not waited for
+        // here: what's sent is what was on screen as this was pressed.
+        if (drafts().length && !files().data) {
+            toast(files().error?.text ?? "Still reading the files", files().error ? "error" : "info");
+            return void files().load();
+        }
         setBusy(true);
         const said = verdict();
-        // The commit on screen as this was pressed.
         const [of, head] = [asOf(p.pull), p.pull.headOid];
         try {
-            // Which lines the comments are on is known from the files: without them they'd all go in the text.
-            if (drafts().length && !files().data) await files().load();
-            if (drafts().length && !files().data) return void toast(files().error?.text ?? "The files couldn't be read", "error");
             // The files and the page can be of two commits (either is read by itself): one of them hasn't been looked at.
             if (files().data && files().data!.headOid !== head) {
                 void files().load();
