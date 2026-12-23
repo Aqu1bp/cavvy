@@ -93,7 +93,8 @@ export const replyOf = (session: string, turn: string) =>
 
 view<{ session: string; turn: string }>("turn", (p) => {
     const session = p.session;
-    const h = createMemo(() => handleFor(session));
+    // Deleted while it's on screen: it's shown as it was until the screen is left.
+    const h = createMemo<ReturnType<typeof handleFor>>((had) => handleFor(session) ?? had);
     const at = createMemo(() => h()?.view.turns.findIndex((t) => t.id === p.turn) ?? -1);
     const turn = createMemo<Turn | undefined>((had) => (at() >= 0 ? h()!.view.turns[at()] : had));
     const state = () => h()!.view.state;

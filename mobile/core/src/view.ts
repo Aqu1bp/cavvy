@@ -1,7 +1,7 @@
 // Views: what a screen shows, worked out from the window's state and sent to Swift as JSON each time it changes.
 // A view's parts can be views of their own (a session's turns), so a word streamed into one sends that part alone.
 
-import { createRenderEffect, createRoot } from "solid-js";
+import { catchError, createRenderEffect, createRoot } from "solid-js";
 
 type Make = (params: Record<string, never>) => () => unknown;
 const makes = new Map<string, Make>();
@@ -18,14 +18,21 @@ export function openView(id: string, name: string, params: string) {
     if (!make) throw new Error(`no view ${name}`);
     createRoot((end) => {
         open.set(id, end);
-        const value = make(params ? JSON.parse(params) : {});
-        let last: string | undefined;
-        createRenderEffect(() => {
-            const json = JSON.stringify(value() ?? null);
-            if (json === last) return;
-            last = json;
-            native.emit(id, json);
-        });
+        // One that fails (what it shows went from under it) stays as it was: thrown on, it would stop whatever was
+        // changing the window's state, half-way, for every other view.
+        catchError(
+            () => {
+                const value = make(params ? JSON.parse(params) : {});
+                let last: string | undefined;
+                createRenderEffect(() => {
+                    const json = JSON.stringify(value() ?? null);
+                    if (json === last) return;
+                    last = json;
+                    native.emit(id, json);
+                });
+            },
+            (e) => console.error(`view ${name}:`, e),
+        );
     });
 }
 
