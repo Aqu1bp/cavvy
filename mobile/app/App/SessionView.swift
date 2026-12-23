@@ -119,7 +119,7 @@ struct SessionView: View {
             if v.card.exists { RequestCard(session: t.id, c: v.card, compact: typing, picked: t.box.v.picked.strings).transition(.move(edge: .bottom).combined(with: .opacity)).id(v.card.id.str) }
             else if !typing { Strip(id: t.id, v: v) }
             if !v.queue.list.isEmpty { UpNext(session: t.id, queue: v.queue.list) }
-            if find.v.on.bool { FindBar(id: t.id, v: find.v).transition(.opacity) } else { Composer(id: t.id, v: v, box: t.box.v, typing: $typing, sent: { t.sends += 1 }) }
+            if find.v.on.bool { FindBar(id: t.id, v: find.v).transition(.opacity) } else if !v.error.exists { Composer(id: t.id, v: v, box: t.box.v, typing: $typing, sent: { t.sends += 1 }) }
         }.animation(.smooth(duration: 0.25), value: find.v.on.bool)
     }
 }

@@ -257,10 +257,15 @@ function agentRows(w: Where, runs: AgentRun[], d = 1): Row[] {
     return [{ k: "step", id: key, d, icon: "agent", verb: `${live ? "Running" : "Ran"} ${plural(runs.length, "sub-agent")}`, meta: meta || undefined, live: live || undefined, opens: true, folds: true, open: on || undefined }, ...(on ? runs.map((a) => row(a, d + 1)) : [])];
 }
 
+/** The sub-agents a run of calls started. */
+function agentsOf(w: Where, it: Extract<Item, { kind: "activity" }>): AgentRun[] {
+    const ids = new Set(it.tools.filter((t) => t.agent).map((t) => t.id));
+    return (w.agents ?? []).filter((a) => ids.has(a.id));
+}
+
 /** A run of calls and the thoughts between them, each its row. */
 function stepRows(w: Where, it: Extract<Item, { kind: "activity" }>, d = 1): Row[] {
-    const ids = new Set(it.tools.filter((t) => t.agent).map((t) => t.id));
-    const runs = (w.agents ?? []).filter((a) => ids.has(a.id));
+    const runs = agentsOf(w, it);
     const own = new Set(runs.map((a) => a.id));
     const shown = it.steps.filter((b) => b.t === "thinking" || (!own.has(b.id) && !(w.hideLive && isLive(b))));
     const repeats = sameInARow(shown);
@@ -282,7 +287,10 @@ export const workRows = (w: Where, items: Item[], d = 0): Row[] => items.flatMap
 /** Everything between two things the model said: one line of what it came to, opening into its steps. */
 export function runRows(w: Where, items: Item[], d = 0): Row[] {
     const tools = items.flatMap((it) => (it.kind === "activity" && it.card !== "plan" ? it.tools : []));
-    const done = tools.filter((t) => !isLive(t));
+    // Sub-agents under way keep their rows, with those started beside them, until the last is done.
+    const going = items.map((it) => (it.kind === "activity" ? agentsOf(w, it) : [])).filter((runs) => runs.some(agentLive));
+    const beside = new Set(going.flat().map((a) => a.id));
+    const done = tools.filter((t) => !isLive(t) && !beside.has(t.id));
     const unshown = w.hideLive ? 0 : tools.filter(isLive).length;
     const onlyAgents = tools.length > 0 && tools.every((t) => t.agent) && items.every((it) => it.kind === "activity");
     const inner = (depth: number) => workRows(w, items, depth);
@@ -302,7 +310,7 @@ export function runRows(w: Where, items: Item[], d = 0): Row[] {
         failed: done.filter((t) => t.status === "error").length || undefined, denied: done.filter((t) => t.status === "denied").length || undefined,
         diag: diag && diagnostics(diag), images: looked.length ? { keys: looked.map((x) => x.k), name: looked[0]!.name } : undefined, live: (unshown > 0 && !on) || undefined, open: on || undefined,
     };
-    return on ? [row, ...inner(d + 1)] : [row];
+    return on ? [row, ...inner(d + 1)] : [row, ...going.flatMap((runs) => agentRows(w, runs, d))];
 }
 
 /** An item of a turn: a run's steps, a card, or something said. */

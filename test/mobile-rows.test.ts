@@ -12,7 +12,7 @@ const dir = mkdtempSync(join(tmpdir(), "cavvy-rows-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 type Row = Record<string, any>;
-let of: (calls: object[], how?: { expand?: boolean; flat?: boolean; fold?: string }) => { run: Row[]; steps: Row[]; first: Row };
+let of: (calls: object[], how?: { expand?: boolean; flat?: boolean; fold?: string; agents?: object[]; hideLive?: boolean }) => { run: Row[]; steps: Row[]; first: Row };
 let items: (turn: object) => Row[];
 beforeAll(async () => {
     const entry = join(dir, "entry.ts");
@@ -23,10 +23,10 @@ import { setPrefs } from ${from("gui/src/state/prefs.ts")};
 import { setOpen } from ${from("mobile/core/src/folds.ts")};
 import { opened, runRows, turnItems, workRows } from ${from("mobile/core/src/rows.ts")};
 globalThis.rowsOf = (json) => {
-    const { calls, expand, flat, fold } = JSON.parse(json);
+    const { calls, expand, flat, fold, agents, hideLive } = JSON.parse(json);
     setPrefs("expandActivity", Boolean(expand));
     if (fold) setOpen("s", fold, false);
-    const w = { session: "s", flat }, items = groupBlocks(calls);
+    const w = { session: "s", flat, agents, hideLive }, items = groupBlocks(calls);
     return JSON.stringify({ run: runRows(w, items), steps: workRows(w, items), first: opened(w, calls[0], calls.slice(1)) });
 };
 globalThis.itemsOf = (json) => JSON.stringify(turnItems(JSON.parse(json), true));`);
@@ -77,4 +77,12 @@ test("a turn's work starts with what woke it", () => {
     const turn = { id: "t", status: "done", prompt: { text: "The build finished", wake: true }, blocks: [call("a"), { t: "text", id: "x", text: "It passed." }] };
     expect(items(turn)[0]).toMatchObject({ kind: "block", block: { wake: true, text: "The build finished" } });
     expect(items({ ...turn, prompt: { text: "Hello" } })[0]!.kind).toBe("activity");
+});
+
+test("sub-agents under way keep their rows until the last is done", () => {
+    const agent = (id: string, status: string) => ({ id, description: id, status, startedAt: 1, ...(status === "done" ? { endedAt: 2 } : {}) });
+    const calls = [call("a"), call("x", { name: "Agent", agent: true }), call("y", { name: "Agent", agent: true, status: "running" })];
+    const one = of(calls, { hideLive: true, agents: [agent("x", "done"), agent("y", "running")] }).run;
+    expect(one.map((r) => [r.k, r.title ?? r.verb ?? r.name])).toEqual([["run", "Say a"], ["step", "Running 2 sub-agents"], ["agent", "x"], ["agent", "y"]]);
+    expect(of([calls[0]!, calls[1]!, { ...calls[2], status: "ok" }], { agents: [agent("x", "done"), agent("y", "done")] }).run.map((r) => r.k)).toEqual(["run"]);
 });
