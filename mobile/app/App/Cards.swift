@@ -164,6 +164,7 @@ struct WholeSheet: View {
     var c: J; var answer: ([String: Any]) -> Void
     @Environment(\.p) private var p
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var height
     var body: some View {
         NavigationStack {
             ScrollView { Group {
@@ -172,7 +173,7 @@ struct WholeSheet: View {
             }.padding(.bottom, 24) }
             .background(p.card)
             .safeAreaBar(edge: .bottom) { Group {
-                if c.kind.str == "plan" { VStack(spacing: 8) {
+                if c.kind.str == "plan" { (height == .compact ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 8))) {
                     Button("Approve, auto-accept edits") { answer(["approved": true, "mode": "acceptEdits"]) }.buttonStyle(Press(kind: .ink, height: 50))
                     Button("Approve, ask for edits") { answer(["approved": true, "mode": "default"]) }.buttonStyle(Press(kind: .quiet, height: 46))
                     Button("Approve in auto mode") { answer(["approved": true, "mode": "auto"]) }.buttonStyle(Press(kind: .quiet, height: 46))
