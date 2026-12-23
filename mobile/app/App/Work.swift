@@ -92,14 +92,14 @@ struct AsideScreen: View {
                         Composer(id: talk.id, v: talk.live.v, box: talk.box.v, typing: $typing, sent: { talk.sends += 1 })
                     }), pill: nil).environment(\.aside, true)
                 } else {
-                    VStack { Spacer(); if asking || v.opening.bool { Waiting(text: "Opening") } else { Text("Ask about this session").font(.ui(17)).foregroundStyle(p.fg2) }; Spacer() }.frame(maxWidth: .infinity)
+                    VStack { Spacer(); if asking || v.opening.bool && !v.away.exists { Waiting(text: "Opening") } else if v.opening.bool { EmptyView() } else { Text("Ask about this session").font(.ui(17)).foregroundStyle(p.fg2) }; Spacer() }.frame(maxWidth: .infinity)
                         .safeAreaBar(edge: .bottom) { VStack(spacing: 10) { ToastView(); first }.padding(.horizontal, 12).padding(.bottom, 6) }
                 }
             }
             .onChange(of: v.id.string, initial: true) { _, n in if let n { if talk?.id != n { talk = Talk(n) }; kept(n) } else { talk = nil } }
             .onChange(of: asking) { if let talk { kept(talk.id) } }
             .toolbar {
-                ToolbarItem(placement: .principal) { Text("Side chat").font(.ui(17, .semibold)).foregroundStyle(p.fg) }
+                ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text("Side chat").font(.ui(17, .semibold)).foregroundStyle(p.fg); if let a = v.away.string { Text(a).font(.ui(12.5)).foregroundStyle(p.warn) } } }
                 if v.id.exists { ToolbarItem(placement: .topBarTrailing) { Menu {
                     Button("Bring the answer to the session", systemImage: "arrow.turn.up.left") { store.act("aside.bring", ["id": id]); nav.back() }.disabled(!v.answer.bool)
                     Button("End side chat", systemImage: "xmark", role: .destructive) { store.act("aside.close", ["id": id]); nav.back() }

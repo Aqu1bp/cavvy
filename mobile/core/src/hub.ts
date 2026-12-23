@@ -219,7 +219,7 @@ function watch(m: Machine) {
         kept: { read: () => read(`phone.kept.${name}`, []), write: (v) => localStorage.setItem(`phone.kept.${name}`, JSON.stringify(v)) },
         pending: { read: () => read(`phone.pending.${name}`, []), write: (v) => localStorage.setItem(`phone.pending.${name}`, JSON.stringify(v)) },
         // Someone holding a phone is waiting: sooner than a Mac tries its servers.
-        retryMs: [1000, 2000, 5000, 15_000, 30_000],
+        retryMs: [1000, 2000, 5000, 10_000],
     });
     watches.set(name, w);
     w.start();

@@ -9,17 +9,20 @@ import { handleFor, openSession, reportError, rpcFor, sameMachine, toast } from 
 import { act } from "../act";
 import { asides, boxFor } from "../composer";
 import { view } from "../view";
+import { awayLine } from "./sessions";
 
 view<{ id: string }>("aside", ({ id: parent }) => {
     const chat = () => handleFor(parent)?.view.state.sideChat?.id;
     const [open, setOpen] = createSignal<string>();
     createEffect(on([chat, () => Boolean(handleFor(parent)?.ready())], ([id, ready]) => {
-        if (!id || !ready) return void setOpen(undefined);
+        if (!id) return void setOpen(undefined);
+        // Away: what was said stays up, as a session's does.
+        if (!ready) return;
         asides.add(id);
         sameMachine(parent, id);
         void openSession(id).then(() => setOpen(id), reportError);
     }));
-    return () => ({ id: open() === chat() ? chat() : undefined, opening: (chat() && open() !== chat()) || undefined, answer: Boolean(open() && lastAnswer(handleFor(open())?.view.turns ?? [])) || undefined });
+    return () => ({ id: open() === chat() ? chat() : undefined, opening: (chat() && open() !== chat()) || undefined, away: awayLine(parent), answer: Boolean(open() && lastAnswer(handleFor(open())?.view.turns ?? [])) || undefined });
 });
 
 act({
