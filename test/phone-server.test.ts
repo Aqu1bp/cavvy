@@ -233,4 +233,19 @@ test("a code goes with the window that showed it, not with another", async () =>
     ws!.close();
     for (let i = 0; i < 100 && s.engine.phones!.state().code; i++) await Bun.sleep(10);
     expect(s.engine.phones!.state().code).toBeUndefined();
+
+    // Closed while the code is being made.
+    const { ws: hasty, closed } = await socket(s, s.token, {});
+    const link = s.engine.phones!, make = link.showCode.bind(link);
+    let go!: () => void, made!: Promise<unknown>;
+    link.showCode = () => (made = new Promise<void>((r) => (go = r)).then(make)) as never;
+    hasty!.send(JSON.stringify({ id: 1, method: "phones.showCode", params: {} }));
+    while (!go) await Bun.sleep(5);
+    hasty!.close();
+    await closed;
+    await Bun.sleep(50);
+    go();
+    await made;
+    await Bun.sleep(20);
+    expect(link.state().code).toBeUndefined();
 });

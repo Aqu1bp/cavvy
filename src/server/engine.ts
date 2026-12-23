@@ -2383,7 +2383,7 @@ export class Engine {
         for (const key of [...this.forwards.keys()]) this.unforward(client, key);
         for (const c of [...this.mcpCallbacks.values()]) if (c.client === client) c.stop();
         if (this.lenders.has(client) || [...this.lentCalls.values()].some((c) => c.client === client)) this.setLender(client, [], true);
-        if (this.codeShownBy === client) (this.codeShownBy = undefined), this.phones?.hideCode();
+        if (this.codeShownBy === client) this.phones?.hideCode();
         this.dropHub(client);
         for (const [name, asker] of this.serverAskers) if (asker === client) this.serverAskers.delete(name);
         this.terminals.drop(client);
@@ -5860,6 +5860,7 @@ export class Engine {
                 this.codeShownBy = client;
                 try {
                     await this.phoneLink().showCode();
+                    // Gone while it was made.
                     if (this.codeShownBy === client && !this.clients.has(client)) this.phones?.hideCode();
                 } catch (e) {
                     throw e instanceof RpcError ? e : new RpcError((e as Error).message, "failed");

@@ -12,7 +12,7 @@ export function machineName(): () => Promise<string> {
 async function look(): Promise<string> {
     if (process.platform === "darwin") {
         try {
-            const p = Bun.spawn(["/usr/sbin/scutil", "--get", "ComputerName"], { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: childEnv() });
+            const p = Bun.spawn(["/usr/sbin/scutil", "--get", "ComputerName"], { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 2000, env: childEnv() });
             const said = (await new Response(p.stdout).text()).trim();
             if ((await p.exited) === 0 && said) return said.slice(0, 60);
         } catch {

@@ -167,7 +167,7 @@ struct FilterPills: View {
     @Environment(\.p) private var p
     /// Not a row that scrolls: in a bar at the top, iOS 27.2 pushes one down by the bar over it.
     var body: some View {
-        ViewThatFits(in: .horizontal) { pills(Sift.allCases); VStack(alignment: .leading, spacing: 7) { pills([.all, .needs]); pills([.working, .done]) } }
+        ViewThatFits(in: .horizontal) { pills(Sift.allCases); VStack(alignment: .leading, spacing: 7) { pills([.all, .needs]); pills([.working, .done]) }; VStack(alignment: .leading, spacing: 7) { ForEach(Sift.allCases) { pills([$0]) } } }
             .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 10)
     }
     private func pills(_ l: [Sift]) -> some View {

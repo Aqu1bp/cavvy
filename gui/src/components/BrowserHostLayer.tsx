@@ -24,7 +24,7 @@ export function BrowserHostLayer() {
         const off = electron!.onBrowser((e) => {
             if (e.type === "create") setHostedTabs((tabs) => [...tabs, { key: e.key, partition: e.partition }]);
             else if (e.type === "ready") setHostedTargets((ids) => ({ ...ids, [e.key]: e.targetId }));
-            else if (e.type === "size") setStreamed((s) => ({ ...s, [e.key]: e.size && { ...e.size } }));
+            else if (e.type === "size") hostedTabs().some((t) => t.key === e.key) && setStreamed((s) => ({ ...s, [e.key]: e.size && { ...e.size } }));
             else if (e.type === "sleep") {
                 // Asleep (the app froze it: nobody sees it or has used it a while): hidden, so Chromium stops drawing it.
                 const view = document.querySelector<HTMLElement>(`webview[data-key="${e.key}"]`);

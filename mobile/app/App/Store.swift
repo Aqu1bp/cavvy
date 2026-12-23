@@ -98,7 +98,7 @@ struct Asked: Identifiable, Equatable {
     private func stand() {
         guard let t = try? String(contentsOf: Self.last, encoding: .utf8) else { return }
         sessions.v = J.parse(t); kept = machines.map { $0["key"].str }; standsUntil = .now + 3
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in standsUntil = nil; if let e = early { early = nil; sessions.v = e } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in standsUntil = nil; if let e = early { early = nil; sessions.v = e; keepList() } }
     }
     private func held(_ l: Live, _ v: J) -> Bool {
         guard l === sessions, standsUntil != nil else { return false }
