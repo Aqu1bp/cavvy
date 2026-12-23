@@ -474,6 +474,10 @@ func pumpVideo() {
     lastVideo = Date()
     let key = videoKey, size = videoMade
     videoKey = false
+    // A page that changes all at once would cost a slow connection a second. It comes coarser, the slower the coarser,
+    // and its detail in steps once it stops.
+    let coarsest = 38 - 5 * log2(Double(max(videoKbps, 100)) / 300)
+    VTSessionSetProperty(v, key: kVTCompressionPropertyKey_MinAllowedFrameQP, value: Int(min(40, max(16, coarsest - 3 * Double(videoPassed)))) as CFNumber)
     let done = { (d: Data?) in
         if let d { emit(UInt8(ascii: "V"), d) }
         screenQueue.async {

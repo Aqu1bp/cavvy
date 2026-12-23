@@ -27,10 +27,17 @@ const RATE = { start: 1000, min: 120, max: 8000 };
 const AT_ONCE = 12;
 /** Longer than usual on the way by this much: more is being sent than the connection takes. */
 const LATE_MS = 180;
+/** Fewer bytes than this say little of how fast it goes. */
+const TELLING = 3000;
+/** How long what was measured holds. */
+const FULL_MS = 5000;
 /** Nothing acknowledged for this long: the others don't wait for this one. */
 const GONE_MS = 3000;
 /** The longest side worth sending at a rate, best first: below it, a sharper picture is a slower one. */
 const SIDES: [kbps: number, side: number][] = [[2500, 2622], [900, 1600], [350, 1280], [0, 960]];
+
+/** A size stays this long at least. */
+const SIDE_MS = 4000;
 
 /** What the encoder is told to keep to: a screen that changes all at once costs it several times its share. */
 const aim = (rate: number) => Math.round(rate * 0.8);
@@ -44,15 +51,19 @@ const after = (ms: number, fn: () => void): (() => void) => {
 
 interface Link {
     viewer: VideoViewer;
-    sent: Map<string, { at: number; bytes: number; acked: number; since: number }>;
-    /** Bytes acknowledged so far, and on their way. */
-    acked: number;
+    sent: Map<string, { at: number; bytes: number }>;
+    /** Bytes on their way. */
     flying: number;
     /** The least time a picture took to be acknowledged, lately. */
     base?: number;
     rate: number;
-    /** What it has been seen to carry, in kbit/s: at least this. */
+    /** What it carries, in kbit/s, as measured; and what's been measured since. */
     carried: number;
+    tally: { bytes: number; ms: number };
+    /** When it was last measured, with as much to carry as it could. */
+    fullAt: number;
+    /** Bytes it took since the rate was last set. */
+    got: number;
     changedAt: number;
     heardAt: number;
     /** It needs a picture that stands on its own before any other. */
@@ -81,7 +92,7 @@ export class VideoFeed {
         for (const v of [...this.links.keys()]) if (!viewers.includes(v)) this.links.delete(v);
         for (const v of viewers) {
             if (this.links.has(v)) continue;
-            this.links.set(v, { viewer: v, sent: new Map(), acked: 0, flying: 0, rate: RATE.start, carried: 0, changedAt: this.now(), heardAt: this.now(), lost: true });
+            this.links.set(v, { viewer: v, sent: new Map(), flying: 0, rate: RATE.start, carried: 0, tally: { bytes: 0, ms: 0 }, fullAt: -Infinity, got: 0, changedAt: this.now(), heardAt: this.now(), lost: true });
             fresh = true;
         }
         if (!this.links.size) {
@@ -126,7 +137,7 @@ export class VideoFeed {
             if (l.lost) continue;
             const id = `v${(this.ids = (this.ids + 1) % 1e9)}`;
             if (!l.sent.size) l.heardAt = now;
-            l.sent.set(id, { at: now, bytes: p.data.length, acked: l.acked, since: l.sent.size ? l.heardAt : now });
+            l.sent.set(id, { at: now, bytes: p.data.length });
             l.flying += p.data.length;
             l.viewer.send(p, id);
         }
@@ -143,43 +154,53 @@ export class VideoFeed {
         for (const [id, x] of l.sent) {
             l.sent.delete(id);
             l.flying -= x.bytes;
-            l.acked += x.bytes;
             if (id === frameId) break;
         }
+        const heard = l.heardAt;
         l.heardAt = now;
         const took = Math.max(1, now - s.at);
-        // Since the last word before it went: several heard of at once, after a hold-up, came no faster than that.
-        this.learn(l, took, ((l.acked - s.acked) * 8) / Math.max(1, now - s.since), s.bytes, now);
+        l.got += s.bytes;
+        // It waited behind the one before, so since that one came the connection was at this one alone: how fast it goes,
+        // exactly. Small ones are told together, as are those held up and then heard of at once.
+        if (l.base !== undefined && heard >= s.at + l.base) {
+            l.tally.bytes += s.bytes;
+            l.tally.ms += now - heard;
+        }
+        this.learn(l, took, s.bytes, now);
         if (l.lost && !l.sent.size) return this.begin(), true;
         this.settle();
         return true;
     }
 
-    /** What a picture's way there says of the connection: `kbps` got through while it was on it. */
-    private learn(l: Link, took: number, kbps: number, bytes: number, now: number) {
-        l.carried = Math.max(kbps, l.carried * 0.99);
-        // The first is a whole picture, long enough to tell roughly.
-        if (l.base === undefined && bytes > 4000) l.rate = Math.min(RATE.max, Math.max(RATE.min, kbps * 1.5));
+    /** What a picture's way there says of the connection. */
+    private learn(l: Link, took: number, bytes: number, now: number) {
+        // The first is a whole picture, long enough to tell roughly: some of the time was the way there.
+        if (l.base === undefined && bytes > TELLING) l.rate = Math.min(RATE.max, Math.max(RATE.min, ((bytes * 8) / took) * 1.5));
         // Drifts up, so a path that got longer (another network) becomes the usual.
         l.base = Math.max(1, Math.min(took, (l.base ?? took) * 1.002 + 0.02));
         // Its own length takes time too: a large one isn't late for that.
-        const late = took - (bytes * 8) / Math.max(l.carried, l.rate) - l.base;
-        const since = now - l.changedAt;
-        if (late > LATE_MS) {
-            if (since < Math.min(took, 400)) return;
-            // There was a line, so what got through is all it carries: no more than that, whatever it did before.
-            l.rate = Math.max(RATE.min, Math.min(l.rate * 0.7, kbps * 0.9));
-            l.carried = Math.min(l.carried, Math.max(kbps, l.rate));
-            l.changedAt = now;
-        } else if (late > LATE_MS / 4 && l.rate > l.carried) {
-            // More than it has been seen to carry, and a line forming.
-            l.rate = Math.max(RATE.min, l.carried * 0.85);
-            l.changedAt = now;
-        } else if (late < LATE_MS / 4 && since > 250) {
-            // It has room to spare: a step up, and straight to what it was seen to carry.
-            l.rate = Math.min(RATE.max, Math.max(l.rate, Math.min(l.rate * 1.15, Math.max(RATE.start, l.carried * 1.2)), l.carried * 0.7));
-            l.changedAt = now;
+        const late = took - (bytes * 8) / (l.carried || l.rate) - l.base;
+        if (l.tally.bytes >= TELLING) {
+            const kbps = Math.min(RATE.max * 1.5, (l.tally.bytes * 8) / Math.max(5, l.tally.ms));
+            l.tally = { bytes: 0, ms: 0 };
+            l.fullAt = now;
+            // One that got worse is believed at once.
+            l.carried = !l.carried || (late > LATE_MS && kbps < l.carried) ? kbps : (l.carried + kbps) / 2;
         }
+        const since = now - l.changedAt;
+        // It may carry more than when it was last full, a while ago.
+        const most = now - l.fullAt < FULL_MS ? l.carried * 0.95 : RATE.max;
+        if (l.rate > most) l.rate = most;
+        else if (late > LATE_MS && since > Math.min(took, 400)) l.rate = Math.max(l.carried * 0.6, l.rate * 0.8);
+        // More only while what there is gets used: a still screen says nothing of what a moving one would meet.
+        else if (late < LATE_MS / 4 && since > 250 && (l.got * 8) / since > l.rate * 0.4) l.rate = Math.min(most, l.rate * 1.15);
+        else {
+            if (since > 1000) (l.changedAt = now), (l.got = 0);
+            return;
+        }
+        l.got = 0;
+        l.rate = Math.min(RATE.max, Math.max(RATE.min, l.rate));
+        l.changedAt = now;
     }
 
     private gone(l: Link, now: number): boolean {
@@ -194,10 +215,15 @@ export class VideoFeed {
         const asked = Math.max(...[...this.links.keys()].map((v) => v.side ?? 0)) || SIDES[1]![1];
         // A size is kept until the rate is well past where the next begins: each change sends a whole picture.
         const at = (k: number) => SIDES.find(([kbps]) => k >= kbps)![1];
-        this.kept = this.kept ? Math.min(Math.max(this.kept, at(rate / 1.3)), at(rate * 1.3)) : at(rate);
+        const kept = this.kept ? Math.min(Math.max(this.kept, at(rate / 1.3)), at(rate * 1.3)) : at(rate);
+        if (kept !== this.kept && (!this.kept || now - this.keptAt > SIDE_MS)) {
+            this.kept = kept;
+            this.keptAt = now;
+        }
         return { rate, side: Math.min(asked, this.kept) };
     }
     private kept = 0;
+    private keptAt = 0;
 
     private settle() {
         if (!this.on) return;
