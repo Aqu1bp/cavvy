@@ -50,7 +50,7 @@ page<{ key: string }>("plugins", ({ key }) => {
                 {
                     title: mine.length ? "Installed" : undefined,
                     rows: mine.map((p): PageRow => ({
-                        k: p.installed ? "toggle" : "row", id: p.id, label: p.name, detail: !p.installed ? "Not installed on this machine" : (p.errors[0] ?? `${countsText(p.installed.counts) || "Nothing loads from it"} · ${whereText(p)}`), tone: p.errors.length ? "danger" : undefined, on: p.enabled, busy: Boolean(busy()?.endsWith(`:${p.id}`)), off: busy() !== undefined, moreOff: busy() !== undefined,
+                        k: p.installed ? "toggle" : "row", id: p.id, label: p.name, detail: !p.installed ? "Not installed on this machine" : (p.errors[0] ?? `${countsText(p.installed.counts) || "Nothing loads from it"} · ${whereText(p)}`), tone: p.errors.length ? "danger" : undefined, on: p.installed && p.enabled, busy: Boolean(busy()?.endsWith(`:${p.id}`)), off: busy() !== undefined, moreOff: busy() !== undefined,
                         do: p.installed ? ["plugin.do", { key, what: `toggle:${p.id}`, params: { action: p.enabled ? "disable" : "enable", id: p.id } }] : undefined, go: p.installed ? undefined : ["plugin", { key, id: p.id }],
                         more: [
                             ...(p.installed && !p.orphaned ? [{ label: "Update", do: ["plugin.do", { key, what: `update:${p.id}`, params: { action: "update", id: p.id } }] as [string, Record<string, unknown>] }] : []),
