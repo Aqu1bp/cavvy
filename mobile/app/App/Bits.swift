@@ -156,3 +156,28 @@ private struct Revealed: ViewModifier {
             .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { was, now in if now > was { show() } }
     }
 }
+
+/// On its side with the keyboard up, there's room for what's written and its buttons, not for the bars too.
+extension EnvironmentValues { @Entry var tight = false }
+extension View {
+    /// Says so to what's in this, and puts the navigation bar away for it.
+    func roomToType(_ tight: Binding<Bool>) -> some View { modifier(RoomToType(tight: tight)) }
+    /// A field answers only on its line of text: this has the room around it answer too.
+    func tapsToType(_ go: @escaping () -> Void) -> some View { background { Color.clear.contentShape(.rect).onTapGesture(perform: go) } }
+    /// Takes no room, and is still there: taken out, a field just tapped would lose the keyboard.
+    func putAway(_ away: Bool) -> some View { frame(height: away ? 0 : nil).opacity(away ? 0 : 1).allowsHitTesting(!away).accessibilityHidden(away) }
+}
+private struct RoomToType: ViewModifier {
+    @Binding var tight: Bool
+    @State private var keys = false
+    @Environment(\.verticalSizeClass) private var height
+    func body(content: Content) -> some View {
+        content.environment(\.tight, tight).toolbarVisibility(tight ? .hidden : .automatic, for: .navigationBar)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { n in
+                // A hardware keyboard's own bar isn't one.
+                keys = ((n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect)?.height ?? 0) > 120
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keys = false }
+            .onChange(of: keys && height == .compact) { _, t in withAnimation(.smooth(duration: 0.25)) { tight = t } }
+    }
+}

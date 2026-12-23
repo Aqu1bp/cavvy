@@ -37,14 +37,15 @@ struct SessionView: View {
     @State private var name = ""
     @State private var find: Live
     @FocusState private var typing: Bool
+    @State private var tight = false
     private var v: J { t.live.v }
     init(t: Talk) { self.t = t; _find = State(initialValue: Live("inside", ["id": t.id])) }
 
     var body: some View {
         Conversation(t: t, dock: AnyView(dock), find: find.v, pill: next.map { n in AnyView(NextPill(n: n)) })
             .background { Ground(veil: .reading) }
-            .overlay(alignment: .top) { LinearGradient(stops: [.init(color: p.ground.opacity(0.94), location: 0), .init(color: p.ground.opacity(0.86), location: 0.62), .init(color: p.ground.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom).frame(height: 132).ignoresSafeArea().allowsHitTesting(false) }
-            .navigationBarTitleDisplayMode(.inline)
+            .overlay(alignment: .top) { LinearGradient(stops: [.init(color: p.ground.opacity(0.94), location: 0), .init(color: p.ground.opacity(0.86), location: 0.62), .init(color: p.ground.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom).frame(height: 132).ignoresSafeArea().allowsHitTesting(false).opacity(tight ? 0 : 1) }
+            .navigationBarTitleDisplayMode(.inline).roomToType($tight)
             .toolbar {
                 ToolbarItem(placement: .principal) { title }
                 ToolbarItem(placement: .topBarTrailing) { Watch(name: "panels", params: ["id": t.id]) { panels($0) } }
@@ -118,10 +119,10 @@ struct SessionView: View {
     private var dock: some View {
         VStack(spacing: 10) {
             ToastView()
-            if v.card.exists { RequestCard(session: t.id, c: v.card, compact: typing, picked: t.box.v.picked.strings).transition(.move(edge: .bottom).combined(with: .opacity)).id(v.card.id.str) }
+            if v.card.exists, !(tight && typing) { RequestCard(session: t.id, c: v.card, compact: typing, picked: t.box.v.picked.strings).transition(.move(edge: .bottom).combined(with: .opacity)).id(v.card.id.str) }
             else if !typing { Strip(id: t.id, v: v) }
-            if !v.queue.list.isEmpty { UpNext(session: t.id, queue: v.queue.list) }
-            if find.v.on.bool { FindBar(id: t.id, v: find.v).transition(.opacity) } else if !v.error.exists { Composer(id: t.id, v: v, box: t.box.v, typing: $typing, sent: { t.sends += 1 }) }
+            if !v.queue.list.isEmpty, !tight { UpNext(session: t.id, queue: v.queue.list) }
+            if find.v.on.bool { FindBar(id: t.id, v: find.v).transition(.opacity) } else if !v.error.exists { Composer(id: t.id, v: v, box: t.box.v, typing: $typing, sent: { t.sends += 1 }).putAway(tight && v.card.exists && !typing) }
         }.animation(.smooth(duration: 0.25), value: find.v.on.bool)
     }
 }
@@ -180,7 +181,8 @@ struct Conversation: View {
     /// The container's height is what's between the bars; the offset starts above the top one.
     private static func end(_ g: ScrollGeometry) -> Bool { g.contentOffset.y + g.contentInsets.top + g.containerSize.height > g.contentSize.height - 36 }
     @State private var rising = 0
-    private struct End: Equatable { var at: Bool, tall: CGFloat, box: CGFloat, y: CGFloat }
+    @State private var turned = 0
+    private struct End: Equatable { var at: Bool, tall: CGFloat, box: CGFloat, y: CGFloat, wide: CGFloat }
     private var v: J { t.live.v }
     private var ids: [String] { v.turns.strings }
 
@@ -204,9 +206,12 @@ struct Conversation: View {
         .scrollPosition($pos).defaultScrollAnchor(.bottom, for: .initialOffset).defaultScrollAnchor(low && opening == 0 ? .bottom : .top, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
         // Its heights too, not only whether it's at the end: what grows while it's still on its way there is followed again.
-        .onScrollGeometryChange(for: End.self) { End(at: Self.end($0), tall: $0.contentSize.height.rounded(), box: $0.containerSize.height.rounded(), y: ($0.contentOffset.y / 8).rounded()) } action: { was, e in
+        .onScrollGeometryChange(for: End.self) { End(at: Self.end($0), tall: $0.contentSize.height.rounded(), box: $0.containerSize.height.rounded(), y: ($0.contentOffset.y / 8).rounded(), wide: $0.containerSize.width.rounded()) } action: { was, e in
             near = e.at
             if opening > 0 { return }
+            // The phone was turned: everything's another height for a moment, and none of it is the reader leaving.
+            if was.wide != e.wide, was.wide > 0, low { turned += 1; Task { try? await Task.sleep(for: .seconds(0.7)); turned -= 1; if turned == 0, low { pos.scrollTo(edge: .bottom) } } }
+            if turned > 0, !held { return }
             if e.at { low = true; rising = 0 }
             else if held { low = false }
             // Up, by a tap on the status bar, with nothing gone from it: the reader's leaving. Twice in a row, as the
@@ -354,6 +359,10 @@ struct StartScreen: View {
     @Environment(Store.self) private var store
     @Environment(\.p) private var p
     @FocusState private var typing: Bool
+    @State private var tight = false
+    @Environment(\.verticalSizeClass) private var height
+    /// On its side: wide rather than tall.
+    private var low: Bool { height == .compact }
     @State private var home: Live?
     @State private var box: Live?
     /// It's on a machine: coming back from a screen over it changes nothing.
@@ -363,9 +372,9 @@ struct StartScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 let asks = v.trust.exists || !v.connect.list.isEmpty || v.error.exists
-                Text(asks ? "What should we work on?" : "What should we\nwork on?").font(.ui(asks ? 26 : 34, .semibold)).tracking(asks ? -0.6 : -0.9).foregroundStyle(p.fg).minimumScaleFactor(0.6).fixedSize(horizontal: false, vertical: true)
+                if !tight { Text(asks || low ? "What should we work on?" : "What should we\nwork on?").font(.ui(asks || low ? 26 : 34, .semibold)).tracking(asks || low ? -0.6 : -0.9).foregroundStyle(p.fg).minimumScaleFactor(0.6).fixedSize(horizontal: false, vertical: true) }
                 if v.exists {
-                    VStack(alignment: .leading, spacing: 2) {
+                    (low ? AnyLayout(HStackLayout(spacing: 18)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 2))) {
                         pick("on", v.name.string ?? "a machine") { ForEach(v.machines.list, id: \.key.str) { m in Button { store.act("homeOn", ["machine": m["key"].str]) } label: { MenuLine(m.name.str, m.note.string, m["key"].str == v.on.str ? "checkmark" : m.kind.str == "mac" ? "laptopcomputer" : "server.rack") }.disabled(!m.up.bool) } }
                         // Another machine's, while the one picked hasn't answered: held in place, not shown.
                         if v.on.exists { Group {
@@ -385,7 +394,7 @@ struct StartScreen: View {
         }.scrollBounceBehavior(.basedOnSize).scrollIndicators(.hidden).onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height - $0.contentInsets.top - $0.contentInsets.bottom } action: { room = max(0, $1) }
             .background { Ground(veil: .open) }
             .safeAreaBar(edge: .bottom) { VStack(spacing: 10) { ToastView(); Composer(v: v, box: box?.v ?? J(), typing: $typing, open: true) }.padding(.horizontal, 12).padding(.bottom, 4) }
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(.inline).roomToType($tight)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Menu { Button("Continue from a terminal…", systemImage: "arrow.turn.down.right") { store.sheet("cli-sessions") }; Button("Terminal", systemImage: "terminal") { go(.terminal(jsonText(["on": v.on.str, "cwd": v.cwd.str]))) }; Button("Changes", systemImage: "plus.forwardslash.minus") { go(.changes("")) }; Button("Files", systemImage: "folder") { go(.files(nil)) }; Button("Search in folder", systemImage: "text.magnifyingglass") { go(.search(nil)) }; Button("Browser", systemImage: "globe") { Task { if let b = await store.run("browser.folder").id.string { go(.browser(b)) } } }; Button("Scripts", systemImage: "play") { store.sheet("scripts") }; Button("Git", systemImage: "arrow.triangle.pull") { store.sheet("git", ["cwd": v.cwd.str]) } } label: { Image(systemName: "ellipsis") }.disabled(!v.cwd.exists || v.going.bool).accessibilityLabel("This folder") } }
             .onAppear { if home == nil { home = Live("home"); box = Live("box"); typing = true; store.writingOn += 1 } }
             .task { await begin() }

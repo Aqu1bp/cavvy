@@ -82,6 +82,7 @@ struct AsideScreen: View {
     @Environment(\.nav) private var nav
     @State private var talk: Talk?
     @FocusState private var typing: Bool
+    @State private var tight = false
     private var asking: Bool { store.asideAsked.contains(id) }
     private var text: String { store.asideText[id] ?? "" }
     var body: some View {
@@ -90,8 +91,8 @@ struct AsideScreen: View {
                 if let talk, talk.id == v.id.string {
                     Conversation(t: talk, dock: AnyView(VStack(spacing: 10) {
                         ToastView()
-                        if talk.live.v.card.exists { RequestCard(session: talk.id, c: talk.live.v.card, compact: typing, picked: talk.box.v.picked.strings) }
-                        Composer(id: talk.id, v: talk.live.v, box: talk.box.v, typing: $typing, sent: { talk.sends += 1 })
+                        if talk.live.v.card.exists, !(tight && typing) { RequestCard(session: talk.id, c: talk.live.v.card, compact: typing, picked: talk.box.v.picked.strings) }
+                        Composer(id: talk.id, v: talk.live.v, box: talk.box.v, typing: $typing, sent: { talk.sends += 1 }).putAway(tight && talk.live.v.card.exists && !typing)
                     }), pill: nil).environment(\.aside, true)
                 } else {
                     VStack { Spacer(); if asking || v.opening.bool && !v.away.exists { Waiting(text: "Opening") } else if v.opening.bool { EmptyView() } else { Text("Ask about this session").font(.ui(17)).foregroundStyle(p.fg2) }; Spacer() }.frame(maxWidth: .infinity)
@@ -107,11 +108,11 @@ struct AsideScreen: View {
                     Button("End side chat", systemImage: "xmark", role: .destructive) { store.act("aside.close", ["id": id]); nav.back() }
                 } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Side chat actions") } }
             }
-        }.background { Floor() }.navigationBarTitleDisplayMode(.inline).onAppear { if talk == nil { typing = true } }
+        }.background { Floor() }.navigationBarTitleDisplayMode(.inline).roomToType($tight).onAppear { if talk == nil { typing = true } }
     }
     private var first: some View {
         HStack(alignment: .bottom, spacing: 6) {
-            TextField("Ask anything", text: .init(get: { text }, set: { store.asideText[id] = $0.isEmpty ? nil : $0 }), axis: .vertical).disabled(asking).font(.ui(17)).foregroundStyle(p.fg).tint(p.accent).lineLimit(1...8).focused($typing).padding(.leading, 18).padding(.vertical, 13)
+            TextField("Ask anything", text: .init(get: { text }, set: { store.asideText[id] = $0.isEmpty ? nil : $0 }), axis: .vertical).disabled(asking).font(.ui(17)).foregroundStyle(p.fg).tint(p.accent).lineLimit(1...8).focused($typing).padding(.leading, 18).padding(.vertical, 13).tapsToType { typing = true }
             Button { store.askAside(id) } label: { Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)).foregroundStyle(p.inkFg).frame(width: 36, height: 36).background(p.ink, in: .circle) }.buttonStyle(.plain).disabled(empty || asking).opacity(empty ? 0.35 : 1).padding(6).accessibilityLabel("Send")
         }.pane(26)
     }

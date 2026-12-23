@@ -46,7 +46,7 @@ struct Composer: View {
             HStack(alignment: .center, spacing: 4) {
                 if !full { plus }
                 TextField(hint, text: $text, selection: $spot, prompt: Text(hint).foregroundStyle(p.fg3), axis: .vertical).font(.ui(17)).foregroundStyle(p.fg).lineLimit(1...7).focused($typing).tint(p.accent)
-                    .padding(.leading, full ? 18 : 2).padding(.vertical, 14)
+                    .padding(.leading, full ? 18 : 2).padding(.vertical, 14).tapsToType { typing = true }
                 if !full { send }
             }.padding(.trailing, full ? 16 : 7).padding(.leading, full ? 0 : 5)
             if full {

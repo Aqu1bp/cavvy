@@ -11,6 +11,7 @@ struct GithubItem: View {
     @State private var file: String?
     /// The keyboard is up: the room is for what's written.
     @State private var typing = false
+    @State private var tight = false
     var body: some View {
         Watch(name: "gh-item", params: at.v as? [String: Any] ?? [:]) { v in
             let me = v.at.v as? [String: Any] ?? at.v as? [String: Any] ?? [:], pull = v.at.kind.string.map { $0 == "pr" } ?? (at.kind.str == "pr"), n = at.number.int ?? 0
@@ -22,7 +23,7 @@ struct GithubItem: View {
                 default: talk(v, me, pull)
                 }
             }
-            .safeAreaBar(edge: .top) { if pull, v.title.exists { tabs(v).padding(.horizontal, 16).padding(.top, 2).padding(.bottom, 8).background { TopFade() } } }
+            .safeAreaBar(edge: .top) { if pull, v.title.exists, !tight { tabs(v).padding(.horizontal, 16).padding(.top, 2).padding(.bottom, 8).background { TopFade() } } }
             .safeAreaBar(edge: .bottom) { VStack(spacing: 10) { ToastView(); if !typing { foot(v, me, pull) } }.frame(maxWidth: .infinity).padding(.horizontal, 16).padding(.bottom, 4).background { if !typing { Fade() } } }
             .background { Floor() }
             .toolbar {
@@ -35,7 +36,7 @@ struct GithubItem: View {
                 Task { let r = await store.run("gh.link", ["url": u.absoluteString, "repo": repo]); if let n = r.number.int { var q: [String: Any] = ["on": me["on"] ?? "", "cwd": me["cwd"] ?? "", "kind": r.kind.str, "number": n]; if r.either.bool { q["either"] = true }; nav.item(q) } else { store.act("open", ["url": u.absoluteString]) } }
                 return .handled
             })
-        }.navigationBarTitleDisplayMode(.inline)
+        }.navigationBarTitleDisplayMode(.inline).roomToType($tight)
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in typing = true }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in typing = false }
     }

@@ -6,7 +6,6 @@ struct RequestCard: View {
     @Environment(\.p) private var p
     @Environment(\.dynamicTypeSize) private var type
     @State private var whole = false
-    @State private var more = false
     @State private var busy = false
     private var store: Store { .shared }
     private func answer(_ r: [String: Any]) {
@@ -37,7 +36,8 @@ struct RequestCard: View {
     /// Two answers side by side; at accessibility text sizes under each other, so neither is cut off.
     private func pair(@ViewBuilder _ c: () -> some View) -> some View { (type.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))) { c() } }
 
-    @ViewBuilder private var permission: some View {
+    private var permission: some View { Halves(on: !compact) { asked } answers: { if !compact { choices } } }
+    @ViewBuilder private var asked: some View {
         let d = c.diff, lines = d.lines.list
         VStack(alignment: .leading, spacing: 4) {
             if let w = c.waiting.string { Text(w).font(.ui(13)).foregroundStyle(p.fg3) }
@@ -57,15 +57,11 @@ struct RequestCard: View {
                 }.buttonStyle(.plain).accessibilityLabel("Show all of \(d.path.str)")
                 if d.cut.bool { Text("The rest of this diff is too long to show here.").font(.ui(14.5)).foregroundStyle(p.warn) }
             } else if let t = c.command.string ?? c.body.string {
-                ScrollView { Text(t).font(.code(14)).foregroundStyle(p.fg).textSelection(.enabled).padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 190).fixedSize(horizontal: false, vertical: true).scrollBounceBehavior(.basedOnSize)
-                    // There's more of what's being allowed: said, so none of it is allowed unseen.
-                    .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.containerSize.height < $0.contentSize.height - 4 } action: { _, m in more = m }
-                    .overlay(alignment: .bottom) { if more { LinearGradient(colors: [p.well.opacity(0), p.well], startPoint: .top, endPoint: .bottom).frame(height: 52).overlay(alignment: .bottom) { Image(systemName: "chevron.compact.down").font(.system(size: 18, weight: .semibold)).foregroundStyle(p.fg2).padding(.bottom, 5) }.allowsHitTesting(false) } }
+                Upto(190, over: p.well) { Text(t).font(.code(14)).foregroundStyle(p.fg).textSelection(.enabled).padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading) }
                     .background(p.well, in: .rect(cornerRadius: 13, style: .continuous))
             }
             ForEach(Array(c.lines.strings.enumerated()), id: \.offset) { _, l in Text(ticked(l)).font(.ui(14.5)).foregroundStyle(p.fg2) }
             if let n = c.note.string { Text(n).font(.ui(13.5)).foregroundStyle(p.fg3) }
-            choices
         }
     }
     @ViewBuilder private var choices: some View {
@@ -82,34 +78,73 @@ struct RequestCard: View {
         Button { answer(["choice": o.id.str]) } label: { Text(ticked(lines > 1 ? o.full.string ?? o.label.str : o.label.str, 14.5)) }.buttonStyle(Press(kind: o.id.str == "no" ? .danger : .quiet, height: 46, lines: lines)).accessibilityLabel(o.full.str)
     }
 
-    @ViewBuilder private var question: some View {
-        head(c.title.str)
-        if !compact {
-            if !c.options.list.isEmpty {
-                ScrollView { VStack(spacing: 6) { ForEach(Array(c.options.list.enumerated()), id: \.offset) { _, o in
+    private var question: some View {
+        Halves(on: !compact) {
+            head(c.title.str)
+            if !compact, !c.options.list.isEmpty {
+                Upto(330) { VStack(spacing: 6) { ForEach(Array(c.options.list.enumerated()), id: \.offset) { _, o in
                     let on = picked.contains(o.label.str)
                     Button { store.act("pickAnswer", ["id": session, "it": c.id.str, "label": o.label.str]) } label: {
                         HStack(spacing: 12) { VStack(alignment: .leading, spacing: 2) { Text(o.label.str).font(.ui(16, .medium)).foregroundStyle(p.fg); if let d = o.detail.string, !d.isEmpty { Text(d).font(.ui(14)).foregroundStyle(p.fg3) } }.multilineTextAlignment(.leading); Spacer(minLength: 0)
                             if c.multi.bool || on { Image(systemName: on ? "checkmark" : "circle").font(.system(size: 14, weight: on ? .bold : .regular)).foregroundStyle(on ? p.fg : p.fg4) } }
                         .padding(.horizontal, 14).padding(.vertical, 10).background(on ? p.fill : p.well, in: .rect(cornerRadius: 14, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(on ? p.fg3 : .clear, lineWidth: 1) }.contentShape(.rect)
                     }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
-                } } }.frame(maxHeight: 330).fixedSize(horizontal: false, vertical: true).scrollBounceBehavior(.basedOnSize).sensoryFeedback(.selection, trigger: picked)
+                } } }.sensoryFeedback(.selection, trigger: picked)
             }
-            HStack(spacing: 8) { Button("Skip") { answer([:]) }.buttonStyle(Press(kind: .quiet, height: 46)); if !picked.isEmpty { Button("Answer") { busy = true; Task { if await store.run("submit", ["id": session, "ask": c.id.str]).how.str != "sent" { busy = false } } }.buttonStyle(Press(kind: .ink, height: 46)) } }
+        } answers: {
+            if !compact { HStack(spacing: 8) { Button("Skip") { answer([:]) }.buttonStyle(Press(kind: .quiet, height: 46)); if !picked.isEmpty { Button("Answer") { busy = true; Task { if await store.run("submit", ["id": session, "ask": c.id.str]).how.str != "sent" { busy = false } } }.buttonStyle(Press(kind: .ink, height: 46)) } } }
         }
     }
 
-    @ViewBuilder private var plan: some View {
+    private var plan: some View { Halves(on: !compact) {
         Button { whole = true } label: { VStack(alignment: .leading, spacing: 6) { head(c.plan.string ?? c.title.str, sub: c.sub.str); if !compact { Prose(md: J(Array(c.md.list.prefix(2)).map { $0.v ?? NSNull() }), size: 15).equatable().frame(maxHeight: 84, alignment: .top).clipped().allowsHitTesting(false) } }.contentShape(.rect) }.buttonStyle(.plain)
+    } answers: {
         if !compact { VStack(spacing: 8) { Button("Read the plan") { whole = true }.buttonStyle(Press(kind: .ink)); pair { Button("Keep planning") { answer(["approved": false]) }.buttonStyle(Press(kind: .quiet, height: 46)); Button("Approve") { answer(["approved": true, "mode": "acceptEdits"]) }.buttonStyle(Press(kind: .quiet, height: 46)) } } }
-    }
+    } }
 
-    @ViewBuilder private var confirm: some View {
+    private var confirm: some View { Halves(on: !compact) {
         head(c.title.str)
         if !compact {
             VStack(spacing: 7) { ForEach(Array(c.facts.list.enumerated()), id: \.offset) { _, f in HStack(alignment: .firstTextBaseline) { Text(f[0].str).foregroundStyle(p.fg3); Spacer(minLength: 16); Text(f[1].str).foregroundStyle(p.fg).multilineTextAlignment(.trailing).textSelection(.enabled) }.font(.ui(15)) } }
             if !c.commands.strings.isEmpty { Text(c.commands.strings.joined(separator: "\n")).font(.code(13)).foregroundStyle(p.fg2).padding(12).frame(maxWidth: .infinity, alignment: .leading).background(p.well, in: .rect(cornerRadius: 13, style: .continuous)) }
+        }
+    } answers: {
+        if !compact {
             VStack(spacing: 8) { Button(c.yes.string ?? "Yes") { answer(["choice": "yes"]) }.buttonStyle(Press(kind: .ink, height: 50)); pair { Button(c.no.string ?? "No") { answer(["choice": "no"]) }.buttonStyle(Press(kind: .quiet, height: 46)); if let o = c.other.string { Button(o) { answer(["choice": "other"]) }.buttonStyle(Press(kind: .quiet, height: 46)) } } }
+        }
+    } }
+}
+
+/// What's asked, and its answers under it; beside it with the phone on its side, where one over the other doesn't fit.
+private struct Halves<Asked: View, Answers: View>: View {
+    var on = true
+    @ViewBuilder var asked: Asked
+    @ViewBuilder var answers: Answers
+    @Environment(\.p) private var p
+    @Environment(\.verticalSizeClass) private var height
+    var body: some View {
+        if on, height == .compact {
+            HStack(alignment: .top, spacing: 18) {
+                Upto(200, over: p.card) { VStack(alignment: .leading, spacing: 13) { asked }.frame(maxWidth: .infinity, alignment: .leading) }.environment(\.verticalSizeClass, .regular).environment(\.whole, true)
+                VStack(spacing: 8) { answers }.frame(width: 290)
+            }
+        } else { VStack(alignment: .leading, spacing: 13) { asked; answers } }
+    }
+}
+extension EnvironmentValues { @Entry fileprivate var whole = false }
+/// As tall as what's in it, up to a height it scrolls from. There's more of what's being allowed: said, so none of it is allowed unseen.
+private struct Upto<C: View>: View {
+    var most: CGFloat; var over: Color?; @ViewBuilder var content: C
+    @Environment(\.p) private var p
+    @Environment(\.whole) private var whole
+    @State private var more = false
+    init(_ most: CGFloat, over: Color? = nil, @ViewBuilder content: () -> C) { self.most = most; self.over = over; self.content = content() }
+    var body: some View {
+        // In one that scrolls already, it's that one's to do.
+        if whole { content } else {
+            ScrollView { content }.frame(maxHeight: most).fixedSize(horizontal: false, vertical: true).scrollBounceBehavior(.basedOnSize)
+                .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.containerSize.height < $0.contentSize.height - 4 } action: { _, m in more = m }
+                .overlay(alignment: .bottom) { if more, let over { LinearGradient(colors: [over.opacity(0), over], startPoint: .top, endPoint: .bottom).frame(height: 52).overlay(alignment: .bottom) { Image(systemName: "chevron.compact.down").font(.system(size: 18, weight: .semibold)).foregroundStyle(p.fg2).padding(.bottom, 5) }.allowsHitTesting(false) } }
         }
     }
 }
@@ -148,16 +183,17 @@ struct WholeSheet: View {
 private struct SecretFields: View {
     var c: J; var compact: Bool; var done: (String?) -> Void
     @Environment(\.p) private var p
+    @Environment(\.tight) private var tight
     @State private var value = ""
     @State private var shown = false
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) { (Text("Provide ").font(.ui(17, .semibold)) + Text(c.title.str).font(.code(15, .medium)) + Text("?").font(.ui(17, .semibold))).foregroundStyle(p.fg); Text(c.sub.str).font(.ui(14)).foregroundStyle(p.fg3) }
-        Text(c.text.str).font(.ui(15)).foregroundStyle(p.fg2)
+        VStack(alignment: .leading, spacing: 3) { (Text("Provide ").font(.ui(17, .semibold)) + Text(c.title.str).font(.code(15, .medium)) + Text("?").font(.ui(17, .semibold))).foregroundStyle(p.fg); if !tight { Text(c.sub.str).font(.ui(14)).foregroundStyle(p.fg3) } }
+        if !tight { Text(c.text.str).font(.ui(15)).foregroundStyle(p.fg2) }
         HStack(spacing: 4) {
             Group { if shown { TextField("Value", text: $value) } else { SecureField("Value", text: $value) } }.font(.code(15)).textInputAutocapitalization(.never).autocorrectionDisabled().tint(p.accent).padding(.leading, 16)
             Button { shown.toggle() } label: { Image(systemName: shown ? "eye.slash" : "eye").foregroundStyle(p.fg3).frame(width: 44, height: 46) }.buttonStyle(.plain).accessibilityLabel(shown ? "Hide the value" : "Show the value")
         }.background(p.fill, in: .capsule)
-        if !value.isEmpty, value.count < 8 { Text("At least 8 characters").font(.ui(13.5)).foregroundStyle(p.fg3) }
+        if !tight, !value.isEmpty, value.count < 8 { Text("At least 8 characters").font(.ui(13.5)).foregroundStyle(p.fg3) }
         HStack(spacing: 8) { Button("Decline") { value = ""; done(nil) }.buttonStyle(Press(kind: .quiet, height: 46)); Button("Provide") { let v = value; value = ""; done(v) }.buttonStyle(Press(kind: .ink, height: 46)).disabled(value.count < 8) }
     }
 }
@@ -166,6 +202,8 @@ private struct SecretFields: View {
 private struct SignInFields: View {
     var session: String; var c: J
     @Environment(\.p) private var p
+    @Environment(\.tight) private var tight
+    @Environment(\.verticalSizeClass) private var height
     @State private var value = ""
     private func send(_ a: String, _ more: [String: Any] = [:]) { Store.shared.act("signin", ["id": session, "it": c.id.str, "do": more.merging(["action": a]) { x, _ in x }]) }
     private func open() { if let u = c.url.string { Store.shared.act("open", ["url": u]) } }
@@ -184,7 +222,7 @@ private struct SignInFields: View {
         if step == "ask", let w = c.warning.string { Text(w).font(.ui(14.5)).foregroundStyle(p.warn) }
         if let e = c.error.string { Text(e).font(.ui(14.5)).foregroundStyle(p.danger).textSelection(.enabled) }
         if step == "list" {
-            VStack(spacing: 6) { ForEach(c.rows.list, id: \.target.str) { r in let isIn = r.state.str == "in"; Button { send("pick", ["target": r.target.str]) } label: { HStack { Text(r.name.str).font(.ui(16, .medium)).foregroundStyle(p.fg); Spacer(); Text(isIn ? r.who.string ?? "Signed in" : "Sign in").font(.ui(14)).foregroundStyle(isIn ? p.fg3 : p.accentText) }.padding(.horizontal, 14).frame(height: 46).background(p.well, in: .rect(cornerRadius: 14, style: .continuous)) }.buttonStyle(.plain).disabled(isIn) } }
+            Upto(height == .compact ? 124 : 380, over: p.card) { VStack(spacing: 6) { ForEach(c.rows.list, id: \.target.str) { r in let isIn = r.state.str == "in"; Button { send("pick", ["target": r.target.str]) } label: { HStack { Text(r.name.str).font(.ui(16, .medium)).foregroundStyle(p.fg); Spacer(); Text(isIn ? r.who.string ?? "Signed in" : "Sign in").font(.ui(14)).foregroundStyle(isIn ? p.fg3 : p.accentText) }.padding(.horizontal, 14).frame(height: 46).background(p.well, in: .rect(cornerRadius: 14, style: .continuous)) }.buttonStyle(.plain).disabled(isIn) } } }
             later
         } else if c.ended.bool {
             if step == "typed", let t = c.term.string { Text(t).font(.code(12)).foregroundStyle(p.fg2).lineLimit(8) }
@@ -201,12 +239,12 @@ private struct SignInFields: View {
                 }
             case "paste", "token":
                 Group { if step == "token" { SecureField("Token", text: $value) } else { TextField("Paste the code from the page", text: $value) } }.font(.code(15)).textInputAutocapitalization(.never).autocorrectionDisabled().tint(p.accent).padding(.horizontal, 16).frame(height: 46).background(p.fill, in: .capsule)
-                VStack(spacing: 8) { ink(step == "token" ? "Sign in" : "Continue") { let v = value.trimmingCharacters(in: .whitespacesAndNewlines); value = ""; send("submit", ["value": v]) }.disabled(value.isEmpty || c.busy.bool)
+                (tight ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 8))) { ink(step == "token" ? "Sign in" : "Continue") { let v = value.trimmingCharacters(in: .whitespacesAndNewlines); value = ""; send("submit", ["value": v]) }.disabled(value.isEmpty || c.busy.bool)
                     HStack(spacing: 8) { later; if step == "paste" { quiet("Open page", open) } else if let u = c.tokenUrl.string { quiet("New token") { Store.shared.act("open", ["url": u]) } }; if step == "token", c.back.bool { quiet("Back") { send("back") } } } }
             case "typed":
-                ScrollView { Text(c.term.str).font(.code(12)).foregroundStyle(p.fg2).frame(maxWidth: .infinity, alignment: .leading).padding(12) }.defaultScrollAnchor(.bottom).frame(maxHeight: 170).background(p.well, in: .rect(cornerRadius: 13, style: .continuous))
+                ScrollView { Text(c.term.str).font(.code(12)).foregroundStyle(p.fg2).frame(maxWidth: .infinity, alignment: .leading).padding(12) }.defaultScrollAnchor(.bottom).frame(maxHeight: height == .compact ? 56 : 170).background(p.well, in: .rect(cornerRadius: 13, style: .continuous))
                 HStack(spacing: 8) { TextField("Type, then return", text: $value).font(.code(15)).textInputAutocapitalization(.never).autocorrectionDisabled().tint(p.accent).padding(.horizontal, 16).frame(height: 46).background(p.fill, in: .capsule).onSubmit { send("keys", ["value": value + "\r"]); value = "" }; Button("↑") { send("keys", ["value": "\u{1b}[A"]) }.buttonStyle(Press(kind: .quiet, height: 46, wide: false)); Button("↓") { send("keys", ["value": "\u{1b}[B"]) }.buttonStyle(Press(kind: .quiet, height: 46, wide: false)) }
-                later
+                if !tight { later }
             case "command":
                 Text(c.command.str).font(.code(13.5)).foregroundStyle(p.fg).padding(12).frame(maxWidth: .infinity, alignment: .leading).background(p.well, in: .rect(cornerRadius: 13, style: .continuous))
                 if c.ran.bool { VStack(spacing: 8) { ink("Done") { send("done") }; HStack(spacing: 8) { later; if c.canSave.bool { quiet("Done, and remember") { send("done", ["save": true]) } } } } }
