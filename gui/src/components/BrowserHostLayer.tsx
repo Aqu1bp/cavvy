@@ -16,15 +16,13 @@ export const AGENT_SIZE = { width: 1280, height: 800 };
 
 /** The sizes tabs no pane shows are streamed at instead, to a phone. */
 const [streamed, setStreamed] = createSignal<Record<string, typeof AGENT_SIZE | undefined>>({});
-/** Chromium draws a webview no larger than this much of the window: asked for more, its picture is cut short. */
-const DRAWN = 1.3;
 
 export function BrowserHostLayer() {
     onMount(() => {
         const off = electron!.onBrowser((e) => {
             if (e.type === "create") setHostedTabs((tabs) => [...tabs, { key: e.key, partition: e.partition }]);
             else if (e.type === "ready") setHostedTargets((ids) => ({ ...ids, [e.key]: e.targetId }));
-            else if (e.type === "size") hostedTabs().some((t) => t.key === e.key) && setStreamed((s) => ({ ...s, [e.key]: e.size && { ...e.size } }));
+            else if (e.type === "size") setStreamed((s) => ({ ...s, [e.key]: e.size }));
             else if (e.type === "sleep") {
                 // Asleep (the app froze it: nobody sees it or has used it a while): hidden, so Chromium stops drawing it.
                 const view = document.querySelector<HTMLElement>(`webview[data-key="${e.key}"]`);
@@ -41,10 +39,6 @@ export function BrowserHostLayer() {
             }
         });
         onCleanup(off);
-        // What it can draw of a streamed page goes by the window's size.
-        const again = () => setStreamed((s) => (Object.values(s).some(Boolean) ? { ...s } : s));
-        addEventListener("resize", again);
-        onCleanup(() => removeEventListener("resize", again));
         // The agent's clicks in a page don't take the keyboard from where the person is typing (lib/page-focus.ts).
         onCleanup(keepFocus(electron!));
     });
@@ -64,7 +58,6 @@ export function BrowserHostLayer() {
 function HostedWebview(p: { tab: HostedTab }) {
     let wrap!: HTMLDivElement;
     let reported = "";
-    let heard: typeof AGENT_SIZE | undefined;
     /** How the pane last showed it: "" (it didn't), "fill", or "fit" and the size it was given. */
     let placedAs = "";
     /** Each time the page is kept out of sight for a new size: only the latest shows it again. */
@@ -84,11 +77,10 @@ function HostedWebview(p: { tab: HostedTab }) {
             const targetId = hostedTargets()[p.tab.key];
             const shown = s && targetId && s.targetId === targetId ? s : undefined;
             const box = shown?.box;
-            const away = streamed()[p.tab.key];
             // In the pane the page is the box's size (or the one it's keeping for now: lib/page-size.ts), drawn in
             // as much of the box as shows, or a device's picked in the pane's menu, scaled to fit (`fit`); watched in
             // the floating view (scaled), or not shown, it's the agent's.
-            const size = box ? (shown.page ?? (shown.fit ? AGENT_SIZE : { width: box.width, height: box.height })) : away ? { width: Math.min(away.width, Math.floor(innerWidth * DRAWN)), height: Math.min(away.height, Math.floor(innerHeight * DRAWN)) } : AGENT_SIZE;
+            const size = box ? (shown.page ?? (shown.fit ? AGENT_SIZE : { width: box.width, height: box.height })) : (streamed()[p.tab.key] ?? AGENT_SIZE);
             const scale = box && shown.fit ? Math.min(box.width / size.width, box.height / size.height) : 1;
             wrap.classList.toggle("shown", box !== undefined);
             // Watched in the floating view (the pane's device size is scaled too, and used: it isn't this).
@@ -115,10 +107,8 @@ function HostedWebview(p: { tab: HostedTab }) {
                 view.style.opacity = "";
             }
             placedAs = as;
-            // One asked for is said to be so even when nothing changed: the app waits for it.
-            if (key !== reported || away !== heard) {
+            if (key !== reported) {
                 reported = key;
-                heard = away;
                 electron!.browserSized(p.tab.key, { ...size, scale: window.devicePixelRatio || 1 });
             }
         });

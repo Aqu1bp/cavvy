@@ -293,6 +293,7 @@ function createWindow() {
         },
     });
     host.watch(win.webContents);
+    win.on("resize", () => host.windowSized());
     // Whether the window can be seen and has the focus, for the page's looping motion (gui/src/lib/loops.ts): macOS
     // keeps drawing a minimized window, and a window behind a locked screen, still "visible" and focused.
     {

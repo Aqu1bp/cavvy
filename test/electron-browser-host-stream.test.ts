@@ -115,8 +115,11 @@ test("it takes the size it's streamed at while the window doesn't show it, and t
     const page = new Page();
     const asked: unknown[] = [];
     let lays = true;
+    let content = [1200, 900];
     const win = {
+        getContentSize: () => content,
         webContents: {
+            getZoomFactor: () => 1.5,
             isDestroyed: () => false,
             send: (_channel: string, msg: { type: string; key: string; partition: string; size?: { width: number; height: number } }) => {
                 if (msg.type === "size") {
@@ -155,4 +158,17 @@ test("it takes the size it's streamed at while the window doesn't show it, and t
     await size({ width: 402, height: 664 });
     expect(heard).toEqual(["answered"]);
     expect(performance.now() - from).toBeLessThan(200);
+
+    // No larger than the window can draw, and by its size as that changes.
+    lays = true;
+    host.shown([]);
+    asked.length = 0;
+    await size({ width: 1100, height: 2000 });
+    expect(asked).toEqual([{ width: 1040, height: 780 }]);
+    content = [900, 900];
+    host.windowSized();
+    expect(asked[1]).toEqual({ width: 780, height: 780 });
+    await size({});
+    host.windowSized();
+    expect(asked.slice(2)).toEqual([undefined]);
 });

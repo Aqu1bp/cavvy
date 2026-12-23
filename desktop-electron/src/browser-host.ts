@@ -58,6 +58,8 @@ const underCss = (dark: boolean) =>
 const CANVAS_WORLD = 1001;
 /** The most a stream waits for its page's canvas (`under`). */
 const UNDER_WAIT_MS = 500;
+/** Chromium draws a webview no larger than this much of the window: asked for more, its picture is cut short. */
+const DRAWN = 1.3;
 /** The most a page's new size is waited for (Cavvy.setSize). */
 const SIZE_WAIT_MS = 500;
 /** The most `painted` waits for a page to draw at a new size. */
@@ -109,6 +111,8 @@ interface Tab {
     /** The size the GUI last laid it out at (`sized`), and what waits for the next. */
     size?: string;
     resized?: () => void;
+    /** The size it's to be streamed at (Cavvy.setSize). */
+    asked?: { width: number; height: number };
     /** The colour of its page's canvas (CANVAS_JS), once read. */
     canvas?: string;
     /** Its page goes out as pictures (Page.startScreencast), to a phone. */
@@ -578,8 +582,24 @@ export class BrowserHost {
         tab.resized?.();
     }
 
+    /** As much of a size as the window can draw, in the GUI's own points. */
+    private drawn(size: { width: number; height: number }) {
+        const win = this.window();
+        if (!win) return size;
+        const zoom = win.webContents.getZoomFactor();
+        const [width, height] = win.getContentSize().map((n) => Math.floor((n / zoom) * DRAWN)) as [number, number];
+        return { width: Math.min(size.width, width), height: Math.min(size.height, height) };
+    }
+
+    /** The window was resized: what it can draw of a streamed page goes by its size. */
+    windowSized() {
+        for (const tab of this.tabsByKey.values()) if (tab.asked) this.toGui({ type: "size", key: tab.key, size: this.drawn(tab.asked) });
+    }
+
     /** Asks the GUI for this size while it doesn't show the tab (undefined: the agent's), and waits until it has it. */
-    private async setSize(tab: Tab, size?: { width: number; height: number }) {
+    private async setSize(tab: Tab, asked?: { width: number; height: number }) {
+        tab.asked = asked;
+        const size = asked && this.drawn(asked);
         this.toGui({ type: "size", key: tab.key, size });
         if (!size || this.onScreen.has(tab.key) || tab.size === `${size.width}x${size.height}`) return;
         await new Promise<void>((r) => {
