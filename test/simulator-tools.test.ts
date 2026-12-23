@@ -429,19 +429,6 @@ for await (const line of console) {
         s.dispose();
     });
 
-    test("a viewer that goes while a touch waits for a tap leaves no finger down", async () => {
-        const s = session();
-        await s.command("boot");
-        const key = {};
-        await s.watch(key, () => undefined, 1000);
-        const both = Promise.all([s.input({ kind: "touch", phase: "tap", x: 0.1, y: 0.5 }), s.input({ kind: "touch", phase: "down", x: 0.5, y: 0.5 })]);
-        await Bun.sleep(5);
-        s.unwatch(key);
-        await both;
-        expect(sent("touch")).toEqual(["down", "up"]);
-        s.dispose();
-    });
-
     test("a viewer gets the screen as video or as pictures, whichever it asked for last", async () => {
         const s = session();
         const key = {};

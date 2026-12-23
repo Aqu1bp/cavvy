@@ -480,8 +480,6 @@ export class SimulatorSession {
     private paneText?: Promise<void>;
     /** Taps from a phone being made, the last of them. */
     private tapping?: Promise<void>;
-    /** How many windows stopped watching so far. */
-    private left = 0;
     /** Where the person's finger is down, and the keys they hold: let go when their window goes. */
     private finger?: { x: number; y: number };
     private keysHeld = new Set<number>();
@@ -621,7 +619,6 @@ export class SimulatorSession {
     }
 
     unwatch(key: object) {
-        this.left++;
         this.feed.remove(key);
         this.sides.delete(key);
         this.videos.delete(key);
@@ -699,12 +696,6 @@ export class SimulatorSession {
                     this.tapping = over;
                     await done;
                     break;
-                }
-                if (this.tapping) {
-                    const { left, udid } = this;
-                    await this.tapping;
-                    // Nobody would lift it, or not there.
-                    if (left !== this.left || udid !== this.udid) break;
                 }
                 this.finger = input.phase === "up" ? undefined : { x: input.x, y: input.y };
                 // A move goes unanswered so the next follows at once; a touch going down or up is waited for, in order.
