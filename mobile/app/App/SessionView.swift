@@ -241,14 +241,22 @@ struct Conversation: View {
         .environment(\.found, find.on.bool ? .init(text: find.text.str.trimmingCharacters(in: .whitespaces), row: find.at.row.str, down: find.at.down.double ?? 0) : nil)
         .environment(\.session, t.id)
         .environment(\.reading, { opening += 1; Task { try? await Task.sleep(for: .seconds(0.45)); opening -= 1; if opening == 0 { low = near } } })
-        .environment(\.openURL, OpenURLAction { u in
-            if u.scheme == "cavvy-file", let q = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems { nav.go(.file(t.id, q.first { $0.name == "p" }?.value ?? "", q.first { $0.name == "l" }?.value.flatMap(Int.init))) }
+        .modifier(Links(session: t.id))
+    }
+    /// Reads its own view, so a word streamed into one turn redraws that turn alone.
+    private struct Turn: View { var live: Live; var session: String; var last: Bool; var body: some View { if live.v.exists, !live.v.gone.bool { TurnView(session: session, v: live.v, last: last) } } }
+}
+/// What a link in the model's words opens: a file in its session, anything else as the app opens it.
+struct Links: ViewModifier {
+    var session: String
+    @Environment(\.nav) private var nav
+    func body(content: Content) -> some View {
+        content.environment(\.openURL, OpenURLAction { u in
+            if u.scheme == "cavvy-file", let q = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems { nav.go(.file(session, q.first { $0.name == "p" }?.value ?? "", q.first { $0.name == "l" }?.value.flatMap(Int.init))) }
             else { Store.shared.act("open", ["url": u.absoluteString]) }
             return .handled
         })
     }
-    /// Reads its own view, so a word streamed into one turn redraws that turn alone.
-    private struct Turn: View { var live: Live; var session: String; var last: Bool; var body: some View { if live.v.exists, !live.v.gone.bool { TurnView(session: session, v: live.v, last: last) } } }
 }
 /// While a reply is followed at its end, what it grows by comes up from under the box in one soft move rather than a line
 /// at a time: the room it's given goes after its own height, and the end is held at the room's.

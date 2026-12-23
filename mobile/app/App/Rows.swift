@@ -124,7 +124,7 @@ struct RowView: View, Equatable {
     private func open(_ ids: [String]? = nil) { let ids = ids ?? [r.id.str] + r.also.strings; if inSheet { nav.go(.step(session, ids)) } else { store.sheet("step", ["session": session, "ids": ids]) } }
     /// The work a line stands for: its steps, or the one there is. One already unfolded here folds.
     private func work() {
-        if r.open.bool { return toggle() }
+        if r.open.bool || r.here.bool { return toggle() }
         if !r.step.strings.isEmpty { return open(r.step.strings) }
         var at: [String: Any] = whose.isEmpty ? ["turn": turn] : ["agent": whose]
         if r.k.str == "run" { at["run"] = r.id.str }

@@ -193,8 +193,12 @@ view<{ id: string }>("work", (p) => {
 view<{ id: string; agent: string }>("agent", (p) => {
     let asked = false;
     const run = createMemo(() => handleFor(p.id)?.view.agents.find((x) => x.id === p.agent));
-    const busy = createMemo(() => run()?.status === "running" || run()?.status === "waiting");
-    const last = createMemo(() => (busy() ? run()?.blocks?.findLast((b) => b.t === "text")?.id : undefined));
+    const busy = createMemo(() => run()?.status === "running");
+    // Being written while nothing has come after it: once a step has, all of it is shown.
+    const last = createMemo(() => {
+        const end = busy() ? run()?.blocks?.at(-1) : undefined;
+        return end?.t === "text" ? end.id : undefined;
+    });
     const paced = pace((id) => run()?.blocks?.find((b): b is TextBlock => b.id === id && b.t === "text")?.text ?? "", (id) => last() === id);
     return () => {
         const h = handleFor(p.id);

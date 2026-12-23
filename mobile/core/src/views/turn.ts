@@ -2,13 +2,13 @@
 // the same functions. Each turn is a view of its own, so a word streamed into the last one sends that turn alone.
 
 import { createComputed, createMemo, on } from "solid-js";
-import type { Block, NoticeBlock, TextBlock, ToolBlock, Turn, TurnPlace } from "@shared/protocol";
-import { groupBlocks, type Item } from "../../../../gui/src/components/blocks/Activity";
+import type { Block, TextBlock, ToolBlock, Turn, TurnPlace } from "@shared/protocol";
+import type { Item } from "../../../../gui/src/components/blocks/Activity";
 import { changesOf, END_TEXT, FILES_SHOWN, reviewable, stoppedText } from "../../../../gui/src/components/TurnView";
 import { formatSize } from "../../../../gui/src/lib/attachments";
 import { basename, plural, promptTime, shortPrompt } from "../../../../gui/src/lib/format";
 import { heldTurns, liveLine, stepOf, workedLabel, workSegments } from "../../../../gui/src/lib/live-line";
-import { hasErrorCard, leadingNotices, onlyLimit, quietBlocks, quietWake, shownBlocks } from "../../../../gui/src/lib/notices";
+import { hasErrorCard, leadingNotices, onlyLimit, quietWake } from "../../../../gui/src/lib/notices";
 import { linesLabel, splitComments } from "../../../../gui/src/lib/review-comments";
 import { placeName, placesTotal, placeSub } from "../../../../gui/src/lib/turn-places";
 import { forkAnchor } from "../../../../gui/src/lib/fork";
@@ -16,7 +16,7 @@ import { handleFor, loadTurn } from "../../../../gui/src/state/app";
 import { prefs } from "../../../../gui/src/state/prefs";
 import { isOpen, setOpen } from "../folds";
 import { pace } from "../pace";
-import { itemRows, peerRow, runRows, type Row, type Where } from "../rows";
+import { here, itemRows, peerRow, runRows, turnItems, type Row, type Where } from "../rows";
 import { homeIn } from "../paths";
 import { asides } from "../composer";
 import { view } from "../view";
@@ -100,13 +100,10 @@ view<{ session: string; turn: string }>("turn", (p) => {
     const held = createMemo(() => Boolean(h() && heldTurns(h()!.view.turns).has(p.turn)));
     const running = () => turn()?.status === "running";
     const foldable = createMemo(() => Boolean(turn()) && !running() && !held());
-    const quiet = createMemo(() => quietWake(turn()?.prompt));
     const items = createMemo((): Item[] => {
         const t = turn();
         if (!t) return [];
-        const rows = groupBlocks(quietBlocks(shownBlocks(t.blocks), quiet(), last()));
-        const woken: NoticeBlock | undefined = quiet() ? { t: "notice", id: "prompt", level: "info", text: t.prompt!.text, wake: true } : undefined;
-        return woken && rows.length ? [{ kind: "block", block: woken }, ...rows] : rows;
+        return turnItems(t, last());
     });
     const segs = createMemo(() => workSegments(items()));
     const live = createMemo(() => running() && last() && state().busy);
@@ -159,7 +156,7 @@ view<{ session: string; turn: string }>("turn", (p) => {
         const lead = work ? leadingNotices(all) : 0;
         const end = all.findLastIndex((s) => s.kind === "work") + 1;
         for (let i = 0; i < lead; i++) put(all[i]!, 0);
-        if (over && work) rows.push({ k: "worked", id: key, label: workedLabel(t.startedAt, t.endedAt) ?? "Work log", open: open || undefined });
+        if (over && work) rows.push({ k: "worked", id: key, label: workedLabel(t.startedAt, t.endedAt) ?? "Work log", open: open || undefined, here: here(session, key) });
         // The work first, then what isn't (a plan's card, a notice): where it stands with the work folded too.
         const inside = (i: number) => over && work && i < end && (all[i]!.kind === "work" || (all[i] as { interim?: boolean }).interim);
         if (over && work && open) for (let i = lead; i < end; i++) if (inside(i)) put(all[i]!, 1);

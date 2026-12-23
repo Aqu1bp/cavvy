@@ -2,12 +2,11 @@
 // and its output, an edit, a thought).
 
 import { createMemo } from "solid-js";
-import type { Block } from "@shared/protocol";
+import type { Block, Turn } from "@shared/protocol";
 import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
 import { workedLabel, workSegments } from "../../../../gui/src/lib/live-line";
-import { quietBlocks, quietWake, shownBlocks } from "../../../../gui/src/lib/notices";
 import { handleFor, loadTurn } from "../../../../gui/src/state/app";
-import { itemRows, opened, runRows, workRows, type Where } from "../rows";
+import { itemRows, opened, runRows, turnItems, workRows, type Where } from "../rows";
 import { view } from "../view";
 
 function where(session: string, blocks: readonly Block[]): Where | undefined {
@@ -24,25 +23,35 @@ view<{ session: string; ids: string[] }>("step", ({ session, ids }) => {
         const v = handleFor(session)?.view;
         const all = v ? [...v.turns.map((t) => t.blocks), ...v.agents.map((a) => a.blocks ?? [])] : [];
         const list = all.find((l) => l.some((b) => b.id === ids[0]));
-        return list ? list.filter((b) => ids.includes(b.id)) : had;
+        return list ? ids.flatMap((id) => list.find((b) => b.id === id) ?? []) : had;
     }, []);
+    // A turn long past comes with what its steps show left out: asked for, and waited for.
+    const folded = createMemo(() => {
+        const t = handleFor(session)?.view.turns.find((t) => t.folded && t.blocks.some((b) => b.id === ids[0]));
+        if (t) queueMicrotask(() => void loadTurn(handleFor(session), t.id));
+        return Boolean(t);
+    });
     return () => {
         const [first, ...also] = blocks();
         const w = where(session, blocks());
-        return (w && first && opened(w, first, also)) ?? null;
+        const row = w && first && opened(w, first, also);
+        return row ? (folded() ? { ...row, parts: [], loading: true } : row) : null;
     };
 });
 
 /** A turn's whole work, or one run of it (`run`, its row's id); a sub-agent's run, by `agent`. */
 view<{ session: string; turn?: string; agent?: string; run?: string }>("worked", ({ session, turn: id, agent, run }) => {
-    const turn = createMemo(() => handleFor(session)?.view.turns.find((t) => t.id === id));
+    const turn = createMemo<Turn | undefined>((had) => handleFor(session)?.view.turns.find((t) => t.id === id) ?? had);
     const blocks = createMemo<Block[]>((had) => {
         const v = handleFor(session)?.view;
         const t = turn();
         if (t?.folded) queueMicrotask(() => void loadTurn(handleFor(session), t.id));
-        return (agent ? v?.agents.find((a) => a.id === agent)?.blocks : t && quietBlocks(shownBlocks(t.blocks), quietWake(t.prompt), t.id === v?.turns.at(-1)?.id)) ?? had;
+        return (agent ? v?.agents.find((a) => a.id === agent)?.blocks : t?.blocks) ?? had;
     }, []);
-    const segs = createMemo(() => workSegments(groupBlocks(blocks())));
+    const segs = createMemo(() => {
+        const t = turn();
+        return workSegments(agent || !t ? groupBlocks(blocks()) : turnItems(t, t.id === handleFor(session)?.view.turns.at(-1)?.id));
+    });
     return () => {
         const w = where(session, blocks());
         if (!w) return null;

@@ -207,13 +207,14 @@ private final class Stage: @unchecked Sendable {
         let jobs = now.map { s in s.dirty = false; return (s, s.kind, s.dark, s.size) }
         lock.unlock()
         if jobs.isEmpty { rest(); return }
-        for (s, kind, dark, size) in jobs { autoreleasepool { draw(s, kind, dark, size, w) } }
+        for (s, kind, dark, size) in jobs { autoreleasepool { if !draw(s, kind, dark, size, w) { lock.lock(); s.dirty = true; lock.unlock() } } }
     }
-    private func draw(_ s: Spot, _ kind: SceneKind, _ dark: Bool, _ size: CGSize, _ work: Float) {
+    /// Whether it was: with no picture to draw into, it is again.
+    private func draw(_ s: Spot, _ kind: SceneKind, _ dark: Bool, _ size: CGSize, _ work: Float) -> Bool {
         if s.layer.drawableSize != size { s.layer.drawableSize = size }
-        guard let pipeline, let drawable = s.layer.nextDrawable(), let buf = queue?.makeCommandBuffer() else { return }
+        guard let pipeline, let drawable = s.layer.nextDrawable(), let buf = queue?.makeCommandBuffer() else { return false }
         let pass = MTLRenderPassDescriptor(); pass.colorAttachments[0].texture = drawable.texture; pass.colorAttachments[0].loadAction = .dontCare; pass.colorAttachments[0].storeAction = .store
-        guard let enc = buf.makeRenderCommandEncoder(descriptor: pass) else { return }
+        guard let enc = buf.makeRenderCommandEncoder(descriptor: pass) else { return false }
         var u = Uniforms(res: .init(Float(drawable.texture.width), Float(drawable.texture.height)), time: Float(CACurrentMediaTime().truncatingRemainder(dividingBy: 3600)), work: work, kind: Int32(kind.rawValue), dark: dark ? 1 : 0)
         enc.setRenderPipelineState(pipeline)
         enc.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
@@ -222,6 +223,7 @@ private final class Stage: @unchecked Sendable {
         buf.present(drawable); buf.commit()
         lock.lock(); let tell = s.shown; s.shown = nil; lock.unlock()
         if let tell { DispatchQueue.main.async { MainActor.assumeIsolated { tell() } } }
+        return true
     }
 }
 

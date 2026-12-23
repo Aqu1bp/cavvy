@@ -12,24 +12,29 @@ const dir = mkdtempSync(join(tmpdir(), "cavvy-rows-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 type Row = Record<string, any>;
-let of: (calls: object[], how?: { expand?: boolean; flat?: boolean }) => { run: Row[]; steps: Row[]; first: Row };
+let of: (calls: object[], how?: { expand?: boolean; flat?: boolean; fold?: string }) => { run: Row[]; steps: Row[]; first: Row };
+let items: (turn: object) => Row[];
 beforeAll(async () => {
     const entry = join(dir, "entry.ts");
     const from = (p: string) => JSON.stringify(join(root, p));
     writeFileSync(entry, `import ${from("mobile/core/src/shims.ts")};
 import { groupBlocks } from ${from("gui/src/components/blocks/Activity.tsx")};
 import { setPrefs } from ${from("gui/src/state/prefs.ts")};
-import { opened, runRows, workRows } from ${from("mobile/core/src/rows.ts")};
+import { setOpen } from ${from("mobile/core/src/folds.ts")};
+import { opened, runRows, turnItems, workRows } from ${from("mobile/core/src/rows.ts")};
 globalThis.rowsOf = (json) => {
-    const { calls, expand, flat } = JSON.parse(json);
+    const { calls, expand, flat, fold } = JSON.parse(json);
     setPrefs("expandActivity", Boolean(expand));
+    if (fold) setOpen("s", fold, false);
     const w = { session: "s", flat }, items = groupBlocks(calls);
-    return JSON.stringify({ run: runRows(w, items), steps: workRows(w, items), first: opened(w, calls[0], []) });
-};`);
+    return JSON.stringify({ run: runRows(w, items), steps: workRows(w, items), first: opened(w, calls[0], calls.slice(1)) });
+};
+globalThis.itemsOf = (json) => JSON.stringify(turnItems(JSON.parse(json), true));`);
     const script = readFileSync((await buildCore({ entry, outdir: dir, name: "rows.js" })).path, "utf8");
     const nothing = new Proxy({}, { get: () => () => {} });
     const ctx = createContext({ native: nothing, boot: { storage: {}, name: "Phone", locale: "en-US" } });
     runInContext(script, ctx);
+    items = (turn) => JSON.parse(runInContext(`itemsOf(${JSON.stringify(JSON.stringify(turn))})`, ctx));
     of = (calls, how = {}) => JSON.parse(runInContext(`rowsOf(${JSON.stringify(JSON.stringify({ calls, ...how }))})`, ctx));
 }, 30_000);
 
@@ -53,4 +58,23 @@ test("a step in the panel has its command and what it printed", () => {
     expect(JSON.stringify(first)).toContain("echo a");
     expect(JSON.stringify(first)).toContain("no such file");
     expect(steps.map((r) => r.k)).toEqual(["step", "step"]);
+});
+
+test("one command brings the thought before it along", () => {
+    const thought = { t: "thinking", id: "th", text: "Check the folder first.", durationMs: 2000 };
+    const { run } = of([thought, call("a")]);
+    expect(run[0]!.step).toEqual(["a", "th"]);
+    expect(JSON.stringify(of([call("a"), thought], { flat: true }).first.parts.at(-1))).toContain("Check the folder first.");
+});
+
+test("what was folded where it is opens there again; the rest opens in the panel", () => {
+    expect(of([call("a"), call("b")]).run[0]!.here).toBeUndefined();
+    expect(of([call("a"), call("b")], { expand: true, fold: "run:a" }).run[0]).toMatchObject({ here: true });
+    expect(of([call("c"), call("d")], { fold: "run:c" }).run[0]).toMatchObject({ here: true });
+});
+
+test("a turn's work starts with what woke it", () => {
+    const turn = { id: "t", status: "done", prompt: { text: "The build finished", wake: true }, blocks: [call("a"), { t: "text", id: "x", text: "It passed." }] };
+    expect(items(turn)[0]).toMatchObject({ kind: "block", block: { wake: true, text: "The build finished" } });
+    expect(items({ ...turn, prompt: { text: "Hello" } })[0]!.kind).toBe("activity");
 });

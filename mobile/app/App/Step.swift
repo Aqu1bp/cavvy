@@ -11,7 +11,7 @@ struct WorkedView: View {
             }
             .overlay { if v.loading.bool { Late { Waiting() } } }
             .toolbar { ToolbarItem(placement: .principal) { Text(v.title.str).font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.85).frame(maxWidth: 260) } }
-        }.background(p.card.ignoresSafeArea()).navigationBarTitleDisplayMode(.inline).environment(\.session, session)
+        }.background(p.card.ignoresSafeArea()).navigationBarTitleDisplayMode(.inline).environment(\.session, session).modifier(Links(session: session))
     }
 }
 
@@ -34,12 +34,13 @@ struct StepView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 6).padding(.bottom, 28)
             }
             // What's still coming is followed at its end; what's done is read from its top.
+            .overlay { if v.loading.bool { Late { Waiting() } } }
             .defaultScrollAnchor(v.live.bool ? .bottom : .top, for: .sizeChanges)
             .toolbar {
                 ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text(v.what.str).font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1).shine(v.live.bool); stands(v) }.frame(maxWidth: 230) }
                 if let t = v.task.string { ToolbarItem(placement: .topBarTrailing) { Button("Stop", systemImage: "stop.fill") { Store.shared.act("stopTasks", ["id": session, "tasks": [t]]) } } }
             }
-        }.background(p.card.ignoresSafeArea()).navigationBarTitleDisplayMode(.inline).environment(\.session, session)
+        }.background(p.card.ignoresSafeArea()).navigationBarTitleDisplayMode(.inline).environment(\.session, session).modifier(Links(session: session))
     }
     /// How it stands, under what it is.
     @ViewBuilder private func stands(_ v: J) -> some View {

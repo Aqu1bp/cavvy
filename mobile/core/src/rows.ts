@@ -2,9 +2,9 @@
 // says, by its own functions. A row that's closed carries nothing of what it opens to; a step opens in a panel of its
 // own (views/step.ts), so what's read around it never moves.
 
-import type { AgentRun, Block, CompactBlock, FileDiff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
+import type { AgentRun, Block, CompactBlock, FileDiff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, TodoEntry, ToolBlock, Turn } from "@shared/protocol";
 import { switchMeaning, switchWord } from "@shared/protocol";
-import { AGENT_STATUS, agentLine, agentLive, answered, type Item, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, resultOf, targetKind, toolFile } from "../../../gui/src/components/blocks/Activity";
+import { AGENT_STATUS, agentLine, agentLive, answered, groupBlocks, type Item, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, resultOf, targetKind, toolFile } from "../../../gui/src/components/blocks/Activity";
 import { cliName, GOAL_MARK } from "../../../gui/src/components/blocks/Notices";
 import { agentProvider } from "../../../gui/src/lib/agent-marks";
 import { backgroundOf } from "../../../gui/src/lib/background";
@@ -12,7 +12,7 @@ import { cardOf, SUGGEST_TOOLS } from "../../../gui/src/lib/cards";
 import { commandLabel, commandMeta, exitCode, outputLines, passTally, taskOf } from "../../../gui/src/lib/command-row";
 import { duration, plural, promptTime, stripAnsi } from "../../../gui/src/lib/format";
 import { linePath, lineTone } from "../../../gui/src/lib/live-line";
-import { COMPACTED_LABEL, errorParts, hasCompactSummary, isLatestLimitCard, noticeKind, plainOf, untilLabel, waitingResume, warnParts } from "../../../gui/src/lib/notices";
+import { COMPACTED_LABEL, errorParts, hasCompactSummary, isLatestLimitCard, noticeKind, plainOf, quietBlocks, quietWake, shownBlocks, untilLabel, waitingResume, warnParts } from "../../../gui/src/lib/notices";
 import { planBody, planCalls, planState, planTitle, linkOwner } from "../../../gui/src/lib/plan-chat";
 import { summarize } from "../../../gui/src/lib/run-summary";
 import { commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel } from "../../../gui/src/lib/tool-words";
@@ -20,7 +20,7 @@ import { now } from "../../../gui/src/lib/clock";
 import { app, handleFor, loadBlock } from "../../../gui/src/state/app";
 import { prefs } from "../../../gui/src/state/prefs";
 import { paths, linksVersion } from "../../../gui/src/state/filelinks";
-import { fetched, isOpen } from "./folds";
+import { fetched, isOpen, touched } from "./folds";
 import { homeIn } from "./paths";
 import { markdown, type Md } from "./md";
 import type { Paced } from "./pace";
@@ -205,7 +205,18 @@ function thoughtRow(w: Where, b: ThinkingBlock, d = 1): Row[] {
     return [{ k: "step", id: b.id, d, icon: "thought", verb: live ? "Thinking" : thoughtFor(b), live: live || undefined, opens: true }];
 }
 
-/** What a step opens to: its row, as it stands now, and its parts. `also`: the same made again right after it. */
+/** Whether what's folded opens where it is rather than in a panel: steps are shown unfolded, or it was folded here. */
+export const here = (session: string, key: string) => prefs.expandActivity || touched(session, key) || undefined;
+
+/** A turn's blocks as they're laid out, with what woke it. */
+export function turnItems(t: Turn, last: boolean): Item[] {
+    const quiet = quietWake(t.prompt);
+    const rows = groupBlocks(quietBlocks(shownBlocks(t.blocks), quiet, last));
+    const woken: NoticeBlock | undefined = quiet ? { t: "notice", id: "prompt", level: "info", text: t.prompt!.text, wake: true } : undefined;
+    return woken && rows.length ? [{ kind: "block", block: woken }, ...rows] : rows;
+}
+
+/** What a step opens to: its row, as it stands now, and its parts. `also`: the same made again right after it, and what was thought around it. */
 export function opened(w: Where, b: Block, also: Block[]): Row | undefined {
     if (b.t === "thinking") {
         if (b.omitted) queueMicrotask(() => void loadBlock(w.session, b.id));
@@ -219,8 +230,9 @@ export function opened(w: Where, b: Block, also: Block[]): Row | undefined {
     const seen = new Set<string>();
     const distinct = [b, ...more].filter((x) => { const k = JSON.stringify([x.input ?? null, x.output ?? x.summary ?? null]); return !seen.has(k) && Boolean(seen.add(k)); });
     const command = cardOf(b) === "command";
+    const thoughts = also.flatMap((x) => (x.t === "thinking" ? opened(w, x, [])!.parts as Row[] : [])).map((p, i) => ({ ...p, label: i ? undefined : "Thinking" }));
     // The command itself, where nothing was said of what it's for: it's right under.
-    return row && { ...row, what: command ? "Command" : row.verb, name: command ? (row.code ? undefined : row.verb) : undefined, tail: undefined, images: undefined, diag: undefined, parts: distinct.flatMap((x) => details(w, x)) };
+    return row && { ...row, what: command ? "Command" : row.verb, name: command ? (row.code ? undefined : row.verb) : undefined, tail: undefined, images: undefined, diag: undefined, parts: [...distinct.flatMap((x) => details(w, x)), ...thoughts] };
 }
 
 /** Sub-agents: one, its row; several, how they're doing over a row each. */
@@ -276,8 +288,10 @@ export function runRows(w: Where, items: Item[], d = 0): Row[] {
     const stats = done.reduce((a, t) => (t.diff && t.status === "ok" ? { add: a.add + t.diff.added, del: a.del + t.diff.removed } : a), { add: 0, del: 0 });
     const diag = groupDiagnostics(done);
     const looked = done.flatMap((t) => (t.imageKeys ?? []).map((k) => ({ k, name: imageName(t) }))).slice(0, 3);
+    // Opened alone, it brings what was thought around it.
+    const thoughts = one && prefs.showThinking ? items.flatMap((it) => (it.kind === "activity" ? it.steps : [it.block])).filter((b) => b.t === "thinking" && b.id !== w.thought) : [];
     const row: Row = {
-        k: "run", id: key, d, title: one ? named(w, one) : summarize(done), step: one && !one.agent ? [one.id] : undefined, answer: one && answered(one) ? one.summary : undefined, add: stats.add || undefined, del: stats.del || undefined,
+        k: "run", id: key, d, title: one ? named(w, one) : summarize(done), step: one && !one.agent && !unshown ? [one.id, ...thoughts.map((b) => b.id)] : undefined, here: here(w.session, key), answer: one && answered(one) ? one.summary : undefined, add: stats.add || undefined, del: stats.del || undefined,
         failed: done.filter((t) => t.status === "error").length || undefined, denied: done.filter((t) => t.status === "denied").length || undefined,
         diag: diag && diagnostics(diag), images: looked.length ? { keys: looked.map((x) => x.k), name: looked[0]!.name } : undefined, live: (unshown > 0 && !on) || undefined, open: on || undefined,
     };

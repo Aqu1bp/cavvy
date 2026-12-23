@@ -5,6 +5,7 @@ import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack }
 import type { FileContent, ProjectSearchResult } from "@shared/protocol";
 import { mentionOf } from "../../../../gui/src/lib/file-view";
 import { dirOf, nameOf } from "../../../../gui/src/lib/inspector";
+import { linePath } from "../../../../gui/src/lib/live-line";
 import { app, connFor, handleFor, rpcFor, toast } from "../../../../gui/src/state/app";
 import { changedOutside, refreshGitChanges, sessionReadReady } from "../../../../gui/src/state/changes";
 import { afterFailure, filePanel, inProject, openOutside, projectKey, sameList, unsaved } from "../../../../gui/src/state/file-panel";
@@ -119,8 +120,11 @@ view<At>("files", ({ id }) => {
 });
 
 /** One file: its text, as Markdown or lines, or a picture; and the edit under way. */
-view<At & { path: string; line?: number }>("file", ({ id, path, line }) => {
+view<At & { path: string; line?: number }>("file", ({ id, path: given, line }) => {
     const cwd = cwdOf(id)!;
+    // One the model or a call names is whole: in the project, it's the file its list has; elsewhere, it's only read.
+    const path = linePath(given, { cwd });
+    const away = path.startsWith("/");
     const panel = filePanel(projectKey(cwd, id));
     const link = rpcFor(id);
     const scope = { cwd, sessionId: id };
@@ -134,7 +138,7 @@ view<At & { path: string; line?: number }>("file", ({ id, path, line }) => {
         const have = had?.content && "rev" in had.content ? had.content.rev : undefined;
         let got: { content?: FileContent; error?: string };
         try {
-            const r = await inProject(link, cwd, id, () => link.call("fs.document", { ...scope, path, ...(have && { have }) }));
+            const r = await inProject(link, cwd, id, async () => (away ? { ...(await link.call("fs.read", { ...scope, path })), version: undefined } : link.call("fs.document", { ...scope, path, ...(have && { have }) })));
             got = r.kind === "same" ? had! : { content: r };
         } catch (e) {
             got = afterFailure(had, e, (error) => ({ error }));
@@ -144,20 +148,20 @@ view<At & { path: string; line?: number }>("file", ({ id, path, line }) => {
     createEffect(on(() => changed(id), (now) => now !== undefined && void load()));
     const isMd = /\.(md|markdown|mdx)$/i.test(path);
     act({
-        [`file.raw:${path}`]: (p) => void setRaw(p.on),
-        [`file.refresh:${path}`]: load,
-        [`file.edit:${path}`]() {
+        [`file.raw:${given}`]: (p) => void setRaw(p.on),
+        [`file.refresh:${given}`]: load,
+        [`file.edit:${given}`]() {
             const f = read()?.content;
             if (f?.kind !== "text" || !f.version) return;
             const original = f.text.replace(/\r\n/g, "\n");
             panel.update(path, { version: f.version, original, text: original });
         },
-        [`file.typed:${path}`](p) {
+        [`file.typed:${given}`](p) {
             const d = draft();
             if (d && !d.saving) panel.update(path, { ...d, text: p.text });
         },
-        [`file.discard:${path}`]: () => panel.update(path),
-        async [`file.save:${path}`](p) {
+        [`file.discard:${given}`]: () => panel.update(path),
+        async [`file.save:${given}`](p) {
             const d = draft() && { ...draft()!, ...(p.text !== undefined && { text: p.text as string }) };
             if (!d || d.saving) return false;
             if (!unsaved(d)) return void panel.update(path);
@@ -182,8 +186,8 @@ view<At & { path: string; line?: number }>("file", ({ id, path, line }) => {
             toast("File saved", "success");
             return true;
         },
-        [`file.editor:${path}`]: () => openOutside(cwd, id, path, line),
-        async [`file.copyPath:${path}`]() {
+        [`file.editor:${given}`]: () => openOutside(cwd, id, path, line),
+        async [`file.copyPath:${given}`]() {
             if (await copyText(read()?.content?.path ?? path)) toast("Path copied", "success");
         },
     });

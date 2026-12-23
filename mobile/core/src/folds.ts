@@ -11,6 +11,8 @@ function of(session: string, key: string): Signal<boolean | undefined> {
     return s;
 }
 export const isOpen = (session: string, key: string, otherwise = false) => of(session, key)[0]() ?? otherwise;
+/** Opened or closed by hand: it goes on opening where it is. */
+export const touched = (session: string, key: string) => of(session, key)[0]() !== undefined;
 export const setOpen = (session: string, key: string, open: boolean) => void of(session, key)[1](open);
 
 const texts = new Map<string, Signal<string | undefined>>();
