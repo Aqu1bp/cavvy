@@ -230,6 +230,8 @@ export function draftOf(c: ReviewComment, diff: Pick<FileDiff, "hunks"> | undefi
     const first = lines.slice(Math.max(0, i - n + 1), i + 1).map((l) => onSide(l, end.side)).find((x) => x !== undefined);
     return { path: c.path, line: end.line, side: end.side, ...(first !== undefined && first < end.line ? { startLine: first } : {}), body: c.text };
 }
+/** What goes with a review's text. */
+export const reviewWords = (p: { comments: readonly unknown[]; moved: number }) => [p.comments.length && `With ${plural(p.comments.length, "comment")} on lines`, p.moved && `${plural(p.moved, "comment")} on changed lines ${p.moved === 1 ? "goes" : "go"} in the text`].filter(Boolean).join(". ");
 /** What a review sends: its comments by line, and in its text those whose lines have changed, so none is lost. */
 export function reviewParts(drafts: readonly ReviewComment[], files: readonly GhFile[], body: string): { comments: GhDraftComment[]; body: string; moved: number } {
     const comments: GhDraftComment[] = [];

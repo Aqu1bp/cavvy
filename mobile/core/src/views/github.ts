@@ -8,7 +8,7 @@ import { ISSUE_WORDS, PULL_WORDS, REVIEW_WORDS } from "../../../../gui/src/compo
 import { canTriage } from "../../../../gui/src/components/github/Side";
 import { plain } from "../../../../gui/src/lib/find-text";
 import { basename, duration, plural, stripAnsi } from "../../../../gui/src/lib/format";
-import { checkGroups, checksTotal, checkWords, EVENT_WORDS, githubWords, ISSUE_VIEWS, looseThreads, mergeAsk, mergeFacts, METHODS, OPEN, PULL_VIEWS, pullGroups, readIn, refOf, reviewed, reviewParts, threadComment, timeline, timelineRows, type Job } from "../../../../gui/src/lib/github";
+import { checkGroups, checksTotal, checkWords, EVENT_WORDS, githubWords, ISSUE_VIEWS, looseThreads, mergeAsk, mergeFacts, METHODS, OPEN, PULL_VIEWS, pullGroups, readIn, refOf, reviewed, reviewParts, reviewWords, threadComment, timeline, timelineRows, type Job } from "../../../../gui/src/lib/github";
 import { modelName } from "../../../../gui/src/lib/model-name";
 import { lineRef, linesLabel, locate, type ReviewComment } from "../../../../gui/src/lib/review-comments";
 import { app, homeAt, homeOn, linkFor, rpc, toast } from "../../../../gui/src/state/app";
@@ -706,7 +706,7 @@ page<One>("gh-review", (o) => {
             title: "Review", sub: `#${o.number}`,
             sections: [
                 !d.mine && { rows: VERDICTS.map((x): PageRow => ({ k: "row", id: x.id, label: x.label, on: verdict() === x.id, do: ["gh.review.as", { verdict: x.id }] })) },
-                { foot: drafts.length && files ? `With ${plural(parts.comments.length, "comment")} on lines${parts.moved ? `. ${plural(parts.moved, "comment")} on changed lines ${parts.moved === 1 ? "goes" : "go"} in the text` : ""}` : undefined, rows: [{ k: "field", id: "body", value: body, placeholder: drafts.length ? "Say something about it all (optional)" : "What do you think?", lines: 4, draft: true, do: ["gh.review.body"] }] },
+                { foot: drafts.length && files ? reviewWords(parts) : undefined, rows: [{ k: "field", id: "body", value: body, placeholder: drafts.length ? "Say something about it all (optional)" : "What do you think?", lines: 4, draft: true, do: ["gh.review.body"] }] },
             ],
             buttons: [{ k: "button", id: "send", label: VERDICTS.find((x) => x.id === verdict())!.send, tone: "accent", busy: busy(), off: verdict() !== "approve" && !parts.body && !parts.comments.length, do: ["gh.review.send"] }],
         };

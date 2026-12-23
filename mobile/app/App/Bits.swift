@@ -138,3 +138,21 @@ struct Floor: View {
     @Environment(\.inSheet) private var inSheet
     var body: some View { (inSheet ? p.card : p.ground).ignoresSafeArea() }
 }
+
+/// What's written on in the middle of a page is all in view over the keyboard, its buttons too: iOS sees only to the field.
+extension EnvironmentValues { @Entry var reveal: ScrollViewProxy? = nil }
+extension View {
+    func revealing(_ p: ScrollViewProxy) -> some View { environment(\.reveal, p) }
+    func revealed(_ id: String) -> some View { modifier(Revealed(name: id)) }
+}
+private struct Revealed: ViewModifier {
+    let name: String
+    @Environment(\.reveal) private var reveal
+    private func show() { withAnimation(.smooth(duration: 0.25)) { reveal?.scrollTo(name, anchor: .bottom) } }
+    func body(content: Content) -> some View {
+        content.id(name)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in show() }
+            // Longer, by what's written in it.
+            .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { was, now in if now > was { show() } }
+    }
+}

@@ -5,7 +5,7 @@ import { Check, ChevronRight, Columns2, MessageSquare, Pencil, Rows2, Search, Tr
 import type { FileDiff, GhFile, GhFiles, GhPull } from "@shared/protocol";
 import { unwrap } from "solid-js/store";
 import { DiffView, Counts, type DiffComments } from "../blocks/DiffView";
-import { fileTree, reviewParts, threadComment } from "../../lib/github";
+import { fileTree, reviewParts, reviewWords, threadComment } from "../../lib/github";
 import { plural } from "../../lib/format";
 import { openExternal } from "../../lib/platform";
 import { reviewSplit, setReviewSplit } from "../../state/ui";
@@ -247,7 +247,7 @@ export function FinishReview(p: { place: Place; pull: GhPull }) {
                         <div class="gh-verdicts" role="radiogroup" aria-label="Verdict"><For each={OPTIONS}>{(o) => <button type="button" role="radio" aria-checked={verdict() === o.value} data-verdict={o.value} onClick={() => setVerdict(o.value)}>{o.label}</button>}</For></div>
                     </Show>
                     <Writer value={body()} onInput={(v) => setReviewBody(p.place, p.pull, v)} placeholder={drafts().length ? "Say something about it all (optional)" : "What do you think?"} submit={verdict() === "approve" ? "Approve" : verdict() === "changes" ? "Ask for changes" : "Send review"} rows={4} autofocus ready={ready()} busy={busy()} onSubmit={() => ready() && void send(close)} />
-                    <Show when={drafts().length && files().data}><p class="gh-dim gh-finish-note">With {plural(parts().comments.length, "comment")} on lines<Show when={parts().moved}>. {plural(parts().moved, "comment")} on changed lines {parts().moved === 1 ? "goes" : "go"} in the text</Show></p></Show>
+                    <Show when={drafts().length && files().data}><p class="gh-dim gh-finish-note">{reviewWords(parts())}</p></Show>
                 </div>
             )}
         </Drop>

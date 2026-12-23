@@ -1,7 +1,7 @@
 // What the Pull requests and Issues screens work out (gui/src/lib/github.ts): grouping, checks, where comments sit.
 
 import { describe, expect, test } from "bun:test";
-import { checkGroups, checkWords, draftOf, fileTree, githubWords, issuePrompt, jobPrompt, landed, looseThreads, mergeAsk, mergeFacts, pullGroups, readIn, refOf, reviewParts, threadComment, timeline, timelineRows } from "../gui/src/lib/github";
+import { checkGroups, checkWords, draftOf, fileTree, githubWords, issuePrompt, jobPrompt, landed, looseThreads, mergeAsk, mergeFacts, pullGroups, readIn, refOf, reviewParts, reviewWords, threadComment, timeline, timelineRows } from "../gui/src/lib/github";
 import { buildComment } from "../gui/src/lib/review-comments";
 import { parsePatch } from "../src/server/github/patch";
 import type { GhCheck, GhEvent, GhFile, GhPull, GhPullRow, GhThread } from "../src/server/github/types";
@@ -26,6 +26,12 @@ describe("the list", () => {
     test("merged ones aren't stacked", () => {
         expect(pullGroups([pr(1, { head: "a", state: "merged" }), pr(2, { base: "a", state: "merged" })], "me", false)[0]!.items.every((i) => !i.link)).toBe(true);
     });
+});
+
+test("what goes with a review is only what there is", () => {
+    expect(reviewWords({ comments: [1], moved: 0 })).toBe("With 1 comment on lines");
+    expect(reviewWords({ comments: [], moved: 1 })).toBe("1 comment on changed lines goes in the text");
+    expect(reviewWords({ comments: [1, 2], moved: 2 })).toBe("With 2 comments on lines. 2 comments on changed lines go in the text");
 });
 
 describe("checks", () => {

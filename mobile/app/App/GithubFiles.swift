@@ -30,6 +30,7 @@ struct GithubFiles: View {
                     }.padding(.bottom, 30)
                 }
                 .onChange(of: "\(to ?? "") \(all.count)", initial: true) { if let k = to, all.contains(where: { $0.path.str == k }) { to = nil; find = ""; folds[k] = true; Task { try? await Task.sleep(for: .seconds(0.25)); withAnimation { proxy.scrollTo(k, anchor: .top) } } } }
+            .revealing(proxy)
             }.scrollDismissesKeyboard(.interactively).scrollEdgeEffectStyle(.soft, for: .all).refreshable { var q = at; q["files"] = true; await store.run("gh.again", q) }
         }
     }
@@ -105,7 +106,7 @@ struct GithubDiff: View {
         guard box || !here.isEmpty else { return nil }
         return AnyView(VStack(spacing: 8) {
             ForEach(Array(here.enumerated()), id: \.offset) { _, x in if x.thread.exists { GithubThread(t: x.thread, at: at, inDiff: true) } else { draft(x.draft) } }
-            if box { write(v, all) }
+            if box { write(v, all).revealed("writing \(path)") }
         }.padding(10))
     }
     private func write(_ v: J, _ all: [J]) -> some View {
@@ -231,7 +232,7 @@ struct GithubGuide: View {
                     }
                     if v.loading.bool || !v.exists { Late { Waiting() }.frame(maxWidth: .infinity).padding(.top, 110) }
                 }.padding(.bottom, 30)
-            }.scrollDismissesKeyboard(.interactively).scrollEdgeEffectStyle(.soft, for: .all) }
+            }.revealing(proxy).scrollDismissesKeyboard(.interactively).scrollEdgeEffectStyle(.soft, for: .all) }
         }
     }
     private func step(_ i: Int, _ s: J, _ n: Int, _ proxy: ScrollViewProxy) -> some View {

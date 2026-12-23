@@ -23,7 +23,7 @@ struct GithubItem: View {
                 }
             }
             .safeAreaBar(edge: .top) { if pull, v.title.exists { tabs(v).padding(.horizontal, 16).padding(.top, 2).padding(.bottom, 8).background { TopFade() } } }
-            .safeAreaBar(edge: .bottom) { VStack(spacing: 10) { ToastView(); if !typing { foot(v, me, pull) } }.frame(maxWidth: .infinity).padding(.horizontal, 16).padding(.bottom, 4).background { Fade() } }
+            .safeAreaBar(edge: .bottom) { VStack(spacing: 10) { ToastView(); if !typing { foot(v, me, pull) } }.frame(maxWidth: .infinity).padding(.horizontal, 16).padding(.bottom, 4).background { if !typing { Fade() } } }
             .background { Floor() }
             .toolbar {
                 ToolbarItem(placement: .principal) { Text("#\(String(n))").font(.ui(17, .semibold)).foregroundStyle(p.fg).monospacedDigit() }
