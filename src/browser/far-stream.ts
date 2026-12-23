@@ -31,6 +31,8 @@ export class FarStream<F> {
             show: (frame: F) => void;
             /** Takes the sharp still: the picture, and what tells it from another. Undefined: there's none to be had now. */
             still: () => Promise<{ frame: F; key: unknown } | undefined>;
+            /** How long without a new frame counts as stopped, when it isn't STOPPED_MS: a still in the way of the next frames costs a slow connection most. */
+            stoppedMs?: number;
         },
     ) {}
 
@@ -61,7 +63,7 @@ export class FarStream<F> {
 
     private later() {
         clearTimeout(this.timer);
-        this.timer = setTimeout(() => void this.settle(), STOPPED_MS);
+        this.timer = setTimeout(() => void this.settle(), this.o.stoppedMs ?? STOPPED_MS);
         (this.timer as { unref?: () => void }).unref?.();
     }
 

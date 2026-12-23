@@ -12,6 +12,7 @@ import { isModifier, strokesForPress, strokesForText, usageOfCode, type KeyStrok
 import { agrees, outline, refNow, type AxNode, type Outline, type RefTarget, type SeenLine } from "./outline";
 import * as simctl from "./simctl";
 import { SimulatorError } from "./simctl";
+import { VideoFeed, type VideoPicture, type VideoViewer } from "./video";
 
 export { SimulatorError };
 
@@ -37,6 +38,8 @@ const SIDE = { min: 320, max: 2000, unknown: 1400 };
  * then a pause for the app to catch up (Safari's suggestions for what was typed can take most of a second).
  */
 const KEY_GAP_MS = 12;
+/** How long a finger is down in a tap. */
+const TAP_MS = 60;
 const SUBMIT_PAUSE_MS = 1000;
 const PANE_TEXT_PAUSE_MS = 300;
 /** Text right behind the caret's move to a web field's end doesn't land: the page gets the keys, the field loses some. */
@@ -73,6 +76,8 @@ interface Attached {
     sessions: Set<SimulatorSession>;
     /** The last stream settings sent, so the same aren't sent again. */
     streamed?: string;
+    /** The screen as video, for those watching across a network; false: this Mac can't make it. */
+    video?: VideoFeed | false;
     /**
      * What of its input another tool has taken (simctl.cutInputs), read when Xcode's device input service takes over,
      * and the input process it was read for: it lasts as long as that process does, whatever helpers come and go.
@@ -176,6 +181,11 @@ async function helperFor(udid: string, session: SimulatorSession): Promise<SimHe
                 frame: (data, size) => {
                     for (const s of entry.sessions) s.frame({ data, width: size.width, height: size.height });
                 },
+                video: (picture) => void (entry.video && entry.video.frame(picture)),
+                noVideo: () => {
+                    entry.video = false;
+                    updateStream(entry, true);
+                },
                 size: () => announceAll(),
                 // Taking over, it cuts off the inputs not yet used; letting go (taken back elsewhere, say) doesn't bring
                 // them back unless the input process restarted.
@@ -195,6 +205,7 @@ async function helperFor(udid: string, session: SimulatorSession): Promise<SimHe
             await helper.ready;
             entry.helper = helper;
             entry.streamed = undefined;
+            if (entry.video) entry.video.stop();
             // Read again if the service has the input (the helper's first word says); what was taken lasts while the
             // input process it was taken from does.
             void recheck(entry);
@@ -400,16 +411,22 @@ function detach(udid: string, session: SimulatorSession) {
 }
 
 /** The helper streams pictures while some window watches the device; `fresh`: one that's just come needs a picture now. */
-function updateStream(a: Attached, fresh = false) {
+function updateStream(a: Attached, fresh = false, freshVideo = fresh) {
     if (!a.helper?.running) return;
-    const watchers = [...a.sessions].filter((s) => s.watched);
+    const helper = a.helper;
+    if (a.video !== false) {
+        const viewers = [...a.sessions].flatMap((s) => s.videoViewers);
+        if (viewers.length) a.video ??= new VideoFeed((c) => a.helper?.send({ op: "video", ...c }));
+        if (a.video) a.video.watch(viewers, freshVideo);
+    } else for (const s of a.sessions) s.noVideo();
+    const watchers = [...a.sessions].filter((s) => s.pictured);
     const on = watchers.length > 0;
     const wanted = Math.max(0, ...watchers.map((s) => s.side));
     const maxSide = Math.round(Math.min(Math.max(wanted || SIDE.unknown, SIDE.min), SIDE.max));
     const settings = JSON.stringify({ on, maxSide });
     if (settings !== a.streamed || (fresh && on)) {
         a.streamed = settings;
-        a.helper.send({ op: "stream", on, maxSide, ...STREAM });
+        helper.send({ op: "stream", on, maxSide, ...STREAM });
     }
     idleCheck(a);
 }
@@ -447,6 +464,8 @@ export class SimulatorSession {
     private udid?: string;
     private feed = new FrameFeed<ScreenFrame>();
     private sides = new Map<object, number>();
+    /** Those who take it as video instead, and how each is sent a picture should there be no video. */
+    private videos = new Map<object, VideoViewer & { pictures: (frame: ScreenFrame, frameId: string) => void }>();
     private listeners = new Set<() => void>();
     private announcing?: ReturnType<typeof setTimeout>;
     private polling?: ReturnType<typeof setInterval>;
@@ -470,7 +489,25 @@ export class SimulatorSession {
     }
 
     get watched(): boolean {
+        return this.pictured || this.videos.size > 0;
+    }
+
+    /** Some window watches it as pictures. */
+    get pictured(): boolean {
         return this.feed.size > 0;
+    }
+
+    get videoViewers(): VideoViewer[] {
+        return [...this.videos.values()];
+    }
+
+    /** There's none to be had here: they get pictures, as a window does. */
+    noVideo() {
+        for (const [key, v] of this.videos) {
+            this.feed.add(key, v.pictures);
+            if (v.side !== undefined) this.sides.set(key, v.side);
+        }
+        this.videos.clear();
     }
 
     private get enabled(): boolean {
@@ -539,16 +576,25 @@ export class SimulatorSession {
         this.announcing.unref?.();
     }
 
-    /** A window starts watching the screen: `send` gets its pictures, one at a time as it acks them. */
     /** The longest side, in device pixels, any of its panes draws the screen at (0: not said). */
     get side(): number {
         return Math.max(0, ...this.sides.values());
     }
 
-    /** A window starts watching the screen (or says its size again): `send` gets its pictures, one at a time as it acks them. */
-    async watch(key: object, send: (frame: ScreenFrame, frameId: string) => void, side?: number): Promise<SimulatorState> {
-        this.feed.add(key, send);
-        if (side !== undefined && Number.isFinite(side)) this.sides.set(key, side);
+    /**
+     * A window starts watching the screen (or says its size again): `send` gets its pictures, one at a time as it acks
+     * them. `video`: it's across a network and takes video (video.ts), where this Mac can make it.
+     */
+    async watch(key: object, send: (frame: ScreenFrame, frameId: string) => void, side?: number, video?: (picture: VideoPicture, frameId: string) => void): Promise<SimulatorState> {
+        if (side !== undefined && !Number.isFinite(side)) side = undefined;
+        if (video && (this.udid ? attached.get(this.udid)?.video : undefined) !== false) {
+            // The same viewer, if it's one: what's known of its connection holds.
+            const v = this.videos.get(key) ?? { send: video, pictures: send };
+            this.videos.set(key, Object.assign(v, { send: video, pictures: send, side }));
+        } else {
+            this.feed.add(key, send);
+            if (side !== undefined) this.sides.set(key, side);
+        }
         // A device started elsewhere (Xcode, a script) shows while the pane is open; one that's running reports its own end.
         // What it shows as taken, of an input process that's since restarted (taken back elsewhere, with no word of it
         // here), is looked up again.
@@ -563,13 +609,14 @@ export class SimulatorSession {
         this.polling.unref?.();
         const state = await this.refresh();
         const a = this.udid && attached.get(this.udid);
-        if (a) updateStream(a, true);
+        if (a) updateStream(a, !this.videos.has(key), this.videos.has(key));
         return state;
     }
 
     unwatch(key: object) {
         this.feed.remove(key);
         this.sides.delete(key);
+        this.videos.delete(key);
         this.letGo();
         if (!this.watched && this.polling) {
             clearInterval(this.polling);
@@ -592,12 +639,15 @@ export class SimulatorSession {
     }
 
     ack(key: object, frameId: string) {
-        this.feed.ack(key, frameId);
+        const v = this.videos.get(key);
+        const video = this.udid && attached.get(this.udid)?.video;
+        if (v) void (video && video.ack(v, frameId));
+        else this.feed.ack(key, frameId);
     }
 
     /** A picture from the device's helper. */
     frame(f: ScreenFrame) {
-        if (this.watched) this.feed.push(f);
+        if (this.pictured) this.feed.push(f);
     }
 
     /** What the person did in the pane. What changes the device counts as their use of it (`touched`). */
@@ -626,6 +676,15 @@ export class SimulatorSession {
         switch (input.kind) {
             case "touch":
                 this.touched = true;
+                // A whole tap in one: two messages could be held up between them on the way, and be a long press.
+                if (input.phase === "tap") {
+                    await this.sending(helper, "touch", async () => {
+                        await helper.call({ op: "touch", phase: "down", x: input.x, y: input.y });
+                        await sleep(TAP_MS);
+                        await helper.call({ op: "touch", phase: "up", x: input.x, y: input.y });
+                    });
+                    break;
+                }
                 this.finger = input.phase === "up" ? undefined : { x: input.x, y: input.y };
                 // A move goes unanswered so the next follows at once; a touch going down or up is waited for, in order.
                 if (input.phase === "move") helper.send({ op: "touch", phase: "move", x: input.x, y: input.y });
@@ -1100,7 +1159,7 @@ export class SimulatorSession {
                 await helper.call({ op: "touch", phase: "down", x: p.x, y: p.y });
                 // Stopped or not, the finger lifts.
                 try {
-                    await pause(o.holdMs ?? 60, signal);
+                    await pause(o.holdMs ?? TAP_MS, signal);
                 } finally {
                     await helper.call({ op: "touch", phase: "up", x: p.x, y: p.y });
                 }

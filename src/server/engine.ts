@@ -169,7 +169,7 @@ import { PermissionChecker } from "../permissions/checker";
 import { BrowserError } from "../browser/page";
 import { askForAccess, computerAccess, helperLikely } from "../computer/helper";
 import { SimulatorError } from "../simulator/simctl";
-import { simulatorOutlook } from "../simulator/session";
+import { simulatorOutlook, type ScreenFrame } from "../simulator/session";
 import { TitleQueue } from "./title-queue";
 import { autoSettleDays, AUTO_SETTLE_DAYS, forgetPlay, notePlay, settleable, settleDue, type SettleStore } from "./auto-settle";
 import { Alarm, checkSnoozeUntil, dueWakes, forget, nextWake, woken, type SnoozeEntry, type SnoozeStore } from "./snooze";
@@ -4921,7 +4921,8 @@ export class Engine {
             case "simulator.watch": {
                 const rt = this.runtime(p.id);
                 const side = typeof p.side === "number" && Number.isFinite(p.side) ? p.side : undefined;
-                return await simulatorCall(() => rt.simulator.watch(client, (f, frameId) => client.send({ type: "simulator.frame", sessionId: rt.id, frameId, data: f.data, width: f.width, height: f.height }), side));
+                const send = (f: ScreenFrame, frameId: string, video?: { key: boolean; sets?: string[] }) => client.send({ type: "simulator.frame", sessionId: rt.id, frameId, data: f.data, width: f.width, height: f.height, ...(video ? { video } : {}) });
+                return await simulatorCall(() => rt.simulator.watch(client, send, side, p.video === true ? (v, frameId) => send(v, frameId, { key: v.key, ...(v.sets ? { sets: v.sets } : {}) }) : undefined));
             }
             case "simulator.unwatch":
                 this.runtimes.get(str(p.id, "id"))?.simulator.unwatch(client);
@@ -4955,14 +4956,14 @@ export class Engine {
                         client.send({ type: "browser.state", sessionId: p.id, state: this.browserState(p.id, browser) });
                     }
                     client.send({ type: "browser.frame", sessionId: p.id, frameId, tab: f.tab, data: f.data, width: f.width, height: f.height });
-                }, { width: num(p.width, 0), height: num(p.height, 0), scale: num(p.scale, 1) });
+                }, { width: num(p.width, 0), height: num(p.height, 0), scale: num(p.scale, 1) }, p.adapt === true);
                 return this.browserState(p.id, browser);
             }
             case "browser.unwatch":
                 this.browserFor(client, str(p.id, "id"))?.unwatch(client);
                 return null;
             case "browser.ack":
-                this.browserFor(client, str(p.id, "id"))?.ack(client, str(p.frameId, "frameId"));
+                this.browserFor(client, str(p.id, "id"))?.ack(client, str(p.frameId, "frameId"), Math.min(Math.max(num(p.trip, 0), 0), 10_000));
                 return null;
             case "browser.input": {
                 const browser = this.requireBrowser(client, p.id, true);
@@ -6607,7 +6608,7 @@ export function parseSimulatorInput(v: unknown): SimulatorInput | undefined {
     const fraction = (n: unknown) => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= 1;
     switch (i.kind) {
         case "touch":
-            return (i.phase === "down" || i.phase === "move" || i.phase === "up") && fraction(i.x) && fraction(i.y) ? { kind: "touch", phase: i.phase, x: i.x as number, y: i.y as number } : undefined;
+            return (i.phase === "down" || i.phase === "move" || i.phase === "up" || i.phase === "tap") && fraction(i.x) && fraction(i.y) ? { kind: "touch", phase: i.phase, x: i.x as number, y: i.y as number } : undefined;
         case "key":
             return typeof i.code === "string" && i.code.length <= 32 && typeof i.down === "boolean" ? { kind: "key", code: i.code, down: i.down } : undefined;
         case "button":

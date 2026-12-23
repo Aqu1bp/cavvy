@@ -2373,7 +2373,8 @@ export type SimulatorInputKind = "touch" | "keyboard" | "buttons";
 
 /** What a person did in the Simulator pane. A touch is at a fraction of the screen (0…1 each way); a key by KeyboardEvent.code. */
 export type SimulatorInput =
-    | { kind: "touch"; phase: "down" | "move" | "up"; x: number; y: number }
+    /** `tap`: down and up in one, for a window whose messages may be held up on the way. */
+    | { kind: "touch"; phase: "down" | "move" | "up" | "tap"; x: number; y: number }
     | { kind: "key"; code: string; down: boolean }
     | { kind: "button"; name: "home" | "lock" }
     /** Text as it is (a paste, an input method's result), not keys. */
@@ -2571,9 +2572,10 @@ export type ServerEvent =
     /**
      * A picture of the session's simulator screen, for a window watching it (simulator.watch), sent after it acknowledges the last
      * (simulator.ack). `data`: a JPEG, binary on the picture socket and base64 on the RPC connection; `width` and `height`:
-     * the screen's size in device pixels (the picture may be smaller).
+     * the screen's size in device pixels (the picture may be smaller). `video`: `data` is one of a video's (HEVC, each NAL unit after
+     * its length), for one that asked for it; `key` needs none before it, and `sets` are the parameter sets it's decoded with (base64).
      */
-    | { type: "simulator.frame"; sessionId: string; frameId: string; data: Uint8Array | string; width: number; height: number }
+    | { type: "simulator.frame"; sessionId: string; frameId: string; data: Uint8Array | string; width: number; height: number; video?: { key: boolean; sets?: string[] } }
     /**
      * `pos`: where in the shell's output this ends (the window gives it back to
      * terminal.attach). `reset`: the window's screen is to be reset before `data`,
@@ -2870,12 +2872,13 @@ export interface Methods {
     "browser.state": { params: { id: string }; result: BrowserState };
     /**
      * The window shows the session's current tab, in a pane of this size (CSS pixels; `scale`: device pixels per CSS pixel):
-     * the page takes that size, and frames come as browser.frame until browser.unwatch. Another call with a new size resizes.
+     * the page takes that size, and frames come as browser.frame until browser.unwatch. Another call with a new size resizes. `adapt`: they're as heavy as its
+     * connection takes, and may be WebP (src/browser/pace.ts); it says in its browser.ack how long a word there and back takes, in ms.
      */
-    "browser.watch": { params: { id: string; width: number; height: number; scale: number }; result: BrowserState };
+    "browser.watch": { params: { id: string; width: number; height: number; scale: number; adapt?: boolean }; result: BrowserState };
     "browser.unwatch": { params: { id: string }; result: null };
     /** The window has received this frame; decoding independently retains only the latest waiting picture. */
-    "browser.ack": { params: { id: string; frameId: string }; result: null };
+    "browser.ack": { params: { id: string; frameId: string; trip?: number }; result: null };
     /** What the person did in the pane; the agent is told of it (a pointer only moving isn't). */
     "browser.input": { params: { id: string; tab?: number; input: BrowserInput }; result: null };
     /** The address bar and the tab strip: the person opening or leaving a page drives the tab. */
@@ -2904,9 +2907,10 @@ export interface Methods {
     "simulator.state": { params: { id: string }; result: SimulatorState };
     /**
      * The window shows the session's simulator: its pictures come as simulator.frame until simulator.unwatch. `side`: the longest
-     * side the pane draws the screen at, in device pixels, so pictures aren't larger than shown (called again when it changes).
+     * side the pane draws the screen at, in device pixels, so pictures aren't larger than shown (called again when it changes). `video`: from a window across a
+     * network, which can show video: it gets that where the Mac can make it. Called again, it starts afresh.
      */
-    "simulator.watch": { params: { id: string; side?: number }; result: SimulatorState };
+    "simulator.watch": { params: { id: string; side?: number; video?: boolean }; result: SimulatorState };
     "simulator.unwatch": { params: { id: string }; result: null };
     /** The window has received this picture. */
     "simulator.ack": { params: { id: string; frameId: string }; result: null };

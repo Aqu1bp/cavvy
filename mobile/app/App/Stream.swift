@@ -1,3 +1,4 @@
+import AVFoundation
 import ImageIO
 import SwiftUI
 
@@ -6,6 +7,14 @@ import SwiftUI
     let session: String
     private(set) var size = CGSize.zero
     var drew: (CGImage, CGSize) -> Void = { _, _ in }
+    /// The next picture of a video (a simulator's, src/simulator/video.ts).
+    var played: (CMSampleBuffer, CGSize) -> Void = { _, _ in }
+    /// How long a word there and its answer take, in seconds, as of the last few.
+    private var trips: [Double] = []
+    var far: Bool { (trips.min() ?? 0) > 0.12 }
+    /// Its pictures come as video: a Mac new enough for the rest of what's meant for a slow connection.
+    private(set) var film = false
+    private var format: CMVideoFormatDescription?
     /// The socket's open: what to ask for is asked again.
     var opened: () -> Void = {}
     private var socket: URLSessionWebSocketTask?
@@ -30,12 +39,20 @@ import SwiftUI
     func stop() { on = false; socket?.cancel(with: .goingAway, reason: nil); socket = nil; waiting = nil; other = nil }
     private func open() async {
         guard on, socket == nil else { return }
-        guard let r = try? await Store.engine.call("stream", ["id": session]), let u = URL(string: r.url.str) else { return again() }
+        guard let r = try? await Store.engine.call("stream", ["id": session]), var c = URLComponents(string: r.url.str), let at = c.port else { return again() }
+        c.port = await Store.link.pictures(beside: at)
+        guard let u = c.url else { return again() }
         guard on, socket == nil else { return }
         let t = Self.web.webSocketTask(with: u, protocols: r.protocols.strings)
         t.maximumMessageSize = 32 << 20
         socket = t; t.resume()
-        opened(); listen(t)
+        film = false; format = nil; trips = []
+        opened(); listen(t); ping(t)
+    }
+    private func ping(_ t: URLSessionWebSocketTask) {
+        guard on, t === socket else { return }
+        let at = Date()
+        t.sendPing { [weak self] e in guard e == nil else { return }; let s = Date().timeIntervalSince(at); DispatchQueue.main.async { guard let self else { return }; self.trips = (self.trips + [s]).suffix(3); DispatchQueue.main.asyncAfter(deadline: .now() + (self.trips.count < 3 ? 0.4 : 5)) { [weak self] in self?.ping(t) } } }
     }
     private func again() { Task { try? await Task.sleep(for: .seconds(1)); await open() } }
     private func listen(_ t: URLSessionWebSocketTask) {
@@ -62,12 +79,30 @@ import SwiftUI
         guard d.count > 4 else { return }
         let n = d.prefix(4).reduce(0) { $0 << 8 | Int($1) }
         guard n > 0, n < 65_536, d.count > 4 + n, let h = try? JSONSerialization.jsonObject(with: d.subdata(in: 4..<(4 + n))) as? [String: Any], let f = h["frameId"] as? String else { return }
-        say((h["simulator"] as? Bool) == true ? "simulator.ack" : "browser.ack", ["frameId": f])
+        if (h["simulator"] as? Bool) == true { say("simulator.ack", ["frameId": f]) } else { say("browser.ack", ["frameId": f, "trip": Int((trips.min() ?? 0) * 1000)]) }
+        if let v = h["video"] as? [String: Any] { return play(v, d.subdata(in: (4 + n)..<d.count), CGSize(width: (h["width"] as? Double) ?? 0, height: (h["height"] as? Double) ?? 0)) }
         let shot = Shot(tab: h["tab"] as? Int, data: d.subdata(in: (4 + n)..<d.count), size: CGSize(width: (h["width"] as? Double) ?? 0, height: (h["height"] as? Double) ?? 0))
         // Another tab's: drawn if that's the one shown next, as one that stands still may send no more.
         if let tab, let of = shot.tab, of != tab { other = shot; return }
         waiting = shot
         decode()
+    }
+    private func play(_ v: [String: Any], _ d: Data, _ s: CGSize) {
+        film = true
+        if let sets = (v["sets"] as? [String])?.compactMap({ Data(base64Encoded: $0) }), !sets.isEmpty {
+            var f: CMFormatDescription?
+            let all = sets.map { [UInt8]($0) }, bytes = all.map { a in let p = UnsafeMutablePointer<UInt8>.allocate(capacity: a.count); p.initialize(from: a, count: a.count); return p }
+            defer { bytes.forEach { $0.deallocate() } }
+            CMVideoFormatDescriptionCreateFromHEVCParameterSets(allocator: nil, parameterSetCount: all.count, parameterSetPointers: bytes.map { UnsafePointer($0) }, parameterSetSizes: all.map(\.count), nalUnitHeaderLength: 4, extensions: nil, formatDescriptionOut: &f)
+            format = f
+        }
+        guard let format else { return }
+        var block: CMBlockBuffer?, sample: CMSampleBuffer?, size = d.count
+        guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: size, blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: size, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block) == noErr, let block,
+              d.withUnsafeBytes({ CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: size) }) == noErr,
+              CMSampleBufferCreateReady(allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: 1, sampleTimingEntryCount: 0, sampleTimingArray: nil, sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sample) == noErr, let sample else { return }
+        if let a = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as? [NSMutableDictionary] { a.first?[kCMSampleAttachmentKey_DisplayImmediately] = true; if v["key"] as? Bool != true { a.first?[kCMSampleAttachmentKey_NotSync] = true } }
+        played(sample, s)
     }
     private func decode() {
         guard !decoding, let shot = waiting else { return }
@@ -85,6 +120,10 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
     enum Kind { case page, device }
     let kind: Kind; let pictures: Pictures
     private let picture = CALayer()
+    /// Over the picture, while it comes as video.
+    private let film = AVSampleBufferDisplayLayer()
+    /// Where the finger is, on a connection too slow for the screen to show it.
+    private let dot = CALayer()
     /// The page's size in its own points, or the device's in pixels.
     private var shown = CGSize.zero
     private var at = CGRect.zero
@@ -103,7 +142,18 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
         super.init(frame: .zero)
         layer.addSublayer(picture); picture.contentsGravity = .resize; picture.masksToBounds = true; clipsToBounds = true
         picture.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "transform": NSNull(), "cornerRadius": NSNull()]
-        pictures.drew = { [weak self] im, s in guard let self else { return }; let new = shown == .zero; picture.contents = im; if s != shown { shown = s; setNeedsLayout() }; if new { first() } }
+        film.videoGravity = .resize; film.isHidden = true; picture.addSublayer(film)
+        let still = ["bounds": NSNull(), "position": NSNull(), "hidden": NSNull()]; film.actions = still; dot.actions = still
+        dot.bounds.size = CGSize(width: 46, height: 46); dot.cornerRadius = 23; dot.backgroundColor = UIColor(white: 0.6, alpha: 0.45).cgColor; dot.borderColor = UIColor(white: 1, alpha: 0.7).cgColor; dot.borderWidth = 1; dot.opacity = 0; layer.addSublayer(dot)
+        pictures.drew = { [weak self] im, s in guard let self else { return }; if !film.isHidden { film.isHidden = true }; picture.contents = im; came(s) }
+        pictures.played = { [weak self] b, s in
+            guard let self else { return }
+            let r = film.sampleBufferRenderer
+            // It lost its place (the app was away): from a whole picture again.
+            if r.status == .failed || r.requiresFlushToResumeDecoding { r.flush(); if !restarting { restarting = true; watch() }; return }
+            restarting = false
+            r.enqueue(b); if film.isHidden { film.isHidden = false; picture.contents = nil }; came(s)
+        }
         pictures.opened = { [weak self] in self?.asked = .zero; self?.watch() }
         isAccessibilityElement = true; accessibilityTraits = .allowsDirectInteraction
         accessibilityLabel = kind == .page ? "Page" : "Simulator screen"
@@ -122,7 +172,7 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
             let w = shown.width * k * zoom, h = shown.height * k * zoom
             shift.x = min(max(shift.x, min(0, bounds.width - w)), 0); shift.y = min(max(shift.y, min(0, bounds.height - h)), 0)
             at = CGRect(x: w <= bounds.width ? (bounds.width - w) / 2 : shift.x, y: h <= bounds.height ? (kind == .page ? 0 : (bounds.height - h) / 2) : shift.y, width: w, height: h)
-            picture.frame = at; picture.cornerRadius = at.width * corner
+            picture.frame = at; picture.cornerRadius = at.width * corner; film.frame = picture.bounds
         }
         // After a drag of the keyboard or a turn has settled.
         if bounds.size != asked { due?.cancel(); let d = DispatchWorkItem { [weak self] in guard let self else { return }; watch(); if isFirstResponder, kind == .page { pictures.ask("browser.typing", ["reveal": true].merging(tab.map { ["tab": $0] } ?? [:]) { a, _ in a }) { _ in } } }; due = d; DispatchQueue.main.asyncAfter(deadline: .now() + (asked == .zero ? 0 : 0.25), execute: d) }
@@ -131,12 +181,20 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
     func watch() {
         guard bounds.width > 40, bounds.height > 40 else { return }
         asked = bounds.size
-        if kind == .device { pictures.call("simulator.watch", ["side": Int(max(bounds.width, bounds.height) * min(traitCollection.displayScale, 2.5))]) }
+        if kind == .device { pictures.call("simulator.watch", ["side": Int(max(bounds.width, bounds.height) * min(traitCollection.displayScale, 2.5)), "video": true]) }
         // At 2, the scale its browser draws at (chrome.ts BROWSER_SCALE): at another, a reload could bring a picture cut from the wrong one.
-        else if wide { pictures.call("browser.watch", ["width": 1280, "height": Int(bounds.height * 1280 / bounds.width), "scale": 2]) }
-        else { pictures.call("browser.watch", ["width": Int(bounds.width), "height": Int(bounds.height), "scale": 2]) }
+        else if wide { pictures.call("browser.watch", ["width": 1280, "height": Int(bounds.height * 1280 / bounds.width), "scale": 2, "adapt": true]) }
+        else { pictures.call("browser.watch", ["width": Int(bounds.width), "height": Int(bounds.height), "scale": 2, "adapt": true]) }
     }
-    func clear() { picture.contents = nil; shown = .zero; at = .zero }
+    private var restarting = false
+    private func came(_ s: CGSize) { let new = shown == .zero; if s != shown { shown = s; setNeedsLayout() }; if new { first() }; if lifted { undot() } }
+    func clear() { picture.contents = nil; film.isHidden = true; film.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil); shown = .zero; at = .zero }
+
+    private var lifted = false
+    private func dotted(_ p: CGPoint) { guard pictures.far else { return }; lifted = false; dot.position = p; if dot.opacity == 0 { dot.opacity = 1 } }
+    private func undot() { guard dot.opacity > 0 else { return }; lifted = false; dot.opacity = 0 }
+    /// Let go of: it stays until the screen has something to say, or it's clear that it won't.
+    private func lift() { guard dot.opacity > 0 else { return }; lifted = true; let d = dot.position; DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in if let self, lifted, dot.position == d { undot() } } }
 
     // MARK: A page's: a tap clicks, a finger scrolls, one held drags, two look closer.
 
@@ -151,6 +209,7 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
     @objc private func tapped(_ g: UITapGestureRecognizer) {
         stopCoast()
         guard let p = point(g.location(in: self)) else { return }
+        dotted(g.location(in: self)); lift()
         mouse("move", p, down: false); mouse("down", p, down: true); mouse("up", p, down: false)
         taps += 1; look(taps, 0)
     }
@@ -183,8 +242,20 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
     private func wheel(_ d: CGPoint, _ p: CGPoint) {
         guard let q = point(p), at.width > 0 else { return }
         let k = shown.width / at.width
-        input(q.merging(["kind": "wheel", "deltaX": Double(-d.x * k), "deltaY": Double(-d.y * k)]) { a, _ in a })
+        turned.x -= d.x * k; turned.y -= d.y * k
+        often { [weak self] in guard let self else { return }; let t = turned; turned = .zero; input(q.merging(["kind": "wheel", "deltaX": Double(t.x), "deltaY": Double(t.y)]) { a, _ in a }) }
     }
+    private var turned = CGPoint.zero
+    /// What a finger does many times a second: each at once, or on a slow connection the latest some times a second.
+    private func often(_ f: @escaping () -> Void) {
+        guard pictures.far else { latest = nil; return f() }
+        latest = f
+        guard !ticking else { return }
+        ticking = true; now()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) { [weak self] in guard let self else { return }; ticking = false; if let f = latest { often(f) } }
+    }
+    private var latest: (() -> Void)?, ticking = false
+    private func now() { let f = latest; latest = nil; f?() }
     @objc private func panned(_ g: UIPanGestureRecognizer) {
         let p = g.location(in: self)
         switch g.state {
@@ -218,8 +289,27 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
     private func touch(_ phase: String, _ t: UITouch) {
         guard at.width > 0 else { return }
         let p = t.location(in: self)
-        input(["kind": "touch", "phase": phase, "x": Double(min(1, max(0, (p.x - at.minX) / at.width))), "y": Double(min(1, max(0, (p.y - at.minY) / at.height)))])
+        let w: [String: Any] = ["kind": "touch", "x": Double(min(1, max(0, (p.x - at.minX) / at.width))), "y": Double(min(1, max(0, (p.y - at.minY) / at.height)))]
+        func say(_ phase: String) { input(w.merging(["phase": phase]) { a, _ in a }) }
+        switch phase {
+        case "down":
+            dotted(p)
+            guard pictures.far, pictures.film else { return say("down") }
+            // Held back a moment: a tap goes as one, or its end could be held up on the way and make it a long press.
+            held = (p, { say("down") })
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in self?.press() }
+        case "move":
+            if dot.opacity > 0 { dot.position = p }
+            if let h = held { if hypot(p.x - h.0.x, p.y - h.0.y) < 8 { return }; press() }
+            often { say("move") }
+        default:
+            lift()
+            if held != nil { held = nil; return say("tap") }
+            now(); say("up")
+        }
     }
+    private var held: (CGPoint, () -> Void)?
+    private func press() { let h = held; held = nil; h?.1() }
     override func touchesBegan(_ s: Set<UITouch>, with e: UIEvent?) { guard kind == .device else { return super.touchesBegan(s, with: e) }; if finger == nil, let t = s.first, at.insetBy(dx: -14, dy: -14).contains(t.location(in: self)) { finger = t; touch("down", t) } }
     override func touchesMoved(_ s: Set<UITouch>, with e: UIEvent?) { guard kind == .device else { return super.touchesMoved(s, with: e) }; if let f = finger, s.contains(f) { touch("move", f) } }
     override func touchesEnded(_ s: Set<UITouch>, with e: UIEvent?) { guard kind == .device else { return super.touchesEnded(s, with: e) }; if let f = finger, s.contains(f) { touch("up", f); finger = nil } }

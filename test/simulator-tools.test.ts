@@ -1460,6 +1460,7 @@ test("Claude Code and Codex call them as simulator_*, shown as the tools they ar
 
 test("the pane's input is checked: touches within the screen, known buttons, bounded text", () => {
     expect(parseSimulatorInput({ kind: "touch", phase: "down", x: 0.5, y: 1 })).toEqual({ kind: "touch", phase: "down", x: 0.5, y: 1 });
+    expect(parseSimulatorInput({ kind: "touch", phase: "tap", x: 0.5, y: 0.5 })).toEqual({ kind: "touch", phase: "tap", x: 0.5, y: 0.5 });
     expect(parseSimulatorInput({ kind: "touch", phase: "down", x: 1.5, y: 0 })).toBeUndefined();
     expect(parseSimulatorInput({ kind: "touch", phase: "hover", x: 0, y: 0 })).toBeUndefined();
     expect(parseSimulatorInput({ kind: "key", code: "KeyA", down: true })).toEqual({ kind: "key", code: "KeyA", down: true });

@@ -16,6 +16,8 @@ export interface SendStream {
     writeAll(buf: Uint8Array): Promise<void>;
     finish(): Promise<void>;
     reset(code: bigint): Promise<void>;
+    /** Among this connection's streams: a higher one's bytes go first (0 when not said). */
+    setPriority(priority: number): Promise<void>;
 }
 export interface RecvStream {
     /** At most this many bytes, as soon as there are any; none once the other end has finished. */

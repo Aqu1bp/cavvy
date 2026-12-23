@@ -6,18 +6,20 @@
 //
 // Usage: cavvy-sim <developer dir> <device UDID>
 // Commands arrive on stdin, one JSON object per line, each with an "id". Messages go out on stdout, each a type byte
-// ("J" JSON, "F" a JPEG frame of the stream, "S" a PNG screenshot answering a command), a 4-byte big-endian length,
+// ("J" JSON, "F" a JPEG frame of the stream, "V" one of the video, "S" a PNG screenshot answering a command), a 4-byte big-endian length,
 // then the payload. Every command is answered with {"id", "ok"} or {"id", "error"} ("S" carries its id in the JSON
 // before it). Events: {"event":"ready"|"size", "width", "height", "scale"} in device pixels (ready with "held":
 // whether Xcode's device input service says it has the device's input); {"event":"input", "held"} when that changes,
 // as an input is answered (before its answer) or on a timer;
-// {"event":"error"}.
+// {"event":"novideo"} when this Mac can't make the video, {"event":"error"}.
 
 import AppKit
 import CoreImage
+import CoreMedia
 import Foundation
 import IOSurface
 import ObjectiveC
+import VideoToolbox
 import Vision
 
 // MARK: - Output
@@ -324,7 +326,9 @@ func frameArrived() {
         lastDamage = Date()
         damage += 1
         dirty = true
+        videoDirty = true
         pump()
+        pumpVideo()
     }
 }
 
@@ -386,6 +390,130 @@ func sharpen(_ shown: Int) {
             pump()
         }
     }
+}
+
+// MARK: - Video
+
+// For a viewer across a network: each picture holds only what changed since the last, a few KB for a button's highlight
+// where a JPEG sends the whole screen again. As each builds on the one before, none can be dropped once it's made. So
+// one is made only when asked for ("more", as the last ones arrive), from the screen as it is then. A screen that has
+// stopped is sent a few times more: what's left to say is only its detail.
+var video: VTCompressionSession?
+var videoScaler: VTPixelTransferSession?
+var videoOn = false
+/// How many more may be made, and whether the next has to stand on its own (someone new is watching).
+var videoWanted = 0
+var videoKey = false
+var videoDirty = false
+var videoBusy = false
+var videoSide = 1400
+var videoKbps = 2000
+let videoFps = 30.0
+/// Times a still screen has been sent since it stopped: until `videoPasses`.
+var videoPassed = 0
+let videoPasses = 5
+var lastVideo = Date.distantPast
+var videoMade = (0, 0, 0, 0)
+
+func endVideo() {
+    if let v = video { VTCompressionSessionInvalidate(v) }
+    video = nil
+    videoMade = (0, 0, 0, 0)
+}
+
+/// On screenQueue: the encoder for the screen's shape and the size wanted, made again when either changes.
+func encoder(_ s: IOSurface) -> VTCompressionSession? {
+    let f = min(1, Double(videoSide) / Double(max(s.width, s.height)))
+    let w = Int((Double(s.width) * f / 2).rounded()) * 2, h = Int((Double(s.height) * f / 2).rounded()) * 2
+    if let v = video, videoMade == (s.width, s.height, w, h) { return v }
+    endVideo()
+    let spec = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] as CFDictionary
+    var made: VTCompressionSession?
+    guard VTCompressionSessionCreate(allocator: nil, width: Int32(w), height: Int32(h), codecType: kCMVideoCodecType_HEVC, encoderSpecification: spec, imageBufferAttributes: [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &made) == noErr, let v = made else {
+        // A Mac whose chip can't.
+        videoOn = false
+        emitJSON(["event": "novideo"])
+        return nil
+    }
+    let set: [CFString: Any] = [
+        kVTCompressionPropertyKey_RealTime: true, kVTCompressionPropertyKey_AllowFrameReordering: false, kVTCompressionPropertyKey_ExpectedFrameRate: videoFps,
+        // One stands on its own only when asked: they're the largest by far.
+        kVTCompressionPropertyKey_MaxKeyFrameInterval: 1_000_000, kVTCompressionPropertyKey_AverageBitRate: videoKbps * 1000,
+        kVTCompressionPropertyKey_ProfileLevel: kVTProfileLevel_HEVC_Main_AutoLevel,
+        kVTCompressionPropertyKey_ColorPrimaries: kCVImageBufferColorPrimaries_ITU_R_709_2, kVTCompressionPropertyKey_TransferFunction: kCVImageBufferTransferFunction_ITU_R_709_2, kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+    ]
+    for (k, x) in set { VTSessionSetProperty(v, key: k, value: x as CFTypeRef) }
+    VTCompressionSessionPrepareToEncodeFrames(v)
+    video = v
+    videoMade = (s.width, s.height, w, h)
+    videoKey = true
+    return v
+}
+
+/// On screenQueue: the next picture of the video, if one's wanted and the screen has something to say.
+func pumpVideo() {
+    guard videoOn, videoWanted > 0, !videoBusy, videoDirty || videoKey || videoPassed < videoPasses else { return }
+    let still = !videoDirty && !videoKey
+    let wait = still ? max(0.12 - Date().timeIntervalSince(lastVideo), sharpAfter - Date().timeIntervalSince(lastDamage)) : 1 / videoFps - Date().timeIntervalSince(lastVideo)
+    if wait > 0 {
+        videoBusy = true
+        // A change doesn't wait out a still screen's pause.
+        screenQueue.asyncAfter(deadline: .now() + (still ? min(wait, 1 / videoFps) : wait)) { videoBusy = false; pumpVideo() }
+        return
+    }
+    guard let s = surface(), let v = encoder(s), let pool = VTCompressionSessionGetPixelBufferPool(v) else { return }
+    noteSize(s)
+    var screenBuffer: Unmanaged<CVPixelBuffer>?, scaled: CVPixelBuffer?
+    guard CVPixelBufferCreateWithIOSurface(nil, s, nil, &screenBuffer) == kCVReturnSuccess, let from = screenBuffer?.takeRetainedValue(), CVPixelBufferPoolCreatePixelBuffer(nil, pool, &scaled) == kCVReturnSuccess, let to = scaled else { return }
+    if videoScaler == nil { VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &videoScaler) }
+    guard let scaler = videoScaler, VTPixelTransferSessionTransferImage(scaler, from: from, to: to) == noErr else { return }
+    videoPassed = still ? videoPassed + 1 : 0
+    videoDirty = false
+    videoBusy = true
+    videoWanted -= 1
+    lastVideo = Date()
+    let key = videoKey, size = videoMade
+    videoKey = false
+    let done = { (d: Data?) in
+        if let d { emit(UInt8(ascii: "V"), d) }
+        screenQueue.async {
+            // One that couldn't be made breaks the chain: the next stands on its own.
+            if d == nil { videoWanted += 1; videoKey = true; endVideo() }
+            videoBusy = false
+            if d != nil { pumpVideo() } else { screenQueue.asyncAfter(deadline: .now() + 0.5) { pumpVideo() } }
+        }
+    }
+    let r = VTCompressionSessionEncodeFrame(v, imageBuffer: to, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), duration: .invalid, frameProperties: key ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil, infoFlagsOut: nil) { status, flags, sample in
+        // Left out to keep to the rate: the screen as it is a little later instead.
+        if status == noErr, flags.contains(.frameDropped) {
+            screenQueue.async {
+                videoWanted += 1
+                videoKey = videoKey || key
+                if still { videoPassed -= 1 } else { videoDirty = true }
+                screenQueue.asyncAfter(deadline: .now() + 1 / videoFps) { videoBusy = false; pumpVideo() }
+            }
+            return
+        }
+        guard status == noErr, let sample, let bytes = CMSampleBufferGetDataBuffer(sample), let format = CMSampleBufferGetFormatDescription(sample) else { return done(nil) }
+        var body = Data(count: CMBlockBufferGetDataLength(bytes))
+        let n = body.count
+        guard body.withUnsafeMutableBytes({ CMBlockBufferCopyDataBytes(bytes, atOffset: 0, dataLength: n, destination: $0.baseAddress!) }) == noErr else { return done(nil) }
+        // With one that stands on its own, what a decoder needs to begin.
+        var head: [String: Any] = ["key": key, "width": size.0, "height": size.1]
+        if key {
+            var count = 0
+            CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(format, parameterSetIndex: 0, parameterSetPointerOut: nil, parameterSetSizeOut: nil, parameterSetCountOut: &count, nalUnitHeaderLengthOut: nil)
+            head["sets"] = (0..<count).compactMap { i -> String? in
+                var p: UnsafePointer<UInt8>?, size = 0
+                guard CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(format, parameterSetIndex: i, parameterSetPointerOut: &p, parameterSetSizeOut: &size, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil) == noErr, let p else { return nil }
+                return Data(bytes: p, count: size).base64EncodedString()
+            }
+        }
+        guard let header = try? JSONSerialization.data(withJSONObject: head) else { return done(nil) }
+        var length = UInt32(header.count).bigEndian
+        done(Data(bytes: &length, count: 4) + header + body)
+    }
+    if r != noErr { done(nil) }
 }
 
 func registerScreen() {
@@ -677,6 +805,19 @@ func handle(_ c: [String: Any]) throws -> [String: Any] {
             streaming = on
             if on { dirty = true }
             pump()
+        }
+    case "video":
+        screenQueue.sync {
+            if let n = c["side"] as? NSNumber { videoSide = min(max(n.intValue, 320), 2800) }
+            if let n = c["kbps"] as? NSNumber, n.intValue != videoKbps {
+                videoKbps = min(max(n.intValue, 100), 20_000)
+                if let v = video { VTSessionSetProperty(v, key: kVTCompressionPropertyKey_AverageBitRate, value: (videoKbps * 1000) as CFTypeRef) }
+            }
+            // From the start again: what was on its way no longer counts.
+            if c["fresh"] as? Bool == true { videoKey = true; videoWanted = 0 }
+            if let n = c["more"] as? NSNumber { videoWanted = min(videoWanted + n.intValue, 16) }
+            if let on = c["on"] as? Bool { videoOn = on; if !on { videoWanted = 0; endVideo() } }
+            pumpVideo()
         }
     case "screenshot":
         guard let s = surface() else { throw HelperError("Can't read the screen") }

@@ -10,6 +10,7 @@ import { cachedChrome } from "./chrome";
 import { desktopHost } from "./host";
 import type { Owner } from "./control";
 import { FrameFeed } from "./feed";
+import { Pace, type Weight } from "./pace";
 import { forward, parseInput, typingIn, usesTab } from "./interact";
 import { findInPage, type FindResult } from "./find";
 import { AGENT_VIEWPORT, BrowserError, MAX_SIDE, MIN_SIDE, type Frame, type Page, type PageHooks, type Viewport } from "./page";
@@ -134,12 +135,23 @@ export class BrowserSession implements PoolClient {
         this.announcing.unref?.();
     }
 
-    /** A window starts (or resizes) watching the current tab: `send` gets its frames, one at a time as it acks them. */
-    watch(key: object, send: (frame: TabFrame, frameId: string) => void, size: { width: number; height: number; scale: number }) {
+    /**
+     * A window starts (or resizes) watching the current tab: `send` gets its frames, one at a time as it acks them.
+     * `adapt`: they're as heavy as its connection takes (pace.ts).
+     */
+    watch(key: object, send: (frame: TabFrame, frameId: string) => void, size: { width: number; height: number; scale: number }, adapt = false) {
         this.feed.add(key, send);
+        if (adapt && !this.paces.has(key)) this.paces.set(key, new Pace());
+        else if (!adapt) this.paces.delete(key);
         this.sizes.delete(key);
         this.sizes.set(key, size);
         this.resize(size);
+    }
+
+    private paces = new Map<object, Pace>();
+    /** Lighter only while nobody watches who'd rather have them whole. */
+    private get weight(): Weight {
+        return this.paces.size && this.paces.size === this.feed.size ? (Math.max(...[...this.paces.values()].map((p) => p.weight)) as Weight) : 0;
     }
 
     /** Each one's size, the latest to ask last: the page has that one's. */
@@ -156,6 +168,7 @@ export class BrowserSession implements PoolClient {
     unwatch(key: object) {
         this.feed.remove(key);
         this.sizes.delete(key);
+        this.paces.delete(key);
         // Another window or phone still watches: at its size again.
         const left = [...this.sizes.values()].at(-1);
         if (left) return this.resize(left);
@@ -163,8 +176,15 @@ export class BrowserSession implements PoolClient {
         this.syncStream(true);
     }
 
-    ack(key: object, frameId: string) {
-        this.feed.ack(key, frameId);
+    /** `trip`: how long a word to that window and back takes, in ms, if it says. */
+    ack(key: object, frameId: string, trip = 0) {
+        const pace = this.paces.get(key);
+        const sent = this.feed.ack(key, frameId);
+        if (!pace || !sent) return;
+        const was = this.weight;
+        pace.took(sent.frame.data.length * 0.75, sent.at, trip);
+        this.feed.allow(key, pace.atOnce);
+        if (this.weight !== was) this.syncStream(true);
     }
 
     watching(): boolean {
@@ -204,7 +224,7 @@ export class BrowserSession implements PoolClient {
                     // Asked again with other limits it goes on with the old ones: it is started over.
                     await want.stopScreencast();
                     await want.streamedAt(this.drawn(v));
-                    await want.startScreencast(this.o.far ? v.scale : undefined);
+                    await want.startScreencast(this.o.far ? v.scale : undefined, this.weight);
                 }
             } catch {
                 // the tab closed meanwhile

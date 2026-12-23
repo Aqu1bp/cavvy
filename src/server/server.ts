@@ -312,8 +312,8 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
                         out.send(encodeBrowserFrame({ sessionId, frameId, tab, width, height }, Buffer.from(data, "base64")));
                     } else if (ws.data.browser && ev.type === "simulator.frame") {
                         // Binary as the helper made it: no base64 on the way.
-                        const { sessionId, frameId, width, height, data } = ev;
-                        out.send(encodeSimulatorFrame({ sessionId, frameId, width, height }, typeof data === "string" ? Buffer.from(data, "base64") : data));
+                        const { sessionId, frameId, width, height, data, video } = ev;
+                        out.send(encodeSimulatorFrame({ sessionId, frameId, width, height, ...(video ? { video } : {}) }, typeof data === "string" ? Buffer.from(data, "base64") : data));
                     } else if (ev.type === "simulator.frame" && typeof ev.data !== "string") out.send(JSON.stringify({ event: { ...ev, data: Buffer.from(ev.data).toString("base64") } } satisfies ServerMessage, wireReplacer));
                     else out.send(JSON.stringify({ event: ev } satisfies ServerMessage, wireReplacer));
                 };

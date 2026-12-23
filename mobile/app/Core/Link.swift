@@ -114,6 +114,14 @@ actor Link {
     /// iOS closes a suspended app's listening ports: those are made again as they're asked for.
     func reopen() async { for (k, d) in doors where !(await d.answers()) { d.close(); if doors[k] === d { doors[k] = nil } } }
 
+    /// Beside `port`, which reaches a machine's Cavvy: another that does, for pictures. Its streams give way there to the
+    /// rest, so what's said and asked doesn't wait behind a picture; what a finger does goes first from here.
+    func pictures(beside port: Int) async -> Int {
+        guard let (id, relay) = ways[port], let n = try? await self.port(id, relay, to: ["open": "cavvy", "pictures": true]) else { return port }
+        return n
+    }
+    private var ways: [Int: (String, String?)] = [:]
+
     private func port(_ id: String, _ relay: String?, to head: [String: Any], local: Int = 0) async throws -> Int {
         let key = id + jsonText(head) + (local > 0 ? "@\(local)" : "")
         if let d = doors[key], d.open { return d.port }
@@ -122,11 +130,12 @@ actor Link {
             guard d.open, making[key] == t || doors[key] === d else { throw LinkError(message: "closed") }
             return d.port
         }
-        let line = Data((jsonText(head) + "\n").utf8)
+        let line = Data((jsonText(head) + "\n").utf8), first = head["pictures"] != nil
         let t = Task {
             try await Door(on: local) { [weak self] in
                 guard let self else { throw LinkError(message: "closed") }
                 let s = try await self.connection(id, relay).openBi()
+                if first { try await s.send().setPriority(p: 1) }
                 try await s.send().writeAll(buf: line)
                 return s
             }
@@ -138,6 +147,7 @@ actor Link {
         if wanted { making[key] = nil }
         guard wanted, d.open else { d.close(); throw LinkError(message: "closed") }
         doors[key] = d
+        if head["open"] as? String == "cavvy", !first { ways[d.port] = (id, relay) }
         return d.port
     }
 

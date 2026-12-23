@@ -87,7 +87,7 @@ export interface LinkState {
     code?: PairingCode;
 }
 
-type Head = { open: "hello" } | { open: "cavvy" } | { open: "port"; port: number } | { open: "machines" };
+type Head = { open: "hello" } | { open: "cavvy"; pictures?: boolean } | { open: "port"; port: number } | { open: "machines" };
 
 const same = (a: string, b: string) => {
     const x = Buffer.from(a);
@@ -531,6 +531,8 @@ export class PhoneLink {
                 return s.send.finish();
             }
             case "cavvy":
+                // Pictures give way: an answer or a list isn't to wait in line behind them.
+                if (head.pictures === true) await s.send.setPriority(-1);
                 return splice(s, this.host.port(), rest, this.host.address);
             case "port": {
                 const port = Number(head.port);
