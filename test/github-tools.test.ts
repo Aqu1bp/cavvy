@@ -267,3 +267,32 @@ test("agent CLIs get them under served names, described by those; what people wr
     expect(nativeGithubCall("merge_pull_request", { pr: 1 })).toEqual({ name: "MergePullRequest", input: { pr: 1 } });
     expect(nativeGithubCall("bash", {})).toBeUndefined();
 });
+
+describe("in the terminal app", () => {
+    test("each prompt shows what it does, and only a yes does it", async () => {
+        const [{ App }, { KeyParser }, { stripAnsi }] = await Promise.all([import("../src/ui/app"), import("../src/ui/keys"), import("../src/ui/ansi")]);
+        const app: any = new App({ cwd: iso.home, trusted: true, mode: "default", allowBypass: false, startupNotes: [] });
+        Object.assign(app, { screen: { print: () => ({}), replace() {}, redraw() {}, setLive() {}, settle() {} }, renderLive() {} });
+        app.notifier.notify = async () => {};
+        /** Asked as a turn asks it, then answered with a key. */
+        const prompt = async (tool: Tool<any>, input: any, answer: string) => {
+            const said = app.askPermission({ tool, input, title: tool.name, preview: await tool.preview!(input, ctx()), decision: { behavior: "ask" } });
+            for (let i = 0; i < 100 && !app.dialogs.length; i++) await Bun.sleep(5);
+            const shows = stripAnsi(app.dialogs.at(-1).render(100, 40).join("\n"));
+            const keys = new KeyParser();
+            for (const k of [...keys.feed(answer), ...keys.flushEscape()]) app.dialogs.at(-1).onKey(k);
+            const { allow } = await said;
+            if (allow) await run(tool, input);
+            return { shows, allow };
+        };
+        const merge = await prompt(MergePullRequestTool, { delete_branch: true }, "\x1b");
+        for (const words of ["Merge a pull request", "example/project#7 into main", "Retry uploads", "retry at aaaaaaa, +5 -1", "Squash and merge, then delete retry", "1 failed", "1. Yes", "2. No, and tell"]) expect(merge.shows).toContain(words);
+        expect([merge.allow, did]).toEqual([false, []]);
+        expect((await prompt(MergePullRequestTool, {}, "\r")).allow).toBe(true);
+        expect(did[0]).toBe(`PUT pulls/7/merge {"sha":"${A}","merge_method":"squash"}`);
+        const comment = await prompt(CommentOnPullRequestTool, { body: "Looks right to me." }, "\x1b");
+        for (const words of ["Comment on a pull request", "Looks right to me."]) expect(comment.shows).toContain(words);
+        const update = await prompt(UpdatePullRequestTool, { add_labels: ["bug"], resolve_threads: ["THREAD_1"] }, "\x1b");
+        for (const words of ["Update a pull request", "Add labels: bug", "Resolve 1 review thread: a.ts:3 (bob)"]) expect(update.shows).toContain(words);
+    });
+});
