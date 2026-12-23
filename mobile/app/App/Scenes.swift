@@ -273,6 +273,9 @@ struct Ground: View {
     @Environment(Store.self) private var store
     @Environment(\.accessibilityReduceMotion) private var calm
     @Environment(\.accessibilityReduceTransparency) private var solid
+    /// How wide it is: by that, which way the phone is held (nothing says when the screen's own height changes).
+    @State private var wide: CGFloat?
+    private var tall: CGFloat { let b = UIScreen.main.bounds, short = min(b.width, b.height), long = max(b.width, b.height); return wide.map { $0 > short + 1 ? short : long } ?? b.height }
     var body: some View {
         ZStack {
             p.ground
@@ -287,7 +290,8 @@ struct Ground: View {
             }
         }
         // The whole screen's, whatever the keyboard leaves: a scene doesn't squash when it comes up.
-        .frame(height: UIScreen.main.bounds.height + 60).frame(maxHeight: .infinity, alignment: .top)
+        .frame(height: tall + 60).frame(maxHeight: .infinity, alignment: .top)
         .ignoresSafeArea()
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { wide = $0 }
     }
 }

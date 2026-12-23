@@ -31,6 +31,7 @@ import SwiftUI
     else if u.host == "page" { if !id.isEmpty, q["id"] == nil { q["id"] = id }; st.nav.go(.page(n, jsonText(q))) }
     else if u.host == "sheet" { if !id.isEmpty { q["id"] = id }; st.sheet(n, q) }
     else if u.host == "home" { st.nav.path = [] }
+    else if u.host == "turn" { for case let s as UIWindowScene in UIApplication.shared.connectedScenes { s.requestGeometryUpdate(.iOS(interfaceOrientations: n == "side" ? .landscapeRight : .portrait)) } }
     else if u.host == "session" { st.nav.path = [.session(n)] }
     else if u.host == "go" {
         let r: Route? = switch n { case "changes": .changes(id); case "folder": .changes(""); case "files": .files(id); case "search": .search(id); case "browser": .browser(id); case "simulator": .simulator(id); case "work": .work(id); case "aside": .aside(id); case "terminal": .terminal(jsonText(["id": id])); case "new": .new; case "settings": .settings; case "usage": .usage; case "archived": .archived; case "appearance": .appearance; case "file": .file(id, q["path"] as? String ?? "", nil); default: nil }
