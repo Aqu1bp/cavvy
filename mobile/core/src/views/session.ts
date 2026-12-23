@@ -271,7 +271,7 @@ view("outside", () => {
         const whole = what && shell && !/[^\P{C}\n\t]|[\u2028\u2029]/u.test((it as { command?: string }).command ?? what) && linesOn(what, 34) <= 4 && !card!.diff && !card!.danger && !(card!.lines as string[]).length;
         return {
             id: r.id, title: r.title, project: r.project, on: r.on, status: r.status, since: r.at, fresh: r.fresh, off: r.off,
-            line: r.ask ?? (r.status === "working" ? (steps?.now ?? "Working") : r.status === "failed" ? "Stopped with an error" : "Finished"),
+            line: r.ask ?? (r.status === "working" ? (steps?.now || "Working") : r.status === "failed" ? "Stopped with an error" : "Finished"),
             detail: what, it: whole ? it!.id : undefined,
             others: mine().filter((x) => x.status === "needs" || x.status === "working").length - (r.status === "needs" || r.status === "working" ? 1 : 0),
         };
