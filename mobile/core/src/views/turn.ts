@@ -164,7 +164,10 @@ view<{ session: string; turn: string }>("turn", (p) => {
             if (said || (!onlyLimit(t.blocks) && (forks || t.endedAt))) rows.push({ k: "foot", id: `${t.id}:foot`, copy: said || undefined, fork: forks || undefined, time: t.endedAt && promptTime(t.endedAt) });
         }
         const l = line();
-        if (live() && l) {
+        // Sub-agents under way are said by their own rows, right above.
+        const above = rows.slice(rows.findLastIndex((r) => r.k !== "agent" && r.icon !== "agent") + 1);
+        const said = l?.kind === "tool" && t.blocks.some((b) => b.t === "tool" && b.id === l.toolId && b.agent) && above.some((r) => r.live || r.since !== undefined);
+        if (live() && l && !said) {
             const step = stepOf(l.steps);
             rows.push({ k: "live", id: `${t.id}:live`, key: l.key, kind: l.kind, label: step ?? l.label, detail: step ? undefined : l.detail, mono: l.mono || undefined, meta: l.meta, since: l.since, step: liveStep(l, t.blocks, w.thought) });
         }

@@ -134,6 +134,7 @@ struct WholeSheet: View {
                 } }
                 else { HStack(spacing: 8) { Button("Deny") { answer(["choice": "no"]) }.buttonStyle(Press(kind: .danger, height: 50)); Button("Allow once") { answer(["choice": "yes"]) }.buttonStyle(Press(kind: .ink, height: 50)) } }
             }.padding(.horizontal, 16).padding(.bottom, 4) }
+            .scrollEdgeEffectStyle(.soft, for: .all)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() } }
                 if c.kind.str == "plan" { ToolbarItem(placement: .topBarTrailing) { Menu { Button("Implement in a new worktree…", systemImage: "arrow.triangle.branch") { other("worktree") }; Button("Save plan…", systemImage: "square.and.arrow.down") { other("save") } } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Plan actions") } }
