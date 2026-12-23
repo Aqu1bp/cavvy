@@ -14,7 +14,7 @@ import { app, connFor, handleFor, homeDraftKey, homeOn, homeSettings, machineOf,
 import { aroundOf, reviewComments } from "../../../gui/src/state/review-comments";
 
 const HOME = "home";
-/** The machine a new session was asked for on, until that machine has answered: it's on none meanwhile. */
+/** The machine a new session was asked for on, until that machine has answered: what's written is for it, and can't be sent yet. */
 export const [going, setGoing] = createSignal<string>();
 /** What was sent and not yet answered for: a phone can end the app at any moment, and it would be nowhere. */
 const SENT = "phone.sent.";
@@ -49,7 +49,7 @@ function makeBox(session: string | undefined) {
     return createRoot(() => {
         const state = () => handleFor(session)?.view.state;
         const card = () => answeringOf(state()?.interactions[0]);
-        const base = () => session ?? (going() !== undefined ? HOME : homeDraftKey());
+        const base = () => session ?? (going() !== undefined ? `${HOME}@${going()}` : homeDraftKey());
         /** Which draft what's typed is for. */
         const due = () => (card() ? `${base()}${CARD}${card()!.id}` : base());
         /** The one shown: `due`, once what's in the one before it has been seen to. */
@@ -357,7 +357,8 @@ export interface Pick {
 /** What can be put where the cursor is: commands for "/", skills for "$", files for "@". */
 export async function complete(session: string | undefined, text: string, cursor: number): Promise<Pick[]> {
     const cwd = handleFor(session)?.view.state.cwd ?? app.homeCwd;
-    if (!cwd || boxFor(session).card()) return [];
+    // A machine that hasn't answered has nothing to offer, and the one before it isn't asked.
+    if (!cwd || boxFor(session).card() || (!session && going() !== undefined)) return [];
     const upto = text.slice(0, cursor);
     const put = (start: number, word: string) => ({ text: text.slice(0, start) + word + text.slice(cursor), at: start + word.length });
     if (/^\/\S*$/.test(text)) {

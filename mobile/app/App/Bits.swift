@@ -114,7 +114,7 @@ struct ToastView: View {
     private func said(_ t: J) -> some View { Text(ticked(t.text.str)).foregroundStyle(p.fg) }
     @ViewBuilder private func buttons(_ t: J, _ acts: [String], _ bad: Bool) -> some View {
         if let n = t.count.int { Text("\(n)×").foregroundStyle(p.fg3) }
-        ForEach(Array(acts.enumerated()), id: \.offset) { i, a in Button { store.act("toast.do", ["id": t.id.v as Any, "i": i]) } label: { Text(a).padding(12).contentShape(.rect).padding(-12) }.foregroundStyle(p.accentText).disabled(t.busy.bool) }
+        ForEach(Array(acts.enumerated()), id: \.offset) { i, a in Button { Task { if let id = await store.run("toast.do", ["id": t.id.v as Any, "i": i]).open.string { store.show(id) } } } label: { Text(a).padding(12).contentShape(.rect).padding(-12) }.foregroundStyle(p.accentText).disabled(t.busy.bool) }
         if bad { Button { store.act("toast.dismiss", ["id": t.id.v as Any]) } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).foregroundStyle(p.fg3).frame(width: 28, height: 28) }.accessibilityLabel("Dismiss") }
     }
 }

@@ -194,7 +194,7 @@ struct Composer: View {
         Task {
             let r = await store.run("submit", says(t).merging(["opposite": opposite]) { a, _ in a })
             // Gone elsewhere while it was being made: it's in the list.
-            if r.home.bool { store.home() } else if let made = r.id.string, id == nil, store.writingOn == from, store.nav.path.last == .new { store.nav.path = [.session(made)] }
+            if r.home.bool { store.home() } else if let made = r.id.string, id == nil, store.writingOn == from, store.nav.path.last == .new { store.made(made) }
         }
         if !carded, box.blocked.string == nil { sent?() }
         if id != nil { typing = false }

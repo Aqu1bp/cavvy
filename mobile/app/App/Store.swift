@@ -175,10 +175,12 @@ struct Asked: Identifiable, Equatable {
     @ObservationIgnored var placed = false
     func enter(_ id: String) { act("activate", ["id": id]) }
     private func clear() { for s in sheets { away(s) } }
-    /// The core went to a session itself: a fork, a new session's first message, a suggestion opened. Where that can't be shown, it isn't on one.
+    /// From New session to what it made. A side chat asked for with it is the core's own and stays; the sheets of the screen it was sent from go.
+    func made(_ id: String) { sheets.removeAll { !$0.core }; nav.path = [.session(id)] }
+    /// The core went to a session itself: a fork, a new session's first message, a suggestion opened. Not from the list, which opens what it's given.
     private func follow() {
         guard let id = at.v.id.string, !nav.path.contains(.session(id)) else { return }
-        if case .session? = nav.path.first { nav.path = [.session(id)] } else if nav.path == [.new] { nav.path = [.session(id)] } else { act("leave") }
+        if case .session? = nav.path.first { nav.path = [.session(id)] } else if nav.path == [.new] { made(id) } else if nav.path.first == .new { act("leave") }
     }
     func sheet(_ page: String, _ p: [String: Any] = [:]) { let a = Asked(page: page, params: J(p), core: false); if !sheets.contains(a) { sheets.append(a) } }
     func away(_ a: Asked) {

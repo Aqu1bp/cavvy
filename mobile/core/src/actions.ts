@@ -170,10 +170,9 @@ act({
     async submit(p) {
         if (p.id) return submit(p.id, p);
         const on = homeOn(), cwd = app.homeCwd;
-        const r = await (comparePicks()?.length ? sendToSeveral(p.text, p.draft) : submit(undefined, p));
-        // The next one starts there too, not in the worktree this one got.
-        if (r.how === "sent" && on && cwd) localStorage.setItem(`phone.project.${on}`, cwd);
-        return r;
+        // The next one starts there too, not in the worktree this one gets.
+        if (on && cwd) localStorage.setItem(`phone.project.${on}`, cwd);
+        return comparePicks()?.length ? sendToSeveral(p.text, p.draft) : submit(undefined, p);
     },
     attach: (p) => attach(p.id, p as never),
     detach: (p) => detach(p.id, p.file),
@@ -236,7 +235,8 @@ act({
             const list = await link.call("projects.recent", {});
             if (mine === homing) batch(() => (homeOnLink(p.machine, p.cwd ?? lastProject(p.machine) ?? list[0]?.path ?? "", link), setGoing(undefined)));
         } finally {
-            if (mine === homing) setGoing(undefined);
+            // It didn't answer: back on the one before it. With none, it stays the one asked for, with what's written.
+            if (mine === homing && homeOn() !== undefined) setGoing(undefined);
         }
     },
     async project(p) {
@@ -254,7 +254,12 @@ act({
     continueCli: (p) => continueCliSession(p.cwd, p.session),
 
     // ---- said to the user
-    "toast.do": (p) => runToastChoice(p.id, p.i ?? 0),
+    async "toast.do"(p) {
+        const was = app.activeId, then = homing;
+        await runToastChoice(p.id, p.i ?? 0);
+        // It went to a session ("Send as message", on the list): the screen does too.
+        return was === undefined && app.activeId !== undefined && then === homing ? { open: app.activeId } : undefined;
+    },
     "toast.dismiss": (p) => dismissToast(p.id),
     say: (p) => void toast(p.text, p.level ?? "info"),
 

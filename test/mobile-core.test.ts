@@ -171,6 +171,26 @@ describe("the core on its own", () => {
         expect(views.get("v3").text).toBe("the question\nhalf a thought");
     });
 
+    test("what's written for a machine that hasn't answered is that machine's", async () => {
+        const box = () => views.get("v3");
+        const had = box().draft;
+        void call("homeOn", { machine: "Mac" });
+        await settle();
+        expect(box().draft).toBe("home@Mac");
+        await call("typed", { text: "for the Mac @pri", ask: "", draft: "home@Mac" });
+        // Not sent, and no other machine is asked what it's got.
+        expect((await call("submit", { text: "for the Mac @pri", ask: "", draft: "home@Mac" }))?.v).toEqual({ how: "kept" });
+        expect((await call("complete", { text: "for the Mac @pri", cursor: 16 }))?.v).toEqual([]);
+        // Another one picked meanwhile has its own, and the first keeps what was written for it.
+        void call("homeOn", { machine: "Box" });
+        await settle();
+        expect([box().draft, box().text]).toEqual(["home@Box", ""]);
+        void call("homeOn", { machine: "Mac" });
+        await settle();
+        expect(box().text).toBe("for the Mac @pri");
+        expect(had).not.toBe("home@Mac");
+    });
+
     test("reads UTF-8 as a browser does", () => {
         const samples = [[0x68, 0x69], [0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x98, 0x80], [0xef, 0xbb, 0xbf, 0x41], [0xc0, 0x80], [0xe0, 0x80, 0x80], [0xed, 0xa0, 0x80], [0xf4, 0x90, 0x80, 0x80], [0xe2, 0x82], [0xf0, 0x9f, 0x41], [0xff, 0x41, 0x80]];
         expect(runInContext("String(TextDecoder)", ctx)).not.toContain("native code");
