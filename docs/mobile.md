@@ -30,6 +30,7 @@ A machine listens for phones only while a code is showing or it has a phone, and
 - **The browser** is the one on the machine the session runs on, as in the desktop's pane: what you open there, the agent can see. A page can be shown at the phone's width or a desktop's (one also open in the Mac's window keeps that window's), and **Open on this iPhone** opens it in Safari.
 - **The simulator** needs a Mac with Xcode, as on the desktop.
 - On a slow connection the simulator's video and a page's pictures get coarser while they move, and sharp once they stop.
+- **Pull requests and issues** ([github.md](github.md)) are under **…** on the sessions list, and **GitHub** in a session's panels: read and comment, review the files line by line, see checks and their logs, merge, and start a session on one. They use the `gh` sign-in of the machine the project is on.
 - **New sessions** start in a folder on any machine, with the model, mode and branch the desktop offers.
 - **Settings** changes the settings of the machine you pick.
 

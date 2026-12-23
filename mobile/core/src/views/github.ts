@@ -16,7 +16,7 @@ import * as gh from "../../../../gui/src/state/github";
 import type { Entry, Failure, Place, Verdict } from "../../../../gui/src/state/github";
 import { setFolderPickerOpen } from "../../../../gui/src/state/ui";
 import { act } from "../act";
-import { machineList } from "../hub";
+import { machineList, machineOfKey } from "../hub";
 import { markdown } from "../md";
 import { asked, page, type PageRow } from "../page";
 import { short } from "../paths";
@@ -52,7 +52,7 @@ function placed(at: () => At | undefined) {
         void placeOf(a).then((p) => live && setPlace(p), () => undefined);
     }));
     /** Nothing came of it yet, and that machine can't be reached. */
-    const away = (): Failure | undefined => { const a = at(); return a && !place() && isAway(a.on) ? { text: `Can't reach ${nameOn(a.on)}.` } : undefined; };
+    const away = (): Failure | undefined => { const a = at(); return a && !place() && isAway(a.on) ? { text: machineOfKey(a.on) ? `Can't reach ${nameOn(a.on)}.` : "That machine was removed." } : undefined; };
     return { place, away };
 }
 /** What went wrong reading, with the way on (bits.tsx Trouble). */

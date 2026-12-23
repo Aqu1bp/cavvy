@@ -51,7 +51,7 @@ struct ChangesScreen: View {
                         if v.foot.commit.exists { Button("Commit") { store.act("changes.ask", ["id": id]) }.buttonStyle(Press(kind: .quiet, height: 50)).disabled(!v.foot.commit.bool) }
                         Button("Push") { store.sheet("publish", ["id": id]) }.buttonStyle(Press(kind: .ink, height: 50)).disabled(!v.foot.push.bool)
                     } }
-                }.padding(.horizontal, 16).padding(.bottom, 4).background { Fade() }
+                }.frame(maxWidth: .infinity).padding(.horizontal, 16).padding(.bottom, 4).background { Fade() }
             }
             .toolbar {
                 ToolbarItem(placement: .principal) { Button { if !id.isEmpty { store.sheet("changes-view", ["id": id]) } } label: { VStack(spacing: 1) { HStack(spacing: 5) { Text(v.title.string ?? "Changes").font(.ui(16, .semibold)).foregroundStyle(p.fg); if !id.isEmpty { Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(p.fg3) } }; if !files.isEmpty { Counts(add: v.add.int ?? 0, del: v.del.int ?? 0, size: 12.5) } else if let s = v.sub.string { Text(s).font(.ui(12.5)).foregroundStyle(p.fg3) } }.frame(maxWidth: 230) }.accessibilityHint(id.isEmpty ? "" : "Which changes").allowsHitTesting(!id.isEmpty) }
