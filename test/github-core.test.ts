@@ -318,6 +318,21 @@ describe("one pull request", () => {
         expect(await readCheckLog(await open(), "12").catch((e) => e.message)).toBe("GitHub no longer has this log.");
         expect(await code(readCheckLog(await open(), "12 --web"))).toBe("invalid");
     });
+    test("an older gh that finds nothing in a job's log has GitHub's whole one read", async () => {
+        const at = "2026-12-01T10:00:00.0000000Z ";
+        const real = githubDeps.gh;
+        const asked: string[] = [];
+        let whole = { code: 0, out: `${at}Set up job\n${at}expected 1\n${at}##[error]Process completed with exit code 1.\n${at}Cleaning up`, err: "" };
+        githubDeps.gh = (async (_cwd: string, args: string[]) => (asked.push(args.join(" ")), args[0] === "run" ? { code: 0, out: "", err: "" } : whole)) as typeof real;
+        try {
+            expect(await readCheckLog(await open(), "12")).toBe("Set up job\nexpected 1\nProcess completed with exit code 1.");
+            expect(asked.at(-1)).toBe("api repos/example/project/actions/jobs/12/logs");
+            whole = { code: 1, out: "", err: "gh: Not Found (HTTP 404)" };
+            expect(await readCheckLog(await open(), "12")).toBe("");
+        } finally {
+            githubDeps.gh = real;
+        }
+    });
 });
 
 describe("acting", () => {

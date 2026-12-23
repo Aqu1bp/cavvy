@@ -422,7 +422,10 @@ export async function readCheckLog(gh: Github, job: string): Promise<string> {
         if (/log not found|HTTP 410|HTTP 404|expired/i.test(r.err + r.out)) throw ghFail("GitHub no longer has this log.", "not_found");
         throw ghError(r);
     }
-    return logTail(r.out);
+    if (r.out.trim()) return logTail(r.out);
+    // An older gh (Ubuntu's own, 2.46) finds nothing in the logs GitHub sends now, and says so with a clean exit: the job's whole log has it.
+    const whole = await gh.run(["api", `repos/${gh.repo}/actions/jobs/${job}/logs`]);
+    return whole.code ? "" : logTail(whole.out);
 }
 
 export async function readChoices(gh: Github): Promise<GhChoices> {
