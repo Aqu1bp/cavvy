@@ -156,11 +156,12 @@ const readFiles = (p: Place, number: number) => linkOf(p).call("github.files", {
 export const filesEntry = (p: Place, number: number) => entry<GhFiles>(at(p, `files:${number}`), undefined, () => readFiles(p, number));
 /** Marks being sent, and sent: what was read across one can be from before it. */
 let marks = 0;
+let marking = 0;
 const marksRead = new WeakMap<Entry<GhFiles>, number>();
 /** What's marked as viewed, when it was read a while ago: github.com has the same marks. The changes stay as they are, whatever was pushed: that's said, and shown when asked for. */
 export async function freshMarks(p: Place, number: number): Promise<void> {
     const e = filesEntry(p, number);
-    if (!e.data || e.loading || Date.now() - Math.max(e.at, marksRead.get(e) ?? 0) < 15_000) return;
+    if (!e.data || e.loading || marking || Date.now() - Math.max(e.at, marksRead.get(e) ?? 0) < 15_000) return;
     marksRead.set(e, Date.now());
     const [was, sent] = [e.data.headOid, marks];
     const now = await readFiles(p, number).catch(() => undefined);
@@ -178,7 +179,7 @@ export const choicesEntry = (p: Place) => entry<GhChoices>(at(p, "choices"), "na
 export const choicesOf = (p: Place, repo: string) => { const d = choicesEntry(p).data; return d?.repo === repo ? d : undefined; };
 export const needChoices = (p: Place, repo: string) => untrack(() => { if (!choicesOf(p, repo)) void choicesEntry(p).load(); });
 export const viewsEntry = (p: Place) => entry<{ all: GhView[] }>(at(p, "views"), "id", async () => ({ all: await linkOf(p).call("github.views", { cwd: p.cwd }) }));
-export const guideEntry = (p: Place, number: number) => entry<{ guide?: GhGuide; writing?: boolean }>(at(p, `guide:${number}`), "title", () => linkOf(p).call("github.guide", { cwd: p.cwd, number }));
+export const guideEntry = (p: Place, { number, about: { repo } }: Of) => entry<{ guide?: GhGuide; writing?: boolean }>(at(p, `guide:${repo}#${number}`), "title", () => linkOf(p).call("github.guide", { cwd: p.cwd, repo, number }));
 
 /** One as a list has it: enough to show at once what was clicked, while the rest is read. */
 export function rowOf<K extends "pr" | "issue">(p: Place, kind: K, number: number): (K extends "pr" ? GhPullRow : GhIssueRow) | undefined {
@@ -213,11 +214,12 @@ export async function saveView(p: Place, view: Partial<GhView> & { id: string })
 }
 export const checkLog = (p: Place, job: string) => linkOf(p).call("github.checkLog", { cwd: p.cwd, job }).then((r) => r.text);
 export const newIssue = (p: Place, issue: { repo: string; title: string; body: string; labels: string[]; assignees: string[] }) => linkOf(p).call("github.createIssue", { cwd: p.cwd, ...issue });
-export async function writeGuide(p: Place, { number, about }: Pick<GhPull, "number" | "about">): Promise<void> {
-    const e = guideEntry(p, number);
+export async function writeGuide(p: Place, of: Of): Promise<void> {
+    const e = guideEntry(p, of);
+    const { number, about: { repo } } = of;
     e.set((d) => { d.writing = true; });
     try {
-        e.put(await linkOf(p).call("github.guide", { cwd: p.cwd, repo: about.repo, number, write: true }));
+        e.put(await linkOf(p).call("github.guide", { cwd: p.cwd, repo, number, write: true }));
     } catch (error) {
         e.set((d) => { d.writing = false; });
         throw error;
@@ -241,7 +243,7 @@ function ended(p: Place, number: number, kind: "pr" | "issue") {
 export async function act(p: Place, number: number, action: GhAction, o: { issue?: boolean; show?: (d: any) => void; quiet?: boolean; /** Nothing on the page depends on it but what `show` changed. */ still?: boolean } = {}): Promise<GhActed> {
     const e: Entry<any> = o.issue ? issueEntry(p, number) : pullEntry(p, number);
     if (o.show) e.set(o.show);
-    if (action.do === "viewed") marks++;
+    if (action.do === "viewed") (marks++, marking++);
     try {
         const done = await linkOf(p).call("github.act", { cwd: p.cwd, repo: e.data?.about.repo, number, action });
         if (done.note) toast(done.note, "warn");
@@ -257,7 +259,7 @@ export async function act(p: Place, number: number, action: GhAction, o: { issue
         if (!o.quiet) toast(failureOf(error).text, "error");
         throw error;
     } finally {
-        if (action.do === "viewed") marks++;
+        if (action.do === "viewed") marking--;
     }
 }
 /** For a click with nothing to keep: a failure has been said already. */
@@ -357,7 +359,9 @@ const keep = (what: keyof Drafts, key: string) => {
 window.addEventListener("pagehide", save);
 
 /** With its repository: the folder's can become another, whose pull request of that number isn't the one commented on. */
-type Of = Pick<GhPull, "number" | "about">;
+export interface Of { number: number; about: { repo: string } }
+/** As it is now: what's read of a pull request on screen can change while something is sent. */
+export const asOf = (n: Of): Of => ({ number: n.number, about: { repo: n.about.repo } });
 const prKey = (p: Place, n: Of) => at(p, `${n.about.repo}#${n.number}`);
 export const reviewDrafts = (p: Place, n: Of): readonly ReviewComment[] => drafts.review[prKey(p, n)]?.comments ?? [];
 export const reviewBody = (p: Place, n: Of) => drafts.review[prKey(p, n)]?.body ?? "";

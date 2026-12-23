@@ -11,7 +11,7 @@ import { plural } from "../../lib/format";
 import { openExternal } from "../../lib/platform";
 import { toast } from "../../state/app";
 import { reviewSplit, setReviewSplit } from "../../state/ui";
-import { act, clearReview, failureOf, filesEntry, freshMarks, isGoing, pullEntry, reviewBody, reviewDrafts, setReviewBody, sendAlone, setReviewDrafts, type Place } from "../../state/github";
+import { act, asOf, clearReview, failureOf, filesEntry, freshMarks, isGoing, pullEntry, reviewBody, reviewDrafts, setReviewBody, sendAlone, setReviewDrafts, type Of, type Place } from "../../state/github";
 import { Thread } from "./Talk";
 import { Drop, Trouble, Waiting, Words, Writer } from "./bits";
 import "../../styles/review.css";
@@ -38,7 +38,6 @@ function DraftCard(p: Parameters<NonNullable<DiffComments["card"]>>[0]) {
 
 /** Refused because of newer commits: they're read, to be looked at. */
 const again = (e: unknown, place: Place, number: number) => { if (failureOf(e).code === "stale") void filesEntry(place, number).load(); };
-type Of = Pick<GhPull, "number" | "about">;
 /** What waits for the review: not one on its way by itself. */
 const waitingFor = (place: Place, of: Of) => reviewDrafts(place, of).filter((c) => !isGoing(c.id));
 
@@ -52,7 +51,7 @@ function commentsFor(o: { place: Place; pull: () => GhPull; diff: () => FileDiff
     });
     /** Set by "Comment now" for the comment being added. */
     let direct = false;
-    const change = (id: string, text?: string) => setReviewDrafts(o.place, o.pull(), (all) => (text === undefined ? all.filter((c) => c.id !== id) : all.map((c) => (c.id === id ? { ...c, text } : c))));
+    const change = (id: string, text?: string, of: Of = o.pull()) => setReviewDrafts(o.place, of, (all) => (text === undefined ? all.filter((c) => c.id !== id) : all.map((c) => (c.id === id ? { ...c, text } : c))));
     return {
         get list() { return list(); },
         add(lines, text, around) {
@@ -64,9 +63,10 @@ function commentsFor(o: { place: Place; pull: () => GhPull; diff: () => FileDiff
             const d = now ? draftOf(c, o.diff()) : undefined;
             if (!d) return;
             // It waits with the review until GitHub has it: a failure leaves it there rather than lose it.
-            void sendAlone(c.id, () => act(o.place, n(), { do: "review", verdict: "comment", body: "", head: o.head(), comments: [d] })).then(() => change(c.id), (e) => again(e, o.place, n()));
+            const of = asOf(o.pull());
+            void sendAlone(c.id, () => act(o.place, n(), { do: "review", verdict: "comment", body: "", head: o.head(), comments: [d] })).then(() => change(c.id, undefined, of), (e) => again(e, o.place, n()));
         },
-        edit: change,
+        edit: (id, text) => change(id, text),
         remove: (id) => change(id),
         card: (c) => {
             const t = () => o.pull().threads.find((x) => `t:${x.id}` === c.id);
@@ -250,20 +250,22 @@ export function FinishReview(p: { place: Place; pull: GhPull }) {
     const send = async (close: () => void) => {
         setBusy(true);
         const said = verdict();
+        // The commit on screen as this was pressed.
+        const [of, head] = [asOf(p.pull), p.pull.headOid];
         try {
             // Which lines the comments are on is known from the files: without them they'd all go in the text.
             if (drafts().length && !files().data) await files().load();
             if (drafts().length && !files().data) return void toast(files().error?.text ?? "The files couldn't be read", "error");
             // The files and the page can be of two commits (either is read by itself): one of them hasn't been looked at.
-            if (files().data && files().data!.headOid !== p.pull.headOid) {
+            if (files().data && files().data!.headOid !== head) {
                 void files().load();
                 void pullEntry(p.place, p.pull.number).load();
                 return void toast("New commits were pushed since you looked. Check them, then try again.", "error");
             }
             const { comments, body: all } = parts();
             const [sent, words] = [drafts(), body()];
-            await act(p.place, p.pull.number, { do: "review", verdict: said, body: all, head: p.pull.headOid, comments }, { quiet: true });
-            clearReview(p.place, p.pull, sent, words);
+            await act(p.place, p.pull.number, { do: "review", verdict: said, body: all, head, comments }, { quiet: true });
+            clearReview(p.place, of, sent, words);
             setVerdict("comment");
             close();
             toast(said === "approve" ? "Approved" : "Review sent", "success");

@@ -21,7 +21,7 @@ const fail = (content: string) => ({ content, isError: true });
 type Ref = { pr?: string | number };
 const REF = { type: ["string", "integer"], description: "Pull request number or github.com URL; omit for this branch's" };
 const refTitle = (i: Ref) => (i.pr !== undefined && i.pr !== "" ? `#${String(i.pr).replace(/^#|^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\//g, "").slice(0, 80)}` : "");
-const list = (v: unknown) => v === undefined || (Array.isArray(v) && v.every((x) => typeof x === "string" && x));
+const list = (v: unknown) => v === undefined || (Array.isArray(v) && v.length <= 50 && v.every((x) => typeof x === "string" && x && x.length <= 200));
 
 /** The pull request a call names, in this folder's repository. Signed out: the user is asked, and it goes on if they sign in. */
 async function resolve(ctx: ToolContext, ref: Ref["pr"]): Promise<{ gh: Github; number: number }> {
@@ -230,7 +230,7 @@ export const UpdatePullRequestTool: Tool<UpdateInput> = {
     },
     title: (i) => `UpdatePullRequest(${refTitle(i)})`,
     validate(i) {
-        for (const k of ["add_reviewers", "remove_reviewers", "add_labels", "remove_labels", "resolve_threads"] as const) if (!list(i[k])) return `${k} must be a list of text.`;
+        for (const k of ["add_reviewers", "remove_reviewers", "add_labels", "remove_labels", "resolve_threads"] as const) if (!list(i[k])) return `${k} must be a list of up to 50 names.`;
         if ((i.resolve_threads?.length ?? 0) > MAX_RESOLVED) return `Resolve ${MAX_RESOLVED} threads at most in one call.`;
         return changesOf(i).length ? undefined : "Say what to change.";
     },

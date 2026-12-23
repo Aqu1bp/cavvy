@@ -10,7 +10,7 @@ import { FileCard, LayoutPick, MoreFiles, useFiles } from "./Files";
 import { Trouble, Waiting, When, Words } from "./bits";
 
 export function Guide(p: { place: Place; pull: GhPull }) {
-    const e = createMemo(() => guideEntry(p.place, p.pull.number));
+    const e = createMemo(() => guideEntry(p.place, p.pull));
     const files = useFiles(() => p.place, () => p.pull);
     const [failed, setFailed] = createSignal<string>();
     const guide = () => e().data?.guide;

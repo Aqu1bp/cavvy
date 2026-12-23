@@ -34,6 +34,8 @@ function NewIssue(p: { place: Place; onClose: () => void }) {
     const c = () => choicesEntry(p.place);
     // Which repository it's for: the folder's as this opens, and it's sent to that one or refused.
     void c().load();
+    // Picked from another repository's, when that turned out to have changed: not this one's.
+    createEffect(on(() => c().data?.repo, () => (setLabels([]), setPeople([])), { defer: true }));
     const send = async () => {
         if (!title().trim() || busy()) return;
         setBusy(true);

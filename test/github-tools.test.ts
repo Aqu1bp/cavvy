@@ -179,6 +179,8 @@ describe("updating", () => {
         expect(UpdatePullRequestTool.validate!({}, ctx())).toBe("Say what to change.");
         expect(UpdatePullRequestTool.validate!({ resolve_threads: Array.from({ length: 21 }, (_, i) => `T${i}`) }, ctx())).toContain("at most");
         expect(UpdatePullRequestTool.validate!({ add_labels: "bug" } as any, ctx())).toContain("add_labels");
+        // Refused before the first is taken off.
+        expect(UpdatePullRequestTool.validate!({ remove_labels: ["bug", "x".repeat(201)] }, ctx())).toContain("remove_labels");
     });
 });
 
