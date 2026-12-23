@@ -300,7 +300,7 @@ struct PairScreen: View {
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(p.card.ignoresSafeArea()).animation(.smooth, value: state).sensoryFeedback(.success, trigger: state) { _, s in if case .done = s { true } else { false } }
             .presentationDragIndicator(.hidden).onChange(of: store.scanned, initial: true) { _, u in if let u { store.scanned = nil; if state != .busy { state = .asks(u) } } }
     }
-    private func named(_ u: String) -> String { URLComponents(string: u)?.queryItems?.first { $0.name == "n" }?.value.flatMap { $0.isEmpty ? nil : "“\($0.prefix(60))”" } ?? "this computer" }
+    private func named(_ u: String) -> String { URLComponents(string: u.replacingOccurrences(of: "+", with: "%20"))?.queryItems?.first { $0.name == "n" }?.value.flatMap { $0.isEmpty ? nil : "“\($0.prefix(60))”" } ?? "this computer" }
     private func go(_ code: String) {
         guard state != .busy else { return }
         state = .busy

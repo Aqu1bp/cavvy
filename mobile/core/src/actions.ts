@@ -63,6 +63,8 @@ act({
     "machine.remove": (p) => removeMachine(p.key, true),
     "machine.rename": (p) => renameMachine(p.key, p.text ?? p.name),
     look: () => heard(12_000),
+    /** The same of one machine: what's said to it next gets there. */
+    reach: (p) => heard(8000, p.key),
     /** Pulled down on: each machine tried again now. One that's away is told so by the list, not waited for. */
     refresh: () => heard(4000),
     /** One machine asked again what it brings. */

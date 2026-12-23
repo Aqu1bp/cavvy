@@ -235,8 +235,8 @@ export function wake() {
     for (const m of machines) if (!m.via && overviewOf(m.key) === "connected") void askAgain(m);
 }
 
-/** Every machine that can be reached has said how things are now, or `ms` is over: what was known of one may be from before the phone slept. */
-export async function heard(ms: number) {
+/** Every machine that can be reached (or `only` one) has said how things are now, or `ms` is over: what was known of one may be from before the phone slept. */
+export async function heard(ms: number, only?: string) {
     wake();
     const end = Date.now() + ms;
     const pause = (n: number) => new Promise((r) => setTimeout(r, n));
@@ -253,7 +253,7 @@ export async function heard(ms: number) {
     };
     const been = new Set<string>();
     while (Date.now() < end) {
-        const next = machines.filter((m) => !m.removed && !m.old && !been.has(m.key));
+        const next = machines.filter((m) => !m.removed && !m.old && !been.has(m.key) && (only === undefined || m.key === only));
         if (!next.length) return;
         for (const m of next) been.add(m.key);
         await Promise.all(next.map(one));

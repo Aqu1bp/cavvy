@@ -9,19 +9,42 @@ import UserNotifications
     static func start() {
         let c = UNUserNotificationCenter.current()
         c.delegate = desk
-        c.setNotificationCategories([.init(identifier: "session", actions: [], intentIdentifiers: [])])
+        // Whoever holds a locked phone can't answer with it.
+        c.setNotificationCategories([.init(identifier: "ask", actions: [.init(identifier: "yes", title: "Allow once", options: .authenticationRequired), .init(identifier: "no", title: "Deny", options: [.authenticationRequired, .destructive])], intentIdentifiers: [])])
     }
     static func ask() async { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) }
     static func badge(_ n: Int) { UNUserNotificationCenter.current().setBadgeCount(n) }
 
     /// One for each session at a time: a later one takes the place of an earlier.
-    static func say(id: String, title: String, body: String, session: String?) async {
+    static func say(id: String, title: String, body: String, session: String?, answered: Bool = false) async {
         let c = UNMutableNotificationContent()
         let r = session.map { Store.shared.row($0) } ?? J()
         c.title = r.title.string ?? title; c.body = body; c.sound = .default
-        if Store.shared.machines.count > 1, let on = r.on.string { c.subtitle = on }
-        if let session { c.userInfo = ["session": session]; c.threadIdentifier = session; remember(session) }
+        let on = Store.shared.machines.count > 1 ? r.on.string : nil
+        c.subtitle = on ?? ""
+        if let session {
+            c.userInfo = ["session": session]; c.threadIdentifier = session; remember(session)
+            if r.status.str == "needs", !answered { return await asks(session, c) }
+        }
         try? await UNUserNotificationCenter.current().add(.init(identifier: session ?? id, content: c, trigger: nil))
+    }
+    /// What it asks for, in place of only that it does; and the answer, where all of it can be read here. On a slow
+    /// connection that takes a while to learn: said without it first, and again with it, quietly.
+    private static func asks(_ session: String, _ c: UNMutableNotificationContent) async {
+        let say = { try? await UNUserNotificationCenter.current().add(.init(identifier: session, content: c, trigger: nil)) }
+        let look = Task { await Store.shared.run("asked", ["id": session]) }
+        let early = Task { try await Task.sleep(for: .seconds(1.5)); await say(); return true }
+        let a = await look.value
+        early.cancel()
+        let said = (try? await early.value) ?? false
+        // Answered while that was looked up.
+        guard Store.shared.row(session).status.str == "needs" else { if said { clear(session) }; return }
+        guard let d = a.detail.string else { if !said { await say() }; return }
+        c.body = d
+        c.subtitle = Store.shared.row(session).ask.str
+        if let it = a.it.string { c.categoryIdentifier = "ask"; c.userInfo["ask"] = it }
+        if said { c.sound = nil; c.interruptionLevel = .passive }
+        await say()
     }
     /// Read on the phone or answered elsewhere: it needn't be said any more.
     static func clear(_ session: String) { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [session]) }
@@ -31,9 +54,21 @@ import UserNotifications
         let st = Store.shared
         // Its machine has to be there: a list from before the app was started knows nothing of that.
         func there() -> Bool { let r = st.row(session); return !st.standing && r.exists && !r.off.exists && st.machines.contains { $0["key"].str == r.machine.str && $0.up.bool } }
-        for _ in 0..<80 where !there() { try? await Task.sleep(for: .seconds(0.25)) }
-        let ok = there() ? await st.run("respond", ["id": session, "it": ask, "response": ["kind": "permission", "choice": allow ? "yes" : "no"]]).bool : false
-        if !ok { await say(id: session, title: st.row(session).title.str, body: "Your answer didn't reach it. Open Cavvy to answer.", session: session) }
+        // The app may have stood still since it was asked, its connections gone without its knowing: they're made again, and
+        // it's said again if it was lost on the way. iOS gives about half a minute.
+        var ok = false
+        let until = Date.now + 22
+        while !ok, .now < until {
+            await Store.link.reopen(); await Store.link.networkChanged()
+            await st.run("reach", ["key": st.row(session).machine.str])
+            for _ in 0..<8 where !there() { try? await Task.sleep(for: .seconds(0.25)) }
+            guard there() else { continue }
+            // Taken, though word of it was lost.
+            if st.row(session).status.str != "needs" { ok = true; break }
+            ok = await st.run("respond", ["id": session, "it": ask, "response": ["kind": "permission", "choice": allow ? "yes" : "no"]]).bool
+            if !ok { try? await Task.sleep(for: .seconds(0.5)) }
+        }
+        if !ok { await say(id: session, title: st.row(session).title.str, body: "Your answer didn't reach it. Open Cavvy to answer.", session: session, answered: true) }
         try? await Task.sleep(for: .seconds(1.5))
     }
 
@@ -65,6 +100,8 @@ import UserNotifications
         func userNotificationCenter(_: UNUserNotificationCenter, willPresent _: UNNotification) async -> UNNotificationPresentationOptions { [.banner, .sound] }
         func userNotificationCenter(_: UNUserNotificationCenter, didReceive r: UNNotificationResponse) async {
             guard let s = r.notification.request.content.userInfo["session"] as? String else { return }
+            let ask = r.notification.request.content.userInfo["ask"] as? String
+            if let ask, ["yes", "no"].contains(r.actionIdentifier) { return await Alerts.answer(s, ask, r.actionIdentifier == "yes") }
             await MainActor.run { Store.shared.show(s) }
         }
     }

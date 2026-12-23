@@ -41,8 +41,14 @@ act({
     async "trust.answer"(p) {
         const r = trustRequest();
         if (!r) return;
-        await trustAndContinue(r.path, p.yes, r.link);
+        // Away at once: on a slow connection the answer takes a while to get there. Back if it doesn't.
         setTrustRequest(undefined);
+        try {
+            await trustAndContinue(r.path, p.yes, r.link);
+        } catch (e) {
+            if (!trustRequest()) setTrustRequest(r);
+            throw e;
+        }
         r.then();
     },
 });

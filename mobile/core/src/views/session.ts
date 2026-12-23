@@ -36,6 +36,7 @@ import { short } from "../paths";
 import { pace } from "../pace";
 import { diffOf, itemRows, liveStep, runRows, saidLive, todos, words, type Row, type Where } from "../rows";
 import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
+import { outsideWords } from "../outside";
 import { view } from "../view";
 import { awayLine, nameOn, reachable, sessionRow } from "./sessions";
 
@@ -225,20 +226,23 @@ view<{ id: string; agent: string }>("agent", (p) => {
     };
 });
 
-/** How many lines `text` takes where `wide` letters fit on one: a Lock Screen card has room for four. */
-function linesOn(text: string, wide: number): number {
-    const width = (w: string) => [...w].reduce((n, c) => n + (c.codePointAt(0)! > 0x2e7f ? 2 : 1), 0);
-    return text.split("\n").reduce((n, line) => {
-        let at = 0;
-        n++;
-        for (const w of line.replaceAll("\t", "    ").split(" ").map(width)) {
-            if (at && at + 1 + w > wide) n++, (at = 0);
-            at += (at ? 1 : 0) + w;
-            for (; at > wide; at -= wide) n++;
-        }
-        return n;
-    }, 0);
+/** What a session asks to do, for outside the app (outside.ts). */
+function askedOutside(id: string, wide: number, most: number): { detail?: string; it?: string } {
+    const s = handleFor(id)?.view.state;
+    const it = s?.interactions[0];
+    return it?.kind === "permission" ? outsideWords(it, cardOf(id, it, s!.interactions.length), wide, most) : {};
 }
+act({
+    /** A session that has just asked for something: what, for its notification. Opened to know; nothing if that takes too long. */
+    async asked(p) {
+        const r = app.sessions.find((x) => x.id === p.id);
+        if (r?.waitingKind !== "permission") return {};
+        const until = Date.now() + 6000;
+        void openBeside(p.id).catch(() => undefined);
+        while (Date.now() < until && !handleFor(p.id)?.view.state.interactions.length) await new Promise((f) => setTimeout(f, 60));
+        return askedOutside(p.id, 38, 8);
+    },
+});
 
 /**
  * The one session worth showing outside the app: what waits on you first, else the one last looked at while it works,
@@ -260,19 +264,12 @@ view("outside", () => {
         if (!r) return null;
         const h = handleFor(r.id);
         const s = h?.view.state;
-        const it = s?.interactions[0];
-        const card = r.status === "needs" && it ? cardOf(r.id, it, s!.interactions.length) : undefined;
+        const { detail, it } = r.status === "needs" ? askedOutside(r.id, 34, 4) : {};
         const steps = s && stepsLine(s.todos, s.busy);
-        const what = card && it!.kind === "permission" ? ((card.command ?? card.code ?? card.body) as string | undefined) : undefined;
-        // All of what it would do is written there, or it's answered in the app.
-        // Nor with characters that don't show, or break lines of their own, in what would really run (a card trims it).
-        // And that it's a command: anything else says what it does in words there's no room for beside it.
-        const shell = it?.kind === "permission" && (it.toolName === "Bash" || it.toolName === "Monitor");
-        const whole = what && shell && !/[^\P{C}\n\t]|[\u2028\u2029]/u.test((it as { command?: string }).command ?? what) && linesOn(what, 34) <= 4 && !card!.diff && !card!.danger && !(card!.lines as string[]).length;
         return {
             id: r.id, title: r.title, project: r.project, on: r.on, status: r.status, since: r.at, fresh: r.fresh, off: r.off,
             line: r.ask ?? (r.status === "working" ? (steps?.now || "Working") : r.status === "failed" ? "Stopped with an error" : "Finished"),
-            detail: what, it: whole ? it!.id : undefined,
+            detail, it,
             others: mine().filter((x) => x.status === "needs" || x.status === "working").length - (r.status === "needs" || r.status === "working" ? 1 : 0),
         };
     };
