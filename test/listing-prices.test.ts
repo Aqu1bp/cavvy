@@ -11,6 +11,7 @@ const KEYS = ["OPENAI_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY"];
 for (const k of KEYS) process.env[k] = "fake";
 const { cachedListings, listAllModels, resolveModelInfo } = await import("../src/providers/models");
 const { livePrices } = await import("../src/providers/live-prices");
+const { getProvider, resolveBaseUrl } = await import("../src/providers/registry");
 const { catalogPrice } = await import("../src/providers/price-catalog");
 const { paths } = await import("../src/config/paths");
 
@@ -23,7 +24,9 @@ const reset = () => {
 beforeEach(() => { reset(); rmSync(dirname(paths.modelCache()), { recursive: true, force: true }); mkdirSync(dirname(paths.modelCache()), { recursive: true }); });
 afterAll(() => { reset(); for (const k of KEYS) delete process.env[k]; iso.cleanup(); });
 
-const saveListing = (provider: string, models: object[]) => writeFileSync(paths.modelCache(), JSON.stringify({ version: 3, providers: { [provider]: { fetchedAt: Date.now(), fp: "fixture", models: models.map((m) => ({ provider, ...m })) } } }));
+/** With the configuration it was listed under (providerConfiguration), without which a listing isn't used. */
+const configuration = (provider: string) => { const d = getProvider(provider)!; return JSON.stringify([resolveBaseUrl(d), d.deepseekCompat, d.modelEffortLevels]); };
+const saveListing = (provider: string, models: object[]) => writeFileSync(paths.modelCache(), JSON.stringify({ version: 3, providers: { [provider]: { fetchedAt: Date.now(), fp: "fixture", configuration: configuration(provider), models: models.map((m) => ({ provider, ...m })) } } }));
 const saveLive = (prices: object) => writeFileSync(paths.livePrices(), JSON.stringify({ version: 1, at: Date.now(), ok: true, prices, fast: {} }));
 const cached = (provider: string, id: string) => cachedListings().find((l) => l.provider.id === provider)!.models.find((m) => m.id === id)!;
 
@@ -34,6 +37,12 @@ test("a guess saved with a listing gives way to models.dev's price once it's the
     saveLive({ openai: { "gpt-6.99-astra": [6, 30, null, null] } });
     expect(resolveModelInfo("openai:gpt-6.99-astra")).toMatchObject({ pricing: { input: 6, output: 30 }, pricingEstimated: true });
     expect(cached("openai", "gpt-6.99-astra")).toMatchObject({ pricing: { input: 6, output: 30 } });
+    // xAI gives its own prices, which stay; one borrowed for it is a guess like any other.
+    saveListing("xai", [{ id: "grok-99", ...guess }, { id: "grok-98", pricing: { input: 2, output: 6 } }]);
+    saveLive({ xai: { "grok-99": [3, 9, null, null], "grok-98": [50, 50, null, null] } });
+    expect(cached("xai", "grok-98")).toBeDefined();
+    expect(resolveModelInfo("xai:grok-99")!.pricing).toEqual({ input: 3, output: 9 });
+    expect(resolveModelInfo("xai:grok-98")!.pricing).toEqual({ input: 2, output: 6 });
     // Claude's guess is the tables' (anthropic-models.ts), put on each time the listing is read.
     saveListing("anthropic", [{ id: "claude-opus-9" }]);
     saveLive({ anthropic: { "claude-opus-9": [3, 15, null, null] } });
@@ -61,6 +70,9 @@ test("OpenRouter still gives a priced model its window, and its price goes befor
     const newer = models.find((m) => m.id === "gpt-6.99-astra")!;
     expect(newer.pricing!.input).toBeCloseTo(7);
     expect(newer.pricingEstimated).toBe(true);
+    // Without the long-prompt rates of the family it isn't priced as.
+    expect(newer.pricingLong).toBeUndefined();
+    expect(newer.longContextThreshold).toBeUndefined();
 });
 
 test("a listing that doesn't say when its models came out still has a new one's price looked up", async () => {

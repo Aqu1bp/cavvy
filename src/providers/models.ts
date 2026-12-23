@@ -347,6 +347,8 @@ function enrichPricing(listings: ProviderListing[]) {
             if (listed && !listed.pricingEstimated) continue;
             m.pricing = match.pricing;
             m.pricingEstimated = true;
+            // The guess's long-prompt rates go with it.
+            m.pricingLong = m.longContextThreshold = undefined;
         }
     }
     // The catalog's price, on a copy. The listing's own models are what's cached, and a price kept there would outlive
@@ -368,7 +370,7 @@ function withCatalogPrice<M extends ModelInfo | undefined>(m: M): M {
     const { supportsFastMode: _s, fastPricing: _f, fastPricingLong: _g, ...now } = m;
     const def = getProvider(m.provider);
     if (def) Object.assign(now, apiFastModeInfo(def.id, m.id, resolveBaseUrl(def)));
-    const listed = m.pricing && LISTS_PRICES.has(m.provider) ? undefined : catalogPrice(m.provider, m.id);
+    const listed = m.pricing && !m.pricingEstimated && LISTS_PRICES.has(m.provider) ? undefined : catalogPrice(m.provider, m.id);
     if (!listed || (listed.pricingEstimated && m.pricing && (!m.pricingEstimated || notListed(m.provider, m.id)))) return now as M;
     const { pricing: _, pricingLong: _l, longContextThreshold: _t, pricingEstimated: _e, ...rest } = now;
     return { ...rest, ...listed } as M;
