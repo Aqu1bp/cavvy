@@ -38,13 +38,14 @@ struct SessionView: View {
     @State private var find: Live
     @FocusState private var typing: Bool
     @State private var tight = false
+    @Environment(\.verticalSizeClass) private var height
     private var v: J { t.live.v }
     init(t: Talk) { self.t = t; _find = State(initialValue: Live("inside", ["id": t.id])) }
 
     var body: some View {
         Conversation(t: t, dock: AnyView(dock), find: find.v, pill: next.map { n in AnyView(NextPill(n: n)) })
             .background { Ground(veil: .reading) }
-            .overlay(alignment: .top) { LinearGradient(stops: [.init(color: p.ground.opacity(0.94), location: 0), .init(color: p.ground.opacity(0.86), location: 0.62), .init(color: p.ground.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom).frame(height: 132).ignoresSafeArea().allowsHitTesting(false).opacity(tight ? 0 : 1) }
+            .overlay(alignment: .top) { LinearGradient(stops: [.init(color: p.ground.opacity(0.94), location: 0), .init(color: p.ground.opacity(0.86), location: 0.62), .init(color: p.ground.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom).frame(height: height == .compact ? 88 : 132).ignoresSafeArea().allowsHitTesting(false).opacity(tight ? 0 : 1) }
             .navigationBarTitleDisplayMode(.inline).roomToType($tight)
             .toolbar {
                 ToolbarItem(placement: .principal) { title }

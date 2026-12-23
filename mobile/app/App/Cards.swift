@@ -5,6 +5,7 @@ struct RequestCard: View {
     var session: String; var c: J; var compact: Bool; var picked: [String]
     @Environment(\.p) private var p
     @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.verticalSizeClass) private var height
     @State private var whole = false
     @State private var busy = false
     private var store: Store { .shared }
@@ -58,7 +59,7 @@ struct RequestCard: View {
                 if d.cut.bool { Text("The rest of this diff is too long to show here.").font(.ui(14.5)).foregroundStyle(p.warn) }
             } else if let t = c.command.string ?? c.body.string {
                 Upto(190, over: p.well) { Text(t).font(.code(14)).foregroundStyle(p.fg).textSelection(.enabled).padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading) }
-                    .background(p.well, in: .rect(cornerRadius: 13, style: .continuous))
+                    .background(p.well).clipShape(.rect(cornerRadius: 13, style: .continuous))
             }
             ForEach(Array(c.lines.strings.enumerated()), id: \.offset) { _, l in Text(ticked(l)).font(.ui(14.5)).foregroundStyle(p.fg2) }
             if let n = c.note.string { Text(n).font(.ui(13.5)).foregroundStyle(p.fg3) }
@@ -78,22 +79,31 @@ struct RequestCard: View {
         Button { answer(["choice": o.id.str]) } label: { Text(ticked(lines > 1 ? o.full.string ?? o.label.str : o.label.str, 14.5)) }.buttonStyle(Press(kind: o.id.str == "no" ? .danger : .quiet, height: 46, lines: lines)).accessibilityLabel(o.full.str)
     }
 
-    private var question: some View {
-        Halves(on: !compact) {
+    @ViewBuilder private var question: some View {
+        let some = !c.options.list.isEmpty
+        // On its side, the choices have the taller half: a long question would leave none of them in sight.
+        if !compact, some, height == .compact {
+            HStack(alignment: .top, spacing: 18) {
+                VStack(alignment: .leading, spacing: 13) { Upto(133, over: p.card) { head(c.title.str).frame(maxWidth: .infinity, alignment: .leading) }; skips }.frame(width: 290)
+                Upto(192, over: p.card) { options }.sensoryFeedback(.selection, trigger: picked)
+            }
+        } else {
             head(c.title.str)
-            if !compact, !c.options.list.isEmpty {
-                Upto(330) { VStack(spacing: 6) { ForEach(Array(c.options.list.enumerated()), id: \.offset) { _, o in
+            if !compact { if some { Upto(330, over: p.card) { options }.sensoryFeedback(.selection, trigger: picked) }; skips }
+        }
+    }
+    private var skips: some View {
+        HStack(spacing: 8) { Button("Skip") { answer([:]) }.buttonStyle(Press(kind: .quiet, height: 46)); if !picked.isEmpty { Button("Answer") { busy = true; Task { if await store.run("submit", ["id": session, "ask": c.id.str]).how.str != "sent" { busy = false } } }.buttonStyle(Press(kind: .ink, height: 46)) } }
+    }
+    private var options: some View {
+        VStack(spacing: 6) { ForEach(Array(c.options.list.enumerated()), id: \.offset) { _, o in
                     let on = picked.contains(o.label.str)
                     Button { store.act("pickAnswer", ["id": session, "it": c.id.str, "label": o.label.str]) } label: {
                         HStack(spacing: 12) { VStack(alignment: .leading, spacing: 2) { Text(o.label.str).font(.ui(16, .medium)).foregroundStyle(p.fg); if let d = o.detail.string, !d.isEmpty { Text(d).font(.ui(14)).foregroundStyle(p.fg3) } }.multilineTextAlignment(.leading); Spacer(minLength: 0)
                             if c.multi.bool || on { Image(systemName: on ? "checkmark" : "circle").font(.system(size: 14, weight: on ? .bold : .regular)).foregroundStyle(on ? p.fg : p.fg4) } }
                         .padding(.horizontal, 14).padding(.vertical, 10).background(on ? p.fill : p.well, in: .rect(cornerRadius: 14, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(on ? p.fg3 : .clear, lineWidth: 1) }.contentShape(.rect)
                     }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
-                } } }.sensoryFeedback(.selection, trigger: picked)
-            }
-        } answers: {
-            if !compact { HStack(spacing: 8) { Button("Skip") { answer([:]) }.buttonStyle(Press(kind: .quiet, height: 46)); if !picked.isEmpty { Button("Answer") { busy = true; Task { if await store.run("submit", ["id": session, "ask": c.id.str]).how.str != "sent" { busy = false } } }.buttonStyle(Press(kind: .ink, height: 46)) } } }
-        }
+                } }
     }
 
     private var plan: some View { Halves(on: !compact) {
@@ -125,7 +135,7 @@ private struct Halves<Asked: View, Answers: View>: View {
     var body: some View {
         if on, height == .compact {
             HStack(alignment: .top, spacing: 18) {
-                Upto(200, over: p.card) { VStack(alignment: .leading, spacing: 13) { asked }.frame(maxWidth: .infinity, alignment: .leading) }.environment(\.verticalSizeClass, .regular).environment(\.whole, true)
+                Upto(192, over: p.card) { VStack(alignment: .leading, spacing: 13) { asked }.frame(maxWidth: .infinity, alignment: .leading).environment(\.whole, true) }
                 VStack(spacing: 8) { answers }.frame(width: 290)
             }
         } else { VStack(alignment: .leading, spacing: 13) { asked; answers } }
