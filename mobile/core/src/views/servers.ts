@@ -61,7 +61,7 @@ page<{ key: string }>("servers", ({ key }) => {
             title: "Servers", sub: nameOn(key), loading: !got.get() && !got.error(), error: got.error(), refresh: undefined, empty: undefined,
             sections: [
                 { rows: list.map((s): PageRow => ({
-                    k: "row", id: s.name, icon: "server.rack", label: s.name, detail: s.sync?.state === "error" ? `Sync failed: ${s.sync.error}` : s.destination, value: s.behind ? "Update" : (s.cost ?? (s.syncOn ? "Synced" : undefined)), ...(s.behind ? { do: ["servers.update", { name: s.name }], sure: { title: `Update Cavvy on ${s.name}?`, yes: "Update" } } : {}), tone: s.sync?.state === "error" ? "warning" : undefined,
+                    k: "row", id: s.name, icon: "server.rack", label: s.name, detail: s.sync?.state === "error" ? `Sync failed: ${s.sync.error}` : s.destination, value: s.behind ? "Update" : (s.cost ?? (s.syncOn && s.sync?.state !== "error" ? "Synced" : undefined)), ...(s.behind ? { do: ["servers.update", { name: s.name }], sure: { title: `Update Cavvy on ${s.name}?`, yes: "Update" } } : {}), tone: s.sync?.state === "error" ? "warning" : undefined,
                     more: [
                         { label: s.syncOn ? "Stop syncing" : `Sync with ${nameOn(key)}`, do: ["servers.sync", { name: s.name, on: !s.syncOn }] },
                         { label: "Remove", tone: "danger" as const, do: ["servers.remove", { name: s.name, rented: s.rented }] },

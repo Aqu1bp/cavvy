@@ -7,9 +7,10 @@ struct AgentMark: View {
     var named = false
     @Environment(\.p) private var p
     private var id: String { String(agent.split(separator: "@").first ?? "") }
+    private var said: String { id.replacingOccurrences(of: "-", with: " ").capitalized }
     var body: some View {
-        if !id.isEmpty, UIImage(named: id) != nil { Image(id).resizable().scaledToFit().frame(width: size, height: size).foregroundStyle(p.fg2).accessibilityLabel(id.replacingOccurrences(of: "-", with: " ").capitalized).accessibilityHidden(!named) }
-        else { Image(systemName: "sparkle").font(.system(size: size * 0.8)).foregroundStyle(p.fg3).frame(width: size, height: size).accessibilityHidden(true) }
+        if !id.isEmpty, UIImage(named: id) != nil { Image(id).resizable().scaledToFit().frame(width: size, height: size).foregroundStyle(p.fg2).accessibilityLabel(said).accessibilityHidden(!named) }
+        else { Image(systemName: "sparkle").font(.system(size: size * 0.8)).foregroundStyle(p.fg3).frame(width: size, height: size).accessibilityLabel(said).accessibilityHidden(!named || id.isEmpty) }
     }
 }
 

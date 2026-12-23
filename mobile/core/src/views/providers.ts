@@ -14,7 +14,6 @@ import { removedToast, resetToast, shortName } from "../../../../gui/src/lib/res
 import { linkFor, machineReady, reportError, toast } from "../../../../gui/src/state/app";
 import { serverTouched } from "../../../../gui/src/state/servers";
 import { act } from "../act";
-import { machineOfKey } from "../hub";
 import { asked, page, type PageRow } from "../page";
 import { openExternal } from "../platform";
 import { nameOn } from "./sessions";
@@ -112,13 +111,12 @@ page<{ key: string; id: string }>("provider", ({ key, id }) => {
         checked = true;
         void again().catch((e) => setError(said(e)));
     });
-    const kind = () => (machineOfKey(key)?.platform === "darwin" ? undefined : nameOn(key));
-    const signIn = (account: string, name: string) => loginOn(key, { provider: id, accountId: account, name: [it()!.name, account === "default" ? undefined : name, kind()].filter(Boolean).join(" · ") });
+    const signIn = (account: string, name: string) => loginOn(key, { provider: id, accountId: account, name: [it()!.name, account === "default" ? undefined : name].filter(Boolean).join(" · ") });
     act({
         "provider.signin"(p) {
             signIn(p.account, it()!.agentCli!.accounts!.find((x) => x.id === p.account)!.name);
         },
-        "provider.install": () => loginOn(key, { provider: id, accountId: "default", install: true, name: ["Install", it()!.name, kind()].filter(Boolean).join(" · ") }),
+        "provider.install": () => loginOn(key, { provider: id, accountId: "default", install: true, name: `Install · ${it()!.name}` }),
         "provider.connect": () => work("connect", async () => {
             const r = await call(key, "providers.connectCli", { provider: id }).catch((e) => {
                 // Signed in first: that turns it on.
@@ -142,7 +140,7 @@ page<{ key: string; id: string }>("provider", ({ key, id }) => {
         "provider.off": () => work("off", async () => {
             const p = it()!;
             const r = await call(key, "providers.removeKey", { provider: id });
-            toast(p.agentCli ? `Turned off ${p.name}; it stays signed in` : `Removed the ${p.name} key`);
+            toast(p.agentCli ? `Turned off ${p.name}${p.agentCli.accounts?.some((a) => a.signedIn) ? "; it stays signed in" : ""}` : `Removed the ${p.name} key`);
             resetToast(r?.reset);
             await changed(key);
         }),

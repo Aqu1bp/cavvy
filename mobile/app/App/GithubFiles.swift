@@ -97,12 +97,17 @@ struct GithubDiff: View {
     /// A line by what it is, wherever it's drawn.
     private func mark(_ l: J) -> String { "\(l[0].str)\((l[0].str == "-" ? l[1] : l[2]).int ?? 0) \(l[3].str)" }
     private func head(_ v: J) -> String { String(v.of.str.prefix { $0 != " " }) }
-    private func keep(_ said: String, _ v: J) {
+    private func keep(_ said: String, _ v: J, as was: Unsent? = nil) {
         var all = Self.unsent[noted] ?? []
+        let was = was ?? all.first { $0.by == me }
         all.removeAll { $0.by == me }
         if !said.isEmpty {
-            let lines = v.hunks.list.flatMap(\.lines.list), at = from.flatMap { lines.indices.contains($0) && lines.indices.contains(to) ? (mark(lines[$0]), mark(lines[to])) : nil }
-            all.append(.init(by: me, note: said, from: at?.0, to: at?.1, head: head(v)))
+            // Its box closed, it's still that line's.
+            var one = was ?? .init(by: me, note: said, from: nil, to: nil, head: head(v))
+            one.note = said
+            let lines = v.hunks.list.flatMap(\.lines.list)
+            if let from, lines.indices.contains(from), lines.indices.contains(to) { (one.from, one.to, one.head) = (mark(lines[from]), mark(lines[to]), head(v)) }
+            all.append(one)
         }
         Self.unsent[noted] = all.isEmpty ? nil : all
     }
@@ -114,7 +119,9 @@ struct GithubDiff: View {
         let u = all[mine], a = u.from.flatMap(marks.firstIndex), b = u.to.flatMap(marks.firstIndex)
         Self.unsent[noted]?[mine].by = me
         note = u.note
-        guard let a, let b else { from = nil; return }
+        // On both ends of it, in one piece.
+        let starts = v.hunks.list.reduce(into: [0]) { $0.append($0.last! + $1.lines.list.count) }
+        guard let a, let b, starts.last(where: { $0 <= a }) == starts.last(where: { $0 <= b }) else { from = nil; return }
         if u.by == me, from == a, to == b { return }
         from = nil
         // Once they're laid out: put in as they first are, the lines under it are cut off.
@@ -145,9 +152,9 @@ struct GithubDiff: View {
         }.padding(14).background(p.card, in: .rect(cornerRadius: 18, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(p.lineStrong) }
     }
     private func send(_ now: Bool, _ v: J) {
-        let said = note, q: [String: Any] = ["from": from ?? 0, "to": to, "text": said, "now": now, "of": v.of.str]
+        let said = note, was = Self.unsent[noted]?.first { $0.by == me }, q: [String: Any] = ["from": from ?? 0, "to": to, "text": said, "now": now, "of": v.of.str]
         // Not taken: it's there for the lines picked next.
-        Task { if !(await store.run("gh.comment:\(key)", q).bool), note.isEmpty { note = said; keep(said, v) } }
+        Task { if !(await store.run("gh.comment:\(key)", q).bool), note.isEmpty { note = said; keep(said, v, as: was) } }
         withAnimation(.smooth) { from = nil }; note = ""; writing = false
     }
     private func draft(_ d: J, lost: Bool = false) -> some View {
