@@ -197,15 +197,16 @@ private struct SecretFields: View {
     @Environment(\.tight) private var tight
     @State private var value = ""
     @State private var shown = false
+    private func hand() { guard value.count >= 8 else { return }; let v = value; value = ""; done(v) }
     var body: some View {
         VStack(alignment: .leading, spacing: 3) { (Text("Provide ").font(.ui(17, .semibold)) + Text(c.title.str).font(.code(15, .medium)) + Text("?").font(.ui(17, .semibold))).foregroundStyle(p.fg); if !tight { Text(c.sub.str).font(.ui(14)).foregroundStyle(p.fg3) } }
         if !tight { Text(c.text.str).font(.ui(15)).foregroundStyle(p.fg2) }
         HStack(spacing: 4) {
-            Group { if shown { TextField("Value", text: $value) } else { SecureField("Value", text: $value) } }.font(.code(15)).textInputAutocapitalization(.never).autocorrectionDisabled().tint(p.accent).padding(.leading, 16)
+            Group { if shown { TextField("Value", text: $value) } else { SecureField("Value", text: $value) } }.submitLabel(.go).onSubmit(hand).font(.code(15)).textInputAutocapitalization(.never).autocorrectionDisabled().tint(p.accent).padding(.leading, 16)
             Button { shown.toggle() } label: { Image(systemName: shown ? "eye.slash" : "eye").foregroundStyle(p.fg3).frame(width: 44, height: 46) }.buttonStyle(.plain).accessibilityLabel(shown ? "Hide the value" : "Show the value")
         }.background(p.fill, in: .capsule)
         if !tight, !value.isEmpty, value.count < 8 { Text("At least 8 characters").font(.ui(13.5)).foregroundStyle(p.fg3) }
-        HStack(spacing: 8) { Button("Decline") { value = ""; done(nil) }.buttonStyle(Press(kind: .quiet, height: 46)); Button("Provide") { let v = value; value = ""; done(v) }.buttonStyle(Press(kind: .ink, height: 46)).disabled(value.count < 8) }
+        HStack(spacing: 8) { Button("Decline") { value = ""; done(nil) }.buttonStyle(Press(kind: .quiet, height: 46)); Button("Provide", action: hand).buttonStyle(Press(kind: .ink, height: 46)).disabled(value.count < 8) }
     }
 }
 
@@ -218,20 +219,22 @@ private struct SignInFields: View {
     @State private var value = ""
     private func send(_ a: String, _ more: [String: Any] = [:]) { Store.shared.act("signin", ["id": session, "it": c.id.str, "do": more.merging(["action": a]) { x, _ in x }]) }
     private func open() { if let u = c.url.string { Store.shared.act("open", ["url": u]) } }
+    private var typed: String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private func hand() { let v = typed; guard !v.isEmpty, !c.busy.bool else { return }; value = ""; send("submit", ["value": v]) }
     private var site: String { c.site.str.isEmpty ? "the page" : String(c.site.str.split(separator: "/").first ?? "") }
     private func ink(_ t: String, _ f: @escaping () -> Void) -> some View { Button(t, action: f).buttonStyle(Press(kind: .ink, height: 48)) }
     private func quiet(_ t: String, _ f: @escaping () -> Void) -> some View { Button(t, action: f).buttonStyle(Press(kind: .quiet, height: 46)) }
     /// Side by side, or one above the other where its words need the room.
-    @ViewBuilder private func beside(_ t: String, _ f: @escaping () -> Void) -> some View { if t.count > 17 { VStack(spacing: 8) { ink(t, f); later } } else { HStack(spacing: 8) { later; ink(t, f) } } }
+    @ViewBuilder private func beside(_ t: String, _ f: @escaping () -> Void) -> some View { if t.count > 17, height != .compact { VStack(spacing: 8) { ink(t, f); later } } else { HStack(spacing: 8) { later; ink(t, f) } } }
     private func wait(_ t: String) -> some View { Text(t).font(.ui(15)).foregroundStyle(p.fg2).shine() }
     private var later: some View { quiet(c.back.bool && !["list", "token"].contains(c.step.str) ? "Back" : "Later") { send("later") } }
     var body: some View {
         let step = c.step.str
-        VStack(alignment: .leading, spacing: 3) { Text("Sign in\(step != "list" && c.name.exists ? " to \(c.name.str)" : "")\(c.on.exists ? " on \(c.on.str)" : "")?").font(.ui(17, .semibold)).foregroundStyle(p.fg) }
-        // Typed for one step, it isn't another's.
-        Color.clear.frame(height: 0).onChange(of: "\(c.id.str) \(c.name.str) \(step)") { value = "" }
+        VStack(alignment: .leading, spacing: 3) { if tight, let e = c.error.string { Text(e).font(.ui(14.5)).foregroundStyle(p.danger).lineLimit(1) } else { Text("Sign in\(step != "list" && c.name.exists ? " to \(c.name.str)" : "")\(c.on.exists ? " on \(c.on.str)" : "")?").font(.ui(17, .semibold)).foregroundStyle(p.fg) } }
+            // Typed for one step, it isn't another's.
+            .onChange(of: "\(c.id.str) \(c.name.str) \(step)") { value = "" }
         if step == "ask", let w = c.warning.string { Text(w).font(.ui(14.5)).foregroundStyle(p.warn) }
-        if let e = c.error.string { Text(e).font(.ui(14.5)).foregroundStyle(p.danger).textSelection(.enabled) }
+        if !tight, let e = c.error.string { Text(e).font(.ui(14.5)).foregroundStyle(p.danger).textSelection(.enabled) }
         if step == "list" {
             Upto(height == .compact ? 124 : 380, over: p.card) { VStack(spacing: 6) { ForEach(c.rows.list, id: \.target.str) { r in let isIn = r.state.str == "in"; Button { send("pick", ["target": r.target.str]) } label: { HStack { Text(r.name.str).font(.ui(16, .medium)).foregroundStyle(p.fg); Spacer(); Text(isIn ? r.who.string ?? "Signed in" : "Sign in").font(.ui(14)).foregroundStyle(isIn ? p.fg3 : p.accentText) }.padding(.horizontal, 14).frame(height: 46).background(p.well, in: .rect(cornerRadius: 14, style: .continuous)) }.buttonStyle(.plain).disabled(isIn) } } }
             later
@@ -249,8 +252,8 @@ private struct SignInFields: View {
                     beside("Copy and open \(site)") { UIPasteboard.general.string = c.code.str; open() }
                 }
             case "paste", "token":
-                Group { if step == "token" { SecureField("Token", text: $value) } else { TextField("Paste the code from the page", text: $value) } }.font(.code(15)).textInputAutocapitalization(.never).autocorrectionDisabled().tint(p.accent).padding(.horizontal, 16).frame(height: 46).background(p.fill, in: .capsule)
-                (tight ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 8))) { ink(step == "token" ? "Sign in" : "Continue") { let v = value.trimmingCharacters(in: .whitespacesAndNewlines); value = ""; send("submit", ["value": v]) }.disabled(value.isEmpty || c.busy.bool)
+                Group { if step == "token" { SecureField("Token", text: $value) } else { TextField("Paste the code from the page", text: $value) } }.submitLabel(.go).onSubmit(hand).font(.code(15)).textInputAutocapitalization(.never).autocorrectionDisabled().tint(p.accent).padding(.horizontal, 16).frame(height: 46).background(p.fill, in: .capsule)
+                (tight ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 8))) { ink(c.busy.bool ? "Signing in" : step == "token" ? "Sign in" : "Continue", hand).disabled(typed.isEmpty || c.busy.bool)
                     HStack(spacing: 8) { later; if step == "paste" { quiet("Open page", open) } else if let u = c.tokenUrl.string { quiet("New token") { Store.shared.act("open", ["url": u]) } }; if step == "token", c.back.bool { quiet("Back") { send("back") } } } }
             case "typed":
                 ScrollView { Text(c.term.str).font(.code(12)).foregroundStyle(p.fg2).frame(maxWidth: .infinity, alignment: .leading).padding(12) }.defaultScrollAnchor(.bottom).frame(maxHeight: height == .compact ? 56 : 170).background(p.well, in: .rect(cornerRadius: 13, style: .continuous))
