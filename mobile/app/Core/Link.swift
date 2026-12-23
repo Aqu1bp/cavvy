@@ -34,7 +34,22 @@ actor Link {
     func id() async throws -> String { try await endpoint().id().description }
 
     /// Wi-Fi to cellular, or back from sleep: iroh looks at its paths again.
-    func networkChanged() async { if let e = try? await binding?.value { await e.networkChange() } }
+    func networkChanged() async {
+        if let e = try? await binding?.value { await e.networkChange() }
+        for (id, t) in up where !asking.contains(id) { asking.insert(id); Task { await check(id, t) } }
+    }
+    private var asking: Set<String> = []
+    /// Asleep, a phone's clock stands still: a connection its machine gave up long ago looks as if it were there, for
+    /// as long again as it takes to give one up. It's asked, and one that doesn't answer is made anew. (A machine says no to
+    /// this one, which is an answer.)
+    private func check(_ id: String, _ t: Task<Connection, Error>) async {
+        defer { asking.remove(id) }
+        guard let c = try? await t.value, c.closeReason() == nil else { return }
+        if (try? await within(4) { try await Self.ask(c, ["open": "there"]) }) != nil { return }
+        guard c.closeReason() == nil else { return }
+        if up[id] == t { up[id] = nil }
+        try? c.close(errorCode: 0, reason: Data("silent".utf8))
+    }
 
     private func address(_ id: String, _ relay: String?) throws -> EndpointAddr {
         guard let e = try? EndpointId.fromString(s: id) else { throw LinkError(message: "That isn't a Cavvy code.") }
