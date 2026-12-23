@@ -244,7 +244,7 @@ struct ArchivedScreen: View {
                 }
                 if l.isEmpty, v.exists { Text(q.isEmpty ? "Nothing archived" : "No matches").font(.ui(16)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).padding(.top, 160).plainRow() }
             }.listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 0).searchable(text: $q, prompt: "Search archived")
-        }.background { p.ground.ignoresSafeArea() }.safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
+        }.background { Floor() }.safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
             .navigationBarTitleDisplayMode(.inline).toolbar { ToolbarItem(placement: .principal) { Text("Archived").font(.ui(17, .semibold)).foregroundStyle(p.fg) } }
     }
 }

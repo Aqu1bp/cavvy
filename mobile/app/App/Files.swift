@@ -26,7 +26,7 @@ struct FilesScreen: View {
             }.listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 0).animation(.smooth(duration: 0.25), value: v.rows.list.count)
                 .refreshable { await store.run("files.refresh"); try? await Task.sleep(for: .seconds(0.4)) }
                 .toolbar { ToolbarItem(placement: .principal) { Text(v.cwd.str.split(separator: "/").last.map(String.init) ?? "Files").font(.ui(17, .semibold)).foregroundStyle(p.fg).lineLimit(1) }; ToolbarItem(placement: .topBarTrailing) { Button("Search in project", systemImage: "text.magnifyingglass") { nav.go(.search(id)) } } }
-        }.background { p.ground.ignoresSafeArea() }.navigationBarTitleDisplayMode(.inline).searchable(text: $q, prompt: "Find a file").task(id: q) { store.tell("files.filter", ["text": q]) }
+        }.background { Floor() }.navigationBarTitleDisplayMode(.inline).searchable(text: $q, prompt: "Find a file").task(id: q) { store.tell("files.filter", ["text": q]) }
             .safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
     }
     private func tap(_ r: J) {
@@ -76,7 +76,7 @@ struct FileScreen: View {
                     }
                 }
                 .safeAreaInset(edge: .bottom) { VStack(spacing: 8) { if let m = e.error.string { Text(m).font(.ui(15)).foregroundStyle(p.danger).padding(12).background(p.card, in: .rect(cornerRadius: 14)) }; ToastView() }.padding(.horizontal, 16) }
-        }.background { p.ground.ignoresSafeArea() }.navigationBarTitleDisplayMode(.inline)
+        }.background { Floor() }.navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -121,7 +121,7 @@ struct SearchScreen: View {
                         flag("Aa", "caseSensitive", v, "Match case"); flag("W", "wholeWord", v, "Whole word"); flag(".*", "regex", v, "Regular expression")
                     }.padding(.horizontal, 14).padding(.vertical, 6)
                 }
-        }.background { p.ground.ignoresSafeArea() }.navigationBarTitleDisplayMode(.inline).onAppear { on = q.isEmpty }
+        }.background { Floor() }.navigationBarTitleDisplayMode(.inline).onAppear { on = q.isEmpty }
             .toolbar { ToolbarItem(placement: .principal) { Text("Search in project").font(.ui(17, .semibold)).foregroundStyle(p.fg) } }
     }
     private func flag(_ t: String, _ k: String, _ v: J, _ l: String) -> some View { let is_ = v[k].bool; return Button { store.act("search.ask", [k: !is_]) } label: { Text(t).font(.code(14, .medium)).foregroundStyle(is_ ? p.inkFg : p.fg2).frame(width: 40, height: 40).background(is_ ? p.ink : .clear, in: .circle) }.buttonStyle(.plain).accessibilityLabel(l).accessibilityAddTraits(is_ ? .isSelected : []) }

@@ -194,7 +194,7 @@ page<{ id: string }>("rewind", ({ id }) => {
         const sure = outside ? { title: "Lose edits made outside Cavvy?", text: "Restoring files marked “changed outside” loses the edits made to them since.", yes: "Restore anyway" } : undefined;
         const names = (l: string[]) => l.map((b) => (b === "claude-code" ? "Claude Code" : b === "codex" ? "Codex" : b)).join(" and ");
         return {
-            title: "Rewind to before which prompt?",
+            title: "Rewind to before",
             sections: [
                 { rows: list.map((t) => ({ k: "row", id: String(t.index), label: t.text.replace(/\s+/g, " ").trim().slice(0, 160) || "(empty prompt)", detail: t.files ? plural(t.files, "changed file") : undefined, on: chosen() === t.index, do: ["rewind.pick", { index: t.index }] })) },
                 chosen() !== undefined && !p && { rows: [{ k: "wait", id: "wait", label: "Checking what it changes" }] },

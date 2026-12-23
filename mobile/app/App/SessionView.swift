@@ -63,9 +63,12 @@ struct SessionView: View {
                 if let b = v.worksIn.string ?? v.branch.string { Button { store.act("copy", ["text": b, "said": "Branch copied"]) } label: { Label(b, systemImage: "arrow.triangle.branch") } }
                 if v.context.pct.exists { Button { store.sheet("context", ["id": t.id]) } label: { Label("\(v.context.pct.int ?? 0)% context", systemImage: "circle.dashed") } }
             }
-            Button("Find", systemImage: "magnifyingglass") { store.act("inside", ["id": t.id, "text": ""]) }
-            Button("Rename", systemImage: "pencil") { name = v.title.str; renaming = true }
-            Button(v.pinned.bool ? "Unpin" : "Pin", systemImage: v.pinned.bool ? "pin.slash" : "pin") { store.act("pin", ["id": t.id, "on": !v.pinned.bool]) }
+            // One row for the three quick ones: with a line each, the menu ran past what iOS shows of it.
+            ControlGroup {
+                Button("Find", systemImage: "magnifyingglass") { store.act("inside", ["id": t.id, "text": ""]) }
+                Button("Rename", systemImage: "pencil") { name = v.title.str; renaming = true }
+                Button(v.pinned.bool ? "Unpin" : "Pin", systemImage: v.pinned.bool ? "pin.slash" : "pin") { store.act("pin", ["id": t.id, "on": !v.pinned.bool]) }
+            }
             let row = store.row(t.id)
             if row.snoozed.exists { Button("Wake now", systemImage: "sun.max") { store.act("wake", ["id": t.id]) } }
             else if row.status.str != "needs" && !v.archived.bool { Button("Snooze…", systemImage: "moon") { store.sheet("snooze", ["id": t.id]) } }
@@ -184,6 +187,7 @@ struct Conversation: View {
                     Turn(live: t.turn(id), session: t.id, last: id == ids.last)
                     if v.gap.after.string == id { Button("Show \(v.gap.label.str)") { Store.shared.act("later", ["id": t.id]) }.buttonStyle(.plain).font(.ui(15, .medium)).foregroundStyle(p.accentText).frame(maxWidth: .infinity).frame(height: 44) }
                 }
+                if v.live.exists { LiveRow(r: v.live) }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 24).opacity(ready ? 1 : 0)
                 .coordinateSpace(.named(Spot.space)).onPreferenceChange(Spot.self) { y in Task { @MainActor in spot = y } }
         }

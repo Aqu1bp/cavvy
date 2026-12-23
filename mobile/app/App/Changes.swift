@@ -43,7 +43,7 @@ struct ChangesScreen: View {
             }
             .refreshable { await store.run("changes.refresh"); try? await Task.sleep(for: .seconds(0.5)) }
             .scrollDismissesKeyboard(.interactively).scrollEdgeEffectStyle(.soft, for: .all)
-            .background { p.ground.ignoresSafeArea() }
+            .background { Floor() }
             .safeAreaBar(edge: .bottom) {
                 VStack(spacing: 10) { ToastView()
                     if let n = v.comments.int { Button("Write with \(n) comment\(n == 1 ? "" : "s")") { nav.back() }.buttonStyle(Press(kind: .ink, height: 50)) }

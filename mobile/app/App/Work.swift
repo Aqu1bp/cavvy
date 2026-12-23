@@ -18,7 +18,7 @@ struct WorkScreen: View {
                     ToolbarItem(placement: .principal) { Text("Background work").font(.ui(17, .semibold)).foregroundStyle(p.fg) }
                     if !(a.finished.list + c.finished.list).isEmpty { ToolbarItem(placement: .topBarTrailing) { Button("Clear") { store.act("clearTasks", ["id": id]) }.font(.ui(16)) } }
                 }
-        }.background { p.ground.ignoresSafeArea() }.navigationBarTitleDisplayMode(.inline).safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
+        }.background { Floor() }.navigationBarTitleDisplayMode(.inline).safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
     }
     @ViewBuilder private func part(_ t: String, _ s: J) -> some View {
         let all = s.running.list + s.finished.list
@@ -33,7 +33,7 @@ struct WorkScreen: View {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Group { if r.agent.exists { AgentMark(agent: r.provider.str, size: 15) } else { Image(systemName: "terminal").font(.system(size: 13)).foregroundStyle(p.fg3) } }.frame(width: 20)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(r.label.str).font(r.agent.exists ? .ui(16) : .code(14)).foregroundStyle(p.fg).lineLimit(2).multilineTextAlignment(.leading).shine(live && r.status.str != "waiting")
+                    Text(r.label.str).font(r.code.bool ? .code(14) : .ui(16)).foregroundStyle(p.fg).lineLimit(2).multilineTextAlignment(.leading).shine(live && r.status.str != "waiting")
                     if let s = r.step.string { Text(s).font(.ui(14)).foregroundStyle(p.fg2).lineLimit(1) }
                     let m = [r.model.string, r.meta.string].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
                     if !m.isEmpty { Text(m).font(.ui(14)).foregroundStyle(tone == "danger" || tone == "err" || tone == "error" ? p.danger : tone.hasPrefix("warn") ? p.warn : p.fg3).lineLimit(1) }
@@ -69,7 +69,7 @@ struct AgentScreen: View {
                     ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text(v.name.str).font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1); HStack(spacing: 5) { if let m = v.model.string { Text(m) }; if let s = v.since.double { Clock(since: s) } else if let t = v.time.string { Text(t) } }.font(.ui(12.5)).foregroundStyle(p.fg3) }.frame(maxWidth: 220) }
                     if v.stops.exists { ToolbarItem(placement: .topBarTrailing) { Button("Stop", systemImage: "stop.fill") { store.act("stopAgent", ["id": id, "agent": agent]) } } }
                 }
-        }.environment(\.session, id).background { p.ground.ignoresSafeArea() }.navigationBarTitleDisplayMode(.inline).safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
+        }.environment(\.session, id).background { Floor() }.navigationBarTitleDisplayMode(.inline).safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
     }
 }
 
@@ -106,7 +106,7 @@ struct AsideScreen: View {
                     Button("End side chat", systemImage: "xmark", role: .destructive) { store.act("aside.close", ["id": id]); nav.back() }
                 } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Side chat actions") } }
             }
-        }.background { p.ground.ignoresSafeArea() }.navigationBarTitleDisplayMode(.inline).onAppear { if talk == nil { typing = true } }
+        }.background { Floor() }.navigationBarTitleDisplayMode(.inline).onAppear { if talk == nil { typing = true } }
     }
     private var first: some View {
         HStack(alignment: .bottom, spacing: 6) {

@@ -11,7 +11,7 @@ struct UsageScreen: View {
             Watch(name: "usage") { usage($0) }
         }.padding(.horizontal, 20).padding(.vertical, 16) }
             .refreshable { async let a = store.run("limits.refresh"); async let b = store.run("usage.refresh"); _ = await (a, b) }
-            .background { p.ground.ignoresSafeArea() }.navigationBarTitleDisplayMode(.inline)
+            .background { Floor() }.navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .principal) { Text("Usage").font(.ui(17, .semibold)).foregroundStyle(p.fg) } }
             .safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
     }

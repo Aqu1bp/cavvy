@@ -53,7 +53,7 @@ struct Composer: View {
                 HStack(spacing: 2) {
                     plus
                     if !carded {
-                        Button { store.sheet("models", at) } label: { HStack(spacing: 6) { AgentMark(agent: v.model.provider.str, size: 15); Text(v.several.int.map { "\($0) models" } ?? v.model.name.str).foregroundStyle(p.fg) }.chip() }.opacity(nowhere ? 0 : 1).disabled(nowhere)
+                        Button { store.sheet("models", at) } label: { HStack(spacing: 6) { AgentMark(agent: v.model.provider.str, size: 15); if !(busy && ready && !carded && box.other.exists) { Text(v.several.int.map { "\($0) models" } ?? v.model.name.str).foregroundStyle(p.fg) } }.chip() }.accessibilityLabel(v.several.int.map { "\($0) models" } ?? v.model.name.str).opacity(nowhere ? 0 : 1).disabled(nowhere)
                         modes.opacity(nowhere ? 0 : 1).disabled(nowhere)
                     }
                     Spacer(minLength: 0)

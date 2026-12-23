@@ -18,7 +18,7 @@ import { signInCardFor, signInPressed } from "../../../../gui/src/lib/card-keys"
 import { contextView } from "../../../../gui/src/lib/context";
 import { effortLevels, effortOf, takesEffort } from "../../../../gui/src/lib/effort";
 import { duration, plural } from "../../../../gui/src/lib/format";
-import { heldTurns } from "../../../../gui/src/lib/live-line";
+import { heldTurns, liveLine, specialActivity, workSegments } from "../../../../gui/src/lib/live-line";
 import { listedSchedules } from "../../../../gui/src/lib/notices";
 import { stepsLine } from "../../../../gui/src/lib/plan-chat";
 import { queueRow } from "../../../../gui/src/lib/queue";
@@ -33,7 +33,6 @@ import { boxView } from "../composer";
 import { short } from "../paths";
 import { diffOf, itemRows, runRows, todos, words, type Row, type Where } from "../rows";
 import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
-import { workSegments } from "../../../../gui/src/lib/live-line";
 import { view } from "../view";
 import { awayLine, nameOn, reachable, sessionRow } from "./sessions";
 
@@ -132,6 +131,8 @@ view<{ id: string }>("session", (p) => {
         return {
             ...base, cwd: s.cwd, folder: short(s.cwd), branch: s.branch, worksIn: works && workingBranch(works), busy: s.busy || undefined, stops: canStop(s) || undefined,
             turns: turns.map((t) => t.id), held: [...heldTurns(turns)], earlier: handle.view.earlier || undefined, gap: gap && { after: gap.after, label: plural(gap.count, "later turn") }, more: (gap && gap.count) || undefined,
+            // Work that isn't a turn (a compaction, one while idle): said at the end, as a turn's would be.
+            live: s.busy && specialActivity(s.activity?.label) && !turns.some((t) => t.status === "running") ? liveLine({ blocks: [], activity: s.activity, interactions: [], showThinking: false }) : undefined,
             card: first && cardOf(id, first, s.interactions.length),
             queue: s.queued.map((text, i) => {
                 const q = queueRow(s.queuedModes?.[i], s.busy, s.queuedWhy?.[i] || undefined);
@@ -163,6 +164,8 @@ view<{ id: string }>("schedules", (p) => () => {
 });
 
 /** The background work: sub-agents and commands, running then finished. */
+/** Its label is the command (or the start of it), not words for it. */
+const isCommand = (t: BackgroundTaskInfo | undefined) => Boolean(t && (!t.command || t.command.startsWith(t.label.replace(/…$/, "").trim())));
 /** The step that started a command here, where it can be read. */
 const launched = (turns: readonly Turn[], t: BackgroundTaskInfo | undefined) => t && turns.some((x) => x.blocks.some((b) => b.id === t.toolUseId)) ? t.toolUseId : undefined;
 view<{ id: string }>("work", (p) => {
@@ -175,7 +178,7 @@ view<{ id: string }>("work", (p) => {
         const tasks = backgroundOf(s);
         const line = (at: Placed) => {
             const r: WorkRow = at.row;
-            return { key: r.key, depth: at.depth, kind: r.kind, label: r.label, status: r.status, meta: rowMeta(r, s.shells, now(), duration, r.tasks[0] && runnerName(r.tasks[0], providersFor(p.id))), tone: rowTone(r) || undefined, provider: rowProvider(r, s.model?.provider, h.view.agents), model: r.agent?.model && shortModelRef(r.agent.model), step: r.agent && rowLive(r) ? agentStep(r.agent)?.text : undefined, agent: r.agent?.id, call: launched(h.view.turns, r.tasks[0]), stops: stopTarget(r) };
+            return { key: r.key, depth: at.depth, kind: r.kind, label: r.label, status: r.status, meta: rowMeta(r, s.shells, now(), duration, r.tasks[0] && runnerName(r.tasks[0], providersFor(p.id))), tone: rowTone(r) || undefined, provider: rowProvider(r, s.model?.provider, h.view.agents), model: r.agent?.model && shortModelRef(r.agent.model), step: r.agent && rowLive(r) ? agentStep(r.agent)?.text : undefined, agent: r.agent?.id, code: !r.agent && isCommand(r.tasks[0]) || undefined, call: launched(h.view.turns, r.tasks[0]), stops: stopTarget(r) };
         };
         const part = (rows: WorkRow[]) => {
             const w = workSection(uncleared(p.id, rows));

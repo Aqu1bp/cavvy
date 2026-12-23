@@ -41,6 +41,8 @@ export interface Where {
     lastTurn?: Block[];
     /** The thought being had now. */
     thinking?: string;
+    /** In a panel of its own: nothing to unfold. */
+    flat?: boolean;
 }
 
 const open = (w: Where, key: string, otherwise = prefs.expandActivity) => isOpen(w.session, key, otherwise);
@@ -224,7 +226,7 @@ function agentRows(w: Where, runs: AgentRun[], d = 1): Row[] {
         k: "agent", id: a.id, d: depth, name: a.description?.trim() || "Sub-agent", sub: agentLine(a), model: a.model ? shortModelRef(a.model) : undefined, effort: a.effort,
         provider: agentProvider(a, w.state?.model?.provider, w.agents), state: a.status, ...(agentLive(a) ? { since: a.startedAt } : { time: duration(Math.max(0, (a.endedAt ?? a.startedAt) - a.startedAt)).replace(/^(\d+)ms$/, "0s") }),
     });
-    if (runs.length < 2) return runs.map((a) => row(a, d));
+    if (runs.length < 2 || w.flat) return runs.map((a) => row(a, d));
     const live = runs.some(agentLive);
     const key = `agents:${runs[0]!.id}`;
     const on = open(w, key, live);

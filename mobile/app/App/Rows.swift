@@ -308,7 +308,7 @@ struct PartView: View {
                 if r.more.bool { Button("Show all of it") { Store.shared.act("whole", ["session": session, "id": r.tool.str]) }.buttonStyle(.plain).font(.ui(14, .medium)).foregroundStyle(p.accentText) }
             }
         case "code": Printed(label: r.label.str == "Command" ? "" : r.label.str, text: r.text.str, lang: r.lang.string)
-        case "diff": Card(radius: 12) { DiffLines(lines: r.diff.lines.list, path: r.diff.path.str, size: 11.5) }.onTapGesture { if let f = r.file.string { nav.go(.file(session, f, nil)) } }
+        case "diff": Card(radius: 12) { DiffLines(lines: r.diff.lines.list, path: r.diff.path.str, size: 12.5) }.onTapGesture { if let f = r.file.string { nav.go(.file(session, f, nil)) } }
         case "md": VStack(alignment: .leading, spacing: 8) { if let l = r.label.string { Text(l).font(.ui(13)).foregroundStyle(p.fg3) }; Prose(md: r.md, size: 15).equatable() }
         case "say": VStack(alignment: .leading, spacing: 4) { if let l = r.label.string { Text(l).font(.ui(13)).foregroundStyle(p.fg3) }; Text(r.text.str).font(.ui(15)).lineSpacing(4).foregroundStyle(p.fg2).textSelection(.enabled) }
         case "note": Text(r.text.str).font(.ui(14)).foregroundStyle(p.fg3)

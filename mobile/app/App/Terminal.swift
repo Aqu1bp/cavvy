@@ -110,7 +110,7 @@ struct TerminalScreen: View {
                     } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Terminal actions")
                 }
             }
-        }.background { p.ground.ignoresSafeArea() }.navigationBarTitleDisplayMode(.inline)
+        }.background { Floor() }.navigationBarTitleDisplayMode(.inline)
     }
     private func add() { Task { if let id = await store.run("term.add", place).string { tab = id } } }
     private func close(_ now: J, _ tabs: [J]) {

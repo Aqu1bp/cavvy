@@ -14,7 +14,7 @@ struct AppearanceView: View {
                 if store.theme.forced == nil { HStack(spacing: 4) { ForEach([("System", ColorScheme?.none), ("Light", .light), ("Dark", .dark)], id: \.0) { n, v in Button { withAnimation(.snappy) { store.scheme = v } } label: { Text(n).font(.ui(15, .medium)).foregroundStyle(store.scheme == v ? p.inkFg : p.fg2).frame(maxWidth: .infinity).frame(height: 40).background(store.scheme == v ? p.ink : .clear, in: .capsule).contentShape(.capsule) }.buttonStyle(.plain) } }.padding(4).background(p.fill, in: .capsule) }
             }.padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 40)
         }
-        .background { p.ground.ignoresSafeArea() }.navigationBarTitleDisplayMode(.inline).sensoryFeedback(.selection, trigger: store.theme)
+        .background { Floor() }.navigationBarTitleDisplayMode(.inline).sensoryFeedback(.selection, trigger: store.theme)
         .toolbar { ToolbarItem(placement: .principal) { Text("Appearance").font(.ui(17, .semibold)).foregroundStyle(p.fg) } }
     }
     /// The theme, live, with a small Home over it.

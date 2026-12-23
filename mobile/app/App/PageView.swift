@@ -119,8 +119,9 @@ private struct PageRow: View, Equatable {
 
     private var words: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(r.label.str).font(r.mono.bool ? .code(15) : .ui(17)).foregroundStyle(ink).lineLimit(2).truncationMode(.middle)
-            if let d = r.detail.string, !d.isEmpty { Text(d).font(.ui(14)).foregroundStyle(p.fg3).lineLimit(3) }
+            Text(r.label.str).font(r.mono.bool ? .code(15) : .ui(17)).foregroundStyle(ink).lineLimit(2).truncationMode(r.mono.bool ? .middle : .tail)
+            // Where something is, is one line, its middle given up first.
+            if let d = r.detail.string, !d.isEmpty { let path = (d.hasPrefix("~/") || d.hasPrefix("/")) && !d.contains(" "); Text(d).font(.ui(14)).foregroundStyle(p.fg3).lineLimit(path ? 1 : 3).truncationMode(path ? .middle : .tail) }
         }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
     }
     private var row: some View {

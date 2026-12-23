@@ -125,3 +125,10 @@ extension Binding where Value == String {
     /// Says each thing typed. Not `onChange`: SwiftUI skips it for a letter that comes in the same frame as another.
     func said(_ f: @escaping (String) -> Void) -> Binding { .init(get: { wrappedValue }, set: { let was = wrappedValue; wrappedValue = $0; if $0 != was { f($0) } }) }
 }
+
+/// What a plain screen stands on: the app's ground, or the panel it was opened in.
+struct Floor: View {
+    @Environment(\.p) private var p
+    @Environment(\.inSheet) private var inSheet
+    var body: some View { (inSheet ? p.card : p.ground).ignoresSafeArea() }
+}

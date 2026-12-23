@@ -39,7 +39,7 @@ struct SheetScreen: View {
             case "terminal": stack(.large) { TerminalScreen(at: params) }
             case "aside": stack(.large) { AsideScreen(id: id ?? "") }
             case "work": stack(.large) { WorkScreen(id: id ?? "") }
-            default: stack(small.contains(a.page) ? .medium : .large) { PageView(name: a.page, params: params) }
+            default: stack(a.page == "snooze" ? .height(484) : small.contains(a.page) ? .medium : .large) { PageView(name: a.page, params: params) }
             }
         }.presentationBackground(p.card).tint(p.fg).onAppear { nav.dismiss = { store.away(a) } }
     }
@@ -51,7 +51,7 @@ struct SheetScreen: View {
                 .navigationDestination(for: Route.self) { Screen(route: $0) }
         }
         .safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
-        .environment(\.nav, nav).environment(\.inSheet, true).presentationDetents(d == .medium ? [.medium, .large] : [.large]).presentationDragIndicator(d == .medium ? .visible : .hidden)
+        .environment(\.nav, nav).environment(\.inSheet, true).presentationDetents(d == .large ? [.large] : [d, .large]).presentationDragIndicator(d == .large ? .hidden : .visible)
     }
 }
 
@@ -151,11 +151,13 @@ struct ModelSheet: View {
     @State private var find = ""
     @State private var tab = ""
     @State private var size = PresentationDetent.height(286)
+    /// As tall as what it holds.
+    @State private var tall: CGFloat = 286
     private var at: [String: Any] { id.map { ["id": $0] } ?? [:] }
     var body: some View {
         Watch(name: "models", params: at) { v in
             Group { if listing { list(v) } else { effort(v) } }
-        }.presentationDetents(listing ? [.fraction(0.76)] : [.height(286)], selection: $size).presentationBackground(p.card).tint(p.fg)
+        }.presentationDetents(listing ? [.fraction(0.76)] : [.height(tall)], selection: $size).presentationBackground(p.card).tint(p.fg)
             .safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
     }
     private func effort(_ v: J) -> some View {
@@ -169,7 +171,7 @@ struct ModelSheet: View {
                 }
             }
             if v.now.fastOk.bool { Toggle(isOn: .init(get: { v.fast.bool }, set: { store.act("fast", at.merging(["on": $0]) { a, _ in a }) })) { HStack(spacing: 8) { Image(systemName: "bolt.fill").font(.system(size: 14)).foregroundStyle(v.fast.bool ? p.warn : p.fg3); Text("Fast mode").font(.ui(16, .medium)).foregroundStyle(p.fg) } }.tint(p.ok) }
-        }.padding(.horizontal, 24).padding(.top, 2).frame(maxHeight: .infinity).transition(.opacity)
+        }.padding(.horizontal, 24).padding(.top, 30).padding(.bottom, 22).onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in if h > 60, h.rounded() != tall { tall = h.rounded(); if !listing { size = .height(tall) } } }.frame(maxHeight: .infinity, alignment: .top).transition(.opacity)
     }
     private func list(_ v: J) -> some View {
         let groups = v.groups.list, favs = v.favorites.strings, several = v.picks.exists
@@ -206,7 +208,7 @@ struct ModelSheet: View {
             } }.sensoryFeedback(.selection, trigger: v.now.ref.str)
         }.transition(.opacity)
     }
-    private func back() { size = .height(286); withAnimation(.smooth(duration: 0.3)) { listing = false; find = "" } }
+    private func back() { size = .height(tall); withAnimation(.smooth(duration: 0.3)) { listing = false; find = "" } }
 }
 
 struct EffortBar: View {

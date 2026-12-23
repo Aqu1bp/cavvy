@@ -15,7 +15,7 @@ function where(session: string, blocks: readonly Block[]): Where | undefined {
     if (!v) return undefined;
     const end = v.turns.at(-1)?.blocks.at(-1);
     const thinking = v.state.busy && end?.t === "thinking" && end.durationMs === undefined && blocks.some((b) => b.id === end.id) ? end.id : undefined;
-    return { session, state: v.state, agents: v.agents, thinking };
+    return { session, state: v.state, agents: v.agents, thinking, flat: true };
 }
 
 view<{ session: string; ids: string[] }>("step", ({ session, ids }) => {

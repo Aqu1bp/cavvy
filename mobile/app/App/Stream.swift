@@ -321,7 +321,7 @@ struct BrowserScreen: View {
                         }
                     } label: { Image(systemName: "ellipsis") }.disabled(v.status.str == "unavailable").accessibilityLabel("Browser actions") }
                 }
-        }.background { p.ground.ignoresSafeArea() }.navigationBarTitleDisplayMode(.inline).toolbarBackground(p.ground, for: .navigationBar).toolbarBackgroundVisibility(.visible, for: .navigationBar)
+        }.background { Floor() }.navigationBarTitleDisplayMode(.inline).toolbarBackground(p.ground, for: .navigationBar).toolbarBackgroundVisibility(.visible, for: .navigationBar)
     }
     @ViewBuilder private func bar(_ v: J, _ t: J) -> some View {
         if finding {
@@ -405,7 +405,7 @@ struct SimulatorScreen: View {
                     }
                     if on { ToolbarItem(placement: .topBarTrailing) { Menu { Button("Shut down", systemImage: "power", role: .destructive) { go("shutdown") } } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Simulator actions") } }
                 }
-        }.background { p.ground.ignoresSafeArea() }.navigationBarTitleDisplayMode(.inline)
+        }.background { Floor() }.navigationBarTitleDisplayMode(.inline)
     }
     private func tool(_ i: String, _ l: String, _ f: @escaping () -> Void) -> some View { Button(action: f) { Image(systemName: i).font(.system(size: 17, weight: .medium)).foregroundStyle(p.fg).frame(width: 58, height: 48).contentShape(.rect) }.buttonStyle(.plain).accessibilityLabel(l) }
 }
