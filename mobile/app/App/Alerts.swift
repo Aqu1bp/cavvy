@@ -168,6 +168,8 @@ import UserNotifications
     private static let works = (Bundle.main.bundleIdentifier ?? "") + ".work.on"
     private static var held: BGContinuedProcessingTask?
     private static var known = false, asked = false
+    /// What goes on, as far as is known: its machine out of reach, a session is as it was, whatever the list says.
+    private static var on: [String] = []
     /// Kept running, with a line of iOS's own that says so: the app's needn't.
     static var kept: Bool { held != nil }
     private static var going: [J] { Store.shared.rows.filter { ["working", "needs"].contains($0.status.str) } + Store.shared.sessions.v.snoozed.list.filter { $0.status.str == "working" } }
@@ -184,7 +186,11 @@ import UserNotifications
         let r = BGContinuedProcessingTaskRequest(identifier: works, title: title, subtitle: line)
         r.strategy = .fail
         asked = (try? BGTaskScheduler.shared.submit(r)) != nil
+        on = []; follow()
     }
+    /// The list has changed: what works now may be out of reach the next moment.
+    static func heard() { if held != nil || asked { follow() } else if UIApplication.shared.applicationState != .background { keep() } }
+    private static func follow() { let now = going.map(\.id.str); on = now + on.filter { !now.contains($0) && !Alerts.hears($0) } }
     private static func words() -> (String, String) {
         let v = Store.shared.outside.v, n = going.count
         return (n > 1 ? "\(n) sessions" : v.title.string ?? going.first?.title.string ?? "Cavvy", v.off.string ?? v.line.string ?? "Working")
@@ -198,18 +204,19 @@ import UserNotifications
         t.progress.totalUnitCount = 1_000_000_000
         Island.sync()
         Task {
-            // `on`: what goes on, as far as is known. Its machine out of reach, a session is as it was, whatever the list says.
-            var said = ("", ""), waits = 0, idle = 0, on: [String] = [], last = ""
-            // What ended is said before the app sleeps, and one may go straight on with something else. Half an hour of only waiting for you is enough: the notification is there, and still works.
-            while held === t, waits < 900, Store.shared.sessions.v.stays.bool {
-                let st = Store.shared, now = going.map(\.id.str)
-                on = now + on.filter { !now.contains($0) && !Alerts.hears($0) }
+            var said = ("", ""), waits = 0, lost = 0, idle = 0, last = ""
+            // What ended is said before the app sleeps, and one may go straight on with something else. Half an hour of only waiting for you is enough: the notification is there, and still works. As is half an hour of hearing nothing.
+            while held === t, waits < 900, lost < 900, Store.shared.sessions.v.stays.bool {
+                follow()
+                let now = going
                 idle = on.isEmpty ? idle + 1 : 0
                 if idle == 3 { break }
-                waits = UIApplication.shared.applicationState == .active || going.contains { $0.status.str == "working" } ? 0 : waits + 1
+                let busy = UIApplication.shared.applicationState == .active || now.contains { $0.status.str == "working" }
+                waits = busy ? 0 : now.isEmpty ? waits : waits + 1
+                lost = now.isEmpty ? lost + 1 : 0
                 t.progress.completedUnitCount += max(1, (t.progress.totalUnitCount - t.progress.completedUnitCount) / 300)
                 last = on.first ?? last
-                let r = st.row(last)
+                let r = Store.shared.row(last)
                 // iOS leaves this up for a while after: what it says then is how that ended.
                 let w = !now.isEmpty ? words() : (r.title.string ?? said.0, r.off.string ?? (!on.isEmpty ? "Reconnecting" : ["failed": "Stopped with an error", "stopped": "Stopped"][r.status.str] ?? "Finished"))
                 if w != said { said = w; t.updateTitle(w.0, subtitle: w.1) }

@@ -314,7 +314,12 @@ export async function submit(session: string | undefined, o: { text?: string; op
     }
     let made: string | undefined;
     try {
-        if (!session) await trusting.on;
+        if (!session && trusting.on) {
+            const where = () => `${app.activeId ?? ""}\n${homeOn()}\n${app.homeCwd}`, was = where();
+            await trusting.on;
+            // It goes where the window is, and that's somewhere else by now.
+            if (where() !== was) return toast("Not sent: you had left"), { how: "kept" };
+        }
         const ok = card
             ? await answer(b, it!, text.trim(), [...attachments]).catch(() => false)
             : await send(message, attachments, {

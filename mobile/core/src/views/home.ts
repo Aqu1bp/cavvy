@@ -257,14 +257,14 @@ act({
     "home.again": homeAgain,
     async "home.trust"(p) {
         // Away at once: on a slow connection the answer takes a while to get there. Back if it doesn't.
-        const cwd = app.homeCwd!;
-        setAnswered(homeKey(cwd, homeOn()!));
+        const cwd = app.homeCwd!, key = homeKey(cwd, homeOn()!);
+        setAnswered(key);
         const sent = trustAndContinue(cwd, p.yes);
         const over = (trusting.on = sent.catch(() => undefined));
         try {
             await sent;
         } catch (e) {
-            setAnswered();
+            if (answered() === key) setAnswered();
             throw e;
         } finally {
             if (trusting.on === over) trusting.on = undefined;
