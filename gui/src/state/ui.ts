@@ -19,6 +19,8 @@ export const [settingsTab, setSettingsTab] = createSignal<SettingsTab | undefine
 export const [setupOpen, setSetupOpen] = createSignal(false);
 /** Setting up fills the window (Setup.tsx): nothing of the user's is in Cavvy yet, so the sidebar has nothing to list. */
 export const [welcome, setWelcome] = createSignal(false);
+/** The sidebar gives way to setting up; but Settings' sections are in it. */
+export const railYields = () => welcome() && !settingsTab();
 /** "Add account…" in the model picker: the CLI provider whose new-account form Settings → Providers opens. */
 export const [addAccountFor, setAddAccountFor] = createSignal<string | undefined>();
 export const [rewindOpen, setRewindOpen] = createSignal(false);

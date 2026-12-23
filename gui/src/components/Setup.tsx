@@ -7,11 +7,11 @@
 import { createEffect, createResource, createSignal, For, Match, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
 import { ArrowRight, Check, ExternalLink, Folder, FolderOpen, KeyRound } from "lucide-solid";
 import type { ProviderInfo } from "@shared/protocol";
-import { app, keepFirstFolder, noModel, reportError, rpc, serversUi } from "../state/app";
+import { app, noModel, reportError, rpc, serversUi } from "../state/app";
 import { chooseProject, openProject } from "../state/actions";
 import { activeTheme, prefs } from "../state/prefs";
 import { setSettingsTab, setSetupOpen, setupOpen, setWelcome, terminalActions } from "../state/ui";
-import { accountOf, addKey, checkCli, cliProviders, clis, connectWanted, install, loginEnded, ready, setWanted, signIn, signInAct, tilesUp, wanted } from "../state/setup";
+import { accountOf, addKey, checkCli, cliProviders, clis, connectWanted, install, keepFirstFolder, loginEnded, ready, setWanted, signIn, signInAct, tilesUp, wanted } from "../state/setup";
 import { ago, tildify } from "../lib/format";
 import { isElectron, openExternal } from "../lib/platform";
 import { now } from "../lib/clock";
@@ -475,5 +475,5 @@ export default function Setup(p: { instant?: boolean }) {
     );
 }
 
-// What a sign-in started here says of how it goes reaches its tile through the window's events (state/app.ts).
-export { onCliSignIn } from "../state/setup";
+// For state/app.ts: how a sign-in started here goes, heard through the window's events, and the folder to start in.
+export { firstFolder, onCliSignIn } from "../state/setup";

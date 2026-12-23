@@ -198,7 +198,8 @@ test("a slow model refresh that ends after a later one doesn't take away what wa
     await Bun.sleep(1);
     waits[1]!([["claude-code", 1], ["codex", 5]]);
     await later;
-    waits[0]!([["claude-code", 9]]);
+    // One turned off since stays off, and an older list doesn't replace what's shown.
+    waits[0]!([["claude-code", 9], ["codex", 4], ["grok", 9]]);
     await slow;
     expect(engine.listings.map((l) => [l.provider.id, l.fetchedAt])).toEqual([["claude-code", 9], ["codex", 5]]);
 });

@@ -650,7 +650,6 @@ export interface AppState {
 
 const SEEN_KEY = "cavvy.seen";
 const NAVIGATION_KEY = "cavvy.navigation";
-const FIRST_FOLDER_KEY = "cavvy.firstFolder";
 
 /**
  * The session the window was showing as it loaded, and the machine it's on ("" this computer), when that isn't the
@@ -1803,27 +1802,11 @@ export async function refreshProviders() {
     setApp("providers", reconcile(await rpc.call("providers.list", {}), { key: "id" }));
 }
 
-/** Setting up opened this folder. The recent ones are those with sessions, so until it has one it's kept here. */
-export function keepFirstFolder() {
-    try {
-        if (app.homeCwd) localStorage.setItem(FIRST_FOLDER_KEY, app.homeCwd);
-    } catch {}
-}
-
-async function firstFolder(): Promise<string | undefined> {
-    try {
-        const path = localStorage.getItem(FIRST_FOLDER_KEY);
-        return path && (await rpc.call("projects.inspect", { path })).exists ? path : undefined;
-    } catch {
-        return undefined;
-    }
-}
-
 export async function refreshProjects() {
     const projects = await rpc.call("projects.recent", {});
     setApp("projects", reconcile(projects, { key: "path" }));
     if (!app.homeCwd) {
-        const start = app.hello?.startCwd ?? projects[0]?.path ?? (machine ? undefined : await firstFolder());
+        const start = app.hello?.startCwd ?? projects[0]?.path ?? (await setupUi().then((m) => m.firstFolder()).catch(() => undefined));
         setApp("homeCwd", start);
     }
     setApp("projectsLoaded", true);
@@ -2247,7 +2230,7 @@ export function start() {
                 reportError(e);
             }
             // The first run's screen is a picture: drawn too, or SHOW_WINDOW_MS is up.
-            if (!machine && !app.homeCwd && !app.projects.length) await setupUi().then((m) => m.drawn, () => undefined);
+            if (!machine && !app.homeCwd) await setupUi().then((m) => m.drawn, () => undefined);
             // The first screen is drawn, with what it shows: the window comes up on it.
             showWindow();
         })();

@@ -183,7 +183,7 @@ function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; mode
         noModel: () => (o.models ?? [{ models: [{}] }]).every((g: any) => !g.models.length),
         // No servers here: where a session runs isn't said (the servers code says it, when there are any).
         createEffect: (fn: () => void) => (effects.push(fn), fn()), isElectron: false, motionMs: () => 0, machine: o.machine,
-        serversUi: () => ({ then: (f: (m: Record<string, unknown>) => void) => f({ mountWhere: part("mountWhere"), mountConnect: part("mountConnect") }) }),
+        serversUi: async () => ({ mountWhere: part("mountWhere"), mountConnect: part("mountConnect") }),
         openProject: stub,
         trustAndContinue: async (...args: unknown[]) => void trusts.push(args),
         homeJumped: () => false, inspect: stub, inspectedBefore: () => undefined, forgetInspected: stub,
@@ -302,7 +302,7 @@ test("with a model and no folder to start in, setting up takes their place; not 
     expect(home({ cwd: "", projectsLoaded: true, machine: "box" }).setup).toBeUndefined();
 });
 
-test("in a window on a server with no model the question asks for one, and the servers code puts the ways to connect in a row under it", () => {
+test("in a window on a server with no model the question asks for one, and the servers code puts the ways to connect in a row under it", async () => {
     const h = home({ machine: "box", models: [{ models: [] }] });
     expect(h.setup).toBeUndefined();
     expect(text(elements(h.tree, "h1"))).toBe("Connect a model to start");
@@ -315,9 +315,10 @@ test("in a window on a server with no model the question asks for one, and the s
     expect(h.mounts).toEqual([]);
     const el = { row: true };
     row!.props.ref(el);
-    h.again();
+    await Bun.sleep(0);
     expect(h.mounts).toEqual([["mountConnect", el]]);
     h.leave();
+    await Bun.sleep(0);
     expect(h.unmounted).toEqual(["mountConnect"]);
     // With a model, no row; nor on the user's own computer, where setting up is a screen.
     expect(byClass(home({ machine: "box" }).tree, "div", "home-connect")).toHaveLength(0);

@@ -6,7 +6,7 @@ import { createSignal, For } from "solid-js";
 import { KeyRound } from "lucide-solid";
 import type { ProviderInfo } from "@shared/protocol";
 import { app } from "../state/app";
-import { connectCli } from "../state/actions";
+import { connectCli } from "../state/connect";
 import { setSettingsTab } from "../state/ui";
 import { ProviderIcon } from "./ui/ProviderIcon";
 

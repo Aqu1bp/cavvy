@@ -84,8 +84,7 @@ export function Home() {
     // Setting up, on the user's own computer (a window on a server, or Home on one, has that machine's models and
     // folders): while there's no model, until the user goes on from connecting one (setupOpen), and with no folder to
     // start in. Once the lists are in: they say whether the user is new (Setup.tsx).
-    const own = () => homeOn() === undefined && !machine;
-    const setup = () => own() && app.projectsLoaded && app.sessionsLoaded && (setupOpen() || noModel() || !app.homeCwd);
+    const setup = () => homeOn() === undefined && !machine && app.projectsLoaded && app.sessionsLoaded && (setupOpen() || noModel() || !app.homeCwd);
     /** Its screen, fetched when first needed. */
     const [SetupView, setSetupView] = createSignal<Component<{ instant?: boolean }>>();
     createEffect(() => {
@@ -183,29 +182,13 @@ export function Home() {
     // Which machine it runs on, and the way to add a server: in the desktop app, and wherever there's more than this
     // one machine, once the window knows.
     const showWhere = () => Boolean(isElectron || machine || app.hello?.servers);
-    const [where, setWhere] = createSignal<HTMLSpanElement>();
-    // The ways to connect a model, in a window on a server with none (this computer's own are Setup.tsx's).
-    const [connect, setConnect] = createSignal<HTMLDivElement>();
-    // What the servers code draws (Servers.tsx) is put into its place each time the card is drawn (setting up takes the
-    // card away and gives it back), and taken away with it; at once, if the place went before the code arrived.
-    const mounted = (place: () => HTMLElement | undefined, part: "mountWhere" | "mountConnect") =>
-        createEffect(() => {
-            const el = place();
-            if (!el) return;
-            let off: (() => void) | undefined;
-            let left = false;
-            void serversUi().then((m) => {
-                const unmount = m[part](el);
-                if (left) unmount();
-                else off = unmount;
-            }, reportError);
-            onCleanup(() => {
-                left = true;
-                off?.();
-            });
-        });
-    mounted(() => (!setup() && showWhere() ? where() : undefined), "mountWhere");
-    mounted(() => (modelMissing() ? connect() : undefined), "mountConnect");
+    // What the servers code draws (Servers.tsx) is put into its place as that's drawn, and taken away with it (setting
+    // up takes the card away and gives it back).
+    const mount = (part: "mountWhere" | "mountConnect") => (el: HTMLElement) => {
+        const drawn = serversUi().then((m) => m[part](el));
+        drawn.catch(reportError);
+        onCleanup(() => void drawn.then((off) => off(), () => undefined));
+    };
 
     /** Under the composer, at its far end: the composer's prefixes. */
     const hints = (
@@ -258,13 +241,13 @@ export function Home() {
                             <h1 class="home-title">{!app.homeCwd ? "Choose a project to start" : modelMissing() ? "Connect a model to start" : "What should we work on?"}</h1>
                             {/* A window on a server with no model: the ways to connect one there (Servers.tsx mountConnect). */}
                             <Show when={modelMissing()}>
-                                <div class="home-connect" role="group" aria-label="Connect a model" ref={setConnect} />
+                                <div class="home-connect" role="group" aria-label="Connect a model" ref={mount("mountConnect")} />
                             </Show>
                             {/* Where it runs, and the servers to add or pick (components/Servers.tsx puts it here). */}
                             <Show when={showWhere()}>
                                 <div class="home-row">
                                     <span class="home-label">Runs on</span>
-                                    <span class="home-at" ref={setWhere} />
+                                    <span class="home-at" ref={mount("mountWhere")} />
                                 </div>
                             </Show>
                             <div class="home-row">

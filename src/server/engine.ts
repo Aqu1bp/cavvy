@@ -1419,10 +1419,10 @@ export class Engine {
                 // Read back from the cache as only `ids` were asked, but listed by this server: as fresh as it was.
                 const listed = (x: ProviderListing) => x.status === "cached" && !x.error && this.listings.some((y) => y.provider.id === x.provider.id && y.status === "ok" && y.fetchedAt === x.fetchedAt);
                 let l = ids ? all.map((x) => (listed(x) ? { ...x, status: "ok" as const } : x)) : all;
-                // One started later is in already, and knows what was turned on or off since: only newer lists are taken from this one.
-                if (nth < this.refreshes.shown) l = this.listings.map((y) => l.find((x) => x.provider.id === y.provider.id && x.status === "ok" && (x.fetchedAt ?? 0) > (y.fetchedAt ?? 0)) ?? y);
+                // One started later is in already, and knows what was turned on or off since: those are kept, with this one's lists where they aren't older.
+                if (nth < this.refreshes.shown) l = this.listings.map((y) => l.find((x) => x.provider.id === y.provider.id && (x.fetchedAt ?? 0) >= (y.fetchedAt ?? 0)) ?? y);
                 else this.refreshes.shown = nth;
-                const key = (x: ProviderListing[]) => JSON.stringify(x.map((y) => [y.provider.id, y.status, y.models.map((m) => [m.id, m.contextWindow, m.pricing])]));
+                const key = (x: ProviderListing[]) => JSON.stringify(x.map((y) => [y.provider.id, y.provider.name, y.status, y.models.map((m) => [m.id, m.contextWindow, m.pricing])]));
                 const changed = key(l) !== key(this.listings);
                 this.listings = l;
                 this.listed = true;

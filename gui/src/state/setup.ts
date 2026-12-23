@@ -6,6 +6,7 @@ import { createStore } from "solid-js/store";
 import type { AccountInfo, CliSignIn, ProviderInfo, SignInAction } from "@shared/protocol";
 import { app, noModel, refreshModels, refreshProviders, refreshSettings, rpc, toast } from "./app";
 import { terminalActions } from "./ui";
+import { machine } from "../lib/platform";
 
 export interface CliState {
     /** Asked whether it's signed in, with no answer yet. */
@@ -191,4 +192,19 @@ export async function addKey(key: string): Promise<string> {
     if (r.warning) toast(r.warning, "warn");
     await Promise.all([refreshProviders(), refreshModels(), refreshSettings()]).catch(() => undefined);
     return app.providers.find((p) => p.id === r.provider)?.name ?? r.provider;
+}
+
+const FIRST_FOLDER_KEY = "cavvy.firstFolder";
+
+/** Setting up opened this folder. The recent ones are those with sessions, so until it has one it's kept here. */
+export function keepFirstFolder() {
+    try {
+        if (app.homeCwd) localStorage.setItem(FIRST_FOLDER_KEY, app.homeCwd);
+    } catch {}
+}
+
+/** The folder kept, if it's still there: what Home starts in while there are no recent ones. This computer's only. */
+export async function firstFolder(): Promise<string | undefined> {
+    const path = machine ? undefined : localStorage.getItem(FIRST_FOLDER_KEY);
+    return path && (await rpc.call("projects.inspect", { path })).exists ? path : undefined;
 }

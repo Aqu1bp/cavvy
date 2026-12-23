@@ -8,7 +8,7 @@ import { tabMachines } from "./lib/terminal";
 import type { Rpc } from "./lib/rpc";
 import { collapsePanel, cycleSession, far, interrupt, newSession, openReview, togglePanel, toggleSidebar } from "./state/actions";
 import { prefs, setPrefs } from "./state/prefs";
-import { agentFocus, inspectorPane, setInspectorPane, dockHeight, inspectorDrag, inspectorWidth, paletteOpen, railDrag, railOpen, requestComposerFocus, review, panelFull, setPanelFull, setAgentFocus, setInspectorDrag, setInspectorWidth, setModelPickerOpen, setPaletteOpen, setRailOpen, setReview, setSettingsTab, setShellLayout, settingsTab, shellLayout, panelHold, setPanelHold, inspectorDocking, setInspectorDocking, tracksSliding, setTracksSliding, welcome } from "./state/ui";
+import { agentFocus, inspectorPane, setInspectorPane, dockHeight, inspectorDrag, inspectorWidth, paletteOpen, railDrag, railOpen, requestComposerFocus, review, panelFull, setPanelFull, setAgentFocus, setInspectorDrag, setInspectorWidth, setModelPickerOpen, setPaletteOpen, setRailOpen, setReview, setSettingsTab, setShellLayout, settingsTab, shellLayout, panelHold, setPanelHold, inspectorDocking, setInspectorDocking, tracksSliding, setTracksSliding, railYields, welcome } from "./state/ui";
 import { electron, isDesktop, isElectron, isTauri, machine, os, windowCommand, type QuitAsk } from "./lib/platform";
 import { installWindowDrag } from "./lib/window-drag";
 
@@ -191,7 +191,7 @@ function LayoutKeeper(p: { panel: boolean; review: boolean }) {
     // A size being dragged shows in place of the saved one until the release saves it.
     const layout = createMemo(() => windowLayout({
         win: win(),
-        rail: prefs.sidebar && (!welcome() || Boolean(settingsTab())),
+        rail: prefs.sidebar && !railYields(),
         railOpen: railOpen(),
         railWidth: railDrag() ?? prefs.sidebarWidth,
         panel: p.panel,
@@ -655,8 +655,7 @@ export function App() {
     // shell.css registers them as not inherited, and nothing takes one with `inherit` (WebKit keeps a
     // stale value there): each element that reads a size has it set here, on itself.
     const railWidth = () => railDrag() ?? prefs.sidebarWidth;
-    // Not while setting up fills the window; but Settings' sections are in it.
-    const railOn = () => prefs.sidebar && (!welcome() || Boolean(settingsTab()));
+    const railOn = () => prefs.sidebar && !railYields();
     // The steps of the column's size that its contents' styles read (shell.css .main); none until it's measured.
     // In a split each pane has its own (components/Panes.tsx).
     const narrow = createMemo(() => (layout().sheet.w && !split() ? columnSteps(layout().column.w, COLUMN_NARROW) : undefined));
