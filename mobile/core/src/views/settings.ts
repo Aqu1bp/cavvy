@@ -2,7 +2,7 @@
 // as the window's Settings has it (gui/src/components/Settings.tsx).
 
 import { createSignal } from "solid-js";
-import { MODE_LABELS, type EditorInfo, type GuiSettings, type HelloResult, type ProviderModels, type TrashedSessionSummary } from "@shared/protocol";
+import { MODE_LABELS, type ComputerAccessState, type EditorInfo, type GuiSettings, type HelloResult, type ProviderModels, type TrashedSessionSummary } from "@shared/protocol";
 import { modelName, refLabel } from "../../../../gui/src/components/ModelPicker";
 import { effortLevels } from "../../../../gui/src/lib/effort";
 import { ago } from "../../../../gui/src/lib/format";
@@ -150,8 +150,14 @@ page<{ key: string }>("conversation", ({ key }) => {
     const s = settingsOf(key);
     const editors = asked<{ editors: EditorInfo[] }>(async () => (await linkFor(key)).call("editors.list", {}));
     const hello = asked<HelloResult>(async () => (await linkFor(key)).call("hello", {}));
+    // Off, nothing is started there to ask macOS.
+    const access = asked<ComputerAccessState>(async () => {
+        const link = await linkFor(key);
+        return link.call("computer.access", { look: (await link.call("settings.get", {})).computerUse === true });
+    });
     act({
-        "talk.on": (p) => s.update({ [p.name]: p.on } as GuiSettings),
+        "talk.on": (p) => s.update({ [p.name]: p.on } as GuiSettings).then(() => (p.name === "computerUse" ? access.again() : undefined)),
+        "talk.allow": async (p) => { await (await linkFor(key)).call("computer.ask", { what: p.what }); await access.again(); },
         "talk.set": (p) => s.update({ [p.name]: p.name === "autoSettleDays" ? Number(p.value) : p.name === "idleCompaction" ? (p.value === "always" ? "always" : p.value !== "off") : p.value } as GuiSettings),
     });
     const on = (id: string, label: string, name: keyof GuiSettings, value: boolean, more: Partial<PageRow> = {}): PageRow => ({ k: "toggle", id, label, on: value, do: ["talk.on", { name }], ...more });
@@ -180,6 +186,8 @@ page<{ key: string }>("conversation", ({ key }) => {
                         { k: "pick", id: "web", label: "Web search", value: v.webSearch ?? "auto", options: [["auto", "Automatic"], ["anthropic", "Anthropic (built in)"], ["brave", "Brave"], ["tavily", "Tavily"], ["duckduckgo", "DuckDuckGo"], ["off", "Off"]].map(([id, label]) => ({ id: id!, label: label! })), do: ["talk.set", { name: "webSearch" }] },
                         on("browser", "Browser", "browser", v.browser !== false, { detail: "Agents can open and use web pages" }),
                         hello.get()?.platform === "darwin" && on("simulator", "Simulator", "simulator", v.simulator !== false, { detail: "Agents can use iOS simulators" }),
+                        access.get()?.available && on("computer", "Computer use", "computerUse", v.computerUse === true, { detail: "Agents can use apps on this Mac" }),
+                        ...(([["control", "Allow using apps"], ["screen", "Allow screenshots"]] as const).map(([what, label]) => v.computerUse === true && access.get()?.[what] === false && ({ k: "row", id: `allow:${what}`, label, detail: "Turn on “Cavvy Computer Use” in System Settings on the Mac", value: "Open", do: ["talk.allow", { what }] } as PageRow))),
                     ],
                 },
                 {
