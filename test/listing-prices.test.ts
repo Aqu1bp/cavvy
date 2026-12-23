@@ -6,11 +6,10 @@ import { dirname } from "path";
 import { isolate } from "./helpers/isolate";
 
 const iso = isolate();
-// Once, for every test: which keys there are is remembered.
 const KEYS = ["OPENAI_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY"];
-for (const k of KEYS) process.env[k] = "fake";
 const { cachedListings, listAllModels, resolveModelInfo } = await import("../src/providers/models");
 const { livePrices } = await import("../src/providers/live-prices");
+const { forgetCachedKeys } = await import("../src/auth/credentials");
 const { getProvider, resolveBaseUrl } = await import("../src/providers/registry");
 const { catalogPrice } = await import("../src/providers/price-catalog");
 const { paths } = await import("../src/config/paths");
@@ -21,8 +20,9 @@ const reset = () => {
     globalThis.fetch = realFetch;
     process.env.CAVVY_PRICES_URL = listUrl;
 };
-beforeEach(() => { reset(); rmSync(dirname(paths.modelCache()), { recursive: true, force: true }); mkdirSync(dirname(paths.modelCache()), { recursive: true }); });
-afterAll(() => { reset(); for (const k of KEYS) delete process.env[k]; iso.cleanup(); });
+// Another file in this process may have looked for these keys and remembered there were none.
+beforeEach(() => { reset(); for (const k of KEYS) process.env[k] = "listing-prices-test-key"; forgetCachedKeys(); rmSync(dirname(paths.modelCache()), { recursive: true, force: true }); mkdirSync(dirname(paths.modelCache()), { recursive: true }); });
+afterAll(() => { reset(); for (const k of KEYS) delete process.env[k]; forgetCachedKeys(); iso.cleanup(); });
 
 /** With the configuration it was listed under (providerConfiguration), without which a listing isn't used. */
 const configuration = (provider: string) => { const d = getProvider(provider)!; return JSON.stringify([resolveBaseUrl(d), d.deepseekCompat, d.modelEffortLevels]); };
