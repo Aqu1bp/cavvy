@@ -202,6 +202,17 @@ describe("the core on its own", () => {
         await settle();
         expect(views.get("v3").draft).toBe("home@Box");
         expect(kept.get("phone.on")).toBe("Box");
+        // One it was waited for on is removed: what was written for it isn't lost.
+        const { key } = (await call("pair", { url: "attic" }))!.v;
+        void call("start.on", { on: key });
+        await settle();
+        const box = () => views.get("v3");
+        expect(box().draft).toBe(`home@${key}`);
+        await call("typed", { text: "for the attic", ask: "", draft: `home@${key}` });
+        await call("machine.remove", { key });
+        await settle();
+        expect(box().draft).not.toBe(`home@${key}`);
+        expect(box().text).toBe("for the attic");
     });
 
     test("reads UTF-8 as a browser does", () => {

@@ -28,6 +28,9 @@ import { replyOf, setReadingUp } from "./views/turn";
 export { call } from "./act";
 
 forgets.add((key) => {
+    // Written while it was waited for (start.on), and the machine it came with has it no more: the words stay.
+    const b = going() === key ? boxFor(undefined) : undefined;
+    const was = b && { text: b.draft.text(), attachments: [...b.draft.attachments()] };
     // A new session was to be there: nowhere now, so its draft isn't the next one's by that name.
     if (homeOn() === key) homeHere(), setApp("homeCwd", "");
     renewed.delete(key);
@@ -35,6 +38,7 @@ forgets.add((key) => {
     localStorage.removeItem(`phone.project.${key}`);
     composerStorage.delete(`home@${key}`);
     composerDrafts.delete(`home@${key}`);
+    if (b && was) setGoing(undefined), (was.text.trim() || was.attachments.length) && b.draft.putBack({ key: b.key(), draft: was });
 });
 
 /** The machines whose settings and models were asked for since the app came to the front: changed on the machine itself, nothing says so. */
@@ -186,11 +190,11 @@ act({
     typed: (p) => typed(p.id, p.text, p.ask, p.draft),
     async submit(p) {
         if (p.id) return submit(p.id, p);
-        const on = homeOn(), cwd = app.homeCwd, had = lastProject(on ?? "");
+        const on = homeOn(), cwd = app.homeCwd, had = lastProject(on ?? ""), picked = pickedAt;
         const r = await (comparePicks()?.length ? sendToSeveral(p.text, p.draft) : submit(undefined, p));
         // The next one starts there too, not in the worktree this one got; unless another folder was picked meanwhile.
         if (r.how === "sent" && on && cwd && lastProject(on) === had) localStorage.setItem(`phone.project.${on}`, cwd);
-        if (r.how === "sent" && on) localStorage.setItem(LAST, on);
+        if (r.how === "sent" && on && picked === pickedAt) localStorage.setItem(LAST, on);
         return r;
     },
     attach: (p) => attach(p.id, p as never),
@@ -257,7 +261,7 @@ act({
         const wanted = [p.on, localStorage.getItem(LAST)].find((k) => k && machineOfKey(k)) as string | undefined;
         while (mine === homing) {
             const key = machineOfKey(wanted)?.key ?? machineList()[0]?.key;
-            if (key !== undefined && homeOn() === key && settled()) return setGoing(undefined), renew(key), { on: true };
+            if (key !== undefined && homeOn() === key && settled() && overviewOf(key) === "connected") return setGoing(undefined), renew(key), { on: true };
             if (going() !== key) setGoing(key);
             const how = key === undefined ? undefined : overviewOf(key);
             const other = machineList().find((m) => m.key !== key && overviewOf(m.key) === "connected")?.key;
