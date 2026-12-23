@@ -155,10 +155,18 @@ struct ModelSheet: View {
     @State private var size = PresentationDetent.height(286)
     /// As tall as what it holds.
     @State private var tall: CGFloat = 286
+    /// The model in use has nothing to set: there's only the list, as in the Mac's.
+    @State private var bare = false
+    @Environment(\.dismiss) private var dismiss
     private var at: [String: Any] { id.map { ["id": $0] } ?? [:] }
     var body: some View {
         Watch(name: "models", params: at) { v in
             Group { if listing { list(v) } else { effort(v) } }
+                .onChange(of: v.now.exists ? v.now.efforts.list.isEmpty && !v.now.fastOk.bool && !v.picks.exists : nil, initial: true) { was, now in
+                    guard let now, now != bare else { return }
+                    bare = now
+                    if now { if was == nil || was == true { size = .fraction(0.76); listing = true } else if !listing { dismiss() } }
+                }
         }.presentationDetents(listing ? [.fraction(0.76)] : [.height(tall)], selection: $size).presentationBackground(p.card).tint(p.fg)
             .safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
     }
@@ -178,7 +186,8 @@ struct ModelSheet: View {
     private func list(_ v: J) -> some View {
         let groups = v.groups.list, favs = v.favorites.strings, several = v.picks.exists
         let tabs = (favs.isEmpty ? [] : ["favorites"]) + groups.map(\.provider.str)
-        let on = tabs.contains(tab) ? tab : tabs.first ?? ""
+        // Where the model in use lives, as in the Mac's.
+        let on = tabs.contains(tab) ? tab : groups.contains { $0.provider.str == v.now.provider.str } ? v.now.provider.str : tabs.first ?? ""
         let shown: [(J, J)] = find.isEmpty ? (on == "favorites" ? groups.flatMap { g in g.models.list.filter(\.fav.bool).map { (g, $0) } } : groups.filter { $0.provider.str == on }.flatMap { g in g.models.list.map { (g, $0) } }) : groups.flatMap { g in g.models.list.filter { $0.name.str.localizedCaseInsensitiveContains(find) || g.name.str.localizedCaseInsensitiveContains(find) }.map { (g, $0) } }
         let group = find.isEmpty ? groups.first { $0.provider.str == on } : nil
         return VStack(spacing: 0) {
@@ -193,7 +202,7 @@ struct ModelSheet: View {
                     HStack(spacing: 7) { if t == "favorites" { Image(systemName: is_ ? "star.fill" : "star").font(.system(size: 15)).foregroundStyle(p.fg2) } else { AgentMark(agent: t, size: 17) }
                         if is_ { Text(t == "favorites" ? "Favorites" : groups.first { $0.provider.str == t }?.name.str ?? t).font(.ui(15, .medium)).foregroundStyle(p.fg).fixedSize() } }
                         .padding(.horizontal, 13).frame(height: 38).background(is_ ? p.fill : .clear, in: .capsule).contentShape(.rect)
-                }.buttonStyle(.plain).accessibilityLabel(t).accessibilityAddTraits(is_ ? .isSelected : [])
+                }.buttonStyle(.plain).accessibilityLabel(t == "favorites" ? "Favorites" : groups.first { $0.provider.str == t }?.name.str ?? t).accessibilityAddTraits(is_ ? .isSelected : [])
             } }.padding(.horizontal, 16) }.scrollIndicators(.hidden).padding(.vertical, 10) }
             ScrollView { LazyVStack(spacing: 0) {
                 if let a = group?.accounts, a.exists { ScrollView(.horizontal) { HStack(spacing: 8) { ForEach(a.list, id: \.id.str) { x in Button { store.act("models.account", at.merging(["provider": on, "account": x.id.str]) { q, _ in q }) } label: { HStack(spacing: 6) { Text(x.name.str); if let l = x.limit.text.string { Text(l).foregroundStyle(p.warn) } }.font(.ui(14, .medium)).foregroundStyle(x.on.bool ? p.fg : p.fg3).padding(.horizontal, 13).frame(height: 34).overlay { Capsule().strokeBorder(x.on.bool ? p.fg3 : p.line) }.contentShape(.capsule) }.buttonStyle(.plain) } }.padding(.horizontal, 20) }.scrollIndicators(.hidden).padding(.bottom, 8) }
@@ -210,7 +219,7 @@ struct ModelSheet: View {
             } }.sensoryFeedback(.selection, trigger: v.now.ref.str)
         }.transition(.opacity)
     }
-    private func back() { size = .height(tall); withAnimation(.smooth(duration: 0.3)) { listing = false; find = "" } }
+    private func back() { if bare { return dismiss() }; size = .height(tall); withAnimation(.smooth(duration: 0.3)) { listing = false; find = "" } }
 }
 
 struct EffortBar: View {

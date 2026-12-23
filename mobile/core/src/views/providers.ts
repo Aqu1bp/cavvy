@@ -113,15 +113,19 @@ page<{ key: string; id: string }>("provider", ({ key, id }) => {
         void again().catch((e) => setError(said(e)));
     });
     const kind = () => (machineOfKey(key)?.platform === "darwin" ? undefined : nameOn(key));
+    const signIn = (account: string, name: string) => loginOn(key, { provider: id, accountId: account, name: [it()!.name, account === "default" ? undefined : name, kind()].filter(Boolean).join(" · ") });
     act({
         "provider.signin"(p) {
-            const pr = it()!;
-            const a = pr.agentCli!.accounts!.find((x) => x.id === p.account)!;
-            loginOn(key, { provider: id, accountId: a.id, name: [pr.name, a.id === "default" ? undefined : a.name, kind()].filter(Boolean).join(" · ") });
+            signIn(p.account, it()!.agentCli!.accounts!.find((x) => x.id === p.account)!.name);
         },
         "provider.install": () => loginOn(key, { provider: id, accountId: "default", install: true, name: ["Install", it()!.name, kind()].filter(Boolean).join(" · ") }),
         "provider.connect": () => work("connect", async () => {
-            const r = await call(key, "providers.connectCli", { provider: id });
+            const r = await call(key, "providers.connectCli", { provider: id }).catch((e) => {
+                // Signed in first: that turns it on.
+                if ((e as { code?: string }).code !== "not_signed_in") throw e;
+                signIn("default", "Default");
+            });
+            if (!r) return;
             toast(`Using your ${it()?.agentCli?.plan ?? it()?.name}`, "success");
             if (r.warning) toast(r.warning, "warn");
             await changed(key);
@@ -251,7 +255,8 @@ function variables(rows: () => EnvRow[], setRows: (r: EnvRow[]) => void) {
     return () => {
         const bad = envProblems(rows());
         return [
-            ...rows().map((r) => ({
+            ...rows().map((r, i) => ({
+                title: i ? undefined : "Variables",
                 foot: bad.get(r.key),
                 rows: [
                     { k: "field", id: `${r.key}n`, label: "Name", value: r.name, placeholder: "NAME", mono: true, draft: true, do: ["env.name", { row: r.key }] },

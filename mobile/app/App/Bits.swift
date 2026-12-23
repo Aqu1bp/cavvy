@@ -6,8 +6,8 @@ struct AgentMark: View {
     @Environment(\.p) private var p
     private var id: String { String(agent.split(separator: "@").first ?? "") }
     var body: some View {
-        if !id.isEmpty, UIImage(named: id) != nil { Image(id).resizable().scaledToFit().frame(width: size, height: size).foregroundStyle(p.fg2).accessibilityLabel(id) }
-        else { Image(systemName: "sparkle").font(.system(size: size * 0.8)).foregroundStyle(p.fg3).frame(width: size, height: size) }
+        if !id.isEmpty, UIImage(named: id) != nil { Image(id).resizable().scaledToFit().frame(width: size, height: size).foregroundStyle(p.fg2).accessibilityHidden(true) }
+        else { Image(systemName: "sparkle").font(.system(size: size * 0.8)).foregroundStyle(p.fg3).frame(width: size, height: size).accessibilityHidden(true) }
     }
 }
 
