@@ -2,10 +2,10 @@
 // opens them by setting a signal; this says which are up, so whatever asks on a Mac asks on the phone.
 
 import { createEffect, createRoot, createSignal, on } from "solid-js";
-import { app, backgroundAsked, homeOn, machineOf, setTrustRequest, toasts, trustRequest } from "../../../../gui/src/state/app";
+import { app, backgroundAsked, dismissToast, homeOn, machineOf, setTrustRequest, toasts, trustRequest } from "../../../../gui/src/state/app";
 import { archiveRequest, askSideChat, setAskSideChat, commitRequest, contextCardOpen, folderPickerOpen, gitDialog, mcpOpen, modelPickerOpen, modePickerOpen, planDialog, rewindOpen, setArchiveRequest, setCommitRequest, setContextCardOpen, setFolderPickerOpen, setGitDialog, setMcpOpen, setModelPickerOpen, setModePickerOpen, setPlanDialog, setRewindOpen, setSettingsTab, settingsTab } from "../../../../gui/src/state/ui";
 import { act } from "../act";
-import { machineList } from "../hub";
+import { machineList, onMachines, overviewOf } from "../hub";
 import { closeRun, runOpen } from "../compare";
 import { view } from "../view";
 import { setTerminalUp, terminalUp } from "./terminal";
@@ -40,6 +40,13 @@ view("sheets", () => () => ({
 }));
 act({ "sheet.away": (p) => (ASKS[p.page] ?? ASKS.settings)!.away() });
 
+// Refused for want of a connection: said until there is one again.
+let up = 0;
+onMachines(() => {
+    const now = machineList().filter((m) => overviewOf(m.key) === "connected").length;
+    if (now > up) for (const t of toasts.filter((x) => x.message === "Not connected")) dismissToast(t.id);
+    up = now;
+});
 view("toasts", () => () =>
     toasts.map((t) => ({ id: t.id, level: t.level, text: t.message, count: t.count > 1 ? t.count : undefined, busy: t.running || undefined, actions: [t.action, ...(t.additionalActions ?? [])].filter((a) => a !== undefined).map((a) => a.label) })),
 );

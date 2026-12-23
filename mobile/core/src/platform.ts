@@ -11,6 +11,7 @@ export const isTauri = false;
 export const electron: ElectronBridge | undefined = undefined;
 export const isElectron = false;
 export const isDesktop = false;
+export const isPhone = true;
 export const MACHINE_KEY = "cavvy.machine";
 export const machine: string | undefined = undefined;
 export const os: Os = "other";

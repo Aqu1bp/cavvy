@@ -8,7 +8,7 @@ import { composerDrafts } from "../../../gui/src/lib/composer-draft";
 import { composerStorage } from "../../../gui/src/lib/drafts";
 import { forkAnchor } from "../../../gui/src/lib/fork";
 import { pickOption } from "../../../gui/src/lib/question-pick";
-import { archive, archiveSessions, archiving, chooseProject, clearBackground, continueCliSession, deleteSession, deleteSessions, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond, setAccount, setEffort, setFastMode, setMode, setModel, settle, settleSessions, stopAgent, stopBackground, undoRestore } from "../../../gui/src/state/actions";
+import { archive, archiveSessions, chooseProject, clearBackground, continueCliSession, deleteSession, deleteSessions, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond, setAccount, setEffort, setFastMode, setMode, setModel, settle, settleSessions, stopAgent, stopBackground, undoRestore } from "../../../gui/src/state/actions";
 import { activate, app, awayMachine, connOn, homeHere, machineOf, machineReady, dismissToast, fillGap, handleFor, homeKey, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, reportError, rpc, runToastChoice, setApp, setHomeDirect, toast } from "../../../gui/src/state/app";
 import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../gui/src/state/images";
 import { setPrefs } from "../../../gui/src/state/prefs";
@@ -26,7 +26,6 @@ import { signInAt } from "./views/terminal";
 import { replyOf, setReadingUp } from "./views/turn";
 export { call } from "./act";
 
-archiving.anywhere = true;
 forgets.add((key) => {
     // A new session was to be there: nowhere now, so its draft isn't the next one's by that name.
     if (homeOn() === key) homeHere(), setApp("homeCwd", "");

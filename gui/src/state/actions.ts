@@ -7,9 +7,9 @@ import { sessionCount, sessionNames } from "../lib/rail-select";
 import type { ArchiveResult, CliSessionInfo, EditorInfo, EffortLevel, FollowUpMode, GitCommitHead, Interaction, InteractionResponse, Methods, PermissionModeId } from "@shared/protocol";
 import { RpcError, type Rpc } from "../lib/rpc";
 import { UNDO_DELETE_MS } from "../lib/toasts";
-import { copyText, machine } from "../lib/platform";
+import { copyText, isPhone, machine } from "../lib/platform";
 import { toWire, type Attachment } from "../lib/attachments";
-import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, setHomeDirect, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshProjects, refreshProviders, refreshSessions, reportError, requestTrust, rpc, serversUi, setApp, toast } from "./app";
+import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, setHomeDirect, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshProjects, refreshProviders, refreshSessions, reportError, requestTrust, rowOf, rpc, serversUi, setApp, toast } from "./app";
 import type { ReviewScope } from "./changes";
 import { refreshGitChanges } from "./changes";
 import { basename, plural } from "../lib/format";
@@ -622,8 +622,7 @@ export async function deleteSession(id: string): Promise<boolean> {
 // does, with one toast and one Undo for all of them. Those that fail are named
 // in a second toast and stay selected.
 
-const summaryOf = (id: string) => app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id);
-const titleOf = (id: string) => summaryOf(id)?.title ?? handleFor(id)?.view.state.title ?? "Untitled";
+const titleOf = (id: string) => rowOf(id)?.title ?? handleFor(id)?.view.state.title ?? "Untitled";
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Each id through `one`, a few at a time: those done and those that failed (both in the order given), and the first failure. */
@@ -763,9 +762,6 @@ export function gitCommitMessage(id: string, paths: string[], pathTokens: string
     return rpc.call("session.gitCommitMessage", { id, paths, ...(pathTokens.length ? { pathTokens } : {}) });
 }
 
-/** The phone's app (mobile/), whose sessions are all another machine's: each is asked about its worktree there. */
-export const archiving: { anywhere?: boolean } = {};
-
 /**
  * Archive (or restore) a session. One working in a managed worktree asks first
  * whether to remove the worktree too (ArchiveDialog); any other archives at once.
@@ -775,11 +771,11 @@ export async function archive(id: string, archived: boolean) {
         // Can't ask (an older server, say): archived as before, keeping everything.
         const offer = await rpc.call("session.archiveOffer", { id }).catch(() => undefined);
         if (offer?.worktree) {
-            const row = [...app.sessions, ...app.archived].find((s) => s.id === id);
+            const row = rowOf(id);
             // On another machine: removing a worktree asks about folders there, which a window on that machine does.
-            // From here it's kept, and said to be.
+            // From here it's kept, and said to be. The phone is on none of them, so it asks for them all.
             const away = awayMachine(id);
-            if (!archiving.anywhere && ((row && row.machine !== machine) || away !== undefined)) return setArchived(id, archived, `Archived. Its worktree stays on ${(row ? row.machine : away) || "this computer"}.`);
+            if (!isPhone && ((row && row.machine !== machine) || away !== undefined)) return setArchived(id, archived, `Archived. Its worktree stays on ${(row ? row.machine : away) || "this computer"}.`);
             const title = row?.title ?? handleFor(id)?.view.state.title ?? "this session";
             // Nothing in it to lose: removed with it, without asking. Anything changed since it was looked at: asked.
             if (offer.unused && offer.removable) {

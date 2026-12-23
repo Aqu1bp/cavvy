@@ -451,14 +451,16 @@ export function changesOf(p: ChangesProps) {
         return r && (r.incomplete || r.notes?.length) ? incompleteLine(r.notes, !!r.incomplete) : undefined;
     };
     // Where others in this app worked too while the turn ran a command there: some of the files may be theirs.
-    const shared = () => sharedLine(places(), (id) => app.sessions.find((s) => s.id === id)?.title ?? app.archived.find((s) => s.id === id)?.title, snapshotDiff() ? ok()?.others : undefined);
-    return { ok, editsOnly, snapshotDiff, files, total, places, own, shape, rows, who, incomplete, shared };
+    const shared = () => sharedLine(places(), (id) => [...app.sessions, ...app.archived].find((s) => s.id === id)?.title, snapshotDiff() ? ok()?.others : undefined);
+    return [ok, editsOnly, snapshotDiff, files, total, places, own, shape, rows, who, incomplete, shared] as const;
 }
 
 function ChangesCard(p: ChangesProps) {
-    const { ok, editsOnly, snapshotDiff, files, total, places, own, shape, rows, who, incomplete, shared } = changesOf(p);
+    const [ok, editsOnly, snapshotDiff, files, total, places, own, shape, rows, who, incomplete, shared] = changesOf(p);
     const setAside = () => ok()?.setAside;
     const one = () => places()[0]!;
+    /** The one place's files that aren't listed. */
+    const unlisted = () => (one().files ?? 0) - (one().top?.length ?? 0);
     const openFile = (f: Changed & { at?: number }) => void openInEditor(f.path, f.line ?? f.at, { sessionId: p.sessionId, gitToken: f.pathToken });
     const reviewChanges = (path?: string, token?: string) => openReview(path, snapshotDiff() ? "turn" : "uncommitted", snapshotDiff() ? p.turn.snapshotId : undefined, token);
     const reviewTurn = () => (ok() ? openReview(undefined, "turn", p.turn.snapshotId) : reviewChanges(files()[0]?.path, files()[0]?.pathToken));
@@ -563,9 +565,9 @@ function ChangesCard(p: ChangesProps) {
                                     )}
                                 </For>
                             </ul>
-                            <Show when={(one().files ?? 0) > (one().top?.length ?? 0)}>
+                            <Show when={unlisted() > 0}>
                                 <button class="chg-more" onClick={() => reviewPlace(one())}>
-                                    {plural((one().files ?? 0) - (one().top?.length ?? 0), "more file")}
+                                    {plural(unlisted(), "more file")}
                                 </button>
                             </Show>
                         </Show>

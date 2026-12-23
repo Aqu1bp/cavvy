@@ -58,6 +58,8 @@ export interface ElectronBridge {
 
 export const electron: ElectronBridge | undefined = typeof window !== "undefined" ? (window as unknown as { cavvyDesktop?: ElectronBridge }).cavvyDesktop : undefined;
 export const isElectron = electron !== undefined;
+/** The phone's app (mobile/), whose sessions are all another machine's. A constant: the window's build leaves out what's only for it. */
+export const isPhone = false;
 
 export const MACHINE_KEY = "cavvy.machine";
 /**
