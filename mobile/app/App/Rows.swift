@@ -148,7 +148,7 @@ struct RowView: View, Equatable {
         if !turn.isEmpty { Button("Copy reply", systemImage: "square.on.square") { store.act("copyReply", ["session": session, "turn": turn]) } }
         Button("Select text", systemImage: "text.cursor") { store.sheet("select", ["text": plain(r.md)]) }
         if !aside {
-            if !turn.isEmpty { Button("Fork from here", systemImage: "arrow.triangle.branch") { store.act("fork", ["id": session, "turn": turn]) } }
+            if !turn.isEmpty { Button("Fork from here", systemImage: "arrow.triangle.branch") { store.fork(session, turn) } }
             Button("Ask in a side chat", systemImage: "bubble.left.and.bubble.right") { nav.go(.aside(session)) }
         }
     }
@@ -214,7 +214,7 @@ struct RowView: View, Equatable {
     private var foot: some View {
         HStack(spacing: 2) {
             if r.copy.bool { CopyMark { store.act("copyReply", ["session": session, "turn": turn]) } }
-            if r.fork.bool { Button { store.act("fork", ["id": session, "turn": turn]) } label: { Image(systemName: "arrow.triangle.branch").font(.system(size: 14)).foregroundStyle(p.fg3).frame(width: 40, height: 36) }.accessibilityLabel("Fork from here") }
+            if r.fork.bool { Button { store.fork(session, turn) } label: { Image(systemName: "arrow.triangle.branch").font(.system(size: 14)).foregroundStyle(p.fg3).frame(width: 40, height: 36) }.accessibilityLabel("Fork from here") }
             if let t = r.time.string { Text(t).font(.ui(13)).foregroundStyle(p.fg4).padding(.leading, 6) }
         }.buttonStyle(.plain).padding(.leading, -12)
     }

@@ -86,10 +86,10 @@ function makeBox(session: string | undefined) {
         // An answer being written as its card went (answered elsewhere, or by a button here), and what was written before a
         // new session had a machine: moved while its draft is still the one shown, and only then is the next one.
         createEffect(on(due, (k) => {
-            const was = untrack(key);
+            const was = untrack(key), card = session !== undefined && was.includes(CARD);
             // Its session let go of for now says nothing of its card.
-            if (k === was || (was.includes(CARD) && !untrack(() => handleFor(session)))) return;
-            if (was.includes(CARD) ? was !== answered && gone(was) : was === HOME && k.startsWith(`${HOME}@`)) {
+            if (k === was || (card && !untrack(() => handleFor(session)))) return;
+            if (card ? was !== answered && gone(was) : was === HOME && k.startsWith(`${HOME}@`)) {
                 if (was === HOME) before = { key: k, text: composerStorage.draft(k) };
                 hand(untrack(() => ({ text: draft.text(), attachments: draft.attachments() })));
                 if (was === HOME) draft.edit(HOME, () => ({ text: "", attachments: [] }));

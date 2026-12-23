@@ -168,6 +168,8 @@ struct Asked: Identifiable, Equatable {
 
     /// To a session, from anywhere: nothing's over it.
     func show(_ id: String) { clear(); if nav.path != [.session(id)] { nav.path = [.session(id)] } }
+    /// The core shows the fork as it's made. Back on the list by then, it's opened from there, as one asked for there is.
+    func fork(_ id: String, _ turn: String? = nil) { Task { if let made = await run("fork", turn.map { ["id": id, "turn": $0] } ?? ["id": id]).open.string, !nav.path.contains(.session(made)) { show(made) } } }
     /// Session `id` is no more: out of its screens.
     func left(_ id: String) { if nav.path.contains(.session(id)) { clear(); nav.path = [] } }
     /// To a new session where the core put it: on that machine, in that folder.

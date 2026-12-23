@@ -70,7 +70,7 @@ struct SessionView: View {
             if row.snoozed.exists { Button("Wake now", systemImage: "sun.max") { store.act("wake", ["id": t.id]) } }
             else if row.status.str != "needs" && !v.archived.bool { Button("Snooze…", systemImage: "moon") { store.sheet("snooze", ["id": t.id]) } }
             Section {
-                Button("Fork", systemImage: "arrow.triangle.branch") { store.act("fork", ["id": t.id]) }
+                Button("Fork", systemImage: "arrow.triangle.branch") { store.fork(t.id) }
                 Button("Rewind…", systemImage: "arrow.uturn.backward") { store.sheet("rewind", ["id": t.id]) }
                 Button("Compact", systemImage: "arrow.down.right.and.arrow.up.left") { store.act("compact", ["id": t.id]) }
                 Button("Copy as Markdown", systemImage: "square.and.arrow.up") { store.act("export", ["id": t.id]) }

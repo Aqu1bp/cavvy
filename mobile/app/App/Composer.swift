@@ -74,6 +74,8 @@ struct Composer: View {
         .task(id: text) { caughtUp() }
         .onDisappear(perform: caughtUp)
         .onChange(of: spot) { held = marked; look() }
+        // Another machine's box: what's offered is the one before it's.
+        .onChange(of: box.draft.str) { look() }
         .onChange(of: typing) { _, on in if !on { picks = [] } }
     }
 

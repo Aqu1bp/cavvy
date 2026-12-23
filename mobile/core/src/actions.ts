@@ -169,10 +169,11 @@ act({
     typed: (p) => typed(p.id, p.text, p.ask, p.draft),
     async submit(p) {
         if (p.id) return submit(p.id, p);
-        const on = homeOn(), cwd = app.homeCwd;
-        // The next one starts there too, not in the worktree this one gets.
-        if (on && cwd) localStorage.setItem(`phone.project.${on}`, cwd);
-        return comparePicks()?.length ? sendToSeveral(p.text, p.draft) : submit(undefined, p);
+        const on = homeOn(), cwd = app.homeCwd, had = lastProject(on ?? "");
+        const r = await (comparePicks()?.length ? sendToSeveral(p.text, p.draft) : submit(undefined, p));
+        // The next one starts there too, not in the worktree this one got; unless another folder was picked meanwhile.
+        if (r.how === "sent" && on && cwd && lastProject(on) === had) localStorage.setItem(`phone.project.${on}`, cwd);
+        return r;
     },
     attach: (p) => attach(p.id, p as never),
     detach: (p) => detach(p.id, p.file),
@@ -241,12 +242,11 @@ act({
     },
     async project(p) {
         await openProject(p.path, true);
-        const on = homeOn();
-        if (on && app.homeCwd) localStorage.setItem(`phone.project.${on}`, app.homeCwd);
+        keepProject();
     },
     async pickProject() {
         const path = await chooseProject(true);
-        if (path) await openProject(path, true);
+        if (path) await openProject(path, true), keepProject();
         return path;
     },
     newIn: (p) => newSession(p.cwd, { machine: p.machine }),
@@ -269,5 +269,6 @@ act({
     state: () => ({ conn: app.conn, sessions: app.sessions.length, activeId: app.activeId, home: app.homeCwd, on: homeOn(), machines: machineList().length }),
 });
 
+const keepProject = () => void (homeOn() && app.homeCwd && localStorage.setItem(`phone.project.${homeOn()}`, app.homeCwd));
 export const lastProject = (on: string) => localStorage.getItem(`phone.project.${on}`) ?? undefined;
 export { awayMachine, homeProjects };
