@@ -8,7 +8,7 @@ import { github, openGithub } from "../../state/ui";
 import { ago, promptTime } from "../../lib/format";
 import { now } from "../../lib/clock";
 import { composingKey } from "../../lib/composer-menu";
-import { isMod, mod } from "../../lib/platform";
+import { isMod, machine, mod } from "../../lib/platform";
 import { Menu } from "../ui/Menu";
 import { Segmented, Spinner } from "../ui/bits";
 import { Markdown } from "../blocks/Markdown";
@@ -118,12 +118,14 @@ export function ReviewIcon(p: { state?: GhReviewState; size?: number }) {
 /** What went wrong reading, with the way on. */
 export function Trouble(p: { place: Place; error: Failure; retry: () => void; small?: boolean }) {
     const code = () => p.error.code;
+    /** The server the project is on; none for this computer. */
+    const where = () => (p.place.at.there ? p.place.at.there.on : machine);
     return (
         <div class="gh-trouble selectable" classList={{ small: p.small }} role="alert">
             <p class="gh-trouble-title">{p.error.text}</p>
             <div class="gh-trouble-do">
                 <Show when={code() === "sign_in"}>
-                    <Show when={canSignIn(p.place)} fallback={<span class="gh-dim">Run <code>gh auth login</code> in a terminal{p.place.at.there ? ` on ${p.place.at.there.on}` : ""}.</span>}>
+                    <Show when={canSignIn(p.place)} fallback={<span class="gh-dim">Run <code>gh auth login</code> in a terminal{where() ? ` on ${where()}` : ""}.</span>}>
                         <button class="btn btn-sm btn-primary" onClick={() => void signIn(p.place, p.retry)}>Sign in to GitHub</button>
                     </Show>
                 </Show>

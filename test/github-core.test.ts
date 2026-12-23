@@ -322,12 +322,16 @@ describe("one pull request", () => {
         const at = "2026-12-01T10:00:00.0000000Z ";
         const real = githubDeps.gh;
         const asked: string[] = [];
-        let whole = { code: 0, out: `${at}Set up job\n${at}expected 1\n${at}##[error]Process completed with exit code 1.\n${at}Cleaning up`, err: "" };
+        let whole = { code: 0, out: `${at}Set up job\n${at}a.ts\t42\texpected 1\n${at}##[error]Process completed with exit code 1.\n${at}Cleaning up`, err: "" };
         githubDeps.gh = (async (_cwd: string, args: string[]) => (asked.push(args.join(" ")), args[0] === "run" ? { code: 0, out: "", err: "" } : whole)) as typeof real;
         try {
-            expect(await readCheckLog(await open(), "12")).toBe("Set up job\nexpected 1\nProcess completed with exit code 1.");
+            expect(await readCheckLog(await open(), "12")).toBe("Set up job\na.ts\t42\texpected 1\nProcess completed with exit code 1.");
             expect(asked.at(-1)).toBe("api repos/example/project/actions/jobs/12/logs");
-            whole = { code: 1, out: "", err: "gh: Not Found (HTTP 404)" };
+            for (const [err, want] of [["gh: Not Found (HTTP 404)", "not_found"], ["API rate limit exceeded (HTTP 403)", "rate"]] as const) {
+                whole = { code: 1, out: "", err };
+                expect(await code(readCheckLog(await open(), "12"))).toBe(want);
+            }
+            whole = { code: 1, out: "", err: "the response has escape sequences; use --allow-escape-sequences" };
             expect(await readCheckLog(await open(), "12")).toBe("");
         } finally {
             githubDeps.gh = real;

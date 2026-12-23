@@ -266,8 +266,11 @@ export function FinishReview(p: { place: Place; pull: GhPull }) {
             }
             const { comments, body: all } = parts();
             const [sent, words] = [drafts(), body()];
+            const repo = p.pull.about.repo;
             // Answered: no longer waited for. GitHub says they still are for up to a second.
             const show = (d: GhPull) => {
+                // The folder moved to another repository meanwhile: this number is another's there.
+                if (d.about.repo !== repo) return;
                 const me = d.about.me;
                 const r = d.reviewers.find((x) => x.login.toLowerCase() === me.toLowerCase());
                 const state = said === "approve" ? "approved" : said === "changes" ? "changes" : (r?.state ?? "commented");

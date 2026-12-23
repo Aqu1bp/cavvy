@@ -52,12 +52,14 @@ export function MergeCard(p: { place: Place; pull: GhPull; onTab: (tab: "files" 
     const live = () => v().state === "open" || v().state === "draft";
     const open = () => v().threads.filter((t) => !t.resolved).length;
     const by = (state: string) => v().reviewers.filter((r) => r.state === state && !r.asked).map((r) => r.login);
+    /** One asked again still stands against it until they answer. */
+    const against = () => v().reviewers.filter((r) => r.state === "changes").map((r) => r.login);
     const waiting = () => v().reviewers.filter((r) => r.asked).map((r) => r.login);
     const ready = () => m().status === "ready";
     /** GitHub lets it in, though a check that isn't required failed. */
     const failing = () => (v().checks?.failed ?? 0) > 0;
     /** It could be merged, and something says not to. */
-    const held = () => failing() || v().reviewers.some((r) => r.state === "changes");
+    const held = () => failing() || against().length > 0;
     const tone = () => (v().state === "merged" ? "merged" : v().state === "closed" ? "closed" : v().state === "draft" ? "draft" : m().status === "conflicts" || held() ? "stopped" : ready() || m().status === "queued" ? "ready" : "waiting");
     const title = () => {
         if (v().state === "merged") return "Merged";
@@ -78,9 +80,9 @@ export function MergeCard(p: { place: Place; pull: GhPull; onTab: (tab: "files" 
                         <Line icon={<CheckRing counts={v().checks} />} go={() => p.onTab("checks")} end={<Show when={v().checks!.failed}><button class="link-btn" onClick={() => p.onJob("checks")}>Fix</button></Show>}>{checkWords(v().checks!)}</Line>
                     </Show>
                     <Show when={m().missing}>{(names) => <Line icon={<Clock size={15} class="gh-faint" />}><span title={names().join("\n")}>Waiting for {names().length > 3 ? `${names().length} required checks` : names().join(", ")}</span></Line>}</Show>
-                    <Show when={by("changes").length}><Line icon={<CircleX size={15} class="gh-bad" />}>{list(by("changes"))} asked for changes</Line></Show>
+                    <Show when={against().length}><Line icon={<CircleX size={15} class="gh-bad" />}>{list(against())} asked for changes</Line></Show>
                     <Show when={by("approved").length}><Line icon={<CircleCheck size={15} class="gh-good" />}>Approved by {list(by("approved"))}</Line></Show>
-                    <Show when={!by("changes").length && (waiting().length || v().decision === "required")}><Line icon={<Clock size={15} class="gh-faint" />}>{waiting().length ? `Waiting for ${list(waiting())}` : "Needs a review"}</Line></Show>
+                    <Show when={waiting().length || (!against().length && v().decision === "required")}><Line icon={<Clock size={15} class="gh-faint" />}>{waiting().length ? `Waiting for ${list(waiting())}` : "Needs a review"}</Line></Show>
                     <Show when={open()}><Line icon={<MessageSquare size={15} class="gh-faint" />} go={() => p.onTab("files")} end={<button class="link-btn" onClick={() => p.onJob("comments")}>Address</button>}>{plural(open(), "open thread")}</Line></Show>
                     <Show when={m().status === "conflicts"} fallback={
                         <Show when={m().canUpdate} fallback={<Show when={ready()}><Line icon={<CircleCheck size={15} class="gh-good" />}>No conflicts with <span class="mono">{v().base}</span></Line></Show>}>

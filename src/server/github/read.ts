@@ -404,9 +404,9 @@ export async function readFiles(gh: Github, number: number, count = 0): Promise<
 }
 
 /** The lines of a failed job's log that say why: its failed steps' ends, without gh's columns, times and colours (whose escapes gh writes as "^["). */
-export function logTail(out: string, max = 160): string {
+export function logTail(out: string, max = 160, columns = true): string {
     const lines = out.split("\n").map((l) => {
-        const cols = l.split("\t");
+        const cols = columns ? l.split("\t") : [];
         return (cols.length > 2 ? cols.slice(2).join("\t") : l).replace(/^﻿?\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "").replace(/(?:\x1b|\^\[)\[[0-9;?]*[A-Za-z]/g, "").replace(/\r/g, "");
     });
     // What comes after the step's own failure is the runner cleaning up.
@@ -418,14 +418,19 @@ export function logTail(out: string, max = 160): string {
 export async function readCheckLog(gh: Github, job: string): Promise<string> {
     if (!/^\d{1,20}$/.test(job)) throw ghFail("That check has no log here.", "invalid");
     const r = await gh.run(["run", "view", "--job", job, "--log-failed", "--repo", `https://github.com/${gh.repo}`]);
-    if (r.code) {
+    const checkRead = (r: { code: number; out: string; err: string }) => {
+        if (!r.code) return;
         if (/log not found|HTTP 410|HTTP 404|expired/i.test(r.err + r.out)) throw ghFail("GitHub no longer has this log.", "not_found");
         throw ghError(r);
-    }
+    };
+    checkRead(r);
     if (r.out.trim()) return logTail(r.out);
     // An older gh (Ubuntu's own, 2.46) finds nothing in the logs GitHub sends now, and says so with a clean exit: the job's whole log has it.
     const whole = await gh.run(["api", `repos/${gh.repo}/actions/jobs/${job}/logs`]);
-    return whole.code ? "" : logTail(whole.out);
+    // A newer gh won't print a log's colours this way, and it has said what there is: nothing.
+    if (whole.code && /escape.sequences/i.test(whole.err)) return "";
+    checkRead(whole);
+    return logTail(whole.out, undefined, false);
 }
 
 export async function readChoices(gh: Github): Promise<GhChoices> {
