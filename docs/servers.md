@@ -34,7 +34,7 @@ Two of your computers can sync the same server. It keeps what both send: each co
 
 A server you haven't answered for (one added before sync could be turned on) gets your skills and commands, as servers always did, and nothing else.
 
-What a server has of its own (or a synced file or setting you changed there) is left as it is; machine-local settings (`permissions.defaultMode`, `sandbox`, `browser`, `simulator`, `editor`, `hooks`, `statusLine`, `env`) stay local to each machine. So does what couldn't work on a server: an MCP server that runs a program from this machine (`node server.js`) or sits at a local address, and a model server on this machine. A file named like a key, or with a key of a known format in it, never syncs.
+What a server has of its own (or a synced file or setting you changed there) is left as it is; machine-local settings (`permissions.defaultMode`, `sandbox`, `browser`, `simulator`, `computerUse`, `editor`, `hooks`, `statusLine`, `env`) stay local to each machine. So does what couldn't work on a server: an MCP server that runs a program from this machine (`node server.js`) or sits at a local address, and a model server on this machine. A file named like a key, or with a key of a known format in it, never syncs.
 
 **CLI subscription sign-ins never sync:** Cavvy never reads, copies or sends Claude Code's, Codex's or other CLIs' own sign-in credentials, nor a CLI variable that signs it in (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or one holding a sign-in token). Sync mirrors your enabled CLIs and managed named account layout, and each server keeps its own independent login (`cavvy servers login <name> [cli] [--account <id>]`, or Settings → Providers on the server).
 

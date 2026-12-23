@@ -1697,7 +1697,7 @@ export interface UsageCostTypes { input: number; cacheRead: number; cacheWrite: 
 export interface UsageTotals {
     inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number;
     cost: number; planEquivalent: number; unknown: boolean;
-    /** Part of the cost is at a guessed price: a newer model, priced like its family's latest Cavvy knows. */
+    /** Part of the cost is at an estimated price: a newer model, priced from a public list nobody has checked or like its family's latest. */
     estimated?: boolean;
     costByType: UsageCostTypes; cacheSavings: number;
 }
@@ -2179,6 +2179,8 @@ export interface GuiSettings {
     browser?: boolean;
     /** The Simulator tools and pane (false turns them off; true, the default, is stored as unset). */
     simulator?: boolean;
+    /** Agents may use this Mac's apps (off, the default, is stored as unset). */
+    computerUse?: boolean;
     allowBypass?: boolean;
     /** Bypass can always be chosen here (one of the user's servers): the switch that allows it has nothing to do. */
     bypassAlways?: boolean;
@@ -2325,6 +2327,13 @@ export interface BrowserState {
 
 /** What the pane's address bar and tab strip can ask for. */
 export type BrowserCommand = "goto" | "back" | "forward" | "reload" | "new_tab" | "switch_tab" | "close_tab";
+
+/** Computer use on this machine: whether it can be offered (the user's own Mac), and which of macOS's permissions its helper has. */
+export interface ComputerAccessState {
+    available: boolean;
+    control?: boolean;
+    screen?: boolean;
+}
 
 // ---------------------------------------------------------------------------
 // The simulator (src/simulator): Xcode's iOS simulators, seen and used from the GUI's Simulator pane.
@@ -2842,6 +2851,12 @@ export interface Methods {
     "browser.choose": { params: { id: string; index?: number; tab?: number; list?: number }; result: null };
     /** The pane's find bar, in a page of the headless browser: `query` ("" clears what it marked); `step` 0 searches anew, 1 and -1 go to the next and previous match. `active` counts from 1 (0: none). */
     "browser.find": { params: { id: string; query: string; step?: number; tab?: number }; result: { matches: number; active: number } };
+    /**
+     * Whether computer use can be offered here, and with `look` (which starts its helper) what macOS allows it.
+     * `computer.ask` has macOS ask for one, and opens its page in System Settings.
+     */
+    "computer.access": { params: { look?: boolean }; result: ComputerAccessState };
+    "computer.ask": { params: { what: "control" | "screen" }; result: null };
     /** The session's simulator: its device, whether it runs, and the devices there are (looked up again). */
     "simulator.state": { params: { id: string }; result: SimulatorState };
     /**

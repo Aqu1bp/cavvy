@@ -60,14 +60,6 @@ run(["bun", "install"], join(root, "gui"));
 run(["bun", "install"], join(root, "desktop-electron"));
 // Imported once its dependencies are installed (above).
 const { pack } = await import("../desktop-electron/pack.ts");
-let built: string;
-try {
-    // With this build for Linux servers in it: the installed app is what sets a server up.
-    built = await pack({ serverBuilds: true });
-} catch (e) {
-    console.error(`Building the app failed: ${(e as Error).message}`);
-    process.exit(1);
-}
 
 function writable(dir: string): boolean {
     try {
@@ -115,9 +107,19 @@ function signingIdentity(): Identity | undefined {
     return apple.find((i) => i.name === before) ?? apple[0];
 }
 
-// By SHA-1, as names can repeat (a revoked copy). Electron's helpers and frameworks first (--deep), then the server
-// under an identifier of its own (the keychain knows it by that and the certificate), then the app around both again.
 const id = signingIdentity();
+let built: string;
+try {
+    // With this build for Linux servers in it: the installed app is what sets a server up.
+    built = await pack({ serverBuilds: true, certificate: Boolean(id) });
+} catch (e) {
+    console.error(`Building the app failed: ${(e as Error).message}`);
+    process.exit(1);
+}
+
+// By SHA-1, as names can repeat (a revoked copy). What's inside first (--deep: Electron's helpers and frameworks, and
+// Cavvy Computer Use), then the server under an identifier of its own (the keychain knows it by that and the
+// certificate), then the app around them again.
 if (id) {
     output(["codesign", "--force", "--deep", "--sign", id.hash, "--timestamp=none", built]);
     output(["codesign", "--force", "--sign", id.hash, "--identifier", `${identifier}.server`, "--timestamp=none", join(built, "Contents", "MacOS", "cavvy")]);

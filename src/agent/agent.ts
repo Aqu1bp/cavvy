@@ -40,7 +40,8 @@ import { sandboxKind, sandboxPolicy, type Sandbox } from "../permissions/sandbox
 import { APP_TITLE, cavvyHome } from "../config/paths";
 import type { Sampler, Tool, ToolContext, ToolDisplay, ToolResult, ToolState, UiBridge } from "../tools/types";
 import { formatWakes, wakeDisplay, type Wake } from "./wakes";
-import { isReadOnly, isShellTool } from "../tools/types";
+import { ComputerSession } from "../computer/session";
+import { isComputerTool, isReadOnly, isShellTool } from "../tools/types";
 import { coerceInput, validateInput, EXPLORE_TOOLS, toSchema } from "../tools/index";
 import { isReadOnlyCommand, notReadOnly } from "../permissions/bash-safety";
 import { mcpToolMatches, workingBashRules } from "../permissions/rules";
@@ -84,6 +85,7 @@ import { MONITOR_INSTRUCTIONS, monitorServerTools, nativeMonitorCall, stoppedMon
 import { BROWSER_INSTRUCTIONS, BrowserNavigateTool, browserServerTools, nativeBrowserCall, servedBrowserName } from "../tools/browser-tools";
 import { lentAs, lentMode } from "../tools/lent";
 import { narrowerMode } from "./peers";
+import { COMPUTER_INSTRUCTIONS, ComputerActTool, computerServerTools, nativeComputerCall, servedComputerName } from "../tools/computer-tools";
 import { SIMULATOR_INSTRUCTIONS, SimulatorControlTool, nativeSimulatorCall, servedSimulatorName, simulatorServerTools } from "../tools/simulator-tools";
 import { nativeWorktreeCall, servedWorktreeFor, WORKTREE_INSTRUCTIONS, worktreeServerTools } from "../tools/worktree-tools";
 import { onServer } from "../servers/role";
@@ -826,7 +828,10 @@ export class Agent {
             opts.signal.removeEventListener("abort", onAbort);
             this.running = false;
             this.prompted = false;
-            if (!this.o.isSubagent) this.session.worked(Date.now(), true);
+            if (!this.o.isSubagent) {
+                this.session.worked(Date.now(), true);
+                this.state.computer?.letGo();
+            }
         }
     }
 
@@ -1823,6 +1828,8 @@ export class Agent {
         const browsing = offered(BrowserNavigateTool, this.o.settings());
         // Nor a simulator: its tools go to all, on a Mac with Xcode.
         const simulating = offered(SimulatorControlTool, this.o.settings());
+        // The apps on the user's Mac, where they turned that on.
+        const computing = offered(ComputerActTool, this.o.settings());
         // Claude Code has EnterWorktree and ExitWorktree of its own; the others get Cavvy's.
         const worktrees = baseCli(caller) === "codex" || acp;
         // The user's other sessions: where the host reaches them (not a -p run's).
@@ -1833,7 +1840,7 @@ export class Agent {
         const theming = Boolean(this.o.host.ui.showTheme);
         // Suggested tasks: where there's a card to show them on (the app's sessions; not a -p run's).
         const suggesting = !this.oneShot && Boolean(this.state.suggest) && offered(SuggestTaskTool, this.o.settings());
-        if (!delegating && !(store && ask) && !signIn && !scheduling && !watching && !browsing && !simulating && !worktrees && !peers && !servers && !theming && !suggesting) return undefined;
+        if (!delegating && !(store && ask) && !signIn && !scheduling && !watching && !browsing && !simulating && !computing && !worktrees && !peers && !servers && !theming && !suggesting) return undefined;
         const tools: ServerTool[] = [];
         const instructions: string[] = [];
         /** Tools whose calls run Cavvy's checks themselves (runServed, authorizeServedTool). */
@@ -1881,6 +1888,10 @@ export class Agent {
         if (simulating) {
             tools.push(...selfChecked(simulatorServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId))));
             instructions.push(SIMULATOR_INSTRUCTIONS);
+        }
+        if (computing) {
+            tools.push(...selfChecked(computerServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId))));
+            instructions.push(COMPUTER_INSTRUCTIONS);
         }
         if (worktrees) {
             tools.push(...selfChecked(worktreeServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId), () => this.state)));
@@ -3075,7 +3086,7 @@ export class Agent {
         if ((e.type === "tool_start" || e.type === "tool_end") && e.call.name.startsWith(`mcp__${MCP_SERVER_NAME}__`)) {
             const served = e.call.name.slice(`mcp__${MCP_SERVER_NAME}__`.length);
             const input = (e.call.input ?? {}) as Record<string, unknown>;
-            const native = nativeMonitorCall(served, input) ?? nativeBrowserCall(served, input) ?? nativeSimulatorCall(served, input) ?? nativeWorktreeCall(served, input) ?? nativeSessionCall(served, input) ?? nativeSuggestCall(served, input) ?? nativeServerCall(served, input);
+            const native = nativeMonitorCall(served, input) ?? nativeBrowserCall(served, input) ?? nativeSimulatorCall(served, input) ?? nativeComputerCall(served, input) ?? nativeWorktreeCall(served, input) ?? nativeSessionCall(served, input) ?? nativeSuggestCall(served, input) ?? nativeServerCall(served, input);
             const tool = native && this.findTool(native.name);
             if (native && tool) {
                 const call = { ...e.call, ...native };
@@ -3307,7 +3318,7 @@ export class Agent {
             callId = c.id ?? `suggest-${randomUUID()}`;
         }
         // The CLI approves Cavvy's tools without asking: a rule naming the tool as served is enforced here, before the checks its own name gets.
-        const served = servedBrowserName(tool.name) ?? servedSimulatorName(tool.name) ?? servedWorktreeFor(tool.name) ?? servedSessionName(tool.name) ?? servedSuggestName(tool.name) ?? servedServerName(tool.name) ?? servedThemeName(tool.name);
+        const served = servedBrowserName(tool.name) ?? servedSimulatorName(tool.name) ?? servedComputerName(tool.name) ?? servedWorktreeFor(tool.name) ?? servedSessionName(tool.name) ?? servedSuggestName(tool.name) ?? servedServerName(tool.name) ?? servedThemeName(tool.name);
         if (served) {
             // A rule's deny first; then a call that can't run is refused before a rule asks the user about it (prepare
             // checks it again, cheaply).
@@ -3751,7 +3762,8 @@ export class Agent {
             if (h?.updatedInput) {
                 // The hook's input replaces the model's, and is checked like it.
                 input = coerceInput(tool, h.updatedInput);
-                const err = validateInput(tool, input);
+                // An app's rules go by what its name is found to be (the tool's own check), so it's looked up again.
+                const err = isComputerTool(tool.name) ? await this.inputRefusal(tool, input, ctx) : validateInput(tool, input);
                 if (err) return { result: this.errorResult(call, `A PreToolUse hook changed the input to something invalid: ${err}`, undefined, quiet) };
                 if (writes(input)) return { result: this.errorResult(call, readOnlyRefusal(tool.name, String(input.command ?? "")), undefined, quiet) };
             }
@@ -3804,7 +3816,7 @@ export class Agent {
             if (this.hookStop) return { result: this.errorResult(call, `Stopped by PermissionRequest hook: ${this.hookStop}`, undefined, quiet) };
             if (h?.permission?.behavior === "allow") {
                 const approvedInput = h.updatedInput ? coerceInput(tool, h.updatedInput) : input;
-                const err = h.updatedInput ? validateInput(tool, approvedInput) : undefined;
+                const err = h.updatedInput ? (isComputerTool(tool.name) ? await this.inputRefusal(tool, approvedInput, ctx) : validateInput(tool, approvedInput)) : undefined;
                 if (err) return { result: this.errorResult(call, `A PermissionRequest hook changed the input to something invalid: ${err}`, undefined, quiet) };
                 if (!h.updatedInput) return { tool, input, sandbox, auto: "hook" };
                 if (writes(approvedInput)) return { result: this.errorResult(call, readOnlyRefusal(tool.name, String(approvedInput.command ?? "")), undefined, quiet) };
@@ -3812,7 +3824,7 @@ export class Agent {
                 const again = this.o.checker.check(tool, approvedInput, mode, this.state.cwd);
                 if (again.behavior === "deny") return { result: this.errorResult(call, again.reason ?? "Permission denied", undefined, quiet) };
                 const hosts = isShellTool(tool.name) && again.sandbox && again.hosts?.length ? { allowedHosts: again.hosts } : {};
-                return { tool, input: { ...approvedInput, ...hosts }, sandbox: again.sandbox, auto: "hook" };
+                return { tool, input: "allowedHosts" in hosts ? { ...approvedInput, ...hosts } : approvedInput, sandbox: again.sandbox, auto: "hook" };
             }
             if (h?.permission?.behavior === "deny") return { result: this.errorResult(call, h.permission.message || "Denied by a PermissionRequest hook", undefined, quiet), stop: h.permission.interrupt };
         }
@@ -4180,6 +4192,7 @@ export class Agent {
         const parentMode = this.o.mode;
         /** Background shells it starts (in the shared list): stopped with it if it's stopped. */
         const shellsStarted = new Set<string>();
+        const computer = (this.state.computer ??= new ComputerSession()).fork();
         const child = new Agent({
             ...this.o,
             session,
@@ -4232,6 +4245,8 @@ export class Agent {
                 browser: this.state.browser,
                 // And its device, the session's.
                 simulator: this.state.simulator,
+                // The apps the session uses are open to it, but where it is in them is its own.
+                computer,
                 lends: this.state.lends,
             },
             host: {
@@ -4271,6 +4286,7 @@ export class Agent {
             // close, so nothing still running there finds them gone.
             await child.releaseBackends();
             await servers?.close().catch(() => undefined);
+            computer.dispose();
         }
         // Stopped: so is what it left running (a watcher writing files, say), even where the shell itself has exited.
         if (signal.aborted) await Promise.all([...shellsStarted].map((id) => this.state.shells.get(id)?.kill().catch(() => undefined)));
