@@ -175,10 +175,10 @@ struct Asked: Identifiable, Equatable {
     @ObservationIgnored var placed = false
     func enter(_ id: String) { act("activate", ["id": id]) }
     private func clear() { for s in sheets { away(s) } }
-    /// The core went to a session itself: a fork, a new session's first message, a suggestion opened.
+    /// The core went to a session itself: a fork, a new session's first message, a suggestion opened. Where that can't be shown, it isn't on one.
     private func follow() {
         guard let id = at.v.id.string, !nav.path.contains(.session(id)) else { return }
-        if case .session? = nav.path.first { nav.path = [.session(id)] } else if nav.path == [.new] { nav.path = [.session(id)] } else if nav.path.first == .new { act("leave") }
+        if case .session? = nav.path.first { nav.path = [.session(id)] } else if nav.path == [.new] { nav.path = [.session(id)] } else { act("leave") }
     }
     func sheet(_ page: String, _ p: [String: Any] = [:]) { let a = Asked(page: page, params: J(p), core: false); if !sheets.contains(a) { sheets.append(a) } }
     func away(_ a: Asked) {

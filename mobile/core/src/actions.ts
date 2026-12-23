@@ -1,5 +1,6 @@
 // What the app does, by name: the window's own actions, called from Swift and from the pages' rows (act.ts).
 
+import { batch } from "solid-js";
 import type { EffortLevel, InteractionResponse, MachineCardInfo, PermissionModeId, SignInAction } from "@shared/protocol";
 import { regenerateTitle, snoozeSessions, wakeSessions } from "../../../gui/src/components/RowExtras";
 import { signInPressed } from "../../../gui/src/lib/card-keys";
@@ -13,7 +14,7 @@ import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../
 import { setPrefs } from "../../../gui/src/state/prefs";
 import { comparePicks, rewindTarget, setComparePicks, setReview, setRewindOpen } from "../../../gui/src/state/ui";
 import { act } from "./act";
-import { attach, boxFor, complete, detach, forgetCommands, history, pasted, pastedBack, stash, submit, typed, unstash } from "./composer";
+import { attach, boxFor, complete, detach, forgetCommands, history, pasted, pastedBack, setGoing, stash, submit, typed, unstash } from "./composer";
 import { sendToSeveral } from "./compare";
 import { fetched, setOpen } from "./folds";
 import { bulkPlan } from "../../../gui/src/lib/rail-select";
@@ -66,7 +67,7 @@ act({
     "machine.ask": (p) => askAgain(machineOfKey(p.key)!),
 
     // ---- sessions
-    activate: (p) => (homing++, renew(machineOf(p.id)), activate(p.id)),
+    activate: (p) => (homing++, setGoing(undefined), renew(machineOf(p.id)), activate(p.id)),
     leave: () => setApp("activeId", undefined),
     interrupt: (p) => interrupt(p.id),
     rename: (p) => (p.text ?? p.title)?.trim() && rename(p.id, (p.text ?? p.title).trim()),
@@ -166,7 +167,14 @@ act({
 
     // ---- the message box
     typed: (p) => typed(p.id, p.text, p.ask, p.draft),
-    submit: (p) => (comparePicks()?.length && !p.id ? sendToSeveral(p.text, p.draft) : submit(p.id, p)),
+    async submit(p) {
+        if (p.id) return submit(p.id, p);
+        const on = homeOn(), cwd = app.homeCwd;
+        const r = await (comparePicks()?.length ? sendToSeveral(p.text, p.draft) : submit(undefined, p));
+        // The next one starts there too, not in the worktree this one got.
+        if (r.how === "sent" && on && cwd) localStorage.setItem(`phone.project.${on}`, cwd);
+        return r;
+    },
     attach: (p) => attach(p.id, p as never),
     detach: (p) => detach(p.id, p.file),
     pasted: (p) => pasted(p.id, p.text),
@@ -221,11 +229,15 @@ act({
     async homeOn(p) {
         const mine = ++homing;
         renew(p.keep && homeOn() !== undefined ? homeOn() : p.machine);
-        if (machineOfKey(homeOn()) && app.homeCwd && (p.keep || homeOn() === p.machine)) return;
-        const link = await linkFor(p.machine);
-        const list = await link.call("projects.recent", {});
-        if (mine !== homing) return;
-        homeOnLink(p.machine, p.cwd ?? lastProject(p.machine) ?? list[0]?.path ?? "", link);
+        if (machineOfKey(homeOn()) && app.homeCwd && (p.keep || homeOn() === p.machine)) return void setGoing(undefined);
+        setGoing(p.machine);
+        try {
+            const link = await linkFor(p.machine);
+            const list = await link.call("projects.recent", {});
+            if (mine === homing) batch(() => (homeOnLink(p.machine, p.cwd ?? lastProject(p.machine) ?? list[0]?.path ?? "", link), setGoing(undefined)));
+        } finally {
+            if (mine === homing) setGoing(undefined);
+        }
     },
     async project(p) {
         await openProject(p.path, true);

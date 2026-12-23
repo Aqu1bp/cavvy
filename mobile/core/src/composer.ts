@@ -14,6 +14,8 @@ import { app, connFor, handleFor, homeDraftKey, homeOn, homeSettings, machineOf,
 import { aroundOf, reviewComments } from "../../../gui/src/state/review-comments";
 
 const HOME = "home";
+/** The machine a new session was asked for on, until that machine has answered: it's on none meanwhile. */
+export const [going, setGoing] = createSignal<string>();
 /** What was sent and not yet answered for: a phone can end the app at any moment, and it would be nowhere. */
 const SENT = "phone.sent.";
 /** A card's answer is a draft of its own: an unfinished message waits under it. */
@@ -47,7 +49,7 @@ function makeBox(session: string | undefined) {
     return createRoot(() => {
         const state = () => handleFor(session)?.view.state;
         const card = () => answeringOf(state()?.interactions[0]);
-        const base = () => session ?? homeDraftKey();
+        const base = () => session ?? (going() !== undefined ? HOME : homeDraftKey());
         /** Which draft what's typed is for. */
         const due = () => (card() ? `${base()}${CARD}${card()!.id}` : base());
         /** The one shown: `due`, once what's in the one before it has been seen to. */
@@ -61,11 +63,20 @@ function makeBox(session: string | undefined) {
         /** The card's draft that's been sent as its answer. */
         let answered: string | undefined;
         const draft = createComposerDraft(key, gone, (k) => k.includes(CARD));
+        /** What a draft held before what was written with no machine yet was added to it. */
+        let before: { key: string; text: string } | undefined;
+        const joined = (had: string, t: string) => (had.trim() ? withDraft(had, t, true) : t);
+        /** The field's last words with no machine yet, said as they were moved to the one there is: they go there too. */
+        const late = (t: string) => {
+            if (before?.key !== key() || restoreWaits(before.text, false)) return;
+            draft.setText(joined(before.text, t));
+            setRev((n) => n + 1);
+        };
         /** What was written for something that's gone is the message now. Never put into a command, which would run it: stashed then. */
         const hand = (d: { text: string; attachments: Attachment[] }) => {
             if (!d.text.trim() && !d.attachments.length) return;
             let waits = false;
-            draft.edit(base(), (now) => ((waits = restoreWaits(now.text, false)) ? now : { text: now.text.trim() ? withDraft(now.text, d.text, true) : d.text, attachments: [...now.attachments, ...d.attachments] }));
+            draft.edit(base(), (now) => ((waits = restoreWaits(now.text, false)) ? now : { text: joined(now.text, d.text), attachments: [...now.attachments, ...d.attachments] }));
             if (waits) draft.putBack({ key: base(), draft: d }), toast("What you wrote is in the stash", "info");
         };
         /** Counts the changes the core made to the text: the field takes it then. */
@@ -79,6 +90,7 @@ function makeBox(session: string | undefined) {
             // Its session let go of for now says nothing of its card.
             if (k === was || (was.includes(CARD) && !untrack(() => handleFor(session)))) return;
             if (was.includes(CARD) ? was !== answered && gone(was) : was === HOME && k.startsWith(`${HOME}@`)) {
+                if (was === HOME) before = { key: k, text: composerStorage.draft(k) };
                 hand(untrack(() => ({ text: draft.text(), attachments: draft.attachments() })));
                 if (was === HOME) draft.edit(HOME, () => ({ text: "", attachments: [] }));
             }
@@ -127,7 +139,7 @@ function makeBox(session: string | undefined) {
             toast("Not sent: back in the box", "warn");
         });
         const setText = (t: string) => (draft.setText(t), setRev((n) => n + 1));
-        return { session, state, card, base, key, draft, rev, setRev, sending, setSending, picked, setPicked, setText, unanswered, answering: (k?: string) => void (answered = k) };
+        return { session, state, card, base, key, draft, rev, setRev, sending, setSending, picked, setPicked, setText, late, unanswered, answering: (k?: string) => void (answered = k) };
     });
 }
 
@@ -174,12 +186,11 @@ export function boxView(session: string | undefined) {
 }
 
 /** Why a new session's draft (`draft`: the one on screen) can't be sent: it's on no machine yet, or on another one by now. */
-export const misplaced = (b: Box, draft: string | undefined) => (b.session !== undefined ? undefined : homeOn() === undefined ? "Not sent: not connected" : draft && draft !== b.key() ? "Not sent: the machine changed" : undefined);
+export const misplaced = (b: Box, draft: string | undefined) => (b.session !== undefined ? undefined : homeOn() === undefined || going() !== undefined ? "Not sent: not connected" : draft && draft !== b.key() ? "Not sent: the machine changed" : undefined);
 /** `ask`: the card it was typed for ("" for none), where another has come up since: it stays that one's. `draft`: which it was. */
 export function typed(session: string | undefined, text: string, ask?: string, draft?: string) {
     const b = boxFor(session);
-    // What was typed with no machine yet went to the one it's on now, as it was then.
-    if (session === undefined && draft && draft !== b.key()) return draft === HOME ? undefined : b.draft.edit(draft, (d) => ({ ...d, text }));
+    if (session === undefined && draft && draft !== b.key()) return draft === HOME ? b.late(text) : b.draft.edit(draft, (d) => ({ ...d, text }));
     if (ask === undefined || ask === (b.card()?.id ?? "")) return b.draft.setText(text);
     b.draft.edit(ask ? `${b.base()}${CARD}${ask}` : b.base(), (d) => ({ ...d, text }));
 }

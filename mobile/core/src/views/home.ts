@@ -13,6 +13,7 @@ import { serverTouched } from "../../../../gui/src/state/servers";
 import { comparePicks, terminalActions } from "../../../../gui/src/state/ui";
 import { errorOf, type FormError } from "../../../../gui/src/components/WorktreeDialogs";
 import { act } from "../act";
+import { going } from "../composer";
 import { asked, page, type PageRow } from "../page";
 import { short } from "../paths";
 import { view } from "../view";
@@ -43,19 +44,24 @@ view("home", () => {
             );
         }),
     );
+    let git = true;
     return () => {
         const a = at();
         // On a machine nothing was opened on yet, it's a folder that's to be picked.
-        const machine = a?.on ?? homeOn();
+        const machine = going() ?? a?.on ?? homeOn();
         const i = a && info()?.key === homeKey(a.cwd, a.on) ? info() : undefined;
+        // What's asked or offered is about a machine that has answered.
+        const here = going() === undefined;
         const p = i?.info;
+        // Until the folder has been looked at, the line for its worktree keeps the place the last one had.
+        if (i) git = Boolean(p?.git);
         const settings = homeSettings();
         const models = modelsFor(undefined);
-        const none = Boolean(a && models.length && !models.some((g) => g.models.length));
-        const trust = p?.needsTrust?.length ? { files: p.needsTrust } : p?.askTrust && !none ? {} : undefined;
+        const none = Boolean(here && a && models.length && !models.some((g) => g.models.length));
+        const trust = !here ? undefined : p?.needsTrust?.length ? { files: p.needsTrust } : p?.askTrust && !none ? {} : undefined;
         return {
-            on: machine, name: nameOn(machine), machines: machineRows().map((m) => ({ key: m.key, name: m.name, kind: m.kind, up: m.up, note: m.note })),
-            cwd: a?.cwd, project: a && basename(a.cwd), folder: a && short(a.cwd), error: i?.error, git: p?.git || undefined, branch: p?.branch,
+            on: machine, going: !here || undefined, name: nameOn(machine), machines: machineRows().map((m) => ({ key: m.key, name: m.name, kind: m.kind, up: m.up, note: m.note })),
+            cwd: a?.cwd, project: a && basename(a.cwd), folder: a && short(a.cwd), error: here ? i?.error : undefined, git: (a && git) || undefined, asking: !i || undefined, branch: p?.branch,
             own: homeOwnWorktree() || undefined, ownOffered: homeOwnOffered() || undefined, making: homeMaking() || undefined, trust,
             projects: homeProjects().map((x) => ({ path: x.path, name: x.name, folder: short(x.path), on: x.path === a?.cwd || undefined })),
             model: { ...modelView(undefined, undefined, settings.model), effort: settings.effort, fast: settings.fastMode || undefined }, mode: homeShownMode() ? modeView(homeShownMode()!, Boolean(settings.allowBypass)) : modeView(settings.defaultMode ?? "acceptEdits", Boolean(settings.allowBypass)),

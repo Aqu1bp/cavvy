@@ -36,7 +36,7 @@ struct Composer: View {
     private var carded: Bool { box.answering.exists }
     private var ready: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !box.attachments.list.isEmpty || !box.comments.list.isEmpty || (carded && !box.picked.list.isEmpty) }
     /// A new one with no machine yet: it can be written, not sent or given files.
-    private var nowhere: Bool { id == nil && !v.on.exists }
+    private var nowhere: Bool { id == nil && (!v.on.exists || v.going.bool) }
     private var hint: String { box.placeholder.string ?? (id == nil ? "Describe the work" : "Reply") }
 
     var body: some View {
@@ -53,8 +53,8 @@ struct Composer: View {
                 HStack(spacing: 2) {
                     plus
                     if !carded {
-                        Button { store.sheet("models", at) } label: { HStack(spacing: 6) { AgentMark(agent: v.model.provider.str, size: 15); Text(v.several.int.map { "\($0) models" } ?? v.model.name.str).foregroundStyle(p.fg) }.chip() }
-                        modes
+                        Button { store.sheet("models", at) } label: { HStack(spacing: 6) { AgentMark(agent: v.model.provider.str, size: 15); Text(v.several.int.map { "\($0) models" } ?? v.model.name.str).foregroundStyle(p.fg) }.chip() }.opacity(nowhere ? 0 : 1).disabled(nowhere)
+                        modes.opacity(nowhere ? 0 : 1).disabled(nowhere)
                     }
                     Spacer(minLength: 0)
                     send
@@ -194,7 +194,7 @@ struct Composer: View {
         Task {
             let r = await store.run("submit", says(t).merging(["opposite": opposite]) { a, _ in a })
             // Gone elsewhere while it was being made: it's in the list.
-            if r.home.bool { store.home() } else if let made = r.id.string, id == nil, store.writingOn == from, store.nav.path.last == .new { store.show(made) }
+            if r.home.bool { store.home() } else if let made = r.id.string, id == nil, store.writingOn == from, store.nav.path.last == .new { store.nav.path = [.session(made)] }
         }
         if !carded, box.blocked.string == nil { sent?() }
         if id != nil { typing = false }

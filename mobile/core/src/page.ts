@@ -39,6 +39,8 @@ export interface PageRow {
     sure?: { title: string; text?: string; yes: string };
     /** What else can be done with it: its menu. */
     more?: { label: string; do: Do; tone?: "danger"; sure?: PageRow["sure"] }[];
+    /** Not now: something else is under way. */
+    moreOff?: boolean;
     /** Done: the sheet it's on closes. */
     closes?: boolean;
 }
