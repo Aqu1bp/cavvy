@@ -7,12 +7,14 @@ struct WorkScreen: View {
     @Environment(\.p) private var p
     @Environment(\.nav) private var nav
     @Environment(\.inSheet) private var inSheet
+    /// What runs is on top, as it was when this was opened: nothing changes places as it ends.
+    @State private var commandsFirst: Bool?
     var body: some View {
         Watch(name: "work", params: ["id": id]) { v in
             let a = v.agents, c = v.commands
             List {
-                part("Sub-agents", a); part("Commands", c)
-            }.listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 0)
+                if commandsFirst == true { part("Commands", c); part("Sub-agents", a) } else { part("Sub-agents", a); part("Commands", c) }
+            }.onChange(of: v.exists, initial: true) { _, on in if on, commandsFirst == nil { commandsFirst = a.running.list.isEmpty && !c.running.list.isEmpty } }.listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 0)
                 .overlay { if v.exists, [a.running, a.finished, c.running, c.finished].allSatisfy(\.list.isEmpty) { Text("Nothing in the background").font(.ui(16)).foregroundStyle(p.fg3) } }
                 .toolbar {
                     ToolbarItem(placement: .principal) { Text("Background work").font(.ui(17, .semibold)).foregroundStyle(p.fg) }

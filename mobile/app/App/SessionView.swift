@@ -221,6 +221,15 @@ struct Conversation: View {
         .onChange(of: t.sends) { low = true; withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } }
         .onChange(of: ready, initial: true) { _, r in if r, !t.ready { t.ready = true; pos.scrollTo(edge: .bottom) } }
         .onChange(of: v.card.id.str) { if low { withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } } }
+        // A move to the end can be lost under another (a card coming in as the keyboard goes): followed, it's gone to again.
+        .task(id: near) {
+            while !near {
+                try? await Task.sleep(for: .seconds(0.4))
+                if Task.isCancelled { return }
+                if low, !near, !held, opening == 0, find.at.n.int == nil { withAnimation(.smooth(duration: 0.25)) { pos.scrollTo(edge: .bottom) } }
+                if !low { return }
+            }
+        }
         .onChange(of: low) { _, l in Store.shared.act("readingUp", ["id": t.id, "on": !l]) }
         .safeAreaBar(edge: .bottom) {
             VStack(spacing: 10) {
@@ -229,7 +238,7 @@ struct Conversation: View {
                         .buttonStyle(.plain).glassEffect(.regular, in: .circle).transition(.scale(0.6).combined(with: .opacity)).accessibilityLabel("Latest")
                 } else if let pill { pill.transition(.move(edge: .bottom).combined(with: .opacity)) }
                 dock
-            }.padding(.horizontal, 12).padding(.bottom, 4).background { Fade() }.animation(.smooth(duration: 0.3), value: low).animation(.smooth(duration: 0.35), value: v.card.id.str)
+            }.padding(.horizontal, 12).padding(.bottom, 4).background { if !v.error.exists { Fade() } }.animation(.smooth(duration: 0.3), value: low).animation(.smooth(duration: 0.35), value: v.card.id.str)
         }
         .onChange(of: find.at.n.int) { _, n in
             guard n != nil else { return }
