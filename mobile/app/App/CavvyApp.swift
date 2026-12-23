@@ -17,7 +17,7 @@ import SwiftUI
         }
         .onChange(of: phase) { was, now in
             if now == .inactive, was == .active { Background.keep() }
-            if now == .active { Background.back(); Background.release(); store.shown(true); Alerts.seen(); Island.sync() } else if now == .background { Alerts.seen(); Background.linger(); store.shown(false); Background.ask() }
+            if now == .active { Background.back(); Background.release(); store.shown(true); Alerts.check(); Alerts.seen(); Island.sync() } else if now == .background { Alerts.seen(); Background.linger(); store.shown(false); Background.ask() }
         }
     }
 }

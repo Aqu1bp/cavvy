@@ -12,10 +12,16 @@ import UserNotifications
         // Whoever holds a locked phone can't answer with it.
         c.setNotificationCategories([.init(identifier: "ask", actions: [.init(identifier: "yes", title: "Allow once", options: .authenticationRequired), .init(identifier: "no", title: "Deny", options: [.authenticationRequired, .destructive])], intentIdentifiers: [])])
     }
-    static func ask() async { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) }
+    static func ask() async { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]); check() }
     static func badge(_ n: Int) { UNUserNotificationCenter.current().setBadgeCount(n) }
 
-    /// One for each session at a time: a later one takes the place of an earlier.
+    /// iOS shows what's said here.
+    private(set) static var allowed = false
+    static func check() { Task { let s = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus; allowed = [.authorized, .provisional, .ephemeral].contains(s) } }
+
+    /// Which was said last of a session: what's looked up for one before it is late.
+    private static var turn: [String: Int] = [:]
+    /// One for each session at a time: a later one takes the place of an earlier. `answered`: of an answer given, by its own id.
     static func say(id: String, title: String, body: String, session: String?, answered: Bool = false) async {
         let c = UNMutableNotificationContent()
         let r = session.map { Store.shared.row($0) } ?? J()
@@ -24,30 +30,33 @@ import UserNotifications
         c.subtitle = on ?? ""
         if let session {
             c.userInfo = ["session": session]; c.threadIdentifier = session; remember(session)
+            turn[session, default: 0] += 1
             if r.status.str == "needs", !answered { return await asks(session, c) }
         }
-        try? await UNUserNotificationCenter.current().add(.init(identifier: session ?? id, content: c, trigger: nil))
+        try? await UNUserNotificationCenter.current().add(.init(identifier: answered ? id : session ?? id, content: c, trigger: nil))
     }
     /// What it asks for, in place of only that it does; and the answer, where all of it can be read here. On a slow
     /// connection that takes a while to learn: said without it first, and again with it, quietly.
     private static func asks(_ session: String, _ c: UNMutableNotificationContent) async {
+        let mine = turn[session]
         let say = { try? await UNUserNotificationCenter.current().add(.init(identifier: session, content: c, trigger: nil)) }
         let look = Task { await Store.shared.run("asked", ["id": session]) }
-        let early = Task { try await Task.sleep(for: .seconds(1.5)); await say(); return true }
+        let early = Task { try await Task.sleep(for: .seconds(1.5)); guard turn[session] == mine else { return false }; await say(); return true }
         let a = await look.value
         early.cancel()
         let said = (try? await early.value) ?? false
+        guard turn[session] == mine else { return }
         // Answered while that was looked up.
         guard Store.shared.row(session).status.str == "needs" else { if said { clear(session) }; return }
         guard let d = a.detail.string else { if !said { await say() }; return }
         c.body = d
-        c.subtitle = Store.shared.row(session).ask.str
+        c.subtitle = [Store.shared.row(session).ask.string, c.subtitle.isEmpty ? nil : c.subtitle].compactMap { $0 }.joined(separator: " · ")
         if let it = a.it.string { c.categoryIdentifier = "ask"; c.userInfo["ask"] = it }
         if said { c.sound = nil; c.interruptionLevel = .passive }
         await say()
     }
     /// Read on the phone or answered elsewhere: it needn't be said any more.
-    static func clear(_ session: String) { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [session]) }
+    static func clear(_ session: String) { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [session, session + ".answer"]) }
 
     /// Allow or deny, from the Lock Screen: that request, or none.
     static func answer(_ session: String, _ ask: String, _ allow: Bool) async {
@@ -56,19 +65,28 @@ import UserNotifications
         func there() -> Bool { let r = st.row(session); return !st.standing && r.exists && !r.off.exists && st.machines.contains { $0["key"].str == r.machine.str && $0.up.bool } }
         // The app may have stood still since it was asked, its connections gone without its knowing: they're made again, and
         // it's said again if it was lost on the way. iOS gives about half a minute.
-        var ok = false
+        var ok = false, sent = false, gone = false
         let until = Date.now + 22
-        while !ok, .now < until {
+        while !ok, !gone, .now < until {
             await Store.link.reopen(); await Store.link.networkChanged()
             await st.run("reach", ["key": st.row(session).machine.str])
             for _ in 0..<8 where !there() { try? await Task.sleep(for: .seconds(0.25)) }
             guard there() else { continue }
-            // Taken, though word of it was lost.
-            if st.row(session).status.str != "needs" { ok = true; break }
-            ok = await st.run("respond", ["id": session, "it": ask, "response": ["kind": "permission", "choice": allow ? "yes" : "no"]]).bool
-            if !ok { try? await Task.sleep(for: .seconds(0.5)) }
+            if st.row(session).status.str != "needs" { gone = true; break }
+            let first = !sent
+            sent = true
+            // A connection that goes just then could be waited on for good.
+            let r = try? await within(8) { await st.run("respond", ["id": session, "it": ask, "response": ["kind": "permission", "choice": allow ? "yes" : "no"]]) }
+            ok = r?.bool ?? false
+            if ok { break }
+            // Refused, as it's no longer asked: it may ask for something else by now, which this isn't an answer to.
+            let left = await st.run("pending", ["id": session]).ids
+            if r != nil, left.exists, !left.strings.contains(ask) { gone = true; sent = !first; break }
+            try? await Task.sleep(for: .seconds(0.5))
         }
-        if !ok { await say(id: session, title: st.row(session).title.str, body: "Your answer didn't reach it. Open Cavvy to answer.", session: session, answered: true) }
+        // Gone after it was sent once: that was taken, though word of it was lost.
+        if gone, !sent { await say(id: session + ".answer", title: st.row(session).title.str, body: "Already answered", session: session, answered: true) }
+        else if !ok, !gone { await say(id: session, title: st.row(session).title.str, body: "Your answer didn't reach it. Open Cavvy to answer.", session: session, answered: true) }
         try? await Task.sleep(for: .seconds(1.5))
     }
 
@@ -97,12 +115,17 @@ import UserNotifications
     }
 
     private final class Desk: NSObject, UNUserNotificationCenterDelegate {
-        func userNotificationCenter(_: UNUserNotificationCenter, willPresent _: UNNotification) async -> UNNotificationPresentationOptions { [.banner, .sound] }
-        func userNotificationCenter(_: UNUserNotificationCenter, didReceive r: UNNotificationResponse) async {
-            guard let s = r.notification.request.content.userInfo["session"] as? String else { return }
-            let ask = r.notification.request.content.userInfo["ask"] as? String
-            if let ask, ["yes", "no"].contains(r.actionIdentifier) { return await Alerts.answer(s, ask, r.actionIdentifier == "yes") }
-            await MainActor.run { Store.shared.show(s) }
+        func userNotificationCenter(_: UNUserNotificationCenter, willPresent _: UNNotification, withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) { done([.banner, .sound]) }
+        // Not the async one: that ends off the main thread, where UIKit then stops the app.
+        func userNotificationCenter(_: UNUserNotificationCenter, didReceive r: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
+            let about = r.notification.request.content.userInfo, did = r.actionIdentifier
+            guard let s = about["session"] as? String else { return done() }
+            let ask = about["ask"] as? String
+            nonisolated(unsafe) let done = done
+            Task { @MainActor in
+                if let ask, ["yes", "no"].contains(did) { await Alerts.answer(s, ask, did == "yes") } else { Store.shared.show(s) }
+                done()
+            }
         }
     }
 }
@@ -117,7 +140,8 @@ import UserNotifications
             var over = false
             let end = { (ok: Bool) in if !over { over = true; t.setTaskCompleted(success: ok) } }
             let work = Task { await look(); end(!Task.isCancelled) }
-            t.expirationHandler = { MainActor.assumeIsolated { work.cancel(); end(false) } }
+            // Called on a thread of iOS's own.
+            t.expirationHandler = { Task { @MainActor in work.cancel(); end(false) } }
         } }
     }
     static func ask() { let r = BGAppRefreshTaskRequest(identifier: id); r.earliestBeginDate = .now + 15 * 60; try? BGTaskScheduler.shared.submit(r) }
@@ -149,11 +173,11 @@ import UserNotifications
     private static var known = false
     /// Kept running, with a line of iOS's own that says so: the app's needn't.
     static var kept: Bool { held != nil }
-    private static var going: [J] { Store.shared.rows.filter { ["working", "needs"].contains($0.status.str) } }
+    private static var going: [J] { Store.shared.rows.filter { ["working", "needs"].contains($0.status.str) } + Store.shared.sessions.v.snoozed.list.filter { $0.status.str == "working" } }
     /// Left while a session works: half a minute is too short to hear that it needs you. iOS lets the app run on with it,
     /// if that's asked for before it's off the screen, and shows a banner with a way to stop it.
     static func keep() {
-        guard held == nil, Store.shared.sessions.v.stays.bool, going.contains(where: { $0.status.str == "working" }) else { return }
+        guard held == nil, Alerts.allowed, Store.shared.sessions.v.stays.bool, going.contains(where: { $0.status.str == "working" }) else { return }
         if !known {
             known = true
             BGTaskScheduler.shared.register(forTaskWithIdentifier: works, using: .main) { t in MainActor.assumeIsolated { if let t = t as? BGContinuedProcessingTask { hold(t) } else { t.setTaskCompleted(success: true) } } }
@@ -171,22 +195,23 @@ import UserNotifications
         // Back already, by the time iOS came to it.
         guard UIApplication.shared.applicationState != .active else { return t.setTaskCompleted(success: true) }
         held = t
-        t.expirationHandler = { MainActor.assumeIsolated { if held === t { release() } } }
+        let id = ObjectIdentifier(t)
+        t.expirationHandler = { Task { @MainActor in if let h = held, ObjectIdentifier(h) == id { release() } } }
         // How far it is can't be known, only that it goes on.
         t.progress.totalUnitCount = -1
         Island.sync()
         Task {
-            var said = ("", ""), waits = 0
-            // Half an hour of only waiting for you is enough: the notification is there, and still works.
-            while held === t, !going.isEmpty, waits < 900 {
+            var said = ("", ""), waits = 0, idle = 0
+            // What ended is said before the app sleeps, and one may go straight on with something else. Half an hour of only waiting for you is enough: the notification is there, and still works.
+            while held === t, idle < 3, waits < 900 {
+                idle = going.isEmpty ? idle + 1 : 0
                 waits = going.contains { $0.status.str == "working" } ? 0 : waits + 1
                 t.progress.completedUnitCount += 1
                 let w = words()
                 if w != said { said = w; t.updateTitle(w.0, subtitle: w.1) }
                 try? await Task.sleep(for: .seconds(2))
             }
-            // What ended is said before the app sleeps.
-            if held === t { try? await Task.sleep(for: .seconds(3)); if held === t { release() } }
+            if held === t { release() }
         }
     }
     static func release() { held?.setTaskCompleted(success: true); held = nil; BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: works) }

@@ -17,9 +17,19 @@ test("a command that's written out whole can be allowed there", () => {
     expect(ask({ command: "ls" }, { code: "ls", lines: ["It gets `$TOKEN` in its environment."] }).it).toBeUndefined();
 });
 
+test("a command asked about for more than what it says is answered in the app", () => {
+    expect(ask({ command: "npm test", description: "Run the tests", reason: "Run the tests" }, { code: "npm test" }).it).toBe("a");
+    expect(ask({ command: "npm test", description: "Run the tests", reason: "It opens network access to example.com." }, { code: "npm test" })).toEqual({ detail: "npm test", it: undefined });
+});
+
 test("a small edit says its file and its lines, and can be allowed there; a larger one only its file", () => {
     const small = { toolName: "Edit", diff: diff([["ctx", "one"], ["del", "two"], ["add", "2"]]) };
-    expect(ask(small, { before: "Edit ", code: "a.txt" })).toEqual({ detail: "Edit a.txt\n\u2212 two\n+ 2", it: "a" });
+    expect(ask(small, { before: "Edit ", code: "a.txt" })).toEqual({ detail: "Edit a.txt\n  one\n\u2212 two\n+ 2", it: "a" });
+    // The lines around it say where it is: without room for them, it's answered in the app.
+    const around = diff([...Array.from({ length: 9 }, (): ["ctx", string] => ["ctx", "x"]), ["add", "2"]]);
+    expect(ask({ toolName: "Edit", diff: around }, { before: "Edit ", code: "a.txt" })).toEqual({ detail: "Edit a.txt\n+ 2", it: undefined });
+    // A notebook's edit clears what its cell had shown, which its lines don't say.
+    expect(ask({ ...small, toolName: "NotebookEdit" }, { before: "Edit ", code: "a.txt" }).it).toBeUndefined();
     expect(ask({ toolName: "Edit", diff: diff(Array.from({ length: 30 }, () => ["add", "x"])) }, { before: "Edit ", code: "a.txt" })).toEqual({ detail: "Edit a.txt", it: undefined });
     // Cut short, or not text: what's missing isn't written there.
     expect(ask({ toolName: "Edit", diff: diff([["add", "x"]], { truncated: true }) }, { before: "Edit ", code: "a.txt" }).it).toBeUndefined();

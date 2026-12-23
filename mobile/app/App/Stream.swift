@@ -127,7 +127,7 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
     /// The page's size in its own points, or the device's in pixels.
     private var shown = CGSize.zero
     private var at = CGRect.zero
-    var tab: Int? { didSet { if tab != oldValue { let was = oldValue != nil; if was { clear() }; pictures.show(tab) } } }
+    var tab: Int? { didSet { if tab != oldValue { let was = oldValue != nil; latest = nil; turned = .zero; stopCoast(); if was { clear() }; pictures.show(tab) } } }
     var wide = false { didSet { if wide != oldValue { zoom = 1; shift = .zero; watch() } } }
     var corner: CGFloat = 0
     var typing: (Bool) -> Void = { _ in }
@@ -420,7 +420,7 @@ struct BrowserScreen: View {
                 if !find.isEmpty { Text("\(found.active.int ?? 0)/\(found.matches.int ?? 0)").font(.ui(14)).monospacedDigit().foregroundStyle(p.fg3) }
                 tool("chevron.up", "Previous") { look(-1) }; tool("chevron.down", "Next") { look(1) }
                 tool("xmark", "Done") { find = ""; finding = false; store.act("browser.find", ["id": id, "query": ""]) }
-            }.frame(height: 52).glassEffect(.regular, in: .capsule)
+            }.frame(height: 52).pane()
         } else {
             HStack(spacing: 0) {
                 if !editing {
@@ -436,7 +436,7 @@ struct BrowserScreen: View {
                     if t.exists { tool(typing ? "keyboard.chevron.compact.down" : "keyboard", "Keyboard") { if typing { _ = glass?.resignFirstResponder() } else { _ = glass?.becomeFirstResponder() } } }
                     if v.tabs.list.count > 1 { Menu { ForEach(v.tabs.list, id: \.id.int) { x in Button { go("switch_tab", ["tab": x.id.int ?? 0]) } label: { Label(x.label.str, systemImage: x.on.bool ? "checkmark" : x.agent.bool ? "sparkle" : "globe") } } } label: { Text("\(v.tabs.list.count)").font(.ui(14, .semibold)).foregroundStyle(p.fg).frame(width: 25, height: 25).overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(p.fg, lineWidth: 1.6) }.frame(width: 46, height: 48).contentShape(.rect) }.accessibilityLabel("\(v.tabs.list.count) tabs") }
                 }
-            }.padding(.horizontal, 4).frame(height: 52).glassEffect(.regular, in: .capsule).animation(.snappy(duration: 0.25), value: editing)
+            }.padding(.horizontal, 4).frame(height: 52).pane().animation(.snappy(duration: 0.25), value: editing)
         }
     }
     private func tool(_ i: String, _ l: String, _ f: @escaping () -> Void) -> some View { Button(action: f) { Image(systemName: i).font(.system(size: 16, weight: .medium)).foregroundStyle(p.fg).frame(width: 42, height: 48).contentShape(.rect) }.buttonStyle(.plain).accessibilityLabel(l) }
@@ -482,11 +482,11 @@ struct SimulatorScreen: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     VStack(spacing: 8) {
                         ToastView()
-                        if let t = v.taken.string { HStack { VStack(alignment: .leading, spacing: 1) { Text(t).foregroundStyle(p.fg2); Text("Taking control closes its apps").foregroundStyle(p.fg3) }.font(.ui(14)); Spacer(); Button("Take control") { go("take_control") }.font(.ui(15, .medium)).foregroundStyle(p.accentText) }.padding(.horizontal, 18).padding(.vertical, 9).glassEffect(.regular, in: .rect(cornerRadius: 24, style: .continuous)) }
+                        if let t = v.taken.string { HStack { VStack(alignment: .leading, spacing: 1) { Text(t).foregroundStyle(p.fg2); Text("Taking control closes its apps").foregroundStyle(p.fg3) }.font(.ui(14)); Spacer(); Button("Take control") { go("take_control") }.font(.ui(15, .medium)).foregroundStyle(p.accentText) }.padding(.horizontal, 18).padding(.vertical, 9).pane(24) }
                         if on { HStack(spacing: 4) {
                             tool("circle", "Home") { glass?.button("home") }.disabled(v.noButtons.bool); tool("lock", "Lock") { glass?.button("lock") }.disabled(v.noButtons.bool)
                             tool(typing ? "keyboard.chevron.compact.down" : "keyboard", "Keyboard") { if typing { _ = glass?.resignFirstResponder() } else { _ = glass?.becomeFirstResponder() } }
-                        }.padding(.horizontal, 6).glassEffect(.regular, in: .capsule) }
+                        }.padding(.horizontal, 6).pane() }
                     }.padding(.horizontal, 12).padding(.vertical, 8)
                 }
                 .toolbar {

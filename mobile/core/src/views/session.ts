@@ -240,8 +240,10 @@ act({
         const until = Date.now() + 6000;
         void openBeside(p.id).catch(() => undefined);
         while (Date.now() < until && !handleFor(p.id)?.view.state.interactions.length) await new Promise((f) => setTimeout(f, 60));
-        return askedOutside(p.id, 38, 8);
+        return askedOutside(p.id, 38, 12);
     },
+    /** What it waits on you for, by id; nothing if that isn't known. */
+    pending: (p) => ({ ids: handleFor(p.id)?.view.state.interactions.map((i) => i.id) }),
 });
 
 /**
