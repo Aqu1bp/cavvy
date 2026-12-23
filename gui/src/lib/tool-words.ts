@@ -29,6 +29,10 @@ export const VERBS: Record<string, string> = {
     GitPush: "Push",
     CreatePullRequest: "Open pull request",
     WatchPullRequest: "Watch pull request",
+    ReadPullRequest: "Read pull request",
+    CommentOnPullRequest: "Comment on pull request",
+    UpdatePullRequest: "Update pull request",
+    MergePullRequest: "Merge pull request",
     UnwatchPullRequest: "Stop watching",
     // Claude Code's: it loads tools it has only the names of.
     ToolSearch: "Find tools",
@@ -99,6 +103,10 @@ export const RUNNING: Record<string, string> = {
     GitPush: "Pushing",
     CreatePullRequest: "Opening pull request",
     WatchPullRequest: "Reading pull request",
+    ReadPullRequest: "Reading pull request",
+    CommentOnPullRequest: "Commenting on pull request",
+    UpdatePullRequest: "Updating pull request",
+    MergePullRequest: "Merging pull request",
     UnwatchPullRequest: "Ending the watch",
     ToolSearch: "Finding tools",
     Agent: "Agent working",
@@ -337,7 +345,7 @@ export function toolLabel(t: ToolBlock): { verb: string; arg?: string } {
     if (t.name === "TodoWrite" || t.name === "ExitPlanMode" || t.name === "GitPush") a = undefined;
     if (t.name === "GitCommit") a = String(input.message ?? arg ?? "").split("\n")[0];
     if (t.name === "CreatePullRequest") a = String(input.title ?? arg ?? "");
-    if (t.name === "WatchPullRequest" || t.name === "UnwatchPullRequest") a = input.pr !== undefined && input.pr !== "" ? `#${String(input.pr).replace(/^#/, "").replace(/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\//, "")}` : undefined;
+    if (/^(Watch|Unwatch|Read|CommentOn|Update|Merge)PullRequest$/.test(t.name)) a = input.pr !== undefined && input.pr !== "" ? `#${String(input.pr).replace(/^#/, "").replace(/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\//, "")}` : undefined;
     if (t.name === "ToolSearch") a = toolsAsked(String(input.query ?? arg ?? ""));
     return { verb: verbOf(t.name), arg: a || undefined };
 }

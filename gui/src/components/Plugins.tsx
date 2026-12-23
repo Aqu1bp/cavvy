@@ -12,6 +12,7 @@ import { app, awayMachine, awayUnopened, linkFor, machineOf, reportError, rpc, t
 import { machine as windowMachine, os } from "../lib/platform";
 import { ago, tildify } from "../lib/format";
 import { openExternal } from "../lib/platform";
+import { logoFor } from "../lib/avatars";
 import { categoryOf, logoOwner, type CategoryIcon } from "../lib/plugins";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { Dialog } from "./ui/Dialog";
@@ -48,23 +49,6 @@ const projectName = (cwd?: string) => (cwd ? (cwd.split(/[\\/]/).filter(Boolean)
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 const ICONS: Record<CategoryIcon, typeof Puzzle> = { code: CodeXml, briefcase: Briefcase, palette: Palette, shield: Shield, flask: FlaskConical, database: Database, graduation: GraduationCap, activity: Activity, rocket: Rocket, puzzle: Puzzle };
-
-/** Makers' logos, fetched by the server once per account (the page loads no outside images itself). */
-const logos = new Map<string, Promise<string | undefined>>();
-function logoFor(owner: string): Promise<string | undefined> {
-    let hit = logos.get(owner);
-    if (!hit) {
-        // Only a logo is kept here. Without one (none, GitHub busy, offline) it's asked again the next time the
-        // page shows it, and the server answers an account without an avatar from its own memory.
-        hit = rpc.call("plugins.logo", { owner }).then(
-            (l) => (l ? `data:${l.mediaType};base64,${l.data}` : undefined),
-            () => undefined,
-        );
-        void hit.then((src) => src || logos.delete(owner));
-        logos.set(owner, hit);
-    }
-    return hit;
-}
 
 /** A plugin's mark: its maker's logo when it has one, else its category's icon. */
 function PluginMark(p: { plugin: PluginInfo; markets: PluginMarketplaceInfo[] }) {

@@ -135,7 +135,7 @@ export function ToolIcon(p: { name: string; size?: number; agent?: boolean }) {
             <Match when={p.name.startsWith("mcp__")}><Plug size={s()} /></Match>
             <Match when={p.name === "GitCommit"}><GitCommitHorizontal size={s()} /></Match>
             <Match when={p.name === "GitPush"}><ArrowUpFromLine size={s()} /></Match>
-            <Match when={p.name === "CreatePullRequest" || p.name === "WatchPullRequest" || p.name === "UnwatchPullRequest"}><GitPullRequestArrow size={s()} /></Match>
+            <Match when={p.name.endsWith("PullRequest")}><GitPullRequestArrow size={s()} /></Match>
         </Switch>
     );
 }

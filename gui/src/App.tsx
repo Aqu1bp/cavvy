@@ -8,7 +8,7 @@ import { tabMachines } from "./lib/terminal";
 import type { Rpc } from "./lib/rpc";
 import { collapsePanel, cycleSession, far, interrupt, newSession, openReview, togglePanel, toggleSidebar } from "./state/actions";
 import { prefs, setPrefs } from "./state/prefs";
-import { agentFocus, inspectorPane, setInspectorPane, dockHeight, inspectorDrag, inspectorWidth, paletteOpen, railDrag, railOpen, requestComposerFocus, review, panelFull, setPanelFull, setAgentFocus, setInspectorDrag, setInspectorWidth, setModelPickerOpen, setPaletteOpen, setRailOpen, setReview, setSettingsTab, setShellLayout, settingsTab, shellLayout, panelHold, setPanelHold, inspectorDocking, setInspectorDocking, tracksSliding, setTracksSliding, railYields, welcome } from "./state/ui";
+import { onGithub, agentFocus, inspectorPane, setInspectorPane, dockHeight, inspectorDrag, inspectorWidth, paletteOpen, railDrag, railOpen, requestComposerFocus, review, panelFull, setPanelFull, setAgentFocus, setInspectorDrag, setInspectorWidth, setModelPickerOpen, setPaletteOpen, setRailOpen, setReview, setSettingsTab, setShellLayout, settingsTab, shellLayout, panelHold, setPanelHold, inspectorDocking, setInspectorDocking, tracksSliding, setTracksSliding, railYields, welcome } from "./state/ui";
 import { electron, isDesktop, isElectron, isTauri, machine, os, windowCommand, type QuitAsk } from "./lib/platform";
 import { installWindowDrag } from "./lib/window-drag";
 
@@ -325,6 +325,8 @@ function Reconnecting() {
 const settingsModule = () => import("./components/Settings");
 const SettingsNav = lazy(() => settingsModule().then((m) => ({ default: m.SettingsNav })));
 const SettingsPage = lazy(() => settingsModule().then((m) => ({ default: m.SettingsPage })));
+/** Pull requests and issues: fetched when first opened. */
+const GithubPage = lazy(() => import("./components/github/GithubPage"));
 /** The diff reader: shown when a diff is opened, not with the window. */
 const reviewModule = () => import("./components/ReviewPane");
 const ReviewPane = lazy(() => reviewModule().then((m) => ({ default: m.ReviewPane })));
@@ -520,7 +522,7 @@ export function App() {
         // Bound keys (the keybindings file over the defaults); Esc's ways out stay on Esc.
         const run: Record<string, (e: KeyboardEvent) => boolean | void> = {
             "app:commandPalette": () => void setPaletteOpen(!paletteOpen()),
-            "app:settings": () => void setSettingsTab(settingsTab() ? undefined : "general"),
+            "app:settings": () => void setSettingsTab(settingsTab() && !onGithub() ? undefined : "general"),
             "app:newSession": () => void (setSettingsTab(undefined), newSession(app.homeCwd)),
             "app:toggleSidebar": () => void toggleSidebar(),
             "app:togglePanel": () => void togglePanel(),
@@ -689,12 +691,12 @@ export function App() {
                     <div class="win-rail" inert={!layout().railShown} style={{ "--rail-w": `${railWidth()}px` }}>
                         <Show when={railOn() || layout().railMode === "overlay"}>
                             <div class="settings-host">
-                                <Show when={settingsTab()}>
+                                <Show when={settingsTab() && !onGithub()}>
                                     <SettingsNav />
                                 </Show>
                             </div>
                             {/* Kept under Settings, hidden, so coming back doesn't build the rail again. */}
-                            <div class="keep" classList={{ covered: !!settingsTab() }}>
+                            <div class="keep" classList={{ covered: !!settingsTab() && !onGithub() }}>
                                 <Sidebar />
                             </div>
                         </Show>
@@ -714,7 +716,7 @@ export function App() {
                             <div class="settings-host">
                                 <Show when={settingsTab()}>
                                     <RenderBoundary>
-                                        <SettingsPage />
+                                        <Show when={onGithub()} fallback={<SettingsPage />}><GithubPage /></Show>
                                     </RenderBoundary>
                                     <ErrorCards place="settings" />
                                 </Show>

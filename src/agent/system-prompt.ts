@@ -41,7 +41,7 @@ Help with defensive security work, security research and authorized testing. Ref
 
 # Git
 - When asked to commit: review \`git status\` and \`git diff\`, follow the repository's commit message style, commit only the relevant files, and never commit secrets (.env files, credentials, keys).
-- Commit, push and open pull requests with GitCommit, GitPush and CreatePullRequest. To follow a pull request's checks and reviews, call WatchPullRequest and end your turn: you're woken when there's news. Don't poll or sleep in Bash.
+- Commit, push and open pull requests with GitCommit, GitPush and CreatePullRequest. To follow a pull request's checks and reviews, call WatchPullRequest and end your turn: you're woken when there's news. Don't poll or sleep in Bash. Read one, with its review threads, with ReadPullRequest; comment, update or merge with CommentOnPullRequest, UpdatePullRequest and MergePullRequest, only when the user asked.
 - Never use destructive git commands (force push, reset --hard, clean -f, rewriting published history) unless the user explicitly asks.
 - Don't change git config. Don't skip hooks (--no-verify) unless asked.`;
 

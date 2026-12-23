@@ -20,7 +20,7 @@ async function checkNetworkTrust(cwd: string) {
     if (reason) throw new RpcError(`Trust this folder explicitly before publishing or reading remote state: ${reason}.`, "needs_trust", cwd);
 }
 
-async function run(cwd: string, args: string[], network = false, signal?: AbortSignal, extraEnv: Record<string, string> = {}): Promise<{ out: string; err: string; code: number }> {
+async function run(cwd: string, args: string[], network = false, signal?: AbortSignal, extraEnv: Record<string, string> = {}, input?: string): Promise<{ out: string; err: string; code: number }> {
     if (signal?.aborted) throw fail("Publishing cancelled; check the remote before retrying.", "git_cancelled");
     if (network) await checkNetworkTrust(cwd);
     const env = gitEnv();
@@ -57,7 +57,7 @@ async function run(cwd: string, args: string[], network = false, signal?: AbortS
     }
     let proc;
     try {
-        proc = Bun.spawn([executable, ...argv.slice(1)], { cwd: away ?? cwd, env, detached: true, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+        proc = Bun.spawn([executable, ...argv.slice(1)], { cwd: away ?? cwd, env, detached: true, stdin: input === undefined ? "ignore" : Buffer.from(input), stdout: "pipe", stderr: "pipe" });
     } catch {
         if (away) rmSync(away, { recursive: true, force: true });
         throw fail(`${args[0]} is not installed or could not be started.`, "unavailable");
@@ -85,9 +85,12 @@ async function run(cwd: string, args: string[], network = false, signal?: AbortS
         if (away) rmSync(away, { recursive: true, force: true });
     }
 }
-/** One `gh` call with the publish rules: inherited credentials only, no prompts, the folder's network trust checked. */
-export function runGh(cwd: string, args: string[], signal?: AbortSignal): Promise<{ out: string; err: string; code: number }> {
-    return run(cwd, ["gh", ...args], true, signal);
+/**
+ * One `gh` call with the publish rules: inherited credentials only, no prompts, the folder's network trust checked.
+ * `input`: what it reads (`--input -`), so what's sent isn't in the process list, and nothing in it is taken as a file's name.
+ */
+export function runGh(cwd: string, args: string[], signal?: AbortSignal, input?: string): Promise<{ out: string; err: string; code: number }> {
+    return run(cwd, ["gh", ...args], true, signal, {}, input);
 }
 
 /** One `git` call with the publish rules (run()): a `network` one needs the folder's network trust and runs away from it. */

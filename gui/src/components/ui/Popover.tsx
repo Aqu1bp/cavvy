@@ -125,10 +125,10 @@ export function Popover(p: PopoverProps) {
         if (open() && el && p.behavior) onCleanup(mountMenu(el, p.behavior));
     });
 
-    // Settings hides what it covers without unmounting it (App.tsx): a menu there closes as Settings opens, as it did
-    // when that went, and one opened while it's covered (a shortcut, say) closes at once. A dialog is over Settings.
+    // Settings and the GitHub screen hide what they cover without unmounting it (App.tsx): a menu there closes as they
+    // open, as it did when that went, and one opened while it's covered (a shortcut, say) closes at once.
     createEffect(() => {
-        if (settingsTab() && open() && !p.anchor()?.closest(".settings-sheet, .settings-nav, .dialog")) p.onClose();
+        if (settingsTab() && open() && p.anchor()?.closest("[data-covered], .covered")) p.onClose();
     });
     // Its session switched away from by a key, kept out of sight (Panes.tsx): closed as it would be with the session gone,
     // not left over the next one, acting on this one.
