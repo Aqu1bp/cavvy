@@ -289,13 +289,15 @@ struct LiveRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(r.label.str).font(.ui(15.5)).foregroundStyle(r.kind.str == "wait" ? p.warn : p.fg).lineLimit(1).layoutPriority(1).shine(r.kind.str != "wait")
                     if let d = r.detail.string { Text(d).font(r.mono.bool ? .code(13.5) : .ui(14.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(r.mono.bool ? .middle : .tail) }
-                    if let m = r.meta.string { Text(m).font(.ui(14)).foregroundStyle(p.fg3).lineLimit(1) }
+                    if let m = r.meta.string, !timed { Text(m).font(.ui(14)).foregroundStyle(p.fg3).lineLimit(1) }
                 }
             }
             Spacer(minLength: 0)
-            if let s = r.since.double { Clock(since: s).font(.ui(14)).foregroundStyle(p.fg3).fixedSize() }
+            if let s = r.since.double { HStack(spacing: 4) { Clock(since: s); if timed { Text(r.meta.str) } }.font(.ui(14)).monospacedDigit().foregroundStyle(p.fg3).fixedSize() }
         }.frame(height: 24).clipped()
     }
+    /// A wait says how long it is, after how long it's been: "3s of 25s".
+    private var timed: Bool { r.since.exists && r.meta.str.hasPrefix("of ") }
 }
 
 /// What an opened step shows.
