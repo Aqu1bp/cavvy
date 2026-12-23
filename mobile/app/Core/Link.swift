@@ -90,6 +90,8 @@ actor Link {
     private func gone(_ id: String, _ c: Connection) -> LinkError {
         up[id] = nil
         let why = c.closeReason() ?? ""
+        // What else goes over it is waiting for nothing too.
+        try? c.close(errorCode: 0, reason: Data("silent".utf8))
         return why.contains("removed") || why.contains("unknown") ? LinkError(message: "This iPhone was removed there. Scan its code to connect again.", code: "removed") : LinkError(message: "it may be asleep or offline.", code: "away")
     }
 
