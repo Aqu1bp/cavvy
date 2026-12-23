@@ -5,6 +5,7 @@ import { createEffect, createRoot, createSignal, on, untrack } from "solid-js";
 import type { CommandInfo, Interaction, InteractionResponse } from "@shared/protocol";
 import { followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft } from "../../../gui/src/lib/queue";
 import { blockedBy, extensionOf, formatSize, fromBase64, fromWire, isLongPaste, pastedText, readAttachment, tintOf, toWire, type Attachment } from "../../../gui/src/lib/attachments";
+import { plural } from "../../../gui/src/lib/format";
 import { matchSkills, skillToken } from "../../../gui/src/lib/commands";
 import { composerDrafts, createComposerDraft } from "../../../gui/src/lib/composer-draft";
 import { composerStorage, privateText } from "../../../gui/src/lib/drafts";
@@ -175,7 +176,7 @@ export function boxView(session: string | undefined) {
         // Which draft this is: what's still being read for it goes there, wherever the box is by then.
         draft: b.key(),
         rev: b.rev(), text: untrack(() => b.draft.text()), sending: b.sending() || undefined,
-        attachments: list.map((a) => ({ id: attachmentId(a), name: a.name, kind: a.kind, ext: extensionOf(a.name), tint: tintOf(a.name), size: formatSize(a.size), why: a.kind === "refused" ? a.reason : undefined, pasted: (a.kind === "text" && a.pasted) || undefined, thumb: thumbs.get(a) })),
+        attachments: list.map((a) => ({ id: attachmentId(a), name: a.name, kind: a.kind, ext: extensionOf(a.name), tint: tintOf(a.name), size: formatSize(a.size), meta: a.kind === "text" ? plural(a.lines, "line") : undefined, why: a.kind === "refused" ? a.reason : undefined, pasted: (a.kind === "text" && a.pasted) || undefined, thumb: thumbs.get(a) })),
         blocked: card ? undefined : blockedBy(list, readsPdf(b), readsImages(b)),
         comments: comments.map((c) => ({ id: c.id, path: c.path, start: c.start.line, text: c.text })),
         answering: card, picked: b.picked(),
@@ -221,6 +222,12 @@ export function pasted(session: string | undefined, text: string): boolean {
     if (a.kind === "refused") return false;
     b.draft.setAttachments((l) => [...l, a]);
     return true;
+}
+/** A text file on the box, to read. */
+export function attachedText(session: string | undefined, id: string): { name: string; text: string } | undefined {
+    const a = boxFor(session).draft.attachments().find((x) => attachmentId(x) === id);
+    if (a?.kind !== "text") return undefined;
+    return { name: a.name, text: a.text.length > 100_000 ? `${a.text.slice(0, 100_000)}\n… (${plural(a.lines, "line")} in all)` : a.text };
 }
 /** A "Pasted text" file back into the box as text. */
 export function pastedBack(session: string | undefined, id: string) {

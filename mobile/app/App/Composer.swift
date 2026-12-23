@@ -151,9 +151,10 @@ struct Composer: View {
                     HStack(spacing: 8) {
                         if let t = a.thumb.string, let im = Thumbs.image(t) { Image(uiImage: im).resizable().scaledToFill().frame(width: 28, height: 28).clipShape(.rect(cornerRadius: 7)).padding(.leading, -7).accessibilityHidden(true) }
                         else { Image(systemName: a.kind.str == "image" ? "photo" : a.kind.str == "refused" ? "exclamationmark.triangle" : "doc").font(.system(size: 13)).foregroundStyle(a.kind.str == "refused" ? p.danger : p.fg2) }
-                        VStack(alignment: .leading, spacing: 0) { Text(a.name.str).font(.ui(14, .medium)).lineLimit(1).truncationMode(.middle); if let w = a.why.string { Text(w).font(.ui(12)).foregroundStyle(p.danger).lineLimit(1) } }.frame(maxWidth: 150, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 0) { Text(a.name.str).font(.ui(14, .medium)).lineLimit(1).truncationMode(.middle); if let w = a.meta.string { Text(w).font(.ui(12)).foregroundStyle(p.fg3) }; if let w = a.why.string { Text(w).font(.ui(12)).foregroundStyle(p.danger).lineLimit(1) } }.frame(maxWidth: 150, alignment: .leading)
                         Button { store.act("detach", at.merging(["file": a.id.str]) { x, _ in x }) } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3).frame(width: 26, height: 36) }.accessibilityLabel("Remove \(a.name.str)")
-                    }.foregroundStyle(p.fg).padding(.leading, 13).padding(.trailing, 5).frame(minHeight: 38).background(p.fill, in: .capsule)
+                    }.contentShape(.capsule).onTapGesture { read(a) }.accessibilityAddTraits(a.kind.str == "text" ? .isButton : [])
+                        .foregroundStyle(p.fg).padding(.leading, 13).padding(.trailing, 5).frame(minHeight: 38).background(p.fill, in: .capsule)
                         .contextMenu { if a.pasted.bool { Button("Put back as text", systemImage: "text.alignleft") { store.act("pastedBack", at.merging(["file": a.id.str]) { x, _ in x }) } } }
                 }
                 let n = box.comments.list.count
@@ -161,6 +162,11 @@ struct Composer: View {
             }.padding(.horizontal, 12) }
             if let b = box.blocked.string { Text(b).font(.ui(13.5)).foregroundStyle(p.warn).padding(.horizontal, 18) }
         }.padding(.top, 12)
+    }
+    /// What a text file on the box says.
+    private func read(_ a: J) {
+        guard a.kind.str == "text" else { return }
+        Task { let r = await store.run("attachedText", at.merging(["file": a.id.str]) { x, _ in x }); if r.exists { store.sheet("select", ["text": r.text.str, "title": r.name.str, "code": true]) } }
     }
     /// `draft`: the one it was picked for, as reading it takes a moment.
     private func attach(_ f: Picked?, _ name: String, _ draft: String) {

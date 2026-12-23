@@ -14,7 +14,7 @@ import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../
 import { setPrefs } from "../../../gui/src/state/prefs";
 import { comparePicks, rewindTarget, setComparePicks, setReview, setRewindOpen } from "../../../gui/src/state/ui";
 import { act } from "./act";
-import { attach, boxFor, complete, detach, forgetCommands, history, pasted, pastedBack, setGoing, stash, submit, typed, unstash } from "./composer";
+import { attach, attachedText, boxFor, complete, detach, forgetCommands, history, pasted, pastedBack, setGoing, stash, submit, typed, unstash } from "./composer";
 import { sendToSeveral } from "./compare";
 import { fetched, setOpen } from "./folds";
 import { bulkPlan } from "../../../gui/src/lib/rail-select";
@@ -178,6 +178,7 @@ act({
     attach: (p) => attach(p.id, p as never),
     detach: (p) => detach(p.id, p.file),
     pasted: (p) => pasted(p.id, p.text),
+    attachedText: (p) => attachedText(p.id, p.file),
     pastedBack: (p) => pastedBack(p.id, p.file),
     complete: (p) => complete(p.id, p.text, p.cursor),
     stash: (p) => stash(p.id),

@@ -25,7 +25,7 @@ struct SheetScreen: View {
             switch a.page {
             case "models": ModelSheet(id: id).presentationDragIndicator(.visible)
             case "pair": PairScreen()
-            case "select": stack(.large) { ScrollView { SelectText(text: a.params.text.str).frame(maxWidth: .infinity).padding(.horizontal, 16) }.background(p.card.ignoresSafeArea()).navigationTitle("Select text") }
+            case "select": stack(.large) { ScrollView { SelectText(text: a.params.text.str, code: a.params.code.bool).frame(maxWidth: .infinity).padding(.horizontal, 16) }.background(p.card.ignoresSafeArea()).navigationTitle(a.params.title.string ?? "Select text") }
             case "step": stack(.medium) { StepView(session: a.params.session.str, ids: a.params.ids.strings) }
             case "worked": stack(.medium) { WorkedView(session: a.params.session.str, at: a.params.at) }
             case "steps": stack(.medium) { Watch(name: "session", params: ["id": id ?? ""]) { v in ScrollView { Todos(list: v.steps["list"].list).frame(maxWidth: .infinity, alignment: .leading).padding(24) }.background(p.card.ignoresSafeArea()).navigationTitle(v.steps.exists ? "\(v.steps.done.int ?? 0) of \(v.steps.total.int ?? 0) steps" : "Steps") } }
@@ -57,8 +57,8 @@ struct SheetScreen: View {
 
 /// Text to pick a part of.
 private struct SelectText: UIViewRepresentable {
-    var text: String
-    func makeUIView(context _: Context) -> UITextView { let v = UITextView(); v.isEditable = false; v.isScrollEnabled = false; v.backgroundColor = .clear; v.font = UIFont(name: "Geist-Regular", size: 16.5); v.text = text; v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal); return v }
+    var text: String; var code = false
+    func makeUIView(context _: Context) -> UITextView { let v = UITextView(); v.isEditable = false; v.isScrollEnabled = false; v.backgroundColor = .clear; v.font = code ? UIFont(name: "GeistMono-Regular", size: 13.5) ?? .monospacedSystemFont(ofSize: 13.5, weight: .regular) : UIFont(name: "Geist-Regular", size: 16.5); v.text = text; v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal); return v }
     func updateUIView(_: UITextView, context _: Context) {}
     func sizeThatFits(_ s: ProposedViewSize, uiView: UITextView, context _: Context) -> CGSize? { let w = s.width ?? 340; return .init(width: w, height: uiView.sizeThatFits(.init(width: w, height: .greatestFiniteMagnitude)).height) }
 }
