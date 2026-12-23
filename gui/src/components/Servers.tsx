@@ -16,6 +16,7 @@ import { HERE, refreshServerList, serverList, serverTouched, setServerSync } fro
 import { Dialog } from "./ui/Dialog";
 import { Menu } from "./ui/Menu";
 import { Spinner } from "./ui/bits";
+import { ServerConnect } from "./ServerConnect";
 import { machineState, watchOthers } from "./OtherMachines";
 import "../lib/lent";
 import "../styles/servers.css";
@@ -99,6 +100,11 @@ export function mountWhere(el: HTMLElement): () => void {
         ),
         el,
     );
+}
+
+/** Puts, in `el` (the new session's card, under its question), the ways to connect a model on a server that has none. */
+export function mountConnect(el: HTMLElement): () => void {
+    return render(() => <ServerConnect />, el);
 }
 
 /** Shows, in `el`, what a window on a server shows until it's connected (MachineCover). */

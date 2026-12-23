@@ -131,14 +131,18 @@ export function TerminalPanel(p: { cwd?: string; hidden?: boolean; on?: string; 
     };
     const loginAccount = (provider: string, accountId: string, name: string, server?: string, install?: boolean) => {
         if (!restored()) return toast("Terminals are reconnecting. Try again.");
-        if (conn() !== "open" || full()) return toast(install ? "Close a terminal, then try again" : "Reconnect or close a terminal first", "warn");
+        // Asked for again: the one that's waiting, or a new one in place of one that ended.
+        const same = tabs().find((t) => t.login && t.login.provider === provider && t.login.accountId === accountId && t.login.server === server && !t.login.install === !install);
+        const waiting = same && !endedTabs()[same.id];
+        if (!waiting && (conn() !== "open" || full())) return toast(install ? "Close a terminal, then try again" : "Reconnect or close a terminal first", "warn");
+        if (same && !waiting) same.closing = true;
         const id = crypto.randomUUID();
         const tab: Tab = { id, terminal: id, cwd: app.hello?.homeDir ?? "/", number: next++, login: { provider, accountId, name, server, ...(install ? { install } : {}) } };
         terminalAsked();
         // Shown though a session of another machine is in view: the sign-in is this one's (App.tsx).
         setTerminalLogin({ on: p.on });
-        setTabs((all) => [...all, tab]);
-        setSelected(tab.id);
+        if (!waiting) setTabs((all) => [...all.filter((t) => t !== same), tab]);
+        setSelected(waiting ? same.id : tab.id);
         setSettingsTab(undefined);
         setTerminalOpen(true);
     };
@@ -243,7 +247,7 @@ export function TerminalPanel(p: { cwd?: string; hidden?: boolean; on?: string; 
                 </Show>
                 {/* `shown` worked out once, owned by the tab: `visible={a() && b()}` makes a memo each time it's read, and the
                     screen reads it from resize frames and after awaits, where nothing owns it: each was kept for good. */}
-                <For each={tabs()}>{(tab) => { const shown = createMemo(() => visible() && active()?.id === tab.id); return <TerminalScreen tab={tab} visible={shown()} link={link} conn={conn} onEnded={(e) => setEndedTabs((all) => ({ ...all, [tab.id]: e }))} onClose={(terminal) => { if (tab.closing) closes.close(terminal); }} onRestart={async (terminal, previous) => {
+                <For each={tabs()}>{(tab) => { const shown = createMemo(() => visible() && active()?.id === tab.id); return <TerminalScreen tab={tab} visible={shown()} link={link} conn={conn} onEnded={(e) => setEndedTabs((all) => ({ ...all, [tab.id]: e }))} onSignedIn={() => close(tab)} onClose={(terminal) => { if (tab.closing) closes.close(terminal); }} onRestart={async (terminal, previous) => {
                     if (previous) {
                         try { await link.call("terminal.close", { id: previous }); }
                         catch (e) {

@@ -67,6 +67,8 @@ test("Home drawn before the window is shown is marked to skip its entrance; one 
         requestComposerFocus: stub, setSettingsTab: stub, homeHeld: () => false, setHomeHeld: stub, columnHeight: () => "800px", shellLayout: () => ({ column: { h: 800 } }), sp: (n: number) => n,
         ago: stub, basename: (p: string) => p, tildify: (p: string) => p, now: stub, isWindowShown: () => shown,
         CliSessions: stub, Composer: stub, ErrorCards: stub, Menu: stub, ProviderIcon: stub, WorktreePicker: stub,
+        // Setting up takes Home's place only with no model or no folder (Setup.tsx): neither here.
+        setupOpen: () => false, setSetupOpen: stub, setupUi: () => new Promise(stub), Dynamic: stub,
     }) as () => { tag: string; props: { class: string; classList?: Record<string, boolean> } };
     const atLaunch = Home();
     expect(atLaunch.props.class).toBe("home");

@@ -9,7 +9,8 @@ import { app, linkFor, refreshModels, refreshProviders, refreshSettings, reportE
 import { createStore, reconcile } from "solid-js/store";
 import { now } from "../lib/clock";
 import { updateView } from "../lib/app-update";
-import { connectCli, editors, refreshEditors } from "../state/actions";
+import { editors, refreshEditors } from "../state/actions";
+import { connectCli } from "../state/connect";
 import { ACCENTS, CHAT_WIDTHS, forcedScheme, prefs, PREF_DEFAULTS, setPrefs, sp, type AccentId } from "../state/prefs";
 import { themeTraits } from "../state/theme-traits";
 
@@ -593,7 +594,7 @@ function Appearance() {
 const [servers, setServers] = createSignal<typeof import("./Servers")>();
 const serverList = () => servers()?.serverList() ?? [];
 
-/** connectCli (state/actions.ts) for a server shown from here: asked of the Cavvy there, whose providers are read again. */
+/** connectCli (state/connect.ts) for a server shown from here: asked of the Cavvy there, whose providers are read again. */
 async function connectThere(pr: ProviderInfo, at: ProvidersAt, failed: (e: unknown) => void): Promise<boolean> {
     try {
         const r = await at.link.call("providers.connectCli", { provider: pr.id });
@@ -669,7 +670,7 @@ function ProviderRow(p: { pr: ProviderInfo }) {
             });
         }
     };
-    // connectCli's request (state/actions.ts), with its failure kept for the row: "Use my plan", and Check again.
+    // connectCli's request (state/connect.ts), with its failure kept for the row: "Use my plan", and Check again.
     const connect = async () => {
         if (busy()) return;
         setBusy(true);

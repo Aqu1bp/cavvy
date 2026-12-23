@@ -1,4 +1,4 @@
-// Home (gui/src/components/Home.tsx, CliSessions.tsx, ComposerMeter.tsx), rendered by Cavvy (no browser):
+// Home (gui/src/components/Home.tsx, CliSessions.tsx, ComposerMeter.tsx, ServerConnect.tsx), rendered by Cavvy (no browser):
 // the card of where it runs, the composer's prefixes under it, the cards before the first message, the sessions
 // from this project's terminal to carry on here, and the limit Home shows in place of the context.
 import { expect, test } from "bun:test";
@@ -160,21 +160,30 @@ test("a prefix goes in where the caret is, as typing would: an @ after a word ge
     expect(events).toEqual(["input", "input"]);
 });
 
-function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; models?: unknown[]; providers?: unknown[]} = {}) {
+function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; models?: unknown[]; providers?: unknown[]; machine?: string; on?: string; projectsLoaded?: boolean; sessionsLoaded?: boolean; setupOpen?: boolean } = {}) {
     const trusts: unknown[] = [];
-    const connected: string[] = [];
     const tabs: string[] = [];
     const cliProps: Record<string, any>[] = [];
+    // What the servers code was asked to draw, and where (Servers.tsx: here at once); `again` runs the effects once more,
+    // as a place arriving does.
+    const mounts: [string, unknown][] = [];
+    const unmounted: string[] = [];
+    const effects: (() => void)[] = [];
+    const cleanups: (() => void)[] = [];
+    const part = (name: string) => (el: unknown) => (mounts.push([name, el]), () => void unmounted.push(name));
+    // Setting up (Setup.tsx): whether Home keeps it open, and its screen, here at once.
     const Home = componentCode("Home", {
-        node, Show, For, createSignal, onCleanup: stub, onMount: stub, React: { Fragment: "Fragment" },
+        node, Show, For, createSignal, onCleanup: (f: () => void) => void cleanups.push(f), onMount: stub, React: { Fragment: "Fragment" },
         createResource: () => [() => ({ needsTrust: o.needsTrust ?? [], askTrust: o.askTrust, git: true, branch: "main" }), { refetch: stub }],
         ChevronDown: "ChevronDown", FolderGit2: "FolderGit2", FolderOpen: "FolderOpen", KeyRound: "KeyRound", Plug: "Plug", ShieldAlert: "ShieldAlert", Shield: "Shield", ShieldQuestion: "ShieldQuestion",
-        app: { conn: "open", homeCwd: o.cwd === undefined ? "/work/cavvy" : o.cwd || undefined, providers: o.providers ?? [], projects: [], models: o.models ?? [{ models: [{}] }], modelsLoaded: true, modelsLoading: false },
-        refreshProjects: stub, reportError: stub, rpc: {}, rpcFor: () => ({}), homeOn: () => undefined, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, setHomeInspected: stub, homeSettings: () => ({}), trustRequest: () => undefined, chooseProject: stub, homeProjects: () => [],
+        app: { conn: "open", homeCwd: o.cwd === undefined ? "/work/cavvy" : o.cwd || undefined, providers: o.providers ?? [], projects: [], projectsLoaded: o.projectsLoaded ?? true, sessionsLoaded: o.sessionsLoaded ?? true, models: o.models ?? [{ models: [{}] }], modelsLoaded: true, modelsLoading: false },
+        Dynamic: tagged("Dynamic"), setupOpen: () => o.setupOpen ?? false,
+        setupUi: () => ({ then: (f: (m: { default: string }) => void) => f({ default: "Setup" }) }),
+        refreshProjects: stub, reportError: stub, rpc: {}, rpcFor: () => ({}), homeOn: () => o.on, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, setHomeInspected: stub, homeSettings: () => ({}), trustRequest: () => undefined, chooseProject: stub, homeProjects: () => [],
         noModel: () => (o.models ?? [{ models: [{}] }]).every((g: any) => !g.models.length),
         // No servers here: where a session runs isn't said (the servers code says it, when there are any).
-        createEffect: (fn: () => void) => fn(), isElectron: false, motionMs: () => 0, machine: undefined, serversUi: () => Promise.reject(new Error("not loaded here")),
-        connectCli: async (pr: { id: string }) => (connected.push(pr.id), true),
+        createEffect: (fn: () => void) => (effects.push(fn), fn()), isElectron: false, motionMs: () => 0, machine: o.machine,
+        serversUi: async () => ({ mountWhere: part("mountWhere"), mountConnect: part("mountConnect") }),
         openProject: stub,
         trustAndContinue: async (...args: unknown[]) => void trusts.push(args),
         homeJumped: () => false, inspect: stub, inspectedBefore: () => undefined, forgetInspected: stub,
@@ -185,9 +194,12 @@ function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; mode
         Composer: tagged("Composer"), ErrorCards: tagged("ErrorCards"), Menu: tagged("Menu"), ProviderIcon: tagged("ProviderIcon"), WorktreePicker: tagged("WorktreePicker"),
     }) as () => Element;
     const tree = Home();
+    // Neither while setting up takes their place.
     const composer = elements(tree, "Composer")[0]!;
     const card = byClass(tree, "section", "home-card")[0]!;
-    return { tree, card, composer, hints: composer.props.under, lead: composer.props.lead, trusts, connected, tabs, cliProps };
+    const again = () => void [...effects].forEach((f) => f());
+    const leave = () => void cleanups.splice(0).forEach((f) => f());
+    return { tree, card, composer, hints: composer?.props.under, lead: composer?.props.lead, trusts, tabs, cliProps, setup: elements(tree, "Dynamic")[0], mounts, unmounted, again, leave };
 }
 
 test("Home is a card asking what to work on, with the project, its folder and its worktree, and the three prefixes under the composer", () => {
@@ -241,7 +253,7 @@ test("/ and ! type only into an empty composer, as it is when clicked, whatever 
 });
 
 test("with no folder Home asks for one, with no folder or branch rows and no prefixes", () => {
-    const h = home({ cwd: "" });
+    const h = home({ cwd: "", projectsLoaded: false });
     expect(text(elements(h.tree, "h1"))).toBe("Choose a project to start");
     expect(h.composer.props.placeholder).toBe("Choose a project folder to start");
     expect(text(byClass(h.card, "button", "home-select")[0]!)).toBe("Choose a project");
@@ -266,26 +278,76 @@ test("the trust card lists the folder's files and keeps both answers", async () 
     expect(h.trusts).toEqual([["/work/cavvy", false], ["/work/cavvy", true]]);
 });
 
-test("with no model the question asks for one, and the ways to connect sit in a row under it", async () => {
+test("on the user's own computer with no model, setting up takes the card's and the composer's place until the user goes on", () => {
     const h = home({ models: [{ models: [] }], providers: [{ id: "claude-code", name: "Claude Code", configured: false, agentCli: { installed: true, plan: "Claude subscription" } }] });
+    expect(h.setup!.props.component).toBe("Setup");
+    expect(h.card).toBeUndefined();
+    expect(h.composer).toBeUndefined();
+    // Kept open once it says so (Setup.tsx), with a model too: connecting the first doesn't take it away from a second.
+    expect(home({ setupOpen: true }).setup).toBeDefined();
+    // With a model and a folder, Home is the card.
+    expect(home().setup).toBeUndefined();
+});
+
+test("with a model and no folder to start in, setting up takes their place; not before the lists have answered", () => {
+    const h = home({ cwd: "", projectsLoaded: true });
+    expect(h.setup!.props.component).toBe("Setup");
+    expect(h.card).toBeUndefined();
+    expect(home({ cwd: "", projectsLoaded: false }).setup).toBeUndefined();
+    // Who has used Cavvy is known from both: it's not the first run's welcome for them.
+    expect(home({ cwd: "", sessionsLoaded: false }).setup).toBeUndefined();
+    expect(home({ models: [{ models: [] }], sessionsLoaded: false }).setup).toBeUndefined();
+    // Another machine's folders are its own: Home there keeps its card, and where it runs.
+    expect(home({ cwd: "", projectsLoaded: true, on: "box" }).setup).toBeUndefined();
+    expect(home({ cwd: "", projectsLoaded: true, machine: "box" }).setup).toBeUndefined();
+});
+
+test("in a window on a server with no model the question asks for one, and the servers code puts the ways to connect in a row under it", async () => {
+    const h = home({ machine: "box", models: [{ models: [] }] });
+    expect(h.setup).toBeUndefined();
     expect(text(elements(h.tree, "h1"))).toBe("Connect a model to start");
     expect(h.composer.props.placeholder).toBe("Describe a task or ask a question");
     // A row in the card, not a card of its own.
     expect(byClass(h.tree, "section", "home-trust")).toHaveLength(0);
-    expect(byClass(h.card, "div", "home-connect")).toHaveLength(1);
-    const [plan, key] = elements(byClass(h.tree, "div", "home-connect")[0]!, "button");
+    const [row] = byClass(h.card, "div", "home-connect");
+    expect(row!.props).toMatchObject({ role: "group", "aria-label": "Connect a model" });
+    // Drawn into it once it's there, and taken away with it.
+    expect(h.mounts).toEqual([]);
+    const el = { row: true };
+    row!.props.ref(el);
+    await Bun.sleep(0);
+    expect(h.mounts).toEqual([["mountConnect", el]]);
+    h.leave();
+    await Bun.sleep(0);
+    expect(h.unmounted).toEqual(["mountConnect"]);
+    // With a model, no row; nor on the user's own computer, where setting up is a screen.
+    expect(byClass(home({ machine: "box" }).tree, "div", "home-connect")).toHaveLength(0);
+    expect(byClass(home({ models: [{ models: [] }] }).tree, "div", "home-connect")).toHaveLength(0);
+});
+
+test("the row lists each coding agent there that isn't turned on, by its plan, and the way to a key", async () => {
+    const connected: string[] = [];
+    const tabs: string[] = [];
+    const row = (providers: unknown[]) => {
+        const ServerConnect = componentCode("ServerConnect", {
+            node, For, createSignal, React: { Fragment: "Fragment" }, KeyRound: "KeyRound", ProviderIcon: tagged("ProviderIcon"), app: { providers },
+            connectCli: async (pr: { id: string }) => (connected.push(pr.id), true), setSettingsTab: (t: string) => void tabs.push(t),
+        }) as () => unknown;
+        return elements(ServerConnect(), "button");
+    };
+    const cli = (id: string, plan: string, o: { installed?: boolean; configured?: boolean } = {}) => ({ id, name: id, configured: o.configured ?? false, agentCli: { installed: o.installed ?? true, plan } });
+    const [plan, key, ...more] = row([cli("claude-code", "Claude subscription"), cli("codex", "ChatGPT plan", { configured: true }), cli("grok", "Grok plan", { installed: false }), { id: "openai", name: "OpenAI", configured: false }]);
+    expect(more).toEqual([]);
     expect(text(plan)).toBe("Claude");
     expect(plan!.props.title).toBe("Use your Claude subscription");
     expect(elements(plan, "ProviderIcon")[0]!.props.id).toBe("claude-code");
     expect(text(key)).toBe("API key");
     await plan!.props.onClick();
     key!.props.onClick();
-    expect(h.connected).toEqual(["claude-code"]);
-    expect(h.tabs).toEqual(["providers"]);
+    expect(connected).toEqual(["claude-code"]);
+    expect(tabs).toEqual(["providers"]);
     // No CLI to use: the key is the way.
-    expect(elements(byClass(home({ models: [] }).tree, "div", "home-connect"), "button").map((b) => text(b))).toEqual(["API key"]);
-    // With a model, neither.
-    expect(byClass(home().tree, "div", "home-connect")).toHaveLength(0);
+    expect(row([]).map((b) => text(b))).toEqual(["API key"]);
 });
 
 test("a folder with nothing to protect, not yet trusted, is asked about in a row at the top of the composer, by name: trusting it turns on checking edits", async () => {
@@ -305,7 +367,7 @@ test("a folder with nothing to protect, not yet trusted, is asked about in a row
     // Trusted, or never asked: nothing.
     expect(bar(home())).toBeUndefined();
     // No model yet: connecting one comes first.
-    expect(bar(home({ askTrust: true, models: [{ models: [] }] }))).toBeUndefined();
+    expect(bar(home({ machine: "box", askTrust: true, models: [{ models: [] }] }))).toBeUndefined();
     // Settings that can run commands are asked about by name, in the card: not in the composer as well.
     const settings = home({ askTrust: true, needsTrust: [".mcp.json"] });
     expect(byClass(settings.tree, "section", "home-trust").length).toBe(1);

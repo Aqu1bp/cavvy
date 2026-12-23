@@ -159,6 +159,15 @@ test("login tabs retain their account on restart without attaching it to setup t
     expect(p.tabs()[1].login).toBeUndefined();
 });
 
+test("asking for a sign-in that's waiting shows its tab again, not a second one", async () => {
+    const p = await panel();
+    p.terminalActions.loginAccount!("grok", "default", "Grok Build");
+    p.terminalActions.loginAccount!("grok", "default", "Grok Build");
+    expect(p.tabs()).toHaveLength(1);
+    p.terminalActions.loginAccount!("grok", "work", "Work");
+    expect(p.tabs()).toHaveLength(2);
+});
+
 test("manual script clicks still run without a setup ticket", async () => {
     const p = await panel();
     p.run(false);

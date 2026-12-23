@@ -236,11 +236,12 @@ export async function listAllModels(opts: ListOptions = {}): Promise<ProviderLis
                 }
                 const listed = await shared(`${def.id}\0${fp}`, () => clientFor(def.id).then((client) => client.listModels(AbortSignal.timeout(def.local ? 1500 : 20_000))), opts.signal);
                 const models = def.sorted ? listed : sortModels(listed);
+                const fetchedAt = Date.now();
                 if (!def.local) {
-                    cache.providers[def.id] = { fetchedAt: Date.now(), fp, models, configuration: providerConfiguration(def) };
+                    cache.providers[def.id] = { fetchedAt, fp, models, configuration: providerConfiguration(def) };
                     dirty = true;
                 }
-                const l: ProviderListing = { provider: def, models, status: "ok", fetchedAt: Date.now() };
+                const l: ProviderListing = { provider: def, models, status: "ok", fetchedAt };
                 opts.onProvider?.(l);
                 return l;
             } catch (e) {

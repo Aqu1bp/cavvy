@@ -2,7 +2,7 @@
 
 ## API keys
 
-Run `cavvy` and type `/login`, then paste a key. The provider is recognized from the key's format (you pick from a list when it's ambiguous), the key is checked with one cheap authenticated request, and then stored:
+Run `cavvy` and type `/login`, then paste a key (in the desktop app: the setup a first session starts with, or Settings → Providers). The provider is recognized from the key's format (you pick from a list when it's ambiguous), the key is checked with one cheap authenticated request, and then stored:
 
 - in the OS keychain (macOS Keychain, libsecret, Windows Credential Manager) via `Bun.secrets`, or
 - in `~/.cavvy/credentials.json` with mode 600 when no keychain is available.

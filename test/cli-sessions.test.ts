@@ -12,7 +12,7 @@ import { isolate, tempDir, FAKE } from "./helpers/isolate";
 import { claudeFolder, claudeSession, codexSession, continueCodexSession, snapshotTree, type FixtureTurn } from "./helpers/cli-stores";
 
 const iso = isolate();
-const { listCliSessions, readCliTranscript, findCliSession } = await import("../src/server/cli-sessions");
+const { listCliProjects, listCliSessions, readCliTranscript, findCliSession } = await import("../src/server/cli-sessions");
 const { Engine, RpcError } = await import("../src/server/engine");
 const { Session, cliLinks, findSessionAnywhere, listSessions } = await import("../src/agent/session");
 const { cavvyLinks, importModel, keepSideChatLinks, writeImportedSession } = await import("../src/server/cli-import");
@@ -747,6 +747,76 @@ describe("folders macOS guards", () => {
             expect(looked.filter((p) => p.startsWith(inHome("Documents")))).toEqual([]);
         } finally {
             realpath.mockRestore();
+            Object.defineProperty(process, "platform", platform);
+        }
+    });
+});
+
+describe("folders to offer as a first project", () => {
+    const MIN = 60_000;
+    // The fixtures' folders are temporary ones, which aren't offered: here only `away` counts as one.
+    const list = (o: Parameters<typeof listCliProjects>[0] = {}) => listCliProjects({ claude: CLAUDE, codex: CODEX, temp: [away], ...o });
+    let away: string;
+    beforeEach(() => {
+        away = realpathSync(tempDir("cli-projects-temp-"));
+    });
+
+    test("the folders both stores name, newest first, each with the CLIs that used it", () => {
+        const now = Date.now();
+        const other = realpathSync(tempDir("cli-projects-other-"));
+        const third = realpathSync(tempDir("cli-projects-third-"));
+        claudeSession(CLAUDE, { cwd: real, turns: TURNS, mtime: now - 60 * MIN });
+        // An older session of the same folder doesn't date it.
+        claudeSession(CLAUDE, { cwd: real, turns: TURNS, mtime: now - 600 * MIN });
+        codexSession(CODEX, { cwd: real, turns: CODEX_TURNS, mtime: now - 5 * MIN });
+        codexSession(CODEX, { cwd: other, turns: CODEX_TURNS, mtime: now - 30 * MIN });
+        claudeSession(CLAUDE, { cwd: third, turns: TURNS, mtime: now - 90 * MIN });
+        const found = list();
+        expect(found.map((p) => [p.path, p.from])).toEqual([
+            [real, ["claude-code", "codex"]],
+            [other, ["codex"]],
+            [third, ["claude-code"]],
+        ]);
+        expect(found[0]!.name).toBe(real.split("/").pop()!);
+        expect(Math.abs(found[0]!.at - (now - 5 * MIN))).toBeLessThan(2000);
+        expect(list({ max: 2 }).map((p) => p.path)).toEqual([real, other]);
+    });
+
+    test("a worktree Claude Code made stands for its repository; folders that aren't a project aren't offered", () => {
+        const tree = join(real, ".claude", "worktrees", "fix-login");
+        mkdirSync(tree, { recursive: true });
+        claudeSession(CLAUDE, { cwd: tree, turns: TURNS });
+        // The home folder itself, a temporary folder, the stores' own, Cavvy's, and one that's gone.
+        claudeSession(CLAUDE, { cwd: homedir(), turns: TURNS });
+        claudeSession(CLAUDE, { cwd: join(away, "scratch"), turns: TURNS });
+        codexSession(CODEX, { cwd: join(CODEX, "worktrees", "abc", "repo"), turns: CODEX_TURNS });
+        const mine = realpathSync(tempDir("cli-projects-cavvy-"));
+        codexSession(CODEX, { cwd: join(mine, "worktrees", "x"), turns: CODEX_TURNS });
+        codexSession(CODEX, { cwd: join(real, "deleted-since"), turns: CODEX_TURNS });
+        codexSession(CODEX, { cwd: "relative/path", turns: CODEX_TURNS });
+        expect(list({ skip: [mine] }).map((p) => [p.path, p.from])).toEqual([[real, ["claude-code"]]]);
+    });
+
+    test("with no history there's nothing to offer", () => {
+        expect(list()).toEqual([]);
+        expect(listCliProjects({ claude: join(away, "no-claude"), codex: join(away, "no-codex") })).toEqual([]);
+    });
+
+    test("a folder macOS guards is offered as recorded, without being looked at", () => {
+        const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+        Object.defineProperty(process, "platform", { value: "darwin" });
+        const stat = spyOn(fs, "statSync");
+        try {
+            // Never the real thing: these paths are the user's own guarded folders.
+            const desktop = join(homedir(), "Desktop", "projects", "cavvy-test-not-here");
+            codexSession(CODEX, { cwd: desktop, turns: CODEX_TURNS });
+            claudeSession(CLAUDE, { cwd: real, turns: TURNS });
+            expect(list().map((p) => p.path).sort()).toEqual([desktop, real].sort());
+            const looked = stat.mock.calls.map((c) => String(c[0]));
+            expect(looked.filter((p) => p.startsWith(join(homedir(), "Desktop")))).toEqual([]);
+            expect(looked).toContain(real);
+        } finally {
+            stat.mockRestore();
             Object.defineProperty(process, "platform", platform);
         }
     });
