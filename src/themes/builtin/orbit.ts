@@ -3,23 +3,23 @@
 // While the agent works, an aurora shimmers on the planet's edge and a meteor crosses now and then.
 
 import type { Layer, Theme } from "../format";
-import { BLACK, mix, parseHex, toHex, type Rgb } from "../color";
-import { blurDef, frames, glow, moving, pick, round, seeded, still, svg, svgPart, vertical } from "./draw";
+import { blurDef, frames, glow, moving, round, seeded, still, svg, svgPart, vertical } from "./draw";
+import { CLOUDS_WEBP } from "./orbit-clouds";
 
 const W = 1600;
 const H = 1000;
 /** The planet's centre and radius: most of it is below the window. */
-const PX = 1480;
-const PY = 1330;
-const PR = 640;
+export const PX = 1480;
+export const PY = 1330;
+export const PR = 640;
+/** The part of the planet that shows. */
+export const PART = { x: 920, y: 680, w: 680, h: 320 };
 /** Where the sunlight comes from across the screen (up and to the left), as a unit step on the stage. */
 const SUN = (128 * Math.PI) / 180;
 const UX = Math.cos(SUN);
 const UY = -Math.sin(SUN);
 /** How far behind the scene the sun is: 0 beside it (half of each ball lit), 1 straight behind (none). */
 const BEHIND = 0.2;
-/** The planet's bands lean this many degrees from level. */
-const TILT = 12;
 /** The moon's box: the moon and a little room. */
 const MOON = 38;
 
@@ -42,66 +42,6 @@ function shade(id: string, cx: number, cy: number, r: number, night: string, dep
         stops += stop(q / (r + back), night, depth * (1 - lit((q - back) / r) ** dusk));
     }
     return `<radialGradient id="${id}" gradientUnits="userSpaceOnUse" cx="${round(cx - back * UX)}" cy="${round(cy - back * UY)}" r="${round(r + back)}">${stops}</radialGradient>`;
-}
-
-/** The planet's cloud tops before the light falls on them: bands along its lines of latitude and wisps of high cloud, pulled about by the wind. */
-function clouds(rand: () => number, box: { x: number; y: number; w: number; h: number }): { body: string; defs: string } {
-    // Drawn level, then leaned: a band is a line straight across a ball seen from over its equator.
-    const turn = (-TILT * Math.PI) / 180;
-    const level = ([x, y]: [number, number]): [number, number] => [PX + (x - PX) * Math.cos(turn) - (y - PY) * Math.sin(turn), PY + (x - PX) * Math.sin(turn) + (y - PY) * Math.cos(turn)];
-    const corners = ([[box.x, box.y], [box.x + box.w, box.y], [box.x, box.y + box.h], [box.x + box.w, box.y + box.h]] as [number, number][]).map(level);
-    // Room round what shows for the wind to pull cloud in from.
-    const pad = 36;
-    const x0 = Math.min(...corners.map((c) => c[0])) - pad;
-    const x1 = Math.max(...corners.map((c) => c[0])) + pad;
-    const y0 = Math.max(PY - PR, Math.min(...corners.map((c) => c[1])) - pad);
-    const y1 = Math.max(...corners.map((c) => c[1])) + pad;
-    // From the pole down: a dusky cap, then dark belts and brighter zones, each a few degrees of latitude.
-    const zones = ["#3d4fe0", "#4a60f0", "#3a44d4", "#5a50ea", "#3f5ae6"].map(parseHex);
-    const belts = ["#262a9a", "#2c30aa", "#35269a", "#232f92", "#30228f"].map(parseHex);
-    const wide: { from: number; color: Rgb }[] = [{ from: 90, color: parseHex("#2f34a8") }];
-    for (let lat = 72, i = 0; lat > -30; i++) {
-        wide.push({ from: lat, color: pick(rand, i % 2 ? belts : zones) });
-        lat -= 4 + rand() * 7;
-    }
-    // Within them, lanes a degree or so wide, a little lighter or darker: what gives a giant its grain.
-    const across = (lat: number) => (1 - Math.sin((lat * Math.PI) / 180)) / 2;
-    let bands = "";
-    for (let lat = 90; lat > -30; lat -= 0.5 + rand() * 1.5) {
-        const i = wide.findIndex((b) => b.from < lat);
-        const band = wide[(i < 0 ? wide.length : i) - 1]!;
-        const next = wide[i < 0 ? wide.length - 1 : i]!;
-        // A band's colour runs into the next over its last degree and a half.
-        const base = mix(next.color, band.color, Math.max(0, 1 - (lat - next.from) / 1.5) * (i < 0 ? 0 : 0.5));
-        const lane = rand();
-        bands += stop(across(lat), toHex(lane < 0.5 ? mix(BLACK, base, (0.5 - lane) * 0.44) : mix(parseHex("#8d9bff"), base, (lane - 0.5) ** 2 * 1.2)));
-    }
-    // High cloud: thin bright streaks along the bands, a few together, soft at their ends.
-    let wisps = "";
-    for (let i = 0; i < 18; i++) {
-        const cx = x0 + rand() * (x1 - x0);
-        const cy = y0 + 30 + rand() * (y1 - y0 - 60);
-        const n = 1 + Math.floor(rand() * 4);
-        for (let j = 0; j < n; j++) {
-            wisps += `<ellipse cx="${round(cx + (rand() - 0.5) * 140)}" cy="${round(cy + (rand() - 0.5) * 26)}" rx="${round(50 + rand() * 150)}" ry="${round(2 + rand() * 4, 2)}" fill="url(#wisp)" opacity="${round(0.15 + rand() * 0.3, 2)}"/>`;
-        }
-    }
-    const defs =
-        `<linearGradient id="bands" gradientUnits="userSpaceOnUse" x1="0" y1="${PY - PR}" x2="0" y2="${PY + PR}">${bands}</linearGradient>` +
-        glow("wisp", "#c4ceff", 0.8, 0.3) +
-        // The wind: the bands meander, and fine streaks run along them. Noise is the dear part of this scene, so there
-        // are two passes of it, over only the part of the planet that shows: drawn at a 2x window's size without the
-        // GPU, the layer took 59 ms (a third pass, curling the bands' edges, took 16 more and didn't show).
-        `<filter id="wind" filterUnits="userSpaceOnUse" x="${round(x0)}" y="${round(y0)}" width="${round(x1 - x0)}" height="${round(y1 - y0)}" color-interpolation-filters="sRGB">` +
-        `<feTurbulence type="fractalNoise" baseFrequency="0.0032 0.012" numOctaves="2" seed="4" result="gust"/>` +
-        `<feDisplacementMap in="SourceGraphic" in2="gust" scale="46" xChannelSelector="R" yChannelSelector="G" result="blown"/>` +
-        `<feTurbulence type="fractalNoise" baseFrequency="0.005 0.045" numOctaves="3" seed="11"/>` +
-        `<feColorMatrix type="matrix" values="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 1" result="grain"/>` +
-        `<feComposite in="blown" in2="grain" operator="arithmetic" k1="0.56" k2="0.72" k3="0" k4="0"/>` +
-        `<feGaussianBlur stdDeviation="0.5"/>` +
-        `</filter>`;
-    const body = `<g transform="rotate(${TILT} ${PX} ${PY})"><g filter="url(#wind)"><rect x="${round(x0)}" y="${round(y0)}" width="${round(x1 - x0)}" height="${round(y1 - y0)}" fill="url(#bands)"/>${wisps}</g></g>`;
-    return { body, defs };
 }
 
 /** The moon: grey rock with seas and craters, its sunward side lit and the rest faintly, by the planet. */
@@ -230,17 +170,17 @@ export function orbit(): Theme {
     );
 
     // The planet itself: its clouds, the night falling across them, and the sunlit air along its edge.
-    const part = { x: 920, y: 680, w: 680, h: 320 };
-    const tops = clouds(seeded(21), part);
+    // The clouds are a picture (design/orbit/clouds.ts draws it): their wind is noise, too dear to draw again at every
+    // size as the window is resized.
+    const part = PART;
     const disc = `cx="${PX}" cy="${PY}" r="${PR}"`;
     const planet = svgPart(
         part.x,
         part.y,
         part.w,
         part.h,
-        `<g clip-path="url(#clip)">${tops.body}<circle ${disc} fill="url(#night)"/><circle ${disc} fill="url(#limb)" mask="url(#sunward)"/></g>`,
-        tops.defs +
-            `<clipPath id="clip"><circle ${disc}/></clipPath>` +
+        `<g clip-path="url(#clip)"><image x="${part.x}" y="${part.y}" width="${part.w}" height="${part.h}" preserveAspectRatio="none" href="data:image/webp;base64,${CLOUDS_WEBP}"/><circle ${disc} fill="url(#night)"/><circle ${disc} fill="url(#limb)" mask="url(#sunward)"/></g>`,
+        `<clipPath id="clip"><circle ${disc}/></clipPath>` +
             shade("night", PX, PY, PR, "#03040b", 0.97, 2.2) +
             // Seen edge on, the air is at its thickest and brightest.
             `<radialGradient id="limb" gradientUnits="userSpaceOnUse" cx="${PX}" cy="${PY}" r="${PR}">${stop(0.8, "#5f6cff", 0)}${stop(0.93, "#5f6cff", 0.08)}${stop(0.972, "#6674ff", 0.2)}${stop(0.99, "#7482ff", 0.36)}${stop(0.997, "#a3b4ff", 0.55)}${stop(1, "#dbe6ff", 0.9)}</radialGradient>` +
