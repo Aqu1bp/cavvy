@@ -61,6 +61,72 @@ test("Claude Code usage of a model newer than Cavvy's table is priced like its f
     rmSync(join(claude, "projects"), { recursive: true });
 });
 
+test("GPT-6.3 Astra, Opus 5.6 and Sonnet 5.6 have listed prices of their own, fast turns included", async () => {
+    const claudeLine = (model: string, id: string, speed?: string) => JSON.stringify({ type: "assistant", timestamp: new Date(now - 1000).toISOString(), sessionId: "s", requestId: id, message: { id, model, content: [], usage: { input_tokens: 1_000_000, output_tokens: 100_000, cache_read_input_tokens: 1_000_000, ...(speed ? { speed } : {}) } } }) + "\n";
+    const cost = async (provider: string, model: string) => { clearUsageCache(); return (await usageSummary(1, now)).rows.find(r => r.provider === provider && r.model === model)!; };
+    const exact = (row: Awaited<ReturnType<typeof cost>>, usd: number) => { expect(row.cost).toBeCloseTo(usd, 8); expect(row.unknown).toBe(false); expect(row.estimated).toBeUndefined(); };
+    write(join(claude, "projects/p/new.jsonl"), claudeLine("claude-opus-5-6", "a") + claudeLine("claude-sonnet-5-6", "b"));
+    exact(await cost("claude-code", "claude-opus-5-6"), 4 + 2 + .2);
+    exact(await cost("claude-code", "claude-sonnet-5-6"), 2 + 1 + .1);
+    write(join(claude, "projects/p/new.jsonl"), claudeLine("claude-opus-5-6", "c", "fast"));
+    exact(await cost("claude-code", "claude-opus-5-6"), 8 + 4 + .4);
+    // 200k of prompt, half of it cached; then 400k, past the 272k the long rates start at.
+    const codexTurn = (input: number, tier: string) => [
+        { type: "session_meta", payload: { id: "astra" } },
+        { type: "turn_context", payload: { model: "gpt-6.3-astra" } },
+        { type: "event_msg", payload: { type: "thread_settings_applied", thread_settings: { service_tier: tier } } },
+        { type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { input_tokens: input, cached_input_tokens: input / 2, output_tokens: 10_000 }, total_token_usage: { input_tokens: input, cached_input_tokens: input / 2, output_tokens: 10_000 } } } },
+    ].map(l => JSON.stringify({ timestamp: new Date(now - 1000).toISOString(), ...l })).join("\n") + "\n";
+    for (const [input, tier, usd] of [[200_000, "default", .8 + .04 + .4], [400_000, "default", 3.2 + .16 + .6], [200_000, "priority", 1.6 + .08 + .8], [400_000, "priority", 6.4 + .32 + 1.2]] as const) {
+        write(join(codex, "sessions/rollout-astra.jsonl"), codexTurn(input, tier));
+        exact(await cost("codex", "gpt-6.3-astra"), usd);
+    }
+});
+
+test("a turn from before a price changed keeps the price it had, fast turns too", async () => {
+    const turn = (at: string, tier: string) => [
+        { type: "session_meta", payload: { id: `sol-${at}-${tier}` } },
+        { type: "turn_context", payload: { model: "gpt-5.6-sol" } },
+        { type: "event_msg", payload: { type: "thread_settings_applied", thread_settings: { service_tier: tier } } },
+        { type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { input_tokens: 100_000, output_tokens: 10_000 }, total_token_usage: { input_tokens: 100_000, output_tokens: 10_000 } } } },
+    ].map(l => JSON.stringify({ timestamp: at, ...l })).join("\n") + "\n";
+    // $4 / $20 through November 30, $5 / $30 since; twice that fast.
+    for (const tier of ["default", "priority"]) for (const day of ["2026-11-30", "2026-12-01"]) write(join(codex, `sessions/rollout-${tier}-${day}.jsonl`), turn(`${day}T12:00:00.000Z`, tier));
+    const row = (await usageSummary(7, Date.parse("2026-12-02T00:00:00Z"))).rows.find(r => r.model === "gpt-5.6-sol")!;
+    expect(row).toMatchObject({ sessions: 4, unknown: false });
+    expect(row.cost).toBeCloseTo((.4 + .2) + (.5 + .3) + (.8 + .4) + (1 + .6), 8);
+    expect(row.estimated).toBeUndefined();
+});
+
+test("a model released since this Cavvy was built gets its price from the public list, asked once a day; with none, its family's", async () => {
+    const usage = { inputTokens: 1_000_000, outputTokens: 0 };
+    const turns = ["antigravity:gemini-newname-high", "antigravity:gemini-4-neon"].map(model => JSON.stringify({ t: "usage", at: now - 1000, model, cost: 0, unknown: true, usage })).join("\n") + "\n";
+    const codexTurn = [{ type: "session_meta", payload: { id: "n" } }, { type: "turn_context", payload: { model: "gpt-9-astra" } }, { type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { input_tokens: 200_000, output_tokens: 0 }, total_token_usage: { input_tokens: 200_000, output_tokens: 0 } } } }].map(l => JSON.stringify({ timestamp: new Date(now - 1000).toISOString(), ...l })).join("\n") + "\n";
+    write(join(iso.home, "projects/p/new.jsonl"), turns); write(join(codex, "sessions/rollout-n.jsonl"), codexTurn);
+    let asked = 0, up = false;
+    const models = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`m-${i}`, { cost: { input: 1, output: 1 } }]));
+    const server = Bun.serve({ port: 0, fetch: () => { asked++; return up ? Response.json({ google: { models: { "gemini-newname": { cost: { input: 1.5, output: 7.5 } }, "gemini-4-neon": { cost: { input: 77, output: 77 } } } }, mistral: { models } }) : new Response("", { status: 503 }); } });
+    const before = process.env.CAVVY_PRICES_URL;
+    process.env.CAVVY_PRICES_URL = `http://127.0.0.1:${server.port}/`;
+    try {
+        // As the Usage page asks (UsageView.tsx).
+        const row = async (model: string) => (await usageSummary(1, now, [], { brief: true })).rows.find(r => r.model === model)!;
+        // The list can't be had: a name nobody knows has no price, a new number of a known one has its family's.
+        expect(await row("gemini-newname-high")).toMatchObject({ cost: 0, unknown: true });
+        expect(await row("gpt-9-astra")).toMatchObject({ cost: 1.6, unknown: false, estimated: true });
+        expect(asked).toBe(1);
+        rmSync(paths.livePrices()); up = true;
+        expect(await row("gemini-newname-high")).toMatchObject({ cost: 1.5, unknown: false, estimated: true });
+        // One the shipped catalog has keeps the price a person has read.
+        expect(await row("gemini-4-neon")).toMatchObject({ cost: 3, unknown: false });
+        expect(asked).toBe(2);
+        // Turned off: nothing is asked, whatever is missing.
+        rmSync(paths.livePrices()); process.env.CAVVY_PRICES_URL = "";
+        expect(await row("gemini-newname-high")).toMatchObject({ cost: 0, unknown: true });
+        expect(asked).toBe(2);
+    } finally { process.env.CAVVY_PRICES_URL = before; server.stop(true); }
+});
+
 test("an API session's cost saved from a guessed price is marked estimated; a provider's own figure isn't", async () => {
     write(join(iso.home, "projects/p/api-new.jsonl"), cavvyLine("anthropic:claude-opus-6", 0.5)
         + JSON.stringify({ t: "usage", at: now - 1000, model: "anthropic:claude-opus-7", cost: 0.5, usage: { inputTokens: 100, outputTokens: 10, cost: 0.5 } }) + "\n");

@@ -60,11 +60,19 @@ Branch protection requires the `ci` check, which passes only when every other jo
 
 ## Model prices
 
-Prices come from two places. The hand-kept tables (`src/providers/anthropic-models.ts`, `openai-responses.ts`, `fast-mode.ts`) hold what no price list says: fast mode, older models' long-prompt rates. Everything else is `src/providers/price-catalog.data.ts`, generated from [models.dev](https://models.dev)'s public list:
+A turn is priced from the first of these that has its model:
+
+1. **The catalog the app ships**, `src/providers/price-catalog.data.ts`, generated from [models.dev](https://models.dev)'s public list. A person reads each change to it.
+2. **models.dev itself**, for a model released since: when Usage or a model listing meets one the catalog doesn't have, the app downloads the public list (about 0.9 MB, at most once a day; an hour after a failure) and keeps it in `cache/prices.json`. Nothing about you or the model is sent. `CAVVY_PRICES_URL=` (empty) turns it off, and tests run that way.
+3. **The model's family**: a new number of a known name (a GPT-6.4 Astra) costs what the last one did. A new name has no price until the list has it.
+
+The last two are estimates, shown with "~". The catalog always wins for a model it has: the public list sometimes has a price before it applies.
 
 ```
 bun run prices:update            # fetch and rewrite the catalog
 bun run prices:update --check    # exit 1 if it would change
 ```
 
-The **Model prices** workflow runs it every Monday and opens a pull request when something changed; run it yourself when a new model shows up without a price in between. The app reads the file it ships with and never fetches prices itself. A table's price wins over the catalog's. A CLI's model is priced as its maker's, under the id the CLI gives it (`gemini-4-neon-high` is `gemini-4-neon`).
+The **Model prices** workflow runs it every day and opens a pull request when something changed. Usage prices each turn at what its model cost then, so nothing is thrown away: a price that changes moves to `PRICES_BEFORE` with the day it ended, and a model the list drops keeps its last price. The day is the one the script saw the change on; when the maker gives another (a promotion's last day, a rise announced ahead), correct it before merging.
+
+`anthropic-models.ts` still has what a Claude model accepts, and prices for the ones the list never had. A CLI's model is priced as its maker's, under the id the CLI gives it (`gemini-4-neon-high` is `gemini-4-neon`).

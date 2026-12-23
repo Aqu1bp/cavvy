@@ -69,7 +69,7 @@ view("usage", () => {
             saved: costFigure({ cost: d.totals.cacheSavings, unknown: d.totals.unknown }),
             models: d.rows.slice().sort((a, b) => amount(b, m) - amount(a, m)).map((r) => ({ name: r.model, source: sourceOf(r.provider, r.plan), value: figure(r, m), pct: pct(amount(r, m), total), sessions: r.sessions })),
             accounts: byAccount(d.accounts).filter((a) => !byProvider(a.source)).map((a) => ({ name: d.names?.[`${a.source}:${a.accountId}`] ?? (a.accountId === "default" ? "Default" : a.accountId), source: a.source, by: SHORT[a.source], value: figure(a, m), pct: pct(amount(a, m), total), share: share(amount(a, m), total) })),
-            notes: [d.truncated && `Only part of this range is counted: ${d.truncated}`, d.uncounted?.length && `Not counted: ${d.uncounted.join(", ")}.`, d.totals.estimated && "~ marks a guessed price."].filter(Boolean),
+            notes: [d.truncated && `Only part of this range is counted: ${d.truncated}`, d.uncounted?.length && `Not counted: ${d.uncounted.join(", ")}.`, d.totals.estimated && "~ marks an estimated price."].filter(Boolean),
         };
     };
 });
