@@ -6,12 +6,13 @@
 import { applySync, forgetSyncedFiles, syncedAnswer } from "../servers/sync";
 import { applyStateFrom, forgetSyncedState, syncedStateFor } from "../servers/sync-merge";
 import type { ApplyStateResult } from "../servers/sync-state";
-import { installState } from "../servers/sync-install";
+import { installState, startInstall } from "../servers/sync-install";
 import { FAR_GRACE_MS, searchServers, withServers, trashOnServers } from "./far-search";
 import { answerPeers, homeFarPeers, peersDenied, PEERS_WAIT_MS, serverFarPeers } from "./far-peers";
 import { noteScheduleIndex, readScheduleIndex } from "../agent/schedule-host";
 import type { ServerSetup } from "../tools/server-tools";
 import { findRecipe, signInRecipes } from "../agent/sign-in-recipes";
+import { localSignInHost } from "../agent/sign-in-host";
 import { ACCOUNT_PROVIDERS, account, accountProvider, cliAccounts, accountSharingWarning, addAccount, defaultAccount, holdLogin, listAccounts, removeAccount, renameAccount, setDefaultAccount, registerAccountRoots, validAccountId } from "../providers/accounts";
 import { loginCommand } from "../backends/account-login";
 import { GitHandles, redactedError } from "./git-handles";
@@ -95,7 +96,8 @@ import { findMatch } from "../permissions/rules";
 import { getServer, listServers, requireServer, SERVER_NAME } from "../servers/store";
 import type { WakeMemory } from "../agent/wakes";
 import { forkUiLogSoon, readSegments, readUiLogSoon, type UiLog } from "./history";
-import { CLI_SOURCES, findCliSession, listCliSessions, readCliTranscript, validCliId, type CliOrigin, type CliSource } from "./cli-sessions";
+import { CLI_SOURCES, findCliSession, listCliProjects, listCliSessions, readCliTranscript, validCliId, type CliOrigin, type CliSource } from "./cli-sessions";
+import { CliSignIns } from "./cli-sign-ins";
 import { cavvyLinks, importModel, keepCliLinks, keepSideChatLinks, linkKey, writeImportedSession, type CavvyLinks } from "./cli-import";
 import { CODEX_CLIENT_NAME } from "../backends/codex";
 import { checkId, claimForDelete, listTrash, locateSession, purgeTrash, removeUnsavedSession, restoreSession, trashSession, type SessionFlags } from "./session-delete";
@@ -584,6 +586,17 @@ export class Engine {
     private openingTerminals = new Map<string, { window: string | EngineClient; cancelled: boolean }>();
     /** Setup runs that a window may start, once, in the worktree it just created (see setup.ts). */
     readonly setups = new SetupTickets();
+    /** An agent CLI's sign-in started from a window (the setup screen), with no session behind it. */
+    private readonly cliSignIns = new CliSignIns<EngineClient>({
+        // The user's own only: a project's settings can't add or change a sign-in.
+        recipes: () => signInRecipes(loadSettings(homedir(), { trusted: false }).signIns),
+        host: () => localSignInHost({ away: Boolean(this.o.away) }),
+        send: (client, ev) => this.clients.has(client) && client.send({ type: "providers.signIn", ...ev }),
+        signedIn: async (provider) => {
+            await this.connectCli(provider);
+            this.broadcast({ type: "models.changed" });
+        },
+    });
     /** Session titles, asked of one model together when several come at once (title-queue.ts). */
     readonly titles = new TitleQueue();
     readonly clients = new Set<EngineClient>();
@@ -606,6 +619,10 @@ export class Engine {
     listings: ProviderListing[] = cachedListings();
     readonly fallbackModel?: string;
     private refreshing?: Promise<ProviderListing[]>;
+    /** How many refreshes have started, and which of them `listings` is from. */
+    private refreshes = { started: 0, shown: 0 };
+    /** The CLIs windows asked to turn on (providers.connectCli), one after another. */
+    private connecting: Promise<unknown> = Promise.resolve();
     /** Folders whose configuration the user chose not to trust (this run). */
     private declined = new Set<string>();
     private unloadTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -887,6 +904,7 @@ export class Engine {
         // First: a call a server's session waits for here is told this machine went away, not answered by its end.
         this.serverLinks?.stopWatching();
         for (const c of [...this.mcpCallbacks.values()]) c.stop();
+        this.cliSignIns.stop();
         this.planChecks.abort();
         // Plan checks: those waiting don't start; those running are stopped and waited for, alongside the rest of the
         // shutdown, as long as runCli may take to kill one that doesn't stop and give up on its output.
@@ -1395,9 +1413,16 @@ export class Engine {
     /** `ids`: list these providers again (an instance added or changed), the others from the cache as it stands. */
     refreshListings(force = false, ids?: string[]): Promise<ProviderListing[]> {
         if (this.refreshing && !force && !ids) return this.refreshing;
+        const nth = ++this.refreshes.started;
         const p = Promise.resolve(pathSettling).then(() => (this.o.listModels ?? listAllModels)({ refresh: force, ...(ids ? { refreshIds: ids } : {}) }))
-            .then((l) => {
-                const key = (x: ProviderListing[]) => JSON.stringify(x.map((y) => [y.provider.id, y.status, y.models.map((m) => [m.id, m.contextWindow, m.pricing])]));
+            .then((all) => {
+                // Read back from the cache as only `ids` were asked, but listed by this server: as fresh as it was.
+                const listed = (x: ProviderListing) => x.status === "cached" && !x.error && this.listings.some((y) => y.provider.id === x.provider.id && y.status === "ok" && y.fetchedAt === x.fetchedAt);
+                let l = ids ? all.map((x) => (listed(x) ? { ...x, status: "ok" as const } : x)) : all;
+                // One started later is in already, and knows what was turned on or off since: those are kept, with this one's lists where they aren't older.
+                if (nth < this.refreshes.shown) l = this.listings.map((y) => l.find((x) => x.provider.id === y.provider.id && (x.fetchedAt ?? 0) >= (y.fetchedAt ?? 0)) ?? y);
+                else this.refreshes.shown = nth;
+                const key = (x: ProviderListing[]) => JSON.stringify(x.map((y) => [y.provider.id, y.provider.name, y.status, y.models.map((m) => [m.id, m.contextWindow, m.pricing])]));
                 const changed = key(l) !== key(this.listings);
                 this.listings = l;
                 this.listed = true;
@@ -2396,6 +2421,7 @@ export class Engine {
         for (const rt of this.runtimes.values()) rt.browser.unwatch(client);
         for (const rt of this.runtimes.values()) rt.simulator.unwatch(client);
         this.setups.drop(client);
+        this.cliSignIns.drop(client);
         for (const rt of this.runtimes.values()) {
             rt.setDrafting(client, false);
             rt.setDrafting(dialogOf(client), false);
@@ -3777,6 +3803,7 @@ export class Engine {
 
     private async providersList(): Promise<ProviderInfo[]> {
         const out: ProviderInfo[] = [];
+        const signInHere = this.cliSignIns.providers();
         for (const p of allProviders()) {
             // A CLI's named instances are listed with it.
             if (p.instanceOf) continue;
@@ -3805,6 +3832,7 @@ export class Engine {
                         installed: Boolean(bin),
                         ...(bin ? { path: bin } : {}),
                         signIn: cli.signIn,
+                        ...(signInHere.has(p.id) ? { signInHere: true as const } : {}),
                         install: cli.install,
                         ...(cli.installCommand ? { installable: true } : {}),
                         // On a server whose sync installs it (servers/sync-install.ts).
@@ -4281,7 +4309,8 @@ export class Engine {
         if (!st.signedIn) throw new RpcError(`${def.name} isn't signed in. Run \`${st.signIn}\` in a terminal (${vendorOf(def.id)}'s own sign-in), then try again.`, "not_signed_in");
         saveAgentConfig(def.id);
         forgetClient(def.id);
-        await this.afterKeyChange(def.id);
+        // Its own models only (its named instances' with it): the others' are as they were, and take seconds each to list.
+        await this.afterKeyChange(def.id, allProviders().filter((x) => x.id === def.id || x.instanceOf === def.id).map((x) => x.id));
         this.noteStatus(def.id, "default", st);
         if (limits) this.limitsReported(limits, false, true);
         return { description: st.description, warning: st.apiKey ? `${def.name} is signed in with an API key, so usage is billed to that key, not a subscription.` : undefined, model: this.adoptDefaultModel(def.id) };
@@ -4330,10 +4359,10 @@ export class Engine {
         return modelRef(pick);
     }
 
-    private async afterKeyChange(id: string) {
+    private async afterKeyChange(id: string, list?: string[]) {
         // A key can change who reviews: forget verdicts now, not after the listings (which can be slow).
         for (const r of this.runtimes.values()) r.classifier.clearCache();
-        await this.refreshListings(true);
+        await this.refreshListings(!list, list);
         await Promise.all([...this.runtimes.values()].map((r) => r.keyChanged(id).catch(() => undefined)));
         // Keychain API key changes don't touch a watched file, so notify connected servers directly.
         this.serverLinks?.resyncAll();
@@ -4768,9 +4797,11 @@ export class Engine {
                         return this.terminals.open(client, str(p.id, "id"), homedir(), p.cols, p.rows, { command, login: { provider, accountId, name }, onExit: () => {
                                 release();
                                 // Signed in to a CLI that isn't turned on (Settings' "Add a subscription"): it is now, as a server's sign-in does.
+                                // Not one left on its free models (OpenCode): its terminal was closed without a sign-in.
                                 void this.accountsList(provider, true)
                                     .then(async (accounts) => {
-                                        if (!readAgentConfig(provider) && accounts.find((a) => a.id === accountId)?.signedIn === true) await this.connectCli(provider).catch(() => undefined);
+                                        const a = accounts.find((a) => a.id === accountId);
+                                        if (!readAgentConfig(provider) && a?.signedIn === true && !a.free) await this.connectCli(provider).catch(() => undefined);
                                     })
                                     .then(() => this.refreshListings(true))
                                     .then(() => this.broadcast({ type: "models.changed" }))
@@ -5583,8 +5614,43 @@ export class Engine {
             // only handled a tick later (bun test reports that as an unhandled rejection).
             case "providers.setKey":
                 return await this.addKey(optStr(p.provider), str(p.key, "key"));
-            case "providers.connectCli":
-                return await this.connectCli(str(p.provider, "provider"));
+            case "providers.connectCli": {
+                const id = str(p.provider, "provider");
+                // Several picked at once (setup) go in turn, whatever becomes of their window: the first with a model is the one new sessions start on.
+                const done = this.connecting.then(() => this.connectCli(id));
+                this.connecting = done.catch(() => undefined);
+                return await done;
+            }
+            case "providers.signIn": {
+                const id = str(p.provider, "provider");
+                const def = agentCli(id);
+                if (!def || def.id !== id) throw new RpcError(`${id} isn't used through a CLI`, "invalid");
+                if (!findCli(def.id, def.cli)) throw new RpcError(`${def.name} isn't installed.`, "not_installed");
+                if (!this.cliSignIns.start(id, client)) throw new RpcError(`${def.name} signs in in a terminal.`, "unsupported");
+                return null;
+            }
+            case "providers.signInAct": {
+                if (!p.action || typeof p.action !== "object") throw new RpcError("Invalid action", "invalid");
+                try {
+                    this.cliSignIns.act(str(p.provider, "provider"), client, p.action);
+                } catch (e) {
+                    throw new RpcError(e instanceof Error ? e.message : String(e), "invalid");
+                }
+                return null;
+            }
+            case "providers.install": {
+                const id = str(p.provider, "provider");
+                const def = agentCli(id);
+                if (!def || def.id !== id) throw new RpcError(`${id} isn't used through a CLI`, "invalid");
+                if (findCli(def.id, def.cli)) return { installed: true };
+                if (!def.cli.installCommand) throw new RpcError("That can't be installed from here.", "unsupported");
+                // Its end, either way, is read by every window: installed and ready to sign in, or why not.
+                const done = () => void this.refreshListings(true).catch(() => undefined).then(() => this.broadcast({ type: "models.changed" }));
+                // The user asked: one that failed before is tried again.
+                if (!startInstall(id, done, true) && !installState(id).installing) throw new RpcError(installState(id).installError ?? `${def.name} couldn't be installed.`, "install_failed");
+                this.broadcast({ type: "models.changed" });
+                return { installed: false };
+            }
             case "providers.setEnv": {
                 const id = str(p.provider, "provider");
                 if (getProvider(id)?.auth !== "cli") throw new RpcError(`${id} isn't used through a CLI`, "invalid");
@@ -5957,6 +6023,9 @@ export class Engine {
                 if (p.home === true) client.homeProject = info.exists ? info.path : undefined;
                 return info;
             }
+            case "projects.suggested":
+                // On a server there's no terminal history of the user's to offer.
+                return this.o.away ? [] : listCliProjects({ skip: [cavvyHome()] });
             case "git.sync": {
                 const cwd = this.gitFolder(p.cwd);
                 const info = await gitSyncInfo(cwd);

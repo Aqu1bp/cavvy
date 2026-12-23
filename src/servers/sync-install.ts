@@ -2,6 +2,8 @@
 // the CLI's own installer (CliInfo.installCommand), in the background. Signing it in stays the user's: sync never
 // carries a sign-in. One try per installer and server start: a failure is said (Settings → Providers offers Install,
 // which runs it in a terminal the user watches) and not retried behind their back.
+//
+// The user's own computer's setup screen installs one the same way when they ask (providers.install).
 
 import { mkdirSync, writeFileSync } from "fs";
 import { join } from "path";
@@ -43,9 +45,11 @@ export function wouldInstall(id: string): boolean {
 
 /**
  * Starts installing `id` unless it's there, being installed, can't be installed from here, or this installer already
- * failed. Says whether it started. `done` runs when it ends, either way.
+ * failed. Says whether it started. `done` runs when it ends, either way. `again`: the user asked (Install, or Try
+ * again, on this machine's own setup screen), so one that failed is tried once more.
  */
-export function startInstall(id: string, done: (ok: boolean) => void = () => {}): boolean {
+export function startInstall(id: string, done: (ok: boolean) => void = () => {}, again = false): boolean {
+    if (again && !running.has(id)) failed.delete(id);
     if (!wouldInstall(id)) return false;
     const def = agentCli(id)!;
     const command = def.cli.installCommand!;

@@ -14,7 +14,7 @@ import { BrowserHost } from "./browser-host";
 import { mark, startMetrics } from "./metrics";
 import { consoleProblem, problem, problemsReady, record as recordProblem, watchProblems, windowProblem } from "./problems";
 import { askInPage, quitQuestion, type PageAsk, type QuitQuestion } from "./quit-ask";
-import { MIN_SIZE, restorable, type WindowState } from "./window-state";
+import { MIN_SIZE, broughtBack, restorable, type WindowState } from "./window-state";
 
 // The app's folder (desktop-electron, or the packaged app's archive), not __dirname: the bundler fixes that to the
 // source folder. Packaged, the GUI is a resource and the server sits beside the app's executable; in development, the repo's.
@@ -383,6 +383,12 @@ function showWindow() {
     if (shown || !win) return;
     shown = true;
     mark("shown");
+    // Asked to be centred, a first window has still been seen to come up mostly below the screen (why isn't known).
+    if (opened && opened.x === undefined) {
+        const main = screen.getPrimaryDisplay();
+        const back = broughtBack(win.getBounds(), [main, ...screen.getAllDisplays().filter((d) => d.id !== main.id)].map((d) => d.workArea));
+        if (back) win.setBounds(back);
+    }
     win.show();
     if (opened?.maximized) win.maximize();
     if (opened?.fullscreen) win.setFullScreen(true);

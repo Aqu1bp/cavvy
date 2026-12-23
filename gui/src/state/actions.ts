@@ -4,12 +4,12 @@ import { batch, createSignal } from "solid-js";
 import { onAnother, adjacentSession, sidebarEntries, sidebarIds, SESSION_PAGE } from "../lib/session-order";
 import { sidebarOrder, unselect } from "./sidebar";
 import { sessionCount, sessionNames } from "../lib/rail-select";
-import type { ArchiveResult, CliSessionInfo, EditorInfo, EffortLevel, FollowUpMode, GitCommitHead, Interaction, InteractionResponse, Methods, PermissionModeId, ProviderInfo } from "@shared/protocol";
+import type { ArchiveResult, CliSessionInfo, EditorInfo, EffortLevel, FollowUpMode, GitCommitHead, Interaction, InteractionResponse, Methods, PermissionModeId } from "@shared/protocol";
 import { RpcError, type Rpc } from "../lib/rpc";
 import { UNDO_DELETE_MS } from "../lib/toasts";
 import { copyText, machine } from "../lib/platform";
 import { toWire, type Attachment } from "../lib/attachments";
-import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, setHomeDirect, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshModels, refreshProjects, refreshProviders, refreshSessions, refreshSettings, reportError, requestTrust, rpc, serversUi, setApp, toast } from "./app";
+import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, setHomeDirect, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshProjects, refreshProviders, refreshSessions, reportError, requestTrust, rpc, serversUi, setApp, toast } from "./app";
 import type { ReviewScope } from "./changes";
 import { refreshGitChanges } from "./changes";
 import { basename, plural } from "../lib/format";
@@ -881,29 +881,6 @@ export function cycleSession(dir: 1 | -1) {
 
 export function activeHandle() {
     return handleFor(app.activeId);
-}
-
-/**
- * Use the user's own plan through their installed Claude Code or Codex. The
- * CLI is asked whether it's signed in; signing in is the CLI's own business.
- */
-/**
- * Turns on a CLI the user is signed in to. True once it's connected. `failed`: where a failure to connect goes, when
- * something on screen shows it (Settings' provider row) rather than an error card.
- */
-export async function connectCli(pr: ProviderInfo, failed: (e: unknown) => void = reportError): Promise<boolean> {
-    let r: Awaited<ReturnType<typeof rpc.call<"providers.connectCli">>>;
-    try {
-        r = await rpc.call("providers.connectCli", { provider: pr.id });
-    } catch (e) {
-        failed(e);
-        return false;
-    }
-    // "Using your Claude subscription", under 8 words: which account it's signed in to shows in Settings → Providers.
-    toast(`Using your ${pr.agentCli?.plan ?? pr.name}`, "success");
-    if (r.warning) toast(r.warning, "warn");
-    await Promise.all([refreshProviders(), refreshModels(), refreshSettings()]).catch(reportError);
-    return true;
 }
 
 // ---------------------------------------------------------------------------

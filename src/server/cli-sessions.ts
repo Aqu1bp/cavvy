@@ -16,9 +16,9 @@
 // Both formats are internal to the CLIs and change between versions: every
 // field is optional here, and a line that doesn't parse is skipped.
 
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from "fs";
-import { homedir } from "os";
-import { join, resolve } from "path";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "fs";
+import { homedir, tmpdir } from "os";
+import { basename, isAbsolute, join, resolve } from "path";
 import { commandTitle } from "../backends/cli";
 import { titleFor } from "../backends/claude-code";
 import { redact, redactPrefix } from "../util/redact";
@@ -421,6 +421,96 @@ export function findCliSession(source: CliSource, cwd: string, id: string, o: { 
     if (!p.cwd || !isFolder(p.cwd, real, cache)) return undefined;
     const e = source === "claude-code" ? claudeEntry(c, limits) : codexEntry(c, limits, codexTitles(root, limits));
     return e && e.messages > 0 ? e : undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Folders to offer
+
+export interface CliProject {
+    path: string;
+    name: string;
+    /** When a session there last changed. */
+    at: number;
+    from: CliSource[];
+}
+
+/** How many folders are offered, and how much of each store is looked at to find them. */
+const PROJECTS = { list: 6, claudeFolders: 60, claudeFiles: 2000, codexFiles: 60 };
+
+/**
+ * The folder to offer for one a session ran in, or nothing for one that isn't a project of the user's: a worktree
+ * Claude Code made stands for its repository; the home folder itself, temporary folders and the CLIs' own aren't offered.
+ */
+function projectFolder(cwd: string, skip: string[]): string | undefined {
+    if (!isAbsolute(cwd) || cwd.length > 1024) return undefined;
+    let p = resolve(cwd);
+    const tree = p.indexOf("/.claude/worktrees/");
+    if (tree > 0) p = p.slice(0, tree);
+    const home = resolve(homedir());
+    if (p === "/" || p === home) return undefined;
+    if (skip.some((root) => p === root || p.startsWith(`${root}/`))) return undefined;
+    // A folder macOS guards isn't looked at (it would ask for access to the user's Desktop): offered as recorded.
+    if (guardedFolder(p)) return p;
+    try {
+        return statSync(p).isDirectory() ? p : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * Folders the user has worked in with Claude Code or Codex, newest first, from the stores' own records of where each
+ * session ran: a first project to offer someone who has none in Cavvy yet. Only the newest sessions' first lines are
+ * read, and the folders themselves are only checked for being there.
+ */
+export function listCliProjects(o: { claude?: string; codex?: string; max?: number; skip?: string[]; temp?: string[] } = {}): CliProject[] {
+    const claude = o.claude ?? claudeRoot();
+    const codex = o.codex ?? codexRoot();
+    // Not offered: the stores themselves, `skip` (Cavvy's own folder), and where temporary folders are made.
+    const own = [claude, codex, ...(o.skip ?? []), ...(o.temp ?? [tmpdir(), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"])].map((r) => resolve(r));
+    const found = new Map<string, { at: number; from: Set<CliSource> }>();
+    const add = (source: CliSource, cwd: string | undefined, at: number) => {
+        const path = cwd && projectFolder(cwd, own);
+        if (!path) return;
+        const had = found.get(path);
+        if (had) {
+            had.at = Math.max(had.at, at);
+            had.from.add(source);
+        } else found.set(path, { at, from: new Set([source]) });
+    };
+    // Claude Code: a folder of sessions per working directory; its newest session says which.
+    const projects = join(claude, "projects");
+    const dirs: { dir: string; mtimeMs: number }[] = [];
+    for (const name of entries(projects)) {
+        try {
+            const st = lstatSync(join(projects, name));
+            if (st.isDirectory()) dirs.push({ dir: join(projects, name), mtimeMs: st.mtimeMs });
+        } catch {
+            // Gone since it was listed.
+        }
+    }
+    dirs.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    let looked = 0;
+    for (const { dir } of dirs.slice(0, PROJECTS.claudeFolders)) {
+        if (looked >= PROJECTS.claudeFiles) break;
+        let newest: Candidate | undefined;
+        for (const name of entries(dir)) {
+            const m = /^(.+)\.jsonl$/.exec(name);
+            if (!m || !validCliId(m[1])) continue;
+            if (++looked > PROJECTS.claudeFiles) break;
+            const st = regularFile(join(dir, name));
+            if (st && st.size <= LIMITS.file && (!newest || st.mtimeMs > newest.mtimeMs)) newest = { file: join(dir, name), id: m[1]!, size: st.size, mtimeMs: st.mtimeMs };
+        }
+        if (newest) add("claude-code", probe(newest.file, newest.size, LIMITS).cwd, newest.mtimeMs);
+    }
+    // Codex: one log for every folder, newest days first.
+    for (const c of codexCandidates(codex, { ...LIMITS, scan: PROJECTS.codexFiles / 4 })) {
+        if (c.size <= LIMITS.file) add("codex", probe(c.file, c.size, LIMITS).cwd, c.mtimeMs);
+    }
+    return [...found]
+        .sort((a, b) => b[1].at - a[1].at)
+        .slice(0, o.max ?? PROJECTS.list)
+        .map(([path, v]) => ({ path, name: basename(path), at: Math.round(v.at), from: CLI_SOURCES.filter((src) => v.from.has(src)) }));
 }
 
 function claudeCandidates(root: string, cwd: string, real: string): Candidate[] {

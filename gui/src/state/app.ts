@@ -35,6 +35,8 @@ import { keyedTurn, placeBefore, restoredShown, transcriptPositions, type TurnKe
 
 // On a server, the window talks to the Cavvy there; this computer's own Cavvy says where that is (lib/machines.ts).
 export const serversUi = () => import("../components/Servers");
+/** Setting up (a model, a first project), in place of Home's card: fetched when it's first needed. */
+export const setupUi = () => import("../components/Setup");
 /** Why a window on a server isn't connected, in a few words, for the banner that says it's reconnecting. */
 export const [connNote, setConnNote] = createSignal<string>();
 export const rpc = new Rpc(machine ? async (stream?: boolean) => (await serversUi()).machineCredentials(stream) : credentials, windowKey);
@@ -620,6 +622,8 @@ export interface AppState {
     sessions: SessionSummary[];
     archived: SessionSummary[];
     sessionsLoaded: boolean;
+    /** The recent projects have been asked for and answered: with no folder then, there's none to start in. */
+    projectsLoaded: boolean;
     sessionsError: boolean;
     models: ProviderModels[];
     modelsLoading: boolean;
@@ -684,6 +688,7 @@ export const [app, setApp] = createStore<AppState>({
     sessions: [],
     archived: [],
     sessionsLoaded: false,
+    projectsLoaded: false,
     sessionsError: false,
     models: [],
     modelsLoading: false,
@@ -1801,9 +1806,10 @@ export async function refreshProjects() {
     const projects = await rpc.call("projects.recent", {});
     setApp("projects", reconcile(projects, { key: "path" }));
     if (!app.homeCwd) {
-        const start = app.hello?.startCwd;
-        setApp("homeCwd", start ?? projects[0]?.path);
+        const start = app.hello?.startCwd ?? projects[0]?.path ?? (await setupUi().then((m) => m.firstFolder()).catch(() => undefined));
+        setApp("homeCwd", start);
     }
+    setApp("projectsLoaded", true);
 }
 
 let watchingEditor = false;
@@ -2074,6 +2080,10 @@ function onEvent(ev: ServerEvent) {
             // In a window on a server, this computer's Cavvy says (lib/machines.ts): the server's has no app to update.
             if (!machine) setApp("update", reconcile(ev.info));
             return;
+        case "providers.signIn":
+            // A sign-in the setup screen started: its own code hears how it goes.
+            void setupUi().then((m) => m.onCliSignIn(ev));
+            return;
         case "models.changed":
             void refreshProviders().catch(() => undefined);
             // A provider removed resets the defaults that named it, and changes what Automatic picks.
@@ -2219,6 +2229,8 @@ export function start() {
                 ahead = undefined;
                 reportError(e);
             }
+            // The first run's screen is a picture: drawn too, or SHOW_WINDOW_MS is up.
+            if (!machine && !app.homeCwd) await setupUi().then((m) => m.drawn, () => undefined);
             // The first screen is drawn, with what it shows: the window comes up on it.
             showWindow();
         })();
