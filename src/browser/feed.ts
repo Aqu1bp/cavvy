@@ -44,9 +44,8 @@ export class FrameFeed<F> {
         const sent = v?.outstanding.get(frameId);
         if (!v || !sent) return;
         v.outstanding.delete(frameId);
-        const frame = v.waiting;
-        v.waiting = undefined;
-        if (frame !== undefined) this.deliver(v, frame);
+        // Fewer may be allowed at once than are on their way: it waits for those too.
+        if (v.waiting !== undefined && v.outstanding.size < (v.atOnce ?? this.atOnce)) this.deliver(v, v.waiting);
         return sent;
     }
 

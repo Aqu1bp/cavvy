@@ -414,6 +414,8 @@ var videoPassed = 0
 let videoPasses = 5
 var lastVideo = Date.distantPast
 var videoMade = (0, 0, 0, 0)
+/// Pictures in a row that couldn't be made.
+var videoFailed = 0
 
 func endVideo() {
     if let v = video { VTCompressionSessionInvalidate(v) }
@@ -429,9 +431,10 @@ func encoder(_ s: IOSurface) -> VTCompressionSession? {
     endVideo()
     let spec = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] as CFDictionary
     var made: VTCompressionSession?
-    guard VTCompressionSessionCreate(allocator: nil, width: Int32(w), height: Int32(h), codecType: kCMVideoCodecType_HEVC, encoderSpecification: spec, imageBufferAttributes: [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &made) == noErr, let v = made else {
-        // A Mac whose chip can't.
+    guard videoFailed < 3, VTCompressionSessionCreate(allocator: nil, width: Int32(w), height: Int32(h), codecType: kCMVideoCodecType_HEVC, encoderSpecification: spec, imageBufferAttributes: [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &made) == noErr, let v = made else {
+        // A Mac whose chip can't, or keeps failing at it.
         videoOn = false
+        videoFailed = 0
         emitJSON(["event": "novideo"])
         return nil
     }
@@ -461,12 +464,21 @@ func pumpVideo() {
         screenQueue.asyncAfter(deadline: .now() + (still ? min(wait, 1 / videoFps) : wait)) { videoBusy = false; pumpVideo() }
         return
     }
-    guard let s = surface(), let v = encoder(s), let pool = VTCompressionSessionGetPixelBufferPool(v) else { return }
+    guard let s = surface(), let v = encoder(s) else { return }
     noteSize(s)
+    // It breaks the chain: the next stands on its own.
+    func failed() {
+        videoFailed += 1
+        videoKey = true
+        videoBusy = true
+        endVideo()
+        screenQueue.asyncAfter(deadline: .now() + 0.5) { videoBusy = false; pumpVideo() }
+    }
+    guard let pool = VTCompressionSessionGetPixelBufferPool(v) else { return failed() }
     var screenBuffer: Unmanaged<CVPixelBuffer>?, scaled: CVPixelBuffer?
-    guard CVPixelBufferCreateWithIOSurface(nil, s, nil, &screenBuffer) == kCVReturnSuccess, let from = screenBuffer?.takeRetainedValue(), CVPixelBufferPoolCreatePixelBuffer(nil, pool, &scaled) == kCVReturnSuccess, let to = scaled else { return }
+    guard CVPixelBufferCreateWithIOSurface(nil, s, nil, &screenBuffer) == kCVReturnSuccess, let from = screenBuffer?.takeRetainedValue(), CVPixelBufferPoolCreatePixelBuffer(nil, pool, &scaled) == kCVReturnSuccess, let to = scaled else { return failed() }
     if videoScaler == nil { VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &videoScaler) }
-    guard let scaler = videoScaler, VTPixelTransferSessionTransferImage(scaler, from: from, to: to) == noErr else { return }
+    guard let scaler = videoScaler, VTPixelTransferSessionTransferImage(scaler, from: from, to: to) == noErr else { return failed() }
     videoPassed = still ? videoPassed + 1 : 0
     videoDirty = false
     videoBusy = true
@@ -481,10 +493,10 @@ func pumpVideo() {
     let done = { (d: Data?) in
         if let d { emit(UInt8(ascii: "V"), d) }
         screenQueue.async {
-            // One that couldn't be made breaks the chain: the next stands on its own.
-            if d == nil { videoWanted += 1; videoKey = true; endVideo() }
+            if d == nil { videoWanted += 1; return failed() }
+            videoFailed = 0
             videoBusy = false
-            if d != nil { pumpVideo() } else { screenQueue.asyncAfter(deadline: .now() + 0.5) { pumpVideo() } }
+            pumpVideo()
         }
     }
     let r = VTCompressionSessionEncodeFrame(v, imageBuffer: to, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), duration: .invalid, frameProperties: key ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil, infoFlagsOut: nil) { status, flags, sample in

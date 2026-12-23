@@ -49,3 +49,17 @@ test("two pictures on their way only where most of the time is the way there", (
     for (const f of [1, 2, 3]) feed.push(f);
     expect(got).toEqual([1, 2]);
 });
+
+test("fewer at once than are on their way: the next waits for those too", () => {
+    const got: { f: number; id: string }[] = [];
+    const feed = new FrameFeed<number>();
+    const key = {};
+    feed.add(key, (f, id) => got.push({ f, id }));
+    feed.allow(key, 2);
+    for (const f of [1, 2, 3]) feed.push(f);
+    feed.allow(key, 1);
+    feed.ack(key, got[0]!.id);
+    expect(got.map((g) => g.f)).toEqual([1, 2]);
+    feed.ack(key, got[1]!.id);
+    expect(got.map((g) => g.f)).toEqual([1, 2, 3]);
+});

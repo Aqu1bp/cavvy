@@ -421,6 +421,26 @@ for await (const line of console) {
         s.dispose();
     });
 
+    test("taps that come from a phone together are made one after another", async () => {
+        const s = session();
+        await s.command("boot");
+        await Promise.all([0.1, 0.2, 0.3].map((x) => s.input({ kind: "touch", phase: "tap", x, y: 0.5 })));
+        expect(sent("touch")).toEqual(["down", "up", "down", "up", "down", "up"]);
+        s.dispose();
+    });
+
+    test("a viewer gets the screen as video or as pictures, whichever it asked for last", async () => {
+        const s = session();
+        const key = {};
+        await s.watch(key, () => undefined, 1000);
+        expect([s.pictured, s.videoViewers.length]).toEqual([true, 0]);
+        await s.watch(key, () => undefined, 1000, () => undefined);
+        expect([s.pictured, s.videoViewers.length]).toEqual([false, 1]);
+        await s.watch(key, () => undefined, 1000);
+        expect([s.pictured, s.videoViewers.length]).toEqual([true, 0]);
+        s.dispose();
+    });
+
     /** What was sent, by kind: each `keys` batch's strokes, each touch's phase. */
     const sent = (op: string) =>
         readFileSync(OPS, "utf8")

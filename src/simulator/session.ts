@@ -478,6 +478,8 @@ export class SimulatorSession {
     private refsPid?: number;
     /** Text the person pasted being sent, and a moment for the app to take it. */
     private paneText?: Promise<void>;
+    /** Taps from a phone being made, the last of them. */
+    private tapping?: Promise<void>;
     /** Where the person's finger is down, and the keys they hold: let go when their window goes. */
     private finger?: { x: number; y: number };
     private keysHeld = new Set<number>();
@@ -591,7 +593,10 @@ export class SimulatorSession {
             // The same viewer, if it's one: what's known of its connection holds.
             const v = this.videos.get(key) ?? { send: video, pictures: send };
             this.videos.set(key, Object.assign(v, { send: video, pictures: send, side }));
+            this.feed.remove(key);
+            this.sides.delete(key);
         } else {
+            this.videos.delete(key);
             this.feed.add(key, send);
             if (side !== undefined) this.sides.set(key, side);
         }
@@ -678,13 +683,21 @@ export class SimulatorSession {
                 this.touched = true;
                 // A whole tap in one: two messages could be held up between them on the way, and be a long press.
                 if (input.phase === "tap") {
-                    await this.sending(helper, "touch", async () => {
+                    const tap = () => this.sending(helper, "touch", async () => {
                         await helper.call({ op: "touch", phase: "down", x: input.x, y: input.y });
                         await sleep(TAP_MS);
                         await helper.call({ op: "touch", phase: "up", x: input.x, y: input.y });
                     });
+                    // Some can come together, held up on the way: one finger, so one after another.
+                    const done = this.tapping ? this.tapping.then(tap) : tap();
+                    const over = done.then(() => undefined, () => undefined).then(() => {
+                        if (this.tapping === over) this.tapping = undefined;
+                    });
+                    this.tapping = over;
+                    await done;
                     break;
                 }
+                if (this.tapping) await this.tapping;
                 this.finger = input.phase === "up" ? undefined : { x: input.x, y: input.y };
                 // A move goes unanswered so the next follows at once; a touch going down or up is waited for, in order.
                 if (input.phase === "move") helper.send({ op: "touch", phase: "move", x: input.x, y: input.y });
