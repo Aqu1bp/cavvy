@@ -123,7 +123,7 @@ export function Trouble(p: { place: Place; error: Failure; retry: () => void; sm
             <p class="gh-trouble-title">{p.error.text}</p>
             <div class="gh-trouble-do">
                 <Show when={code() === "sign_in"}>
-                    <Show when={canSignIn(p.place)} fallback={<span class="gh-dim">Run <code>gh auth login</code> in a terminal.</span>}>
+                    <Show when={canSignIn(p.place)} fallback={<span class="gh-dim">Run <code>gh auth login</code> in a terminal{p.place.at.there ? ` on ${p.place.at.there.on}` : ""}.</span>}>
                         <button class="btn btn-sm btn-primary" onClick={() => void signIn(p.place, p.retry)}>Sign in to GitHub</button>
                     </Show>
                 </Show>
