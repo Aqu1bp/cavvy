@@ -18,7 +18,7 @@ import { attach, attachedText, boxFor, complete, detach, forgetCommands, history
 import { sendToSeveral } from "./compare";
 import { fetched, setOpen } from "./folds";
 import { bulkPlan } from "../../../gui/src/lib/rail-select";
-import { addMachine, askAgain, forgets, heard, machineList, machineOfKey, onWake, removeMachine, renameMachine } from "./hub";
+import { addMachine, forgets, heard, machineList, machineOfKey, onWake, removeMachine, renameMachine } from "./hub";
 import { copyText, openExternal } from "./platform";
 import { ask } from "./shims";
 import { dismiss, editSuggestion, openIt, restore, startIt } from "./suggest";
@@ -63,7 +63,8 @@ act({
     "machine.remove": (p) => removeMachine(p.key, true),
     "machine.rename": (p) => renameMachine(p.key, p.text ?? p.name),
     look: () => heard(12_000),
-    "machine.ask": (p) => askAgain(machineOfKey(p.key)!),
+    /** Pulled down on: each machine tried again now. One that's away is told so by the list, not waited for. */
+    refresh: () => heard(4000),
 
     // ---- sessions
     activate: (p) => (homing++, setGoing(undefined), renew(machineOf(p.id)), activate(p.id)),

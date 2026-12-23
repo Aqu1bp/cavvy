@@ -157,13 +157,16 @@ private final class PathWatch: PathChangeCallback, @unchecked Sendable {
     func onChange(paths: [PathSnapshot]) async { if let p = paths.first(where: \.isSelected) { say(p.isRelay ? "relay" : "direct") } }
 }
 
+/// `f`'s answer, or that there was none after `s` seconds. Not a task group: that waits for `f` to stop, and iroh's calls
+/// don't when they're cancelled, so one to a machine that's gone would be waited for all the same.
 func within<T: Sendable>(_ s: Double, _ f: @escaping @Sendable () async throws -> T) async throws -> T {
-    try await withThrowingTaskGroup(of: T.self) { g in
-        g.addTask { try await f() }
-        g.addTask { try await Task.sleep(for: .seconds(s)); throw LinkError(message: "No answer in time.", code: "away") }
-        defer { g.cancelAll() }
-        return try await g.next()!
-    }
+    let work = Task { try await f() }, once = Once()
+    return try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { (k: CheckedContinuation<T, Error>) in
+            let clock = Task { try await Task.sleep(for: .seconds(s)); once.run { work.cancel(); k.resume(throwing: LinkError(message: "No answer in time.", code: "away")) } }
+            Task { let r = await work.result; once.run { clock.cancel(); k.resume(with: r) } }
+        }
+    } onCancel: { work.cancel() }
 }
 
 /// A port on this phone's loopback. Each connection to it is a stream, opened by `stream` and answered with a line first.

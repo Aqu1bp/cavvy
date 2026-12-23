@@ -23,16 +23,20 @@ struct Home: View {
         // Each its own: a list that gains its bars while it's covered keeps the room it had without them.
         if store.machines.isEmpty { ScrollView { if v.exists { Pairing() } }.scrollBounceBehavior(.basedOnSize) } else {
         List {
-            // Their rows are as they were left: said once, not on each.
-            if let away { Text(away).font(.ui(14)).foregroundStyle(p.fg3).padding(.horizontal, 18).padding(.top, 10).padding(.bottom, 4).frame(maxWidth: .infinity, alignment: .leading).plainRow() }
             ForEach(l, id: \.id.str) { row($0, one) }
             if l.isEmpty { Text(v.loaded.bool ? sift.none : "Connecting").font(.ui(16)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).padding(.top, 180).plainRow() }
             if sift == .all { more("Snoozed", mine(v.snoozed), one); more("Settled", mine(v.settled), one) }
         }
         .listStyle(.plain).scrollContentBackground(.hidden).scrollEdgeEffectStyle(.soft, for: .all).environment(\.defaultMinListRowHeight, 0)
         .animation(.smooth(duration: 0.45), value: l.map { $0.id.str + $0.status.str })
-        .safeAreaBar(edge: .top) { FilterPills(on: $sift, rows: all) }
-        .refreshable { for m in store.machines { await store.run("machine.ask", ["key": m["key"].str]) } }
+        .safeAreaBar(edge: .top) {
+            VStack(alignment: .leading, spacing: 0) {
+                FilterPills(on: $sift, rows: all)
+                // Their rows are as they were left: said once, not on each. In the bar: a list keeps its place as a row comes in over its first, out of sight.
+                if let away { Text(away).font(.ui(14)).foregroundStyle(p.fg3).lineLimit(1).padding(.horizontal, 18).padding(.vertical, 6).transition(.opacity) }
+            }.animation(.smooth, value: away)
+        }
+        .refreshable { await store.run("refresh") }
         .safeAreaBar(edge: .bottom) {
             VStack(spacing: 10) { ToastView(); if let picked { several(picked) } else { start } }.padding(.horizontal, 16).padding(.bottom, 4).background { Fade() }
         }
