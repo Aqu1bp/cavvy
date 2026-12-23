@@ -18,10 +18,10 @@ function where(session: string, blocks: readonly Block[]): Where | undefined {
 }
 
 /** A turn long past comes with what its steps show left out: asked for. Whether it's still waited for. */
-function whole(session: string, folded: () => string | undefined): () => boolean {
+function whole(session: string, folded: () => string | undefined): { loading: () => boolean; failed: () => boolean } {
     const [failed, setFailed] = createSignal(false);
     createEffect(on(folded, (id) => id && void loadTurn(handleFor(session), id).then(() => setFailed(untrack(folded) === id))));
-    return () => Boolean(folded()) && !failed();
+    return { loading: () => Boolean(folded()) && !failed(), failed: () => Boolean(folded()) && failed() };
 }
 
 view<{ session: string; ids: string[] }>("step", ({ session, ids }) => {
@@ -33,7 +33,7 @@ view<{ session: string; ids: string[] }>("step", ({ session, ids }) => {
         return list ? ids.flatMap((id) => list.find((b) => b.id === id) ?? []) : had;
     }, []);
     const folded = createMemo(() => handleFor(session)?.view.turns.find((t) => t.folded && t.blocks.some((b) => b.id === ids[0]))?.id);
-    const loading = whole(session, folded);
+    const { loading } = whole(session, folded);
     return () => {
         const [first, ...also] = blocks();
         const w = where(session, blocks());
@@ -51,7 +51,7 @@ view<{ session: string; turn?: string; agent?: string; run?: string }>("worked",
         const t = turn();
         return (agent ? v?.agents.find((a) => a.id === agent)?.blocks : t?.blocks) ?? had;
     }, []);
-    const loading = whole(session, () => (turn()?.folded ? id : undefined));
+    const { loading, failed } = whole(session, () => (turn()?.folded ? id : undefined));
     const segs = createMemo(() => {
         const t = turn();
         return workSegments(agent || !t ? groupBlocks(blocks()) : turnItems(t, t.id === handleFor(session)?.view.turns.at(-1)?.id));
@@ -71,6 +71,6 @@ view<{ session: string; turn?: string; agent?: string; run?: string }>("worked",
         const t = turn();
         if (!t) return null;
         const end = all.findLastIndex((s) => s.kind === "work") + 1;
-        return { title: workedLabel(t.startedAt, t.endedAt) ?? "Work log", loading: loading() || undefined, rows: all.slice(0, end).flatMap((s) => (s.kind === "work" ? workRows(w, s.items) : s.interim ? itemRows(w, s.item) : [])) };
+        return { title: workedLabel(t.startedAt, t.endedAt) ?? "Work log", loading: loading() || undefined, failed: failed() ? "Couldn't load all of it." : undefined, rows: all.slice(0, end).flatMap((s) => (s.kind === "work" ? workRows(w, s.items) : s.interim ? itemRows(w, s.item) : [])) };
     };
 });

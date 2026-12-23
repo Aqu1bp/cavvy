@@ -65,6 +65,7 @@ private struct SelectText: UIViewRepresentable {
 
 private struct GoalView: View {
     var id: String
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.p) private var p
     var body: some View {
         Watch(name: "goal", params: ["id": id]) { v in
@@ -72,7 +73,7 @@ private struct GoalView: View {
                 Text(v.text.str).font(.ui(18, .medium)).lineSpacing(4).foregroundStyle(p.fg).textSelection(.enabled)
                 Text(v.line.str).font(.ui(15)).foregroundStyle(p.fg3)
                 ForEach(v.details.strings, id: \.self) { Text($0).font(.ui(15)).lineSpacing(3).foregroundStyle(p.fg2) }
-                HStack(spacing: 8) { if v.pausable.bool { Button(v.state.str == "paused" ? "Resume" : "Pause") { Store.shared.act("goal", ["id": id, "do": v.state.str == "paused" ? "resume" : "pause"]) }.buttonStyle(Press(kind: .quiet, height: 46)) }; Button("Clear") { Store.shared.act("goal", ["id": id, "do": "clear"]) }.buttonStyle(Press(kind: .danger, height: 46)) }
+                HStack(spacing: 8) { if v.pausable.bool { Button(v.state.str == "paused" ? "Resume" : "Pause") { Store.shared.act("goal", ["id": id, "do": v.state.str == "paused" ? "resume" : "pause"]) }.buttonStyle(Press(kind: .quiet, height: 46)) }; Button("Clear") { Store.shared.act("goal", ["id": id, "do": "clear"]); dismiss() }.buttonStyle(Press(kind: .danger, height: 46)) }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(24) }.background(p.card.ignoresSafeArea()).navigationTitle("Goal")
         }
     }
@@ -93,7 +94,7 @@ private struct SchedulesView: View {
                     } label: { Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold)).foregroundStyle(p.fg3).frame(width: 44, height: 44) }.accessibilityLabel("Actions")
                 }.padding(.vertical, 10)
                 Rectangle().fill(p.line).frame(height: 1)
-            } }.padding(.horizontal, 24).padding(.top, 8) }.background(p.card.ignoresSafeArea()).navigationTitle("Scheduled")
+            } }.padding(.horizontal, 24).padding(.top, 8) }.overlay { if v.rows.exists, v.rows.list.isEmpty { Text("Nothing scheduled").font(.ui(16)).foregroundStyle(p.fg3) } }.background(p.card.ignoresSafeArea()).navigationTitle("Scheduled")
         }
     }
     private func act(_ s: J, _ d: String) { Store.shared.act("schedule", ["id": id, "schedule": s.id.str, "do": d]) }

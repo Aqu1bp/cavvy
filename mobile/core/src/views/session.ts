@@ -18,7 +18,7 @@ import { signInCardFor, signInPressed } from "../../../../gui/src/lib/card-keys"
 import { contextView } from "../../../../gui/src/lib/context";
 import { effortLevels, effortOf, takesEffort } from "../../../../gui/src/lib/effort";
 import { duration, plural } from "../../../../gui/src/lib/format";
-import { heldTurns, liveLine, specialActivity, workSegments } from "../../../../gui/src/lib/live-line";
+import { heldTurns, liveLine, type LiveLineState, specialActivity, workSegments } from "../../../../gui/src/lib/live-line";
 import { listedSchedules } from "../../../../gui/src/lib/notices";
 import { stepsLine } from "../../../../gui/src/lib/plan-chat";
 import { queueRow } from "../../../../gui/src/lib/queue";
@@ -34,7 +34,7 @@ import { act } from "../act";
 import { boxView } from "../composer";
 import { short } from "../paths";
 import { pace } from "../pace";
-import { diffOf, itemRows, runRows, todos, words, type Row, type Where } from "../rows";
+import { diffOf, itemRows, liveStep, runRows, todos, words, type Row, type Where } from "../rows";
 import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
 import { view } from "../view";
 import { awayLine, nameOn, reachable, sessionRow } from "./sessions";
@@ -213,10 +213,12 @@ view<{ id: string; agent: string }>("agent", (p) => {
         const rows: Row[] = [];
         for (const s of workSegments(groupBlocks(a.blocks ?? []))) rows.push(...(s.kind === "work" ? runRows(w, s.items) : itemRows(w, s.item)));
         const report = live ? undefined : a.report?.trim();
+        const ended = a.blocks?.at(-1);
         // What it handed back, unless that's the words it ended on.
-        if (report && !a.blocks?.some((b) => b.t === "text" && b.text.trim() === report)) rows.push({ k: "text", id: "report", md: words(w, report) });
+        if (report && !(ended?.t === "text" && ended.id !== a.turnAfter && ended.text.trim() === report)) rows.push({ k: "text", id: "report", md: words(w, report) });
         const now = a.status === "waiting" ? { key: "wait", kind: "wait", label: "Waiting for you" } : live ? liveLine({ blocks: a.blocks ?? [], activity: undefined, interactions: [], showThinking: prefs.showThinking, cwd: h.view.state.cwd, home: homeIn(h.view.state.cwd) }) : undefined;
-        if (now) rows.push({ k: "live", id: "live", ...now, steps: undefined, opens: undefined });
+        const thought = ended?.t === "thinking" && ended.durationMs === undefined ? ended.id : undefined;
+        if (now) rows.push({ k: "live", id: "live", ...now, steps: undefined, opens: undefined, step: "toolId" in now || now.kind === "think" ? liveStep(now as LiveLineState, a.blocks ?? [], thought) : undefined });
         const took = duration(Math.max(0, (a.endedAt ?? a.startedAt) - a.startedAt));
         return { name: a.description?.trim() || "Sub-agent", status: a.status, provider: agentProvider(a, h.view.state.model?.provider, h.view.agents), model: a.model && shortModelRef(a.model), prompt: a.prompt, since: live ? a.startedAt : undefined, time: live ? undefined : a.status === "failed" ? `Failed after ${took}` : a.status === "stopped" ? `Stopped after ${took}` : took, rows, stops: (live && a.taskId) || undefined };
     };

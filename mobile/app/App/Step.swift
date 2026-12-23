@@ -7,6 +7,7 @@ struct WorkedView: View {
     var body: some View {
         Watch(name: "worked", params: ["session": session].merging(at.v as? [String: Any] ?? [:]) { a, _ in a }) { v in
             ScrollView {
+                if let f = v.failed.string { Text(f).font(.ui(14)).foregroundStyle(p.fg3).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 6) }
                 RowList(session: session, turn: at.turn.str, agent: at.agent.str, rows: v.rows.list, still: true).padding(.horizontal, 20).padding(.top, 6).padding(.bottom, 28)
             }
             .overlay { if v.loading.bool { Late { Waiting() } } }

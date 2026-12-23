@@ -155,15 +155,15 @@ page<{ key: string }>("conversation", ({ key }) => {
         const link = await linkFor(key);
         return link.call("computer.access", { look: (await link.call("settings.get", {})).computerUse === true });
     });
-    // Allowed on the Mac, whenever that is: looked for while the page is open, for a few minutes.
+    // Allowed on the Mac, whenever that is: looked for while the page is open.
     const missing = () => Boolean(s.get()?.computerUse && (access.get()?.control === false || access.get()?.screen === false));
     let open = true, watching = false;
     onCleanup(() => (open = false));
     const watch = async () => {
         if (watching) return;
         watching = true;
-        for (let i = 0; i < 100 && open && missing(); i++) {
-            await new Promise((r) => setTimeout(r, 2000));
+        for (let i = 0; open && missing(); i++) {
+            await new Promise((r) => setTimeout(r, i < 30 ? 2000 : 10_000));
             if (open) await access.again();
         }
         watching = false;

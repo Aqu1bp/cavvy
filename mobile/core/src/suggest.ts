@@ -5,6 +5,7 @@ import { createStore } from "solid-js/store";
 import type { EffortLevel, SuggestionStarted, SuggestionState } from "@shared/protocol";
 import { app, connOn, handleFor, machineOf } from "../../../gui/src/state/app";
 import { awayKey, chooseEffort, chooseModel, defaultsOf, loadMachine, modelsKnownOn, modelsOf, openStarted, setSuggestion, START_LIMITS, startedOn, startSuggestion, visible, whyLine, windowCalls } from "../../../gui/src/state/suggestions";
+import { modelName } from "../../../gui/src/components/ModelPicker";
 import { effortOf } from "../../../gui/src/lib/effort";
 import { machineOfKey } from "./hub";
 import type { Row } from "./rows";
@@ -106,7 +107,7 @@ export function suggestionRow(session: string, s: SuggestionState): Row {
     return {
         k: "suggest", id, state: "pending", title: p.title, prompt: p.prompt, why: why && visible(why), starting: starting || undefined, blocked, retry: c?.problem?.retry || undefined,
         message: c?.problem?.message || (c?.changed ? undefined : s.failed) || undefined,
-        model: p.model?.name ?? p.ref?.split(":").slice(1).join(":"), ref: p.ref, provider: p.ref?.split(":")[0], effort: p.effort, effortName: effortOf(p.effort)?.label, on: p.on, box: boxOf(p.on), cwd: p.cwd, folder: p.cwd?.split("/").filter(Boolean).at(-1), worktree: p.worktree,
+        model: p.model ? modelName(p.model) : p.ref?.split(":").slice(1).join(":"), ref: p.ref, provider: p.ref?.split(":")[0], effort: p.effort, effortName: effortOf(p.effort)?.label, on: p.on, box: boxOf(p.on), cwd: p.cwd, folder: p.cwd?.split("/").filter(Boolean).at(-1), worktree: p.worktree,
         titleMax: START_LIMITS.title,
     };
 }

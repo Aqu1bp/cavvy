@@ -11,7 +11,7 @@ import { backgroundOf } from "../../../gui/src/lib/background";
 import { cardOf, SUGGEST_TOOLS } from "../../../gui/src/lib/cards";
 import { commandLabel, commandMeta, exitCode, outputLines, passTally, taskOf } from "../../../gui/src/lib/command-row";
 import { duration, plural, promptTime, stripAnsi } from "../../../gui/src/lib/format";
-import { linePath, lineTone } from "../../../gui/src/lib/live-line";
+import { linePath, lineTone, type LiveLineState } from "../../../gui/src/lib/live-line";
 import { COMPACTED_LABEL, errorParts, hasCompactSummary, isLatestLimitCard, noticeKind, plainOf, quietBlocks, quietWake, shownBlocks, untilLabel, waitingResume, warnParts } from "../../../gui/src/lib/notices";
 import { planBody, planCalls, planState, planTitle, linkOwner } from "../../../gui/src/lib/plan-chat";
 import { summarize } from "../../../gui/src/lib/run-summary";
@@ -207,6 +207,13 @@ function thoughtRow(w: Where, b: ThinkingBlock, d = 1): Row[] {
 
 /** Whether what's folded opens where it is rather than in a panel: steps are shown unfolded, or it was folded here. */
 export const here = (session: string, key: string) => prefs.expandActivity || touched(session, key) || undefined;
+
+/** The step a live line is on, when there's something of it to see. */
+export function liveStep(l: LiveLineState, blocks: readonly Block[], thought: string | undefined): string | undefined {
+    if (l.kind === "think") return thought && blocks.at(-1)?.t === "thinking" && prefs.showThinking ? thought : undefined;
+    const b = l.kind === "tool" ? blocks.find((x) => x.id === l.toolId) : undefined;
+    return b?.t === "tool" && b.status === "running" && !b.agent && !b.name.startsWith("Task") ? b.id : undefined;
+}
 
 /** A turn's blocks as they're laid out, with what woke it. */
 export function turnItems(t: Turn, last: boolean): Item[] {
