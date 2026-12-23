@@ -58,7 +58,8 @@ struct Home: View {
     private func several(_ ids: Set<String>) -> some View {
         func go(_ what: String) { store.act("several", ["what": what, "ids": Array(ids)]); withAnimation(.smooth) { picked = nil } }
         func one(_ t: String, _ i: String, _ c: Color, _ f: @escaping () -> Void) -> some View { Button(action: f) { VStack(spacing: 4) { Image(systemName: i).font(.system(size: 17)); Text(t).font(.ui(12.5, .medium)) }.foregroundStyle(ids.isEmpty ? p.fg4 : c).frame(maxWidth: .infinity).frame(height: 54).contentShape(.rect) }.buttonStyle(.plain) }
-        return HStack(spacing: 0) { one("Settle", "checkmark.circle", p.fg) { go("settle") }; one("Archive", "archivebox", p.fg) { go("archive") }; one("Delete", "trash", p.danger) { go("delete") } }
+        let back = !ids.isEmpty && ids.isSubset(of: store.sessions.v.settled.list.map(\.id.str))
+        return HStack(spacing: 0) { one(back ? "Back in play" : "Settle", back ? "arrow.up" : "checkmark.circle", p.fg) { go("settle") }; one("Archive", "archivebox", p.fg) { go("archive") }; one("Delete", "trash", p.danger) { go("delete") } }
             .disabled(ids.isEmpty).padding(.horizontal, 10).glassEffect(.regular, in: .capsule)
     }
 

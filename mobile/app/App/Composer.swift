@@ -77,8 +77,8 @@ struct Composer: View {
 
     // MARK: Typing
 
-    /// What the box is for: the card on screen, or nothing in particular.
-    private func says(_ t: String) -> [String: Any] { at.merging(["text": t, "ask": box.answering.id.str]) { a, _ in a } }
+    /// What the box is for: the card on screen, or nothing in particular; and which draft it shows.
+    private func says(_ t: String) -> [String: Any] { at.merging(["text": t, "ask": box.answering.id.str, "draft": box.draft.str]) { a, _ in a } }
     /// SwiftUI drops a change that comes in the same frame as another: the draft catches up.
     private func caughtUp() { if text != heard { heard = text; store.tell("typed", says(text)) } }
     private func changed(_ was: String, _ now: String) {
@@ -86,7 +86,7 @@ struct Composer: View {
         if now == given { given = nil; return look() }
         given = nil
         // A paste long enough to be a file is one, if the core says so.
-        if now.count - was.count > 1000 {
+        if now.count - was.count > 1000 || (now.count - was.count > 80 && now.count { $0.isNewline } - was.count { $0.isNewline } > 79) {
             let (head, tail) = around(was, now), u = now.utf16
             let added = String(now[u.index(u.startIndex, offsetBy: head)..<u.index(u.endIndex, offsetBy: -tail)])
             Task {
@@ -190,9 +190,10 @@ struct Composer: View {
         let t = text
         Task {
             let r = await store.run("submit", says(t).merging(["opposite": opposite]) { a, _ in a })
-            if r.how.str != "kept" { sent?() }
-            if r.home.bool { store.home() } else if let made = r.id.string, id == nil { store.show(made) }
+            // Gone elsewhere while it was being made: it's in the list.
+            if r.home.bool { store.home() } else if let made = r.id.string, id == nil, store.nav.path.last == .new { store.show(made) }
         }
+        sent?()
         if id != nil { typing = false }
     }
     @ViewBuilder private var send: some View {

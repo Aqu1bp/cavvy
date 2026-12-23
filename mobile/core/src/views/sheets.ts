@@ -1,13 +1,18 @@
 // What the window asks over whatever's on screen: its dialogs, each a page here, and its toasts. The window's own code
 // opens them by setting a signal; this says which are up, so whatever asks on a Mac asks on the phone.
 
-import { app, homeOn, machineOf, setTrustRequest, toasts, trustRequest } from "../../../../gui/src/state/app";
+import { createEffect, createRoot, createSignal, on } from "solid-js";
+import { app, backgroundAsked, homeOn, machineOf, setTrustRequest, toasts, trustRequest } from "../../../../gui/src/state/app";
 import { archiveRequest, askSideChat, setAskSideChat, commitRequest, contextCardOpen, folderPickerOpen, gitDialog, mcpOpen, modelPickerOpen, modePickerOpen, planDialog, rewindOpen, setArchiveRequest, setCommitRequest, setContextCardOpen, setFolderPickerOpen, setGitDialog, setMcpOpen, setModelPickerOpen, setModePickerOpen, setPlanDialog, setRewindOpen, setSettingsTab, settingsTab } from "../../../../gui/src/state/ui";
 import { act } from "../act";
 import { machineList } from "../hub";
 import { closeRun, runOpen } from "../compare";
 import { view } from "../view";
 import { setTerminalUp, terminalUp } from "./terminal";
+
+/** The session whose background work was asked for (/tasks). */
+const [workOf, setWorkOf] = createSignal<string>();
+createRoot(() => createEffect(on(backgroundAsked, () => void setWorkOf(app.activeId), { defer: true })));
 
 /** Each: whether it's up, with what, and how it's put away. In the order they'd cover each other. */
 const ASKS: Record<string, { up: () => Record<string, unknown> | undefined; away: () => void }> = {
@@ -24,6 +29,7 @@ const ASKS: Record<string, { up: () => Record<string, unknown> | undefined; away
     modes: { up: () => (modePickerOpen() ? { id: app.activeId } : undefined), away: () => void setModePickerOpen(false) },
     context: { up: () => (contextCardOpen() && app.activeId ? { id: app.activeId } : undefined), away: () => void setContextCardOpen(false) },
     aside: { up: () => { const id = askSideChat(); return id ? { id } : undefined; }, away: () => void setAskSideChat(undefined) },
+    work: { up: () => (workOf() ? { id: workOf() } : undefined), away: () => void setWorkOf(undefined) },
     terminal: { up: () => terminalUp() && { ...terminalUp()! }, away: () => void setTerminalUp(undefined) },
     // /usage, /plugins and /theme each to their own page.
     settings: { up: () => settingsTab() && ({ usage: { page: "usage" }, plugins: { page: "plugins", key: (app.activeId ? machineOf(app.activeId) : homeOn()) ?? machineList()[0]?.key }, appearance: { page: "appearance" } } as Record<string, Record<string, unknown>>)[settingsTab()!] || (settingsTab() ? {} : undefined), away: () => void setSettingsTab(undefined) },

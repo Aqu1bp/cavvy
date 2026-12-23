@@ -4,6 +4,7 @@
 import { createSignal, onCleanup } from "solid-js";
 import type { AddResult, ServerProblem, ServerSummary, UnknownHost, UpdateResult } from "@shared/protocol";
 import { checkLines } from "../../../../gui/src/lib/server-check";
+import { saySync } from "../../../../gui/src/state/servers";
 import { linkFor, reportError, toast } from "../../../../gui/src/state/app";
 import { act } from "../act";
 import { askAgain, machineOfKey } from "../hub";
@@ -44,8 +45,7 @@ page<{ key: string }>("servers", ({ key }) => {
         "servers.sync": (p) =>
             call(async (l) => {
                 await l.call("servers.setSync", { name: p.name, on: p.on });
-                const r = p.on ? (await l.call("servers.sync", { name: p.name })).results[0] : undefined;
-                if (r && !r.ok) toast(r.error ?? "Couldn't sync it", "error");
+                saySync(p.name, p.on, (await l.call("servers.sync", { name: p.name })).results[0]);
             }),
         "servers.update": (p) => update(p.name),
         "servers.remove": (p) =>

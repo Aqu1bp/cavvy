@@ -2,11 +2,12 @@
 // sheet. The window offers it on its own machine alone; every machine here is another one, so it's asked of that one.
 
 import type { Rpc } from "../../../gui/src/lib/rpc";
-import { toWire } from "../../../gui/src/lib/attachments";
+import { blockedBy, toWire } from "../../../gui/src/lib/attachments";
 import { basename } from "../../../gui/src/lib/format";
 import { modelName, runModelName } from "../../../gui/src/lib/model-name";
 import { createRunSheet } from "../../../gui/src/lib/run-sheet";
-import { activate, app, homeShownMode, homeSettings, linkedMachine, refreshSessions, rpcFor } from "../../../gui/src/state/app";
+import { createEffect, createRoot, createSignal, on } from "solid-js";
+import { activate, app, homeShownMode, homeSettings, linkedMachine, modelsFor, refreshSessions, rpcFor, toast } from "../../../gui/src/state/app";
 import { comparePicks, setComparePicks } from "../../../gui/src/state/ui";
 import { act } from "./act";
 import { boxFor } from "./composer";
@@ -18,13 +19,21 @@ const run = createRunSheet({
     trust: (folder, trust) => link!.call("projects.trust", { path: folder, trust }),
     refresh: () => void refreshSessions(),
 });
-export const runOpen = () => Boolean(run.sheet());
-export const closeRun = () => run.close();
+/** Put away while the models start: it's back once there's something to say or ask. */
+const [hidden, setHidden] = createSignal(false);
+createRoot(() => createEffect(on(() => run.sheet()?.phase.kind, () => void setHidden(false))));
+export const runOpen = () => Boolean(run.sheet()) && !hidden();
+export const closeRun = () => (run.sheet()?.phase.kind === "starting" ? void setHidden(true) : run.close());
 
 export async function sendToSeveral(text: string | undefined): Promise<{ how: "sent" | "kept" }> {
     const b = boxFor(undefined);
     if (text !== undefined) b.draft.setText(text);
+    // One is still starting: that's what's shown.
+    if (run.sheet()) return setHidden(false), { how: "kept" };
     const at = b.draft.capture();
+    const models = modelsFor(undefined).flatMap((g) => g.models).filter((m) => comparePicks()!.includes(m.ref));
+    const blocked = blockedBy(at.draft.attachments, models.every((m) => m.supportsPdf !== false), models.every((m) => m.supportsImages !== false));
+    if (blocked) return toast(blocked, "warn"), { how: "kept" };
     link = rpcFor(undefined);
     const ok = await run.startRun({ path: app.homeCwd!, models: comparePicks()!, text: at.draft.text, attachments: [...at.draft.attachments], mode: homeShownMode() ?? homeSettings().defaultMode ?? "acceptEdits" });
     if (ok) b.draft.clearSent(at, false), b.setRev((n) => n + 1), setComparePicks(undefined);

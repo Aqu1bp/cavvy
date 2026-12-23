@@ -75,12 +75,17 @@ private struct PromptImages: View {
     @Environment(\.p) private var p
     private var ask: [String: Any] { ["session": session, "pos": v.pos.v ?? 0, "key": v["key"].v ?? ""] }
     var body: some View {
+        // More than fit are a row that scrolls.
+        ViewThatFits(in: .horizontal) { pictures; ScrollView(.horizontal) { pictures }.scrollIndicators(.hidden).defaultScrollAnchor(.trailing) }
+            .task { if thumbs.isEmpty { thumbs = await Store.shared.run("promptThumbs", ask).strings.compactMap(dataImage) } }
+    }
+    private var pictures: some View {
         HStack(spacing: 8) { ForEach(0..<(v.n.int ?? 0), id: \.self) { i in
             ZStack { p.fill; if thumbs.indices.contains(i) { Image(uiImage: thumbs[i]).resizable().scaledToFill() } }
                 .frame(width: v.n.int == 1 ? 170 : 96, height: v.n.int == 1 ? 170 : 96).clipShape(.rect(cornerRadius: 18, style: .continuous))
                 .onTapGesture { Task { let l = await Store.shared.run("promptImages", ask).list.compactMap(picture); if !l.isEmpty { Viewer.show(l, at: min(i, l.count - 1)) } } }
                 .accessibilityLabel("Image \(i + 1)").accessibilityAddTraits(.isButton)
-        } }.task { if thumbs.isEmpty { thumbs = await Store.shared.run("promptThumbs", ask).strings.compactMap(dataImage) } }
+        } }
     }
 }
 /// A `data:` address, or plain base64.
@@ -104,6 +109,7 @@ struct ToolThumbs: View {
 struct RowView: View, Equatable {
     var session: String; var turn: String; var r: J
     @Environment(\.p) private var p
+    @Environment(\.aside) private var aside
     @Environment(\.nav) private var nav
     nonisolated static func == (a: RowView, b: RowView) -> Bool { a.r == b.r && a.session == b.session }
     private var store: Store { .shared }
@@ -141,8 +147,10 @@ struct RowView: View, Equatable {
     @ViewBuilder private var said: some View {
         if !turn.isEmpty { Button("Copy reply", systemImage: "square.on.square") { store.act("copyReply", ["session": session, "turn": turn]) } }
         Button("Select text", systemImage: "text.cursor") { store.sheet("select", ["text": plain(r.md)]) }
-        if !turn.isEmpty { Button("Fork from here", systemImage: "arrow.triangle.branch") { store.act("fork", ["id": session, "turn": turn]) } }
-        Button("Ask in a side chat", systemImage: "bubble.left.and.bubble.right") { nav.go(.aside(session)) }
+        if !aside {
+            if !turn.isEmpty { Button("Fork from here", systemImage: "arrow.triangle.branch") { store.act("fork", ["id": session, "turn": turn]) } }
+            Button("Ask in a side chat", systemImage: "bubble.left.and.bubble.right") { nav.go(.aside(session)) }
+        }
     }
 
     private func chevron(_ on: Bool, _ size: CGFloat = 10.5) -> some View { Image(systemName: "chevron.right").font(.system(size: size, weight: .semibold)).rotationEffect(.degrees(on ? 90 : 0)).foregroundStyle(p.fg4) }

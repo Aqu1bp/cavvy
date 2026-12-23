@@ -11,7 +11,7 @@ import { archive, archiveSessions, archiving, chooseProject, clearBackground, co
 import { activate, app, awayMachine, connOn, homeHere, machineOf, machineReady, dismissToast, fillGap, handleFor, homeKey, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, reportError, rpc, runToastChoice, setApp, setHomeDirect, toast } from "../../../gui/src/state/app";
 import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../gui/src/state/images";
 import { setPrefs } from "../../../gui/src/state/prefs";
-import { comparePicks, rewindTarget, setComparePicks, setReview, setRewindOpen, terminalActions } from "../../../gui/src/state/ui";
+import { comparePicks, rewindTarget, setComparePicks, setReview, setRewindOpen } from "../../../gui/src/state/ui";
 import { act } from "./act";
 import { attach, boxFor, complete, detach, forgetCommands, history, pasted, pastedBack, stash, submit, typed, unstash } from "./composer";
 import { sendToSeveral } from "./compare";
@@ -21,6 +21,7 @@ import { addMachine, askAgain, forgets, heard, machineList, machineOfKey, onWake
 import { copyText, openExternal } from "./platform";
 import { ask } from "./shims";
 import { dismiss, editSuggestion, openIt, restore, startIt } from "./suggest";
+import { signInAt } from "./views/terminal";
 import { replyOf, setReadingUp } from "./views/turn";
 export { call } from "./act";
 
@@ -156,16 +157,15 @@ act({
         if (a.action === "start" || a.action === "retry" || a.action === "pick") signInPressed.at = Date.now();
         return respond(p.id, p.it, { kind: "signin", ...a });
     },
-    signInTerminal(p) {
-        if (terminalActions.signIn?.(p.id, p.it)) return respond(p.id, p.it, { kind: "signin", action: "ran" });
-        toast("Couldn't open a terminal there.", "warn");
+    async signInTerminal(p) {
+        if (await signInAt(p.id, p.it)) return respond(p.id, p.it, { kind: "signin", action: "ran" });
     },
     askSignIn: (p) => rpc.call("session.signIn", { id: p.id, watchId: p.watch }),
     stopWatch: (p) => rpc.call("session.stopWatch", { id: p.id, watchId: p.watch }),
     resumeAfterLimit: (p) => rpc.call("session.resumeAfterLimit", { id: p.id }),
 
     // ---- the message box
-    typed: (p) => typed(p.id, p.text, p.ask),
+    typed: (p) => typed(p.id, p.text, p.ask, p.draft),
     submit: (p) => (comparePicks()?.length && !p.id ? sendToSeveral(p.text) : submit(p.id, p)),
     attach: (p) => attach(p.id, p as never),
     detach: (p) => detach(p.id, p.file),
@@ -219,9 +219,9 @@ act({
     // ---- a new session
     /** `keep`: the machine a new session was already asked for on (/new in one) stays. */
     async homeOn(p) {
+        const mine = ++homing;
         renew(p.keep && homeOn() !== undefined ? homeOn() : p.machine);
         if (machineOfKey(homeOn()) && app.homeCwd && (p.keep || homeOn() === p.machine)) return;
-        const mine = ++homing;
         const link = await linkFor(p.machine);
         const list = await link.call("projects.recent", {});
         if (mine !== homing) return;

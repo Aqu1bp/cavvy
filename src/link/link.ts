@@ -116,6 +116,12 @@ function within<T>(p: Promise<T>, ms: number): Promise<T> {
     return Promise.race([p, new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error("no answer in time")), ms)))]).finally(() => clearTimeout(timer));
 }
 
+/** A machine's name as its code carries it: a long one would make more squares than a code has. */
+function codeName(name: string): string {
+    let n = [...name];
+    while (encodeURIComponent(n.join("")).length > 150) n = n.slice(0, -1);
+    return n.join("");
+}
 const say = (s: BiStream, v: unknown) => s.send.writeAll(enc.encode(JSON.stringify(v) + "\n"));
 
 export class PhoneLink {
@@ -282,7 +288,7 @@ export class PhoneLink {
         (timer as { unref?: () => void }).unref?.();
         this.code = { secret, expiresAt, wrong: 0, timer };
         registerFreshSecret(secret, "pairing-code");
-        this.codeUrl = `cavvy://pair?${new URLSearchParams({ m: at.id, ...(at.relay ? { r: at.relay } : {}), c: secret, n: name })}`;
+        this.codeUrl = `cavvy://pair?${new URLSearchParams({ m: at.id, ...(at.relay ? { r: at.relay } : {}), c: secret, n: codeName(name) })}`;
         this.host.changed?.();
         return { url: this.codeUrl, expiresAt };
     }
@@ -411,10 +417,13 @@ export class PhoneLink {
         this.owning(() => {
             first?.();
             const phone = this.phones.find((p) => p.id === id);
-            if (phone) noteRemoved(phone);
-            this.keep(this.phones.filter((p) => p.id !== id));
+            try {
+                if (phone) noteRemoved(phone);
+            } finally {
+                this.keep(this.phones.filter((p) => p.id !== id));
+                this.cut(id);
+            }
         });
-        this.cut(id);
     }
 
     /** The user's computer `machine` is signed out of this server: the phones only it had let in go too. */

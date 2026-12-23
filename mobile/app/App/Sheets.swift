@@ -36,6 +36,7 @@ struct SheetScreen: View {
             case "find": FindSheet()
             case "terminal": stack(.large) { TerminalScreen(at: params) }
             case "aside": stack(.large) { AsideScreen(id: id ?? "") }
+            case "work": stack(.large) { WorkScreen(id: id ?? "") }
             default: stack(small.contains(a.page) ? .medium : .large) { PageView(name: a.page, params: params) }
             }
         }.presentationBackground(p.card).tint(p.fg).onAppear { nav.dismiss = { store.away(a) } }
@@ -260,9 +261,9 @@ struct FindSheet: View {
 struct PairScreen: View {
     @Environment(Store.self) private var store
     @Environment(\.p) private var p
-    @State private var state = Store.shared.scanned == nil ? Stage.look : .busy
+    @State private var state = Store.shared.scanned.map(Stage.asks) ?? .look
     @State private var typed = ""
-    enum Stage: Equatable { case look, busy, done(String), failed(String) }
+    enum Stage: Equatable { case look, asks(String), busy, done(String), failed(String) }
     private func close() { store.sheets.removeAll { $0.page == "pair" } }
     var body: some View {
         VStack(spacing: 0) {
@@ -271,6 +272,7 @@ struct PairScreen: View {
             ZStack {
                 switch state {
                 case .look: Scanner { go($0) }.clipShape(.rect(cornerRadius: 34, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 34, style: .continuous).strokeBorder(p.fg.opacity(0.14)) }
+                case .asks: Image(systemName: "laptopcomputer").font(.system(size: 60)).foregroundStyle(p.fg4)
                 case .busy: Dots(color: p.fg2, size: 8)
                 case .done: Image(systemName: "checkmark").font(.system(size: 54, weight: .semibold)).foregroundStyle(p.ok).transition(.scale(0.6).combined(with: .opacity))
                 case .failed: Image(systemName: "qrcode").font(.system(size: 60)).foregroundStyle(p.fg4)
@@ -279,6 +281,8 @@ struct PairScreen: View {
             VStack(spacing: 8) {
                 switch state {
                 case .look: Text("Scan your Mac's code").font(.ui(24, .semibold)).tracking(-0.4).foregroundStyle(p.fg); Text("On your Mac, open Cavvy's Settings and choose Phone.").font(.ui(16)).foregroundStyle(p.fg2)
+                // Any page or message can hold a link: only the user says whose machine it is.
+                case .asks(let u): Text("Connect to \(named(u))?").font(.ui(24, .semibold)).tracking(-0.4).foregroundStyle(p.fg); Text("Only if this link is from your own computer.").font(.ui(16)).foregroundStyle(p.fg2)
                 case .busy: Text("Connecting").font(.ui(24, .semibold)).foregroundStyle(p.fg)
                 case .done(let n): Text(n).font(.ui(24, .semibold)).foregroundStyle(p.fg); Text("Connected").font(.ui(16)).foregroundStyle(p.fg2)
                 case .failed(let m): Text(m).font(.ui(17)).foregroundStyle(p.fg)
@@ -286,10 +290,12 @@ struct PairScreen: View {
             }.multilineTextAlignment(.center).padding(.top, 30).padding(.horizontal, 32)
             Spacer(minLength: 0)
             if case .failed = state { Button("Scan again") { state = .look }.buttonStyle(Press(kind: .ink, height: 52)).padding(20) }
+            else if case .asks(let u) = state { Button("Connect") { go(u) }.buttonStyle(Press(kind: .ink, height: 52)).padding(20) }
             else if state == .look { TextField("Or paste its link", text: $typed).font(.ui(16)).tint(p.accent).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.go).onSubmit { go(typed) }.multilineTextAlignment(.center).padding(.horizontal, 18).frame(height: 48).background(p.fill, in: .capsule).padding(20) }
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(p.card.ignoresSafeArea()).animation(.smooth, value: state).sensoryFeedback(.success, trigger: state) { _, s in if case .done = s { true } else { false } }
-            .presentationDragIndicator(.hidden).onChange(of: store.scanned, initial: true) { _, u in if let u { store.scanned = nil; state = .look; go(u) } }
+            .presentationDragIndicator(.hidden).onChange(of: store.scanned, initial: true) { _, u in if let u { store.scanned = nil; if state != .busy { state = .asks(u) } } }
     }
+    private func named(_ u: String) -> String { URLComponents(string: u)?.queryItems?.first { $0.name == "n" }?.value.flatMap { $0.isEmpty ? nil : "“\($0.prefix(60))”" } ?? "this computer" }
     private func go(_ code: String) {
         guard state != .busy else { return }
         state = .busy

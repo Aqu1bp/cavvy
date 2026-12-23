@@ -309,22 +309,23 @@ const placeOf = (id?: string) => (id ? { on: app.sessions.find((s) => s.id === i
 
 /** What was asked to be shown in a terminal from elsewhere (a script, a sign-in): its tab, over whatever's on screen. */
 export const [terminalUp, setTerminalUp] = createSignal<{ on: string; cwd: string; tab: string }>();
-async function up(on: string | undefined, tab: Pick<Tab, "cwd"> & Partial<Tab>) {
-    if (on === undefined) return;
+async function up(on: string | undefined, tab: Pick<Tab, "cwd"> & Partial<Tab>): Promise<boolean> {
+    if (on === undefined) return false;
     const m = machineAt(on);
     // Its tabs are on their way: a moment, or it's said that it can't.
     for (let i = 0; i < 50 && !m.ready(); i++) await new Promise((r) => setTimeout(r, 100));
     const id = m.add(tab);
     if (id) batch(() => (setSettingsTab(undefined), setTerminalUp({ on, cwd: tab.cwd, tab: id })));
+    return id !== undefined;
 }
 const scriptTab = (s: { id: string; name: string }, setup?: SetupRun): Partial<Tab> => ({ script: { id: s.id, name: s.name, ...(setup ? { setup: { label: setup.label, command: setup.command } } : {}) }, ...(setup ? { ticket: setup.ticket } : {}) });
 terminalActions.runScript = (cwd, script, setup) => void up(placeOf(app.activeId).on, { cwd, ...scriptTab(script, setup) });
-terminalActions.signIn = (session, interaction) => {
+/** A sign-in card's command, in a terminal where its session is. False: none could be opened, which was said. */
+export async function signInAt(session: string, interaction: string): Promise<boolean> {
     const at = placeOf(session);
-    if (at.on === undefined || !at.cwd) return false;
-    void up(at.on, { cwd: at.cwd, signIn: { session, interaction } });
-    return true;
-};
+    if (at.on === undefined || !at.cwd) return toast("Couldn't open a terminal there.", "warn"), false;
+    return up(at.on, { cwd: at.cwd, signIn: { session, interaction } });
+}
 /** An account's sign-in, or a CLI's install, on machine `on`. */
 export const loginOn = (on: string, login: TerminalLogin) => void up(on, { cwd: machineHome(on), login });
 const homes = new Map<string, string>();

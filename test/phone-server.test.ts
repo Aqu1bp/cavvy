@@ -6,7 +6,7 @@ import { join } from "path";
 import { introduce, forget, owed, settle, type ServerAsk } from "../src/link/introduce";
 import { LINK_ALPN } from "../src/link/link";
 import { loadIroh, type BiStream } from "../src/link/native";
-import { saveServer } from "../src/servers/store";
+import { removeServer, saveServer } from "../src/servers/store";
 import { startServer, type RunningServer } from "../src/server/server";
 
 const enc = new TextEncoder();
@@ -179,7 +179,7 @@ test("a phone removed while its introduction waits for the servers isn't let in 
     reached();
     expect((await answer).machines).toEqual([]);
     expect(fra.asked.filter(([m]) => m === "phones.allow")).toEqual([]);
-    expect(JSON.parse(readFileSync(join(home, "server", "link", "removals.json"), "utf-8"))).toEqual({ fra: { [id]: expect.any(String) } });
+    expect(JSON.parse(readFileSync(join(home, "server", "link", "removals.json"), "utf-8"))).toEqual({ "me@example.com": { [id]: expect.any(String) } });
 });
 
 test("a removal that couldn't be made here isn't told to the servers", async () => {
@@ -222,6 +222,28 @@ test("a server put back to a Cavvy from before phones still hears of a removal o
     expect(owed("fra")).toBe(false);
 });
 
+test("a removal waits for the server it's for, not another given its name since", async () => {
+    saveServer({ name: "box", destination: "me@old.example.com" } as never);
+    const s = await server();
+    const { id } = await connected(s);
+    let up = new Map<string, ServerAsk>();
+    (s.engine as any).servers = async () => ({ watchAll() {}, connectedServers: () => up });
+    (s.engine as any).serverLinks = { connectedServers: () => up, stopAll: async () => {}, stopWatching() {} };
+    await (s.engine as any).removePhone(id);
+    removeServer("box");
+    saveServer({ name: "box", destination: "me@new.example.com" } as never);
+    const other = fake(() => null);
+    up = new Map([["box", other]]);
+    await (s.engine as any).phonesSettle("box");
+    expect(other.asked).toEqual([]);
+    removeServer("box");
+    saveServer({ name: "again", destination: "me@old.example.com" } as never);
+    const first = fake(() => null);
+    up = new Map([["again", first]]);
+    await (s.engine as any).phonesSettle("again");
+    expect(first.asked).toEqual([["phones.remove", { id }]]);
+});
+
 test("a code goes with the window that showed it, not with another", async () => {
     const s = await server();
     const { ws } = await socket(s, s.token, {});
@@ -230,6 +252,11 @@ test("a code goes with the window that showed it, not with another", async () =>
     other!.close();
     await Bun.sleep(50);
     expect(s.engine.phones!.state().code).toBeDefined();
+    // Another window's Phone page is left: this one's code stays.
+    const { ws: third } = await socket(s, s.token, {});
+    await call(third!, "phones.hideCode", {});
+    expect(s.engine.phones!.state().code).toBeDefined();
+    third!.close();
     ws!.close();
     for (let i = 0; i < 100 && s.engine.phones!.state().code; i++) await Bun.sleep(10);
     expect(s.engine.phones!.state().code).toBeUndefined();

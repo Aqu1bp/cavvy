@@ -119,8 +119,10 @@ function readRemoved(): Map<string, Record<string, number>> {
     try {
         const v = JSON.parse(readFileSync(removedFile(), "utf-8")) as Record<string, unknown>;
         return new Map(Object.entries(v).flatMap(([id, by]) => (PHONE_ID.test(id) && stamps(by) ? [[id, stamps(by)!] as const] : [])));
-    } catch {
-        return new Map();
+    } catch (e) {
+        // One that can't be read isn't taken for none: who's in it would be let in again.
+        if (!existsSync(removedFile())) return new Map();
+        throw new Error(`${removedFile()} can't be read: ${(e as Error).message}`);
     }
 }
 export const wasRemoved = (id: string, machine: string, pairedAt: number) => readRemoved().get(id)?.[machine] === pairedAt;

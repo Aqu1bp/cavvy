@@ -10,6 +10,8 @@ struct CavvyActivity: ActivityAttributes {
         /// The request that can be answered from here, by its id; empty when it has to be seen in the app.
         var ask: String
         var done: Bool
+        /// How it stands once it isn't working: "" (it ended well), "failed", or "away" (its machine can't be heard).
+        var how: String
         var since: Date
         var others: Int
     }

@@ -5,6 +5,7 @@ import { join } from "path";
 import { loadIroh, type BiStream, type Connection, type Endpoint } from "../src/link/native";
 import { LINK_ALPN, PAIR_ALPN, PhoneLink, type LinkHost } from "../src/link/link";
 import { MAX_PHONES, readPhones, writePhones } from "../src/link/store";
+import { qrCode } from "../gui/src/lib/qr";
 import { redactionVersion } from "../src/util/redact";
 
 const enc = new TextEncoder();
@@ -205,6 +206,24 @@ test("a phone removed on a server isn't let in again by the pairing it had, only
     expect(readPhones()).toEqual([]);
     await link.allow({ id: ID(1), name: "x" }, { machine: LAPTOP, pairedAt: 6 });
     expect(readPhones().map((p) => p.id)).toEqual([ID(1)]);
+});
+
+test("with its removals unreadable, a server lets nobody in that a computer brings, and a removal still holds", async () => {
+    const { link } = machine();
+    await link.allow({ id: ID(1), name: "x" }, { machine: LAPTOP, pairedAt: 5 });
+    await link.allow({ id: ID(2), name: "y" }, { machine: LAPTOP, pairedAt: 5 });
+    link.remove(ID(1));
+    writeFileSync(join(home, "server", "link", "removed.json"), "{ half");
+    await expect(link.allow({ id: ID(1), name: "x" }, { machine: LAPTOP, pairedAt: 5 })).rejects.toThrow("can't be read");
+    expect(() => link.remove(ID(2))).toThrow("can't be read");
+    expect(readPhones()).toEqual([]);
+});
+
+test("a code fits its squares, however long the machine's name", async () => {
+    const { link } = machine({ name: () => "漢".repeat(60) });
+    const { url } = await link.showCode();
+    expect(new URL(url).searchParams.get("n")).toMatch(/^漢+$/);
+    expect(qrCode(url).length).toBeGreaterThan(20);
 });
 
 test("a computer signed out of a server takes the phones only it had let in", async () => {

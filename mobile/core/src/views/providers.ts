@@ -72,7 +72,7 @@ page<{ key: string }>("providers", ({ key }) => {
             title: "Accounts and keys", sub: where, loading: !list.get() && !list.error(), error: list.error(), refresh: undefined,
             sections: !list.get() ? [] : [
                 { title: "Subscriptions", rows: models.filter((p) => p.agentCli).map(line) },
-                { title: "API keys", foot: `Kept on ${where}, sent only to their provider.`, rows: [...models.filter((p) => !p.agentCli && !p.local && p.configured).map(line), { k: "field", id: "paste", value: paste(), placeholder: "Paste a key from any provider", secret: true, draft: true, do: ["keys.paste"] }, Boolean(paste().trim()) && { k: "button", id: "add", label: "Add", busy: adding(), off: adding(), do: ["keys.add"] }] },
+                { title: "API keys", foot: `Kept on ${where}.`, rows: [...models.filter((p) => !p.agentCli && !p.local && p.configured).map(line), { k: "field", id: "paste", value: paste(), placeholder: "Paste a key from any provider", secret: true, draft: true, do: ["keys.paste"] }, Boolean(paste().trim()) && { k: "button", id: "add", label: "Add", busy: adding(), off: adding(), do: ["keys.add"] }] },
                 { title: `On ${where}`, rows: models.filter((p) => !p.agentCli && p.local).map(line) },
                 { title: "More providers", rows: models.filter((p) => !p.agentCli && !p.local && !p.configured).map(line) },
                 { title: "Web search", rows: all.filter((p) => p.search).map(line) },
@@ -290,7 +290,7 @@ page<{ key: string; provider: string }>("cli-env", ({ key, provider }) => {
     return () => ({
         title: "Environment", sub: list.get()?.find((p) => p.id === provider)?.name, loading: !list.get() && !list.error(), error: list.error(),
         sections: [...vars(), error() && { rows: [{ k: "note", id: "error", label: error(), tone: "danger" }] }],
-        buttons: [{ k: "button", id: "save", label: "Save", busy: busy(), off: busy() || envProblems(rows()).size > 0, do: ["env.save"] }],
+        buttons: [{ k: "button", id: "save", label: "Save", busy: busy(), off: busy() || !list.get() || envProblems(rows()).size > 0, do: ["env.save"] }],
     });
 });
 

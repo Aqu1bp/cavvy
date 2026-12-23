@@ -22,7 +22,7 @@ struct WorkScreen: View {
     @ViewBuilder private func part(_ t: String, _ s: J) -> some View {
         let all = s.running.list + s.finished.list
         if !all.isEmpty {
-            HStack { Text(t).font(.ui(15, .medium)).foregroundStyle(p.fg3); Spacer(); if s.stoppable.bool { Button("Stop all") { store.act("stopTasks", ["id": id, "tasks": s.running.list.filter(\.stops.bool).compactMap(\.task.string)]) }.buttonStyle(.plain).font(.ui(15)).foregroundStyle(p.fg2) } }.padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 4).plainRow()
+            HStack { Text(t).font(.ui(15, .medium)).foregroundStyle(p.fg3); Spacer(); if s.stops.exists { Button("Stop all") { stop(s.stops) }.buttonStyle(.plain).font(.ui(15)).foregroundStyle(p.fg2) } }.padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 4).plainRow()
             ForEach(all, id: \.key.str) { r in line(r).plainRow() }
         }
     }
@@ -41,10 +41,14 @@ struct WorkScreen: View {
                 if r.agent.exists { Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg4) }
             }.padding(.leading, 20 + CGFloat(r.depth.int ?? 0) * 18).padding(.trailing, 20).padding(.vertical, 10).contentShape(.rect)
         }.buttonStyle(RowPress()).disabled(!r.agent.exists)
-            .swipeActions(edge: .trailing, allowsFullSwipe: false) { if r.stops.bool { Button("Stop") { stop(r) }.tint(p.danger) } }
-            .contextMenu { if r.stops.bool { Button("Stop", systemImage: "stop.fill", role: .destructive) { stop(r) } }; Button("Copy", systemImage: "square.on.square") { UIPasteboard.general.string = r.label.str } }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) { if r.stops.exists { Button("Stop") { stop(r.stops) }.tint(p.danger) } }
+            .contextMenu { if r.stops.exists { Button("Stop", systemImage: "stop.fill", role: .destructive) { stop(r.stops) } }; Button("Copy", systemImage: "square.on.square") { UIPasteboard.general.string = r.label.str } }
     }
-    private func stop(_ r: J) { if let t = r.task.string { store.act("stopTasks", ["id": id, "tasks": [t]]) } else if let a = r.agent.string { store.act("stopAgent", ["id": id, "agent": a]) } }
+    /// What the core says stops it: its tasks, or the runs it handed to agents.
+    private func stop(_ s: J) {
+        if !s.tasks.strings.isEmpty { store.act("stopTasks", ["id": id, "tasks": s.tasks.strings]) }
+        for a in s.agents.strings + [s.agent.string].compactMap({ $0 }) { store.act("stopAgent", ["id": id, "agent": a]) }
+    }
 }
 
 /// A sub-agent's own work: what it was asked, and what it did.
@@ -75,9 +79,11 @@ struct AsideScreen: View {
     @Environment(\.p) private var p
     @Environment(\.nav) private var nav
     @State private var talk: Talk?
-    @State private var text = ""
+    /// Kept while the app runs: there's no chat yet to have it as its draft.
+    @State private var text: String
     @State private var asking = false
     @FocusState private var typing: Bool
+    init(id: String) { self.id = id; _text = State(initialValue: Store.shared.asideText[id] ?? "") }
     var body: some View {
         Watch(name: "aside", params: ["id": id]) { v in
             ZStack {
@@ -86,12 +92,13 @@ struct AsideScreen: View {
                         ToastView()
                         if talk.live.v.card.exists { RequestCard(session: talk.id, c: talk.live.v.card, compact: typing, picked: talk.box.v.picked.strings) }
                         Composer(id: talk.id, v: talk.live.v, box: talk.box.v, typing: $typing)
-                    }), pill: nil)
+                    }), pill: nil).environment(\.aside, true)
                 } else {
                     VStack { Spacer(); if asking || v.opening.bool { Dots(color: p.fg3, size: 5) } else { Text("Ask about this session").font(.ui(17)).foregroundStyle(p.fg2) }; Spacer() }.frame(maxWidth: .infinity)
                         .safeAreaBar(edge: .bottom) { VStack(spacing: 10) { ToastView(); first }.padding(.horizontal, 12).padding(.bottom, 6) }
                 }
             }
+            .onChange(of: text) { _, t in store.asideText[id] = t.isEmpty ? nil : t }
             .onChange(of: v.id.string, initial: true) { _, n in if let n { if talk?.id != n { talk = Talk(n) }; asking = false; kept(n) } else { talk = nil } }
             .toolbar {
                 ToolbarItem(placement: .principal) { Text("Side chat").font(.ui(17, .semibold)).foregroundStyle(p.fg) }

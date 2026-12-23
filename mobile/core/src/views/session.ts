@@ -11,7 +11,7 @@ import { goalStatus } from "../../../../gui/src/components/GoalTab";
 import { nextText, resumeText } from "../../../../gui/src/components/ScheduleTab";
 import { agentProvider, agentStep } from "../../../../gui/src/lib/agent-marks";
 import { approvalChoices, approvalQuestion } from "../../../../gui/src/lib/approval";
-import { agentRows, backgroundOf, commandRows, rowLive, rowMeta, rowProvider, rowTone, runnerName, stopTarget, workSection, type Placed, type WorkRow } from "../../../../gui/src/lib/background";
+import { agentRows, backgroundOf, commandRows, rowLive, rowMeta, rowProvider, rowTone, runnerName, stopAllOf, stopTarget, workSection, type Placed, type WorkRow } from "../../../../gui/src/lib/background";
 import { uncleared } from "../../../../gui/src/lib/background-cleared";
 import { now } from "../../../../gui/src/lib/clock";
 import { signInCardFor, signInPressed } from "../../../../gui/src/lib/card-keys";
@@ -26,7 +26,7 @@ import { splitComments } from "../../../../gui/src/lib/review-comments";
 import { canStop } from "../../../../gui/src/lib/session-status";
 import { shortModelRef } from "../../../../gui/src/lib/tool-words";
 import { whereWorks, workingBranch } from "../../../../gui/src/lib/working-in";
-import { activate, app, connFor, handleFor, loadAgent, loadAgentList, modelsFor, openBeside, providersFor, rpc } from "../../../../gui/src/state/app";
+import { activate, app, connFor, handleFor, loadAgent, loadAgentList, modelsFor, openBeside, providersFor, rpc, wasDeleted } from "../../../../gui/src/state/app";
 import { respond } from "../../../../gui/src/state/actions";
 import { act } from "../act";
 import { boxView } from "../composer";
@@ -122,7 +122,7 @@ view<{ id: string }>("session", (p) => {
         const conn = connFor(id);
         const opening = app.opening?.id === id ? app.opening : undefined;
         const base = { id, title: handle ? sessionTitle(handle) : (r?.title ?? ""), project: s?.projectName ?? r?.projectName, machine: r?.machine, on, pinned: r?.pinned, archived: r?.archived, settled: r?.settled, conn, problem: awayLine(id) };
-        if (!handle || !s) return { ...base, loading: !opening?.error, error: opening?.error };
+        if (!handle || !s) return { ...base, gone: wasDeleted(id) || undefined, loading: !opening?.error, error: opening?.error };
         const turns = handle.view.turns;
         const first = s.interactions[0];
         const works = whereWorks(s);
@@ -173,11 +173,11 @@ view<{ id: string }>("work", (p) => {
         const tasks = backgroundOf(s);
         const line = (at: Placed) => {
             const r: WorkRow = at.row;
-            return { key: r.key, depth: at.depth, kind: r.kind, label: r.label, status: r.status, meta: rowMeta(r, s.shells, now(), duration, r.tasks[0] && runnerName(r.tasks[0], providersFor(p.id))), tone: rowTone(r) || undefined, provider: rowProvider(r, s.model?.provider, h.view.agents), model: r.agent?.model && shortModelRef(r.agent.model), step: r.agent && rowLive(r) ? agentStep(r.agent)?.text : undefined, agent: r.agent?.id, task: r.tasks[0]?.id, stops: stopTarget(r) ? true : undefined };
+            return { key: r.key, depth: at.depth, kind: r.kind, label: r.label, status: r.status, meta: rowMeta(r, s.shells, now(), duration, r.tasks[0] && runnerName(r.tasks[0], providersFor(p.id))), tone: rowTone(r) || undefined, provider: rowProvider(r, s.model?.provider, h.view.agents), model: r.agent?.model && shortModelRef(r.agent.model), step: r.agent && rowLive(r) ? agentStep(r.agent)?.text : undefined, agent: r.agent?.id, stops: stopTarget(r) };
         };
         const part = (rows: WorkRow[]) => {
             const w = workSection(uncleared(p.id, rows));
-            return { running: w.running.map(line), finished: w.finished.map(line), live: w.live, failed: w.failed || undefined, stoppable: w.stoppable > 1 || undefined };
+            return { running: w.running.map(line), finished: w.finished.map(line), live: w.live, failed: w.failed || undefined, stops: w.stoppable > 1 ? stopAllOf(w.running.map((x) => x.row)) : undefined };
         };
         return { agents: part(agentRows(tasks, h.view.agents)), commands: part(commandRows(tasks)) };
     };
@@ -240,7 +240,9 @@ view("outside", () => {
         const what = card && it!.kind === "permission" ? ((card.command ?? card.code ?? card.body) as string | undefined) : undefined;
         // All of what it would do is written there, or it's answered in the app.
         // Nor with characters that don't show, or break lines of their own, in what would really run (a card trims it).
-        const whole = what && !/[^\P{C}\n\t]|[\u2028\u2029]/u.test((it as { command?: string }).command ?? what) && linesOn(what, 34) <= 4 && !card!.diff && !card!.danger && !(card!.lines as string[]).length;
+        // And that it's a command: anything else says what it does in words there's no room for beside it.
+        const shell = it?.kind === "permission" && (it.toolName === "Bash" || it.toolName === "Monitor");
+        const whole = what && shell && !/[^\P{C}\n\t]|[\u2028\u2029]/u.test((it as { command?: string }).command ?? what) && linesOn(what, 34) <= 4 && !card!.diff && !card!.danger && !(card!.lines as string[]).length;
         return {
             id: r.id, title: r.title, project: r.project, on: r.on, status: r.status, since: r.at, fresh: r.fresh, off: r.off,
             line: r.ask ?? (r.status === "working" ? (steps?.now ?? "Working") : r.status === "failed" ? "Stopped with an error" : "Finished"),

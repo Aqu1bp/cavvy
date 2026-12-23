@@ -55,7 +55,8 @@ import UserNotifications
         let was = said, now = marks(), quiet = Store.shared.sessions.v.quiet.bool
         for r in Store.shared.rows where !quiet && r.status.str != "away" && was[r.id.str] != now[r.id.str] {
             if r.status.str == "needs" { await say(id: r.id.str, title: r.title.str, body: r.ask.str, session: r.id.str) }
-            else if r.fresh.bool { await say(id: r.id.str, title: r.title.str, body: r.status.str == "failed" ? "Stopped with an error" : "Finished", session: r.id.str) }
+            // The one left on screen is never new to the core, though it ended with nobody looking.
+            else if r.fresh.bool || (r.id.str == Store.shared.current && ["done", "failed"].contains(r.status.str) && (was[r.id.str] ?? "").hasPrefix("working")) { await say(id: r.id.str, title: r.title.str, body: r.status.str == "failed" ? "Stopped with an error" : "Finished", session: r.id.str) }
         }
         said = now
     }

@@ -42,7 +42,7 @@ struct RequestCard: View {
         VStack(alignment: .leading, spacing: 4) {
             if let w = c.waiting.string { Text(w).font(.ui(13)).foregroundStyle(p.fg3) }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                (Text(c.before.str + (c.code.exists ? " " : "")).font(.ui(17, .semibold)) + Text(c.code.str).font(.code(14.5, .medium)) + Text("?").font(.ui(17, .semibold))).foregroundStyle(p.fg).lineLimit(compact ? 1 : 3)
+                (Text(c.before.str + (c.code.exists ? " " : "")).font(.ui(17, .semibold)) + Text(c.code.str).font(.code(14.5, .medium)) + Text("?").font(.ui(17, .semibold))).foregroundStyle(p.fg).lineLimit(compact ? 1 : nil).fixedSize(horizontal: false, vertical: !compact)
                 Spacer(minLength: 4); if d.exists { Counts(add: d.add.int ?? 0, del: d.del.int ?? 0, size: 13.5) }
             }
             if let a = c.asker.name.string { HStack(spacing: 7) { AgentMark(agent: c.asker.provider.str, size: 13); Text(a).lineLimit(1) }.font(.ui(14)).foregroundStyle(p.fg3) } else if let s = c.sub.string { Text(s).font(.ui(14)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.middle) }
@@ -95,7 +95,7 @@ struct RequestCard: View {
                     }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
                 } } }.frame(maxHeight: 330).fixedSize(horizontal: false, vertical: true).scrollBounceBehavior(.basedOnSize).sensoryFeedback(.selection, trigger: picked)
             }
-            HStack(spacing: 8) { Button("Skip") { answer([:]) }.buttonStyle(Press(kind: .quiet, height: 46)); if !picked.isEmpty { Button("Answer") { answer(["answers": picked]) }.buttonStyle(Press(kind: .ink, height: 46)) } }
+            HStack(spacing: 8) { Button("Skip") { answer([:]) }.buttonStyle(Press(kind: .quiet, height: 46)); if !picked.isEmpty { Button("Answer") { busy = true; Task { if await store.run("submit", ["id": session, "ask": c.id.str]).how.str != "sent" { busy = false } } }.buttonStyle(Press(kind: .ink, height: 46)) } }
         }
     }
 

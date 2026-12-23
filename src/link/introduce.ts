@@ -29,8 +29,8 @@ const ASK_MS = 8000;
 const removalsFile = () => join(cavvyHome(), "server", "link", "removals.json");
 
 /**
- * Phones removed here whose servers haven't all heard: by server, each with which removal it was (a phone can be paired
- * again and removed again meanwhile). A map: a server can be called "constructor". One that can't be read isn't taken
+ * Phones removed here whose servers haven't all heard: by server (where it is, as its name can be another's later), each with which removal it was (a phone can be paired
+ * again and removed again meanwhile). A map: an ssh host can be called "constructor". One that can't be read isn't taken
  * for none: what's in it would be lost.
  */
 type Removals = Map<string, Map<string, string>>;

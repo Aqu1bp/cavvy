@@ -26,11 +26,11 @@ const prLine = (p: GitPrInfo) => ({ num: `#${p.number}`, text: p.title, state: `
 /** A collapsed folder or a nested repository can't be. */
 const canCommit = (f: File) => f.kind !== "folder" && f.kind !== "repo";
 const keyOf = (f: File) => f.pathToken ?? f.path;
-const readers = new Map<string, ReturnType<typeof makeReader>>();
+const readers = new Map<string, ReturnType<typeof makeReader> & { end: () => void }>();
 
-/** What a session's reader is looking at, for as long as the app runs: it reopens the way it was left. */
+/** What a session's reader is looking at, for as long as its session is held: it reopens the way it was left. */
 function makeReader(h: SessionHandle) {
-    return createRoot(() => {
+    return createRoot((end) => {
         const [place, setPlace] = createSignal<ReviewPlace>({ scope: "session" });
         const [turn, setTurn] = createSignal<number>();
         const [commit, setCommit] = createSignal<string>();
@@ -55,7 +55,7 @@ function makeReader(h: SessionHandle) {
             asked_ = Date.now();
             rpc.call("session.gitPrState", { id: h.id }).then((r) => setPr(r.pr), () => setPr("failed"));
         }));
-        return { h, pr, place, setPlace, turn, setTurn, commit, setCommit, jump, setJump, away, scope, git, plain, files, setOpen, loading: () => git.loading };
+        return { h, end, pr, place, setPlace, turn, setTurn, commit, setCommit, jump, setJump, away, scope, git, plain, files, setOpen, loading: () => git.loading };
     });
 }
 /** Whether there's a file to open (ReviewPane.tsx `onOpen`). */
@@ -64,7 +64,11 @@ export function readerFor(id: string) {
     const h = handleFor(id);
     if (!h) return undefined;
     let r = readers.get(id);
-    if (!r || r.h !== h) readers.set(id, (r = untrack(() => makeReader(h))));
+    if (!r || r.h !== h) {
+        // Those of sessions the app let go of go too: each holds its whole conversation.
+        for (const [k, old] of readers) if (untrack(() => handleFor(k)) !== old.h) old.end(), readers.delete(k);
+        readers.set(id, (r = untrack(() => makeReader(h))));
+    }
     return r;
 }
 
@@ -132,7 +136,7 @@ view<{ id: string; key: string }>("file-diff", ({ id, key }) => {
     };
     createEffect(on(file, (f) => {
         if (!f?.deferred) return;
-        void ask(false).then((v) => (v.file ? (setGot(v.file), setError(undefined)) : setError(v.error ?? "Its lines didn't come. Refresh to see them.")));
+        void ask(false).then((v) => (v.file ? (setGot(v.file), setError(undefined)) : (setGot(undefined), setError(v.error ?? "Its lines didn't come. Refresh to see them."))));
     }));
     const shown = () => (file()?.deferred ? got() : file());
     createEffect(on(() => shown() && shapeOf(shown()!), () => (setOpened(new Set<number>()), setWhole(undefined)), { defer: true }));
@@ -223,12 +227,14 @@ view("folder-changes", () => {
 view<{ key: string }>("folder-diff", ({ key }) => {
     const [got, setGot] = createSignal<File>();
     const [error, setError] = createSignal<string>();
+    const [gone, setGone] = createSignal(false);
     createEffect(on(folder.get, () => {
         const cwd = app.homeCwd;
-        if (cwd) rpcFor(undefined).call("git.changes", { cwd, path: key }).then((g) => (setGot(g.files.find((x) => x.path === key))), (e) => setError((e as Error).message));
+        if (cwd) rpcFor(undefined).call("git.changes", { cwd, path: key }).then((g) => { const f = g.files.find((x) => x.path === key); setGot(f); setGone(!f); setError(undefined); }, (e) => setError((e as Error).message));
     }));
     return () => {
         const s = got();
+        if (gone()) return { gone: true };
         if (!s) return error() ? { error: error() } : { loading: true };
         return { note: s.note ?? (s.hunks.length ? undefined : "No lines to show"), cut: s.truncated || undefined, add: s.added, del: s.removed, hunks: s.hunks.map((h) => ({ lines: diffRows({ ...s, hunks: [h] }).lines })) };
     };

@@ -10,8 +10,6 @@ settings:
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "1"
     # The simulator's needs a signature too, if only its own, to have a Keychain.
-    CODE_SIGNING_ALLOWED[sdk=iphoneos*]: "NO"
-    CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]: "YES"
     CODE_SIGN_IDENTITY[sdk=iphonesimulator*]: "-"
     MARKETING_VERSION: "0.1"
     CURRENT_PROJECT_VERSION: "1"

@@ -80,7 +80,7 @@ page<{ id: string; name: string }>("mcp-server", ({ id, name }) => {
         "mcp.link": () => openExternal(link()!),
     });
     const facts = (s: McpServerInfo): Section => {
-        const row = (label: string, value: string | undefined, mono = true): PageRow | false => Boolean(value) && { k: mono ? "code" : "row", id: label, detail: mono ? label : undefined, label: mono ? value : label, value: mono ? undefined : value };
+        const row = (label: string, value: string | undefined, mono = true): PageRow | false => Boolean(value) && { k: mono ? "code" : "row", id: label, label, value };
         const names = (n?: string[]) => (n?.length ? `${n.join(", ")} · values not shown` : undefined);
         return {
             foot: [s.masked && "Values that look like secrets are masked.", s.hidden && "It contains invisible or control characters, shown as ⟨U+…⟩.", ...(s.cut ?? []).map((c) => `Cut to fit: ${c}.`)].filter(Boolean).join(" ") || undefined,

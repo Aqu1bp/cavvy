@@ -8,6 +8,8 @@ import SwiftUI
     @ObservationIgnored private var turns: [String: Live] = [:]
     /// Everything it opened with is here: shown at once, at its end, rather than piling up.
     var ready = false
+    /// How many messages were sent from its box.
+    var sends = 0
     init(_ id: String) { self.id = id; live = Live("session", ["id": id]); box = Live("box", ["id": id]) }
     func turn(_ t: String) -> Live {
         if let l = turns[t] { return l }
@@ -49,6 +51,8 @@ struct SessionView: View {
             }
             .alert("Rename session", isPresented: $renaming) { TextField("Name", text: $name); Button("Cancel", role: .cancel) {}; Button("Suggest one") { store.act("regenerateTitle", ["id": t.id]) }; Button("Rename") { store.act("rename", ["id": t.id, "text": name]) } }
             .sensoryFeedback(.success, trigger: v.busy.bool) { a, b in a && !b && !v.card.exists }
+            // Deleted elsewhere: there's nothing here to be in.
+            .onChange(of: v.gone.bool, initial: true) { _, g in if g { store.left(t.id) } }
     }
     /// Once this one's answered, the next that waits is one tap away.
     private var next: J? { v.card.exists || typing ? nil : store.needs.first { $0.id.str != t.id } }
@@ -112,7 +116,7 @@ struct SessionView: View {
             if v.card.exists { RequestCard(session: t.id, c: v.card, compact: typing, picked: t.box.v.picked.strings).transition(.move(edge: .bottom).combined(with: .opacity)).id(v.card.id.str) }
             else if !typing { Strip(id: t.id, v: v) }
             if !v.queue.list.isEmpty { UpNext(session: t.id, queue: v.queue.list) }
-            if find.v.on.bool { FindBar(id: t.id, v: find.v).transition(.opacity) } else { Composer(id: t.id, v: v, box: t.box.v, typing: $typing) }
+            if find.v.on.bool { FindBar(id: t.id, v: find.v).transition(.opacity) } else { Composer(id: t.id, v: v, box: t.box.v, typing: $typing, sent: { t.sends += 1 }) }
         }.animation(.smooth(duration: 0.25), value: find.v.on.bool)
     }
 }
@@ -189,7 +193,9 @@ struct Conversation: View {
         .onScrollGeometryChange(for: End.self) { End(at: $0.contentOffset.y + $0.containerSize.height - $0.contentInsets.bottom > $0.contentSize.height - 36, tall: $0.contentSize.height.rounded(), under: ($0.containerSize.height - $0.contentInsets.bottom).rounded()) } action: { _, e in if e.at { low = true } else if held { low = false } else if low { pos.scrollTo(edge: .bottom) } }
         .onScrollPhaseChange { _, ph in held = ph == .interacting || ph == .decelerating }
         .scrollEdgeEffectStyle(.soft, for: .all)
-        .onChange(of: ids) { was, now in t.keep(now); if now.last != was.last, !was.isEmpty { withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } } }
+        .onChange(of: ids) { was, now in t.keep(now); if now.last != was.last, !was.isEmpty, low { withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } } }
+        // Sent from here: to what comes of it, wherever the reader was.
+        .onChange(of: t.sends) { low = true; withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } }
         .onChange(of: ready, initial: true) { _, r in if r, !t.ready { t.ready = true; pos.scrollTo(edge: .bottom) } }
         .onChange(of: v.card.id.str) { if low { withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } } }
         .onChange(of: low) { _, l in Store.shared.act("readingUp", ["id": t.id, "on": !l]) }
@@ -222,7 +228,7 @@ struct Conversation: View {
 }
 /// What's being found in the conversation, and the row its current match is in.
 struct Found: Equatable { var text: String; var row: String; var down = 0.0 }
-extension EnvironmentValues { @Entry var found: Found? = nil }
+extension EnvironmentValues { @Entry var found: Found? = nil; @Entry var aside = false }
 /// How far down the conversation the current match is.
 struct Spot: PreferenceKey { static let space = "talk"; static let defaultValue: CGFloat? = nil; static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = value ?? nextValue() } }
 struct FoundRow: ViewModifier {
@@ -288,6 +294,8 @@ struct StartScreen: View {
     @FocusState private var typing: Bool
     @State private var home: Live?
     @State private var box: Live?
+    /// It's on a machine: coming back from a screen over it changes nothing.
+    @State private var begun = false
     var body: some View {
         let v = home?.v ?? J()
         ScrollView {
@@ -324,11 +332,12 @@ struct StartScreen: View {
     /// On the machine the list was showing, else the last one used, else the first that's there.
     private func begin() async {
         let keep = store.placed; store.placed = false
+        if begun, !keep { return }
         let first = store.machine ?? UserDefaults.standard.string(forKey: "on"), end = Date.now + 3
         // The one it was last on is given a moment to connect; with none there yet, the first that does.
         while !Task.isCancelled {
             let up = store.machines.filter { $0.up.bool }, m = store.machines.first { $0["key"].str == first }
-            if let m = up.first(where: { $0["key"].str == first }) ?? (m?.note.str == "Connecting" && .now < end ? nil : up.first) { await store.run("homeOn", ["machine": m["key"].str, "keep": keep]); return }
+            if let m = up.first(where: { $0["key"].str == first }) ?? (m?.note.str == "Connecting" && .now < end ? nil : up.first) { await store.run("homeOn", ["machine": m["key"].str, "keep": keep]); begun = true; return }
             try? await Task.sleep(for: .seconds(0.15))
         }
     }

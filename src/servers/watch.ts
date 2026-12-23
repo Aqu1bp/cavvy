@@ -216,6 +216,8 @@ export class MachineWatch {
              * answerPeers): this one says so on connecting.
              */
             peers?: (op: string, params: Record<string, unknown>) => Promise<unknown>;
+            /** Its own list of servers changed. */
+            servers?: () => void;
             /** Runs a call of one of those, through this machine's own checks. */
             lend?: (call: LentCall, signal: AbortSignal) => Promise<LentResult>;
             retryMs?: number[];
@@ -934,6 +936,8 @@ export class MachineWatch {
                 if (!callId || !this.o.peers) return;
                 const params = ev.params && typeof ev.params === "object" && !Array.isArray(ev.params) ? (ev.params as Record<string, unknown>) : {};
                 const reply = (r: { result: unknown } | { error: string }) => ws.open && ws.send(JSON.stringify({ id: this.nextId++, method: "peers.result", params: { callId, ...r } }));
+                // Removed here, its connection only finishing up.
+                if (this.forgotten) return void reply({ error: `${this.name} was removed from the user's Mac, so it isn't answered there.` });
                 // A few at a time from one server: each may read sessions' history here.
                 if (peersBusy >= PEERS_AT_ONCE) return void reply({ error: "Cavvy on your computer is busy with other requests from this server. Try again in a moment." });
                 peersBusy++;
@@ -947,6 +951,8 @@ export class MachineWatch {
                         peersBusy--;
                         reply(r);
                     });
+            } else if (ev.type === "servers.changed") {
+                this.o.servers?.();
             } else if (ev.type === "offers.cancel") {
                 if (typeof ev.callId === "string") lending.get(ev.callId)?.stop.abort();
             }

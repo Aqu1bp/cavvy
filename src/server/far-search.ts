@@ -40,10 +40,10 @@ function isHit(h: unknown): h is SessionSearchHit {
  * What each server found, by its name. One that doesn't answer in time, or answers in another shape, found nothing;
  * the search is partial only when a server's own search ran out of time (asked again, it goes on from there).
  */
-export function searchServers(servers: Map<string, SearchAsk>, params: { query: string; limit: number; archived?: boolean }, ms = FAR_SEARCH_MS): Promise<{ hits: SessionSearchHit[]; partial: boolean }[]> {
+export function searchServers(servers: Map<string, SearchAsk>, params: { query: string; limit: number; archived?: boolean; alone?: boolean }, ms = FAR_SEARCH_MS): Promise<{ hits: SessionSearchHit[]; partial: boolean }[]> {
     return Promise.all(
         [...servers].map(async ([name, w]) => {
-            const r = (await w.ask("sessions.search", { query: params.query, limit: params.limit, ...(params.archived === undefined ? {} : { archived: params.archived }) }, ms).catch(() => undefined)) as Partial<SessionSearchResult> | undefined;
+            const r = (await w.ask("sessions.search", { query: params.query, limit: params.limit, ...(params.archived === undefined ? {} : { archived: params.archived }), ...(params.alone ? { alone: true } : {}) }, ms).catch(() => undefined)) as Partial<SessionSearchResult> | undefined;
             if (!r || typeof r !== "object" || r.stale === true || !Array.isArray(r.hits)) return { hits: [], partial: false };
             return { hits: r.hits.filter(isHit).map((h) => ({ ...h, machine: name })), partial: r.partial === true };
         }),

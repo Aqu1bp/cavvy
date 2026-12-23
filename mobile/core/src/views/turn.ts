@@ -17,6 +17,7 @@ import { prefs } from "../../../../gui/src/state/prefs";
 import { isOpen, setOpen } from "../folds";
 import { itemRows, peerRow, runRows, type Row, type Where } from "../rows";
 import { homeIn } from "../paths";
+import { asides } from "../composer";
 import { view } from "../view";
 
 /** Sessions whose reader is reading up from the end: a turn that finishes keeps its work open, so nothing they read moves. */
@@ -37,7 +38,8 @@ function promptOf(session: string, t: Turn): Record<string, unknown> | undefined
         images: p.images ? { n: p.images, key: p.imagesKey, sizes: p.imageSizes, pos: t.pos } : undefined,
         files: p.files?.map((f) => ({ name: f.name, size: f.from === "side-chat" && f.lines !== undefined ? plural(f.lines, "line") : formatSize(f.size) })),
         comments: comments.length ? comments.map((c) => ({ path: c.path, at: `${c.path.split("/").pop()}:${linesLabel(c)}`, text: c.text })) : undefined,
-        rewind: p.index != null && !t.archived ? p.index : undefined,
+        // A side chat isn't rewound: that's its session's.
+        rewind: p.index != null && !t.archived && !asides.has(session) ? p.index : undefined,
     };
 }
 

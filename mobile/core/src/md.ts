@@ -142,8 +142,8 @@ const kept = new Map<string, Kept>();
 let chars = 0;
 
 /** One top-level block's text, read once while what's known of its paths stays the same. */
-function read(raw: string, tokens: Token[], lookup: PathLookup | undefined, pending: Set<string>, streaming: boolean): Md[] {
-    const key = (lookup ? "f" : "-") + raw;
+function read(raw: string, tokens: Token[], lookup: PathLookup | undefined, pending: Set<string>, streaming: boolean, links = ""): Md[] {
+    const key = (lookup ? "f" : "-") + links + raw;
     const was = streaming ? undefined : kept.get(key);
     if (was && was.answers.every(([p, a]) => lookup?.(p) === a)) {
         for (const [p, a] of was.answers) if (a === undefined) pending.add(p);
@@ -193,7 +193,9 @@ export function markdown(text: string, o: { streaming?: boolean; id?: string; lo
             if (o.id) arriving.delete(o.id);
             tokens = md.lexer(text);
         }
-        return tokens.flatMap((t, i) => (t.type === "space" || t.type === "def" ? [] : read(`${t.type}\0${t.raw}`, [t], o.lookup, pending, Boolean(o.streaming) && i >= frozen && i === tokens.length - 1)));
+        // What "[docs]" stands for is this text's own.
+        const links = tokens.filter((t) => t.type === "def").map((t) => t.raw).join("");
+        return tokens.flatMap((t, i) => (t.type === "space" || t.type === "def" ? [] : read(`${t.type}\0${t.raw}`, [t], o.lookup, pending, Boolean(o.streaming) && i >= frozen && i === tokens.length - 1, links)));
     } catch {
         return [{ k: "p", r: [{ t: text }] }];
     }

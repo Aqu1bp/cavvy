@@ -300,7 +300,7 @@ struct BrowserScreen: View {
                 .onChange(of: v.gone.bool) { _, on in if on { nav.back() } }
                 .onChange(of: t.url.str, initial: true) { _, u in if !editing { address = plainly(u) } }
                 // What was being typed in is gone with the page, or waits on what it asks.
-                .onChange(of: t.dialog.exists) { _, on in if on { _ = glass?.resignFirstResponder() } }
+                .onChange(of: t.dialog.exists) { _, on in if on { _ = glass?.resignFirstResponder(); reply = t.dialog.defaultPrompt.str } }
                 .onChange(of: t.choice.exists) { _, on in if !on { picked = nil } }
                 .onChange(of: t.id.int) { drawn = false; found = J(); finding = false }
                 .alert(host(t).map { "\($0) says" } ?? "The page says", isPresented: .init(get: { t.dialog.exists }, set: { _ in })) {
@@ -351,7 +351,7 @@ struct BrowserScreen: View {
     }
     private func tool(_ i: String, _ l: String, _ f: @escaping () -> Void) -> some View { Button(action: f) { Image(systemName: i).font(.system(size: 16, weight: .medium)).foregroundStyle(p.fg).frame(width: 42, height: 48).contentShape(.rect) }.buttonStyle(.plain).accessibilityLabel(l) }
     private func look(_ step: Int) { let q = find; Task { let r = await store.run("browser.find", ["id": id, "query": q, "step": step]); if q == find { found = r } } }
-    private func answer(_ yes: Bool, _ t: J) { store.act("browser.answer", ["id": id, "accept": yes, "tab": t.id.int ?? 0].merging(yes && t.dialog.type.str == "prompt" ? ["text": reply.isEmpty ? t.dialog.defaultPrompt.str : reply] : [:]) { a, _ in a }); reply = "" }
+    private func answer(_ yes: Bool, _ t: J) { store.act("browser.answer", ["id": id, "accept": yes, "tab": t.id.int ?? 0].merging(yes && t.dialog.type.str == "prompt" ? ["text": reply] : [:]) { a, _ in a }); reply = "" }
     private func plainly(_ u: String) -> String { var s = u.replacingOccurrences(of: "^https?://(www\\.)?", with: "", options: .regularExpression); if s.hasSuffix("/"), s.filter({ $0 == "/" }).count == 1 { s.removeLast() }; return s }
     private func host(_ t: J) -> String? { URL(string: t.url.str)?.host() }
     private func say(_ t: String, _ b: String, _ f: @escaping () -> Void) -> some View { VStack(spacing: 14) { Text(t).font(.ui(17)).foregroundStyle(p.fg2); Button(b, action: f).buttonStyle(Press(kind: .quiet, height: 44, wide: false)) }.frame(maxWidth: .infinity, maxHeight: .infinity).background(p.ground) }

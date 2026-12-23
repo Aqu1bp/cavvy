@@ -56,7 +56,7 @@ struct Act<L: View>: View {
         Button { if r.sure.exists { asking = true } else { go() } } label: { label(r.busy.bool) }.disabled(r.off.bool || r.busy.bool)
             .alert(r.sure.title.str, isPresented: $asking) { Button("Cancel", role: .cancel) {}; Button(r.sure.yes.str, role: r.tone.str == "danger" ? .destructive : nil) { go() } } message: { if let t = r.sure.text.string { Text(t) } }
     }
-    private func go() { if r["do"].exists { Store.shared.perform(r["do"], extra, in: nav, closes: r.closes.bool) } else if r.go.exists { nav.go(.to(r.go[0].str, r.go[1])) } }
+    private func go() { if r["do"].exists { Store.shared.perform(r["do"], extra, in: nav, closes: r.closes.bool) } else if r.go.exists { nav.go(.to(r.go[0].str, r.go[1])) } else if r.closes.bool { nav.back() } }
 }
 
 private struct PageSection: View {
@@ -93,9 +93,9 @@ private struct PageRow: View, Equatable {
         switch r.k.str {
         case "row": row
         case "toggle":
-            Toggle(isOn: .init(get: { flipped ?? r.on.bool }, set: { on in if on, r.sure.exists { asking = true } else { flip(on) } })) { words }.tint(p.ok).disabled(r.off.bool || r.busy.bool)
+            HStack(spacing: 4) { Toggle(isOn: .init(get: { flipped ?? r.on.bool }, set: { on in if on, r.sure.exists { asking = true } else { flip(on) } })) { words }.tint(p.ok).disabled(r.off.bool || r.busy.bool)
                 .onChange(of: r.on.bool) { flipped = nil }.padding(.vertical, 10).frame(minHeight: 52)
-                .alert(r.sure.title.str, isPresented: $asking) { Button("Cancel", role: .cancel) {}; Button(r.sure.yes.str, role: .destructive) { flip(true) } } message: { Text(r.sure.text.str) }
+                .alert(r.sure.title.str, isPresented: $asking) { Button("Cancel", role: .cancel) {}; Button(r.sure.yes.str, role: .destructive) { flip(true) } } message: { Text(r.sure.text.str) }; more }
         case "pick":
             Menu { ForEach(r.options.list, id: \.id.str) { o in Button { store.perform(r["do"], ["value": o.id.str], in: nav) } label: { if o.id.str == r.value.str { Image(systemName: "checkmark") }; Text(o.label.str); if let d = o.detail.string { Text(d) } }.disabled(o.off.bool) } } label: {
                 // One with no name of its own says what the list below is: it leads.
@@ -138,12 +138,16 @@ private struct PageRow: View, Equatable {
                     if r.go.exists || r["do"][0].str == "go" { Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg4) }
                 }.padding(.vertical, 10).frame(minHeight: 52).contentShape(.rect)
             }.buttonStyle(.plain).allowsHitTesting(does).opacity(r.off.bool ? 0.5 : 1).accessibilityAddTraits(r.on.bool ? .isSelected : [])
-            let more = r.more.list
-            if !more.isEmpty {
-                Menu { ForEach(Array(more.enumerated()), id: \.offset) { _, m in Button(role: m.tone.str == "danger" ? .destructive : nil) { if m.sure.exists { sure = m } else { store.perform(m["do"], in: nav) } } label: { Text(m.label.str) } } } label: { Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold)).foregroundStyle(p.fg3).frame(width: 42, height: 48, alignment: .trailing).contentShape(.rect) }.accessibilityLabel("More for \(r.label.str)")
-            }
+            more
         }
-        .alert(sure?.sure.title.str ?? "", isPresented: .init(get: { sure != nil }, set: { if !$0 { sure = nil } })) { let m = sure ?? J(); Button("Cancel", role: .cancel) {}; Button(m.sure.yes.str, role: m.tone.str == "danger" ? .destructive : nil) { store.perform(m["do"], in: nav) } } message: { if let t = sure?.sure.text.string { Text(t) } }
+    }
+    /// What else can be done with it.
+    @ViewBuilder private var more: some View {
+            let all = r.more.list
+            if !all.isEmpty {
+                Menu { ForEach(Array(all.enumerated()), id: \.offset) { _, m in Button(role: m.tone.str == "danger" ? .destructive : nil) { if m.sure.exists { sure = m } else { store.perform(m["do"], in: nav) } } label: { Text(m.label.str) } } } label: { Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold)).foregroundStyle(p.fg3).frame(width: 42, height: 48, alignment: .trailing).contentShape(.rect) }.accessibilityLabel("More for \(r.label.str)").disabled(r.off.bool || r.busy.bool)
+                    .alert(sure?.sure.title.str ?? "", isPresented: .init(get: { sure != nil }, set: { if !$0 { sure = nil } })) { let m = sure ?? J(); Button("Cancel", role: .cancel) {}; Button(m.sure.yes.str, role: m.tone.str == "danger" ? .destructive : nil) { store.perform(m["do"], in: nav) } } message: { if let t = sure?.sure.text.string { Text(t) } }
+            }
     }
 }
 

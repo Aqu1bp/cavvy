@@ -1662,7 +1662,7 @@ export class Engine {
     /** Search's files being read ahead (sessions.searchWarm). */
     private searchWarming?: Promise<unknown>;
 
-    async searchSessions(client: EngineClient, query: string, limit = 50, archived?: boolean, rest?: boolean, others?: string): Promise<SessionSearchResult> {
+    async searchSessions(client: EngineClient, query: string, limit = 50, archived?: boolean, rest?: boolean, others?: string, alone = false): Promise<SessionSearchResult> {
         if (query.length > 200) throw new RpcError("The search is longer than 200 characters.");
         const seq = (this.searches.get(client) ?? 0) + 1;
         this.searches.set(client, seq);
@@ -1672,11 +1672,11 @@ export class Engine {
         // For a window that's on one of them (`others`, its name): the rest of them, that one searching itself.
         // Asked once for a search: the window asking for the rest of it (`rest`, after an answer the servers' weren't
         // in yet) waits on the same asking. Any other asking is a search of its own.
-        const key = JSON.stringify([query, most, archived, others]);
+        const key = JSON.stringify([query, most, archived, others, alone]);
         let far = rest ? this.farSearches.get(client) : undefined;
         const again = far?.key === key;
         if (!far || !again) {
-            far = { key, there: !this.o.away && (!client.machine || others) ? searchServers(new Map([...(this.serverLinks?.connectedServers() ?? [])].filter(([name]) => name !== others)), { query, limit: most, archived }) : Promise.resolve([]) };
+            far = { key, there: !alone && !this.o.away && (!client.machine || others) ? searchServers(new Map([...(this.serverLinks?.connectedServers() ?? [])].filter(([name]) => name !== others)), { query, limit: most, archived }) : Promise.resolve([]) };
             this.farSearches.set(client, far);
         }
         const arch = new Set(readStore().archived ?? []);
@@ -4221,7 +4221,7 @@ export class Engine {
         // the two never leaves the phone in on them with nothing to say so.
         link.remove(id, () => {
             try {
-                known = listServers().map((s) => s.name);
+                known = listServers().map(whereIs);
                 if (known.length) forget(id, known);
             } catch (e) {
                 untold = e as Error;
@@ -4241,11 +4241,12 @@ export class Engine {
         if (this.phonesSettling.has(name)) return;
         this.phonesSettling.add(name);
         try {
-            const { settle, owed } = await import("../link/introduce");
-            if (!owed(name)) return;
+            const [{ settle, owed }, { getServer }] = await Promise.all([import("../link/introduce"), import("../servers/store")]);
+            const entry = getServer(name);
+            if (!entry || !owed(whereIs(entry))) return;
             const server = this.serverLinks?.connectedServers().get(name);
             // Connected, and too busy to hear it: told again. One that isn't is told once it is (onOverview).
-            if (server && !(await settle(name, server))) (setTimeout(() => void this.phonesSettle(name), 15_000) as { unref?: () => void }).unref?.();
+            if (server && !(await settle(whereIs(entry), server))) (setTimeout(() => void this.phonesSettle(name), 15_000) as { unref?: () => void }).unref?.();
         } catch (e) {
             this.o.log?.(`phones: ${(e as Error).message}`);
         } finally {
@@ -5078,7 +5079,7 @@ export class Engine {
                 return null;
             case "sessions.search":
                 // Awaited: it can reject before its first await (see providers.setKey below).
-                return await this.searchSessions(client, str(p.query, "query"), num(p.limit, 50), typeof p.archived === "boolean" ? p.archived : undefined, p.rest === true, typeof p.others === "string" && p.others ? p.others.slice(0, 100) : undefined);
+                return await this.searchSessions(client, str(p.query, "query"), num(p.limit, 50), typeof p.archived === "boolean" ? p.archived : undefined, p.rest === true, typeof p.others === "string" && p.others ? p.others.slice(0, 100) : undefined, p.alone === true);
             case "session.create": {
                 const opts = { model: optStr(p.model), mode: p.mode };
                 if (p.worktree !== undefined && (!p.worktree || typeof p.worktree !== "object")) throw new RpcError("worktree must be an object", "invalid");
@@ -5867,6 +5868,8 @@ export class Engine {
                 }
                 return this.phoneLink().state();
             case "phones.hideCode":
+                // Another window's stays on its screen.
+                if (this.codeShownBy && this.codeShownBy !== client && this.clients.has(this.codeShownBy)) return null;
                 this.phones?.hideCode();
                 return null;
             case "phones.remove": {
@@ -6458,6 +6461,9 @@ async function launchEditor(argv: string[]): Promise<void> {
 }
 
 /** The fingerprints a window sends back as the user's yes to an unknown host's key. */
+/** Which server a phone's removal is for: its name can be another's later. */
+const whereIs = (s: { destination: string; port?: number }) => (s.port ? `${s.destination}:${s.port}` : s.destination);
+
 function fingerprints(v: unknown): string[] | undefined {
     return Array.isArray(v) && v.length > 0 && v.length <= 8 && v.every((x) => typeof x === "string" && x.length <= 200) ? (v as string[]) : undefined;
 }

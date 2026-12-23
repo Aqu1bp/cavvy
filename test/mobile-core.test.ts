@@ -20,6 +20,7 @@ describe("the core on its own", () => {
     /** What Swift says to what it's asked, by what's asked. */
     const answers: Record<string, (p: any) => unknown> = {};
     let calls = 0;
+    let last = { n: 0, op: "" };
     const call = async (name: string, p: object = {}) => {
         const id = ++calls;
         runInContext(`phone.call(${id}, ${JSON.stringify(name)}, ${JSON.stringify(JSON.stringify(p))})`, ctx);
@@ -52,6 +53,7 @@ describe("the core on its own", () => {
             ask: (n: number, op: string, json: string) => {
                 const params = JSON.parse(json);
                 asked.push({ op, params });
+                last = { n, op };
                 const a = answers[op]?.(params);
                 if (a !== undefined) fires.push(() => runInContext(`phone.answer(${n}, true, ${JSON.stringify(JSON.stringify(a))})`, ctx));
             },
@@ -123,6 +125,22 @@ describe("the core on its own", () => {
         await call("machine.remove", { key: "Studio" });
         await call("pair", { url: "mac" });
         expect(names()).toEqual(["Mac"]);
+        // Another server by the name one had: the old one isn't there any more.
+        answers.machines = () => ({ machines: [card("Box", "b")], names: ["Box"], waiting: [] });
+        await call("machine.ask", { key: "Mac" });
+        answers.machines = () => ({ machines: [card("Box", "e")], names: ["Box"], waiting: [] });
+        await call("machine.ask", { key: "Mac" });
+        expect(names()).toEqual(["Mac", "Box"]);
+        expect(JSON.parse(kept.get("phone.machines")!).map((m: any) => m.id[0])).toEqual(["a", "e"]);
+        // Removed while it was being asked: what it still says brings nothing back.
+        delete answers.machines;
+        const asking = call("machine.ask", { key: "Mac" });
+        await settle();
+        await call("machine.remove", { key: "Mac" });
+        runInContext(`phone.answer(${last.n}, true, ${JSON.stringify(JSON.stringify({ machines: [card("Box", "e")], names: ["Box"], waiting: [] }))})`, ctx);
+        await asking;
+        expect(names()).toEqual([]);
+        await call("pair", { url: "mac" });
     });
 
     test("what was written for a question isn't sent to what came after it", async () => {
@@ -138,6 +156,16 @@ describe("the core on its own", () => {
         expect(views.get("v3").attachments).toEqual([]);
         await call("attach", { name: "b.txt", type: "text/plain", data: btoa("hi"), draft: views.get("v3").draft });
         expect(views.get("v3").attachments.map((a: any) => a.name)).toEqual(["b.txt"]);
+        // Typed for a machine a new session was on before: that one's, and it isn't sent on this one.
+        expect((await call("submit", { text: "for the other", ask: "", draft: "home@Elsewhere" }))?.v).toEqual({ how: "kept" });
+        expect(views.get("v3").text).toBe("half a thought");
+        // A long paste is a file while there's room for one, and else stays text.
+        const long = "x".repeat(20_000);
+        expect((await call("pasted", { text: long }))?.v).toBe(true);
+        for (let i = 0; i < 30; i++) await call("attach", { name: `${i}.txt`, type: "text/plain", data: btoa("hi"), draft: views.get("v3").draft });
+        const had = views.get("v3").attachments.length;
+        expect((await call("pasted", { text: long }))?.v).toBe(false);
+        expect(views.get("v3").attachments.length).toBe(had);
         // Put over what was written since, not in its place.
         await call("giveBack", { text: "the question" });
         expect(views.get("v3").text).toBe("the question\nhalf a thought");
@@ -149,6 +177,13 @@ describe("the core on its own", () => {
         for (const b of samples) expect(runInContext(`new TextDecoder().decode(new Uint8Array(${JSON.stringify(b)}))`, ctx)).toBe(new TextDecoder().decode(new Uint8Array(b)));
         expect(() => runInContext(`new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array([0xff]))`, ctx)).toThrow();
     });
+});
+
+test("what a link stands for is its own text's", async () => {
+    const { markdown } = await import("../mobile/core/src/md");
+    const to = (url: string) => JSON.stringify(markdown(`[Guide][docs]\n\n[docs]: ${url}`));
+    expect(to("https://one.example.com")).toContain("one.example.com");
+    expect(to("https://two.example.com")).toContain("two.example.com");
 });
 
 test("a coloured line is said as lengths and kinds", async () => {

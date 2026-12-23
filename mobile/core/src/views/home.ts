@@ -191,7 +191,7 @@ page<{ cwd: string; main: string; base: string; on?: string }>("new-worktree", (
                 },
                 { title: "Starts from", foot: at("base"), rows: [{ k: "field", id: "base", mono: true, value: base(), placeholder: "HEAD", draft: true, tone: at("base") ? "danger" : undefined, do: ["new-worktree.base"] }] },
                 { title: "Folder", foot: at("location"), rows: [{ k: "field", id: "folder", mono: true, value: folder() ?? branch().trim().replaceAll("/", "-"), placeholder: "folder", draft: true, tone: at("location") ? "danger" : undefined, do: ["new-worktree.folder"] }] },
-                n.kind === "runs" && { title: "Setup script", rows: [{ k: "toggle", id: "setup", label: `Run ${n.script.name}`, on: !skip(), do: ["new-worktree.skip"] }, { k: "code", id: "cmd", label: n.script.command }] },
+                n.kind === "runs" && { title: "Setup script", rows: [{ k: "toggle", id: "setup", label: `Run ${n.script.name}`, on: !skip(), do: ["new-worktree.skip"] }, { k: "code", id: "cmd", label: "Command", value: n.script.command }] },
                 n.kind === "untrusted" && { rows: [{ k: "note", id: "untrusted", tone: "warning", label: `Not trusted, so ${n.script.name} won't run.` }, { k: "button", id: "trust", label: "Trust this repository", do: ["new-worktree.trustScripts"] }] },
                 n.kind === "error" && { rows: [{ k: "note", id: "unread", tone: "warning", label: `Couldn't read the project scripts: no setup script runs. ${n.message}` }] },
                 Boolean(at("general")) && { rows: [{ k: "note", id: "error", tone: "danger", label: e!.message }] },

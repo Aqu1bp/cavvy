@@ -85,7 +85,7 @@ struct Asked: Identifiable, Equatable {
         if all[at.id] != nil { follow() }
         if all[asks.id] != nil { asked() }
         if all[outside.id] != nil { Island.sync() }
-        if all[sessions.id] != nil { Alerts.badge(needs.count); if standsUntil == nil, kept != machines.map({ $0["key"].str }) { keepList() } }
+        if all[sessions.id] != nil { Alerts.badge(needs.count); if standsUntil == nil, kept != machines.map({ $0["key"].str }) { keepList() }; if let m = machine, sessions.v.exists, !machines.contains(where: { $0["key"].str == m }) { machine = nil } }
     }
 
     // MARK: The list as it was last seen, until the machines answer
@@ -154,11 +154,15 @@ struct Asked: Identifiable, Equatable {
     var current: String?
     var sheets: [Asked] = []
     var page: URL?
+    /// A side chat's first question, not sent yet, by its session.
+    @ObservationIgnored var asideText: [String: String] = [:]
     /// A pairing link the app was opened with.
     var scanned: String?
 
     /// To a session, from anywhere: nothing's over it.
     func show(_ id: String) { clear(); if nav.path != [.session(id)] { nav.path = [.session(id)] } }
+    /// Session `id` is no more: out of its screens.
+    func left(_ id: String) { if nav.path.contains(.session(id)) { clear(); nav.path = [] } }
     /// To a new session where the core put it: on that machine, in that folder.
     func home() { clear(); placed = true; nav.path = [.new] }
     @ObservationIgnored var placed = false

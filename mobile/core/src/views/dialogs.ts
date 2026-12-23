@@ -156,7 +156,7 @@ page<{ id: string }>("rewind", ({ id }) => {
             onCleanup(() => (mine = false));
             setPlan(undefined);
             if (index === undefined || wait) return;
-            rpc.call("session.rewindPlan", { id, index }).then((v) => mine && setPlan(v), (e) => mine && reportError(e));
+            rpc.call("session.rewindPlan", { id, index }).then((v) => mine && setPlan(v), (e) => mine && (reportError(e), setChosen(undefined)));
         }),
     );
     const go = async (code: boolean, conversation: boolean) => {
@@ -169,7 +169,8 @@ page<{ id: string }>("rewind", ({ id }) => {
             if (whole) handleFor(id)?.setDraft({ text: r.text, images: r.images, files: r.files });
             for (const f of r.failed) toast(`Couldn't restore ${f.path}: ${f.error}`, "error");
             const undo = r.undo;
-            toast(code && r.restored.length ? `Restored ${plural(r.restored.length, "file")}${whole ? " and the conversation" : ""}` : "Rewound the conversation", "success", undo ? { label: whole ? "Undo files" : "Undo", run: () => undoRestore(id, undo) } : undefined);
+            // Nothing came back: what failed was said.
+            if (whole || r.restored.length) toast(code && r.restored.length ? `Restored ${plural(r.restored.length, "file")}${whole ? " and the conversation" : ""}` : "Rewound the conversation", "success", undo ? { label: whole ? "Undo files" : "Undo", run: () => undoRestore(id, undo) } : undefined);
             setRewindOpen(false);
             return { close: 1 };
         } catch (e) {

@@ -167,10 +167,13 @@ async function connect(key: string): Promise<ConnectResult> {
 /** What a machine brings: the user's servers it introduces this phone to, and which of those it brought it no longer has. */
 async function introductions(from: Machine) {
     const r = await ask<{ machines: MachineCardInfo[]; names: string[]; waiting: { name: string; why: "away" | "old" }[] }>("machines", { id: from.id });
+    // Removed here meanwhile, and what it brings with it.
+    if (!machines.some((m) => m.id === from.id)) return;
     for (const c of r.machines) if (!declined[c.id]) addMachine(c, from.id);
     // By what that machine calls it, not what it's been named here. One that isn't answering it is only named.
     const calls = (m: Machine) => (m.via === from.id ? (m.as ?? m.name) : m.also?.[from.id]);
-    for (const m of machines) if (calls(m) !== undefined && !r.names.includes(calls(m)!) && !r.machines.some((c) => c.id === m.id)) noLonger(m, from.id);
+    // Another by its name now is where it was.
+    for (const m of machines) if (calls(m) !== undefined && (!r.names.includes(calls(m)!) || r.machines.some((c) => c.name === calls(m))) && !r.machines.some((c) => c.id === m.id)) noLonger(m, from.id);
     waitingOn.set(from.id, r.waiting);
     askLater(from, r.waiting.some((w) => w.why === "away"));
     for (const fn of listeners) fn();
@@ -211,6 +214,8 @@ function watch(m: Machine) {
         },
         session: (change) => say(numbered({ type: "servers.session", name, ...change })),
         notice: (n) => say({ type: "servers.notify", name, ...n }),
+        // One added or removed on it: known here at once. What's being asked now may be from before.
+        servers: () => { const now = machineOfKey(name); if (now && !now.via) void (asking.get(now.id) ?? Promise.resolve()).then(() => askAgain(now)); },
         kept: { read: () => read(`phone.kept.${name}`, []), write: (v) => localStorage.setItem(`phone.kept.${name}`, JSON.stringify(v)) },
         pending: { read: () => read(`phone.pending.${name}`, []), write: (v) => localStorage.setItem(`phone.pending.${name}`, JSON.stringify(v)) },
         // Someone holding a phone is waiting: sooner than a Mac tries its servers.
@@ -312,8 +317,8 @@ async function handle(method: string, p: Record<string, unknown>): Promise<unkno
         case "sessions.search": {
             const limit = Math.max(1, Math.min(Number(p.limit) || 50, 200));
             const none: SessionSearchResult = { hits: [], partial: false };
-            const there = await searchServers(connected(), { query: String(p.query ?? ""), limit, ...(typeof p.archived === "boolean" ? { archived: p.archived } : {}) });
-            // A Mac finds its servers' too: each session once, from the machine it's on.
+            const there = await searchServers(connected(), { query: String(p.query ?? ""), limit, alone: true, ...(typeof p.archived === "boolean" ? { archived: p.archived } : {}) });
+            // Each asked for its own. One from before that has its servers' too: each session once, from the machine it's on.
             const all = withServers(none, there, limit * 4);
             const at = new Map([...watches].flatMap(([k, w]) => w.overview().sessions.map((s) => [s.id, k] as const)));
             const seen = new Set<string>();
@@ -327,7 +332,8 @@ async function handle(method: string, p: Record<string, unknown>): Promise<unkno
             for (const w of connected().values()) void w.ask("sessions.searchWarm", {}).catch(() => undefined);
             return null;
         case "sessions.trash":
-            return p.servers ? trashOnServers(connected()) : [];
+            if (!p.servers) return [];
+        return trashOnServers(connected()).then((r) => ({ ...r, silent: [...r.silent, ...machines.filter((m) => overviewOf(m.key) !== "connected").map((m) => m.key)].sort() }));
         case "usage.summary":
             return usage(p.days as UsageDays, p);
         // A sign-in's page calls back on the machine it's for: that port, on this phone, while the card asks.
