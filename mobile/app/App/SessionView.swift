@@ -173,8 +173,10 @@ struct Conversation: View {
     /// Something in it was just opened or closed: it grows where the reader is, not at its end.
     @State private var opening = 0
     @State private var near = true
-    private static func end(_ g: ScrollGeometry) -> Bool { g.contentOffset.y + g.containerSize.height - g.contentInsets.bottom > g.contentSize.height - 36 }
-    private struct End: Equatable { var at: Bool, tall: CGFloat, under: CGFloat }
+    /// The container's height is what's between the bars; the offset starts above the top one.
+    private static func end(_ g: ScrollGeometry) -> Bool { g.contentOffset.y + g.contentInsets.top + g.containerSize.height > g.contentSize.height - 36 }
+    @State private var rising = 0
+    private struct End: Equatable { var at: Bool, tall: CGFloat, box: CGFloat, y: CGFloat }
     private var v: J { t.live.v }
     private var ids: [String] { v.turns.strings }
 
@@ -198,13 +200,15 @@ struct Conversation: View {
         .scrollPosition($pos).defaultScrollAnchor(.bottom, for: .initialOffset).defaultScrollAnchor(low && opening == 0 ? .bottom : .top, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
         // Its heights too, not only whether it's at the end: what grows while it's still on its way there is followed again.
-        .onScrollGeometryChange(for: End.self) { End(at: Self.end($0), tall: $0.contentSize.height.rounded(), under: ($0.containerSize.height - $0.contentInsets.bottom).rounded()) } action: { was, e in
+        .onScrollGeometryChange(for: End.self) { End(at: Self.end($0), tall: $0.contentSize.height.rounded(), box: $0.containerSize.height.rounded(), y: ($0.contentOffset.y / 8).rounded()) } action: { was, e in
             near = e.at
             if opening > 0 { return }
-            if e.at { low = true }
-            // Moved, by a finger or a tap on the status bar, with nothing new in it: the reader's leaving.
-            else if held || (was.at && was.tall == e.tall && was.under == e.under) { low = false }
-            else if low { pos.scrollTo(edge: .bottom) }
+            if e.at { low = true; rising = 0 }
+            else if held { low = false }
+            // Up, by a tap on the status bar, with nothing gone from it: the reader's leaving. Twice in a row, as the
+            // keyboard or the box growing moves it up and back once.
+            else if e.y < was.y, e.tall >= was.tall, was.box == e.box { rising += 1; if rising > 1 { low = false } }
+            else if low { rising = 0; pos.scrollTo(edge: .bottom) }
         }
         // Where it's left, too: the end can be passed before the finger is known of.
         .onScrollPhaseChange { _, ph, c in held = ph == .interacting || ph == .decelerating; if held, opening == 0, !Self.end(c.geometry) { low = false } }

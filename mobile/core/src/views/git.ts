@@ -278,7 +278,7 @@ page<{ kind?: "branch" | "pr"; cwd?: string; id?: string; query?: string }>("git
             const wt = b.worktree && !b.worktreeGone ? b.worktree : undefined;
             const current = b.name === l.current;
             const there = wt && sessionIn(wt);
-            if (wt && !current) elsewhere.push({ k: "row", id: `w:${b.name}`, icon: "folder", mono: true, label: b.name, detail: short(wt), value: there ? "Open its session" : "New session there", do: ["git.worktree", { path: wt, session: there ? there.id : undefined }] });
+            if (wt && !current) elsewhere.push({ k: "row", id: `w:${b.name}`, icon: "folder", mono: true, label: b.name, detail: short(wt), value: there ? "Open" : "New session", do: ["git.worktree", { path: wt, session: there ? there.id : undefined }] });
             else out.push({ k: "row", id: `l:${b.name}`, mono: true, label: b.name, on: current, detail: current ? undefined : b.worktree ? `Folder missing · ${short(b.worktree)}` : b.upstream, value: b.at ? ago(b.at) : undefined, do: current ? undefined : ["git.switch", { branch: b.name }] });
         }
         const tracked = new Set(l.local.map((b) => b.upstream).filter(Boolean));

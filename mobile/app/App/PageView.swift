@@ -80,6 +80,8 @@ private struct PageRow: View, Equatable {
     var r: J
     @Environment(\.p) private var p
     @Environment(\.nav) private var nav
+    @Environment(\.dynamicTypeSize) private var size
+    private var huge: Bool { size.isAccessibilitySize }
     @State private var asking = false
     @State private var sure: J?
     /// A switch goes where it's put at once; one the core doesn't take goes back.
@@ -100,7 +102,15 @@ private struct PageRow: View, Equatable {
             Menu { ForEach(r.options.list, id: \.id.str) { o in Button { store.perform(r["do"], ["value": o.id.str], in: nav) } label: { if o.id.str == r.value.str { Image(systemName: "checkmark") }; Text(o.label.str); if let d = o.detail.string { Text(d) } }.disabled(o.off.bool) } } label: {
                 // One with no name of its own says what the list below is: it leads.
                 let named = !r.label.str.isEmpty
-                HStack(spacing: named ? 10 : 6) { if named { words; Spacer(minLength: 10) }; Text(r.options.list.first { $0.id.str == r.value.str }?.label.str ?? r.value.str).font(.ui(16, named ? .regular : .semibold)).foregroundStyle(named ? p.fg3 : p.fg).lineLimit(1); Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(p.fg4) }.padding(.vertical, 10).frame(minHeight: 52).contentShape(.rect)
+                let what = Text(r.options.list.first { $0.id.str == r.value.str }?.label.str ?? r.value.str).font(.ui(16, named ? .regular : .semibold)).lineLimit(huge ? 3 : 1)
+                HStack(spacing: named ? 10 : 6) {
+                    // Beside its name where both fit whole, else under it.
+                    if named { ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 0) { words; Spacer(minLength: 14); what.foregroundStyle(p.fg3).fixedSize() }
+                        VStack(alignment: .leading, spacing: 3) { words; what.foregroundStyle(p.fg2) }.frame(maxWidth: .infinity, alignment: .leading)
+                    } } else { what.foregroundStyle(p.fg) }
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(p.fg4)
+                }.padding(.vertical, 10).frame(minHeight: 52).contentShape(.rect)
             }.disabled(r.off.bool || r.busy.bool).opacity(r.off.bool ? 0.5 : 1)
         case "field": PageField(r: r)
         case "button": Act(r: r) { busy in Text(r.label.str).shine(busy) }.buttonStyle(Press(kind: r.tone.str == "danger" ? .danger : r.tone.str == "accent" ? .ink : .quiet, height: 46)).padding(.vertical, 5)
@@ -119,9 +129,9 @@ private struct PageRow: View, Equatable {
 
     private var words: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(r.label.str).font(r.mono.bool ? .code(15) : .ui(17)).foregroundStyle(ink).lineLimit(2).truncationMode(r.mono.bool ? .middle : .tail)
+            Text(r.label.str).font(r.mono.bool ? .code(15) : .ui(17)).foregroundStyle(ink).lineLimit(huge ? nil : 2).truncationMode(r.mono.bool ? .middle : .tail)
             // Where something is, is one line, its middle given up first.
-            if let d = r.detail.string, !d.isEmpty { let path = (d.hasPrefix("~/") || d.hasPrefix("/")) && !d.contains(" "); Text(d).font(.ui(14)).foregroundStyle(p.fg3).lineLimit(path ? 1 : 3).truncationMode(path ? .middle : .tail) }
+            if let d = r.detail.string, !d.isEmpty { let path = (d.hasPrefix("~/") || d.hasPrefix("/")) && !d.contains(" "); Text(d).font(.ui(14)).foregroundStyle(p.fg3).lineLimit(path ? 1 : huge ? nil : 3).truncationMode(path ? .middle : .tail) }
         }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
     }
     private var row: some View {

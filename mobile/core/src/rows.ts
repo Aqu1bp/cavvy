@@ -267,8 +267,9 @@ export function runRows(w: Where, items: Item[], d = 0): Row[] {
     if (!done.length || onlyAgents) return inner(d);
     const key = `run:${tools[0]!.id}`;
     const one = done.length === 1 ? done[0]! : undefined;
-    // One step alone is its own row: a line over it would say the same twice.
     const on = open(w, key, unshown > 0 || prefs.expandActivity);
+    // One step alone is its own row: a line over it would say the same twice.
+    if (on && one && !one.agent && !unshown) return inner(d);
     const stats = done.reduce((a, t) => (t.diff && t.status === "ok" ? { add: a.add + t.diff.added, del: a.del + t.diff.removed } : a), { add: 0, del: 0 });
     const diag = groupDiagnostics(done);
     const looked = done.flatMap((t) => (t.imageKeys ?? []).map((k) => ({ k, name: imageName(t) }))).slice(0, 3);

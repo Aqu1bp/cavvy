@@ -167,7 +167,7 @@ struct RowView: View, Equatable {
         }
     }
 
-    private func chevron(_ on: Bool, _ size: CGFloat = 10.5) -> some View { Image(systemName: "chevron.right").font(.system(size: size, weight: .semibold)).rotationEffect(.degrees(on ? 90 : 0)).foregroundStyle(p.fg4) }
+    private func chevron(_ on: Bool, _ size: CGFloat = 10.5) -> some View { Image(systemName: "chevron.right").font(.system(size: size, weight: .semibold)).rotationEffect(.degrees(on ? 90 : 0)).foregroundStyle(p.fg4).accessibilityHidden(true) }
     private func fold(_ t: String) -> some View {
         Button(action: work) { HStack(spacing: 7) { Text(t).font(.ui(15)).foregroundStyle(p.fg3).contentTransition(.numericText()); chevron(r.open.bool) }.frame(minHeight: 28).contentShape(.rect) }.buttonStyle(.plain).accessibilityHint(r.open.bool ? "Folds the work" : "Shows the work")
     }
@@ -191,7 +191,7 @@ struct RowView: View, Equatable {
         if let n = r.add.int { add(Text("+\(n)").font(.code(12.5, .medium)).foregroundStyle(p.addFg)) }
         if let n = r.del.int { add(Text("−\(n)").font(.code(12.5, .medium)).foregroundStyle(p.delFg)) }
         if let n = r.diag.err.int { add(Text("\(n)\u{a0}error\(n == 1 ? "" : "s")").font(.ui(13)).foregroundStyle(p.danger)) } else if let n = r.diag.warn.int { add(Text("\(n)\u{a0}warning\(n == 1 ? "" : "s")").font(.ui(13)).foregroundStyle(p.warn)) } else if let n = r.diag.fixed.int { add(Text("\(n)\u{a0}fixed").font(.ui(13)).foregroundStyle(p.ok)) }
-        add(Text(Image(systemName: r.open.bool ? "chevron.down" : "chevron.right")).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(p.fg4))
+        add(Text(Image(systemName: r.open.bool ? "chevron.down" : "chevron.right")).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(p.fg4).accessibilityLabel(Text(verbatim: "")))
         return t.lineSpacing(3).multilineTextAlignment(.leading).contentTransition(.opacity).shine(r.live.bool)
     }
 

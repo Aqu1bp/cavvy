@@ -51,7 +51,7 @@ struct SheetScreen: View {
                 .navigationDestination(for: Route.self) { Screen(route: $0) }
         }
         .safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
-        .environment(\.nav, nav).environment(\.inSheet, true).presentationDetents(d == .large ? [.large] : [d, .large]).presentationDragIndicator(d == .large ? .hidden : .visible)
+        .scrollEdgeEffectStyle(.soft, for: .all).environment(\.nav, nav).environment(\.inSheet, true).presentationDetents(d == .large ? [.large] : [d, .large]).presentationDragIndicator(d == .large ? .hidden : .visible)
     }
 }
 

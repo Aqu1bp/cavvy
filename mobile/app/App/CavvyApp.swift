@@ -52,7 +52,7 @@ struct Root: View {
         NavigationStack(path: $nav.path) {
             Home().navigationDestination(for: Route.self) { Screen(route: $0) }
         }
-        .environment(\.nav, nav)
+        .environment(\.nav, nav).scrollEdgeEffectStyle(.soft, for: .all)
         .modifier(SheetHost())
         .environment(\.p, p)
         .tint(p.fg)
