@@ -1,7 +1,7 @@
 // The table of what the app does, by name: Swift calls these, and so do the rows and buttons of a page (page.ts).
 
 import { getOwner, onCleanup } from "solid-js";
-import { toJson } from "./view";
+import { toJson } from "./json";
 
 type Params = Record<string, any>;
 export const calls: Record<string, (p: Params) => unknown> = {};

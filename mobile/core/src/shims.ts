@@ -2,6 +2,8 @@
 // What needs the phone itself (timers, sockets, storage, random bytes) is asked of Swift through `native`
 // (mobile/app/App/Core.swift).
 
+import { toJson } from "./json";
+
 /** What Swift gives this code to call. Strings and numbers only: nothing here holds an object of the other side's. */
 export interface Native {
     log(text: string): void;
@@ -433,7 +435,7 @@ export function ask<T = unknown>(op: string, params: unknown = {}): Promise<T> {
     const id = nextAsk++;
     return new Promise<T>((yes, no) => {
         asked.set(id, { yes: yes as (v: unknown) => void, no });
-        native.ask(id, op, JSON.stringify(params));
+        native.ask(id, op, toJson(params));
     });
 }
 export function answer(id: number, ok: boolean, json: string) {

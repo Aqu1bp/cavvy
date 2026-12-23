@@ -34,7 +34,7 @@ import { act } from "../act";
 import { boxView } from "../composer";
 import { short } from "../paths";
 import { pace } from "../pace";
-import { diffOf, itemRows, liveStep, runRows, todos, words, type Row, type Where } from "../rows";
+import { diffOf, itemRows, liveStep, runRows, saidLive, todos, words, type Row, type Where } from "../rows";
 import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
 import { view } from "../view";
 import { awayLine, nameOn, reachable, sessionRow } from "./sessions";
@@ -219,7 +219,7 @@ view<{ id: string; agent: string }>("agent", (p) => {
         if (report && !(spoke?.t === "text" && spoke.id !== a.turnAfter && spoke.text.trim() === report)) rows.push({ k: "text", id: "report", md: words(w, report) });
         const now = a.status === "waiting" ? { key: "wait", kind: "wait", label: "Waiting for you" } : live ? liveLine({ blocks: a.blocks ?? [], activity: undefined, interactions: [], showThinking: prefs.showThinking, cwd: h.view.state.cwd, home: homeIn(h.view.state.cwd) }) : undefined;
         const thought = ended?.t === "thinking" && ended.durationMs === undefined ? ended.id : undefined;
-        if (now) rows.push({ k: "live", id: "live", ...now, steps: undefined, opens: undefined, step: "toolId" in now || now.kind === "think" ? liveStep(now as LiveLineState, a.blocks ?? [], thought) : undefined });
+        if (now && !("toolId" in now && saidLive(rows, now.toolId as string))) rows.push({ k: "live", id: "live", ...now, steps: undefined, opens: undefined, step: "toolId" in now || now.kind === "think" ? liveStep(now as LiveLineState, a.blocks ?? [], thought) : undefined });
         const took = duration(Math.max(0, (a.endedAt ?? a.startedAt) - a.startedAt));
         return { name: a.description?.trim() || "Sub-agent", status: a.status, provider: agentProvider(a, h.view.state.model?.provider, h.view.agents), model: a.model && shortModelRef(a.model), prompt: a.prompt, since: live ? a.startedAt : undefined, time: live ? undefined : a.status === "failed" ? `Failed after ${took}` : a.status === "stopped" ? `Stopped after ${took}` : took, rows, stops: (live && a.taskId) || undefined };
     };

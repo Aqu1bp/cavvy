@@ -11,6 +11,7 @@ import { EarlyInput, loadTabs, restoreTabs, saveTabs, TerminalClosures, terminal
 import { app, connOn, handleFor, homeOn, linkFor, reportError, toast } from "../../../../gui/src/state/app";
 import { setSettingsTab, terminalActions, type SetupRun } from "../../../../gui/src/state/ui";
 import { act } from "../act";
+import { toJson } from "../json";
 import { asked, page, type PageRow } from "../page";
 import { short } from "../paths";
 import { view } from "../view";
@@ -52,7 +53,7 @@ class Shell {
     private get link() { return this.at.link!; }
     private get open() { return connOn(this.at.on) === "open"; }
     private emit(v: { data: string; reset?: boolean; replay?: boolean }) {
-        native.emit(`term:${this.tab.id}`, JSON.stringify({ ...v, n: v.data.length, epoch: this.epoch }));
+        native.emit(`term:${this.tab.id}`, toJson({ ...v, n: v.data.length, epoch: this.epoch }));
     }
     /** The screen is up, this big: the shell starts, or comes back. */
     resize(cols: number, rows: number) {

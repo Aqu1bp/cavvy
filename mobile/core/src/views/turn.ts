@@ -16,7 +16,7 @@ import { handleFor, loadTurn } from "../../../../gui/src/state/app";
 import { prefs } from "../../../../gui/src/state/prefs";
 import { isOpen, setOpen } from "../folds";
 import { pace } from "../pace";
-import { here, itemRows, liveStep, peerRow, runRows, turnItems, type Row, type Where } from "../rows";
+import { here, itemRows, liveStep, peerRow, runRows, saidLive, turnItems, type Row, type Where } from "../rows";
 import { homeIn } from "../paths";
 import { asides } from "../composer";
 import { view } from "../view";
@@ -166,9 +166,7 @@ view<{ session: string; turn: string }>("turn", (p) => {
             if (said || (!onlyLimit(t.blocks) && (forks || t.endedAt))) rows.push({ k: "foot", id: `${t.id}:foot`, copy: said || undefined, fork: forks || undefined, time: t.endedAt && promptTime(t.endedAt) });
         }
         const l = line();
-        // A sub-agent under way is said by its own row, or the one over it and those beside it.
-        const said = l?.kind === "tool" && rows.some((r) => (r.k === "agent" ? r.since !== undefined && r.id === l.toolId : r.live && (r.of as string[] | undefined)?.includes(l.toolId!)));
-        if (live() && l && !said) {
+        if (live() && l && !(l.kind === "tool" && saidLive(rows, l.toolId))) {
             const step = stepOf(l.steps);
             rows.push({ k: "live", id: `${t.id}:live`, key: l.key, kind: l.kind, label: step ?? l.label, detail: step ? undefined : l.detail, mono: l.mono || undefined, meta: l.meta, since: l.since, step: liveStep(l, t.blocks, w.thought) });
         }

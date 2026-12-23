@@ -37,7 +37,7 @@ globalThis.back = () => setSession({ title: "Plum again" });`);
 
 test("what a view shows is JSON Swift reads, with half a character in it too", async () => {
     const entry = join(dir, "json.ts");
-    writeFileSync(entry, `import { toJson } from ${JSON.stringify(join(root, "mobile/core/src/view.ts"))};
+    writeFileSync(entry, `import { toJson } from ${JSON.stringify(join(root, "mobile/core/src/json.ts"))};
 globalThis.toJson = toJson;`);
     const ctx = createContext({ native: {}, console });
     runInContext(readFileSync((await buildCore({ entry, outdir: dir, name: "json.js" })).path, "utf8"), ctx);

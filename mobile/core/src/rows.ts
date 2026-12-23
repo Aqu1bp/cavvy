@@ -257,6 +257,9 @@ function agentRows(w: Where, runs: AgentRun[], d = 1): Row[] {
     return [{ k: "step", id: key, d, icon: "agent", verb: `${live ? "Running" : "Ran"} ${plural(runs.length, "sub-agent")}`, meta: meta || undefined, live: live || undefined, of: runs.map((a) => a.id), opens: true, folds: true, open: on || undefined }, ...(on ? runs.map((a) => row(a, d + 1)) : [])];
 }
 
+/** Whether call `id` is a sub-agent under way that `rows` already say: by its own row, or the one over it and those beside it. */
+export const saidLive = (rows: Row[], id: string | undefined) => id !== undefined && rows.some((r) => (r.k === "agent" ? r.since !== undefined && r.id === id : r.live && (r.of as string[] | undefined)?.includes(id)));
+
 /** The sub-agents a run of calls started. */
 function agentsOf(w: Where, it: Extract<Item, { kind: "activity" }>): AgentRun[] {
     const ids = new Set(it.tools.filter((t) => t.agent).map((t) => t.id));

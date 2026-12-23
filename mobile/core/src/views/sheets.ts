@@ -41,22 +41,30 @@ view("sheets", () => () => ({
 }));
 act({ "sheet.away": (p) => (ASKS[p.page] ?? ASKS.settings)!.away() });
 
-/** What a call from here was for: the machine of the session on screen or New session's, else any that's away. */
-function unanswered(): (() => boolean)[] {
+/**
+ * What a call from here was for, and whether it's back: the machine of the session on screen or New session's, where
+ * that's away; else (a machine's own settings, the list) any that is.
+ */
+function about(): [string, () => boolean] {
     const on = rowOf(app.activeId)?.machine ?? homeOn();
     // One a session is worked in over a connection of its own, which comes back a moment after the machine does.
-    if (on !== undefined) return [() => reachable(on) && connOn(on) === "open"];
-    return machineList().filter((m) => !m.removed && !m.old).map((m) => () => reachable(m.key));
+    const back = () => reachable(on) && connOn(on) === "open";
+    if (on !== undefined && !back()) return [on, back];
+    const away = machineList().filter((m) => !m.removed && !m.old && !reachable(m.key)).map((m) => m.key);
+    return [`any of ${away}`, () => away.some((key) => reachable(key))];
 }
 view("toasts", () => {
-    // Refused for want of a connection: said until there is one again, to what it was about.
-    const about = new Map<number, (() => boolean)[]>();
+    // Refused for want of a connection: said until there is one again, to each machine it was said about (it's one
+    // note, counted, however often it's said).
+    let note: { id: number; count: number; waits: Map<string, () => boolean> } | undefined;
     createEffect(() => {
-        for (const t of toasts) {
-            if (t.message !== "Not connected") continue;
-            if (!about.has(t.id)) about.set(t.id, untrack(() => unanswered().filter((back) => !back())));
-            if (about.get(t.id)!.some((back) => back())) about.delete(t.id), dismissToast(t.id);
-        }
+        const t = toasts.find((x) => x.message === "Not connected");
+        if (!t) return void (note = undefined);
+        if (note?.id !== t.id) note = { id: t.id, count: 0, waits: new Map() };
+        if (t.count !== note.count) (note.count = t.count), note.waits.set(...untrack(about));
+        // Each is read, so that any of them coming back is heard of.
+        const back = [...note.waits.values()].map((b) => b());
+        if (back.every(Boolean)) dismissToast(t.id);
     });
     return () => toasts.map((t) => ({ id: t.id, level: t.level, text: t.message, count: t.count > 1 ? t.count : undefined, busy: t.running || undefined, actions: [t.action, ...(t.additionalActions ?? [])].filter((a) => a !== undefined).map((a) => a.label) }));
 });

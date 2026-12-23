@@ -960,10 +960,14 @@ export class BrowserHost {
         // Numbered before anything is awaited: tabs opened at once get numbers of their own.
         const n = ++this.seq;
         const key = `tab-${n}`;
+        this.making.set(key, undefined);
+        return this.makeTab(channel, n, key, openerId).finally(() => this.making.delete(key));
+    }
+
+    private async makeTab(channel: Channel, n: number, key: string, openerId?: string): Promise<Tab> {
         const wc = await new Promise<WebContents>((resolve, reject) => {
             const timer = setTimeout(() => {
                 this.attachWaiters.delete(key);
-                this.making.delete(key);
                 reject(new Error("The window didn't make the tab"));
             }, 10_000);
             this.attachWaiters.set(key, {
@@ -973,7 +977,6 @@ export class BrowserHost {
                     resolve(w);
                 },
             });
-            this.making.set(key, undefined);
             this.toGui({ type: "create", key, partition: channel.partition });
         });
         if (channel.proxy) wc.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
@@ -989,7 +992,6 @@ export class BrowserHost {
         wc.debugger.attach("1.3");
         const { targetInfo } = (await wc.debugger.sendCommand("Target.getTargetInfo")) as { targetInfo: { targetId: string } };
         const tab: Tab = { targetId: targetInfo.targetId, sid: `desktop-${n}`, key, wc, channel, openerId, agentInputs: 0, closed: false, usedAt: Date.now(), personAt: 0, agentAt: 0, popups: new Set(), children: new Map(), frozen: false, hidden: false, size: this.making.get(key) };
-        this.making.delete(key);
         // Its channel closed while it was being made (its server removed, say): the page goes, not left open unowned.
         if (channel.closed) {
             this.closeTab(tab, false);
