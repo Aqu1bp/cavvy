@@ -371,6 +371,9 @@ const RECORDED_KEPT = 400;
 /** `branch`: the session's own folder's, for its row when the turn worked in other places too. */
 type ChangesProps = { turn: Turn; cwd: string; branch?: string; sessionId: string; busy: boolean; agents?: AgentRun[]; provider?: string };
 
+/** Only a place summed up has something to review: one whose summary failed would open its whole branch. */
+export const reviewable = (place: TurnPlace) => Boolean(place.from || place.base);
+
 /** What a finished turn's changes card says, worked out from its snapshot and its edits (the phone shows the same: mobile/core). */
 export function changesOf(p: ChangesProps) {
     const [again, setAgain] = createSignal(0);
@@ -431,13 +434,9 @@ export function changesOf(p: ChangesProps) {
     // None until the snapshot's answer is in: drawn from the edits first, the card would come and go for an edit and its
     // undo, and change its counts for the rest. A turn with no snapshot (ids start at 1), or an error for answer: the edits.
     const files = (): (Changed & { at?: number })[] => (snapshotDiff() ? ok()!.files : recorded() || !p.turn.snapshotId ? edits() : []);
-    const openFile = (f: Changed & { at?: number }) => void openInEditor(f.path, f.line ?? f.at, { sessionId: p.sessionId, gitToken: f.pathToken });
-    const reviewChanges = (path?: string, token?: string) => openReview(path, snapshotDiff() ? "turn" : "uncommitted", snapshotDiff() ? p.turn.snapshotId : undefined, token);
-    const reviewTurn = () => (ok() ? openReview(undefined, "turn", p.turn.snapshotId) : reviewChanges(files()[0]?.path, files()[0]?.pathToken));
     const total = () => files().reduce((a, f) => ({ added: a.added + f.added, removed: a.removed + f.removed }), { added: 0, removed: 0 });
     // The other worktrees the turn worked in (sub-agents' own, one it entered): with its own folder, the card's places.
     const places = () => (ok()?.places ?? []).filter((w) => w.files !== 0);
-    const setAside = () => ok()?.setAside;
     // Who worked where is read from each one's calls: a turn sent folded hasn't all of them (long commands), nor its
     // sub-agents' steps. Asked for when there's more than its own folder to say it of.
     createEffect(() => {
@@ -451,18 +450,20 @@ export function changesOf(p: ChangesProps) {
         const r = ok();
         return r && (r.incomplete || r.notes?.length) ? incompleteLine(r.notes, !!r.incomplete) : undefined;
     };
-    const one = () => places()[0]!;
     // Where others in this app worked too while the turn ran a command there: some of the files may be theirs.
     const shared = () => sharedLine(places(), (id) => app.sessions.find((s) => s.id === id)?.title ?? app.archived.find((s) => s.id === id)?.title, snapshotDiff() ? ok()?.others : undefined);
-    // What the turn did in another worktree it was already there for; one it made, its branch.
-    const reviewPlace = (place: TurnPlace, path?: string, token?: string) => openWorktreeReview(place.path, path, token, place.from ? p.turn.snapshotId : undefined);
-    // Only a place summed up has something to review: one whose summary failed would open its whole branch.
-    const reviewable = (place: TurnPlace) => Boolean(place.from || place.base);
-    return { ok, edits, editsOnly, snapshotDiff, files, openFile, reviewChanges, reviewTurn, total, places, setAside, own, shape, rows, who, incomplete, one, shared, reviewPlace, reviewable };
+    return { ok, editsOnly, snapshotDiff, files, total, places, own, shape, rows, who, incomplete, shared };
 }
 
 function ChangesCard(p: ChangesProps) {
-    const { ok, editsOnly, snapshotDiff, files, openFile, reviewChanges, reviewTurn, total, setAside, places, own, shape, rows, who, incomplete, one, shared, reviewPlace, reviewable } = changesOf(p);
+    const { ok, editsOnly, snapshotDiff, files, total, places, own, shape, rows, who, incomplete, shared } = changesOf(p);
+    const setAside = () => ok()?.setAside;
+    const one = () => places()[0]!;
+    const openFile = (f: Changed & { at?: number }) => void openInEditor(f.path, f.line ?? f.at, { sessionId: p.sessionId, gitToken: f.pathToken });
+    const reviewChanges = (path?: string, token?: string) => openReview(path, snapshotDiff() ? "turn" : "uncommitted", snapshotDiff() ? p.turn.snapshotId : undefined, token);
+    const reviewTurn = () => (ok() ? openReview(undefined, "turn", p.turn.snapshotId) : reviewChanges(files()[0]?.path, files()[0]?.pathToken));
+    // What the turn did in another worktree it was already there for; one it made, its branch.
+    const reviewPlace = (place: TurnPlace, path?: string, token?: string) => openWorktreeReview(place.path, path, token, place.from ? p.turn.snapshotId : undefined);
     const [all, setAll] = createSignal(false);
     const [allPlaces, setAllPlaces] = createSignal(false);
     return (

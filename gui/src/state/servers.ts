@@ -61,8 +61,7 @@ export async function setServerSync(name: string, next: boolean, changed: () => 
 /** How turning sync on or off went, by what the server answered. */
 export function saySync(name: string, on: boolean, r: ServerSyncItemResult | undefined, undo?: () => Promise<void>) {
     if (on) {
-        if (r?.ok) toast(`Syncing ${name}`, "info");
-        else toast(r?.error ?? `Couldn't sync ${name}`, "error");
+        toast(r?.ok ? `Syncing ${name}` : (r?.error ?? `Couldn't sync ${name}`), r?.ok ? "info" : "error");
     } else if (r?.keysLeft?.length) {
         toast(r.error ?? `Couldn't remove your API keys from ${name}`, "error");
     } else if (r && (r.ok || r.warnings?.length)) {

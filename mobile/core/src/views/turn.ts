@@ -4,7 +4,7 @@
 import { createComputed, createMemo, on } from "solid-js";
 import type { Block, NoticeBlock, TextBlock, ToolBlock, Turn, TurnPlace } from "@shared/protocol";
 import { groupBlocks, type Item } from "../../../../gui/src/components/blocks/Activity";
-import { changesOf, END_TEXT, FILES_SHOWN, stoppedText } from "../../../../gui/src/components/TurnView";
+import { changesOf, END_TEXT, FILES_SHOWN, reviewable, stoppedText } from "../../../../gui/src/components/TurnView";
 import { formatSize } from "../../../../gui/src/lib/attachments";
 import { basename, plural, promptTime, shortPrompt } from "../../../../gui/src/lib/format";
 import { heldTurns, liveLine, stepOf, workedLabel, workSegments } from "../../../../gui/src/lib/live-line";
@@ -52,7 +52,7 @@ const split = (path: string, cwd: string) => {
 /** The changes card, as the window's: its files, another worktree's, or a row for each place the turn worked in. */
 function changesCard(c: ReturnType<typeof changesOf>, t: Turn, cwd: string, branch?: string): Row | undefined {
     const files = c.files();
-    const aside = c.setAside();
+    const aside = c.ok()?.setAside;
     const incomplete = c.incomplete();
     if (!files.length && !c.places().length && !incomplete && !aside) return undefined;
     const row: Row = { k: "changes", id: `${t.id}:changes`, notes: [aside, c.shared(), incomplete?.text].filter(Boolean) };
@@ -65,11 +65,11 @@ function changesCard(c: ReturnType<typeof changesOf>, t: Turn, cwd: string, bran
         row.files = files.map((f) => ({ path: f.path, token: f.pathToken, ...split(f.path, cwd), add: f.added, del: f.removed, line: f.line ?? f.at, tag: f.status === "added" ? "new" : f.status === "deleted" ? "deleted" : f.change === "renamed" && f.from ? "renamed" : undefined, since: f.since === "gone" ? "not in folder" : f.since ? "changed since" : undefined }));
         row.shown = FILES_SHOWN;
     } else if (shape === "worktree") {
-        const w = c.one();
+        const w = c.places()[0]!;
         row.title = `${w.files !== undefined ? plural(w.files, "changed file") : "Changes"} in ${w.main ? "the main checkout" : "another worktree"}`;
         if (w.files !== undefined) Object.assign(row, { add: w.added, del: w.removed });
         row.branch = w.branch ?? basename(w.path);
-        row.review = c.reviewable(w) ? { worktree: w.path, turn: w.from ? t.snapshotId : undefined } : undefined;
+        row.review = reviewable(w) ? { worktree: w.path, turn: w.from ? t.snapshotId : undefined } : undefined;
         row.files = (w.top ?? []).map((f) => ({ path: f.path, token: f.pathToken, ...split(f.path, ""), add: f.added, del: f.removed, tag: f.change === "added" ? "new" : undefined }));
         row.more = Math.max(0, (w.files ?? 0) - (w.top?.length ?? 0)) || undefined;
     } else if (shape === "places") {
@@ -79,7 +79,7 @@ function changesCard(c: ReturnType<typeof changesOf>, t: Turn, cwd: string, bran
         row.places = rows.map((r) => ({
             own: r.own || undefined, name: r.own ? "This folder" : placeName(r.place as TurnPlace), sub: r.own ? branch : placeSub(r.place as TurnPlace), files: r.place.files !== undefined ? plural(r.place.files, "file") : undefined, add: r.place.added, del: r.place.removed,
             who: r.own ? [] : (c.who().get(r.place.path) ?? []).map((w) => ({ label: w.label, provider: w.provider })),
-            review: r.own ? (c.editsOnly() ? undefined : { scope: "turn", turn: t.snapshotId }) : c.reviewable(r.place as TurnPlace) ? { worktree: r.place.path, turn: (r.place as TurnPlace).from ? t.snapshotId : undefined } : undefined,
+            review: r.own ? (c.editsOnly() ? undefined : { scope: "turn", turn: t.snapshotId }) : reviewable(r.place as TurnPlace) ? { worktree: r.place.path, turn: (r.place as TurnPlace).from ? t.snapshotId : undefined } : undefined,
         }));
     } else row.title = "No changed files";
     return row;

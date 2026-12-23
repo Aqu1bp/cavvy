@@ -764,7 +764,7 @@ export function gitCommitMessage(id: string, paths: string[], pathTokens: string
 }
 
 /** The phone's app (mobile/), whose sessions are all another machine's: each is asked about its worktree there. */
-export const archiving = { anywhere: false };
+export const archiving: { anywhere?: boolean } = {};
 
 /**
  * Archive (or restore) a session. One working in a managed worktree asks first
