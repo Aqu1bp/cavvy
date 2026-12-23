@@ -86,6 +86,7 @@ struct Asked: Identifiable, Equatable {
         for (id, v) in all { guard let l = lives[id]?.live else { lives[id] = nil; continue }; if !held(l, v) { l.v = v } }
         if all[at.id] != nil { follow() }
         if all[asks.id] != nil { asked() }
+        if all[outside.id] != nil || all[sessions.id] != nil { if UIApplication.shared.applicationState == .active { Background.keep() } }
         if all[outside.id] != nil { Island.sync() }
         if all[sessions.id] != nil { Alerts.badge(needs.count); if standsUntil == nil, kept != machines.map({ $0["key"].str }) { keepList() }; if let m = machine, sessions.v.exists, !machines.contains(where: { $0["key"].str == m }) { machine = nil } }
     }

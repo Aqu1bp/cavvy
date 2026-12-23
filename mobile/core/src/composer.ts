@@ -11,11 +11,13 @@ import { composerDrafts, createComposerDraft } from "../../../gui/src/lib/compos
 import { composerStorage, privateText } from "../../../gui/src/lib/drafts";
 import { splitComments, takesComments, withComments } from "../../../gui/src/lib/review-comments";
 import { respond, send } from "../../../gui/src/state/actions";
-import { app, connFor, handleFor, homeDraftKey, homeOn, homeSettings, machineOf, machinesInside, modelsFor, rpc, rpcFor, setApp, showSending, toast, wasDeleted } from "../../../gui/src/state/app";
+import { app, connFor, connOn, handleFor, homeDraftKey, homeOn, homeSettings, machineOf, machinesInside, modelsFor, rpc, rpcFor, setApp, showSending, toast, wasDeleted } from "../../../gui/src/state/app";
 import { aroundOf, reviewComments } from "../../../gui/src/state/review-comments";
 
 const HOME = "home";
 /** The machine a new session was asked for on, until that machine has answered: what's written is for it, and can't be sent yet. */
+/** What was answered of the folder on the new session's screen (home.ts), on its way: what's sent goes after it. */
+export const trusting: { on?: Promise<unknown> } = {};
 export const [going, setGoing] = createSignal<string>();
 /** What was sent and not yet answered for: a phone can end the app at any moment, and it would be nowhere. */
 const SENT = "phone.sent.";
@@ -277,7 +279,10 @@ export async function submit(session: string | undefined, o: { text?: string; op
     const why = misplaced(b, o.draft);
     if (why) return typed(session, o.text ?? "", undefined, o.draft), toast(why), { how: "kept" };
     if (o.text !== undefined && o.text !== b.draft.text()) b.draft.setText(o.text);
-    if (connFor(session) !== "open") return toast("Not sent: not connected"), { how: "kept" };
+    // Not open here yet, it isn't known to be another machine's (connFor).
+    const there = session && !handleFor(session) ? connOn(machineOf(session)) : connFor(session);
+    if (there !== "open") return toast("Not sent: not connected"), { how: "kept" };
+    if (session && !handleFor(session)) return toast("Not sent: still opening"), { how: "kept" };
     const it = b.state()?.interactions[0];
     const card = b.card();
     const at = b.draft.capture();
@@ -309,6 +314,7 @@ export async function submit(session: string | undefined, o: { text?: string; op
     }
     let made: string | undefined;
     try {
+        if (!session) await trusting.on;
         const ok = card
             ? await answer(b, it!, text.trim(), [...attachments]).catch(() => false)
             : await send(message, attachments, {

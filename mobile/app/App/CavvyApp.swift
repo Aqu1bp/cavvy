@@ -16,8 +16,7 @@ import SwiftUI
                 .onOpenURL { u in if u.host == "pair" { store.scanned = u.absoluteString; store.sheet("pair") } else if u.host == "session" { store.show(u.lastPathComponent) } else { debugGo(u) } }
         }
         .onChange(of: phase) { was, now in
-            if now == .inactive, was == .active { Background.keep() }
-            if now == .active { Background.back(); Background.release(); store.shown(true); Alerts.check(); Alerts.seen(); Island.sync() } else if now == .background { Alerts.seen(); Background.linger(); store.shown(false); Background.ask() }
+            if now == .active { Background.back(); store.shown(true); Alerts.check(); Alerts.seen(); Background.opened(); Island.sync() } else if now == .background { Alerts.seen(); Background.linger(); store.shown(false); Background.ask() }
         }
     }
 }

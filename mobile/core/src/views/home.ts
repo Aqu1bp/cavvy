@@ -13,7 +13,7 @@ import { serverTouched } from "../../../../gui/src/state/servers";
 import { comparePicks, terminalActions } from "../../../../gui/src/state/ui";
 import { errorOf, type FormError } from "../../../../gui/src/components/WorktreeDialogs";
 import { act } from "../act";
-import { going } from "../composer";
+import { going, trusting } from "../composer";
 import { asked, page, type PageRow } from "../page";
 import { short } from "../paths";
 import { view } from "../view";
@@ -23,6 +23,8 @@ import { machineRows, nameOn } from "./sessions";
 
 const [info, setInfo] = createSignal<{ key: string; info?: ProjectInfo; error?: string }>();
 const [round, setRound] = createSignal(0);
+/** The folder whose trust was answered, until it's been looked at again. */
+const [answered, setAnswered] = createSignal<string>();
 /** The folder asked about again: it was trusted, or went to another branch. */
 export const homeAgain = () => setRound((n) => n + 1);
 
@@ -38,9 +40,10 @@ view("home", () => {
                 (i) => {
                     if (!live) return;
                     setInfo({ key, info: i });
+                    if (!trusting.on) setAnswered();
                     setHomeInspected({ key, own: Boolean(i.ownWorktree), mode: i.startMode });
                 },
-                (e: Error) => live && setInfo({ key, error: e.message }),
+                (e: Error) => live && (setInfo({ key, error: e.message }), setAnswered()),
             );
         }),
     );
@@ -58,7 +61,7 @@ view("home", () => {
         const settings = homeSettings();
         const models = modelsFor(undefined);
         const none = Boolean(here && a && models.length && !models.some((g) => g.models.length));
-        const trust = !here ? undefined : p?.needsTrust?.length ? { files: p.needsTrust } : p?.askTrust && !none ? {} : undefined;
+        const trust = !here || (a && answered() === homeKey(a.cwd, a.on)) ? undefined : p?.needsTrust?.length ? { files: p.needsTrust } : p?.askTrust && !none ? {} : undefined;
         return {
             on: machine, going: !here || undefined, name: nameOn(machine), machines: machineRows().map((m) => ({ key: m.key, name: m.name, kind: m.kind, up: m.up, note: m.note })),
             cwd: a?.cwd, project: a && basename(a.cwd), folder: a && short(a.cwd), error: here ? i?.error : undefined, git: (a && git) || undefined, asking: !i || undefined, branch: p?.branch,
@@ -253,7 +256,19 @@ act({
     "home.workIn": (p) => workIn(p.path),
     "home.again": homeAgain,
     async "home.trust"(p) {
-        await trustAndContinue(app.homeCwd!, p.yes);
+        // Away at once: on a slow connection the answer takes a while to get there. Back if it doesn't.
+        const cwd = app.homeCwd!;
+        setAnswered(homeKey(cwd, homeOn()!));
+        const sent = trustAndContinue(cwd, p.yes);
+        const over = (trusting.on = sent.catch(() => undefined));
+        try {
+            await sent;
+        } catch (e) {
+            setAnswered();
+            throw e;
+        } finally {
+            if (trusting.on === over) trusting.on = undefined;
+        }
         homeAgain();
     },
     /** A terminal conversation is brought in on the machine it's on, then opened as any of its sessions is. */

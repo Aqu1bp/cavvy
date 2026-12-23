@@ -58,11 +58,16 @@ import UserNotifications
     /// Read on the phone or answered elsewhere: it needn't be said any more.
     static func clear(_ session: String) { turn[session, default: 0] += 1; UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [session, session + ".answer"]) }
 
+    /// What's known of a session is how it is now, not from before its connection went.
+    static func hears(_ session: String) -> Bool {
+        let st = Store.shared, r = st.row(session)
+        return !st.standing && st.sessions.v.loaded.bool && !r.off.exists && (!r.exists || st.machines.contains { $0["key"].str == r.machine.str && $0.up.bool })
+    }
     /// Allow or deny, from the Lock Screen: that request, or none.
     static func answer(_ session: String, _ ask: String, _ allow: Bool) async {
         let st = Store.shared
         // Its machine has to be there: a list from before the app was started knows nothing of that.
-        func there() -> Bool { let r = st.row(session); return !st.standing && r.exists && !r.off.exists && st.machines.contains { $0["key"].str == r.machine.str && $0.up.bool } }
+        func there() -> Bool { st.row(session).exists && hears(session) }
         // The app may have stood still since it was asked, its connections gone without its knowing: they're made again, and
         // it's said again if it was lost on the way. iOS gives about half a minute.
         // What came of it, and whether it may have got there with word of that lost.
@@ -162,14 +167,15 @@ import UserNotifications
 
     private static let works = (Bundle.main.bundleIdentifier ?? "") + ".work.on"
     private static var held: BGContinuedProcessingTask?
-    private static var known = false
+    private static var known = false, asked = false
     /// Kept running, with a line of iOS's own that says so: the app's needn't.
     static var kept: Bool { held != nil }
     private static var going: [J] { Store.shared.rows.filter { ["working", "needs"].contains($0.status.str) } + Store.shared.sessions.v.snoozed.list.filter { $0.status.str == "working" } }
-    /// Left while a session works: half a minute is too short to hear that it needs you. iOS lets the app run on with it,
-    /// if that's asked for before it's off the screen, and shows a banner with a way to stop it.
+    /// A session works: once you leave, half a minute is too short to hear that it needs you. iOS lets the app run on with
+    /// it, and shows a banner with a way to stop it, once the app is left. Asked for while the app is open: a phone being
+    /// locked starts nothing asked for on its way out.
     static func keep() {
-        guard held == nil, Alerts.allowed, Store.shared.sessions.v.stays.bool, going.contains(where: { $0.status.str == "working" }) else { return }
+        guard held == nil, !asked, Alerts.allowed, Store.shared.sessions.v.stays.bool, going.contains(where: { $0.status.str == "working" && Alerts.hears($0.id.str) }) else { return }
         if !known {
             known = true
             BGTaskScheduler.shared.register(forTaskWithIdentifier: works, using: .main) { t in MainActor.assumeIsolated { if let t = t as? BGContinuedProcessingTask { hold(t) } else { t.setTaskCompleted(success: true) } } }
@@ -177,35 +183,46 @@ import UserNotifications
         let (title, line) = words()
         let r = BGContinuedProcessingTaskRequest(identifier: works, title: title, subtitle: line)
         r.strategy = .fail
-        try? BGTaskScheduler.shared.submit(r)
+        asked = (try? BGTaskScheduler.shared.submit(r)) != nil
     }
     private static func words() -> (String, String) {
         let v = Store.shared.outside.v, n = going.count
-        return (n > 1 ? "\(n) sessions" : v.title.string ?? "Cavvy", v.off.string ?? v.line.string ?? "Working")
+        return (n > 1 ? "\(n) sessions" : v.title.string ?? going.first?.title.string ?? "Cavvy", v.off.string ?? v.line.string ?? "Working")
     }
     private static func hold(_ t: BGContinuedProcessingTask) {
-        // Back already, by the time iOS came to it.
-        guard UIApplication.shared.applicationState != .active else { return t.setTaskCompleted(success: true) }
-        held = t
+        held = t; asked = false
         let id = ObjectIdentifier(t)
         t.expirationHandler = { Task { @MainActor in if let h = held, ObjectIdentifier(h) == id { release() } } }
-        // How far it is can't be known, only that it goes on.
-        t.progress.totalUnitCount = -1
+        // How far it is can't be known, only that it goes on. Said to be unknown, iOS ends it within a minute of the phone
+        // being locked: so it's a bar that gets ever slower and never full.
+        t.progress.totalUnitCount = 1_000_000_000
         Island.sync()
         Task {
-            var said = ("", ""), waits = 0, idle = 0
+            // `on`: what goes on, as far as is known. Its machine out of reach, a session is as it was, whatever the list says.
+            var said = ("", ""), waits = 0, idle = 0, on: [String] = [], last = ""
             // What ended is said before the app sleeps, and one may go straight on with something else. Half an hour of only waiting for you is enough: the notification is there, and still works.
-            while held === t, waits < 900 {
-                idle = going.isEmpty ? idle + 1 : 0
+            while held === t, waits < 900, Store.shared.sessions.v.stays.bool {
+                let st = Store.shared, now = going.map(\.id.str)
+                on = now + on.filter { !now.contains($0) && !Alerts.hears($0) }
+                idle = on.isEmpty ? idle + 1 : 0
                 if idle == 3 { break }
-                waits = going.contains { $0.status.str == "working" } ? 0 : waits + 1
-                t.progress.completedUnitCount += 1
-                let w = words()
+                waits = UIApplication.shared.applicationState == .active || going.contains { $0.status.str == "working" } ? 0 : waits + 1
+                t.progress.completedUnitCount += max(1, (t.progress.totalUnitCount - t.progress.completedUnitCount) / 300)
+                last = on.first ?? last
+                let r = st.row(last)
+                // iOS leaves this up for a while after: what it says then is how that ended.
+                let w = !now.isEmpty ? words() : (r.title.string ?? said.0, r.off.string ?? (!on.isEmpty ? "Reconnecting" : ["failed": "Stopped with an error", "stopped": "Stopped"][r.status.str] ?? "Finished"))
                 if w != said { said = w; t.updateTitle(w.0, subtitle: w.1) }
                 try? await Task.sleep(for: .seconds(2))
             }
             if held === t { release() }
         }
     }
-    static func release() { held?.setTaskCompleted(success: true); held = nil; BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: works) }
+    /// The app is open: what iOS was asked for and never began is asked for again.
+    static func opened() { if held == nil { release() }; keep() }
+    private static func release() {
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: works); asked = false
+        guard let t = held else { return }
+        held = nil; t.setTaskCompleted(success: true); Island.sync()
+    }
 }
