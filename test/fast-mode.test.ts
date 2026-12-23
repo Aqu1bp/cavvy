@@ -32,6 +32,11 @@ describe("fast mode capabilities", () => {
         expect(costOf({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 1_000_000, fastMode: true }, { provider: "anthropic", id: "claude-opus-5-5", ...opus }).usd).toBe(0.4);
         for (const id of ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-4-6", "claude-opus-4-7"]) expect(apiFastModeInfo("anthropic", id, "https://api.anthropic.com").supportsFastMode).toBeUndefined();
     });
+    test("a fast price without the Claude API offering fast mode prices a turn and doesn't offer it", () => {
+        const opus = apiFastModeInfo("anthropic", "claude-opus-5-6", "https://api.anthropic.com");
+        expect(opus.supportsFastMode).toBeUndefined();
+        expect(costOf({ inputTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 1_000_000, fastMode: true }, { provider: "anthropic", id: "claude-opus-5-6", ...opus })).toMatchObject({ usd: 48.4, unknown: false });
+    });
     test("Codex current catalog is authoritative, with conservative legacy fallback", () => {
         // Codex 0.163's catalog: the fast tier is "priority", with "fast" kept as an extra name.
         expect(codexFastTier({ serviceTiers: [{ id: "priority" }], additionalSpeedTiers: ["fast"] })).toBe("priority");

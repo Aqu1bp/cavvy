@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { isolate } from "./helpers/isolate";
 import { catalogPrice } from "../src/providers/price-catalog";
 import { PRICES } from "../src/providers/price-catalog.data";
-import { render, toCatalog } from "../scripts/update-prices";
+import { keepRetired, render, toCatalog } from "../scripts/update-prices";
 import { costOf } from "../src/providers/pricing";
 
 // A home of its own, before anything reads settings: the model lookup below reads the listing cache.
@@ -64,6 +64,16 @@ test("the generator keeps priced models of the first-party vendors, with the fir
     expect(catalog.google).toEqual({ "gem-a": [3, 15, null, 1] });
     expect(Object.keys(catalog)).not.toContain("someoneelse");
     expect(render(catalog, "2026-01-01")).toContain('"gpt-z": [2,10,0.2,null,272000,4,15,0.4,null],');
+});
+
+test("a model the list no longer has keeps its price; one it still has takes the new one", () => {
+    const last = { openai: { "gpt-old": [1, 2, null, null], "gpt-s": [2, 10, 0.1, null] }, mistral: { "m-old": [3, 4, null, null] } };
+    const { catalog, kept } = keepRetired({ openai: { "gpt-s": [3, 12, 0.1, null], "gpt-new": [5, 6, null, null] } }, last);
+    expect(catalog).toEqual({ openai: { "gpt-new": [5, 6, null, null], "gpt-old": [1, 2, null, null], "gpt-s": [3, 12, 0.1, null] }, mistral: { "m-old": [3, 4, null, null] } });
+    // Sorted, so a rerun changes only what changed.
+    expect(Object.keys(catalog.openai!)).toEqual(["gpt-new", "gpt-old", "gpt-s"]);
+    expect(kept).toEqual(["openai/gpt-old", "mistral/m-old"]);
+    expect(keepRetired(catalog, catalog)).toEqual({ catalog, kept: [] });
 });
 
 test("the catalog in the repository is whole", () => {

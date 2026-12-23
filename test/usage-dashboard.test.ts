@@ -61,6 +61,28 @@ test("Claude Code usage of a model newer than Cavvy's table is priced like its f
     rmSync(join(claude, "projects"), { recursive: true });
 });
 
+test("GPT-6.3 Astra, Opus 5.6 and Sonnet 5.6 have listed prices of their own, fast turns included", async () => {
+    const claudeLine = (model: string, id: string, speed?: string) => JSON.stringify({ type: "assistant", timestamp: new Date(now - 1000).toISOString(), sessionId: "s", requestId: id, message: { id, model, content: [], usage: { input_tokens: 1_000_000, output_tokens: 100_000, cache_read_input_tokens: 1_000_000, ...(speed ? { speed } : {}) } } }) + "\n";
+    const cost = async (provider: string, model: string) => { clearUsageCache(); return (await usageSummary(1, now)).rows.find(r => r.provider === provider && r.model === model)!; };
+    const exact = (row: Awaited<ReturnType<typeof cost>>, usd: number) => { expect(row.cost).toBeCloseTo(usd, 8); expect(row.unknown).toBe(false); expect(row.estimated).toBeUndefined(); };
+    write(join(claude, "projects/p/new.jsonl"), claudeLine("claude-opus-5-6", "a") + claudeLine("claude-sonnet-5-6", "b"));
+    exact(await cost("claude-code", "claude-opus-5-6"), 4 + 2 + .2);
+    exact(await cost("claude-code", "claude-sonnet-5-6"), 2 + 1 + .1);
+    write(join(claude, "projects/p/new.jsonl"), claudeLine("claude-opus-5-6", "c", "fast"));
+    exact(await cost("claude-code", "claude-opus-5-6"), 8 + 4 + .4);
+    // 200k of prompt, half of it cached; then 400k, past the 272k the long rates start at.
+    const codexTurn = (input: number, tier: string) => [
+        { type: "session_meta", payload: { id: "astra" } },
+        { type: "turn_context", payload: { model: "gpt-6.3-astra" } },
+        { type: "event_msg", payload: { type: "thread_settings_applied", thread_settings: { service_tier: tier } } },
+        { type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { input_tokens: input, cached_input_tokens: input / 2, output_tokens: 10_000 }, total_token_usage: { input_tokens: input, cached_input_tokens: input / 2, output_tokens: 10_000 } } } },
+    ].map(l => JSON.stringify({ timestamp: new Date(now - 1000).toISOString(), ...l })).join("\n") + "\n";
+    for (const [input, tier, usd] of [[200_000, "default", .8 + .04 + .4], [400_000, "default", 3.2 + .16 + .6], [200_000, "priority", 1.6 + .08 + .8], [400_000, "priority", 6.4 + .32 + 1.2]] as const) {
+        write(join(codex, "sessions/rollout-astra.jsonl"), codexTurn(input, tier));
+        exact(await cost("codex", "gpt-6.3-astra"), usd);
+    }
+});
+
 test("an API session's cost saved from a guessed price is marked estimated; a provider's own figure isn't", async () => {
     write(join(iso.home, "projects/p/api-new.jsonl"), cavvyLine("anthropic:claude-opus-6", 0.5)
         + JSON.stringify({ t: "usage", at: now - 1000, model: "anthropic:claude-opus-7", cost: 0.5, usage: { inputTokens: 100, outputTokens: 10, cost: 0.5 } }) + "\n");

@@ -4,6 +4,7 @@ import type { ModelInfo } from "./types";
 
 type Price = NonNullable<ModelInfo["pricing"]>;
 const OPENAI_FAST: Record<string, Price> = {
+    "gpt-6.3-astra": { input: 16, output: 80, cacheRead: 0.8, cacheWrite: 20 },
     "gpt-6-astra": { input: 20, output: 100, cacheRead: 2, cacheWrite: 25 },
     "gpt-6.1-sol": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
     "gpt-6-sol": { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 },
@@ -45,6 +46,9 @@ export function apiFastModeInfo(provider: string, id: string, baseUrl: string): 
             const input = alias === "claude-opus-5-5" ? 8 : 10;
             fastPricing = { input, output: input * 5, cacheRead: input * (alias === "claude-opus-5-5" ? 0.05 : 0.1), cacheWrite: input * 1.25 };
         }
+        // Listed at a fast price, but not for the Claude API itself (2026-12: Google Cloud only): a turn recorded as
+        // fast is priced, and fast mode isn't offered.
+        if (alias === "claude-opus-5-6") return { fastPricing: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 } };
     }
     return fastPricing ? { supportsFastMode: true, fastPricing, ...(fastPricingLong ? { fastPricingLong } : {}) } : {};
 }

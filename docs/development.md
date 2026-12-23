@@ -67,4 +67,4 @@ bun run prices:update            # fetch and rewrite the catalog
 bun run prices:update --check    # exit 1 if it would change
 ```
 
-The **Model prices** workflow runs it every Monday and opens a pull request when something changed; run it yourself when a new model shows up without a price in between. The app reads the file it ships with and never fetches prices itself. A table's price wins over the catalog's. A CLI's model is priced as its maker's, under the id the CLI gives it (`gemini-4-neon-high` is `gemini-4-neon`).
+The **Model prices** workflow runs it every Monday and opens a pull request when something changed; run it yourself when a new model shows up without a price in between. The app reads the file it ships with and never fetches prices itself. A model the list drops keeps its last price, so past sessions that ran it still have one. A table's price wins over the catalog's. A CLI's model is priced as its maker's, under the id the CLI gives it (`gemini-4-neon-high` is `gemini-4-neon`).
