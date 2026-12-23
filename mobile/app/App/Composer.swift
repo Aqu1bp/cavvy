@@ -86,9 +86,10 @@ struct Composer: View {
         if now == given { given = nil; return look() }
         given = nil
         // A paste long enough to be a file is one, if the core says so.
-        if now.count - was.count > 1000 || (now.count - was.count > 80 && now.count { $0.isNewline } - was.count { $0.isNewline } > 79) {
-            let (head, tail) = around(was, now), u = now.utf16
-            let added = String(now[u.index(u.startIndex, offsetBy: head)..<u.index(u.endIndex, offsetBy: -tail)])
+        // By what came in, not by how much longer it got: it can take the place of as much.
+        let (head, tail) = now.utf16.count > 80 ? around(was, now) : (0, 0), u = now.utf16
+        let added = u.count > 80 ? String(now[u.index(u.startIndex, offsetBy: head)..<u.index(u.endIndex, offsetBy: -tail)]) : ""
+        if added.count > 1000 || added.count { $0.isNewline } > 79 {
             Task {
                 // What it took the place of is gone, as with any paste; what was typed since stays.
                 if await store.run("pasted", at.merging(["text": added]) { a, _ in a }).bool, let r = text.range(of: added, range: text.utf16.index(text.startIndex, offsetBy: min(head, text.utf16.count))..<text.endIndex) ?? text.range(of: added) { text.removeSubrange(r) } else { store.tell("typed", says(text)) }
@@ -193,7 +194,7 @@ struct Composer: View {
             // Gone elsewhere while it was being made: it's in the list.
             if r.home.bool { store.home() } else if let made = r.id.string, id == nil, store.nav.path.last == .new { store.show(made) }
         }
-        sent?()
+        if box.blocked.string == nil { sent?() }
         if id != nil { typing = false }
     }
     @ViewBuilder private var send: some View {

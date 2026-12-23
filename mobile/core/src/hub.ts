@@ -333,7 +333,8 @@ async function handle(method: string, p: Record<string, unknown>): Promise<unkno
             return null;
         case "sessions.trash":
             if (!p.servers) return [];
-        return trashOnServers(connected()).then((r) => ({ ...r, silent: [...r.silent, ...machines.filter((m) => overviewOf(m.key) !== "connected").map((m) => m.key)].sort() }));
+            const up = connected();
+            return trashOnServers(up).then((r) => ({ ...r, silent: [...r.silent, ...machines.filter((m) => !up.has(m.key)).map((m) => m.key)].sort() }));
         case "usage.summary":
             return usage(p.days as UsageDays, p);
         // A sign-in's page calls back on the machine it's for: that port, on this phone, while the card asks.

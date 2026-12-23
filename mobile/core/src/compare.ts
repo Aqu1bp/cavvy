@@ -10,7 +10,7 @@ import { createEffect, createRoot, createSignal, on } from "solid-js";
 import { activate, app, homeShownMode, homeSettings, linkedMachine, modelsFor, refreshSessions, rpcFor, toast } from "../../../gui/src/state/app";
 import { comparePicks, setComparePicks } from "../../../gui/src/state/ui";
 import { act } from "./act";
-import { boxFor } from "./composer";
+import { boxFor, placed, typed } from "./composer";
 import { page, type PageRow } from "./page";
 
 let link: Rpc | undefined;
@@ -25,9 +25,11 @@ createRoot(() => createEffect(on(() => run.sheet()?.phase.kind, () => void setHi
 export const runOpen = () => Boolean(run.sheet()) && !hidden();
 export const closeRun = () => (run.sheet()?.phase.kind === "starting" ? void setHidden(true) : run.close());
 
-export async function sendToSeveral(text: string | undefined): Promise<{ how: "sent" | "kept" }> {
+export async function sendToSeveral(text: string | undefined, draft?: string): Promise<{ how: "sent" | "kept" }> {
     const b = boxFor(undefined);
-    if (text !== undefined) b.draft.setText(text);
+    if (!placed(b, draft)) return typed(undefined, text ?? "", undefined, draft), toast("Not sent: another machine was picked"), { how: "kept" };
+    // The same text again would be another draft to the run that's to clear it.
+    if (text !== undefined && text !== b.draft.text()) b.draft.setText(text);
     // One is still starting: that's what's shown.
     if (run.sheet()) return setHidden(false), { how: "kept" };
     const at = b.draft.capture();
@@ -43,7 +45,7 @@ export async function sendToSeveral(text: string | undefined): Promise<{ how: "s
 act({
     "run.confirm": () => run.confirm(),
     "run.trust": (p) => run.decide(p.folder, p.yes),
-    "run.open": (p) => (run.close(), activate(p.id)),
+    "run.open": (p) => (run.close(), activate(p.id), { open: p.id }),
     "run.close": () => run.close(),
 });
 

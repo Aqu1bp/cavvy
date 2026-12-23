@@ -48,37 +48,45 @@ function makeBox(session: string | undefined) {
         const state = () => handleFor(session)?.view.state;
         const card = () => answeringOf(state()?.interactions[0]);
         const base = () => session ?? homeDraftKey();
-        const key = () => (card() ? `${base()}${CARD}${card()!.id}` : base());
+        /** Which draft what's typed is for. */
+        const due = () => (card() ? `${base()}${CARD}${card()!.id}` : base());
+        /** The one shown: `due`, once what's in the one before it has been seen to. */
+        const [key, setKey] = createSignal(untrack(due));
         const gone = (k: string) => {
             const at = k.indexOf(CARD);
             if (at < 0) return wasDeleted(k);
             const s = k.slice(0, at);
             return wasDeleted(s) || !handleFor(s)?.view.state.interactions.some((i) => i.id === k.slice(at + CARD.length));
         };
-        // An answer being written as its card went (answered elsewhere, or by a button here): it's the message now. And what
-        // was written before a new session had a machine is for the one it's on.
-        let left: { text: string; attachments: Attachment[] } | undefined;
-        createEffect(on(key, (k, was) => {
-            const orphan = was !== undefined && (was.includes(CARD) ? was !== answered && gone(was) && !wasDeleted(was.slice(0, was.indexOf(CARD))) : was === HOME && k.startsWith(`${HOME}@`));
-            left = orphan ? untrack(() => ({ text: draft.text(), attachments: draft.attachments() })) : undefined;
-        }));
-        /** The card's draft that was sent as its answer. */
+        /** The card's draft that's been sent as its answer. */
         let answered: string | undefined;
         const draft = createComposerDraft(key, gone, (k) => k.includes(CARD));
+        /** What was written for something that's gone is the message now. Never put into a command, which would run it: stashed then. */
+        const hand = (d: { text: string; attachments: Attachment[] }) => {
+            if (!d.text.trim() && !d.attachments.length) return;
+            let waits = false;
+            draft.edit(base(), (now) => ((waits = restoreWaits(now.text, false)) ? now : { text: now.text.trim() ? withDraft(now.text, d.text, true) : d.text, attachments: [...now.attachments, ...d.attachments] }));
+            if (waits) draft.putBack({ key: base(), draft: d }), toast("Your answer is in the stash", "info");
+        };
         /** Counts the changes the core made to the text: the field takes it then. */
         const [rev, setRev] = createSignal(0);
         const [sending, setSending] = createSignal(false);
         const [picked, setPicked] = createSignal<string[]>([]);
-        createEffect(on(key, (_k, was) => {
-            const d = left;
-            left = undefined;
-            if (d && (d.text.trim() || d.attachments.length)) {
-                draft.edit(base(), (now) => ({ text: now.text.trim() ? withDraft(now.text, d.text, true) : d.text, attachments: [...now.attachments, ...d.attachments] }));
+        // An answer being written as its card went (answered elsewhere, or by a button here), and what was written before a
+        // new session had a machine: moved while its draft is still the one shown, and only then is the next one.
+        createEffect(on(due, (k) => {
+            const was = untrack(key);
+            // Its session let go of for now says nothing of its card.
+            if (k === was || (was.includes(CARD) && !untrack(() => handleFor(session)))) return;
+            if (was.includes(CARD) ? was !== answered && gone(was) : was === HOME && k.startsWith(`${HOME}@`)) {
+                hand(untrack(() => ({ text: draft.text(), attachments: draft.attachments() })));
                 if (was === HOME) draft.edit(HOME, () => ({ text: "", attachments: [] }));
             }
-            setRev((n) => n + 1);
-            setPicked([]);
+            setKey(k);
         }));
+        createEffect(on(key, () => (setRev((n) => n + 1), setPicked([]))));
+        /** An answer that didn't get there, its card gone meanwhile: nothing else has it now. */
+        const unanswered = (at: ReturnType<typeof draft.capture>) => void (at.key !== due() && gone(at.key) && (hand(at.draft), setRev((n) => n + 1)));
         const writing = () => Boolean(draft.text().trim() || draft.attachments().length);
         // Something being written means the user is back: the server holds off compacting while idle.
         let said = false;
@@ -119,7 +127,7 @@ function makeBox(session: string | undefined) {
             toast("Not sent: back in the box", "warn");
         });
         const setText = (t: string) => (draft.setText(t), setRev((n) => n + 1));
-        return { session, state, card, base, key, draft, rev, setRev, sending, setSending, picked, setPicked, setText, answering: (k?: string) => void (answered = k) };
+        return { session, state, card, base, key, draft, rev, setRev, sending, setSending, picked, setPicked, setText, unanswered, answering: (k?: string) => void (answered = k) };
     });
 }
 
@@ -166,7 +174,7 @@ export function boxView(session: string | undefined) {
 }
 
 /** Whether a new session's draft is still the one on screen: it's another machine's once Home is on that one. */
-const placed = (b: Box, draft: string | undefined) => b.session !== undefined || !draft || draft === HOME || draft === b.key();
+export const placed = (b: Box, draft: string | undefined) => b.session !== undefined || !draft || draft === HOME || draft === b.key();
 /** `ask`: the card it was typed for ("" for none), where another has come up since: it stays that one's. `draft`: which it was. */
 export function typed(session: string | undefined, text: string, ask?: string, draft?: string) {
     const b = boxFor(session);
@@ -181,12 +189,14 @@ const thumbs = new WeakMap<Attachment, string>();
 /** `size` alone, with no data: one too large to read, for what's said of it. */
 export async function attach(session: string | undefined, f: { name: string; type: string; data?: string; size?: number; thumb?: string; draft?: string }) {
     const b = boxFor(session);
-    const to = f.draft ?? b.key();
+    // Picked before a new session had a machine, and read after: for the one it's on.
+    const place = () => (f.draft === undefined || (f.draft === HOME && !session) ? b.key() : f.draft);
+    const to = place();
     const file = new File(f.data ? [fromBase64(f.data) as BlobPart] : [], f.name, { type: f.type });
     if (f.data === undefined) Object.defineProperty(file, "size", { value: f.size });
     const a = await readAttachment(file, to === b.key() ? b.draft.attachments() : (composerDrafts.get(to)?.attachments ?? []));
     if (f.thumb && a.kind === "image") thumbs.set(a, f.thumb);
-    b.draft.edit(to, (d) => ({ ...d, attachments: [...d.attachments, a] }));
+    b.draft.edit(place(), (d) => ({ ...d, attachments: [...d.attachments, a] }));
     return { id: attachmentId(a) };
 }
 export function detach(session: string | undefined, id: string) {
@@ -299,7 +309,7 @@ export async function submit(session: string | undefined, o: { text?: string; op
             localStorage.removeItem(SENT + session);
             if (!ok) b.draft.putBack(at), b.setRev((n) => n + 1);
         } else if (ok) clear(ok === "command");
-        if (card) ok ? b.setPicked([]) : b.answering();
+        if (card) ok ? b.setPicked([]) : (b.answering(), b.unanswered(at));
         // /new, /clear: the window went to a new session's screen.
         return { how: ok === "command" ? "command" : ok ? "sent" : "kept", id: made, home: (ok === "command" && session !== undefined && app.activeId === undefined) || undefined };
     } finally {

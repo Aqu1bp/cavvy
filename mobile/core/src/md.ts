@@ -193,8 +193,8 @@ export function markdown(text: string, o: { streaming?: boolean; id?: string; lo
             if (o.id) arriving.delete(o.id);
             tokens = md.lexer(text);
         }
-        // What "[docs]" stands for is this text's own.
-        const links = tokens.filter((t) => t.type === "def").map((t) => t.raw).join("");
+        // What "[docs]" stands for is this text's own, also where it's said in a list or a quote.
+        const links = (text.match(/^.*\[[^\]\n]+\]:.*(?:\n.*)?$/gm) ?? []).join("\n");
         return tokens.flatMap((t, i) => (t.type === "space" || t.type === "def" ? [] : read(`${t.type}\0${t.raw}`, [t], o.lookup, pending, Boolean(o.streaming) && i >= frozen && i === tokens.length - 1, links)));
     } catch {
         return [{ k: "p", r: [{ t: text }] }];

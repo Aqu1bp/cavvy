@@ -184,6 +184,10 @@ test("what a link stands for is its own text's", async () => {
     const to = (url: string) => JSON.stringify(markdown(`[Guide][docs]\n\n[docs]: ${url}`));
     expect(to("https://one.example.com")).toContain("one.example.com");
     expect(to("https://two.example.com")).toContain("two.example.com");
+    // Said inside a quote or a list, it still holds for the whole text.
+    const quoted = (url: string) => JSON.stringify(markdown(`[Guide][docs]\n\n> [docs]: ${url}`));
+    expect(quoted("https://three.example.com")).toContain("three.example.com");
+    expect(quoted("https://four.example.com")).toContain("four.example.com");
 });
 
 test("a coloured line is said as lengths and kinds", async () => {

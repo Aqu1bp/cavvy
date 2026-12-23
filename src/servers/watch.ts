@@ -937,7 +937,8 @@ export class MachineWatch {
                 const params = ev.params && typeof ev.params === "object" && !Array.isArray(ev.params) ? (ev.params as Record<string, unknown>) : {};
                 const reply = (r: { result: unknown } | { error: string }) => ws.open && ws.send(JSON.stringify({ id: this.nextId++, method: "peers.result", params: { callId, ...r } }));
                 // Removed here, its connection only finishing up.
-                if (this.forgotten) return void reply({ error: `${this.name} was removed from the user's Mac, so it isn't answered there.` });
+                const gone = `${this.name} was removed from the user's Mac, so it isn't answered there.`;
+                if (this.forgotten) return void reply({ error: gone });
                 // A few at a time from one server: each may read sessions' history here.
                 if (peersBusy >= PEERS_AT_ONCE) return void reply({ error: "Cavvy on your computer is busy with other requests from this server. Try again in a moment." });
                 peersBusy++;
@@ -949,7 +950,7 @@ export class MachineWatch {
                     )
                     .then((r) => {
                         peersBusy--;
-                        reply(r);
+                        reply(this.forgotten ? { error: gone } : r);
                     });
             } else if (ev.type === "servers.changed") {
                 this.o.servers?.();

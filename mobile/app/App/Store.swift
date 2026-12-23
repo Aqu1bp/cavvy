@@ -171,7 +171,7 @@ struct Asked: Identifiable, Equatable {
     /// The core went to a session itself: a fork, a new session's first message, a suggestion opened.
     private func follow() {
         guard let id = at.v.id.string, !nav.path.contains(.session(id)) else { return }
-        if case .session? = nav.path.first { nav.path = [.session(id)] } else if nav.path.first == .new { nav.path = [.session(id)] }
+        if case .session? = nav.path.first { nav.path = [.session(id)] } else if nav.path == [.new] { nav.path = [.session(id)] }
     }
     func sheet(_ page: String, _ p: [String: Any] = [:]) { let a = Asked(page: page, params: J(p), core: false); if !sheets.contains(a) { sheets.append(a) } }
     func away(_ a: Asked) {

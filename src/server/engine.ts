@@ -4323,10 +4323,10 @@ export class Engine {
         };
     }
 
-    /** An agent added or removed a server: windows hear how many there are now (the first one changes what a window shows). */
-    private async serversChanged() {
+    /** An agent added or removed a server: windows hear how many there are now (the first one changes what a window shows). `phones`: a window did, and only the phones are told. */
+    private async serversChanged(phones = false) {
         const count = await import("../servers/store").then((m) => m.listServers().length, () => 0);
-        for (const c of this.clients) if (!c.machine) c.send({ type: "servers.changed", count });
+        for (const c of this.clients) if (!c.machine && (!phones || c.far)) c.send({ type: "servers.changed", count });
     }
 
     /** The window that says what another machine's session has to tell: one on this computer if there is one, else the first that shows them. */
@@ -5916,7 +5916,7 @@ export class Engine {
                 const name = str(p.name, "name");
                 const draft = { name, destination: str(p.destination, "destination"), ...(typeof p.port === "number" ? { port: p.port } : {}), ...(typeof p.identityFile === "string" && p.identityFile ? { identityFile: p.identityFile } : {}), ...(typeof p.sync === "boolean" ? { sync: p.sync } : {}) };
                 const trust = fingerprints(p.trust);
-                return await servers.add(draft, trust ? servers.trust(name, trust) : undefined);
+                return await servers.add(draft, trust ? servers.trust(name, trust) : undefined).finally(() => void this.serversChanged(true));
             }
             case "servers.copy":
                 return await (await this.servers(client, str(p.name, "name"))).copy(str(p.name, "name"));
@@ -5956,10 +5956,12 @@ export class Engine {
                 const links = await this.servers(client);
                 const out = await links.remove(name);
                 this.dropGuests(name);
+                void this.serversChanged(true);
                 return out;
             }
             case "servers.restore":
                 (await this.servers(client)).restore(str(p.name, "name"));
+                void this.serversChanged(true);
                 return null;
             case "mcp.callback": {
                 // Whole or not at all: a cut one would be another answer.
@@ -6461,8 +6463,8 @@ async function launchEditor(argv: string[]): Promise<void> {
 }
 
 /** The fingerprints a window sends back as the user's yes to an unknown host's key. */
-/** Which server a phone's removal is for: its name can be another's later. */
-const whereIs = (s: { destination: string; port?: number }) => (s.port ? `${s.destination}:${s.port}` : s.destination);
+/** Which server a phone's removal is for: its name can be another's later. (A destination has no space, and can end like a port.) */
+const whereIs = (s: { destination: string; port?: number }) => (s.port ? `${s.destination} ${s.port}` : s.destination);
 
 function fingerprints(v: unknown): string[] | undefined {
     return Array.isArray(v) && v.length > 0 && v.length <= 8 && v.every((x) => typeof x === "string" && x.length <= 200) ? (v as string[]) : undefined;

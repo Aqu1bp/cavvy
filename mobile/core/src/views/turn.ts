@@ -158,7 +158,7 @@ view<{ session: string; turn: string }>("turn", (p) => {
         if (over && t.prompt) {
             if (END_TEXT[t.status] && !(t.status === "error" && hasErrorCard(t.blocks))) rows.push({ k: "end", id: `${t.id}:end`, text: t.status === "aborted" ? stoppedText(t, state()) : END_TEXT[t.status], how: t.status });
             const said = t.blocks.some((b) => b.t === "text" && b.text.trim());
-            const forks = !t.archived && forkAnchor(h()!.view.turns, at()) !== undefined;
+            const forks = !t.archived && !asides.has(session) && forkAnchor(h()!.view.turns, at()) !== undefined;
             if (said || (!onlyLimit(t.blocks) && (forks || t.endedAt))) rows.push({ k: "foot", id: `${t.id}:foot`, copy: said || undefined, fork: forks || undefined, time: t.endedAt && promptTime(t.endedAt) });
         }
         const l = line();

@@ -170,7 +170,7 @@ page<{ id: string }>("publish", ({ id }) => {
                 { rows: [
                     v.protected && { k: "toggle", id: "sure", label: "Push to this protected branch", on: sure(), do: ["publish.sure"] },
                     v.prError ? { k: "note", id: "prerror", tone: "warning", label: `PR state unavailable: ${v.prError}` } : undefined, blocked() ? { k: "note", id: "blocked", tone: "warning", label: blocked() } : undefined,
-                    error()?.text ? { k: "note", id: "error", tone: "danger", label: error()!.text } : undefined, error()?.raw ? { k: "code", id: "raw", label: error()!.raw } : undefined,
+                    error()?.text ? { k: "note", id: "error", tone: "danger", label: error()!.text } : undefined, error()?.raw ? { k: "code", id: "raw", value: error()!.raw } : undefined,
                     !v.gh && { k: "note", id: "gh", label: v.ghSignedOut ? "Pull requests need GitHub." : "Pull requests need the GitHub CLI." }, v.ghSignedOut && { k: "button", id: "signin", label: "Sign in to GitHub", do: ["publish.signIn"], closes: true }, !v.gh && v.compareUrl && { k: "button", id: "compare", label: "Compare on GitHub", do: ["open", { url: v.compareUrl }] },
                 ] },
                 prs() && { title: "Pull request", foot: note(), rows: [

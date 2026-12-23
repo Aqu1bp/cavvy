@@ -91,7 +91,7 @@ struct AsideScreen: View {
                     Conversation(t: talk, dock: AnyView(VStack(spacing: 10) {
                         ToastView()
                         if talk.live.v.card.exists { RequestCard(session: talk.id, c: talk.live.v.card, compact: typing, picked: talk.box.v.picked.strings) }
-                        Composer(id: talk.id, v: talk.live.v, box: talk.box.v, typing: $typing)
+                        Composer(id: talk.id, v: talk.live.v, box: talk.box.v, typing: $typing, sent: { talk.sends += 1 })
                     }), pill: nil).environment(\.aside, true)
                 } else {
                     VStack { Spacer(); if asking || v.opening.bool { Dots(color: p.fg3, size: 5) } else { Text("Ask about this session").font(.ui(17)).foregroundStyle(p.fg2) }; Spacer() }.frame(maxWidth: .infinity)
@@ -120,6 +120,6 @@ struct AsideScreen: View {
     private var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private func ask() {
         let q = text; asking = true; text = ""
-        Task { if !(await store.run("aside.ask", ["id": id, "text": q]).bool) { asking = false; text = text.isEmpty ? q : q + "\n" + text; if let talk { kept(talk.id) } } }
+        Task { if !(await store.run("aside.ask", ["id": id, "text": q]).bool) { asking = false; let back = [q, store.asideText[id] ?? ""].filter { !$0.isEmpty }.joined(separator: "\n"); text = back; if let talk { kept(talk.id) } else { store.asideText[id] = back } } }
     }
 }

@@ -230,7 +230,7 @@ view<{ key: string }>("folder-diff", ({ key }) => {
     const [gone, setGone] = createSignal(false);
     createEffect(on(folder.get, () => {
         const cwd = app.homeCwd;
-        if (cwd) rpcFor(undefined).call("git.changes", { cwd, path: key }).then((g) => { const f = g.files.find((x) => x.path === key); setGot(f); setGone(!f); setError(undefined); }, (e) => setError((e as Error).message));
+        if (cwd) rpcFor(undefined).call("git.changes", { cwd, path: key }).then((g) => { const f = g.files.find((x) => x.path === key); setGot(f); setGone(!f); setError(undefined); }, (e) => (setGot(undefined), setError((e as Error).message)));
     }));
     return () => {
         const s = got();

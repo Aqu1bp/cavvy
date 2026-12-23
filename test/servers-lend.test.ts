@@ -491,7 +491,8 @@ test("a server removed here, its connection still finishing up: what it asks of 
         },
     });
     const started: string[] = [];
-    const watch = new MachineWatch("box", { reach: async () => ({ status: "connected", url: `ws://127.0.0.1:${srv.port}/ws`, token: "t" }), changed: () => {}, notice: () => {}, lends: () => ["simulator"], lendMode: () => "default", lend: () => (started.push("ran"), Promise.resolve({ text: "ok" })), peers: async () => ["mine"] });
+    let held: Promise<unknown> | undefined, looked = 0;
+    const watch = new MachineWatch("box", { reach: async () => ({ status: "connected", url: `ws://127.0.0.1:${srv.port}/ws`, token: "t" }), changed: () => {}, notice: () => {}, lends: () => ["simulator"], lendMode: () => "default", lend: () => (started.push("ran"), Promise.resolve({ text: "ok" })), peers: () => (looked++, held ?? Promise.resolve(["mine"])) });
     watch.start();
     try {
         await until("connected", () => send !== undefined);
@@ -499,10 +500,16 @@ test("a server removed here, its connection still finishing up: what it asks of 
         askPeers("p1");
         await until("answered", () => results.length === 1 && peers.length === 1);
         expect(peers[0]!.result).toEqual(["mine"]);
-        watch.forget();
+        // One being looked up as it's removed isn't answered either.
+        let found!: (v: unknown) => void;
+        held = new Promise((r) => (found = r));
         askPeers("p2");
-        await until("told", () => peers.length === 2);
-        expect(peers[1]!.error).toContain("removed");
+        await until("being looked up", () => looked === 2);
+        watch.forget();
+        found(["mine"]);
+        askPeers("p3");
+        await until("told", () => peers.length === 3);
+        for (const p of peers.slice(1)) expect(p.error).toContain("removed");
         send!("after");
         await until("answered again", () => results.length === 2);
         expect(results[1]).toMatchObject({ callId: "after", isError: true });

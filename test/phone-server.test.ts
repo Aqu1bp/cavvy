@@ -244,6 +244,37 @@ test("a removal waits for the server it's for, not another given its name since"
     expect(first.asked).toEqual([["phones.remove", { id }]]);
 });
 
+test("a removal for a server on a port isn't taken for one whose address ends like it", async () => {
+    saveServer({ name: "one", destination: "2001:db8::1", port: 2222 } as never);
+    const s = await server();
+    const { id } = await connected(s);
+    let up = new Map<string, ServerAsk>();
+    (s.engine as any).servers = async () => ({ watchAll() {}, connectedServers: () => up });
+    (s.engine as any).serverLinks = { connectedServers: () => up, stopAll: async () => {}, stopWatching() {} };
+    await (s.engine as any).removePhone(id);
+    saveServer({ name: "two", destination: "2001:db8::1:2222" } as never);
+    const one = fake(() => null), two = fake(() => null);
+    up = new Map([["one", one], ["two", two]]);
+    await (s.engine as any).phonesSettle("two");
+    await (s.engine as any).phonesSettle("one");
+    expect(two.asked).toEqual([]);
+    expect(one.asked).toEqual([["phones.remove", { id }]]);
+});
+
+test("a server added or removed in a window is told to the phones, and to no window", async () => {
+    const s = await server();
+    const heard: string[] = [];
+    const client = (name: string, far?: boolean) => ({ subs: new Set<string>(), send: (e: { type: string; count?: number }) => e.type === "servers.changed" && heard.push(`${name} ${e.count}`), ...(far ? { far } : {}) });
+    const window = client("window"), phone = client("phone", true);
+    for (const c of [window, phone]) (s.engine as any).clients.add(c);
+    (s.engine as any).servers = async () => ({ add: async (d: object) => saveServer(d as never), remove: async (n: string) => removeServer(n) });
+    await s.engine.handle(window as never, "servers.add", { name: "box", destination: "me@example.com" });
+    for (let i = 0; i < 100 && heard.length < 1; i++) await Bun.sleep(10);
+    await s.engine.handle(window as never, "servers.remove", { name: "box" });
+    for (let i = 0; i < 100 && heard.length < 2; i++) await Bun.sleep(10);
+    expect(heard).toEqual(["phone 1", "phone 0"]);
+});
+
 test("a code goes with the window that showed it, not with another", async () => {
     const s = await server();
     const { ws } = await socket(s, s.token, {});

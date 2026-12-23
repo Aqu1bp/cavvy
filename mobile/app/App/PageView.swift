@@ -145,7 +145,7 @@ private struct PageRow: View, Equatable {
     @ViewBuilder private var more: some View {
             let all = r.more.list
             if !all.isEmpty {
-                Menu { ForEach(Array(all.enumerated()), id: \.offset) { _, m in Button(role: m.tone.str == "danger" ? .destructive : nil) { if m.sure.exists { sure = m } else { store.perform(m["do"], in: nav) } } label: { Text(m.label.str) } } } label: { Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold)).foregroundStyle(p.fg3).frame(width: 42, height: 48, alignment: .trailing).contentShape(.rect) }.accessibilityLabel("More for \(r.label.str)").disabled(r.off.bool || r.busy.bool)
+                Menu { ForEach(Array(all.enumerated()), id: \.offset) { _, m in Button(role: m.tone.str == "danger" ? .destructive : nil) { if m.sure.exists { sure = m } else { store.perform(m["do"], in: nav) } } label: { Text(m.label.str) } } } label: { Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold)).foregroundStyle(p.fg3).frame(width: 42, height: 48, alignment: .trailing).contentShape(.rect) }.accessibilityLabel("More for \(r.label.str)").disabled(r.busy.bool)
                     .alert(sure?.sure.title.str ?? "", isPresented: .init(get: { sure != nil }, set: { if !$0 { sure = nil } })) { let m = sure ?? J(); Button("Cancel", role: .cancel) {}; Button(m.sure.yes.str, role: m.tone.str == "danger" ? .destructive : nil) { store.perform(m["do"], in: nav) } } message: { if let t = sure?.sure.text.string { Text(t) } }
             }
     }
