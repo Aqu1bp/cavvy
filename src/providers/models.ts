@@ -338,14 +338,15 @@ function enrichPricing(listings: ProviderListing[]) {
         const vendor = OPENROUTER_VENDOR[l.provider.id];
         if (vendor === undefined) continue;
         for (const m of l.models) {
-            const listed = m.pricing ?? catalogPrice(l.provider.id, m.id);
-            if (listed && !("pricingEstimated" in listed)) continue;
             const match = byId.get(normId(`${vendor}${m.id}`));
-            if (match?.pricing) {
-                m.pricing = match.pricing;
-                m.pricingEstimated = true;
-                m.contextWindow ??= match.contextWindow;
-            }
+            if (!match?.pricing) continue;
+            m.contextWindow ??= match.contextWindow;
+            // Not over a price of its own or one a person has read; over a guess.
+            if (m.pricing && !m.pricingEstimated) continue;
+            const listed = catalogPrice(l.provider.id, m.id);
+            if (listed && !listed.pricingEstimated) continue;
+            m.pricing = match.pricing;
+            m.pricingEstimated = true;
         }
     }
     // The catalog's price, on a copy. The listing's own models are what's cached, and a price kept there would outlive
@@ -358,21 +359,25 @@ const FIRST_PARTY = new Set(["anthropic", ...Object.keys(OPENROUTER_VENDOR)]);
 const LISTS_PRICES = new Set(["xai"]);
 
 /**
- * A first-party API provider's model with the catalog's price (price-catalog.ts), over one saved with its listing
- * (which may be older); a price the catalog only estimates is used where there's no other. A copy, never saved.
+ * A first-party API provider's model with the catalog's price (price-catalog.ts) and fast mode, over what was saved
+ * with its listing (which may be older). models.dev's price replaces only a guess; its family's is used where there's
+ * no other. A copy, never saved.
  */
 function withCatalogPrice<M extends ModelInfo | undefined>(m: M): M {
-    if (!m || !FIRST_PARTY.has(m.provider) || (m.pricing && LISTS_PRICES.has(m.provider))) return m;
-    const listed = catalogPrice(m.provider, m.id);
-    if (!listed || (listed.pricingEstimated && m.pricing)) return m;
-    const { pricing: _, pricingLong: _l, longContextThreshold: _t, pricingEstimated: _e, ...rest } = m;
+    if (!m || !FIRST_PARTY.has(m.provider)) return m;
+    const { supportsFastMode: _s, fastPricing: _f, fastPricingLong: _g, ...now } = m;
+    const def = getProvider(m.provider);
+    if (def) Object.assign(now, apiFastModeInfo(def.id, m.id, resolveBaseUrl(def)));
+    const listed = m.pricing && LISTS_PRICES.has(m.provider) ? undefined : catalogPrice(m.provider, m.id);
+    if (!listed || (listed.pricingEstimated && m.pricing && (!m.pricingEstimated || notListed(m.provider, m.id)))) return now as M;
+    const { pricing: _, pricingLong: _l, longContextThreshold: _t, pricingEstimated: _e, ...rest } = now;
     return { ...rest, ...listed } as M;
 }
 
-/** A listed model released since the catalog was written has a price only models.dev can say: asked in the background, for the next look. */
+/** A listed model released since the catalog was written (or whose listing doesn't say when) has a price only models.dev can say: asked in the background, for the next look. */
 function learnPrices(listings: ProviderListing[]) {
     const since = Date.parse(PRICES_UPDATED);
-    if (listings.some((l) => FIRST_PARTY.has(l.provider.id) && l.models.some((m) => (m.created ?? 0) >= since && notListed(m.provider, m.id)))) void refreshLivePrices();
+    if (listings.some((l) => FIRST_PARTY.has(l.provider.id) && l.models.some((m) => (m.created ?? since) >= since && notListed(m.provider, m.id)))) void refreshLivePrices();
 }
 
 // ---------------------------------------------------------------------------
@@ -545,7 +550,7 @@ export function cachedListings(): ProviderListing[] {
     for (const def of allProviders()) {
         const e = c.providers[def.id];
         // With the catalog's prices, as every way of reading a model has them (withCatalogPrice): only the providers it prices are copied.
-        if (e) out.push({ provider: def, models: OPENROUTER_VENDOR[def.id] === undefined ? e.models : e.models.map(withCatalogPrice), status: "cached", fetchedAt: e.fetchedAt });
+        if (e) out.push({ provider: def, models: FIRST_PARTY.has(def.id) ? e.models.map(withCatalogPrice) : e.models, status: "cached", fetchedAt: e.fetchedAt });
     }
     return out;
 }

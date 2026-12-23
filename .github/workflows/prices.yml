@@ -38,7 +38,8 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       # An open pull request goes on from where it is: the days a person corrected in it stay, and a price that ended a
-      # few days ago isn't given today's date. One that no longer merges with main starts over.
+      # few days ago isn't given today's date. One that no longer merges with main is left for a person: starting over
+      # would lose those days.
       - name: Go on from the open pull request
         id: open
         env:
@@ -54,7 +55,8 @@ jobs:
               echo "open=true" >> "$GITHUB_OUTPUT"
             else
               git merge --abort
-              git switch -C chore/model-prices "$GITHUB_SHA"
+              echo "::error::chore/model-prices no longer merges with main. Merge main into it by hand, or close its pull request to start over."
+              exit 1
             fi
           else
             git switch -C chore/model-prices

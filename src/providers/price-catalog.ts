@@ -79,19 +79,19 @@ function rowAt(now: Rows, before: Ended, vendor: string, names: string[], at: nu
 
 const versionOf = (id: string) => (id.match(/\d+/g) ?? []).map(Number);
 const family = (id: string) => id.replace(/\d+(\.\d+)?/g, "#");
-/** The row of the newest model with the same name but for its number ("gpt-6.3-astra" for "gpt-6.4-astra"). */
-function familyRow(vendor: string, name: string, ...lists: (Rows | undefined)[]): Row | undefined {
+/** The newest model with the same name but for its number ("gpt-6.3-astra" for "gpt-6.4-astra"). */
+function newestOfFamily(vendor: string, name: string, lists: PriceLists): string | undefined {
     if (!NUMBERED.has(vendor) || !/\d/.test(name)) return undefined;
-    let best: { version: number[]; row: Row } | undefined;
-    for (const list of lists) {
-        for (const [id, row] of Object.entries(list?.[vendor] ?? {})) {
+    let best: { version: number[]; id: string } | undefined;
+    for (const list of [lists.prices, lists.live?.prices]) {
+        for (const id of Object.keys(list?.[vendor] ?? {})) {
             if (family(id) !== family(name)) continue;
             const version = versionOf(id);
             const by = best ? version.map((v, i) => v - (best!.version[i] ?? 0)).find((d) => d !== 0) ?? version.length - best.version.length : 1;
-            if (by > 0) best = { version, row };
+            if (by > 0) best = { version, id };
         }
     }
-    return best?.row;
+    return best?.id;
 }
 
 /**
@@ -106,26 +106,31 @@ export function catalogPrice(provider: string, id: string, at = Date.now(), list
     let row = rowAt(lists.prices, lists.before, p.vendor, p.names, at);
     if (!row) {
         estimated = true;
-        row = rowAt(lists.live?.prices ?? {}, {}, p.vendor, p.names, at) ?? familyRow(p.vendor, p.names.at(-1)!, lists.prices, lists.live?.prices);
+        row = rowAt(lists.live?.prices ?? {}, {}, p.vendor, p.names, at);
+        const like = row ? undefined : newestOfFamily(p.vendor, p.names.at(-1)!, lists);
+        if (like) row = rowAt(lists.prices, lists.before, p.vendor, [like], at) ?? rowAt(lists.live?.prices ?? {}, {}, p.vendor, [like], at);
     }
     if (!row) return undefined;
     return { pricing: rates(row, 0), ...(row.length > 4 ? { longContextThreshold: row[4]!, pricingLong: rates(row, 5) } : {}), ...(estimated ? { pricingEstimated: true } : {}) };
 }
 
-/** A model's fast price as of `at`, and whether its maker's own API has fast mode for it today. */
-export function catalogFast(provider: string, id: string, at = Date.now(), lists = shipped()): { pricing: Price; offered: boolean } | undefined {
+/** A model's fast price as of `at`, whether its maker's own API has fast mode for it today, and whether nobody has checked the price. */
+export function catalogFast(provider: string, id: string, at = Date.now(), lists = shipped()): { pricing: Price; offered: boolean; estimated: boolean } | undefined {
     const p = place(provider, id);
     if (!p) return undefined;
-    const row = rowAt(lists.fast, lists.fastBefore, p.vendor, p.names, at) ?? rowAt(FAST_ELSEWHERE, {}, p.vendor, p.names, at) ?? rowAt(lists.live?.fast ?? {}, {}, p.vendor, p.names, at);
+    const checked = rowAt(lists.fast, lists.fastBefore, p.vendor, p.names, at) ?? rowAt(FAST_ELSEWHERE, {}, p.vendor, p.names, at);
+    const row = checked ?? rowAt(lists.live?.fast ?? {}, {}, p.vendor, p.names, at);
     if (!row) return undefined;
-    return { pricing: rates(row, 0), offered: p.names.some((n) => Boolean(lists.fast[p.vendor]?.[n])) };
+    return { pricing: rates(row, 0), offered: p.names.some((n) => Boolean(lists.fast[p.vendor]?.[n])), estimated: !checked };
 }
 
 /** When a model's price changed, or will: a turn's price is the same as any other's between two of these. */
 export function priceChanges(provider: string, id: string, lists = shipped()): number[] {
     const p = place(provider, id);
     if (!p) return [];
-    const days = [lists.before, lists.fastBefore].flatMap((b) => p.names.flatMap((n) => (b[p.vendor]?.[n] ?? []).map(([until]) => Date.parse(until))));
+    // One priced as its family's newest changes with it.
+    const like = notListed(provider, id, lists) ? newestOfFamily(p.vendor, p.names.at(-1)!, lists) : undefined;
+    const days = [lists.before, lists.fastBefore].flatMap((b) => [...p.names, ...(like ? [like] : [])].flatMap((n) => (b[p.vendor]?.[n] ?? []).map(([until]) => Date.parse(until))));
     return [...new Set(days)].sort((a, b) => a - b);
 }
 

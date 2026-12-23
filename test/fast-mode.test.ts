@@ -33,6 +33,10 @@ describe("fast mode capabilities", () => {
         expect(costOf({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 1_000_000, fastMode: true }, { provider: "anthropic", id: "claude-opus-5-5", ...opus }).usd).toBe(0.4);
         for (const id of ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8"]) expect(apiFastModeInfo("anthropic", id, "https://api.anthropic.com").supportsFastMode).toBeUndefined();
     });
+    test("a dated snapshot with a fast price of its own keeps it", () => {
+        expect(apiFastModeInfo("openai", "gpt-4o-2024-05-13", "https://api.openai.com/v1").fastPricing).toEqual({ input: 8.75, output: 26.25 });
+        expect(apiFastModeInfo("openai", "gpt-4o-2024-08-06", "https://api.openai.com/v1").fastPricing).toMatchObject({ input: 4.25, output: 17 });
+    });
     test("a fast price without the Claude API offering fast mode prices a turn and doesn't offer it", () => {
         const opus = apiFastModeInfo("anthropic", "claude-opus-5-6", "https://api.anthropic.com");
         expect(opus.supportsFastMode).toBeUndefined();

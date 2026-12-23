@@ -102,7 +102,7 @@ export async function usageSummary(days: UsageDays, now = Date.now(), limits: Pl
     const scannedFiles = scan.more ? attributeUsage(since) : scan.files;
     let truncated = note ?? scan.truncated;
     const changes = new Map<string, number[]>();
-    const guessed = new WeakSet<ModelInfo>();
+    const guessed = new WeakSet<ModelInfo>(), fastGuessed = new WeakSet<ModelInfo>();
     let newModel = false;
     // A model as of when the turn ran: priced at what it cost then.
     const modelInfo = (provider: string, id: string, at: number): ModelInfo | undefined => {
@@ -126,11 +126,12 @@ export async function usageSummary(days: UsageDays, now = Date.now(), limits: Pl
             const found = claude ? (listed || known ? { ...resolveModelInfo(`anthropic:${id}`), provider: "anthropic", id } : undefined) : resolveModelInfo(`${base === "codex" ? "openai" : provider}:${id}`);
             const own = claude ? known && !known.estimated : found?.pricing && !found.pricingEstimated;
             const use = listed && !(listed.pricingEstimated && own) ? listed : undefined;
-            const { fastPricing, fastPricingLong } = fastPrices(base, id, at) ?? {};
+            const { fastPricing, fastPricingLong, estimated: fastEstimated } = fastPrices(base, id, at) ?? {};
             const info: ModelInfo | undefined = found || use
                 ? { ...(found ?? { provider, id }), ...(use ? { pricingLong: undefined, longContextThreshold: undefined, pricingEstimated: undefined, ...use } : {}), ...(fastPricing ? { fastPricing, fastPricingLong } : {}) }
                 : undefined;
             if (info && (use ? use.pricingEstimated : known?.estimated)) guessed.add(info);
+            if (info && fastEstimated) fastGuessed.add(info);
             models.set(key, info);
         }
         return models.get(key);
@@ -155,7 +156,7 @@ export async function usageSummary(days: UsageDays, now = Date.now(), limits: Pl
         v.unknown = unpriced || (estUnknown && !r.cost);
         // Priced by Cavvy (now, or when the turn was saved) from a price nobody has checked or a family's latest: the "~" in
         // Usage. Not a provider's own figure.
-        const estimated = (info && guessed.has(info)) || (r.usage.fastMode && fastPriceGuessed(info));
+        const estimated = (info && guessed.has(info)) || (r.usage.fastMode && (fastPriceGuessed(info) || (info && fastGuessed.has(info))));
         if (estimated && !unpriced && v.cost > 0 && !hasReported) v.estimated = true;
         v.planEquivalent = source === "api" ? 0 : v.cost;
         if (parts && !unpriced) {

@@ -2,7 +2,7 @@
 // priced as, and what the generator keeps from a price list.
 import { expect, test } from "bun:test";
 import { isolate } from "./helpers/isolate";
-import { catalogPrice, notListed, priceChanges } from "../src/providers/price-catalog";
+import { catalogFast, catalogPrice, notListed, priceChanges } from "../src/providers/price-catalog";
 import { FAST_PRICES, FAST_PRICES_BEFORE, PRICES, PRICES_BEFORE } from "../src/providers/price-catalog.data";
 import { toCatalog, toFast } from "../src/providers/price-list";
 import { merge, render } from "../scripts/update-prices";
@@ -116,6 +116,21 @@ test("a model the catalog doesn't have: models.dev's price, else its family's ne
     expect(price("codex", "gpt-6.2-astra", asked)).toEqual({ pricing: { input: 8, output: 40 } });
     expect(notListed("antigravity", "gemini-newname-high", asked)).toBe(false);
     expect(notListed("openrouter", "anything", lists)).toBe(false);
+});
+
+test("a family's price is what its newest cost then, with a rise still to come", () => {
+    const lists = { ...none, prices: { google: { "gemini-3.8-flash": [1.5, 7.5, null, null] } }, before: { google: { "gemini-3.8-flash": [["2027-01-01", [0.75, 3.75, null, null]]] as [string, number[]][] } } };
+    const on = (day: string) => catalogPrice("gemini", "gemini-3.9-flash", Date.parse(day), lists as object as Parameters<typeof catalogPrice>[3]);
+    expect(on("2026-12-31T23:59:59Z")).toEqual({ pricing: { input: 0.75, output: 3.75 }, pricingEstimated: true });
+    expect(on("2027-01-01T00:00:00Z")!.pricing.input).toBe(1.5);
+    // Usage prices turns from before and after that day apart.
+    expect(priceChanges("gemini", "gemini-3.9-flash", lists as object as Parameters<typeof priceChanges>[2])).toEqual([Date.parse("2027-01-01")]);
+});
+
+test("a fast price only models.dev gives is said to be unchecked", () => {
+    const lists = { ...none, prices: FIX, fast: { openai: { "gpt-s": [4, 20, null, null] } }, live: { prices: {}, fast: { openai: { "gpt-s": [9, 9, null, null], "gpt-t": [2, 10, null, null] } } } };
+    expect(catalogFast("codex", "gpt-s", Date.now(), lists)).toEqual({ pricing: { input: 4, output: 20 }, offered: true, estimated: false });
+    expect(catalogFast("codex", "gpt-t", Date.now(), lists)).toEqual({ pricing: { input: 2, output: 10 }, offered: false, estimated: true });
 });
 
 test("the catalog in the repository is whole", () => {
