@@ -23,6 +23,7 @@ import { paths, linksVersion } from "../../../gui/src/state/filelinks";
 import { fetched, isOpen } from "./folds";
 import { homeIn } from "./paths";
 import { markdown, type Md } from "./md";
+import type { Paced } from "./pace";
 import { suggestionRow } from "./suggest";
 
 export type Row = { k: string; id: string; d?: number; [key: string]: unknown };
@@ -36,6 +37,8 @@ export interface Where {
     hideLive?: boolean;
     /** The text block being written now. */
     writing?: string;
+    /** How far a text has come out, of a reply under way (pace.ts). */
+    paced?: (id: string) => Paced | undefined;
     /** The thought the live line shows. */
     thought?: string;
     lastTurn?: Block[];
@@ -324,9 +327,11 @@ export function blockRows(w: Where, b: Block, d = 0): Row[] {
 }
 
 function textRow(w: Where, b: TextBlock): Row[] {
-    const streaming = w.writing === b.id;
-    if (!b.text.trim()) return [];
-    return [{ k: "text", id: b.id, md: words(w, b.text, { id: b.id, streaming }), writing: streaming || undefined }];
+    const out = w.paced?.(b.id);
+    const text = out?.text ?? b.text;
+    const streaming = w.writing === b.id || Boolean(out?.behind);
+    if (!text.trim()) return [];
+    return [{ k: "text", id: b.id, md: words(w, text, { id: b.id, streaming }), writing: streaming || undefined }];
 }
 
 function compactRow(w: Where, b: CompactBlock): Row[] {

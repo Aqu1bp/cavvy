@@ -2,7 +2,7 @@
 // on, what's queued, its steps and background work, and the message box.
 
 import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
-import { MODE_LABELS, type BackgroundTaskInfo, type Interaction, type SessionState, type Turn } from "@shared/protocol";
+import { MODE_LABELS, type BackgroundTaskInfo, type Interaction, type SessionState, type TextBlock, type Turn } from "@shared/protocol";
 import { sessionTitle } from "../../../../gui/src/components/Header";
 import { modelName, refLabel } from "../../../../gui/src/components/ModelPicker";
 import { MODES } from "../../../../gui/src/components/ModePicker";
@@ -31,6 +31,7 @@ import { respond } from "../../../../gui/src/state/actions";
 import { act } from "../act";
 import { boxView } from "../composer";
 import { short } from "../paths";
+import { pace } from "../pace";
 import { diffOf, itemRows, runRows, todos, words, type Row, type Where } from "../rows";
 import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
 import { view } from "../view";
@@ -191,13 +192,17 @@ view<{ id: string }>("work", (p) => {
 /** A sub-agent's own conversation: what it was asked, and its work as rows. */
 view<{ id: string; agent: string }>("agent", (p) => {
     let asked = false;
+    const run = createMemo(() => handleFor(p.id)?.view.agents.find((x) => x.id === p.agent));
+    const busy = createMemo(() => run()?.status === "running" || run()?.status === "waiting");
+    const last = createMemo(() => (busy() ? run()?.blocks?.findLast((b) => b.t === "text")?.id : undefined));
+    const paced = pace((id) => run()?.blocks?.find((b): b is TextBlock => b.id === id && b.t === "text")?.text ?? "", (id) => last() === id);
     return () => {
         const h = handleFor(p.id);
         const a = h?.view.agents.find((x) => x.id === p.agent);
         if (!h || !a) return null;
         if (!asked) (asked = true), queueMicrotask(() => void loadAgent(h, a.id));
         const live = a.status === "running" || a.status === "waiting";
-        const w: Where = { session: p.id, state: h.view.state, agents: h.view.agents };
+        const w: Where = { session: p.id, state: h.view.state, agents: h.view.agents, writing: last(), paced: (id) => paced(id, live) };
         const rows: Row[] = [];
         for (const s of workSegments(groupBlocks(a.blocks ?? []))) rows.push(...(s.kind === "work" ? runRows(w, s.items) : itemRows(w, s.item)));
         return { name: a.description?.trim() || "Sub-agent", status: a.status, provider: agentProvider(a, h.view.state.model?.provider, h.view.agents), model: a.model && shortModelRef(a.model), prompt: a.prompt, since: live ? a.startedAt : undefined, time: live ? undefined : duration(Math.max(0, (a.endedAt ?? a.startedAt) - a.startedAt)), rows, stops: (live && a.taskId) || undefined };

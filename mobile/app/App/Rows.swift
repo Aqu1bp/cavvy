@@ -24,6 +24,8 @@ struct RowList: View {
             ForEach(Array(shown.enumerated()), id: \.element.id.str) { i, r in
                 let d = max(0, (r.d.int ?? 0) - less), before = i > 0 ? shown[i - 1] : J(), was = i > 0 ? max(0, (before.d.int ?? 0) - less) : 0
                 RowView(session: session, turn: turn, whose: agent, r: r).equatable().modifier(FoundRow(id: r.id.str))
+                    // What the live line said is a row now, in its place: it goes at once.
+                    .transition(r.k.str == "live" ? .asymmetric(insertion: .opacity, removal: .identity) : .opacity)
                     .padding(.top, i == 0 ? 0 : d > 0 ? 0 : was > 0 ? 14 : still && r.k.str == "step" && before.k.str == "step" ? 20 : gap(before, r))
                     .padding(.vertical, d > 0 ? 6.5 : 0).padding(.leading, CGFloat(d) * 14)
                     .overlay(alignment: .leading) { ForEach(0..<d, id: \.self) { n in Lead().padding(.leading, CGFloat(n) * 14) } }
@@ -131,7 +133,8 @@ struct RowView: View, Equatable {
 
     var body: some View {
         switch r.k.str {
-        case "text": Prose(md: r.md).equatable().contextMenu { said }
+        // Its place may move, but its words never fade from what they were to what they are: two copies, one over the other.
+        case "text": Prose(md: r.md).equatable().transaction { $0.animation = nil }.geometryGroup().contextMenu { said }
         case "run": run
         case "worked": fold(r.label.str)
         case "step": step

@@ -15,6 +15,7 @@ import { forkAnchor } from "../../../../gui/src/lib/fork";
 import { handleFor, loadTurn } from "../../../../gui/src/state/app";
 import { prefs } from "../../../../gui/src/state/prefs";
 import { isOpen, setOpen } from "../folds";
+import { pace } from "../pace";
 import { itemRows, peerRow, runRows, type Row, type Where } from "../rows";
 import { homeIn } from "../paths";
 import { asides } from "../composer";
@@ -116,19 +117,23 @@ view<{ session: string; turn: string }>("turn", (p) => {
     // Held apart from the rows: it asks the server, and lives as long as the turn is over.
     const changes = createMemo(() => (foldable() && !turn()!.archived && !turn()!.imported ? changesOf({ get turn() { return turn()!; }, get cwd() { return state().cwd; }, get branch() { return state().branch; }, sessionId: session, get busy() { return state().busy; }, get agents() { return h()!.view.agents; }, get provider() { return state().model?.provider; } }) : undefined));
 
+    const lastText = () => {
+        const blocks = turn()?.blocks ?? [];
+        for (let i = blocks.length - 1; i >= 0; i--) {
+            const b = blocks[i]!;
+            if (b.t === "text") return b.id;
+            if (b.t === "tool") return undefined;
+        }
+    };
+    const writing = createMemo(() => (live() && state().activity?.label === "Writing" ? lastText() : undefined));
+    const paced = pace((id) => turn()?.blocks.find((b): b is TextBlock => b.id === id && b.t === "text")?.text ?? "", (id) => writing() === id);
+
     const where = (): Where => {
         const t = turn()!;
-        const lastText = (() => {
-            for (let i = t.blocks.length - 1; i >= 0; i--) {
-                const b = t.blocks[i]!;
-                if (b.t === "text") return b.id;
-                if (b.t === "tool") return undefined;
-            }
-        })();
         const end = t.blocks.at(-1);
         return {
             session, state: state(), agents: h()!.view.agents, hideLive: live(), lastTurn: h()!.view.turns.at(-1)?.blocks,
-            writing: live() && state().activity?.label === "Writing" ? lastText : undefined,
+            writing: writing(), paced: (id) => paced(id, live()),
             thought: line()?.kind === "think" && end?.t === "thinking" && end.durationMs === undefined ? end.id : undefined,
         };
     };

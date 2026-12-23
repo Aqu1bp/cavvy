@@ -173,6 +173,8 @@ struct Conversation: View {
     /// Something in it was just opened or closed: it grows where the reader is, not at its end.
     @State private var opening = 0
     @State private var near = true
+    /// A turn just ended: its last words and what goes under them come in as the rest did.
+    @State private var ending = false
     /// The container's height is what's between the bars; the offset starts above the top one.
     private static func end(_ g: ScrollGeometry) -> Bool { g.contentOffset.y + g.contentInsets.top + g.containerSize.height > g.contentSize.height - 36 }
     @State private var rising = 0
@@ -190,7 +192,7 @@ struct Conversation: View {
                     if v.gap.after.string == id { Button("Show \(v.gap.label.str)") { Store.shared.act("later", ["id": t.id]) }.buttonStyle(.plain).font(.ui(15, .medium)).foregroundStyle(p.accentText).frame(maxWidth: .infinity).frame(height: 44) }
                 }
                 if v.live.exists { LiveRow(r: v.live) }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 24).opacity(ready ? 1 : 0)
+            }.modifier(Glide(on: (v.busy.bool || ending) && low && opening == 0 && t.ready)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 24).opacity(ready ? 1 : 0)
                 .coordinateSpace(.named(Spot.space)).onPreferenceChange(Spot.self) { y in Task { @MainActor in spot = y } }
         }
         .overlay {
@@ -213,6 +215,7 @@ struct Conversation: View {
         // Where it's left, too: the end can be passed before the finger is known of.
         .onScrollPhaseChange { _, ph, c in held = ph == .interacting || ph == .decelerating; if held, opening == 0, !Self.end(c.geometry) { low = false } }
         .scrollEdgeEffectStyle(.soft, for: .all)
+        .task(id: v.busy.bool) { if v.busy.bool { ending = true } else if ending { try? await Task.sleep(for: .seconds(0.8)); if !Task.isCancelled { ending = false } } }
         .onChange(of: ids) { was, now in t.keep(now); if now.last != was.last, !was.isEmpty, low { withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } } }
         // Sent from here: to what comes of it, wherever the reader was.
         .onChange(of: t.sends) { low = true; withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } }
@@ -246,6 +249,25 @@ struct Conversation: View {
     }
     /// Reads its own view, so a word streamed into one turn redraws that turn alone.
     private struct Turn: View { var live: Live; var session: String; var last: Bool; var body: some View { if live.v.exists, !live.v.gone.bool { TurnView(session: session, v: live.v, last: last) } } }
+}
+/// While a reply is followed at its end, what it grows by comes up from under the box in one soft move rather than a line
+/// at a time: the room it's given goes after its own height, and the end is held at the room's.
+private struct Glide: ViewModifier {
+    var on: Bool
+    @State private var tall: CGFloat?
+    @State private var room: CGFloat?
+    @Environment(\.accessibilityReduceMotion) private var still
+    func body(content: Content) -> some View {
+        content.fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                tall = h
+                if on, !still { withAnimation(.smooth(duration: 0.32)) { room = h } } else if room != nil { room = h }
+            }
+            .frame(height: room, alignment: .top)
+            .task(id: on && !still) {
+                if on, !still { room = tall } else if room != nil { try? await Task.sleep(for: .seconds(on ? 0 : 0.4)); if !Task.isCancelled { room = nil } }
+            }
+    }
 }
 /// What's being found in the conversation, and the row its current match is in.
 struct Found: Equatable { var text: String; var row: String; var down = 0.0 }

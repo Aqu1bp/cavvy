@@ -60,7 +60,7 @@ g.clearTimeout = g.clearInterval = drop;
 const started = Date.now();
 g.performance ??= { now: () => Date.now() - started, timeOrigin: started, mark: () => {}, measure: () => {} };
 /** A frame: what's put off to one is shown together, as on a page. */
-g.requestAnimationFrame = (fn: (t: number) => void) => add(() => fn(Date.now() - started), 16, [], false);
+g.requestAnimationFrame = (fn: (t: number) => void) => add(() => fn(performance.now()), 16, [], false);
 g.cancelAnimationFrame = drop;
 g.queueMicrotask ??= (fn: () => void) => void Promise.resolve().then(fn);
 g.requestIdleCallback = (fn: (d: { timeRemaining: () => number; didTimeout: boolean }) => void) => add(() => fn({ timeRemaining: () => 10, didTimeout: false }), 50, [], false);
