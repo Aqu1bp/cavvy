@@ -69,7 +69,7 @@ struct Composer: View {
         .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true) { r in let to = box.draft.str; Task { for u in (try? r.get()) ?? [] { attach(await Picked.file(u), u.lastPathComponent, to) } } }
         .fullScreenCover(isPresented: $camera) { Camera { im in let to = box.draft.str; Task { attach(await Picked.taken(im), "that picture", to) } }.ignoresSafeArea() }
         .onChange(of: photos) { _, items in guard !items.isEmpty else { return }; photos = []; let to = box.draft.str; Task { for i in items { let d = try? await i.loadTransferable(type: Data.self); attach(d == nil ? nil : await Picked.photo(d!), "that picture", to) } } }
-        .onChange(of: box.rev.int, initial: true) { _, n in if let n, n != rev { rev = n; if box.text.str != text { given = box.text.str; text = box.text.str } } }
+        .onChange(of: box.rev.int, initial: true) { _, n in if let n, n != rev { rev = n; if box.text.str != text { given = box.text.str; text = box.text.str; spot = .init(insertionPoint: text.endIndex) } } }
         .onChange(of: text) { was, now in changed(was, now) }
         .task(id: text) { caughtUp() }
         .onDisappear(perform: caughtUp)
@@ -202,7 +202,7 @@ struct Composer: View {
         if id != nil { typing = false }
     }
     @ViewBuilder private var send: some View {
-        if box.sending.bool { Dots(color: p.fg2, size: 5).frame(width: 52, height: 42) }
+        if box.sending.bool { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).foregroundStyle(p.fg).shine().frame(width: 52, height: 42).accessibilityLabel("Sending") }
         else if busy, !carded, ready {
             if let o = box.other.string { Button(o == "queue" ? "Queue" : "Steer") { submit(true) }.font(.ui(15.5, .medium)).foregroundStyle(p.fg2).padding(.horizontal, 10).frame(height: 42) }
             Button { submit() } label: { Text(box.way.str == "queue" ? "Queue" : "Steer").font(.ui(15.5, .medium)).foregroundStyle(p.inkFg).padding(.horizontal, 17).frame(height: 40).background(p.ink, in: .capsule) }

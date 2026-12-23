@@ -285,10 +285,10 @@ struct BrowserScreen: View {
             ZStack {
                 if t.exists, !v.onMac.bool {
                     GlassView(kind: .page, session: id, tab: t.id.int, wide: wide) { g in glass = g; g.typing = { typing = $0 }; g.first = { drawn = true } }
-                    if t.crashed.bool { say("This page crashed", "Reload") { go("reload") } } else if !drawn { Late { Dots(color: p.fg3, size: 5) } }
+                    if t.crashed.bool { say("This page crashed", "Reload") { go("reload") } } else if !drawn { Late { Waiting() } }
                 } else {
                     let s = v.status.str
-                    if v.away.exists { EmptyView() } else if !v.ready.bool && !v.status.exists { Late { Dots(color: p.fg3, size: 5) } }
+                    if v.away.exists { EmptyView() } else if !v.ready.bool && !v.status.exists { Late { Waiting() } }
                     else { VStack(spacing: 8) {
                         Text(v.onMac.bool ? "This page is open on your Mac." : s == "unavailable" ? "No browser to run" : s == "starting" ? "Starting the browser…" : s == "crashed" ? "The browser stopped" : "No page open").font(.ui(18, .medium)).foregroundStyle(p.fg2)
                         if s == "unavailable" || s == "crashed", let e = v.error.string { Text(e).font(.ui(15)).foregroundStyle(p.fg3) }
@@ -342,7 +342,7 @@ struct BrowserScreen: View {
                     .onChange(of: editing) { _, on in if on { address = fresh ? "" : t.url.str; fresh = false; DispatchQueue.main.async { UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil) } } else { address = plainly(t.url.str) } }
                 if editing { tool("xmark", "Cancel") { editing = false } }
                 else {
-                    if t.loading.bool { Dots(color: p.fg3).frame(width: 44) } else if t.exists { tool("arrow.clockwise", "Reload") { go("reload") } }
+                    if t.loading.bool { Image(systemName: "arrow.clockwise").font(.system(size: 16, weight: .medium)).foregroundStyle(p.fg).shine().frame(width: 44).accessibilityLabel("Loading") } else if t.exists { tool("arrow.clockwise", "Reload") { go("reload") } }
                     if t.exists { tool(typing ? "keyboard.chevron.compact.down" : "keyboard", "Keyboard") { if typing { _ = glass?.resignFirstResponder() } else { _ = glass?.becomeFirstResponder() } } }
                     if v.tabs.list.count > 1 { Menu { ForEach(v.tabs.list, id: \.id.int) { x in Button { go("switch_tab", ["tab": x.id.int ?? 0]) } label: { Label(x.label.str, systemImage: x.on.bool ? "checkmark" : x.agent.bool ? "sparkle" : "globe") } } } label: { Text("\(v.tabs.list.count)").font(.ui(14, .semibold)).foregroundStyle(p.fg).frame(width: 25, height: 25).overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(p.fg, lineWidth: 1.6) }.frame(width: 46, height: 48).contentShape(.rect) }.accessibilityLabel("\(v.tabs.list.count) tabs") }
                 }
@@ -377,12 +377,12 @@ struct SimulatorScreen: View {
             ZStack {
                 // Watching also tells of a device started elsewhere, so the socket's there before one runs.
                 if v.ready.bool { GlassView(kind: .device, session: id, corner: v.device.kind.str == "ipad" ? 0.03 : 0.12) { g in glass = g; g.typing = { typing = $0 }; g.first = { drawn = true } }.opacity(on ? 1 : 0).padding(.horizontal, 10).padding(.vertical, 6) }
-                if on, !drawn { Late { Dots(color: p.fg3, size: 5) } }
+                if on, !drawn { Late { Waiting() } }
                 if n.exists {
                     VStack(spacing: 14) {
                         if !n.title.str.isEmpty { Text(n.title.str).font(.ui(18, .medium)).foregroundStyle(p.fg2) }
                         if let d = n.detail.string { Text(d).font(.ui(15)).foregroundStyle(p.fg3) }
-                        if n.busy.bool { Late { Dots(color: p.fg3, size: 5) } }
+                        if n.busy.bool { Late { Waiting() } }
                         if n.start.bool { Button(n.show.bool ? "Show" : "Start") { if n.show.bool { go("select", v.device.id.str) } else { go("boot") } }.buttonStyle(Press(kind: .ink, wide: false)) }
                         if n.retry.bool { Button("Try again") { glass?.watch() }.buttonStyle(Press(kind: .quiet, wide: false)) }
                     }.multilineTextAlignment(.center).padding(40)

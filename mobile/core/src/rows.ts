@@ -1,5 +1,6 @@
 // A turn (or a sub-agent's work) as rows for Swift to draw, each by its `id`: what the window's transcript shows and
-// says, by its own functions. A row that's closed carries nothing of what it opens to.
+// says, by its own functions. A row that's closed carries nothing of what it opens to; a step opens in a panel of its
+// own (views/step.ts), so what's read around it never moves.
 
 import type { AgentRun, Block, CompactBlock, FileDiff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
 import { switchMeaning, switchWord } from "@shared/protocol";
@@ -10,7 +11,7 @@ import { backgroundOf } from "../../../gui/src/lib/background";
 import { cardOf, SUGGEST_TOOLS } from "../../../gui/src/lib/cards";
 import { commandLabel, commandMeta, exitCode, outputLines, passTally, taskOf } from "../../../gui/src/lib/command-row";
 import { duration, plural, promptTime, stripAnsi } from "../../../gui/src/lib/format";
-import { lineTone } from "../../../gui/src/lib/live-line";
+import { linePath, lineTone } from "../../../gui/src/lib/live-line";
 import { COMPACTED_LABEL, errorParts, hasCompactSummary, isLatestLimitCard, noticeKind, plainOf, untilLabel, waitingResume, warnParts } from "../../../gui/src/lib/notices";
 import { planBody, planCalls, planState, planTitle, linkOwner } from "../../../gui/src/lib/plan-chat";
 import { summarize } from "../../../gui/src/lib/run-summary";
@@ -20,6 +21,7 @@ import { app, handleFor, loadBlock } from "../../../gui/src/state/app";
 import { prefs } from "../../../gui/src/state/prefs";
 import { paths, linksVersion } from "../../../gui/src/state/filelinks";
 import { fetched, isOpen } from "./folds";
+import { homeIn } from "./paths";
 import { markdown, type Md } from "./md";
 import { suggestionRow } from "./suggest";
 
@@ -37,6 +39,8 @@ export interface Where {
     /** The thought the live line shows. */
     thought?: string;
     lastTurn?: Block[];
+    /** The thought being had now. */
+    thinking?: string;
 }
 
 const open = (w: Where, key: string, otherwise = prefs.expandActivity) => isOpen(w.session, key, otherwise);
@@ -107,6 +111,8 @@ function details(w: Where, t: ToolBlock): Row[] {
         if (t.status === "error") output();
     } else if (t.name === "Bash" || t.name === "Monitor") {
         part("code", { label: "Command", lang: "bash", text: String(input.command ?? "").trim() });
+        // Put in the background: what came back is the CLI telling the model so, not what the command printed.
+        if (input.run_in_background === true && t.status === "ok") return out;
         const failed = t.status === "error";
         const live = t.status === "running";
         const lines = live ? stripAnsi(t.progress ?? "").trimEnd().split("\n").slice(-40) : outputLines(whole ?? t.output, failed);
@@ -145,8 +151,7 @@ function callRow(w: Where, t: ToolBlock, also: ToolBlock[] = [], d = 1): Row[] {
     const card = cardOf(t);
     const label = toolLabel(t);
     const live = isLive(t);
-    const on = open(w, t.id);
-    const row: Row = { k: "step", id: t.id, d, icon: iconOf(t), live: live || undefined, tone: t.status === "error" ? "err" : t.status === "denied" ? "warn" : undefined, open: on || undefined };
+    const row: Row = { k: "step", id: t.id, d, icon: iconOf(t), live: live || undefined, tone: t.status === "error" ? "err" : t.status === "denied" ? "warn" : undefined, also: also.length ? also.map((x) => x.id) : undefined };
     const ms = also.length ? [t, ...also].reduce((n, x) => n + (x.durationMs ?? 0), 0) : t.durationMs;
     if (ms !== undefined && ms >= 1000) row.time = duration(ms);
     if (live && t.startedAt) row.since = t.startedAt;
@@ -162,11 +167,14 @@ function callRow(w: Where, t: ToolBlock, also: ToolBlock[] = [], d = 1): Row[] {
             row.time = task.endedAt !== undefined ? duration(task.endedAt - task.startedAt) : undefined;
             if (task.status === "running") (row.since = task.startedAt), (row.task = task.stoppable ? task.id : undefined);
         }
-        if (!on) row.tail = t.status === "running" ? lastLine(t.progress) : t.status === "error" ? lastLine(t.output, true) : undefined;
+        row.tail = t.status === "running" ? lastLine(t.progress) : t.status === "error" ? lastLine(t.output, true) : undefined;
         row.opens = Boolean(String(t.input?.command ?? "").trim()) && t.status !== "streaming";
     } else {
         row.verb = live ? runningVerb(t) : label.verb;
-        row.arg = label.arg;
+        // The file as the live line names it: from the session's folder, where there's room for its name.
+        const path = [t.input?.file_path, t.input?.notebook_path, t.input?.path].find((v): v is string => typeof v === "string" && v.startsWith("/") && Boolean(label.arg?.startsWith(v)));
+        row.arg = path ? placed(w, path) + label.arg!.slice(path.length) : label.arg;
+        row.file = toolFile(t);
         row.kind = targetKind(t);
         row.meta = also.length ? undefined : result(t, label.arg);
         row.times = also.length ? also.length + 1 : undefined;
@@ -176,23 +184,38 @@ function callRow(w: Where, t: ToolBlock, also: ToolBlock[] = [], d = 1): Row[] {
             row.tail = (t.output ?? "").trim().split(/(?<=\.)\s/)[0]?.replace(/^old_string( and new_string are)?/, (_, both) => (both ? "The old and new text are" : "The text to replace")) || undefined;
         }
         row.opens = !(t.status === "streaming") && (Boolean(t.diff || t.output?.trim() || t.outputTruncated || t.imageKeys?.length || t.diagnostics || t.name === "AskUserQuestion" || t.name === "TodoWrite") || Object.keys(t.input ?? {}).length > 0);
-        if (!on && t.status === "running" && t.progress) row.tail = stripAnsi(t.progress).trimEnd().split("\n").pop();
+        if (t.status === "running" && t.progress) row.tail = stripAnsi(t.progress).trimEnd().split("\n").pop();
     }
     if (t.diagnostics) row.diag = diagnostics(t.diagnostics);
-    if (t.imageKeys?.length && !on) row.images = { keys: t.imageKeys.slice(0, 3), name: imageName(t) };
-    if (!on || !row.opens) return [row];
-    const seen = new Set<string>();
-    const distinct = [t, ...also].filter((x) => { const k = JSON.stringify([x.input ?? null, x.output ?? x.summary ?? null]); return !seen.has(k) && Boolean(seen.add(k)); });
-    return [row, ...distinct.flatMap((x) => details(w, x).map((r) => ({ ...r, d: d + 1 })))];
+    if (t.imageKeys?.length) row.images = { keys: t.imageKeys.slice(0, 3), name: imageName(t) };
+    return [row];
 }
 
+/** A file as the live line names it: from the session's folder. */
+const placed = (w: Where, path: string) => linePath(path, { cwd: w.state?.cwd, home: homeIn(w.state?.cwd) });
+const thoughtFor = (b: ThinkingBlock) => (b.durationMs && b.durationMs >= 1500 ? `Thought for ${duration(b.durationMs)}` : "Thought briefly");
 function thoughtRow(w: Where, b: ThinkingBlock, d = 1): Row[] {
     if (!prefs.showThinking || w.thought === b.id) return [];
-    const on = open(w, b.id, false);
-    const row: Row = { k: "step", id: b.id, d, icon: "thought", verb: b.durationMs && b.durationMs >= 1500 ? `Thought for ${duration(b.durationMs)}` : "Thought briefly", opens: true, open: on || undefined };
-    if (!on) return [row];
-    if (b.omitted) queueMicrotask(() => void loadBlock(w.session, b.id));
-    return [row, { k: "part", id: `${b.id}:text`, d: d + 1, p: "say", text: b.text.trim() }];
+    const live = w.thinking === b.id;
+    return [{ k: "step", id: b.id, d, icon: "thought", verb: live ? "Thinking" : thoughtFor(b), live: live || undefined, opens: true }];
+}
+
+/** What a step opens to: its row, as it stands now, and its parts. `also`: the same made again right after it. */
+export function opened(w: Where, b: Block, also: Block[]): Row | undefined {
+    if (b.t === "thinking") {
+        if (b.omitted) queueMicrotask(() => void loadBlock(w.session, b.id));
+        const live = w.thinking === b.id;
+        return { k: "step", id: b.id, kind: "thought", what: live ? "Thinking" : thoughtFor(b), live: live || undefined, parts: [{ k: "part", id: `${b.id}:text`, p: "say", text: b.text.trim() }] };
+    }
+    if (b.t === "compact") return { k: "step", id: b.id, what: b.idle ? "Compacted while idle" : "Conversation compacted", parts: [{ k: "part", id: `${b.id}:sum`, p: "md", md: words(w, b.summary) }] };
+    if (b.t !== "tool") return undefined;
+    const more = also.filter((x): x is ToolBlock => x.t === "tool");
+    const row = callRow(w, b, more)[0];
+    const seen = new Set<string>();
+    const distinct = [b, ...more].filter((x) => { const k = JSON.stringify([x.input ?? null, x.output ?? x.summary ?? null]); return !seen.has(k) && Boolean(seen.add(k)); });
+    const command = cardOf(b) === "command";
+    // The command itself, where nothing was said of what it's for: it's right under.
+    return row && { ...row, what: command ? "Command" : row.verb, name: command ? (row.code ? undefined : row.verb) : undefined, tail: undefined, images: undefined, diag: undefined, parts: distinct.flatMap((x) => details(w, x)) };
 }
 
 /** Sub-agents: one, its row; several, how they're doing over a row each. */
@@ -207,7 +230,7 @@ function agentRows(w: Where, runs: AgentRun[], d = 1): Row[] {
     const on = open(w, key, live);
     const count = (s: AgentRun["status"]) => runs.filter((a) => a.status === s).length;
     const meta = (["waiting", "done", "failed", "stopped"] as const).map((s) => (count(s) && (s !== "done" || live) ? `${count(s)} ${s === "waiting" ? "needs you" : AGENT_STATUS[s].toLowerCase()}` : "")).filter(Boolean).join(" · ");
-    return [{ k: "step", id: key, d, icon: "agent", verb: `${live ? "Running" : "Ran"} ${plural(runs.length, "sub-agent")}`, meta: meta || undefined, live: live || undefined, opens: true, open: on || undefined }, ...(on ? runs.map((a) => row(a, d + 1)) : [])];
+    return [{ k: "step", id: key, d, icon: "agent", verb: `${live ? "Running" : "Ran"} ${plural(runs.length, "sub-agent")}`, meta: meta || undefined, live: live || undefined, opens: true, folds: true, open: on || undefined }, ...(on ? runs.map((a) => row(a, d + 1)) : [])];
 }
 
 /** A run of calls and the thoughts between them, each its row. */
@@ -223,13 +246,22 @@ function stepRows(w: Where, it: Extract<Item, { kind: "activity" }>, d = 1): Row
     ];
 }
 
+/** One step's words, its file named from the session's folder. */
+function named(w: Where, t: ToolBlock): string {
+    const path = [t.input?.file_path, t.input?.notebook_path, t.input?.path].find((v): v is string => typeof v === "string" && v.startsWith("/"));
+    return path ? oneCall(t).replace(path, placed(w, path)) : oneCall(t);
+}
+
+/** A run's steps, each its row. */
+export const workRows = (w: Where, items: Item[], d = 0): Row[] => items.flatMap((it) => itemRows(w, it, d));
+
 /** Everything between two things the model said: one line of what it came to, opening into its steps. */
 export function runRows(w: Where, items: Item[], d = 0): Row[] {
     const tools = items.flatMap((it) => (it.kind === "activity" && it.card !== "plan" ? it.tools : []));
     const done = tools.filter((t) => !isLive(t));
     const unshown = w.hideLive ? 0 : tools.filter(isLive).length;
     const onlyAgents = tools.length > 0 && tools.every((t) => t.agent) && items.every((it) => it.kind === "activity");
-    const inner = (depth: number) => items.flatMap((it) => itemRows(w, it, depth));
+    const inner = (depth: number) => workRows(w, items, depth);
     if (!done.length || onlyAgents) return inner(d);
     const key = `run:${tools[0]!.id}`;
     const one = done.length === 1 ? done[0]! : undefined;
@@ -239,7 +271,7 @@ export function runRows(w: Where, items: Item[], d = 0): Row[] {
     const diag = groupDiagnostics(done);
     const looked = done.flatMap((t) => (t.imageKeys ?? []).map((k) => ({ k, name: imageName(t) }))).slice(0, 3);
     const row: Row = {
-        k: "run", id: key, d, title: one ? oneCall(one) : summarize(done), answer: one && answered(one) ? one.summary : undefined, add: stats.add || undefined, del: stats.del || undefined,
+        k: "run", id: key, d, title: one ? named(w, one) : summarize(done), step: one && !one.agent ? [one.id] : undefined, answer: one && answered(one) ? one.summary : undefined, add: stats.add || undefined, del: stats.del || undefined,
         failed: done.filter((t) => t.status === "error").length || undefined, denied: done.filter((t) => t.status === "denied").length || undefined,
         diag: diag && diagnostics(diag), images: looked.length ? { keys: looked.map((x) => x.k), name: looked[0]!.name } : undefined, live: (unshown > 0 && !on) || undefined, open: on || undefined,
     };
@@ -296,8 +328,7 @@ function textRow(w: Where, b: TextBlock): Row[] {
 
 function compactRow(w: Where, b: CompactBlock): Row[] {
     const has = hasCompactSummary(b.summary);
-    const on = has && open(w, b.id, false);
-    return [{ k: "rule", id: b.id, label: b.idle ? "Compacted while idle" : "Conversation compacted", opens: has || undefined, open: on || undefined }, ...(on ? [{ k: "part", id: `${b.id}:sum`, d: 1, p: "md", md: words(w, b.summary) }] : [])];
+    return [{ k: "rule", id: b.id, label: b.idle ? "Compacted while idle" : "Conversation compacted", opens: has || undefined }];
 }
 
 function importedRow(b: ImportedBlock): Row {

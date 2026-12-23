@@ -6,7 +6,7 @@ struct Prose: View, Equatable {
     @Environment(\.p) private var p
     nonisolated static func == (a: Prose, b: Prose) -> Bool { a.md == b.md && a.size == b.size }
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) { ForEach(Array(md.list.enumerated()), id: \.offset) { _, b in MdBlock(b: b, size: size).equatable() } }
+        VStack(alignment: .leading, spacing: 14) { ForEach(Array(md.list.enumerated()), id: \.offset) { _, b in MdBlock(b: b, size: size).equatable() } }
             .font(.ui(size)).foregroundStyle(p.fg).frame(maxWidth: .infinity, alignment: .leading)
     }
 }

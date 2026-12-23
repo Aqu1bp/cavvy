@@ -173,7 +173,7 @@ private struct SignInFields: View {
     private func quiet(_ t: String, _ f: @escaping () -> Void) -> some View { Button(t, action: f).buttonStyle(Press(kind: .quiet, height: 46)) }
     /// Side by side, or one above the other where its words need the room.
     @ViewBuilder private func beside(_ t: String, _ f: @escaping () -> Void) -> some View { if t.count > 17 { VStack(spacing: 8) { ink(t, f); later } } else { HStack(spacing: 8) { later; ink(t, f) } } }
-    private func wait(_ t: String) -> some View { HStack(spacing: 9) { Dots(color: p.working, size: 4); Text(t).font(.ui(15)).foregroundStyle(p.fg2) } }
+    private func wait(_ t: String) -> some View { Text(t).font(.ui(15)).foregroundStyle(p.fg2).shine() }
     private var later: some View { quiet(c.back.bool && !["list", "token"].contains(c.step.str) ? "Back" : "Later") { send("later") } }
     var body: some View {
         let step = c.step.str

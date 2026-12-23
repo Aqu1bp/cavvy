@@ -6,6 +6,7 @@ struct WorkScreen: View {
     @Environment(Store.self) private var store
     @Environment(\.p) private var p
     @Environment(\.nav) private var nav
+    @Environment(\.inSheet) private var inSheet
     var body: some View {
         Watch(name: "work", params: ["id": id]) { v in
             let a = v.agents, c = v.commands
@@ -28,19 +29,19 @@ struct WorkScreen: View {
     }
     private func line(_ r: J) -> some View {
         let live = ["running", "waiting", "queued"].contains(r.status.str), tone = r.tone.str
-        return Button { if let a = r.agent.string { nav.go(.agent(id, a)) } } label: {
+        return Button { if let a = r.agent.string { nav.go(.agent(id, a)) } else if let s = r.call.string { if inSheet { nav.go(.step(id, [s])) } else { store.sheet("step", ["session": id, "ids": [s]]) } } } label: {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Group { if live { Dots(color: p.working, size: 3.4) } else if r.agent.exists { AgentMark(agent: r.provider.str, size: 15) } else { Image(systemName: "terminal").font(.system(size: 13)).foregroundStyle(p.fg3) } }.frame(width: 20)
+                Group { if r.agent.exists { AgentMark(agent: r.provider.str, size: 15) } else { Image(systemName: "terminal").font(.system(size: 13)).foregroundStyle(p.fg3) } }.frame(width: 20)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(r.label.str).font(r.agent.exists ? .ui(16) : .code(14)).foregroundStyle(p.fg).lineLimit(2).multilineTextAlignment(.leading)
+                    Text(r.label.str).font(r.agent.exists ? .ui(16) : .code(14)).foregroundStyle(p.fg).lineLimit(2).multilineTextAlignment(.leading).shine(live && r.status.str != "waiting")
                     if let s = r.step.string { Text(s).font(.ui(14)).foregroundStyle(p.fg2).lineLimit(1) }
                     let m = [r.model.string, r.meta.string].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
                     if !m.isEmpty { Text(m).font(.ui(14)).foregroundStyle(tone == "danger" || tone == "err" || tone == "error" ? p.danger : tone.hasPrefix("warn") ? p.warn : p.fg3).lineLimit(1) }
                 }
                 Spacer(minLength: 4)
-                if r.agent.exists { Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg4) }
+                if r.agent.exists || r.call.exists { Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg4) }
             }.padding(.leading, 20 + CGFloat(r.depth.int ?? 0) * 18).padding(.trailing, 20).padding(.vertical, 10).contentShape(.rect)
-        }.buttonStyle(RowPress()).disabled(!r.agent.exists)
+        }.buttonStyle(RowPress()).disabled(!r.agent.exists && !r.call.exists)
             .swipeActions(edge: .trailing, allowsFullSwipe: false) { if r.stops.exists { Button("Stop") { stop(r.stops) }.tint(p.danger) } }
             .contextMenu { if r.stops.exists { Button("Stop", systemImage: "stop.fill", role: .destructive) { stop(r.stops) } }; Button("Copy", systemImage: "square.on.square") { UIPasteboard.general.string = r.label.str } }
     }
@@ -61,8 +62,8 @@ struct AgentScreen: View {
         Watch(name: "agent", params: ["id": id, "agent": agent]) { v in
             ScrollView { VStack(alignment: .leading, spacing: 18) {
                 if let q = v.prompt.string { Text(q).font(.ui(16)).lineSpacing(4).foregroundStyle(p.fg).lineLimit(whole ? nil : 6).padding(.horizontal, 16).padding(.vertical, 11).background(p.bubble, in: .rect(cornerRadius: 20, style: .continuous)).onTapGesture { withAnimation(.smooth) { whole.toggle() } } }
-                RowList(session: id, rows: v.rows.list)
-                if v.since.exists, v.rows.list.isEmpty { Dots(color: p.working, size: 4.5) }
+                RowList(session: id, agent: agent, rows: v.rows.list)
+                if v.since.exists, v.rows.list.isEmpty { Waiting(text: "Working", size: 15.5) }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(20) }.defaultScrollAnchor(v.since.exists ? .bottom : .top, for: .sizeChanges)
                 .toolbar {
                     ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text(v.name.str).font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1); HStack(spacing: 5) { if let m = v.model.string { Text(m) }; if let s = v.since.double { Clock(since: s) } else if let t = v.time.string { Text(t) } }.font(.ui(12.5)).foregroundStyle(p.fg3) }.frame(maxWidth: 220) }
@@ -92,7 +93,7 @@ struct AsideScreen: View {
                         Composer(id: talk.id, v: talk.live.v, box: talk.box.v, typing: $typing, sent: { talk.sends += 1 })
                     }), pill: nil).environment(\.aside, true)
                 } else {
-                    VStack { Spacer(); if asking || v.opening.bool { Dots(color: p.fg3, size: 5) } else { Text("Ask about this session").font(.ui(17)).foregroundStyle(p.fg2) }; Spacer() }.frame(maxWidth: .infinity)
+                    VStack { Spacer(); if asking || v.opening.bool { Waiting(text: "Opening") } else { Text("Ask about this session").font(.ui(17)).foregroundStyle(p.fg2) }; Spacer() }.frame(maxWidth: .infinity)
                         .safeAreaBar(edge: .bottom) { VStack(spacing: 10) { ToastView(); first }.padding(.horizontal, 12).padding(.bottom, 6) }
                 }
             }

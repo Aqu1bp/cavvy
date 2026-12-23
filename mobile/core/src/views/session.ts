@@ -2,7 +2,7 @@
 // on, what's queued, its steps and background work, and the message box.
 
 import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
-import { MODE_LABELS, type Interaction, type SessionState } from "@shared/protocol";
+import { MODE_LABELS, type BackgroundTaskInfo, type Interaction, type SessionState, type Turn } from "@shared/protocol";
 import { sessionTitle } from "../../../../gui/src/components/Header";
 import { modelName, refLabel } from "../../../../gui/src/components/ModelPicker";
 import { MODES } from "../../../../gui/src/components/ModePicker";
@@ -163,6 +163,8 @@ view<{ id: string }>("schedules", (p) => () => {
 });
 
 /** The background work: sub-agents and commands, running then finished. */
+/** The step that started a command here, where it can be read. */
+const launched = (turns: readonly Turn[], t: BackgroundTaskInfo | undefined) => t && turns.some((x) => x.blocks.some((b) => b.id === t.toolUseId)) ? t.toolUseId : undefined;
 view<{ id: string }>("work", (p) => {
     const [asked, ask] = createSignal(false);
     return () => {
@@ -173,7 +175,7 @@ view<{ id: string }>("work", (p) => {
         const tasks = backgroundOf(s);
         const line = (at: Placed) => {
             const r: WorkRow = at.row;
-            return { key: r.key, depth: at.depth, kind: r.kind, label: r.label, status: r.status, meta: rowMeta(r, s.shells, now(), duration, r.tasks[0] && runnerName(r.tasks[0], providersFor(p.id))), tone: rowTone(r) || undefined, provider: rowProvider(r, s.model?.provider, h.view.agents), model: r.agent?.model && shortModelRef(r.agent.model), step: r.agent && rowLive(r) ? agentStep(r.agent)?.text : undefined, agent: r.agent?.id, stops: stopTarget(r) };
+            return { key: r.key, depth: at.depth, kind: r.kind, label: r.label, status: r.status, meta: rowMeta(r, s.shells, now(), duration, r.tasks[0] && runnerName(r.tasks[0], providersFor(p.id))), tone: rowTone(r) || undefined, provider: rowProvider(r, s.model?.provider, h.view.agents), model: r.agent?.model && shortModelRef(r.agent.model), step: r.agent && rowLive(r) ? agentStep(r.agent)?.text : undefined, agent: r.agent?.id, call: launched(h.view.turns, r.tasks[0]), stops: stopTarget(r) };
         };
         const part = (rows: WorkRow[]) => {
             const w = workSection(uncleared(p.id, rows));

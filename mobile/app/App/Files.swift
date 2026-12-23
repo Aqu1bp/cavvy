@@ -12,7 +12,7 @@ struct FilesScreen: View {
             List {
                 ForEach(v.rows.list, id: \.path.str) { r in
                     let d = CGFloat(r.d.int ?? 0) * 18
-                    if r.note.exists && !r.folder.bool && r.name.str.isEmpty { if r.note.str.isEmpty { Late { Dots(color: p.fg4, size: 3.4) }.padding(.leading, 46 + d).frame(height: 40).plainRow() } else { Text(r.note.str).font(.ui(15)).foregroundStyle(p.fg3).padding(.leading, 46 + d).frame(minHeight: 40).plainRow() } }
+                    if r.note.exists && !r.folder.bool && r.name.str.isEmpty { if r.note.str.isEmpty { Late { Waiting(size: 14) }.padding(.leading, 46 + d).frame(height: 40).plainRow() } else { Text(r.note.str).font(.ui(15)).foregroundStyle(p.fg3).padding(.leading, 46 + d).frame(minHeight: 40).plainRow() } }
                     else { Button { tap(r) } label: {
                         HStack(spacing: 10) {
                             if r.folder.bool { Image(systemName: "chevron.right").font(.system(size: 10.5, weight: .bold)).foregroundStyle(p.fg3).rotationEffect(.degrees(r.open.bool ? 90 : 0)).frame(width: 14) } else { Color.clear.frame(width: 14, height: 1) }
@@ -55,13 +55,13 @@ struct FileScreen: View {
                 else if v.kind.str == "image", let im = picture(v) { ScrollView { Image(uiImage: im).resizable().scaledToFit().clipShape(.rect(cornerRadius: 12)).padding(16).onTapGesture { Viewer.show(im) } } }
                 else if v.blocks.exists { ScrollView { Prose(md: v.blocks).equatable().padding(.horizontal, 20).padding(.vertical, 14) }.environment(\.session, id ?? "") }
                 else if let t = v.text.string { Lines(text: t, path: path, at: line) }
-                else { Late { Dots(color: p.fg3, size: 5) }.frame(maxHeight: .infinity) }
+                else { Late { Waiting() }.frame(maxHeight: .infinity) }
             }.frame(maxWidth: .infinity)
                 .onChange(of: e.exists, initial: true) { _, on in if on, !editing { text = e.original.str; editing = true } else if !on { editing = false } }
                 .toolbar {
                     ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text(v.name.string ?? String(path.split(separator: "/").last ?? "")).font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1).truncationMode(.middle); if let d = v.dir.string, !d.isEmpty { Text(d).font(.ui(12.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.head) } }.frame(maxWidth: 200) }
                     ToolbarItemGroup(placement: .topBarTrailing) {
-                        if editing { Button("Discard", systemImage: "xmark") { act("discard") }.disabled(e.saving.bool); if e.saving.bool { Dots(color: p.fg2) } else { Button("Save", systemImage: "checkmark") { act("save", ["text": text]) } } }
+                        if editing { Button("Discard", systemImage: "xmark") { act("discard") }.disabled(e.saving.bool); if e.saving.bool { Waiting(text: "Saving") } else { Button("Save", systemImage: "checkmark") { act("save", ["text": text]) } } }
                         else {
                             if v.editable.bool { Button("Edit", systemImage: "pencil") { act("edit") } }
                             Menu {
@@ -117,7 +117,7 @@ struct SearchScreen: View {
             } }.scrollDismissesKeyboard(.immediately)
                 .safeAreaBar(edge: .top) {
                     HStack(spacing: 6) {
-                        HStack(spacing: 9) { Image(systemName: "magnifyingglass").foregroundStyle(p.fg3); TextField("Search in project", text: $q.said { store.tell("search.ask", ["query": $0]) }).font(.ui(16)).tint(p.accent).focused($on).autocorrectionDisabled().textInputAutocapitalization(.never); if v.busy.bool { Dots(color: p.fg3) } }.padding(.horizontal, 14).frame(height: 44).background(p.fill, in: .capsule)
+                        HStack(spacing: 9) { Image(systemName: "magnifyingglass").foregroundStyle(v.busy.bool ? p.fg : p.fg3).shine(v.busy.bool); TextField("Search in project", text: $q.said { store.tell("search.ask", ["query": $0]) }).font(.ui(16)).tint(p.accent).focused($on).autocorrectionDisabled().textInputAutocapitalization(.never) }.padding(.horizontal, 14).frame(height: 44).background(p.fill, in: .capsule)
                         flag("Aa", "caseSensitive", v, "Match case"); flag("W", "wholeWord", v, "Whole word"); flag(".*", "regex", v, "Regular expression")
                     }.padding(.horizontal, 14).padding(.vertical, 6)
                 }

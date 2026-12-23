@@ -19,7 +19,7 @@ struct UsageScreen: View {
     @ViewBuilder private func limits(_ v: J) -> some View {
         let plans = v.plans.list
         VStack(alignment: .leading, spacing: 26) {
-            if plans.isEmpty { if v.loaded.bool { Text("No plan limits to show").font(.ui(16)).foregroundStyle(p.fg3) } else { Dots(color: p.fg3, size: 5).frame(maxWidth: .infinity).frame(height: 60) } }
+            if plans.isEmpty { if v.loaded.bool { Text("No plan limits to show").font(.ui(16)).foregroundStyle(p.fg3) } else { Waiting().frame(maxWidth: .infinity).frame(height: 60) } }
             ForEach(plans, id: \.id.str) { l in
                 VStack(alignment: .leading, spacing: 13) {
                     HStack(alignment: .center, spacing: 10) {
@@ -48,7 +48,7 @@ struct UsageScreen: View {
             HStack(spacing: 18) {
                 Menu { ForEach([1, 7, 30, 90], id: \.self) { n in Button { spot = nil; store.act("usage.days", ["days": n]) } label: { if v.days.int == n { Label(range(n), systemImage: "checkmark") } else { Text(range(n)) } } } } label: { pick(range(v.days.int ?? 7)) }
                 Menu { ForEach(["cost", "tokens"], id: \.self) { m in Button { store.act("usage.metric", ["metric": m]) } label: { if v.metric.str == m { Label(m == "cost" ? "Cost" : "Tokens", systemImage: "checkmark") } else { Text(m == "cost" ? "Cost" : "Tokens") } } } } label: { pick(v.metric.str == "tokens" ? "Tokens" : "Cost") }
-                Spacer(); if v.busy.bool { Dots(color: p.fg3) }
+                Spacer(); if v.busy.bool { Waiting(text: "Updating", size: 14) }
             }
             if let e = v.error.string { Text(e).font(.ui(15)).foregroundStyle(p.danger); Button("Try again") { store.act("usage.refresh") }.buttonStyle(Press(kind: .quiet, height: 42, wide: false)) }
             else if let e = v.empty.string { Text(e).font(.ui(16)).foregroundStyle(p.fg3) }

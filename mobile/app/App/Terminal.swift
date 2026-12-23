@@ -93,9 +93,9 @@ struct TerminalScreen: View {
                     if let now {
                         Shell(tab: now.id.str, fg: UIColor(p.fg), sel: UIColor(p.accent.opacity(0.35))) { s in screen = s; s.held = { if ctrl { ctrl = false } } }.id(now.id.str).padding(.horizontal, 8)
                         if let e = now.ended.string { over(e) { Button(now.again.str) { store.act("term.restart", ["tab": now.id.str]) }.buttonStyle(Press(kind: .ink, height: 44, wide: false)) } }
-                        else if now.away.bool { over("Reconnecting") { Dots(color: p.fg3, size: 5) } }
+                        else if now.away.bool { over("") { Waiting(text: "Reconnecting", size: 17) } }
                     } else if v.ready.bool { VStack(spacing: 16) { Text("No terminal open").font(.ui(17)).foregroundStyle(p.fg2); Button("New terminal") { add() }.buttonStyle(Press(kind: .quiet, wide: false)) } }
-                    else { Late { Dots(color: p.fg3, size: 5) } }
+                    else { Late { Waiting() } }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 if now != nil { keys }
             }
@@ -119,7 +119,7 @@ struct TerminalScreen: View {
         if tabs.count < 2 { nav.back() } else { tab = tabs[i == 0 ? 1 : i - 1].id.str }
     }
     private func paste() { if let s = UIPasteboard.general.string, let screen { let b = screen.terminalStateSnapshot().bracketedPasteMode; screen.send(txt: b ? "\u{1b}[200~\(s)\u{1b}[201~" : s) } }
-    private func over<C: View>(_ t: String, @ViewBuilder _ c: () -> C) -> some View { VStack(spacing: 14) { Text(t).font(.ui(16)).foregroundStyle(p.fg2).multilineTextAlignment(.center); c() }.padding(26).frame(maxWidth: 300).glassEffect(.regular, in: .rect(cornerRadius: 26, style: .continuous)) }
+    private func over<C: View>(_ t: String, @ViewBuilder _ c: () -> C) -> some View { VStack(spacing: 14) { if !t.isEmpty { Text(t).font(.ui(16)).foregroundStyle(p.fg2).multilineTextAlignment(.center) }; c() }.padding(26).frame(maxWidth: 300).glassEffect(.regular, in: .rect(cornerRadius: 26, style: .continuous)) }
     private func strip(_ tabs: [J], _ now: J?) -> some View {
         ScrollView(.horizontal) { HStack(spacing: 4) { ForEach(tabs, id: \.id.str) { t in
             let on = t.id.str == now?.id.str

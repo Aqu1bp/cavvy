@@ -222,7 +222,7 @@ struct SessionRow: View, Equatable {
     @ViewBuilder private var mark: some View {
         switch st {
         case "needs": Image(systemName: "exclamationmark").font(.system(size: 12, weight: .bold)).foregroundStyle(p.warn)
-        case "working": Dots(color: p.working, size: 3.6)
+        case "working": Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(p.working)
         case "failed": Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).foregroundStyle(p.danger)
         default: if fresh { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(p.ok) }
         }

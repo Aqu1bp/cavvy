@@ -1,4 +1,5 @@
-import MetalKit
+import Metal
+import QuartzCore
 import SwiftUI
 
 /// The theme scenes, one fragment shader each, compiled when first shown. `work` (0 to 1) is how busy the agents are:
@@ -141,13 +142,38 @@ fragment float4 frg(V in [[stage_in]], constant U& u [[buffer(0)]]) {
 }
 """
 
-private final class Gpu {
-    static let shared = Gpu()
+/// Draws the scenes on a thread of its own: waiting for the GPU there never holds up a scroll or a push. Of the screens'
+/// grounds only the newest in the window is drawn; the one it slides over keeps its last picture.
+private final class Stage: @unchecked Sendable {
+    static let shared = Stage()
+    final class Spot: @unchecked Sendable {
+        let layer: CAMetalLayer, ground: Bool
+        var kind = SceneKind.none, dark = true, still = false, dirty = true, size = CGSize.zero
+        /// Told once it has a picture.
+        var shown: (@MainActor @Sendable () -> Void)?
+        init(_ l: CAMetalLayer, ground: Bool) { layer = l; self.ground = ground }
+    }
     let device = MTLCreateSystemDefaultDevice()
-    lazy var queue = device?.makeCommandQueue()
-    private(set) var pipeline: MTLRenderPipelineState?
-    /// Off the main thread: the plain ground shows until it's ready.
-    private init() { DispatchQueue.global(qos: .userInitiated).async { let p = self.compile(); DispatchQueue.main.async { self.pipeline = p } } }
+    private lazy var queue = device?.makeCommandQueue()
+    private var pipeline: MTLRenderPipelineState?
+    private let lock = NSLock()
+    private var spots: [Spot] = [], work: Float = 0, level: Float = 0, away = false
+    private var link: CADisplayLink?, loop: CFRunLoop?
+
+    private init() {
+        let t = Thread { [self] in
+            pipeline = compile()
+            let l = CADisplayLink(target: self, selector: #selector(tick)); l.preferredFrameRateRange = .init(minimum: 24, maximum: 30, preferred: 30)
+            l.add(to: .current, forMode: .common)
+            lock.lock(); link = l; loop = CFRunLoopGetCurrent(); lock.unlock()
+            rest(); CFRunLoopRun()
+        }
+        t.name = "scenes"; t.qualityOfService = .userInitiated; t.start()
+        let n = NotificationCenter.default
+        // Nothing may be drawn in the background.
+        n.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { [self] _ in change { away = true } }
+        n.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { [self] _ in change { away = false } }
+    }
     private func compile() -> MTLRenderPipelineState? {
         guard let device else { return nil }
         do {
@@ -158,6 +184,45 @@ private final class Gpu {
             return try device.makeRenderPipelineState(descriptor: d)
         } catch { print("scene shader: \(error)"); return nil }
     }
+
+    /// Changes what's drawn, and stops the clock while nothing is.
+    func change(_ f: () -> Void) {
+        lock.lock(); f(); let l = loop; lock.unlock()
+        if let l { CFRunLoopPerformBlock(l, CFRunLoopMode.commonModes.rawValue) { [self] in rest() }; CFRunLoopWakeUp(l) }
+    }
+    func enter(_ s: Spot) { change { spots.removeAll { $0 === s }; s.dirty = true; spots.append(s) } }
+    func leave(_ s: Spot) { change { spots.removeAll { $0 === s } } }
+    func busy(_ w: Float) { lock.lock(); work = w; lock.unlock() }
+    private func due() -> [Spot] {
+        if away || pipeline == nil { return [] }
+        let top = spots.last { $0.ground }
+        return spots.filter { (!$0.ground || $0 === top) && $0.size.width > 0 && $0.kind != .none && (!$0.still || $0.dirty) }
+    }
+    private func rest() { lock.lock(); let idle = due().isEmpty; lock.unlock(); link?.isPaused = idle }
+
+    @objc private func tick() {
+        lock.lock()
+        level += (work - level) * 0.03
+        let now = due(), w = level
+        let jobs = now.map { s in s.dirty = false; return (s, s.kind, s.dark, s.size) }
+        lock.unlock()
+        if jobs.isEmpty { rest(); return }
+        for (s, kind, dark, size) in jobs { autoreleasepool { draw(s, kind, dark, size, w) } }
+    }
+    private func draw(_ s: Spot, _ kind: SceneKind, _ dark: Bool, _ size: CGSize, _ work: Float) {
+        if s.layer.drawableSize != size { s.layer.drawableSize = size }
+        guard let pipeline, let drawable = s.layer.nextDrawable(), let buf = queue?.makeCommandBuffer() else { return }
+        let pass = MTLRenderPassDescriptor(); pass.colorAttachments[0].texture = drawable.texture; pass.colorAttachments[0].loadAction = .dontCare; pass.colorAttachments[0].storeAction = .store
+        guard let enc = buf.makeRenderCommandEncoder(descriptor: pass) else { return }
+        var u = Uniforms(res: .init(Float(drawable.texture.width), Float(drawable.texture.height)), time: Float(CACurrentMediaTime().truncatingRemainder(dividingBy: 3600)), work: work, kind: Int32(kind.rawValue), dark: dark ? 1 : 0)
+        enc.setRenderPipelineState(pipeline)
+        enc.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        enc.endEncoding()
+        buf.present(drawable); buf.commit()
+        lock.lock(); let tell = s.shown; s.shown = nil; lock.unlock()
+        if let tell { DispatchQueue.main.async { MainActor.assumeIsolated { tell() } } }
+    }
 }
 
 private struct Uniforms { var res: SIMD2<Float>; var time: Float; var work: Float; var kind: Int32; var dark: Int32 }
@@ -165,46 +230,37 @@ private struct Uniforms { var res: SIMD2<Float>; var time: Float; var work: Floa
 struct SceneView: UIViewRepresentable {
     var kind: SceneKind
     var dark: Bool
-    var work: Double
-    var scale: CGFloat = 1.5
+    /// Pixels to a point: few, since what's drawn is soft and lies under a veil.
+    var scale: CGFloat
+    /// A screen's ground, of which one is drawn at a time; otherwise a small picture of it.
+    var ground = true
     var still = false
 
-    final class Coordinator: NSObject, MTKViewDelegate {
-        var kind = SceneKind.none, dark = true, target: Float = 0
-        /// Shared, so a scene carries on from one screen to the next.
-        static var level: Float = 0
-        func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
-        func draw(in view: MTKView) {
-            if Gpu.shared.pipeline != nil, view.alpha == 0 { UIView.animate(withDuration: 0.5) { view.alpha = 1 } }
-            Self.level += (target - Self.level) * 0.03
-            guard let pipe = Gpu.shared.pipeline, let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
-                  let buf = Gpu.shared.queue?.makeCommandBuffer(), let enc = buf.makeRenderCommandEncoder(descriptor: pass) else { return }
-            let s = view.drawableSize
-            var u = Uniforms(res: .init(Float(s.width), Float(s.height)), time: Float(CACurrentMediaTime().truncatingRemainder(dividingBy: 3600)), work: Self.level, kind: Int32(kind.rawValue), dark: dark ? 1 : 0)
-            enc.setRenderPipelineState(pipe)
-            enc.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-            enc.endEncoding(); buf.present(drawable); buf.commit()
+    final class Surface: UIView {
+        override class var layerClass: AnyClass { CAMetalLayer.self }
+        fileprivate private(set) var spot: Stage.Spot!
+        var scale: CGFloat = 1 { didSet { if scale != oldValue { setNeedsLayout() } } }
+        init(ground: Bool) {
+            super.init(frame: .zero)
+            let l = layer as! CAMetalLayer
+            l.device = Stage.shared.device; l.pixelFormat = .bgra8Unorm; l.framebufferOnly = true; l.isOpaque = true
+            isUserInteractionEnabled = false; alpha = 0
+            spot = Stage.Spot(l, ground: ground)
+            // The plain ground shows until there's a picture.
+            spot.shown = { [weak self] in UIView.animate(withDuration: 0.35) { self?.alpha = 1 } }
         }
+        required init?(coder: NSCoder) { nil }
+        override func didMoveToWindow() { super.didMoveToWindow(); if window == nil { Stage.shared.leave(spot) } else { Stage.shared.enter(spot) } }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let s = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
+            Stage.shared.change { if spot.size != s { spot.size = s; spot.dirty = true } }
+        }
+        func set(_ kind: SceneKind, dark: Bool, still: Bool) { Stage.shared.change { if spot.kind != kind || spot.dark != dark || spot.still != still { spot.kind = kind; spot.dark = dark; spot.still = still; spot.dirty = true } } }
     }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeUIView(context: Context) -> MTKView {
-        let v = MTKView(frame: .zero, device: Gpu.shared.device)
-        v.colorPixelFormat = .bgra8Unorm
-        v.preferredFramesPerSecond = 30
-        v.contentScaleFactor = scale
-        v.isUserInteractionEnabled = false
-        v.delegate = context.coordinator
-        v.alpha = Gpu.shared.pipeline == nil ? 0 : 1
-        return v
-    }
-    func updateUIView(_ v: MTKView, context: Context) {
-        context.coordinator.kind = kind; context.coordinator.dark = dark; context.coordinator.target = Float(work)
-        v.contentScaleFactor = scale
-        // Held still for Reduce Motion: one frame, drawn when something changes.
-        v.enableSetNeedsDisplay = still && Gpu.shared.pipeline != nil; v.isPaused = v.enableSetNeedsDisplay
-        if still { v.setNeedsDisplay() }
-    }
+    func makeUIView(context: Context) -> Surface { Surface(ground: ground) }
+    func updateUIView(_ v: Surface, context: Context) { v.scale = scale; v.set(kind, dark: dark, still: still) }
+    static func dismantleUIView(_ v: Surface, coordinator: ()) { Stage.shared.leave(v.spot) }
 }
 
 /// A screen's ground: the theme's scene under a veil that keeps its text readable, or the plain colour.
@@ -219,7 +275,7 @@ struct Ground: View {
         ZStack {
             p.ground
             if p.scene != .none, !solid {
-                SceneView(kind: p.scene, dark: p.dark, work: store.busy, still: calm)
+                SceneView(kind: p.scene, dark: p.dark, scale: veil == .reading ? 0.7 : 1, still: calm).onChange(of: store.busy, initial: true) { _, w in Stage.shared.busy(Float(w)) }
                 let g = p.ground
                 switch veil {
                 case .open: LinearGradient(stops: [.init(color: g.opacity(0), location: 0), .init(color: g.opacity(p.dark ? 0.06 : 0.1), location: 0.19), .init(color: g.opacity(p.dark ? 0.7 : 0.62), location: 0.36), .init(color: g.opacity(0.76), location: 1)], startPoint: .top, endPoint: .bottom)

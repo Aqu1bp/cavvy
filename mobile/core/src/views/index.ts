@@ -1,6 +1,7 @@
 import "./sessions";
 import "./session";
 import "./turn";
+import "./step";
 import "./home";
 import "./models";
 import "./find";

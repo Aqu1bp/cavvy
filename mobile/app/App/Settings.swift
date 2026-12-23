@@ -23,7 +23,7 @@ struct AppearanceView: View {
         var body: some View {
             ZStack(alignment: .topLeading) {
                 p.ground
-                if p.scene != .none { SceneView(kind: p.scene, dark: p.dark, work: 0.6, scale: 1); LinearGradient(colors: [p.ground.opacity(0), p.ground.opacity(0.72)], startPoint: .top, endPoint: .center) }
+                if p.scene != .none { SceneView(kind: p.scene, dark: p.dark, scale: 1, ground: false); LinearGradient(colors: [p.ground.opacity(0), p.ground.opacity(0.72)], startPoint: .top, endPoint: .center) }
                 VStack(alignment: .leading, spacing: 11) {
                     Capsule().fill(p.fg.opacity(0.8)).frame(width: 40, height: 5).frame(maxWidth: .infinity).padding(.top, 6)
                     HStack(spacing: 5) { ForEach(0..<4, id: \.self) { i in Capsule().fill(i == 0 ? p.ink : p.fg.opacity(0.14)).frame(width: [18, 34, 30, 30][i], height: 13) } }.padding(.bottom, 2)

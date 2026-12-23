@@ -17,7 +17,7 @@ struct PageView: View {
                     if let e = v.error.string { Text(e).font(.ui(15.5)).foregroundStyle(p.danger).textSelection(.enabled) }
                     ForEach(Array(secs.enumerated()), id: \.offset) { _, s in PageSection(s: s) }
                     if v.exists, !v.loading.bool, !v.error.exists, let e = v.empty.string, secs.allSatisfy({ $0.rows.list.isEmpty }) { Text(e).font(.ui(16)).foregroundStyle(p.fg3).multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 60) }
-                    if v.loading.bool || !v.exists { Late { Dots(color: p.fg3, size: 5) }.frame(maxWidth: .infinity).padding(.top, 60) }
+                    if v.loading.bool || !v.exists { Late { Waiting() }.frame(maxWidth: .infinity).padding(.top, 60) }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 22).padding(.top, 14).padding(.bottom, 32).animation(.smooth(duration: 0.25), value: secs.count)
             }
             .id(v.at.str)
@@ -39,7 +39,7 @@ struct PageView: View {
         var list: [J]
         var body: some View {
             // The one to press first, last: nearest the thumb.
-            VStack(spacing: 8) { ForEach(list.count > 3 ? list : list, id: \.id.str) { b in Act(r: b) { busy in if busy { Dots(color: .primary, size: 5) } else { Text(b.label.str) } }.buttonStyle(Press(kind: b.tone.str == "accent" ? .ink : b.tone.str == "danger" ? .danger : list.count == 1 ? .ink : .quiet, height: b.tone.str == "accent" ? 50 : 46)) } }
+            VStack(spacing: 8) { ForEach(list.count > 3 ? list : list, id: \.id.str) { b in Act(r: b) { busy in Text(b.label.str).shine(busy) }.buttonStyle(Press(kind: b.tone.str == "accent" ? .ink : b.tone.str == "danger" ? .danger : list.count == 1 ? .ink : .quiet, height: b.tone.str == "accent" ? 50 : 46)) } }
         }
     }
 }
@@ -103,9 +103,9 @@ private struct PageRow: View, Equatable {
                 HStack(spacing: named ? 10 : 6) { if named { words; Spacer(minLength: 10) }; Text(r.options.list.first { $0.id.str == r.value.str }?.label.str ?? r.value.str).font(.ui(16, named ? .regular : .semibold)).foregroundStyle(named ? p.fg3 : p.fg).lineLimit(1); Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(p.fg4) }.padding(.vertical, 10).frame(minHeight: 52).contentShape(.rect)
             }.disabled(r.off.bool || r.busy.bool).opacity(r.off.bool ? 0.5 : 1)
         case "field": PageField(r: r)
-        case "button": Act(r: r) { busy in if busy { Dots(color: p.fg2, size: 5) } else { Text(r.label.str) } }.buttonStyle(Press(kind: r.tone.str == "danger" ? .danger : r.tone.str == "accent" ? .ink : .quiet, height: 46)).padding(.vertical, 5)
+        case "button": Act(r: r) { busy in Text(r.label.str).shine(busy) }.buttonStyle(Press(kind: r.tone.str == "danger" ? .danger : r.tone.str == "accent" ? .ink : .quiet, height: 46)).padding(.vertical, 5)
         case "note": Text(marked(r.label.str)).font(.ui(15)).lineSpacing(3).foregroundStyle(r.tone.exists ? ink : p.fg2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding(.vertical, 5)
-        case "wait": HStack(spacing: 10) { Dots(color: p.working, size: 4); Text(r.label.str).font(.ui(15)).foregroundStyle(p.fg3) }.frame(minHeight: 44)
+        case "wait": Text(r.label.str).font(.ui(15)).foregroundStyle(p.fg2).shine().frame(minHeight: 44)
         case "code": CodeWell(lang: r.label.str, code: r.value.str.isEmpty ? r.detail.str : r.value.str, plain: true).padding(.vertical, 5)
         case "md": Prose(md: r.md, size: 16.5).equatable().padding(.vertical, 5)
         case "meter":
@@ -129,11 +129,10 @@ private struct PageRow: View, Equatable {
             Act(r: r) { busy in
                 HStack(spacing: 13) {
                     if let i = r.provider.string { AgentMark(agent: i, size: 19).frame(width: 25) } else if let i = r.icon.string { Image(systemName: i).font(.system(size: 16)).foregroundStyle(r.tone.exists ? ink : p.fg2).frame(width: 25) }
-                    words
+                    words.shine(busy)
                     Spacer(minLength: 8)
                     if r.add.exists || r.del.exists { Counts(add: r.add.int ?? 0, del: r.del.int ?? 0) }
-                    if busy { Dots(color: p.fg3, size: 4) }
-                    else if let v = r.value.string { Text(v).font(r.mono.string == "value" ? .code(14) : .ui(15.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.middle) }
+                    if let v = r.value.string { Text(v).font(r.mono.string == "value" ? .code(14) : .ui(15.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.middle) }
                     if r.on.bool { Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).foregroundStyle(p.fg) }
                     if r.go.exists || r["do"][0].str == "go" { Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg4) }
                 }.padding(.vertical, 10).frame(minHeight: 52).contentShape(.rect)

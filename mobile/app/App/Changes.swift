@@ -37,7 +37,7 @@ struct ChangesScreen: View {
                     if files.contains(where: { $0["key"].str == k }) { jumped = n; opened.insert(k); shut.remove(k); Task { try? await Task.sleep(for: .seconds(0.25)); withAnimation { proxy.scrollTo(k, anchor: .top) } } }
                 }
                 .overlay {
-                    if let e = v.error.string { note(e) } else if v.loading.bool || !v.exists { Late { Dots(color: p.fg3, size: 5) } }
+                    if let e = v.error.string { note(e) } else if v.loading.bool || !v.exists { Late { Waiting() } }
                     else if files.isEmpty { note(v.reason.string ?? "No changes") }
                 }
             }
@@ -75,7 +75,7 @@ private struct FileDiff: View {
                 if let n = v.note.string { say(n) }
                 if let e = v.error.string { say(e) }
                 if v.gone.bool { say("No changes left in it.") }
-                if v.loading.bool || !v.exists { HStack { Late { Dots(color: p.fg3) } }.frame(maxWidth: .infinity).frame(height: 60) }
+                if v.loading.bool || !v.exists { HStack { Late { Waiting() } }.frame(maxWidth: .infinity).frame(height: 60) }
                 ForEach(Array(v.pieces.list.enumerated()), id: \.offset) { _, x in HStack { Text(x.label.str).font(.ui(13.5)).foregroundStyle(p.fg3); Spacer(); Counts(add: x.add.int ?? 0, del: x.del.int ?? 0, size: 12) }.padding(.horizontal, 16).padding(.vertical, 8); DiffLines(lines: x.lines.list, path: dir, size: 12.5) }
                 let hunks = v.hunks.list, starts = hunks.reduce(into: [0]) { $0.append($0.last! + $1.lines.list.count) }
                 ForEach(Array(hunks.enumerated()), id: \.offset) { i, h in

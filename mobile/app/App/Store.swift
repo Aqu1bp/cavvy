@@ -25,6 +25,8 @@ struct Watch<C: View>: View {
 
 enum Route: Hashable {
     case session(String), new, changes(String), files(String?), file(String?, String, Int?), search(String?), browser(String), simulator(String), work(String), agent(String, String), aside(String)
+    /// A step of a session's work, and a turn's whole work (or a run of it): what the panel shows.
+    case step(String, [String]), worked(String, String)
     case terminal(String), page(String, String), settings, appearance, archived, usage
     /// A page by the core's name for it: a screen of its own where it has one.
     static func to(_ page: String, _ p: J) -> Route {

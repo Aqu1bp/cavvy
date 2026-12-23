@@ -26,6 +26,8 @@ struct SheetScreen: View {
             case "models": ModelSheet(id: id).presentationDragIndicator(.visible)
             case "pair": PairScreen()
             case "select": stack(.large) { ScrollView { SelectText(text: a.params.text.str).frame(maxWidth: .infinity).padding(.horizontal, 16) }.background(p.card.ignoresSafeArea()).navigationTitle("Select text") }
+            case "step": stack(.medium) { StepView(session: a.params.session.str, ids: a.params.ids.strings) }
+            case "worked": stack(.medium) { WorkedView(session: a.params.session.str, at: a.params.at) }
             case "steps": stack(.medium) { Watch(name: "session", params: ["id": id ?? ""]) { v in ScrollView { Todos(list: v.steps["list"].list).frame(maxWidth: .infinity, alignment: .leading).padding(24) }.background(p.card.ignoresSafeArea()).navigationTitle(v.steps.exists ? "\(v.steps.done.int ?? 0) of \(v.steps.total.int ?? 0) steps" : "Steps") } }
             case "goal": stack(.medium) { GoalView(id: id ?? "") }
             case "schedules": stack(.medium) { SchedulesView(id: id ?? "") }
@@ -200,7 +202,7 @@ struct ModelSheet: View {
                             Button { store.act("favorite", ["ref": m.ref.str]) } label: { Image(systemName: m.fav.bool ? "star.fill" : "star").font(.system(size: 14)).foregroundStyle(m.fav.bool ? p.fg2 : p.fg4).frame(width: 44, height: 50) }.buttonStyle(.plain).accessibilityLabel("Favorite") }
                         .padding(.leading, 20).padding(.trailing, 10).frame(minHeight: 52).contentShape(.rect) }.buttonStyle(.plain)
                 }
-                if v.loading.bool { Dots(color: p.fg3, size: 5).padding(40) }
+                if v.loading.bool { Waiting().padding(40) }
             } }.sensoryFeedback(.selection, trigger: v.now.ref.str)
         }.transition(.opacity)
     }
@@ -236,7 +238,7 @@ struct FindSheet: View {
     var body: some View {
         Watch(name: "find") { v in
             VStack(spacing: 0) {
-                HStack(spacing: 10) { HStack(spacing: 9) { Image(systemName: "magnifyingglass").foregroundStyle(p.fg3); TextField("Search sessions", text: $q.said { store.tell("find", ["text": $0]) }).font(.ui(17)).tint(p.accent).focused($on).autocorrectionDisabled(); if v.busy.bool { Dots(color: p.fg3, size: 3.6) } }.padding(.horizontal, 16).frame(height: 48).background(p.fill, in: .capsule); Button("Cancel") { close() }.font(.ui(16)).foregroundStyle(p.fg2).padding(.horizontal, 4) }.padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 8)
+                HStack(spacing: 10) { HStack(spacing: 9) { Image(systemName: "magnifyingglass").foregroundStyle(v.busy.bool ? p.fg : p.fg3).shine(v.busy.bool); TextField("Search sessions", text: $q.said { store.tell("find", ["text": $0]) }).font(.ui(17)).tint(p.accent).focused($on).autocorrectionDisabled() }.padding(.horizontal, 16).frame(height: 48).background(p.fill, in: .capsule); Button("Cancel") { close() }.font(.ui(16)).foregroundStyle(p.fg2).padding(.horizontal, 4) }.padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 8)
                 let named = v.sessions.list, hits = v.hits.list
                 if named.isEmpty, hits.isEmpty { Spacer(); if !v.query.str.isEmpty, !v.busy.bool { Text("No matches").font(.ui(16)).foregroundStyle(p.fg3) }; Spacer(); Spacer() }
                 else { ScrollView { LazyVStack(alignment: .leading, spacing: 0) {
@@ -273,7 +275,7 @@ struct PairScreen: View {
                 switch state {
                 case .look: Scanner { go($0) }.clipShape(.rect(cornerRadius: 34, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 34, style: .continuous).strokeBorder(p.fg.opacity(0.14)) }
                 case .asks: Image(systemName: "laptopcomputer").font(.system(size: 60)).foregroundStyle(p.fg4)
-                case .busy: Dots(color: p.fg2, size: 8)
+                case .busy: Mark(size: 72, c: p.fg, dot: p.accent).shine()
                 case .done: Image(systemName: "checkmark").font(.system(size: 54, weight: .semibold)).foregroundStyle(p.ok).transition(.scale(0.6).combined(with: .opacity))
                 case .failed: Image(systemName: "qrcode").font(.system(size: 60)).foregroundStyle(p.fg4)
                 }

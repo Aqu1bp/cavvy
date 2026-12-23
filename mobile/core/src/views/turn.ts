@@ -133,6 +133,13 @@ view<{ session: string; turn: string }>("turn", (p) => {
         };
     };
 
+    /** The step the live line is on, when there's something of it to see. */
+    const opens = (l: NonNullable<ReturnType<typeof line>>, w: Where) => {
+        if (l.kind === "think") return w.thought && turn()!.blocks.at(-1)?.t === "thinking" && prefs.showThinking ? w.thought : undefined;
+        const b = l.kind === "tool" ? turn()!.blocks.find((x) => x.id === l.toolId) : undefined;
+        return b?.t === "tool" && b.status === "running" && !b.agent && !b.name.startsWith("Task") ? b.id : undefined;
+    };
+
     return () => {
         const t = turn();
         if (!h() || !t) return { gone: true };
@@ -164,7 +171,7 @@ view<{ session: string; turn: string }>("turn", (p) => {
         const l = line();
         if (live() && l) {
             const step = stepOf(l.steps);
-            rows.push({ k: "live", id: `${t.id}:live`, key: l.key, kind: l.kind, label: step ?? l.label, detail: step ? undefined : l.detail, mono: l.mono || undefined, meta: l.meta, since: l.since });
+            rows.push({ k: "live", id: `${t.id}:live`, key: l.key, kind: l.kind, label: step ?? l.label, detail: step ? undefined : l.detail, mono: l.mono || undefined, meta: l.meta, since: l.since, step: opens(l, w) });
         }
         return { id: t.id, prompt: promptOf(session, t), rows, live: live() || undefined, archived: t.archived || undefined, imported: t.imported || undefined };
     };

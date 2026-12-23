@@ -13,7 +13,9 @@ struct TurnView: View {
 }
 
 struct RowList: View {
-    var session: String; var turn = ""; var rows: [J]; var last = true
+    var session: String; var turn = ""; var agent = ""; var rows: [J]; var last = true
+    /// A list of steps, with room for a finger on each.
+    var still = false
     var body: some View {
         // Folded into "Worked for", its steps stand where they'd stand without it.
         let less = rows.contains { $0.k.str == "worked" } ? 1 : 0
@@ -21,9 +23,9 @@ struct RowList: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(shown.enumerated()), id: \.element.id.str) { i, r in
                 let d = max(0, (r.d.int ?? 0) - less), before = i > 0 ? shown[i - 1] : J(), was = i > 0 ? max(0, (before.d.int ?? 0) - less) : 0
-                RowView(session: session, turn: turn, r: r).equatable().modifier(FoundRow(id: r.id.str))
-                    .padding(.top, i == 0 ? 0 : d > 0 ? 0 : was > 0 ? 14 : gap(before, r))
-                    .padding(.vertical, d > 0 ? 5 : 0).padding(.leading, CGFloat(d) * 14)
+                RowView(session: session, turn: turn, whose: agent, r: r).equatable().modifier(FoundRow(id: r.id.str))
+                    .padding(.top, i == 0 ? 0 : d > 0 ? 0 : was > 0 ? 14 : still && r.k.str == "step" && before.k.str == "step" ? 20 : gap(before, r))
+                    .padding(.vertical, d > 0 ? 6.5 : 0).padding(.leading, CGFloat(d) * 14)
                     .overlay(alignment: .leading) { ForEach(0..<d, id: \.self) { n in Lead().padding(.leading, CGFloat(n) * 14) } }
             }
         }.animation(.smooth(duration: 0.28), value: shown.map(\.id.str))
@@ -107,13 +109,25 @@ struct ToolThumbs: View {
 }
 
 struct RowView: View, Equatable {
-    var session: String; var turn: String; var r: J
+    var session: String; var turn: String; var whose = ""; var r: J
     @Environment(\.p) private var p
     @Environment(\.aside) private var aside
     @Environment(\.nav) private var nav
     nonisolated static func == (a: RowView, b: RowView) -> Bool { a.r == b.r && a.session == b.session }
     private var store: Store { .shared }
-    private func toggle() { withAnimation(.smooth(duration: 0.28)) { store.act("toggle", ["session": session, "key": r.id.str, "on": !r.open.bool]) } }
+    @Environment(\.reading) private var reading
+    @Environment(\.inSheet) private var inSheet
+    private func toggle() { reading(); withAnimation(.smooth(duration: 0.28)) { store.act("toggle", ["session": session, "key": r.id.str, "on": !r.open.bool]) } }
+    /// Opened over the conversation, which stays where it is; in a panel already, further into it.
+    private func open(_ ids: [String]? = nil) { let ids = ids ?? [r.id.str] + r.also.strings; if inSheet { nav.go(.step(session, ids)) } else { store.sheet("step", ["session": session, "ids": ids]) } }
+    /// The work a line stands for: its steps, or the one there is. One already unfolded here folds.
+    private func work() {
+        if r.open.bool { return toggle() }
+        if !r.step.strings.isEmpty { return open(r.step.strings) }
+        var at: [String: Any] = whose.isEmpty ? ["turn": turn] : ["agent": whose]
+        if r.k.str == "run" { at["run"] = r.id.str }
+        if inSheet { nav.go(.worked(session, jsonText(at))) } else { store.sheet("worked", ["session": session, "at": at]) }
+    }
 
     var body: some View {
         switch r.k.str {
@@ -123,7 +137,7 @@ struct RowView: View, Equatable {
         case "step": step
         case "part": PartView(session: session, r: r)
         case "agent": agent
-        case "live": LiveRow(r: r)
+        case "live": if let s = r.step.string { Button { open([s]) } label: { LiveRow(r: r).contentShape(.rect) }.buttonStyle(.plain).accessibilityHint("Shows it") } else { LiveRow(r: r) }
         case "changes": ChangesCard(session: session, r: r)
         case "foot": foot
         case "end": Text(r.text.str).font(.ui(14.5)).foregroundStyle(r.how.str == "error" ? p.danger : p.fg3)
@@ -134,7 +148,7 @@ struct RowView: View, Equatable {
         case "peer": PeerView(r: r)
         case "shell":
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) { Text("$ \(r.command.str)").font(.code(14)).foregroundStyle(p.fg); if r.running.bool { Dots(color: p.working) } else if r.bad.bool { Text("Exit \(r.exit.str)").font(.ui(13.5)).foregroundStyle(p.danger) } }
+                HStack(spacing: 8) { Text("$ \(r.command.str)").font(.code(14)).foregroundStyle(p.fg).shine(r.running.bool); if r.bad.bool { Text("Exit \(r.exit.str)").font(.ui(13.5)).foregroundStyle(p.danger) } }
                 if !r.text.str.isEmpty { CodeWell(lang: "Output", code: r.text.str, plain: true) }
             }
         case "warn", "error": NoticeCard(session: session, r: r, toggle: toggle)
@@ -155,40 +169,46 @@ struct RowView: View, Equatable {
 
     private func chevron(_ on: Bool, _ size: CGFloat = 10.5) -> some View { Image(systemName: "chevron.right").font(.system(size: size, weight: .semibold)).rotationEffect(.degrees(on ? 90 : 0)).foregroundStyle(p.fg4) }
     private func fold(_ t: String) -> some View {
-        Button(action: toggle) { HStack(spacing: 7) { Text(t).font(.ui(15)).foregroundStyle(p.fg3).contentTransition(.numericText()); chevron(r.open.bool) }.frame(minHeight: 28).contentShape(.rect) }.buttonStyle(.plain).accessibilityHint(r.open.bool ? "Folds the work" : "Shows the work")
+        Button(action: work) { HStack(spacing: 7) { Text(t).font(.ui(15)).foregroundStyle(p.fg3).contentTransition(.numericText()); chevron(r.open.bool) }.frame(minHeight: 28).contentShape(.rect) }.buttonStyle(.plain).accessibilityHint(r.open.bool ? "Folds the work" : "Shows the work")
     }
 
     private var run: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button(action: toggle) {
-                HStack(spacing: 7) {
-                    if r.live.bool { Dots(color: p.working, size: 3.4) }
-                    Text(r.title.str).font(.ui(15)).foregroundStyle(p.fg3).lineLimit(2).multilineTextAlignment(.leading).contentTransition(.numericText())
-                    if let n = r.failed.int { Text("\(n) failed").font(.ui(14)).foregroundStyle(p.danger).fixedSize() }
-                    if let n = r.denied.int { Text("\(n) declined").font(.ui(14)).foregroundStyle(p.warn).fixedSize() }
-                    if r.add.exists || r.del.exists { Counts(add: r.add.int ?? 0, del: r.del.int ?? 0, size: 12.5).fixedSize() }
-                    if r.diag.exists { DiagMark(d: r.diag) }
-                    chevron(r.open.bool); Spacer(minLength: 0)
-                }.frame(minHeight: 28).contentShape(.rect)
+            Button(action: work) {
+                summary.frame(maxWidth: .infinity, minHeight: 28, alignment: .leading).contentShape(.rect)
             }.buttonStyle(.plain)
             if let a = r.answer.string { Text(a).font(.ui(15)).foregroundStyle(p.fg2) }
             if r.images.exists { ToolThumbs(session: session, v: r.images) }
         }
     }
 
+    /// One line of words, its counts and its mark after the last of them wherever that falls.
+    private var summary: some View {
+        var t = Text(r.title.str).font(.ui(15)).foregroundStyle(p.fg3)
+        func add(_ x: Text) { t = Text("\(t)  \(x)") }
+        if let n = r.failed.int { add(Text("\(n)\u{a0}failed").font(.ui(14)).foregroundStyle(p.danger)) }
+        if let n = r.denied.int { add(Text("\(n)\u{a0}declined").font(.ui(14)).foregroundStyle(p.warn)) }
+        if let n = r.add.int { add(Text("+\(n)").font(.code(12.5, .medium)).foregroundStyle(p.addFg)) }
+        if let n = r.del.int { add(Text("−\(n)").font(.code(12.5, .medium)).foregroundStyle(p.delFg)) }
+        if let n = r.diag.err.int { add(Text("\(n)\u{a0}error\(n == 1 ? "" : "s")").font(.ui(13)).foregroundStyle(p.danger)) } else if let n = r.diag.warn.int { add(Text("\(n)\u{a0}warning\(n == 1 ? "" : "s")").font(.ui(13)).foregroundStyle(p.warn)) } else if let n = r.diag.fixed.int { add(Text("\(n)\u{a0}fixed").font(.ui(13)).foregroundStyle(p.ok)) }
+        add(Text(Image(systemName: r.open.bool ? "chevron.down" : "chevron.right")).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(p.fg4))
+        return t.lineSpacing(3).multilineTextAlignment(.leading).contentTransition(.opacity).shine(r.live.bool)
+    }
+
     private var step: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button { if r.opens.bool { toggle() } } label: {
+            Button { if r.folds.bool { toggle() } else if r.opens.bool { open() } } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Text(r.verb.str).font(r.code.bool ? .code(13.5) : .ui(14.5)).foregroundStyle(r.live.bool ? p.working : p.fg2).lineLimit(r.open.bool ? 3 : 1).truncationMode(.tail).layoutPriority(r.arg.exists ? 1 : 0)
+                    Text(r.verb.str).font(r.code.bool ? .code(13.5) : .ui(14.5)).foregroundStyle(r.icon.str == "thought" ? p.fg3 : inSheet ? p.fg : p.fg2).lineLimit(1).truncationMode(.tail).shine(r.live.bool).layoutPriority(r.arg.exists ? 1 : 0)
                     if let a = r.arg.string { Text(a).font(["file", "code", "path"].contains(r.kind.str) || r.kind.str.isEmpty ? .code(13) : .ui(14)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(["file", "code", "path"].contains(r.kind.str) || r.kind.str.isEmpty ? .middle : .tail) }
                     if let n = r.times.int { Text("×\(n)").font(.ui(13)).foregroundStyle(p.fg3) }
+                    if inSheet { Spacer(minLength: 0) }
                     if r.add.exists { Counts(add: r.add.int ?? 0, del: r.del.int ?? 0, size: 12.5).fixedSize() }
                     if let m = r.meta.string { Text(m).font(.ui(13)).foregroundStyle(r.tone.str == "err" ? p.danger : r.tone.str == "warn" ? p.warn : p.fg3).lineLimit(1).truncationMode(.tail) }
                     if r.diag.exists { DiagMark(d: r.diag) }
                     if let s = r.since.double { Clock(since: s).font(.ui(13)).foregroundStyle(p.fg3).fixedSize() } else if let t = r.time.string { Text(t).font(.ui(13)).foregroundStyle(p.fg4).fixedSize() }
                     if r.opens.bool { chevron(r.open.bool, 9) }
-                    Spacer(minLength: 0)
+                    if !inSheet { Spacer(minLength: 0) }
                 }.contentShape(.rect)
             }.buttonStyle(.plain)
             if let t = r.tail.string { Text(t).font(.code(12)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.tail) }
@@ -201,11 +221,11 @@ struct RowView: View, Equatable {
             HStack(spacing: 11) {
                 AgentMark(agent: r.provider.str, size: 17)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(r.name.str).font(.ui(15, .medium)).foregroundStyle(p.fg).lineLimit(1)
+                    Text(r.name.str).font(.ui(15, .medium)).foregroundStyle(p.fg).lineLimit(1).shine(r.since.exists && r.state.str != "waiting")
                     let sub = r.sub.str; if !sub.isEmpty { Rolling(value: sub) { Text(sub).font(.ui(13.5)).foregroundStyle(r.state.str == "failed" ? p.danger : r.state.str == "waiting" ? p.warn : p.fg3).lineLimit(1) } }
                 }
                 Spacer(minLength: 6)
-                if let s = r.since.double { Clock(since: s).font(.ui(13)).foregroundStyle(p.fg3); if r.state.str != "waiting" { Dots(color: p.working, size: 3.4) } } else { Text(r.time.str).font(.ui(13)).foregroundStyle(p.fg4) }
+                if let s = r.since.double { Clock(since: s).font(.ui(13)).foregroundStyle(p.fg3) } else { Text(r.time.str).font(.ui(13)).foregroundStyle(p.fg4) }
                 chevron(false, 10)
             }.padding(.horizontal, 14).padding(.vertical, 10).background(p.card, in: .rect(cornerRadius: 14, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(p.cardStroke) }.contentShape(.rect)
         }.buttonStyle(.plain)
@@ -220,7 +240,7 @@ struct RowView: View, Equatable {
     }
 
     private var rule: some View {
-        HStack(spacing: 12) { Rectangle().fill(p.line).frame(height: 1); Button { if r.opens.bool { toggle() } } label: { HStack(spacing: 6) { Text(r.label.str).font(.ui(13.5)).foregroundStyle(p.fg3).multilineTextAlignment(.center); if r.opens.bool { chevron(r.open.bool, 9) } } }.buttonStyle(.plain).allowsHitTesting(r.opens.bool).accessibilityRemoveTraits(r.opens.bool ? [] : .isButton).layoutPriority(1); Rectangle().fill(p.line).frame(height: 1) }
+        HStack(spacing: 12) { Rectangle().fill(p.line).frame(height: 1); Button { if r.opens.bool { open() } } label: { HStack(spacing: 6) { Text(r.label.str).font(.ui(13.5)).foregroundStyle(p.fg3).multilineTextAlignment(.center); if r.opens.bool { chevron(false, 9) } } }.buttonStyle(.plain).allowsHitTesting(r.opens.bool).accessibilityRemoveTraits(r.opens.bool ? [] : .isButton).layoutPriority(1); Rectangle().fill(p.line).frame(height: 1) }
     }
 
     private var info: some View {
@@ -262,10 +282,9 @@ struct LiveRow: View {
     @Environment(\.p) private var p
     var body: some View {
         HStack(spacing: 10) {
-            Dots(color: r.kind.str == "wait" ? p.warn : p.working, size: 4)
             Rolling(value: r["key"].str + r.label.str) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(r.label.str).font(.ui(15.5)).foregroundStyle(r.kind.str == "wait" ? p.warn : p.working).lineLimit(1).layoutPriority(1)
+                    Text(r.label.str).font(.ui(15.5)).foregroundStyle(r.kind.str == "wait" ? p.warn : p.fg).lineLimit(1).layoutPriority(1).shine(r.kind.str != "wait")
                     if let d = r.detail.string { Text(d).font(r.mono.bool ? .code(13.5) : .ui(14.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(r.mono.bool ? .middle : .tail) }
                     if let m = r.meta.string { Text(m).font(.ui(14)).foregroundStyle(p.fg3).lineLimit(1) }
                 }
@@ -285,10 +304,10 @@ struct PartView: View {
         switch r.p.str {
         case "out":
             VStack(alignment: .leading, spacing: 6) {
-                if let n = r.none.string { Text(n).font(.ui(14)).foregroundStyle(p.fg3) } else { CodeWell(lang: r.label.str, code: r.text.str, tones: r.tones.exists ? r.tones.list.map { $0.int ?? 0 } : nil, bad: r.err.bool, plain: true) }
+                if let n = r.none.string { Text(n).font(.ui(14)).foregroundStyle(p.fg3) } else { Printed(label: r.label.str, text: r.text.str, tones: r.tones.exists ? r.tones.list.map { $0.int ?? 0 } : nil, bad: r.err.bool) }
                 if r.more.bool { Button("Show all of it") { Store.shared.act("whole", ["session": session, "id": r.tool.str]) }.buttonStyle(.plain).font(.ui(14, .medium)).foregroundStyle(p.accentText) }
             }
-        case "code": CodeWell(lang: r.label.str, code: r.text.str, syntax: r.lang.string)
+        case "code": Printed(label: r.label.str == "Command" ? "" : r.label.str, text: r.text.str, lang: r.lang.string)
         case "diff": Card(radius: 12) { DiffLines(lines: r.diff.lines.list, path: r.diff.path.str, size: 11.5) }.onTapGesture { if let f = r.file.string { nav.go(.file(session, f, nil)) } }
         case "md": VStack(alignment: .leading, spacing: 8) { if let l = r.label.string { Text(l).font(.ui(13)).foregroundStyle(p.fg3) }; Prose(md: r.md, size: 15).equatable() }
         case "say": VStack(alignment: .leading, spacing: 4) { if let l = r.label.string { Text(l).font(.ui(13)).foregroundStyle(p.fg3) }; Text(r.text.str).font(.ui(15)).lineSpacing(4).foregroundStyle(p.fg2).textSelection(.enabled) }
@@ -396,7 +415,7 @@ struct SuggestCard: View {
                 Button { store.sheet("suggestion", ["session": session, "task": r.id.str]) } label: { VStack(alignment: .leading, spacing: 6) { Text(r.title.str).font(.ui(17, .semibold)).foregroundStyle(p.fg).multilineTextAlignment(.leading); Text(r.why.string ?? r.prompt.str).font(.ui(15)).lineSpacing(3).foregroundStyle(p.fg2).lineLimit(4).multilineTextAlignment(.leading) }.frame(maxWidth: .infinity, alignment: .leading) }.buttonStyle(.plain)
                 HStack(spacing: 8) { AgentMark(agent: r.provider.str, size: 14); Text([r.model.string, r.box.string, r.folder.string].compactMap { $0 }.joined(separator: " · ")).lineLimit(1).truncationMode(.middle) }.font(.ui(14)).foregroundStyle(p.fg3)
                 if let m = r.message.string ?? (r.starting.bool ? nil : r.blocked.string) { Text(m).font(.ui(14)).foregroundStyle(r.message.exists ? p.danger : p.fg3) }
-                Button { store.act("suggest.start", at) } label: { if r.starting.bool { Dots(color: p.inkFg, size: 5) } else { Text(r.retry.bool ? "Try again" : "Start") } }.buttonStyle(Press(kind: .ink, height: 46)).disabled(r.starting.bool || r.blocked.exists)
+                Button { store.act("suggest.start", at) } label: { Text(r.starting.bool ? "Starting" : r.retry.bool ? "Try again" : "Start").shine(r.starting.bool) }.buttonStyle(Press(kind: .ink, height: 46)).disabled(r.starting.bool || r.blocked.exists)
             }.padding(16) }
         }
     }

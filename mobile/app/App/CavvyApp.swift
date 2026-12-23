@@ -85,6 +85,8 @@ struct Screen: View {
         case .work(let id): WorkScreen(id: id)
         case .agent(let id, let a): AgentScreen(id: id, agent: a)
         case .aside(let id): AsideScreen(id: id)
+        case .step(let id, let ids): StepView(session: id, ids: ids)
+        case .worked(let id, let at): WorkedView(session: id, at: J.parse(at))
         case .terminal(let at): TerminalScreen(at: J.parse(at).v as? [String: Any] ?? [:])
         case .page(let n, let ps): PageView(name: n, params: J.parse(ps).v as? [String: Any] ?? [:])
         case .settings: PageView(name: "settings", params: [:])

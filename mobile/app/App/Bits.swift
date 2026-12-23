@@ -1,17 +1,5 @@
 import SwiftUI
 
-/// Three dots, stepped: Cavvy's sign of work. No spinners.
-struct Dots: View {
-    var color: Color; var size: CGFloat = 3.6
-    @Environment(\.accessibilityReduceMotion) private var calm
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: calm ? 60 : 0.3)) { t in
-            let on = Int(t.date.timeIntervalSinceReferenceDate / 0.3) % 4
-            HStack(spacing: size * 0.72) { ForEach(0..<3, id: \.self) { i in Circle().fill(color).frame(width: size, height: size).opacity(calm || i == on ? 1 : on == 3 ? 0.35 : 0.35) } }
-        }.accessibilityHidden(true)
-    }
-}
-
 /// Whose it is, by its mark.
 struct AgentMark: View {
     var agent: String; var size: CGFloat = 14

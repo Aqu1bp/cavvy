@@ -134,7 +134,7 @@ private struct FindBar: View {
                 Image(systemName: "magnifyingglass").foregroundStyle(p.fg3)
                 TextField("Find in conversation", text: $text.said { store.tell("inside", ["id": id, "text": $0]) }).font(.ui(16.5)).foregroundStyle(p.fg).tint(p.accent).focused($on).autocorrectionDisabled().textInputAutocapitalization(.never).submitLabel(.search)
                     .onSubmit { step(-1) }
-                if v.busy.bool { Late { Dots(color: p.fg3, size: 3.4) } } else { Text(v.label.str).font(.ui(14)).foregroundStyle(p.fg3).monospacedDigit().fixedSize() }
+                if v.busy.bool { Late { Waiting(text: "Finding", size: 14) } } else { Text(v.label.str).font(.ui(14)).foregroundStyle(p.fg3).monospacedDigit().fixedSize() }
             }.padding(.leading, 16)
             HStack(spacing: 0) {
                 button("chevron.up", "Previous match") { step(-1) }.disabled((v.n.int ?? 0) < 2)
@@ -165,8 +165,12 @@ struct Conversation: View {
     @State private var pos = ScrollPosition(edge: .bottom)
     @State private var low = true
     @State private var spot: CGFloat?
-    /// Whether a finger is what's moving it: only that leaves the end.
+    /// Whether a finger is what's moving it.
     @State private var held = false
+    /// Something in it was just opened or closed: it grows where the reader is, not at its end.
+    @State private var opening = 0
+    @State private var near = true
+    private static func end(_ g: ScrollGeometry) -> Bool { g.contentOffset.y + g.containerSize.height - g.contentInsets.bottom > g.contentSize.height - 36 }
     private struct End: Equatable { var at: Bool, tall: CGFloat, under: CGFloat }
     private var v: J { t.live.v }
     private var ids: [String] { v.turns.strings }
@@ -185,13 +189,21 @@ struct Conversation: View {
         }
         .overlay {
             if let e = v.error.string { VStack(spacing: 14) { Text(e).font(.ui(16)).foregroundStyle(p.fg2).multilineTextAlignment(.center); Button("Try again") { Store.shared.enter(t.id) }.buttonStyle(Press(kind: .quiet, wide: false)) }.padding(40) }
-            else if !ready, !v.problem.exists { Late { Dots(color: p.fg3, size: 5) } }
+            else if !ready, !v.problem.exists { Late { Waiting() } }
         }
-        .scrollPosition($pos).defaultScrollAnchor(.bottom, for: .initialOffset).defaultScrollAnchor(low ? .bottom : .top, for: .sizeChanges)
+        .scrollPosition($pos).defaultScrollAnchor(.bottom, for: .initialOffset).defaultScrollAnchor(low && opening == 0 ? .bottom : .top, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
         // Its heights too, not only whether it's at the end: what grows while it's still on its way there is followed again.
-        .onScrollGeometryChange(for: End.self) { End(at: $0.contentOffset.y + $0.containerSize.height - $0.contentInsets.bottom > $0.contentSize.height - 36, tall: $0.contentSize.height.rounded(), under: ($0.containerSize.height - $0.contentInsets.bottom).rounded()) } action: { _, e in if e.at { low = true } else if held { low = false } else if low { pos.scrollTo(edge: .bottom) } }
-        .onScrollPhaseChange { _, ph in held = ph == .interacting || ph == .decelerating }
+        .onScrollGeometryChange(for: End.self) { End(at: Self.end($0), tall: $0.contentSize.height.rounded(), under: ($0.containerSize.height - $0.contentInsets.bottom).rounded()) } action: { was, e in
+            near = e.at
+            if opening > 0 { return }
+            if e.at { low = true }
+            // Moved, by a finger or a tap on the status bar, with nothing new in it: the reader's leaving.
+            else if held || (was.at && was.tall == e.tall && was.under == e.under) { low = false }
+            else if low { pos.scrollTo(edge: .bottom) }
+        }
+        // Where it's left, too: the end can be passed before the finger is known of.
+        .onScrollPhaseChange { _, ph, c in held = ph == .interacting || ph == .decelerating; if held, opening == 0, !Self.end(c.geometry) { low = false } }
         .scrollEdgeEffectStyle(.soft, for: .all)
         .onChange(of: ids) { was, now in t.keep(now); if now.last != was.last, !was.isEmpty, low { withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } } }
         // Sent from here: to what comes of it, wherever the reader was.
@@ -217,6 +229,7 @@ struct Conversation: View {
         }
         .environment(\.found, find.on.bool ? .init(text: find.text.str.trimmingCharacters(in: .whitespaces), row: find.at.row.str, down: find.at.down.double ?? 0) : nil)
         .environment(\.session, t.id)
+        .environment(\.reading, { opening += 1; Task { try? await Task.sleep(for: .seconds(0.45)); opening -= 1; if opening == 0 { low = near } } })
         .environment(\.openURL, OpenURLAction { u in
             if u.scheme == "cavvy-file", let q = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems { nav.go(.file(t.id, q.first { $0.name == "p" }?.value ?? "", q.first { $0.name == "l" }?.value.flatMap(Int.init))) }
             else { Store.shared.act("open", ["url": u.absoluteString]) }
@@ -228,7 +241,7 @@ struct Conversation: View {
 }
 /// What's being found in the conversation, and the row its current match is in.
 struct Found: Equatable { var text: String; var row: String; var down = 0.0 }
-extension EnvironmentValues { @Entry var found: Found? = nil; @Entry var aside = false }
+extension EnvironmentValues { @Entry var found: Found? = nil; @Entry var aside = false; @Entry var reading: @MainActor () -> Void = {} }
 /// How far down the conversation the current match is.
 struct Spot: PreferenceKey { static let space = "talk"; static let defaultValue: CGFloat? = nil; static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = value ?? nextValue() } }
 struct FoundRow: ViewModifier {
@@ -264,7 +277,7 @@ private struct Strip: View {
         if s.exists || a + c > 0 || v.goal.bool || v.schedules.exists || !v.watches.list.isEmpty || v.context.tone.exists || !v.secrets.list.isEmpty {
             ScrollView(.horizontal) { HStack(spacing: 8) {
                 if s.exists { pill { store.sheet("steps", ["id": id]) } label: { StepRing(done: s.done.double ?? 0, of: s.total.double ?? 1); Text(s.now.string ?? "\(s.done.int ?? 0) of \(s.total.int ?? 0) steps").lineLimit(1).frame(maxWidth: 210) } }
-                if a + c > 0 { pill { nav.go(.work(id)) } label: { Dots(color: p.working, size: 3.2); Text(a > 0 ? "\(a) sub-agent\(a == 1 ? "" : "s")\(c > 0 ? ", \(c) command\(c == 1 ? "" : "s")" : "")" : "\(c) command\(c == 1 ? "" : "s")") } }
+                if a + c > 0 { pill { nav.go(.work(id)) } label: { Text(a > 0 ? "\(a) sub-agent\(a == 1 ? "" : "s")\(c > 0 ? ", \(c) command\(c == 1 ? "" : "s")" : "")" : "\(c) command\(c == 1 ? "" : "s")").foregroundStyle(p.fg).shine() } }
                 if v.goal.bool { pill { store.sheet("goal", ["id": id]) } label: { Image(systemName: "target"); Text("Goal") } }
                 if let n = v.schedules.int { pill { store.sheet("schedules", ["id": id]) } label: { Image(systemName: "clock"); Text(n == 1 ? "1 scheduled" : "\(n) scheduled") } }
                 ForEach(v.watches.list, id: \.id.str) { w in
