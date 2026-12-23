@@ -2383,6 +2383,7 @@ export class Engine {
         for (const key of [...this.forwards.keys()]) this.unforward(client, key);
         for (const c of [...this.mcpCallbacks.values()]) if (c.client === client) c.stop();
         if (this.lenders.has(client) || [...this.lentCalls.values()].some((c) => c.client === client)) this.setLender(client, [], true);
+        if (this.codeShownBy === client) (this.codeShownBy = undefined), this.phones?.hideCode();
         this.dropHub(client);
         for (const [name, asker] of this.serverAskers) if (asker === client) this.serverAskers.delete(name);
         this.terminals.drop(client);
@@ -4233,12 +4234,15 @@ export class Engine {
         for (const name of links.connectedServers().keys()) void this.phonesSettle(name);
     }
 
+    /** The window whose Phone page asked for the code there is. */
+    private codeShownBy?: EngineClient;
     private phonesSettling = new Set<string>();
     private async phonesSettle(name: string) {
         if (this.phonesSettling.has(name)) return;
         this.phonesSettling.add(name);
         try {
-            const { settle } = await import("../link/introduce");
+            const { settle, owed } = await import("../link/introduce");
+            if (!owed(name)) return;
             const server = this.serverLinks?.connectedServers().get(name);
             // Connected, and too busy to hear it: told again. One that isn't is told once it is (onOverview).
             if (server && !(await settle(name, server))) (setTimeout(() => void this.phonesSettle(name), 15_000) as { unref?: () => void }).unref?.();
@@ -5852,8 +5856,11 @@ export class Engine {
             case "phones.state":
                 return this.phones?.state() ?? { phones: [] };
             case "phones.showCode":
+                // Off with the window that shows it.
+                this.codeShownBy = client;
                 try {
                     await this.phoneLink().showCode();
+                    if (this.codeShownBy === client && !this.clients.has(client)) this.phones?.hideCode();
                 } catch (e) {
                     throw e instanceof RpcError ? e : new RpcError((e as Error).message, "failed");
                 }

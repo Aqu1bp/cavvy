@@ -37,6 +37,7 @@ export function BrowserHostLayer() {
             } else if (e.type === "destroy") {
                 setHostedTabs((tabs) => tabs.filter((t) => t.key !== e.key));
                 setHostedTargets(({ [e.key]: _, ...ids }) => ids);
+                setStreamed(({ [e.key]: _, ...s }) => s);
             }
         });
         onCleanup(off);

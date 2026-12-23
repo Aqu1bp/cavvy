@@ -137,11 +137,16 @@ export class BrowserSession implements PoolClient {
     /** A window starts (or resizes) watching the current tab: `send` gets its frames, one at a time as it acks them. */
     watch(key: object, send: (frame: TabFrame, frameId: string) => void, size: { width: number; height: number; scale: number }) {
         this.feed.add(key, send);
+        this.sizes.delete(key);
+        this.sizes.set(key, size);
         this.resize(size);
     }
 
+    /** Each one's size, the latest to ask last: the page has that one's. */
+    private sizes = new Map<object, { width: number; height: number; scale: number }>();
+
     /** The pane's size changed (CSS pixels, and device pixels per CSS pixel). */
-    resize(size: { width: number; height: number; scale: number }) {
+    private resize(size: { width: number; height: number; scale: number }) {
         const clamp = (n: number) => Math.round(Math.min(Math.max(Number.isFinite(n) ? n : MIN_SIDE, MIN_SIDE), MAX_SIDE));
         this.view = { width: clamp(size.width), height: clamp(size.height), scale: Math.min(Math.max(Number.isFinite(size.scale) ? size.scale : 1, 1), 3) };
         this.syncStream(true);
@@ -150,7 +155,11 @@ export class BrowserSession implements PoolClient {
 
     unwatch(key: object) {
         this.feed.remove(key);
-        if (!this.feed.size) this.view = undefined;
+        this.sizes.delete(key);
+        // Another window or phone still watches: at its size again.
+        const left = [...this.sizes.values()].at(-1);
+        if (left) return this.resize(left);
+        this.view = undefined;
         this.syncStream(true);
     }
 

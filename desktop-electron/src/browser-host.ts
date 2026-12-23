@@ -314,7 +314,8 @@ export class BrowserHost {
         // Not asked with no tabs: it reads every process of the app, and a new tab isn't frozen before it has been read again.
         const cpu = new Map(this.tabsById.size ? app.getAppMetrics().map((m) => [m.pid, m.cpu.percentCPUUsage]) : []);
         for (const tab of this.tabsById.values()) {
-            const onScreen = this.onScreen.has(tab.key);
+            // Watched on a phone counts too: a page gone still is waited on there as it is here.
+            const onScreen = this.onScreen.has(tab.key) || tab.streamed === true;
             if (onScreen) tab.usedAt = now;
             const live = !tab.closed && !tab.wc.isDestroyed();
             const step = nextRest(
@@ -580,15 +581,12 @@ export class BrowserHost {
     /** Asks the GUI for this size while it doesn't show the tab (undefined: the agent's), and waits until it has it. */
     private async setSize(tab: Tab, size?: { width: number; height: number }) {
         this.toGui({ type: "size", key: tab.key, size });
-        if (this.onScreen.has(tab.key)) return;
+        if (!size || this.onScreen.has(tab.key) || tab.size === `${size.width}x${size.height}`) return;
         await new Promise<void>((r) => {
             tab.resized = r;
             setTimeout(r, SIZE_WAIT_MS);
         });
         tab.resized = undefined;
-        // At another size the page may ask for another canvas.
-        const [width, height] = (tab.size ?? "").split("x").map(Number);
-        if (width && height) void this.painted(tab.key, { width, height }).then(() => tab.readCanvas?.());
     }
 
     /**
@@ -864,6 +862,7 @@ export class BrowserHost {
             }
             if (cmd.method === "Page.startScreencast" || cmd.method === "Page.stopScreencast") {
                 tab.streamed = cmd.method === "Page.startScreencast";
+                if (tab.streamed) tab.readCanvas?.();
                 // A page held by a dialog takes nothing in: the stream starts all the same.
                 await Promise.race([this.under(tab), new Promise((r) => setTimeout(r, UNDER_WAIT_MS))]);
             }

@@ -85,7 +85,7 @@ struct Asked: Identifiable, Equatable {
         if all[at.id] != nil { follow() }
         if all[asks.id] != nil { asked() }
         if all[outside.id] != nil { Island.sync() }
-        if all[sessions.id] != nil { Alerts.badge(needs.count) }
+        if all[sessions.id] != nil { Alerts.badge(needs.count); if standsUntil == nil, kept != machines.map({ $0["key"].str }) { keepList() } }
     }
 
     // MARK: The list as it was last seen, until the machines answer
@@ -97,7 +97,7 @@ struct Asked: Identifiable, Equatable {
     var standing: Bool { standsUntil != nil }
     private func stand() {
         guard let t = try? String(contentsOf: Self.last, encoding: .utf8) else { return }
-        sessions.v = J.parse(t); standsUntil = .now + 3
+        sessions.v = J.parse(t); kept = machines.map { $0["key"].str }; standsUntil = .now + 3
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in standsUntil = nil; if let e = early { early = nil; sessions.v = e } }
     }
     private func held(_ l: Live, _ v: J) -> Bool {
@@ -106,7 +106,9 @@ struct Asked: Identifiable, Equatable {
         early = nil; standsUntil = nil
         return false
     }
-    private func keepList() { if standsUntil == nil, sessions.v.exists { try? Data(jsonText(sessions.v.v ?? [:]).utf8).write(to: Self.last, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) } }
+    /// The machines in the list as it was last kept: one paired or removed is kept at once, or a start after the app was closed for good still asks for a code.
+    @ObservationIgnored private var kept: [String]?
+    private func keepList() { if standsUntil == nil, sessions.v.exists { kept = machines.map { $0["key"].str }; try? Data(jsonText(sessions.v.v ?? [:]).utf8).write(to: Self.last, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) } }
 
     @ObservationIgnored private(set) var sessions: Live!
     @ObservationIgnored private(set) var toasts: Live!

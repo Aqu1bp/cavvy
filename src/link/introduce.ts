@@ -85,6 +85,9 @@ export function forget(phone: string, known: string[]): void {
     keep(all);
 }
 
+/** Whether server `name` still has something to hear. */
+export const owed = (name: string): boolean => !!removals().get(name)?.size;
+
 /** Tells server `name`, connected now, what it still has to hear. False: it couldn't take it all, and is to be told again. */
 export async function settle(name: string, server: ServerAsk): Promise<boolean> {
     for (;;) {
@@ -94,8 +97,9 @@ export async function settle(name: string, server: ServerAsk): Promise<boolean> 
         try {
             await server.ask("phones.remove", { id }, ASK_MS);
         } catch (e) {
-            // From before phones: it never let one in.
-            if ((e as { code?: string }).code !== "unknown_method") return false;
+            // From before phones. It may have been put back to that, with the list of a later one still there: told once it
+            // knows phones again.
+            return (e as { code?: string }).code === "unknown_method";
         }
         const now = removals();
         // Removed again since: that's still to be heard.

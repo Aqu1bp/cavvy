@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { introduce, forget, settle, type ServerAsk } from "../src/link/introduce";
+import { introduce, forget, owed, settle, type ServerAsk } from "../src/link/introduce";
 import { LINK_ALPN } from "../src/link/link";
 import { loadIroh, type BiStream } from "../src/link/native";
 import { saveServer } from "../src/servers/store";
@@ -210,4 +210,27 @@ test("removals still to be told aren't lost when they can't be read", () => {
     writeFileSync(file, "{ half");
     expect(() => forget("c".repeat(64), ["fra"])).toThrow("can't be read");
     expect(readFileSync(file, "utf-8")).toBe("{ half");
+});
+
+test("a server put back to a Cavvy from before phones still hears of a removal once it knows them again", async () => {
+    forget(PHONE.id, ["fra"]);
+    const old = fake(() => Object.assign(new Error("?"), { code: "unknown_method" }));
+    expect(await settle("fra", old)).toBe(true);
+    const again = fake(() => null);
+    expect(await settle("fra", again)).toBe(true);
+    expect(again.asked).toEqual([["phones.remove", { id: PHONE.id }]]);
+    expect(owed("fra")).toBe(false);
+});
+
+test("a code goes with the window that showed it, not with another", async () => {
+    const s = await server();
+    const { ws } = await socket(s, s.token, {});
+    const { ws: other } = await socket(s, s.token, {});
+    await call(ws!, "phones.showCode", {});
+    other!.close();
+    await Bun.sleep(50);
+    expect(s.engine.phones!.state().code).toBeDefined();
+    ws!.close();
+    for (let i = 0; i < 100 && s.engine.phones!.state().code; i++) await Bun.sleep(10);
+    expect(s.engine.phones!.state().code).toBeUndefined();
 });

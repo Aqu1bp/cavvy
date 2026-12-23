@@ -59,7 +59,7 @@ export interface LinkHost {
     port: () => number;
     address?: string;
     /** What this machine is called. */
-    name: () => string;
+    name: () => string | Promise<string>;
     /** The user's other machines, introduced to `phone`: their Cavvy lets it in (introduce.ts). */
     introduce?: (phone: Phone) => Promise<Introductions>;
     /** Cuts the connections that signed in as `phone`. */
@@ -270,6 +270,7 @@ export class PhoneLink {
             this.restIfIdle();
             throw e;
         });
+        const name = await this.host.name();
         this.endCode();
         const secret = randomBytes(20).toString("base64url");
         const expiresAt = this.now() + CODE_TTL_MS;
@@ -281,7 +282,7 @@ export class PhoneLink {
         (timer as { unref?: () => void }).unref?.();
         this.code = { secret, expiresAt, wrong: 0, timer };
         registerFreshSecret(secret, "pairing-code");
-        this.codeUrl = `cavvy://pair?${new URLSearchParams({ m: at.id, ...(at.relay ? { r: at.relay } : {}), c: secret, n: this.host.name() })}`;
+        this.codeUrl = `cavvy://pair?${new URLSearchParams({ m: at.id, ...(at.relay ? { r: at.relay } : {}), c: secret, n: name })}`;
         this.host.changed?.();
         return { url: this.codeUrl, expiresAt };
     }
@@ -347,7 +348,7 @@ export class PhoneLink {
     }
 
     private async card(): Promise<MachineCard> {
-        return { ...(await this.address()), name: this.host.name(), platform: process.platform };
+        return { ...(await this.address()), name: await this.host.name(), platform: process.platform };
     }
 
     private full = (id: string) => this.phones.filter((p) => p.id !== id).length >= MAX_PHONES;
@@ -578,9 +579,6 @@ async function splice(s: BiStream, port: number, first: Uint8Array, address = "1
     } catch {
         return refuse(s, `Nothing is listening on port ${port}.`);
     }
-    // A port that speaks first waits for this.
-    await say(s, { ok: true });
-    open();
     const write = async (d: Uint8Array) => {
         for (let at = 0; at < d.length; ) {
             const n = sock.write(d, at, d.length - at);
@@ -590,6 +588,8 @@ async function splice(s: BiStream, port: number, first: Uint8Array, address = "1
         }
     };
     try {
+        // A port that speaks first waits for this.
+        await say(s, { ok: true }).finally(open);
         if (first.length) await write(first);
         for (;;) {
             const d = await s.recv.read(CHUNK);

@@ -165,18 +165,21 @@ struct FilterPills: View {
     @Binding var on: Sift
     var rows: [J]
     @Environment(\.p) private var p
+    /// Not a row that scrolls: in a bar at the top, iOS 27.2 pushes one down by the bar over it.
     var body: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 7) { ForEach(Sift.allCases) { f in
+        ViewThatFits(in: .horizontal) { pills(Sift.allCases); VStack(alignment: .leading, spacing: 7) { pills([.all, .needs]); pills([.working, .done]) } }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 10)
+    }
+    private func pills(_ l: [Sift]) -> some View {
+            HStack(spacing: 7) { ForEach(l) { f in
                 let n = rows.count { f.has($0) }
                 Button { withAnimation(.smooth(duration: 0.3)) { on = f } } label: {
                     HStack(spacing: 5) {
                         Text(f.name).foregroundStyle(on == f ? p.inkFg : p.fg)
                         if f != .all, n > 0 { Text("\(n)").monospacedDigit().foregroundStyle(on == f ? p.inkFg.opacity(0.65) : f == .needs ? p.warn : p.fg3).contentTransition(.numericText()) }
-                    }.font(.ui(14.5, .medium)).padding(.horizontal, 12).frame(height: 36).background(on == f ? p.ink : .clear, in: .capsule).contentShape(.capsule)
+                    }.lineLimit(1).fixedSize().font(.ui(14.5, .medium)).padding(.horizontal, 12).frame(height: 36).background(on == f ? p.ink : .clear, in: .capsule).contentShape(.capsule)
                 }.buttonStyle(.plain).glassEffect(on == f ? .identity : .regular, in: .capsule).accessibilityAddTraits(on == f ? .isSelected : [])
-            } }.padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 10)
-        }.scrollIndicators(.hidden).scrollClipDisabled()
+            } }
     }
 }
 
