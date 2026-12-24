@@ -2566,6 +2566,8 @@ export class Agent {
             },
             setMode: (m) => {
                 if (this.o.mode.get() !== m) this.o.mode.set(m);
+                // The CLI's own change: its model knows, and a note of an earlier one not sent yet would say otherwise.
+                this.dropStateNote("mode");
             },
             usage: (u, o) => this.recordBackendUsage(u, o),
             context: (tokens, window) => this.recordBackendContext(tokens, window),

@@ -142,6 +142,13 @@ export class LiveRun {
     ) {
         this.next = compact ? { kind: "compact", text: "", images: [], after: "", why: "compact" } : { kind: "prompt", text: t.prompt, images: t.images, request: t.request, after: t.requestAfter ?? "", first: true, why: "prompt" };
     }
+
+    /** Its connection stops listening for it. */
+    release() {
+        this.stopSteering?.();
+        if (this.onAbort) this.t.signal.removeEventListener("abort", this.onAbort);
+        this.stopSteering = this.onAbort = undefined;
+    }
 }
 
 /** A command still running when its turn ended: a background task until it ends. */
@@ -577,6 +584,8 @@ export class CodexLiveConnection extends CodexTurn {
     /** A run starts on this connection: what a new CodexTurn starts with. */
     attach(run: LiveRun) {
         if (this.liveRun === run) return;
+        // On a new app-server (the run's was let go while a plan waited for its answer): the earlier one hears no more of it.
+        run.release();
         this.liveRun = run;
         run.conn = this;
         this.t = run.t;
@@ -590,6 +599,7 @@ export class CodexLiveConnection extends CodexTurn {
         this.steering = Promise.resolve();
         this.unsteered = [];
         this.steerWaiting = false;
+        this.heldOver = false;
         this.restartFor = undefined;
         this.goalOnRestart = false;
         // Back on Codex: the goal stays paused until the user resumes it, and turns Codex starts are the session's again.
@@ -706,8 +716,7 @@ export class CodexLiveConnection extends CodexTurn {
     /** The run is over: what it left goes to the next (messages it never sent), and finished commands may start a turn now. */
     async detach(run: LiveRun) {
         if (this.liveRun !== run) return;
-        run.stopSteering?.();
-        if (run.onAbort) run.t.signal.removeEventListener("abort", run.onAbort);
+        run.release();
         const alive = !this.rpc.closed;
         // Ended with the goal still active by a stop or an error: it waits for the user, not for Codex.
         if (alive && this.threadId && this.goal?.status === "active" && (run.aborted || run.failure)) await withTimeout(this.rpc.request("thread/goal/set", { threadId: this.threadId, status: "paused" }), 2000, "").then((r) => this.setGoal(r?.goal), () => {});
@@ -815,7 +824,7 @@ export class CodexLiveConnection extends CodexTurn {
                 request = undefined;
                 after = "";
                 activate = true;
-            } else void this.readGoal();
+            } else await this.goalKnown(this.host.mode());
         }
         // What Codex should hear that no turn of its own told it (finished commands, stops): put back if no turn takes them.
         const taken = this.takeNotes();

@@ -729,6 +729,8 @@ export class CodexTurn {
     /** The plan being written: Codex's item, and its row. */
     private planWriting?: { item: string; id: string };
     private planSeq = 0;
+    /** A message of the user's that couldn't go into this run stays queued until it ends (holdOver). */
+    protected heldOver = false;
     /** A reroute applies to the reported turn, not the next request for the thread. */
     protected turnModels = new Map<string, string>();
     protected aborted = false;
@@ -1036,7 +1038,7 @@ export class CodexTurn {
             // T3 Code's), under the mode, model and speed as they are now; the goal is made active once it has started.
             const goalCommand = opts.compact ? undefined : codexGoalCommand(t.prompt);
             const goalTurn = goalCommand ? await this.goalCommand(goalCommand) : undefined;
-            if (!goalCommand) void this.readGoal();
+            if (!goalCommand) await this.goalKnown(startMode);
             if (goalCommand && !goalTurn) {
                 // Answered: no turn.
             } else if (opts.compact) {
@@ -1148,7 +1150,8 @@ export class CodexTurn {
                     if (serviceTier !== undefined) tierNow = serviceTier ?? "default";
                     const plan = this.takePlan(this.turnId);
                     this.turnId = undefined;
-                    if (this.aborted || this.status === "failed") {
+                    // Codex gone before the turn's end: nothing could carry its plan out.
+                    if (this.aborted || this.status === "failed" || (plan && this.failure)) {
                         if (plan) this.endPlan(plan, this.aborted ? "stopped" : "failed");
                         break;
                     }
@@ -1302,11 +1305,10 @@ export class CodexTurn {
         const id = this.planWriting!.id;
         this.planWriting = undefined;
         const text = String(item.text ?? "").trim();
-        const before = this.takePlan(String(turn));
-        if (before) this.endPlan(before, "passed");
+        this.passPlan(turn);
         const plan: PresentedPlan = { id, text, started: Date.now() };
         this.sink.emit({ type: "tool_start", call: this.planCall(plan), title: "ExitPlanMode" });
-        if (!text) return this.endPlan(plan, "failed");
+        if (!text) return this.endPlan(plan, "failed", this.sink);
         this.plans.set(String(turn), plan);
         if (this.plans.size > 8) this.plans.delete(this.plans.keys().next().value!);
         // Part of what it said: another model the session goes on with reads it in the history.
@@ -1326,14 +1328,23 @@ export class CodexTurn {
         return p;
     }
 
-    /** A plan's row ends: as the user answered it, or without an answer (what they sent goes first, stopped, failed). */
-    protected endPlan(p: PresentedPlan, how: "passed" | "stopped" | "failed" | { content: string; isError: boolean }) {
+    /** What came after `turn`'s plan in it (the user's message, another plan) takes its place: as in Codex's own app, it isn't asked about. */
+    private passPlan(turn: unknown) {
+        const p = this.takePlan(String(turn));
+        if (p) this.endPlan(p, "passed", this.sink);
+    }
+
+    /**
+     * A plan's row ends: as the user answered it, or without an answer (what they sent goes first, stopped, failed).
+     * It goes to the run, which may outlive the plan's turn (Codex gone without ending it); in that turn, with its events (`sink`).
+     */
+    protected endPlan(p: PresentedPlan, how: "passed" | "stopped" | "failed" | { content: string; isError: boolean }, sink: TurnSink = this.t.sink) {
         const result =
             typeof how === "object" ? how
             : how === "passed" ? { content: "The user went on without answering this plan: keep planning.", isError: true }
             : how === "stopped" ? { content: "Interrupted by user", isError: true, display: { summary: "Interrupted" } }
-            : { content: "Codex stopped before the plan could be answered.", isError: true };
-        this.sink.emit({ type: "tool_end", call: this.planCall(p), result, durationMs: Date.now() - p.started });
+            : { content: "Codex stopped before the plan could be answered.", isError: true, display: { summary: "Interrupted" } };
+        sink.emit({ type: "tool_end", call: this.planCall(p), result, durationMs: Date.now() - p.started });
     }
 
     /**
@@ -1342,6 +1353,8 @@ export class CodexTurn {
      */
     protected async reviewPlan(p: PresentedPlan): Promise<{ text: string; request?: string } | undefined> {
         const host = this.cliSession;
+        // A message of theirs waits for this run to end: it goes first.
+        if (this.heldOver) return void this.endPlan(p, "passed");
         // Out of plan mode since: the plan stays in the conversation, with nothing to answer (as in Codex's app).
         if (host.mode() !== "plan") return void this.endPlan(p, { content: "Plan mode had ended before the plan was written.", isError: true });
         const signal = this.t.signal;
@@ -1373,6 +1386,12 @@ export class CodexTurn {
         const shown = this.goalPausedForMode && this.goal?.status === "paused" ? { ...this.goal, status: "active" as const } : this.goal;
         this.sink.emit({ type: "goal", goal: shown });
         this.goalWake?.();
+    }
+
+    /** The thread's goal, read before a prompt. Waited for only where it decides how the turn plans (planning). */
+    protected async goalKnown(mode: PermissionMode) {
+        const read = this.readGoal();
+        if (mode === "plan" && this.goal === undefined) await read;
     }
 
     /** What the thread's goal is now, for the UI (a Codex without goals answers with an error: nothing to show). */
@@ -1651,12 +1670,18 @@ export class CodexTurn {
                 break;
             case "item/started":
                 if (p.item?.type === "plan") return this.planStarted(p.item, p.turnId);
-                if (p.item?.type === "userMessage") this.steerTaken(p.item);
+                if (p.item?.type === "userMessage") {
+                    this.steerTaken(p.item);
+                    this.passPlan(p.turnId);
+                }
                 this.onItemStarted(p.item ?? {});
                 break;
             case "item/completed":
                 if (p.item?.type === "plan") return this.planPresented(p.item, p.turnId);
-                if (p.item?.type === "userMessage") this.steerTaken(p.item);
+                if (p.item?.type === "userMessage") {
+                    this.steerTaken(p.item);
+                    this.passPlan(p.turnId);
+                }
                 this.onItemCompleted(p.item ?? {}, p.turnId);
                 break;
             case "turn/completed":
@@ -2580,6 +2605,7 @@ export class CodexTurn {
      * as a prompt of its own) unless Codex took it in a turn/steer (SteerMessage.settle).
      */
     protected async holdOver(messages: SteerMessage[]): Promise<SteerMessage[]> {
+        if (messages.some((m) => m.settle)) this.heldOver = true;
         for (const m of messages) await m.settle?.(false);
         return messages.filter((m) => !m.settle);
     }

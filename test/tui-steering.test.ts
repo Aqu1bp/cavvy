@@ -395,3 +395,19 @@ describe("a queue that outlives the TUI", () => {
         expect(loadQueue(path, app.session.meta.id)).toEqual([]);
     });
 });
+
+describe("a plan passed over", () => {
+    const ends = (id: string, plan: string, content: string) => ({ type: "tool_end" as const, call: { type: "tool_call" as const, id, name: "ExitPlanMode", input: { plan } }, result: { content, isError: true }, durationMs: 1 });
+
+    test("a plan nothing asked about (a message went first) is shown all the same; one that was asked about isn't shown twice", async () => {
+        const { app, printed } = testApp();
+        (app as any).showDialog = async () => "no";
+        (app as any).onAgentEvent(ends("p1", "# Greet\n\n1. Write hello.txt", "The user went on without answering this plan: keep planning."));
+        expect(printed.join("\n")).toContain("Write hello.txt");
+        expect(printed.join("\n")).toContain("went on without answering");
+        printed.length = 0;
+        await (app as any).approvePlan("# Second\n\n1. Write bye.txt");
+        (app as any).onAgentEvent(ends("p2", "# Second\n\n1. Write bye.txt", "The user rejected the plan."));
+        expect(printed.join("\n").match(/Write bye\.txt/g)).toHaveLength(1);
+    });
+});
