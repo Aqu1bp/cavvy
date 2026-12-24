@@ -3502,29 +3502,36 @@ describe("reopening a Claude Code session", () => {
         }
     }, 60_000);
 
-    test("a mode picked just before it was left is still news to its model when it's opened again", async () => {
+    test("opened again in Bypass, its model hears so once: it may have been picked just before the session was left", async () => {
         const log = join(tempDir("cavvy-gui-log-"), "claude.log");
         try {
             const { c, id } = await claudeCodeSession("write", "plan");
-            await c.call("session.setMode", { id, mode: "acceptEdits" });
             c.close();
             for (let i = 0; i < 200 && srv.engine.runtimes.has(id); i++) await Bun.sleep(20);
             const { clientFor } = await import("../src/providers/models");
             await ((await clientFor("claude-code")) as { shutdown(): Promise<void> }).shutdown();
-            // Opened and left once more without a word: still not told.
-            expect((await reopened(id)).state.mode).toBe("acceptEdits");
+            const picked = await startServer({ token: TOKEN, allowBypass: true });
+            try {
+                const c1 = new Client(TOKEN, {}, picked.port);
+                await c1.opened();
+                await c1.open("session.open", { id });
+                await c1.call("session.setMode", { id, mode: "bypassPermissions" });
+                c1.close();
+            } finally {
+                await picked.stop();
+            }
             process.env.FAKE_LOG = log;
-            const again = await startServer({ token: TOKEN });
+            const again = await startServer({ token: TOKEN, allowBypass: true });
             try {
                 const c2 = new Client(TOKEN, {}, again.port);
                 await c2.opened();
                 await c2.open("session.open", { id });
                 await c2.call("session.send", { id, text: "go on" });
                 await c2.until(id, (v) => done(v) && v.turns.filter((t) => t.prompt).length === 2, 30_000);
-                expect(sentPrompts(log).at(-1)).toContain("Plan mode has ended.");
+                expect(sentPrompts(log).at(-1)).toContain(String.raw`The permission mode is \"Bypass permissions\".`);
                 await c2.call("session.send", { id, text: "and again" });
                 await c2.until(id, (v) => done(v) && v.turns.filter((t) => t.prompt).length === 3, 30_000);
-                expect(sentPrompts(log).at(-1)).not.toContain("Plan mode has ended.");
+                expect(sentPrompts(log).at(-1)).not.toContain("permission mode");
                 c2.close();
             } finally {
                 await again.stop();

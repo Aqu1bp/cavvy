@@ -8,6 +8,7 @@ import type { Message } from "../src/providers/types";
 
 const iso = isolate();
 const { Session, checkpointFile, checkpointing } = await import("../src/agent/session");
+const { leftAsLogged, promptPlace } = await import("../src/server/history");
 const { writeThread } = await import("../scripts/perf-thread");
 const { digestOf, digestToolState, lastCheckpointOf, lastPlanCall, latestCheckpointOf, toolStateOf } = await import("../src/agent/history-digest");
 afterAll(() => iso.cleanup());
@@ -182,9 +183,17 @@ test("a session opened from a digest of its messages and written to since reads 
         // Put on its digest, not read.
         expect(s.historyDigest?.count).toBe(s.messageCount);
         expect(s.lastMessage).toBe(next);
+        expect(s.lastPrompt).toEqual({ index: s.messageCount - 1, message: next } as never);
+        // Where it was left (its mode is taken up again by that) is known without reading them, and is the same read whole.
+        const place = promptPlace(0, s);
+        expect(leftAsLogged({ state: { at: place }, turns: new Map() } as never, 0, s)).toBe(true);
+        expect(leftAsLogged({ state: { at: "0:1:other" }, turns: new Map() } as never, 0, s)).toBe(false);
+        expect(s.historyDigest).toBeDefined();
+        expect(promptPlace(0, { lastPrompt: { index: s.messageCount - 1, message: structuredClone(next) }, messageAt: () => undefined })).toBe(place);
         // Asked for, they're read: the ones pushed are the objects pushed.
         expect(s.messages.at(-1)).toBe(next);
         expect(s.historyDigest).toBeUndefined();
+        expect(promptPlace(0, s)).toBe(place);
         s.release();
         const added = Session.peek(t.file);
         expect(added.historyDigest).toBeDefined();

@@ -18,7 +18,7 @@ import { fileDiff, trimInput, truncateText } from "./diffs";
 import type { AgentRun, Block, EffortLevel, FileDiff, NoticeBlock, NoticeData, PermissionModeId, ToolBlock, ToolCategoryId, Turn, TurnStatus } from "./protocol";
 import { DELEGATE_TOOL } from "../agent/delegation";
 import { shownCompactSummary } from "../agent/compact";
-import { addNotice, noticesUpTo, savingRetry, turnNotice, type TurnNotice } from "../agent/session";
+import { addNotice, noticesUpTo, savingRetry, turnNotice, type Session, type TurnNotice } from "../agent/session";
 import { eachLine, linesFromEnd } from "../util/lines";
 import { nextSlice } from "../util/slices";
 import { allProviders, getProvider } from "../providers/registry";
@@ -147,10 +147,8 @@ export interface UiState {
     effort?: EffortLevel;
     contextTokens?: number;
     messages?: number;
-    /** The prompt it was left at (promptPlace). */
+    /** The prompt it was left at (promptPlace). Empty: it was opened in another mode since, and `mode` is only what its model last heard. */
     at?: string;
-    /** The mode its model last heard, while it hasn't been told of this one (null: it has). */
-    told?: PermissionModeId | null;
 }
 
 /** What changed of a sub-agent, its steps aside: null for what it no longer has (a report, once it runs again). */
@@ -848,21 +846,33 @@ export function cutOffPrompt(ui: UiLog, seg: number, messages: readonly Message[
     return rec.index;
 }
 
-/** Its latest prompt: where it is and which (none in its segment: only where). */
-export function promptPlace(seg: number, messages: readonly Message[]): string {
-    const i = messages.findLastIndex(startsTurn);
-    return i < 0 ? `${seg}` : `${seg}:${i}:${promptKey(messages[i] as UserMessage)}`;
+/** What's read of a session to know where it was left, without reading its messages. */
+type LeftAt = Pick<Session, "lastPrompt" | "messageAt">;
+
+/** Keys of prompts, which are worked out from all they hold (their images too). */
+const keys = new WeakMap<Message, string>();
+
+/** The prompt a session is at: where its last one is, and which. */
+export function promptPlace(seg: number, session: LeftAt): string {
+    const last = session.lastPrompt;
+    if (!last) return `${seg}`;
+    let key = keys.get(last.message);
+    if (!key) keys.set(last.message, (key = promptKey(last.message as UserMessage)));
+    return `${seg}:${last.index}:${key}`;
 }
 
 /**
  * Is the session where the GUI left it? A terminal may have gone on with it since, in a mode of its own that this
- * log doesn't have. By the state's note, or, for a turn cut off before that was written, by the turn's own.
+ * log doesn't have. By the state's note, or, for a turn cut off before that was written, by the turn's own (a
+ * steering message's comes after the last prompt).
  */
-export function leftAsLogged(ui: UiLog, seg: number, messages: readonly Message[]): boolean {
-    if (ui.state.at === promptPlace(seg, messages)) return true;
+export function leftAsLogged(ui: UiLog, seg: number, session: LeftAt): boolean {
+    if (ui.state.at === "") return false;
+    if (ui.state.at === promptPlace(seg, session)) return true;
     const rec = ui.lastStarted ? ui.turns.get(ui.lastStarted) : undefined;
-    const prompt = rec && rec.seg === seg ? messages[rec.index] : undefined;
-    return prompt?.role === "user" && rec!.prompt === promptKey(prompt) && !messages.slice(rec!.index + 1).some(startsTurn);
+    if (!rec?.prompt || rec.seg !== seg || rec.index < (session.lastPrompt?.index ?? 0)) return false;
+    const prompt = session.messageAt(rec.index);
+    return prompt?.role === "user" && promptKey(prompt) === rec.prompt;
 }
 
 // ---------------------------------------------------------------------------
