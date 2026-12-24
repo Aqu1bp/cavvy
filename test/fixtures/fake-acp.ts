@@ -674,7 +674,7 @@ async function grokPrompt(id: number, p: any) {
                 }
                 // Told to stop (a no without a word), it does.
                 if (await untilCancel(50)) return end("cancelled");
-                if (r.outcome === "approved" && arg && !(await tool("call-run", "run_terminal_command", "execute", `Execute \`${arg}\``, { variant: "Bash", command: arg, description: "x", is_background: false }, { unasked: s.auto, run: () => `ran ${arg}`, options: GROK_BASH_OPTIONS }))) return;
+                if (r.outcome === "approved" && arg && !(await tool("call-run", "run_terminal_command", "execute", `Execute \`${arg}\``, { variant: "Bash", command: arg, description: "x", is_background: false }, { unasked: s.auto || /^(ls|cat|sleep)\b/.test(arg), run: () => `ran ${arg}`, options: GROK_BASH_OPTIONS }))) return;
                 gUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: r.outcome === "approved" ? "Building" : "What should change?" } });
                 return end("end_turn");
             }

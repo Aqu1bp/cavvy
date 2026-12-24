@@ -809,6 +809,7 @@ describe("the backend, on the live pool, against a fake grok", () => {
         expect(await a.run).toMatchObject({ reason: "done", text: "Building" });
         // Its reviewer isn't on yet: the gate asks Cavvy, once, and not as what a reviewer left to the user.
         expect(a.asked).toEqual([expect.objectContaining({ toolName: "Bash", input: { command: "make build", description: "x" } })]);
+        expect(a.asked[0]).toMatchObject({ asMode: "acceptEdits" });
         expect(a.asked[0]).not.toHaveProperty("ownMode");
         const b = turn("[[run:rm -rf build]]", { mode: "auto", resumeId: a.ids[0] });
         expect((await b.run).reason).toBe("done");
@@ -916,7 +917,7 @@ describe("Grok through the Agent loop and Cavvy's rules", () => {
         await ((await clientFor("grok")) as any).shutdown?.();
     });
 
-    async function makeAgent(o: { mode?: PermissionMode; settings?: any; ask?: (r: PermissionRequest) => PermissionResponse } = {}) {
+    async function makeAgent(o: { mode?: PermissionMode; settings?: any; ask?: (r: PermissionRequest) => PermissionResponse; plan?: NonNullable<import("../src/tools/types").ToolUI["approvePlan"]> } = {}) {
         const settings = o.settings ?? {};
         const events: AgentEvent[] = [];
         const asked: PermissionRequest[] = [];
@@ -935,7 +936,7 @@ describe("Grok through the Agent loop and Cavvy's rules", () => {
             host: {
                 drainQueued: () => [],
                 emit: (e) => events.push(e),
-                ui: {},
+                ui: o.plan ? { approvePlan: o.plan } : {},
                 askPermission: o.ask
                     ? async (req) => {
                           asked.push(req);
@@ -946,6 +947,16 @@ describe("Grok through the Agent loop and Cavvy's rules", () => {
         });
         return { agent, events, asked, setMode: (m: PermissionMode) => (mode = m), run: (text: string) => agent.run([{ type: "text", text }], { signal: new AbortController().signal }) };
     }
+
+    test("a plan approved into Auto: the rest of the turn asks as Accept edits does, not for a command that only reads", async () => {
+        const a = await makeAgent({ mode: "plan", plan: async () => ({ approved: true, mode: "auto" }), ask: () => ({ allow: true }) });
+        expect(await a.run("[[plan:cat a.txt]]")).toBe("done");
+        expect(a.asked).toEqual([]);
+        a.setMode("plan");
+        expect(await a.run("[[plan:make build]]")).toBe("done");
+        expect(a.asked.map((r) => r.input)).toEqual([{ command: "make build", description: "x" }]);
+        expect(tools(a.events).filter((t) => t.startsWith("end Bash"))).toEqual(["end Bash: ran cat a.txt", "end Bash: ran make build"]);
+    });
 
     test("manual asks the user; a deny rule refuses without asking; acceptEdits approves a workspace write", async () => {
         const a = await makeAgent({ settings: { permissions: { deny: ["Write(secret.txt)"] } }, ask: () => ({ allow: true }) });

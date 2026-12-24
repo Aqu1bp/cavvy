@@ -731,6 +731,12 @@ export class AcpConnection implements CliConnection {
         return this.host.mode() === "auto" && JSON.stringify(this.agent.sessionMeta?.("auto") ?? null) === this.opened;
     }
 
+    /** How Cavvy decides what an agent with a gate does in auto: what its reviewer leaves to the user, or without one yet, as Accept edits. */
+    private inAuto(): Pick<BackendPermission, "ownMode" | "asMode"> {
+        if (!this.agent.gate || this.host.mode() !== "auto") return {};
+        return this.reviewing() ? { ownMode: true } : { asMode: "acceptEdits" };
+    }
+
     /**
      * Its own mode for Cavvy's (AcpAgent.sessionModes), from its next prompt: a read-only agent's its plan mode. One its
      * session doesn't list runs as Manual's, and the user is told with the next turn.
@@ -1159,7 +1165,7 @@ export class AcpConnection implements CliConnection {
         const path = typeof req.input.file_path === "string" ? req.input.file_path : undefined;
         const plan = this.host.mode() === "plan" && path && (req.toolName === "Write" || req.toolName === "Edit") && !req.otherPaths?.length && !("operation" in req.input) && this.agent.gate?.planFile?.(path, this.sessionId);
         // In auto, an agent with a gate (Grok) runs its own reviewer, which decided this needs the user (BackendPermission.ownMode).
-        const own = this.agent.gate && this.reviewing() ? { ownMode: true } : {};
+        const own = this.inAuto();
         const asked: BackendPermission = { ...req, asksAlways: true, ...own, ...(plan ? { exempt: true, planFile: path } : {}), ...(this.host.mode() === "bypassPermissions" ? { hooksOnly: true } : {}), ...(id ? { callId: id } : {}) };
         let settle!: (outcome: Record<string, unknown>) => void;
         const stopped = new Promise<Record<string, unknown>>((r) => (settle = r));
@@ -1494,6 +1500,7 @@ export class AcpConnection implements CliConnection {
             ...(req.title ? { title: req.title } : {}),
             ...(req.reason ? { reason: req.reason } : {}),
             asksAlways: true,
+            ...this.inAuto(),
             ...(bypass ? { hooksOnly: true } : {}),
             ...(own?.elsewhere && own.dir ? { elsewhere: own.dir } : {}),
             ...(main && call.toolUseId ? { callId: call.toolUseId } : {}),
