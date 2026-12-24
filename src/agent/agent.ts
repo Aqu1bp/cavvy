@@ -3486,7 +3486,7 @@ export class Agent {
         // calls are, in another folder or over the network too (the session itself runs anything there unasked).
         const bypass = Boolean(this.o.readOnly) && this.o.sessionMode?.() === "bypassPermissions";
         const input = req.input;
-        const mode = bypass ? "bypassPermissions" : childMode(this.o.mode.get(), own?.permissionMode);
+        const mode = bypass ? "bypassPermissions" : childMode(req.asMode ?? this.o.mode.get(), own?.permissionMode);
         // In Bypass, where a command the backend runs in another folder isn't asked about, it's checked as run from that folder.
         const cwd = mode === "bypassPermissions" && req.elsewhere ? req.elsewhere : (this.runningIn ?? this.state.cwd);
         // One the mode doesn't decide: deny rules and Cavvy's protections only, as bypass checks them.

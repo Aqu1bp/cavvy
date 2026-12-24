@@ -85,6 +85,8 @@ export interface BackendPermission {
      * Agent.backendPermission.)
      */
     ownMode?: boolean;
+    /** Decided as in this mode, not the session's: Auto picked during a turn, whose CLI has its reviewer from the next one (Grok). */
+    asMode?: PermissionMode;
     /**
      * One of the backend's own the mode doesn't decide (Grok's bookkeeping, its plan file in plan mode): deny
      * rules and Cavvy's protections refuse it, as in bypass; otherwise it's approved without asking. A change to
