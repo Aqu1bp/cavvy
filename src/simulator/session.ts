@@ -1024,9 +1024,8 @@ export class SimulatorSession {
     /** The screen as an outline, and a note when the person used it since the agent last looked. */
     async snapshot(): Promise<string> {
         const helper = await this.running();
-        const screen = this.points(helper);
         // What another tool has taken, as the screen is read: a helper that's just started is still finding out.
-        const [{ o, read, stale, pid }] = await Promise.all([this.look(helper), known(helper)]);
+        const [{ o, read, stale, pid, screen }] = await Promise.all([this.look(helper), known(helper)]);
         this.refs = o.refs;
         this.lastRef = Math.max(this.lastRef, o.lastRef);
         this.refsPid = pid;
@@ -1048,22 +1047,26 @@ export class SimulatorSession {
      * (the tree is behind: the front app changes a second or more after the picture does), they're read again for at
      * most `waitMs`; `stale` if they never agreed.
      */
-    private async look(helper: SimHelper, waitMs = 2500): Promise<{ o: Outline; read: TextRead; stale: boolean; pid?: number }> {
+    private async look(helper: SimHelper, waitMs = 2500): Promise<{ o: Outline; read: TextRead; stale: boolean; pid?: number; screen: { width: number; height: number } }> {
         const start = Date.now();
-        const screen = this.points(helper);
         let before: string | undefined;
         while (true) {
+            const was = helper.size;
             const [r, read] = await Promise.all([this.describe(helper), this.readText(helper)]);
             const tree = JSON.stringify(r.tree ?? {});
-            const moving = Number(r.stillMs) < 150 && tree !== before && Date.now() - start < 1500;
+            // Turned as it was read: the tree or the text may be of the screen before.
+            const turned = helper.size !== was;
+            const moving = (turned || (Number(r.stillMs) < 150 && tree !== before)) && Date.now() - start < 1500;
             before = tree;
             if (moving) {
                 await sleep(150);
                 continue;
             }
+            // As it is now: the app may have turned the screen since the last look.
+            const screen = this.points(helper);
             const o = outline((r.tree ?? {}) as AxNode, screen, read.lines, this.lastRef);
             const stale = !read.loading && !read.error && agrees(o) === false;
-            if (!stale || Date.now() - start >= waitMs) return { o, read, stale, pid: typeof r.pid === "number" ? r.pid : undefined };
+            if (!stale || Date.now() - start >= waitMs) return { o, read, stale, screen, pid: typeof r.pid === "number" ? r.pid : undefined };
             await sleep(300);
         }
     }
@@ -1142,7 +1145,6 @@ export class SimulatorSession {
      * changes it, and the action returns a new one (another action alongside this one gets an error, not a guess).
      */
     private async at(helper: SimHelper, target: { ref?: string; x?: number; y?: number }): Promise<{ x: number; y: number; name: string; target?: RefTarget }> {
-        const screen = this.points(helper);
         let x: number;
         let y: number;
         let name: string;
@@ -1161,6 +1163,8 @@ export class SimulatorSession {
             y = target.y!;
             name = `${Math.round(x)},${Math.round(y)}`;
         }
+        // After the ref was looked for: the app may have turned the screen since.
+        const screen = this.points(helper);
         if (x < 0 || y < 0 || x > screen.width || y > screen.height) throw new SimulatorError(`${Math.round(x)},${Math.round(y)} is off the screen, which is ${screen.width}×${screen.height} points.`);
         return { x: x / screen.width, y: y / screen.height, name, target: found };
     }
@@ -1193,10 +1197,10 @@ export class SimulatorSession {
      */
     async swipe(o: { from?: { ref?: string; x?: number; y?: number }; to?: { x: number; y: number }; direction?: "up" | "down" | "left" | "right"; durationMs?: number }, signal?: AbortSignal): Promise<string> {
         const helper = await this.running();
-        const screen = this.points(helper);
         await this.reaches(helper, "touch");
         let start: { x: number; y: number; name: string; target?: RefTarget } = o.from ? await this.at(helper, o.from) : { x: 0.5, y: 0.5, name: "the middle of the screen" };
         let end: { x: number; y: number };
+        const screen = this.points(helper);
         if (o.to) end = await this.at(helper, o.to);
         else {
             const r = start.target;

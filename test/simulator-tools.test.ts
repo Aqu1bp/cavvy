@@ -190,6 +190,8 @@ describe("a device another tool has taken input from", () => {
     const SLOW = join(W, "slow");
     // What the screen reads as, when this exists: the helper's answer.
     const TREE = join(W, "tree");
+    // Where the finger last went down, as fractions of the screen.
+    const DOWN = join(W, "down");
     // What the picture reads as, when this exists.
     const LINES = join(W, "lines");
     // Settings opens a field to type in half a second after it's tapped (while OPENS exists), as Safari's address does.
@@ -254,6 +256,9 @@ for await (const line of console) {
     if (["touch", "keys", "button"].includes(c.op) && existsSync(${JSON.stringify(SLOW)})) await Bun.sleep(400);
     if (c.op === "touch" && c.phase === "up" && existsSync(${JSON.stringify(OPENS)})) setTimeout(() => writeFileSync(${JSON.stringify(EDITING)}, ""), 500);
     tell();
+    if (c.op === "touch" && c.phase === "down") writeFileSync(${JSON.stringify(DOWN)}, JSON.stringify([c.x, c.y]));
+    // The app turns the screen as it's read.
+    if (c.op === "describe" && existsSync(${JSON.stringify(TREE)})) { const wide = JSON.parse(readFileSync(${JSON.stringify(TREE)}, "utf8")).wide; if (wide !== undefined) out({ event: "size", width: wide ? 2622 : 1206, height: wide ? 1206 : 2622, scale: 3 }); }
     if (c.op === "describe" && existsSync(${JSON.stringify(GONE)})) out({ id: c.id, tree: { role: "AXApplication" }, pid: 99999, gone: true, stillMs: 1000 });
     else if (c.op === "text" && existsSync(${JSON.stringify(LINES)})) out({ id: c.id, lines: JSON.parse(readFileSync(${JSON.stringify(LINES)}, "utf8")) });
     else if (c.op === "describe" && existsSync(${JSON.stringify(TREE)})) out({ id: c.id, stillMs: 1000, ...JSON.parse(readFileSync(${JSON.stringify(TREE)}, "utf8")) });
@@ -508,6 +513,24 @@ for await (const line of console) {
         const touches = sent("touch").length;
         await expect(s.tap({ ref: old })).rejects.toThrow(`There's no ref ${old}`);
         expect(sent("touch")).toHaveLength(touches);
+        s.dispose();
+    });
+
+    test("the app turns the screen as it's read, or before a tap: the outline and the tap go by the screen as it is", async () => {
+        const s = session();
+        const screen = (wide: boolean) => JSON.stringify({ wide, pid: 5, process: "Final", tree: { role: "AXApplication", children: [{ role: "AXButton", label: "Top", frame: [100, 100, 100, 40] }, { role: "AXButton", label: "Low", frame: [100, 700, 100, 40] }] } });
+        writeFileSync(TREE, screen(true));
+        const wide = await s.snapshot();
+        expect(wide).toContain("874×402 points");
+        expect(wide).not.toContain('"Low"');
+        writeFileSync(TREE, screen(false));
+        const tall = await s.snapshot();
+        expect(tall).toContain("402×874 points");
+        expect(tall).toContain('"Low"');
+        writeFileSync(TREE, screen(true));
+        await s.tap({ ref: /"Top" \[(e\d+)\]/.exec(tall)![1]! });
+        const [x, y] = JSON.parse(readFileSync(DOWN, "utf8")) as [number, number];
+        expect([Math.round(x * 874), Math.round(y * 402)]).toEqual([150, 120]);
         s.dispose();
     });
 

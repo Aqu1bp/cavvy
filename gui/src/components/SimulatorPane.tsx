@@ -468,7 +468,7 @@ export function SimulatorPane(p: { handle: SessionHandle }) {
                     ref={canvas}
                     class="sim-screen"
                     classList={{ shown: hasPicture() && running() }}
-                    style={{ left: `${at().x}px`, top: `${at().y}px`, width: `${at().width}px`, height: `${at().height}px`, "border-radius": `${cornerRadius(device()?.kind, at().width)}px`, "--bezel": `${Math.round((at().width * BEZEL) / POINTS_WIDE)}px` }}
+                    style={{ left: `${at().x}px`, top: `${at().y}px`, width: `${at().width}px`, height: `${at().height}px`, "border-radius": `${cornerRadius(device()?.kind, Math.min(at().width, at().height))}px`, "--bezel": `${Math.round((Math.min(at().width, at().height) * BEZEL) / POINTS_WIDE)}px` }}
                     tabindex="0"
                     aria-label={`${device()?.name ?? "Simulator"} screen. Click to touch, drag to swipe; type to use its keyboard.`}
                     onPointerDown={onPointerDown}
