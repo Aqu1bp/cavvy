@@ -7,7 +7,7 @@ import { mode, switchKit, until } from "./helpers/switch-app";
 
 const iso = isolate();
 const kit = await switchKit(iso);
-const { sendToSession } = await import("../src/tools/session-tools");
+const { readSession, sendToSession } = await import("../src/tools/session-tools");
 
 const peerBlocks = (turns: any[]) => turns.flatMap((t, i) => t.blocks.filter((b: any) => b.t === "peer").map((b: any) => ({ turn: i, text: b.text as string })));
 
@@ -39,6 +39,33 @@ for (const live of [true, false]) {
         );
     }, 40_000);
 }
+
+for (const live of [true, false])
+    test(`Claude Code (${mode(live)}): what it has said and done so far is read while it works, once, and as counts after`, async () => {
+        await kit.withApp(
+            "claude-code",
+            live,
+            async (h) => {
+                const a = await h.engine.createSession(h.cwd, { mode: "bypassPermissions" });
+                await a.ready;
+                const b = h.rt;
+                const read = async () => (await readSession(a.toolState.peers, { id: b.id })).text;
+                // "write-hang": it says something, writes a file, then runs a command until it's stopped.
+                await b.send("work on it");
+                await until(() => h.turns().at(-1)!.blocks.filter((x: any) => x.t === "tool").length === 2);
+                // Not in the history yet: it was read as a prompt with nothing after it.
+                expect(b.session.messages.filter((m) => m.role === "assistant")).toHaveLength(0);
+                const said = "## User\nwork on it\n\n## Assistant\nWorking on it.\n\n[used Write, Bash]";
+                expect(await read()).toEndWith(`${said}\n\n[This turn isn't over: it's still working.]`);
+                b.interrupt();
+                await until(() => b.idle && !b.busy);
+                expect(await read()).toContain(said);
+                expect(await read()).not.toContain("isn't over");
+                expect(await read()).not.toContain("sleep 1000");
+            },
+            { env: { FAKE_SCENARIO: "write-hang" } },
+        );
+    }, 40_000);
 
 test("Codex: a message steered while it works, even refused, reaches it once and is shown once", async () => {
     await kit.withApp(

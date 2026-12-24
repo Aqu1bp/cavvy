@@ -5,11 +5,19 @@ The agent in one session can reach your other Cavvy sessions: find one, read wha
 | Tool (agent CLIs) | Does | App | Terminal |
 | --- | --- | --- | --- |
 | `ListSessions` (`list_sessions`) | Lists sessions with their status, model and last activity: this project's (its repository, worktrees included), or every project's | ✓ | ✓ |
-| `ReadSession` (`read_session`) | Reads a session's recent prompts and replies, with the tools it used as one line | ✓ | ✓ |
+| `ReadSession` (`read_session`) | Reads a session's prompts and replies, the latest or earlier ones, with the tools it used as one line | ✓ | ✓ |
 | `SendToSession` (`send_to_session`) | Sends a session's agent a message | ✓ | |
 | `StartSession` (`start_session`) | Starts a session with a first message from it: in a worktree of its own at this folder's commit (in the folder itself with `here`, outside a Git repository, or where no worktree can be made, which its answer says), or in a folder on another of your machines | ✓ | |
 
 The terminal reads sessions from disk. It can't drive a session another Cavvy process has open, so it doesn't offer sending or starting. Sub-agents (Cavvy's, and Claude Code's or Codex's own) and `cavvy -p` runs get none of these tools. Cavvy's own models get them as tools; the agent CLIs get them from Cavvy's MCP server (see [Sub-agents on other models](sub-agents.md)).
+
+## Reading
+
+A read gives the session's last 6 turns, or as many as asked for (50 at most), up to 40,000 characters. When there are earlier turns it says so, with the number to pass as `before` to read those, back to the session's first turn, or to the summary it was compacted into.
+
+- Tools show as names and counts (`[used Bash ×12, Edit ×3]`), whichever model ran them. For Claude Code and Codex they're counted from the note Cavvy keeps of each turn, which holds 16,000 characters: calls past that show as `others`.
+- In the app, a turn still under way is read as far as it has got, and ends with a line that says it isn't over: still working, or waiting for you. The terminal reads from disk, where a Claude Code or Codex turn is saved when it ends. Until then it says no reply is saved yet.
+- Earlier turns on another machine need this version of Cavvy there too. An older one can only be asked for its latest.
 
 ## Sending
 

@@ -16,6 +16,7 @@ import { modelRef } from "../providers/types";
 import { EFFORT_LEVELS, type Effort } from "../config/settings";
 import type { PermissionMode } from "../permissions/modes";
 import { redact } from "../util/redact";
+import { STEERING } from "./history-digest";
 import { findSessionAnywhere, listAllSessions, Session, sessionHolder } from "./session";
 import type { WakeInput } from "./wakes";
 
@@ -42,6 +43,31 @@ export interface PeerSummary {
  */
 export type Delivery = "started" | "joined" | "held" | "waiting" | "limited";
 
+/** What a turn did, in order: something said, a tool used (`times`, once without it), or a message from another session that joined it. */
+export type PeerStep = { text: string } | { tool: string; times?: number } | { from: { id: string; title: string }; message: string };
+
+/** The turn a session is in, as its host shows it: a CLI's is put in the history only once it ends, or a message joins it. */
+export interface LiveTurn {
+    /** Where its messages start: those from here on are told by `steps`. */
+    at: number;
+    /** What started it; none: it goes on with the turn the messages end in. */
+    prompt?: UserMessage;
+    steps: PeerStep[];
+}
+
+/** A session as it's read: its summary, its messages, and the turn it's in where the host knows. */
+export interface PeerRead {
+    summary: PeerSummary;
+    messages: Message[];
+    live?: LiveTurn;
+}
+
+/** Which turns to read: the latest `turns`, or the latest before turn `before` (counted from 1). */
+export interface ReadChoice {
+    turns?: number;
+    before?: number;
+}
+
 export interface SessionPeers {
     /** This session's id: it's left out of listings, and can't be sent to. */
     readonly self: string;
@@ -49,8 +75,8 @@ export interface SessionPeers {
     readonly cwd: string;
     /** Newest first: the newest `limit` that `match` accepts (all, without one); `capped` when it stopped looking before finding them. */
     list(o: { limit: number; match?: (s: PeerSummary) => boolean }): { rows: PeerSummary[]; capped?: boolean };
-    /** Its summary and messages, or undefined when there's no such session. */
-    read(id: string): { summary: PeerSummary; messages: Message[] } | undefined;
+    /** Undefined when there's no such session. */
+    read(id: string): PeerRead | undefined;
     /** Missing where sessions can't be driven from here (the terminal). Throws PeerError. */
     send?(id: string, text: string): Promise<{ summary: PeerSummary; delivery: Delivery }>;
     /** A new session in this one's folder, given `prompt` as a message from this one. Throws PeerError. */
@@ -84,8 +110,8 @@ export interface FarStart extends StartChoice {
 export interface FarPeers {
     /** Newest first, at most `limit`, those whose title or id contains `query`; `machine` set on each. */
     list(o: { query?: string; limit: number }): Promise<PeerSummary[]>;
-    /** Its last `turns` turns (readText), or undefined when there's no such session. Throws PeerError. */
-    read(id: string, turns?: number): Promise<{ text: string; title: string; turns: number } | undefined>;
+    /** The turns asked for (readText), or undefined when there's no such session. Throws PeerError. */
+    read(id: string, o?: ReadChoice): Promise<{ text: string; title: string; turns: number } | undefined>;
     /** A message to it from `from` (this session, as that machine names it back). Throws PeerError. */
     send(id: string, message: string, from: { id: string; title: string; mode: PermissionMode }): Promise<{ text: string; delivery: Delivery; title: string }>;
     /** A new session there, given `prompt` as a message from `from`; its id names the machine. Throws PeerError. */
@@ -231,7 +257,7 @@ export function diskPeers(self: () => string, cwd: () => string): SessionPeers {
     };
 }
 
-export function readFromDisk(id: string): { summary: PeerSummary; messages: Message[] } | undefined {
+export function readFromDisk(id: string): PeerRead | undefined {
     const file = findSessionAnywhere(id);
     if (!file) return undefined;
     let s: Session;
@@ -303,11 +329,15 @@ export function farListText(rows: PeerSummary[], now = Date.now()): string {
     return `On the user's other machines, newest first:\n${lines.join("\n")}`;
 }
 
-const isTurnStart = (m: Message): boolean => m.role === "user" && [undefined, "prompt", "command", "wake", "summary"].includes(m.meta?.kind);
+/** A message the user sent while tools ran, which rides along with their results. */
+const steered = (m: UserMessage) => (m.meta?.kind === "tool_results" ? m.content.find((p) => p.type === "text" && p.text.startsWith(STEERING)) : undefined);
+
+const isTurnStart = (m: Message): boolean => m.role === "user" && ([undefined, "prompt", "command", "wake", "summary"].includes(m.meta?.kind) || Boolean(steered(m)));
 
 function promptOf(m: UserMessage): string {
-    const first = m.content.find((p) => p.type === "text" && !p.text.startsWith("<system-reminder>"));
-    return (m.meta?.display ?? (first?.type === "text" ? first.text : "")).replace(REMINDERS, "").trim();
+    const first = steered(m) ?? m.content.find((p) => p.type === "text" && !p.text.startsWith("<system-reminder>"));
+    const text = m.meta?.display ?? (first?.type === "text" ? first.text : "");
+    return (text.startsWith(STEERING) ? text.slice(STEERING.length) : text).replace(REMINDERS, "").trim();
 }
 
 /** Text quoted under a heading: its own lines that start with "#" are escaped, so it can't pass for another heading ("## User"). */
@@ -315,9 +345,54 @@ function quoted(text: string): string {
     return text.replace(/^(\s*)#/gm, "$1\\#");
 }
 
+/** The note a CLI's turn ends with in the history, "[Codex used: Bash(…), Edit(…)]" (agent.ts backendActionsNote): a text part of its own, the last. */
+const TOOLS_NOTE = /^\[[^\]\n]{1,80} used: ([^\n]*)\]$/;
+/**
+ * Where the note's next tool starts. What a tool was given has commas too ("Bash(python3 -c 'f(a, g(b))')"), so only at
+ * a name the CLIs' calls are noted by (backends' titleFor): with what it was given, or alone. One not known here is
+ * read as part of the call before it: a tool may go uncounted, but none is made up.
+ */
+const NEXT_TOOL = new RegExp(
+    `, (?=(?:Bash|Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep|WebFetch|WebSearch|Task|Skill)\\(` +
+        `|(?:mcp__[\\w-]+__[\\w.-]+|[\\w.-]+ - [\\w.-]+ \\(MCP\\)|imageView|imageGeneration|and \\d+ more` +
+        `|Agent|AskUserQuestion|BashOutput|EnterPlanMode|EnterWorktree|ExitPlanMode|ExitWorktree|KillShell|ListAgents|LSP|Monitor|PushNotification|SendMessage|TaskOutput|TaskStop|TodoWrite|ToolSearch)(?:, |$))`,
+);
+
+/** The tools a CLI turn's note lists, without what each was given; undefined when `text` isn't one. */
+export function notedTools(text: string): { tool: string; times?: number }[] | undefined {
+    const list = TOOLS_NOTE.exec(text.trim())?.[1];
+    if (list === undefined) return undefined;
+    return list.split(NEXT_TOOL).map((item) => {
+        const more = /^and (\d+) more$/.exec(item);
+        if (more) return { tool: "others", times: Number(more[1]) };
+        // Codex's name for an MCP server's tool, as the others name it.
+        const mcp = /^([\w.-]+) - ([\w.-]+) \(MCP\)$/.exec(item);
+        return { tool: mcp ? `mcp__${mcp[1]}__${mcp[2]}` : item.split(/\(|, /)[0]!.trim() };
+    });
+}
+
+/** What a turn's messages say it did. */
+function stepsOf(msgs: Message[]): PeerStep[] {
+    return msgs.flatMap((m): PeerStep[] => {
+        // A message from another session that joined the turn, where it joined.
+        if (m.role === "user") return (m.meta?.peers ?? []).map((p) => ({ from: p.from, message: p.text }));
+        return m.content.flatMap((p, i): PeerStep[] => {
+            if (p.type === "tool_call") return [{ tool: p.name }];
+            if (p.type !== "text") return [];
+            return (i === m.content.length - 1 && notedTools(p.text)) || [{ text: p.text }];
+        });
+    });
+}
+
+interface PeerTurn {
+    head: UserMessage;
+    steps: PeerStep[];
+    /** What's said of it at its end. */
+    end?: string;
+}
+
 /** One turn as the model reads it: who started it, what was said, and the tools used as one line. */
-function turnText(msgs: Message[]): string {
-    const head = msgs[0] as UserMessage;
+function turnText({ head, steps, end }: PeerTurn): string {
     const kind = head.meta?.kind;
     const from = head.meta?.from;
     const label =
@@ -334,39 +409,55 @@ function turnText(msgs: Message[]): string {
         flushTools();
         if (said.length) out.push(`## Assistant\n${said.splice(0).join("\n\n")}`);
     };
-    for (const m of msgs.slice(1)) {
-        // A message from another session that joined the turn, where it joined.
-        if (m.role === "user") {
-            if (m.meta?.peers?.length) flushSaid();
-            for (const p of m.meta?.peers ?? []) out.push(`## Message from session ${p.from.id} (“${oneLine(p.from.title, 80)}”)\n${quoted(p.text)}`);
-            continue;
-        }
-        for (const p of m.content) {
-            if (p.type === "tool_call") tools.set(p.name, (tools.get(p.name) ?? 0) + 1);
-            else if (p.type === "text" && p.text.trim()) {
-                flushTools();
-                said.push(quoted(p.text.trim()));
-            }
+    for (const s of steps) {
+        if ("tool" in s) tools.set(s.tool, (tools.get(s.tool) ?? 0) + (s.times ?? 1));
+        else if ("from" in s) {
+            flushSaid();
+            out.push(`## Message from session ${s.from.id} (“${oneLine(s.from.title, 80)}”)\n${quoted(s.message)}`);
+        } else if (s.text.trim()) {
+            flushTools();
+            said.push(quoted(s.text.trim()));
         }
     }
     flushSaid();
+    if (end) out.push(end);
     return out.join("\n\n");
 }
 
-/** What was said in a session: its last `turns` turns, newest kept whole when they're too long together. */
-export function readText(found: { summary: PeerSummary; messages: Message[] }, o: { turns?: number }, now = Date.now()): { text: string; turns: number } {
-    const want = Math.max(1, Math.min(Math.floor(o.turns ?? PEER_LIMITS.readTurns), PEER_LIMITS.maxReadTurns));
-    const turns: Message[][] = [];
-    for (const m of found.messages) {
-        if (isTurnStart(m)) turns.push([m]);
-        else turns.at(-1)?.push(m);
+/** A session's turns, the one it's in as its host shows it. */
+function turnsOf({ summary, messages, live }: PeerRead): PeerTurn[] {
+    const groups: { head: UserMessage; msgs: Message[] }[] = [];
+    for (const m of live ? messages.slice(0, live.at) : messages) {
+        const head = isTurnStart(m) ? (m as UserMessage) : undefined;
+        // What joined with the results a message of the user's rides along with came before it.
+        if (!head || head.meta?.kind === "tool_results") groups.at(-1)?.msgs.push(m);
+        if (head) groups.push({ head, msgs: [] });
     }
+    const turns: PeerTurn[] = groups.map((g) => ({ head: g.head, steps: stepsOf(g.msgs) }));
+    if (live?.prompt) turns.push({ head: live.prompt, steps: [...live.steps] });
+    else if (live) turns.at(-1)?.steps.push(...live.steps);
+    const last = turns.at(-1);
+    if (last && live) last.end = summary.status === "waiting" ? "[This turn isn't over: it's waiting for the user.]" : "[This turn isn't over: it's still working.]";
+    // Open in another process, which may be in the middle of it: what a CLI does is saved when its turn ends.
+    else if (last && !last.steps.length && summary.status === "elsewhere") last.end = "[No reply is saved yet. If it's working on one, that shows here once it's done.]";
+    return turns;
+}
+
+/**
+ * What was said in a session: its last `turns` turns (before turn `before`, when it's given), the newest kept whole when
+ * they're too long together. `first`: the number of the first one read.
+ */
+export function readText(found: PeerRead, o: ReadChoice, now = Date.now()): { text: string; turns: number; first: number } {
+    const want = Math.max(1, Math.min(Math.floor(o.turns ?? PEER_LIMITS.readTurns), PEER_LIMITS.maxReadTurns));
+    const all = turnsOf(found);
     const s = found.summary;
     const head = `Session ${s.id} “${oneLine(s.title, 100)}”: ${STATUS_WORDS[s.status]}, last active ${ago(s.updatedAt, now)}${s.model ? `, ${s.model}` : ""}. Folder: ${s.cwd}.`;
-    if (!turns.length) return { text: `${head}\nNothing has been said in it yet.`, turns: 0 };
+    if (!all.length) return { text: `${head}\nNothing has been said in it yet.`, turns: 0, first: 1 };
+    const last = o.before === undefined ? all.length : Math.max(0, Math.min(Math.floor(o.before) - 1, all.length));
+    if (!last) return { text: `${head}\nThere are no turns before its first. It has ${all.length}.`, turns: 0, first: 1 };
     const picked: string[] = [];
     let size = 0;
-    for (const t of turns.slice(-want).reverse()) {
+    for (const t of all.slice(Math.max(0, last - want), last).reverse()) {
         let text = turnText(t);
         const room = PEER_LIMITS.maxReadChars - size;
         if (picked.length && text.length > room) break;
@@ -375,9 +466,10 @@ export function readText(found: { summary: PeerSummary; messages: Message[] }, o
         picked.unshift(text);
         size += text.length;
     }
-    const earlier = turns.length - picked.length;
-    const note = earlier ? `\n(${earlier} earlier turn${earlier === 1 ? "" : "s"} not shown: pass a larger turns, up to ${PEER_LIMITS.maxReadTurns}, to see more.)` : "";
-    return { text: redact(`${head}${note}\n\n${picked.join("\n\n")}`), turns: picked.length };
+    const first = last - picked.length + 1;
+    const which = `${picked.length > 1 ? `Turns ${first}–${last}` : `Turn ${last}`} of ${all.length}`;
+    const note = first > 1 ? `\n(${which}. To read the ${first === 2 ? "one" : first - 1} before, pass before: ${first}.)` : last < all.length ? `\n(${which}.)` : "";
+    return { text: redact(`${head}${note}\n\n${picked.join("\n\n")}`), turns: picked.length, first };
 }
 
 // ---------------------------------------------------------------------------

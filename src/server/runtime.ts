@@ -13,6 +13,7 @@ import { SUGGEST_TOOLS } from "../tools/suggest-tools";
 import { applyAction, knownNote, knownRefusal, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestionInput } from "../agent/suggestions";
 import type { SuggestionAction, SuggestionState } from "./protocol";
 import { appPeers } from "./session-peers";
+import type { LiveTurn, PeerStep } from "../agent/peers";
 import type { ScheduledJob } from "../agent/schedule";
 import { GIT_TOOL_HEADINGS } from "../tools/git-tools";
 import { GITHUB_TOOL_HEADINGS } from "../tools/github-tools";
@@ -3003,6 +3004,21 @@ export class Runtime {
             }
         }
         return undefined;
+    }
+
+    /**
+     * The turn it's in, for another session's agent to read: a CLI's reply isn't in the history until the turn ends or
+     * a message joins it. A command the user runs themselves (`!command`) isn't a turn of the agent's.
+     */
+    liveTurn(): LiveTurn | undefined {
+        const turn = this.busy && this.turnId ? findTurn(this.view, this.turnId) : undefined;
+        if (!turn?.pos || turn.status !== "running") return undefined;
+        // Compacted since it began: its messages, from the summary on, are all there is.
+        if (turn.pos.seg !== this.segment) return { at: this.session.messageCount, steps: [] };
+        const steps = turn.blocks.flatMap((b): PeerStep[] => (b.t === "text" ? [{ text: b.text }] : b.t === "tool" ? [{ tool: b.name }] : b.t === "peer" ? [{ from: b.from, message: b.text }] : []));
+        const p = turn.prompt;
+        const kind = p?.from || p?.wake ? "wake" : p?.command ? "command" : "prompt";
+        return { at: turn.pos.index, prompt: { role: "user", content: [{ type: "text", text: p?.text ?? "" }], meta: { kind, ...(p?.from ? { from: p.from } : {}) } }, steps };
     }
 
     /** The turn output goes to: the running one, or a new one without a prompt. */
