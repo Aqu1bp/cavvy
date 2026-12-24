@@ -9,7 +9,7 @@ import { RpcError, type Rpc } from "../lib/rpc";
 import { UNDO_DELETE_MS } from "../lib/toasts";
 import { copyText, machine } from "../lib/platform";
 import { toWire, type Attachment } from "../lib/attachments";
-import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, homeDirect, setHomeDirect, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshProjects, refreshProviders, refreshSessions, reportError, requestTrust, rpc, serversUi, setApp, toast, unmadeWorktree } from "./app";
+import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, clearHomeChoice, setHomeDirect, startGone, startPicked, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshProjects, refreshProviders, refreshSessions, reportError, requestTrust, rpc, serversUi, setApp, toast, unmadeWorktree } from "./app";
 import type { ReviewScope } from "./changes";
 import { refreshGitChanges } from "./changes";
 import { basename, plural } from "../lib/format";
@@ -319,7 +319,7 @@ export async function exportSession(id: string) {
  * in the box); the toast offers to send it as a message, and `sent` runs if it is.
  * `accepted` identifies the receiving session, including one just created from Home.
  */
-export async function send(text: string, attachments: Attachment[] = [], opts: { literal?: boolean; /** What it does if a turn is running (default: the setting). */ followUp?: FollowUpMode; sent?: () => void; accepted?: (id: string) => void; to?: { id?: string; cwd?: string; at?: HomeAt; own?: boolean }; throwErrors?: boolean } = {}): Promise<boolean | "command"> {
+export async function send(text: string, attachments: Attachment[] = [], opts: { literal?: boolean; /** What it does if a turn is running (default: the setting). */ followUp?: FollowUpMode; sent?: () => void; accepted?: (id: string) => void; to?: { id?: string; cwd?: string; at?: HomeAt; own?: boolean; start?: string }; throwErrors?: boolean } = {}): Promise<boolean | "command"> {
     // Where it was typed, even if the user has moved on by the time the toast is clicked.
     let id = opts.to ? opts.to.id : app.activeId;
     const cwd = opts.to ? opts.to.cwd : app.homeCwd;
@@ -328,6 +328,8 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
     const at = opts.to ? opts.to.at : id ? undefined : { ...homeAt(), mode: homeShownMode() };
     // In a worktree of its own (Home's Branch choice), as it was when it was sent: once Home knows whether it can be.
     let own = opts.to?.own;
+    // And the branch it starts from, when one is picked.
+    const start = opts.to ? opts.to.start : startPicked(cwd, at?.there?.on);
     let created = false;
     // Still on that Home (the same folder on the same machine): the session made from it is shown.
     const stillHome = () => app.activeId === undefined && app.homeCwd === cwd && homeOn() === at?.there?.on;
@@ -337,14 +339,17 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
     const plain = !attachments.length && !slashName(text);
     const carry = (to: string) => created && cwd && handOver.pages?.(to, cwd, at?.there?.on);
     if (!opts.literal && text.startsWith("/") && clientCommand(id, text)) return "command";
+    /** Its session made and sent to: once Home is left, so the card doesn't change on the way out. */
+    const left = () => { if (created && cwd) clearHomeChoice(cwd, at?.there?.on, { own, start }); };
     const unknown = (said: string) => {
-        const to = { id, cwd, at, own };
+        const to = { id, cwd, at, own, start };
         // The toast stays, with its action, until the send succeeds.
         toast(said, "warn", { label: "Send as message", run: async () => {
             // A failure is shown once, in this toast, with its retry.
             if (!(await send(text, attachments, { literal: true, to, throwErrors: true, accepted: opts.accepted }))) return false;
             void carry(to.id!);
             if (created && stillHome()) setApp("activeId", to.id);
+            left();
             opts.sent?.();
         } });
         return false;
@@ -360,12 +365,10 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
             const command = opts.literal ? undefined : slashName(text);
             const home = at ?? {};
             if (command) await (home.there?.link ?? rpc).call("commands.list", { cwd, command });
-            const h = await createIn(cwd, home, own ? { about: text } : undefined);
+            const h = await createIn(cwd, home, own ? { about: text, from: start } : undefined);
             if (!h) return false;
             id = h.id;
             created = true;
-            // The next session from Home is in a worktree of its own again, unless the folder is picked again.
-            if (!own && homeDirect() === homeKey(cwd, home.there?.on)) setHomeDirect(undefined);
         }
         const images = attachments.flatMap((a) => (a.kind === "image" ? [a] : []));
         // Hashed while the message uploads: done long before the turn asks (and if not, it asks the server as before).
@@ -388,6 +391,7 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
         if (created && !opts.literal && clientAction(text)) void openSideChat(id);
         // A final server refusal leaves the original Home composer and its draft in place.
         if (created && stillHome()) setApp("activeId", id);
+        left();
         return true;
     } catch (e) {
         if (e instanceof RpcError && e.code === "unknown_command") return unknown(e.message);
@@ -413,7 +417,7 @@ function agentTrustReason(message: string): string {
  */
 export const handOver: { pages?: (sessionId: string, cwd: string, on?: string) => Promise<unknown> } = {};
 
-async function createIn(cwd: string, at: HomeAt, own?: { about: string }) {
+async function createIn(cwd: string, at: HomeAt, own?: { about: string; from?: string }) {
     const link = at.there?.link ?? rpc;
     if (own) setHomeMaking(true);
     try {
@@ -426,6 +430,7 @@ async function createIn(cwd: string, at: HomeAt, own?: { about: string }) {
             requestTrust(e.folder ?? cwd, requestComposerFocus, e.folder ? "agent" : undefined, e.folder ? agentTrustReason(e.message) : undefined, link, at.there?.on);
             return undefined;
         }
+        if (own?.from && e instanceof RpcError && e.code === "bad_base") return void startGone(cwd, at.there?.on, e.message);
         // The message stays in the box too: sent again, it goes to the folder itself if that's picked.
         if (e instanceof RpcError && e.code === "worktree_failed") return void (await unmadeWorktree()).worktreeFailed(e.message, cwd, at.there?.on);
         throw e;
