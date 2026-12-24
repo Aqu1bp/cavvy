@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import { all, component, node, renderer } from "../helpers/gui-render";
 import { frameDrag } from "../../gui/src/lib/drag";
-import { clampInspectorWidth, conversationLeast } from "../../gui/src/lib/layout";
+import { clampInspectorWidth, conversationLeast, INSPECTOR_DEFAULT } from "../../gui/src/lib/layout";
 import { fakeFrames } from "../helpers/frames";
 
 const between = (path: string, from: string, to: string) => {
@@ -85,10 +85,11 @@ test("the inspector's edge: shown once a frame within its bounds, saved on relea
     const frames = fakeFrames();
     const saved: (number | undefined)[] = [];
     const shown: (number | undefined)[] = [];
+    let sheet = 1200;
     const Resizer = component(between("../../gui/src/App.tsx", "function InspectorResizer(", "const INSPECTOR_KEY"), "InspectorResizer", {
         // A 1200px sheet: the conversation keeps 480, so it can widen to 720.
-        shellLayout: () => ({ sheet: { w: 1200 }, inspector: { width: 360 } }),
-        clampInspectorWidth, conversationLeast, split: () => undefined,
+        shellLayout: () => ({ sheet: { w: sheet }, inspector: { width: 360 } }),
+        INSPECTOR_DEFAULT, clampInspectorWidth, conversationLeast, split: () => undefined,
         setInspectorWidth: (w?: number) => saved.push(w),
         setInspectorDrag: (w: number | undefined) => shown.push(w),
         frameDrag: (o: Parameters<typeof frameDrag>[0]) => frameDrag({ ...o, frames }),
@@ -123,6 +124,11 @@ test("the inspector's edge: shown once a frame within its bounds, saved on relea
         handle.props.onDblClick();
         // The window decides again (lib/layout.ts).
         expect(saved.at(-1)).toBeUndefined();
+        // No room for the least of that: as wide as still docks, for one that floats would close.
+        sheet = 800;
+        handle.props.onDblClick();
+        expect(saved.at(-1)).toBe(320);
+        sheet = 1200;
         // The handle going away mid-drag (the panel closing) ends the drag, keeping the width so far.
         handle.props.onPointerDown({ button: 0, clientX: 800, pointerId: 1, preventDefault() {}, currentTarget: target });
         world.listeners.pointermove!({ clientX: 790 });

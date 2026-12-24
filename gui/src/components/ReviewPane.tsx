@@ -29,6 +29,7 @@ import { CommentBox, CommentCard } from "./blocks/DiffComments";
 import { expand, gaps, shapeOf } from "../lib/diff-expand";
 import { buildComment } from "../lib/review-comments";
 import { findPick, pickGone, pickHeld, pickKey, pickParams, type ReviewPick } from "../lib/review-pick";
+import { diffHold } from "../lib/diff-hold";
 import { anchorShift, cardAt, foldsSmoothly, oneSided, pieceDiffs, shownFor, SINCE, stackRows } from "../lib/review-stack";
 import { viewLabel, viewMenu, type TurnItem, type ViewItem } from "../lib/review-menu";
 import { newCommentId, reviewComments } from "../state/review-comments";
@@ -320,8 +321,10 @@ function createStack() {
     const heights = new WeakMap<Element, number>();
     let stuck: Element | undefined;
     let frame = 0;
-    /** The scroll as this last saw it: a diff rewrapping at a new width moves it too, for its own rows (DiffView). */
-    let seen = 0;
+    /** At a new width every line wraps anew: the diffs are held together, and the files' heights with them. */
+    const hold = diffHold(() => root, () => (list?.firstElementChild?.firstElementChild as HTMLElement | null | undefined)?.offsetHeight ?? 0, () => {
+        for (const el of cards.keys()) heights.set(el, el.getBoundingClientRect().height);
+    });
     const observe = (el: Element) => {
         near?.observe(el);
         far?.observe(el);
@@ -343,10 +346,10 @@ function createStack() {
         stuck = next;
     };
     const onScroll = () => {
-        seen = root?.scrollTop ?? 0;
         if (!frame) frame = requestAnimationFrame(markStuck);
     };
     return {
+        hold,
         /** The scroller and the files' list, once both are in the page. */
         attach(scroller: HTMLElement, files: HTMLElement) {
             root = scroller;
@@ -355,6 +358,7 @@ function createStack() {
             near = new IntersectionObserver((entries) => entries.forEach((e) => cards.get(e.target)?.near(e.isIntersecting)), { root, rootMargin: "100% 0px" });
             far = new IntersectionObserver((entries) => entries.forEach((e) => !e.isIntersecting && cards.get(e.target)?.far()), { root, rootMargin: "300% 0px" });
             sizes = new ResizeObserver((entries) => {
+                if (hold.stale()) return hold.refit(), onScroll();
                 const changes: { top: number; before: number; after: number }[] = [];
                 for (const e of entries) {
                     const el = e.target as HTMLElement;
@@ -364,8 +368,9 @@ function createStack() {
                     if (before !== undefined && before !== after) changes.push({ top: el.offsetTop, before, after });
                 }
                 if (changes.length && root) {
-                    const shift = anchorShift(changes.sort((a, b) => a.top - b.top), Math.min(root.scrollTop, seen));
+                    const shift = anchorShift(changes.sort((a, b) => a.top - b.top), root.scrollTop);
                     if (Math.abs(shift) >= 0.5) root.scrollTop += shift;
+                    hold.look();
                 }
                 onScroll();
             });
@@ -657,7 +662,7 @@ function FileCard(p: {
                         >
                             <Show
                                 when={pieces()}
-                                fallback={<DiffView diff={drawnDiff()} split={p.split && !one()} oneSide={one()} windowed comments={p.comments} gap={p.whole ? gap : undefined} tail={!!p.whole && expanded().before.at(-1) !== undefined} />}
+                                fallback={<DiffView diff={drawnDiff()} split={p.split && !one()} oneSide={one()} windowed hold={p.stack.hold} comments={p.comments} gap={p.whole ? gap : undefined} tail={!!p.whole && expanded().before.at(-1) !== undefined} />}
                             >
                                 <For each={pieces()}>
                                     {(piece) => (
@@ -666,7 +671,7 @@ function FileCard(p: {
                                                 <span class="rv-piece-label">{piece.label}</span>
                                                 <Stat added={piece.diff.added} removed={piece.diff.removed} />
                                             </div>
-                                            <DiffView diff={piece.diff} split={p.split && !oneSided(piece.diff)} oneSide={oneSided(piece.diff)} windowed />
+                                            <DiffView diff={piece.diff} split={p.split && !oneSided(piece.diff)} oneSide={oneSided(piece.diff)} windowed hold={p.stack.hold} />
                                         </>
                                     )}
                                 </For>

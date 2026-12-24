@@ -16,7 +16,7 @@ import { installWindowDrag } from "./lib/window-drag";
 const ThemeBackdrop = lazy(themeEvents);
 import { canStop } from "./lib/session-status";
 import { actionOf, setEnterSends, withShortcut } from "./state/keybindings";
-import { clampInspectorWidth, closesOnShrink, columnSteps, conversationLeast, docksInPlace, heldSizes, requestCloses, tracks, COLUMN_NARROW, COLUMN_SHORT, INSPECTOR_MOVES, windowLayout } from "./lib/layout";
+import { INSPECTOR_DEFAULT, clampInspectorWidth, closesOnShrink, columnSteps, conversationLeast, docksInPlace, heldSizes, requestCloses, tracks, COLUMN_NARROW, COLUMN_SHORT, INSPECTOR_MOVES, windowLayout } from "./lib/layout";
 import { asideFocused, besideReads, focusMoved, prune, restoreSplit, split } from "./state/split";
 import { warmUp } from "./lib/highlight";
 import { warmMarkdown } from "./lib/markdown";
@@ -137,7 +137,8 @@ function InspectorResizer() {
             aria-valuenow={shellLayout().inspector.width}
             tabIndex={0}
             onPointerDown={start}
-            onDblClick={() => setInspectorWidth(undefined)}
+            // Back to the automatic width; where that wouldn't dock (and so would close the panel), the widest that does.
+            onDblClick={() => (clamp(INSPECTOR_DEFAULT) < INSPECTOR_DEFAULT ? set(INSPECTOR_DEFAULT) : setInspectorWidth(undefined))}
             onKeyDown={(e) => {
                 if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
                 e.preventDefault();

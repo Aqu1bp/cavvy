@@ -144,7 +144,7 @@ const FRAME_RULES: Record<string, RegExp> = {
     // The side panel's button is in the window's top corner, and the bars under it end before it.
     "shell.css": /^(\.panel-btn|\[data-panelbtn="bar"\] .*\.header|\[data-insp(mode="dock"|full="on")\] \.inspector-head|\[data-inspmode="(float|fill)"\] \.insp|(\.app\.electron )?\.insp-resizer|\[data-lead\] \.(insp-lead|inspector-head|rv-bar)|\.stage-pane > \.header)$/,
     // The side panel's tabs and buttons are on the title bar's line, at its tools' sizes.
-    "panel.css": /^(\.inspector-head|\.panel-tabs(\[data-tight\] \.panel-tab:not\(\.selected\).*|:not\(:empty\))?|\.panel-tab(\.selected)?( \[role="tab"\])?|\.tab-close|\.rail-tab)$/,
+    "panel.css": /^(\.inspector-head|\.panel-tabs(\[data-tight\] \.panel-tab(\.selected|:not\(\.selected\).*)|:not\(:empty\))?|\.panel-tab(\.selected)?( \[role="tab"\])?|\.tab-close|\.rail-tab)$/,
     "sidebar.css": /^(\.side-top( \.hb)?|\.resize-handle(\.left)?)$/,
     // Settings' bar with the sidebar hidden: its start clears the traffic lights, as the title bar's does.
     "settings.css": /^\.settings-sheet\.traffic(\.rail-off)? \.settings-top$/,

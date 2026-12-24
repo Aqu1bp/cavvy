@@ -8,6 +8,7 @@ import { CommentBox, CommentCard } from "../src/components/blocks/DiffComments";
 import { DiffView, type DiffComments } from "../src/components/blocks/DiffView";
 import { buildComment, type ReviewComment } from "../src/lib/review-comments";
 import { textRanges } from "../src/lib/find";
+import { diffHold } from "../src/lib/diff-hold";
 import "../src/styles/tokens.css";
 import "../src/styles/base.css";
 import "../src/styles/kit.css";
@@ -408,23 +409,12 @@ export async function checkDiffComments(root: HTMLElement) {
         const box9 = scroller.querySelector<HTMLElement>(".diff-scroll")!;
         check(long.height > 30 && box9.scrollWidth <= box9.clientWidth, `a long line wraps (${long.height}px high, ${box9.scrollWidth} of ${box9.clientWidth}px wide)`);
 
-        // Dragged narrower and wider: the row at the top of the view stays there while everything above it rewraps.
         const wordy = structuredClone(big);
         for (let i = 100; i < 9000; i++) if (i % 9) wordy.hunks[0]!.lines[i]!.text += ` // ${"note ".repeat(20)}`;
         setBig(wordy);
+        scroller.style.width = "700px";
         await settle();
         await scrollTo(8000);
-        const topRow = () => [...scroller.querySelectorAll<HTMLElement>(".dl[data-i]")].find((e) => e.getBoundingClientRect().bottom > scroller.getBoundingClientRect().top + 1)!;
-        const at = topRow().dataset.i;
-        const y = topRow().getBoundingClientRect().top;
-        let moved = 0;
-        for (const w of [900, 700, 500, 420, 640, 860, 1000]) {
-            scroller.style.width = `${w}px`;
-            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(undefined))));
-            const e = scroller.querySelector<HTMLElement>(`[data-i="${at}"]`);
-            moved = Math.max(moved, e ? Math.abs(e.getBoundingClientRect().top - y) : 1e6);
-        }
-        check(moved <= 2, `a new width keeps the row in view where it was (moved ${moved.toFixed(1)}px)`);
         // The rows are as tall as they'd be drawn whole, though every one drawn wraps (a guess for the rest, near enough).
         const lines = scroller.querySelector<HTMLElement>(".diff-rows")!.getBoundingClientRect().height / 20;
         check(lines > 10_000 && lines < 45_000, `the rest's height is guessed by its own lines (${lines.toFixed(0)} lines)`);
@@ -484,5 +474,78 @@ export async function checkDiffComments(root: HTMLElement) {
     } finally {
         disposeWhole();
         root.style.cssText = style;
+    }
+}
+
+/** Several diffs in one scroller, as a file's pieces are in the review pane: a new width keeps the row being read where it was. */
+export async function checkDiffHold(root: HTMLElement) {
+    const words = (n: number) => ` // ${"note ".repeat(n)}`;
+    const long = (from: number, n: number, text: (i: number) => string) => diffOf(Array.from({ length: n }, (_, i): DiffLine => ({ t: "add", b: from + i, text: text(i) })), `src/${from}.ts`);
+    // Wrapped lines, but for the last screen's: their rows are what shrinks above a view at the end.
+    const first = long(1, 900, (i) => `const a${i} = 1;${i % 3 ? words(24) : ""}`);
+    const second = long(2000, 900, (i) => (i === 450 ? `const one = "${"w".repeat(1600)}";` : `const b${i} = 1;${i % 3 && i < 870 ? words(24) : ""}`));
+    const scroller = document.createElement("div");
+    // The review pane's own look (review.css): the page scrolls the diffs, not boxes of their own.
+    scroller.className = "rv";
+    scroller.style.cssText = "display: block; height: 600px; width: 500px; overflow: auto; overflow-anchor: none";
+    root.append(scroller);
+    const hold = diffHold(() => scroller, () => 0);
+    const dispose = render(() => <><DiffView diff={first} windowed oneSide hold={hold} /><p>Then</p><DiffView diff={second} windowed oneSide hold={location.search ? undefined : hold} /></>, scroller);
+    const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(undefined))));
+    const rows = () => [...scroller.querySelectorAll<HTMLElement>(".diff:last-child .dl[data-i]")];
+    const row = (i: string) => scroller.querySelector<HTMLElement>(`.diff:last-child .dl[data-i="${i}"]`);
+    const y = (e: HTMLElement) => e.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    const reading = () => rows().find((e) => y(e) + e.offsetHeight > 1)!;
+    const bring = async (i: number) => {
+        for (let n = 0; n < 40 && !row(String(i)); n++) {
+            const at = rows().sort((a, b) => Math.abs(Number(a.dataset.i) - i) - Math.abs(Number(b.dataset.i) - i))[0]!;
+            scroller.scrollTop += y(at) + (i - Number(at.dataset.i)) * 40;
+            await frames();
+        }
+        const e = row(String(i));
+        check(e, `row ${i} never drew`);
+        scroller.scrollTop += y(e);
+        await frames();
+    };
+    const widths = async (what: string, list: number[], allowed = 2) => {
+        const at = reading().dataset.i!;
+        const was = y(reading());
+        for (const w of list) {
+            scroller.style.width = `${w}px`;
+            await frames();
+            const e = row(at);
+            check(e && Math.abs(y(e) - was) <= allowed, `${what}: at ${w}px row ${at} was at ${was.toFixed(1)}, now ${e ? y(e).toFixed(1) : `gone (${reading()?.dataset.i} is there)`}`);
+        }
+    };
+    try {
+        await bring(300);
+        await widths("a piece above", [420, 700, 900, 640, 500]);
+
+        // At the end: the browser moves the scroll back by itself as the page gets shorter.
+        scroller.scrollTop = 1e9;
+        await frames();
+        scroller.scrollTop = 1e9;
+        await frames();
+        scroller.style.width = "900px";
+        await frames();
+        const gap = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+        check(gap < 2, `at the end, wider: still at the end (${gap.toFixed(1)}px off)`);
+        scroller.style.width = "500px";
+        await frames();
+
+        // Well into one very long line: wider, it's shorter than what was scrolled past of it.
+        await bring(450);
+        const tall = row("450")!;
+        check(tall.offsetHeight > 400, `the long line wraps to many (${tall.offsetHeight}px)`);
+        const into = tall.offsetHeight * 0.7;
+        scroller.scrollTop += into;
+        await frames();
+        scroller.style.width = "1000px";
+        await frames();
+        const at = reading();
+        check(at.dataset.i === "450" && Math.abs(-y(at) / at.offsetHeight - 0.7) < 0.1, `inside a long line, wider: still that far into it (row ${at.dataset.i}, ${(-y(at) / at.offsetHeight).toFixed(2)})`);
+    } finally {
+        dispose();
+        scroller.remove();
     }
 }

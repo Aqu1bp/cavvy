@@ -142,7 +142,8 @@
 /* Not room for every name (RightPanel.tsx fit): the current tab's alone, the others their icons. */
 .panel-tabs[data-tight] .panel-tab.selected {
     flex: 0 1 auto;
-    min-width: calc(66 * var(--sp));
+    /* Its icon and × (56px), and enough of its name to tell it by. */
+    min-width: calc(56px + 58 * var(--sp));
 }
 
 .panel-tabs[data-tight] .panel-tab:not(.selected) {
