@@ -37,6 +37,8 @@ export interface AcpAgent {
      * It then asks for the response again, from its start. `sessionId`: the session Cavvy opened.
      */
     stalled?(line: string, sessionId: string): string | undefined;
+    /** Arguments that send its log to its stderr, for `stalled`: it opens it by name (stderrByName). */
+    logToStderr?: string[];
     /** One of its own notifications (not session/update) that says the same: why, and which attempt comes next. */
     retrying?(method: string, params: any): { reason: string; attempt: number } | undefined;
     /** What it says is numbered by step, words and thinking alike, and a response asked for again is another step. */
@@ -785,8 +787,7 @@ export async function agyUsage(bin: string, signal?: AbortSignal, env?: Record<s
  */
 const ANTIGRAVITY: AcpAgent = {
     spawn: (cfg) => ({
-        // Its log on stderr, for `stalled` (left out of what the process is said to have written: JsonLinesProcess.stderr).
-        args: ["--log-file", "/dev/stderr", ...ANTIGRAVITY.modeArgs!(cfg.readOnly ? "plan" : cfg.mode), ...[...new Set((cfg.additionalDirectories ?? []).map((d) => expandPath(d, cfg.cwd)))].flatMap((d) => ["--add-dir", d])],
+        args: [...ANTIGRAVITY.modeArgs!(cfg.readOnly ? "plan" : cfg.mode), ...[...new Set((cfg.additionalDirectories ?? []).map((d) => expandPath(d, cfg.cwd)))].flatMap((d) => ["--add-dir", d])],
         env: {},
     }),
     modeArgs: (mode) => (mode === "bypassPermissions" ? ["--dangerously-skip-permissions"] : []),
@@ -819,6 +820,8 @@ const ANTIGRAVITY: AcpAgent = {
     },
     // Its connection lost, it asks again without a word over ACP; its log says so (agy 1.6.4):
     // `I1224 14:09:55.983484     388 machine_generate.go:599] Run: attempt 1 failed (stream reading error: unexpected EOF), retrying in 4s`.
+    // (That log is left out of what the process is said to have written: JsonLinesProcess.stderr.)
+    logToStderr: ["--log-file", "/dev/stderr"],
     stalled: (line) => line.match(/\] Run: attempt \d+ failed \((.+)\), retrying in /)?.[1],
     stepIds: true,
     effortInModel: true,

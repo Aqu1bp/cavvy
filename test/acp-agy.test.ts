@@ -220,10 +220,10 @@ describe("Antigravity 1.5.17 over ACP, recorded", () => {
 
     test("Bypass: its own flag, so it asks nothing; and an ask that comes anyway (before its restart) is let go", async () => {
         const g = acpAgent("antigravity");
-        expect(g.spawn({ cwd: "/w", mode: "bypassPermissions" } as any).args).toEqual(["--log-file", "/dev/stderr", "--dangerously-skip-permissions"]);
-        expect(g.spawn({ cwd: "/w", mode: "default" } as any).args).toEqual(["--log-file", "/dev/stderr"]);
-        expect(g.spawn({ cwd: "/w", mode: "bypassPermissions", readOnly: true } as any).args).toEqual(["--log-file", "/dev/stderr"]);
-        expect(g.spawn({ cwd: "/w", mode: "auto", additionalDirectories: ["/a", "../b", "/a"] } as any).args).toEqual(["--log-file", "/dev/stderr", "--add-dir", "/a", "--add-dir", "/b"]);
+        expect(g.spawn({ cwd: "/w", mode: "bypassPermissions" } as any).args).toEqual(["--dangerously-skip-permissions"]);
+        expect(g.spawn({ cwd: "/w", mode: "default" } as any).args).toEqual([]);
+        expect(g.spawn({ cwd: "/w", mode: "bypassPermissions", readOnly: true } as any).args).toEqual([]);
+        expect(g.spawn({ cwd: "/w", mode: "auto", additionalDirectories: ["/a", "../b", "/a"] } as any).args).toEqual(["--add-dir", "/a", "--add-dir", "/b"]);
         const r = await replay("mode-bypass", { mode: "bypassPermissions" });
         await r.turn("Do these three steps");
         expect(r.asked).toEqual([]);

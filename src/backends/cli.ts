@@ -8,6 +8,7 @@ import { homedir } from "os";
 import type { Subprocess } from "bun";
 import { childEnv } from "../util/env";
 import { redact } from "../util/redact";
+import { SESSION_VAR } from "../util/session-processes";
 import { ProviderError } from "../providers/types";
 import { readAgentConfig } from "../providers/registry";
 import { agentCli, baseCli } from "./defs";
@@ -188,6 +189,18 @@ export const stopTiming = {
 
 /** How long after a write that waited on the pipe its process's exit, if that's why it settled, is reported (JsonLinesProcess.send). */
 const EXIT_SEEN_MS = 100;
+
+/**
+ * A command that can open its stderr by name (/dev/stderr). On Linux Bun hands it a socket, which nothing can open, so
+ * bash puts a pipe there, then becomes the command. Undefined where there's no bash. What passes the pipe on ends with
+ * the command, and isn't marked as something the session left running.
+ */
+export function stderrByName(bin: string, args: string[], platform: string = process.platform): { bin: string; args: string[] } | undefined {
+    if (platform !== "linux") return { bin, args };
+    const bash = Bun.which("bash");
+    // -p: no BASH_ENV of the user's is run.
+    return bash ? { bin: bash, args: ["-pc", `exec "$0" "$@" 2> >(exec env -u ${SESSION_VAR} cat >&2)`, bin, ...args] } : undefined;
+}
 
 /** A long-running CLI speaking JSON lines on stdin/stdout. */
 export class JsonLinesProcess {
