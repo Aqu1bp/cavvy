@@ -1,0 +1,27 @@
+/* Settings → Phone */
+
+.phone-code {
+    display: grid;
+    place-items: center;
+    height: calc(272 * var(--sp));
+}
+
+/* Always dark on white: that's what a camera reads, in every theme. */
+.phone-code svg {
+    display: block;
+    width: calc(232 * var(--sp));
+    height: calc(232 * var(--sp));
+    border-radius: var(--radius-m);
+}
+
+/* The first code waits for the connection; the next ones are there at once, and say nothing. */
+.phone-wait {
+    color: var(--fg-3);
+    animation: phone-wait 0s 0.4s both;
+}
+
+@keyframes phone-wait {
+    from {
+        opacity: 0;
+    }
+}

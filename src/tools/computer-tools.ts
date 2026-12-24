@@ -31,7 +31,7 @@ function computerOf(ctx: ToolContext): ComputerSession {
     // The user's answer is macOS's switch: the card says where it is, and the call goes on once it's on.
     s.askAccess = confirm
         ? async (missing, signal) => {
-              const title = missing === "control" ? "Let Cavvy use apps on this Mac" : "Let Cavvy take pictures of windows";
+              const title = missing === "control" ? "Let Cavvy use apps on your Mac" : "Let Cavvy take pictures of windows";
               const yes = await confirm({ title, facts: [["Turn on", HELPER_NAME]], yes: "Open System Settings", no: "Not now" }, signal);
               return yes === "yes" && (await waitForAccess(missing, signal));
           }

@@ -13,6 +13,8 @@ const ACTIONS: ReadonlySet<SignInAction["action"]> = new Set(["retry", "later", 
 export interface CliSignInsOptions<Client> {
     recipes(): readonly SignInRecipe[];
     host(): SignInHost;
+    /** Whether a window is on another machine than this one. */
+    far?(client: Client): boolean;
     send(client: Client, ev: CliSignIn): void;
     /** Signed in: turns the CLI on here. What it throws is what the window is told. */
     signedIn(provider: string): Promise<void>;
@@ -58,6 +60,7 @@ export class CliSignIns<Client> {
                 host: this.o.host(),
                 // The user pressed Sign in: it starts past its question.
                 asked: true,
+                far: this.o.far?.(client),
                 show: (view) => {
                     entry.view = view;
                     for (const c of entry.clients) this.o.send(c, { provider, view });
@@ -98,7 +101,7 @@ export class CliSignIns<Client> {
             entry.clients.delete(client);
             return this.o.send(client, { provider, end: "later" });
         }
-        entry.flow.act(action);
+        entry.flow.act(action, this.o.far?.(client));
     }
 
     /** A window went: a sign-in nobody is left to see is stopped, and its command with it. */

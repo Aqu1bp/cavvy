@@ -22,7 +22,7 @@ import { changedOutside, commitUnavailable, fetchGitChanges, lastView, readerOpe
 import { editorName, openInEditor } from "../state/actions";
 import { copyText, revealPath } from "../lib/platform";
 import { plural, since } from "../lib/format";
-import { incompleteLine } from "../lib/turn-places";
+import { incompleteLine, unrecorded } from "../lib/turn-places";
 import { dirOf, nameOf } from "../lib/inspector";
 import { Counts, DiffView, type DiffComments } from "./blocks/DiffView";
 import { CommentBox, CommentCard } from "./blocks/DiffComments";
@@ -52,7 +52,7 @@ const key = (f: Row) => f.pathToken ?? f.path;
 const changeOf = (f: Row): GitFileDiff["change"] => f.change ?? f.status;
 
 /** What the file is, beside its name, when there is more to say: "Symbolic link", "Renamed from …". */
-function fileTag(f: Row): string | undefined {
+export function fileTag(f: Row): string | undefined {
     // Its turns' changes drawn apart, each under its turn: why.
     if (f.between) return "Changed between turns";
     if (f.kind === "link") return "Symbolic link";
@@ -65,7 +65,7 @@ function fileTag(f: Row): string | undefined {
 }
 
 /** A view's second line when Cavvy has nothing more particular to say (its base, why it can't be picked): the views the menu lists. */
-const BLURB: Partial<Record<ViewItem["scope"], string>> = {
+export const BLURB: Partial<Record<ViewItem["scope"], string>> = {
     session: "What its turns wrote",
     uncommitted: "The working tree against the last commit",
     branch: "Everything since the branch left its base",
@@ -81,7 +81,7 @@ const KIND: Record<GitFileDiff["change"], string> = {
     renamed: "Renamed",
     typechange: "Type changed",
 };
-const kindOf = (f: Row) => KIND[changeOf(f)] ?? KIND.modified;
+export const kindOf = (f: Row) => KIND[changeOf(f)] ?? KIND.modified;
 
 /** Side by side, or unified, at the panel's width. */
 function SplitToggle() {
@@ -1002,16 +1002,16 @@ function DiffReader(p: { handle: SessionHandle }) {
     };
     const moreLabel = () => (more() ? `${more().toLocaleString()}${git()?.moreAtLeast ? "+" : ""} more not shown` : undefined);
     const branchLabel = () => git()?.head?.branch ?? (git()?.head?.sha ? `HEAD ${git()!.head!.sha!.slice(0, 7)}` : "HEAD");
-    /** Of a turn or the session: nothing listed, and not all of it was recorded. The empty view says so, with no note above it. */
-    const unrecorded = () => !!git()?.incomplete && !files().length && !asked()?.file && ["turn", "last-turn", "session"].includes(shownScope());
+    /** The empty view says so, with no note above it. */
+    const missed = () => unrecorded(git(), shownScope()) && !files().length && !asked()?.file;
     const empty = () => {
         const v = view();
         if (!v) return undefined;
         if (shownScope() === "cavvy") return v.tracked === false ? "Not saved yet" : "No changes yet";
         if (shownScope() === "branch") return `No changes vs ${git()?.base?.ref ?? "its base"}`;
         if (shownScope() === "commit") return git()?.repo === false ? undefined : "No changes in this commit";
-        if (shownScope() === "turn" || shownScope() === "last-turn") return unrecorded() ? "Changes not recorded" : "No changes in this turn";
-        if (shownScope() === "session") return unrecorded() ? "Changes not recorded" : "No changes in this session";
+        if (shownScope() === "turn" || shownScope() === "last-turn") return missed() ? "Changes not recorded" : "No changes in this turn";
+        if (shownScope() === "session") return missed() ? "Changes not recorded" : "No changes in this session";
         return "Nothing to commit";
     };
     // The Branch view's base as last read: another view's answer (a commit's) doesn't carry one, and the menu keeps saying it.
@@ -1249,7 +1249,7 @@ function DiffReader(p: { handle: SessionHandle }) {
                         )}
                     </Show>
                     {/* A problem with the turn's snapshot, in one line; what Git or the snapshot said, on hover. */}
-                    <Show when={shownScope() !== "cavvy" && !unrecorded() && (git()?.incomplete || git()?.notes?.length) ? incompleteLine(git()?.notes) : undefined}>
+                    <Show when={shownScope() !== "cavvy" && !missed() && (git()?.incomplete || git()?.notes?.length) ? incompleteLine(git()?.notes) : undefined}>
                         {(line) => (
                             <div class="note selectable" data-tone="amber" role="status" title={line().detail}>
                                 <span class="note-body">{git()?.incomplete ? line().text : (git()?.notes?.[0] ?? line().text)}</span>
@@ -1294,7 +1294,7 @@ function DiffReader(p: { handle: SessionHandle }) {
                     <Show when={!error()} fallback={<ErrorNote error={error()!} base={base()} onReset={() => setBase(undefined)} />}>
                         <div class="blank selectable">
                             <Show when={view()} fallback={<p class="blank-title">Loading…</p>}>
-                                <p class="blank-title" title={unrecorded() ? git()?.notes?.join("\n") : undefined}>{empty()}</p>
+                                <p class="blank-title" title={missed() ? git()?.notes?.join("\n") : undefined}>{empty()}</p>
                             </Show>
                         </div>
                     </Show>

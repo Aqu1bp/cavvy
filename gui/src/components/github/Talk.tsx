@@ -3,8 +3,9 @@ import { createMemo, createSignal, For, Match, Show, Switch, type JSX } from "so
 import { Bell, CircleCheck, CircleDot, CircleSlash, GitCommitHorizontal, GitMerge, GitPullRequestDraft, MoreHorizontal, Pencil, RefreshCw, Rocket, Tag, Undo2 } from "lucide-solid";
 import type { GhActor, GhComment, GhEvent, GhIssue, GhPull, GhThread } from "@shared/protocol";
 import { plain } from "../../lib/find-text";
+import { EVENT_WORDS, looseThreads, reviewed, timelineRows, type TimelineRow } from "../../lib/github";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
-import { act, doing, sentText, setTyped, typed, type Place } from "../../state/github";
+import { act, issueEntry, pullEntry, sentText, setTyped, settle, typed, type Place } from "../../state/github";
 import { openExternal, copyText } from "../../lib/platform";
 import { plural } from "../../lib/format";
 import { Avatar, Drop, Item, ReviewIcon, REVIEW_WORDS, When, Words, Writer } from "./bits";
@@ -16,11 +17,17 @@ export function Said(p: { place: Place; number: number; issue?: boolean; comment
     const [busy, setBusy] = createSignal(false);
     const c = () => p.comment;
     const o = () => ({ issue: p.issue });
+    /** Whose it was as it was begun: the folder's repository can be another one by the time it's saved. */
+    let repo: string | undefined;
+    const edit = () => {
+        repo = (p.issue ? issueEntry(p.place, p.number) : pullEntry(p.place, p.number)).data?.about.repo;
+        setEditing(c().body);
+    };
     const save = async () => {
         const body = editing()!.trim();
         setBusy(true);
         try {
-            await act(p.place, p.number, p.description ? { do: "edit", body } : { do: "edit-comment", comment: c().id, review: p.review, body }, o());
+            await act(p.place, p.number, p.description ? { do: "edit", body } : { do: "edit-comment", comment: c().id, review: p.review, body }, { ...o(), repo });
             setEditing(undefined);
         } catch {
             // Said already; what was written stays to try again.
@@ -41,7 +48,7 @@ export function Said(p: { place: Place; number: number; issue?: boolean; comment
                     <Drop label="More" class="icon-btn icon-btn-sm gh-said-more" trigger={<MoreHorizontal size={14} />} width={190}>
                         {(close) => (
                             <>
-                                <Show when={canEdit()}><Item icon={<Pencil size={14} />} onPick={() => (close(), setEditing(c().body))}>Edit</Item></Show>
+                                <Show when={canEdit()}><Item icon={<Pencil size={14} />} onPick={() => (close(), edit())}>Edit</Item></Show>
                                 <Show when={c().url}><Item onPick={() => (close(), void openExternal(c().url!))}>Open on GitHub</Item></Show>
                                 <Item onPick={() => (close(), void copyText(c().body))}>Copy text</Item>
                                 <Show when={c().mine && !p.description}><Item danger onPick={() => (close(), setDeleting(true))}>Delete…</Item></Show>
@@ -75,9 +82,9 @@ export function Thread(p: { place: Place; number: number; thread: GhThread; /** 
     const key = () => `reply:${t().id}`;
     const [replying, setReplying] = createSignal(Boolean(typed(p.place, key())));
     const folded = () => t().resolved && !opened();
-    const settle = (resolved: boolean) => {
+    const setResolved = (resolved: boolean) => {
         setOpened(false);
-        doing(act(p.place, p.number, { do: "resolve", thread: t().id, resolved }, { show: (d: GhPull) => { const x = d.threads.find((y) => y.id === t().id); if (x) x.resolved = resolved; } }));
+        settle(p.place, p.number, t().id, resolved);
     };
     const reply = async () => {
         const first = t().comments[0]?.databaseId;
@@ -110,8 +117,8 @@ export function Thread(p: { place: Place; number: number; thread: GhThread; /** 
                 <div class="gh-thread-body"><For each={t().comments}>{(c) => <Said place={p.place} number={p.number} comment={c} review compact />}</For><Show when={t().more}><button class="link-btn gh-thread-more" onClick={() => void openExternal(t().comments[0]!.url!)}>{plural(t().more!, "more comment")} on GitHub</button></Show></div>
                 <Show when={replying()} fallback={
                     <div class="gh-thread-foot">
-                        <button class="gh-reply" onClick={() => setReplying(true)}>Reply…</button>
-                        <Show when={t().canResolve}><button class="btn btn-sm" onClick={() => settle(!t().resolved)}>{t().resolved ? "Reopen" : "Resolve"}</button></Show>
+                        <Show when={t().comments[0]?.databaseId}><button class="gh-reply" onClick={() => setReplying(true)}>Reply…</button></Show>
+                        <Show when={t().canResolve}><button class="btn btn-sm" onClick={() => setResolved(!t().resolved)}>{t().resolved ? "Reopen" : "Resolve"}</button></Show>
                     </div>
                 }>
                     <div class="gh-thread-write"><Writer value={typed(p.place, key())} onInput={(v) => setTyped(p.place, key(), v)} placeholder="Reply" submit="Reply" rows={2} autofocus busy={busy()} onSubmit={() => void reply()} onCancel={() => (setTyped(p.place, key(), ""), setReplying(false))} /></div>
@@ -121,11 +128,7 @@ export function Thread(p: { place: Place; number: number; thread: GhThread; /** 
     );
 }
 
-const WHAT: Record<Extract<GhEvent, { t: "event" }>["what"], string> = {
-    merged: "merged this into", closed: "closed this", reopened: "reopened this", ready: "marked this ready for review", draft: "turned this into a draft", pushed: "force-pushed", renamed: "renamed this to",
-    "auto-merge": "turned on auto-merge", "auto-merge-off": "turned off auto-merge", asked: "asked for a review from",
-};
-function EventIcon(p: { what: keyof typeof WHAT }) {
+function EventIcon(p: { what: keyof typeof EVENT_WORDS }) {
     const s = 13;
     return <Switch fallback={<CircleDot size={s} />}>
         <Match when={p.what === "merged"}><GitMerge size={s} /></Match>
@@ -138,28 +141,13 @@ function EventIcon(p: { what: keyof typeof WHAT }) {
         <Match when={p.what === "reopened"}><Undo2 size={s} /></Match>
     </Switch>;
 }
-type Row = { key: string; kind: "commits"; commits: Extract<GhEvent, { t: "commit" }>[] } | { key: string; kind: "one"; event: Exclude<GhEvent, { t: "commit" }> };
-
 /** From first to last. Commits in a row are one line until opened. */
 export function Timeline(p: { place: Place; of: GhPull | GhIssue; issue?: boolean; onThread?: (t: GhThread) => void }) {
     const threads = () => ("threads" in p.of ? p.of.threads : []);
-    const rows = createMemo<Row[]>(() => {
-        const out: Row[] = [];
-        for (const e of p.of.events) {
-            const last = out.at(-1);
-            if (e.t !== "commit") out.push({ key: e.id, kind: "one", event: e });
-            else if (last?.kind === "commits") last.commits.push(e);
-            else out.push({ key: e.id, kind: "commits", commits: [e] });
-        }
-        return out;
-    });
+    const rows = createMemo(() => timelineRows(p.of.events));
     const keys = createMemo(() => rows().map((r) => r.key), [], { equals: (a, b) => a.length === b.length && a.every((k, i) => k === b[i]) });
     const by = createMemo(() => new Map(rows().map((r) => [r.key, r])));
-    /** Threads whose review isn't among these events (older, or a lone comment's). */
-    const loose = createMemo(() => {
-        const shown = new Set(p.of.events.filter((e) => e.t === "review").map((e) => e.id));
-        return threads().filter((t) => !t.review || !shown.has(t.review));
-    });
+    const loose = createMemo(() => looseThreads(p.of.events, threads()));
     return (
         <div class="gh-timeline">
             <Show when={p.of.earlier}><div class="gh-line"><span class="gh-line-icon"><MoreHorizontal size={13} /></span><span>{plural(p.of.earlier!, "earlier entry", "earlier entries")}. <button class="link-btn" onClick={() => void openExternal(p.of.url)}>See on GitHub</button></span></div></Show>
@@ -167,14 +155,14 @@ export function Timeline(p: { place: Place; of: GhPull | GhIssue; issue?: boolea
                 {(key) => {
                     const r = () => by().get(key)!;
                     return (
-                        <Show when={r()?.kind === "one" && (r() as Extract<Row, { kind: "one" }>).event} fallback={<Show when={r()}><Commits commits={(r() as Extract<Row, { kind: "commits" }>).commits} url={p.of.url} /></Show>}>
+                        <Show when={r()?.kind === "one" && (r() as Extract<TimelineRow, { kind: "one" }>).event} fallback={<Show when={r()}><Commits commits={(r() as Extract<TimelineRow, { kind: "commits" }>).commits} url={p.of.url} /></Show>}>
                             {(e) => (
                                 <Switch>
                                     <Match when={e().t === "comment"}><div class="gh-card"><Said place={p.place} number={p.of.number} issue={p.issue} comment={e() as GhComment & { t: "comment" }} /></div></Match>
                                     <Match when={e().t === "review"}><Review place={p.place} number={p.of.number} event={e() as Extract<GhEvent, { t: "review" }>} threads={threads().filter((t) => t.review === e().id)} onThread={p.onThread} /></Match>
                                     <Match when={e().t === "event"}>{(() => {
                                         const x = () => e() as Extract<GhEvent, { t: "event" }>;
-                                        return <div class="gh-line" data-what={x().what}><span class="gh-line-icon"><EventIcon what={x().what} /></span><span><b>{x().author.login}</b> {WHAT[x().what]} <Show when={x().detail}><b>{x().detail}</b> </Show><span class="gh-dim"><When at={x().at} /></span></span></div>;
+                                        return <div class="gh-line" data-what={x().what}><span class="gh-line-icon"><EventIcon what={x().what} /></span><span><b>{x().author.login}</b> {EVENT_WORDS[x().what]} <Show when={x().detail}><b>{x().detail}</b> </Show><span class="gh-dim"><When at={x().at} /></span></span></div>;
                                     })()}</Match>
                                 </Switch>
                             )}
@@ -191,7 +179,7 @@ function Review(p: { place: Place; number: number; event: Extract<GhEvent, { t: 
     const e = () => p.event;
     return (
         <div class="gh-review" data-state={e().state}>
-            <div class="gh-line"><span class="gh-line-icon"><ReviewIcon state={e().state} size={14} /></span><span><b>{e().author.login}</b> {e().state === "approved" ? "approved" : e().state === "changes" ? "asked for changes" : e().state === "dismissed" ? "reviewed (dismissed)" : "reviewed"} <span class="gh-dim"><When at={e().at} /></span></span></div>
+            <div class="gh-line"><span class="gh-line-icon"><ReviewIcon state={e().state} size={14} /></span><span><b>{e().author.login}</b> {reviewed(e().state)} <span class="gh-dim"><When at={e().at} /></span></span></div>
             <Show when={e().body.trim()}><div class="gh-card"><Said place={p.place} number={p.number} comment={{ id: e().id, author: e().author, body: e().body, at: e().at, url: e().url }} review badge={<Show when={e().state === "approved" || e().state === "changes"}><span class="tag" data-tone={e().state === "approved" ? "green" : "red"}>{REVIEW_WORDS[e().state]}</span></Show>} /></div></Show>
             <For each={p.threads}>{(t) => <div class="gh-card gh-under"><Thread place={p.place} number={p.number} thread={t} onShow={!t.outdated && p.onThread ? () => p.onThread!(t) : undefined} /></div>}</For>
         </div>

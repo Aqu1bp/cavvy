@@ -342,7 +342,7 @@ function Shell(p: { block: ShellBlock }) {
 type Changed = { path: string; status: Diff["status"]; added: number; removed: number; line?: number; pathToken?: string; since?: "changed" | "gone"; /** Moved: its old name. */ from?: string; change?: string };
 
 /** What a finished turn changed, file by file (its edits' diffs, added up), with where the first edit landed. */
-function turnChanges(t: Turn): Changed[] {
+export function turnChanges(t: Turn): Changed[] {
     const files = new Map<string, Changed>();
     for (const b of t.blocks) {
         if (b.t !== "tool" || b.status !== "ok" || !b.diff) continue;
@@ -368,13 +368,19 @@ export function SplitPath(p: { path: string; cwd?: string }) {
     );
 }
 
-const FILES_SHOWN = 6;
+export const FILES_SHOWN = 6;
 
 const recordedTurns = new Map<string, GitView>();
 const RECORDED_KEPT = 400;
 
 /** `branch`: the session's own folder's, for its row when the turn worked in other places too. */
-function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: string; busy: boolean; agents?: AgentRun[]; provider?: string }) {
+type ChangesProps = { turn: Turn; cwd: string; branch?: string; sessionId: string; busy: boolean; agents?: AgentRun[]; provider?: string };
+
+/** Only a place summed up has something to review: one whose summary failed would open its whole branch. */
+export const reviewable = (place: TurnPlace) => Boolean(place.from || place.base);
+
+/** What a finished turn's changes card says, worked out from its snapshot and its edits (the phone shows the same: mobile/core). */
+export function changesOf(p: ChangesProps) {
     const [again, setAgain] = createSignal(0);
     /**
      * It lists work committed on a branch the folder then left: whether the folder has it now is read again as each
@@ -433,14 +439,9 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     // None until the snapshot's answer is in: drawn from the edits first, the card would come and go for an edit and its
     // undo, and change its counts for the rest. A turn with no snapshot (ids start at 1), or an error for answer: the edits.
     const files = (): (Changed & { at?: number })[] => (snapshotDiff() ? ok()!.files : recorded() || !p.turn.snapshotId ? edits() : []);
-    const openFile = (f: Changed & { at?: number }) => void openInEditor(f.path, f.line ?? f.at, { sessionId: p.sessionId, gitToken: f.pathToken });
-    // Of a turn cut off before its end there's no view: what's uncommitted is what there is to see.
-    const reviewChanges = (path?: string, token?: string) => openReview(path, snapshotDiff() ? "turn" : "uncommitted", snapshotDiff() ? p.turn.snapshotId : undefined, token);
     const total = () => files().reduce((a, f) => ({ added: a.added + f.added, removed: a.removed + f.removed }), { added: 0, removed: 0 });
-    const [all, setAll] = createSignal(false);
     // The other worktrees the turn worked in (sub-agents' own, one it entered): with its own folder, the card's places.
     const places = () => (ok()?.places ?? []).filter((w) => w.files !== 0);
-    const setAside = () => ok()?.setAside;
     // Who worked where is read from each one's calls: a turn sent folded hasn't all of them (long commands), nor its
     // sub-agents' steps. Asked for when there's more than its own folder to say it of.
     createEffect(() => {
@@ -450,20 +451,30 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     const shape = () => cardShape(own(), places());
     const rows = createMemo(() => placeRows(own(), places()));
     const who = createMemo(() => workers(places(), { turnId: p.turn.id, agents: p.agents, blocks: p.turn.blocks, home: app.hello?.homeDir, provider: (a) => agentProvider(a, p.provider, p.agents), own: p.provider }));
-    const [allPlaces, setAllPlaces] = createSignal(false);
     const incomplete = () => {
         const r = ok();
         return r && (r.incomplete || r.notes?.length) ? incompleteLine(r.notes, !!r.incomplete) : undefined;
     };
     /** What it changed isn't known, and it ran something that may have: a reply alone has no card. */
     const cut = () => ok() && !snapshotDiff() && p.turn.blocks.some((b) => b.t === "tool" && b.status !== "denied");
-    const one = () => places()[0]!;
     // Where others in this app worked too while the turn ran a command there: some of the files may be theirs.
-    const shared = () => sharedLine(places(), (id) => app.sessions.find((s) => s.id === id)?.title ?? app.archived.find((s) => s.id === id)?.title, snapshotDiff() ? ok()?.others : undefined);
+    const shared = () => sharedLine(places(), (id) => [...app.sessions, ...app.archived].find((s) => s.id === id)?.title, snapshotDiff() ? ok()?.others : undefined);
+    return [ok, editsOnly, snapshotDiff, files, total, places, own, shape, rows, who, incomplete, shared, cut] as const;
+}
+
+function ChangesCard(p: ChangesProps) {
+    const [ok, editsOnly, snapshotDiff, files, total, places, own, shape, rows, who, incomplete, shared, cut] = changesOf(p);
+    const setAside = () => ok()?.setAside;
+    const one = () => places()[0]!;
+    /** The one place's files that aren't listed. */
+    const unlisted = () => (one().files ?? 0) - (one().top?.length ?? 0);
+    const openFile = (f: Changed & { at?: number }) => void openInEditor(f.path, f.line ?? f.at, { sessionId: p.sessionId, gitToken: f.pathToken });
+    // Of a turn cut off before its end there's no view: what's uncommitted is what there is to see.
+    const reviewChanges = (path?: string, token?: string) => openReview(path, snapshotDiff() ? "turn" : "uncommitted", snapshotDiff() ? p.turn.snapshotId : undefined, token);
     // What the turn did in another worktree it was already there for; one it made, its branch.
     const reviewPlace = (place: TurnPlace, path?: string, token?: string) => openWorktreeReview(place.path, path, token, place.from ? p.turn.snapshotId : undefined);
-    // Only a place summed up has something to review: one whose summary failed would open its whole branch.
-    const reviewable = (place: TurnPlace) => Boolean(place.from || place.base);
+    const [all, setAll] = createSignal(false);
+    const [allPlaces, setAllPlaces] = createSignal(false);
     return (
         <Show when={own() || places().length || cut() || setAside()}>
             <div class="chg" data-find-skip>
@@ -561,9 +572,9 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                                     )}
                                 </For>
                             </ul>
-                            <Show when={(one().files ?? 0) > (one().top?.length ?? 0)}>
+                            <Show when={unlisted() > 0}>
                                 <button class="chg-more" onClick={() => reviewPlace(one())}>
-                                    {plural((one().files ?? 0) - (one().top?.length ?? 0), "more file")}
+                                    {plural(unlisted(), "more file")}
                                 </button>
                             </Show>
                         </Show>
@@ -651,7 +662,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     );
 }
 
-const END_TEXT: Partial<Record<Turn["status"], string>> = {
+export const END_TEXT: Partial<Record<Turn["status"], string>> = {
     aborted: "Stopped",
     error: "Stopped with an error",
     denied: "Stopped after a declined tool call",
@@ -669,7 +680,7 @@ const LEFT_RUNNING = "Still running in the background";
  * How a stopped turn's line reads. A command it started can outlast it (Codex leaves one running; any CLI's
  * background command does): then the line says so.
  */
-function stoppedText(turn: Turn, state: SessionState): string {
+export function stoppedText(turn: Turn, state: SessionState): string {
     const calls = new Set(turn.blocks.flatMap((b) => (b.t === "tool" ? [b.id] : [])));
     const left = (state.backgroundTasks ?? []).filter((t) => t.kind === "shell" && t.toolUseId !== undefined && calls.has(t.toolUseId));
     if (left.some((t) => t.status === "running")) return "Stopped. A command it started is still running.";

@@ -18,7 +18,7 @@ import { now } from "../lib/clock";
 import { pickerSlot } from "../lib/picker-slot";
 import "../styles/model-picker.css";
 
-function fuzzy(q: string, s: string): boolean {
+export function fuzzy(q: string, s: string): boolean {
     q = q.toLowerCase();
     s = s.toLowerCase();
     if (s.includes(q)) return true;

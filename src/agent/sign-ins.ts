@@ -223,8 +223,8 @@ export class SessionSignIns {
     }
 
     /** The user's step in a card. Throws what the card should say when it can't be taken. */
-    act(id: string, a: SignInAction) {
-        this.active.get(id)?.flow.act(a);
+    act(id: string, a: SignInAction, far = false) {
+        this.active.get(id)?.flow.act(a, far);
     }
 
     /** What "Open in terminal" types for a card that shows a command, or undefined. */
@@ -241,13 +241,13 @@ export class SessionSignIns {
         return this.active.get(id)?.kept ?? false;
     }
 
-    /** The user came back to one they'd put off: its card again. */
-    reopen(laterId: string): boolean {
+    /** The user came back to one they'd put off: its card again. `far`: from another machine than this one. */
+    reopen(laterId: string, far = false): boolean {
         const l = this.later.get(laterId);
         if (!l || this.disposed) return false;
         // One card for it at a time.
         if (this.cardFor(l)) return true;
-        const a = this.start(l.on, l.wants, l.machine, true);
+        const a = this.start(l.on, l.wants, l.machine, true, far);
         a.later = laterId;
         a.kept = true;
         void a.run.then((o) => {
@@ -315,7 +315,7 @@ export class SessionSignIns {
         return [...this.active.values()].find((a) => a.key === key) ?? this.start(on, wants, machine);
     }
 
-    private start(on: string, wants: SignInWant[], machine: SignInMachine, asked = false): Active {
+    private start(on: string, wants: SignInWant[], machine: SignInMachine, asked = false, far = false): Active {
         const id = this.o.newId();
         const stop = new AbortController();
         const entry: Active = { stop, kept: false, key: this.key(on, wants), on, targets: wants.map((w) => w.target), holders: 0, shown: false, onShown: [], flow: undefined as unknown as SignInFlow, run: undefined as unknown as Promise<SignInOutcome> };
@@ -326,6 +326,7 @@ export class SessionSignIns {
             pollMs: this.o.pollMs,
             windowForwards: this.o.windowForwards?.(),
             asked,
+            far,
             show: (view) => {
                 entry.shown = true;
                 this.o.cards.show(id, machine.name ? { ...view, machine: machine.name } : view, entry.kept);

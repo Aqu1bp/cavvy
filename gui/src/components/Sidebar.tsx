@@ -47,16 +47,16 @@ export function Monogram(p: { name: string; cwd?: string; label?: string; size?:
 }
 
 /** main or master: most sessions are on it, so the row doesn't say it. */
-const usualBranch = (branch: string | undefined) => branch === "main" || branch === "master";
+export const usualBranch = (branch: string | undefined) => branch === "main" || branch === "master";
 
-function branchOf(s: SessionSummary): string | undefined {
+export function branchOf(s: SessionSummary): string | undefined {
     if (s.id === app.activeId) return handleFor(s.id)?.view.state.branch;
     // The projects are the window's machine's: a folder at the same path on another isn't one of them.
     return handleFor(s.id)?.view.state.branch ?? (s.machine === machine ? app.projects.find((p) => p.path === s.cwd)?.branch : undefined);
 }
 
 /** The model it last used: the open session's own, else the one it was saved with. */
-function modelOf(s: SessionSummary): string | undefined {
+export function modelOf(s: SessionSummary): string | undefined {
     return handleFor(s.id)?.view.state.model?.ref ?? s.model;
 }
 
@@ -164,8 +164,8 @@ function useRowMenu(more: () => HTMLElement | undefined) {
 }
 
 /** A row's session was at work when its machine was last heard from, and can't be heard now (awayOf). */
-const away = (s: SessionSummary) => awayOf(s, app.conn === "open", s.machine === machine);
-const AWAY_WORDS = { reconnecting: "Reconnecting", offline: "Offline" } as const;
+export const away = (s: SessionSummary) => awayOf(s, app.conn === "open", s.machine === machine);
+export const AWAY_WORDS = { reconnecting: "Reconnecting", offline: "Offline" } as const;
 
 /** What a screen reader hears for a row: its title, then how it's doing, and whether it's selected. */
 function rowLabel(s: SessionSummary, unread: boolean, picked = false): string {
@@ -175,7 +175,7 @@ function rowLabel(s: SessionSummary, unread: boolean, picked = false): string {
 }
 
 /** How a row's session is doing, as the design's status glyph says it. */
-function rowStatus(s: SessionSummary, unread?: boolean): "away" | "working" | "needs" | "failed" | "stopped" | "done" | "idle" {
+export function rowStatus(s: SessionSummary, unread?: boolean): "away" | "working" | "needs" | "failed" | "stopped" | "done" | "idle" {
     if (away(s)) return "away";
     if (s.making || s.status === "running") return "working";
     if (s.status === "waiting") return "needs";

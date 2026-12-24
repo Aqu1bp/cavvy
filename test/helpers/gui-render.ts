@@ -30,7 +30,7 @@ export function component(source: string, name: string, dependencies: Record<str
     })!.code!;
     const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled)
         .replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;")
-        .replace(/export function /g, "function ");
+        .replace(/^export (?=function|const|async )/gm, "");
     const scope = { ...solid, renderer: { ...solid, ...renderer }, ...dependencies };
     return new Function(...Object.keys(scope), `${js}; return ${name};`)(...Object.values(scope));
 }

@@ -3,7 +3,7 @@ import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, t
 import { ArrowRight, ExternalLink, GitPullRequestDraft, Link, MoreHorizontal, Pencil, Play } from "lucide-solid";
 import type { GhIssue, GhIssueRow, GhPull, GhPullRow, GhThread } from "@shared/protocol";
 import { copyText, openExternal } from "../../lib/platform";
-import type { Job } from "../../lib/github";
+import { readIn, type Job } from "../../lib/github";
 import { plural } from "../../lib/format";
 import { github, openGithub, setSettingsTab } from "../../state/ui";
 import { act, doing, filesEntry, issueEntry, pullEntry, rowOf, startIssue, workOn, type Entry, type Place } from "../../state/github";
@@ -24,14 +24,17 @@ function useLive(entry: () => Entry<any>, soon: () => number | undefined) {
     // Read a moment ago, as the pointer came to it: that's it.
     createEffect(on(entry, (e) => { if (Date.now() - e.at > 5000) void e.load(); }));
     let timer: ReturnType<typeof setTimeout> | undefined;
+    /** Its time came while the window was hidden. */
+    let due = false;
     createEffect(() => {
         const e = entry();
         void e.at;
+        due = false;
         const wait = e.loading ? undefined : soon();
         clearTimeout(timer);
-        if (wait !== undefined) timer = setTimeout(() => { if (!document.hidden) void e.load(); }, wait);
+        if (wait !== undefined) timer = setTimeout(() => { if (document.hidden) due = true; else void e.load(); }, wait);
     });
-    const back = () => { if (!document.hidden && Date.now() - entry().at > 15_000) void entry().load(); };
+    const back = () => { if (!document.hidden && (due || Date.now() - entry().at > 15_000)) void entry().load(); };
     onMount(() => {
         window.addEventListener("focus", back);
         document.addEventListener("visibilitychange", back);
@@ -60,7 +63,7 @@ export function Pull(p: { place: Place; number: number }) {
         if (!d) return undefined;
         if (d.merge.status === "checking") return tries < 6 ? 1500 * 2 ** tries++ : undefined;
         tries = 0;
-        return d.checks?.pending || d.merge.status === "queued" || (d.merge.auto && d.state === "open") ? 20_000 : undefined;
+        return readIn(d, Date.now());
     });
     // A session's branch can be pushed to another repository than the project's: the same number there is another pull request.
     createEffect(() => {
@@ -187,15 +190,17 @@ function More(p: { place: Place; of: GhPull | GhIssue; onEdit: () => void }) {
     );
 }
 function EditDialog(p: { place: Place; of: GhPull | GhIssue; base?: string; issue?: boolean; onClose: () => void }) {
-    const [title, setTitle] = createSignal(p.of.title);
-    const [base, setBase] = createSignal(p.base ?? "");
+    // As it was when this opened: only what's changed here is sent, whatever it became meanwhile.
+    const was = { title: p.of.title, base: p.base, repo: p.of.about.repo };
+    const [title, setTitle] = createSignal(was.title);
+    const [base, setBase] = createSignal(was.base ?? "");
     const [busy, setBusy] = createSignal(false);
-    const changed = () => title().trim() && (title().trim() !== p.of.title || (p.base !== undefined && base().trim() && base().trim() !== p.base));
+    const changed = () => title().trim() && (title().trim() !== was.title || (was.base !== undefined && base().trim() && base().trim() !== was.base));
     const save = async () => {
         setBusy(true);
         const t = title().trim();
         const b = base().trim();
-        await act(p.place, p.of.number, { do: "edit", ...(t !== p.of.title ? { title: t } : {}), ...(p.base !== undefined && b && b !== p.base ? { base: b } : {}) }, { issue: p.issue }).then(p.onClose, () => undefined);
+        await act(p.place, p.of.number, { do: "edit", ...(t !== was.title ? { title: t } : {}), ...(was.base !== undefined && b && b !== was.base ? { base: b } : {}) }, { issue: p.issue, repo: was.repo }).then(p.onClose, () => undefined);
         setBusy(false);
     };
     return (
