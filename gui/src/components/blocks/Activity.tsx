@@ -126,6 +126,7 @@ export function ToolIcon(p: { name: string; size?: number; agent?: boolean }) {
             <Match when={p.name === "Edit" || p.name === "MultiEdit" || p.name === "NotebookEdit"}><FilePen size={s()} /></Match>
             <Match when={p.name === "Write"}><FilePlus2 size={s()} /></Match>
             <Match when={p.name === "Bash" || p.name === "BashOutput" || p.name === "KillShell"}><SquareTerminal size={s()} /></Match>
+            <Match when={p.name === "Sleep"}><Clock size={s()} /></Match>
             <Match when={p.name === "Monitor"}><Radar size={s()} /></Match>
             <Match when={p.name === "WebFetch" || p.name === "WebSearch"}><Globe size={s()} /></Match>
             <Match when={p.name === "Task"}><Bot size={s()} /></Match>

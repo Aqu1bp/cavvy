@@ -10,7 +10,7 @@ import { forkAnchor } from "../../../gui/src/lib/fork";
 import { pickOption } from "../../../gui/src/lib/question-pick";
 import { restoreWaits } from "../../../gui/src/lib/queue";
 import { archive, archiveSessions, chooseProject, clearBackground, continueCliSession, deleteSession, deleteSessions, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond, setAccount, setEffort, setFastMode, setMode, setModel, settle, settleSessions, stopAgent, stopBackground, undoRestore } from "../../../gui/src/state/actions";
-import { activate, app, awayMachine, connOn, homeHere, machineOf, machineReady, dismissToast, fillGap, handleFor, homeKey, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, reportError, rpc, runToastChoice, setApp, setHomeDirect, toast } from "../../../gui/src/state/app";
+import { activate, app, awayMachine, connOn, homeHere, machineOf, machineReady, dismissToast, fillGap, handleFor, homeKey, homeSettings, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, reportError, rpc, runToastChoice, setApp, setHomeDirect, toast } from "../../../gui/src/state/app";
 import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../gui/src/state/images";
 import { setPrefs } from "../../../gui/src/state/prefs";
 import { comparePicks, inspectorPane, rewindTarget, setComparePicks, setInspectorPane, setReview, setRewindOpen } from "../../../gui/src/state/ui";
@@ -237,7 +237,11 @@ act({
     model: (p) => setModel(p.ref, p.id),
     account: (p) => setAccount(p.provider, p.account, p.id),
     mode: (p) => setMode(p.mode as PermissionModeId, p.id),
-    effort: (p) => setEffort(p.effort as EffortLevel, p.id),
+    effort: (p) => {
+        const was = p.id ? handleFor(p.id)?.view.state.effort : homeSettings().effort;
+        if (p.effort === "persistent" && was !== "persistent") setPrefs("effortBefore", p.id ?? "new", was);
+        return setEffort(p.effort as EffortLevel, p.id);
+    },
     fast: (p) => setFastMode(p.on, p.id),
     favorite: (p) => setPrefs("favoriteModels", (l) => (l.includes(p.ref) ? l.filter((r) => r !== p.ref) : [...l, p.ref])),
     compare: (p) => setComparePicks(p.refs ?? undefined),

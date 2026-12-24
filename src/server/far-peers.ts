@@ -10,7 +10,7 @@ import { homedir } from "os";
 import { findMatch, parseRule } from "../permissions/rules";
 import { MCP_SERVER_NAME } from "../config/name";
 import { checkMessage, PeerError, PeerUnsure, type Delivery, type FarPeers, type FarStart, type PeerSummary, type ReadChoice, type StartChoice } from "../agent/peers";
-import { EFFORT_LEVELS, type Effort } from "../config/settings";
+import { EFFORTS, type Effort } from "../config/settings";
 import type { PermissionMode } from "../permissions/modes";
 
 /** What the user's own computer is called on its servers. */
@@ -85,7 +85,7 @@ function startedOn(on: string, v: unknown): Started {
     const row = rowFrom(v, on);
     // The session and where it is: one without a folder isn't one it started.
     if (!row?.cwd.trim()) throw new PeerUnsure(`${on} didn't say which session it started. It may have started one all the same: ${LOOK_FIRST}`);
-    const effort = EFFORT_LEVELS.find((e) => e === (v as { effort?: unknown }).effort);
+    const effort = EFFORTS.find((e) => e === (v as { effort?: unknown }).effort);
     return { ...row, ...(effort ? { effort } : {}) };
 }
 

@@ -2,13 +2,14 @@
 // along them (lib/effort.ts), and the EffortSlider control itself
 // (fixtures/gui-effort-bars.ts, real Solid reactivity in an in-memory DOM).
 import { expect, test } from "bun:test";
-import { EFFORTS, effortAt, effortBeside, effortKey, effortLevels, effortOf, takesEffort } from "../gui/src/lib/effort";
+import { EFFORTS, effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, effortStep, effortSteps, takesEffort } from "../gui/src/lib/effort";
+import { savedEffort } from "../gui/src/lib/saved-effort";
 
 const key = (k: string, mods: Partial<Record<"metaKey" | "ctrlKey" | "altKey", boolean>> = {}) => ({ key: k, metaKey: false, ctrlKey: false, altKey: false, ...mods });
 
 test("a model's levels: the ones it names, in order; none named means all five", () => {
     expect(effortLevels(undefined).map((e) => e.id)).toEqual(["low", "medium", "high", "xhigh", "max"]);
-    expect(effortLevels({ effortLevels: [] }).map((e) => e.id)).toEqual(EFFORTS.map((e) => e.id));
+    expect(effortLevels({ effortLevels: [] }).map((e) => e.id)).toEqual(["low", "medium", "high", "xhigh", "max"]);
     expect(effortLevels({ effortLevels: ["max", "low", "high"] }).map((e) => e.id)).toEqual(["low", "high", "max"]);
     expect(takesEffort(undefined)).toBe(false);
     expect(takesEffort({ supportsReasoning: false })).toBe(false);
@@ -17,6 +18,16 @@ test("a model's levels: the ones it names, in order; none named means all five",
     // The glyph fills by the level's place among all five, whatever the model takes.
     expect(effortOf("xhigh")?.lv).toBe(4);
     expect(effortOf(undefined)).toBeUndefined();
+});
+
+test("persistent: only on a model that lists it; elsewhere it's that model's default", () => {
+    const astra = { effortLevels: ["low", "max", "ultra", "persistent"] as never };
+    expect(effortLevels(astra).map((e) => e.id)).toEqual(["low", "max", "persistent"]);
+    expect(effortOn(astra, "persistent")).toBe("persistent");
+    for (const m of [undefined, {}, { effortLevels: [] }, { effortLevels: ["low", "max"] as never }]) expect(effortOn(m, "persistent")).toBeUndefined();
+    // A step is left as it was.
+    expect(effortOn({ effortLevels: ["low"] }, "max")).toBe("max");
+    expect(EFFORTS.at(-1)?.id).toBe("persistent");
 });
 
 test("keys: arrows step and stop at the ends, Home/End jump, 1-n pick, anything else is left alone", () => {
@@ -62,6 +73,36 @@ test("the pointer: the nearest stop, clamped to the track", () => {
     expect(effortAt(90, 0, 100, 1)).toBe(0);
 });
 
+test("persistent isn't a step, and turning it off goes back to the one before", () => {
+    const astra = { effortLevels: ["low", "medium", "max", "persistent"], defaultEffort: "low" } as any;
+    expect(effortSteps(astra).map((e) => e.id)).toEqual(["low", "medium", "max"]);
+    expect(effortStep(astra, "max", "low")).toBe("max");
+    expect(effortStep(astra, undefined, "low")).toBeUndefined();
+    expect(effortStep(astra, "persistent", "max")).toBe("max");
+    // Not known, or not one of this model's: its own default, else medium, else its first.
+    expect(effortStep(astra, "persistent", undefined)).toBe("low");
+    expect(effortStep(astra, "persistent", "high")).toBe("low");
+    expect(effortStep({ ...astra, defaultEffort: undefined }, "persistent", undefined)).toBe("medium");
+    expect(effortStep({ effortLevels: ["high", "persistent"] }, "persistent", undefined)).toBe("high");
+});
+
+test("Settings offers persistent, and says it's set, where the default model has it", () => {
+    const models = [{ provider: "codex", models: [{ ref: "codex:astra", effortLevels: ["low", "persistent"] }, { ref: "codex:sol", effortLevels: ["low"] }] }, { provider: "api", models: [] }] as any;
+    const saved = (m: any, s: any) => { const e = savedEffort(m, s); return [e.persistent, e.value]; };
+    expect(saved(models, { model: "codex:astra", effort: "persistent" })).toEqual([true, "persistent"]);
+    expect(saved(models, { model: "codex:sol", effort: "persistent" })).toEqual([false, undefined]);
+    expect(saved(models, { model: "codex:sol", effort: "max" })).toEqual([false, "max"]);
+    // Automatic is the model it picks; a set one that isn't listed isn't that.
+    expect(saved(models, { autoModel: "codex:astra", effort: "low" })).toEqual([true, "low"]);
+    expect(saved(models, { model: "codex:default", autoModel: "codex:astra", effort: "persistent" })).toEqual([false, undefined]);
+    // Its provider gone: the automatic one, which a new session starts on.
+    expect(saved(models, { model: "gone:x", autoModel: "codex:astra", effort: "persistent" })).toEqual([true, "persistent"]);
+    // Only its models couldn't be listed: still that one's.
+    expect(saved(models, { model: "api:x", autoModel: "codex:astra", effort: "low" })).toEqual([false, "low"]);
+    // Not listed yet: as it's set.
+    expect(saved([], { model: "codex:sol", effort: "persistent" })).toEqual([true, "persistent"]);
+});
+
 test("the effort word beside the model's name, unless the name says it already", () => {
     expect(effortBeside("Opus 5.5", "high")).toBe("high");
     expect(effortBeside("Opus 5.5", undefined)).toBe("default");
@@ -83,6 +124,7 @@ const fixture = (name: string) =>
         expect(output).toContain(" 1 pass");
     });
 
-fixture("EffortSlider: the knob at the value, a dot per level, hover grows the one a click would pick, applies on click, drag and keys");
+fixture("EffortSlider: the knob at the value, a dot per level, hover grows the one a click would pick, applies on click and drag");
+fixture("EffortSlider: persistent is an ∞ past the levels; pressing it again goes back, dragging off it doesn't");
 fixture("EffortSlider: a secondary or middle press changes nothing and starts no drag");
 fixture("the model picker's effort: a change the server refuses goes back to the level in force, and picking it again sends again (in a session and on Home)");

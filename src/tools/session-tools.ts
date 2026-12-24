@@ -6,7 +6,7 @@
 
 import type { ServerTool, ServerToolResult } from "../mcp/server";
 import { checkMessage, deliveryText, farId, farListText, listText, PEER_LIMITS, PeerError, readText, type Delivery, type ReadChoice, type SessionPeers, type StartChoice } from "../agent/peers";
-import { EFFORT_LEVELS } from "../config/settings";
+import { EFFORTS } from "../config/settings";
 import { redactedLine } from "../util/redact";
 import type { Tool, ToolContext, ToolResult } from "./types";
 
@@ -52,7 +52,7 @@ const START_SCHEMA = {
         prompt: { type: "string", description: "Its first message: the task, self-contained (it hasn't seen this conversation)." },
         title: { type: "string", description: "A short title for the session list (a few words). Default: the prompt's start." },
         model: { type: "string", description: "provider:model to run on, e.g. as ListSessions shows sessions'. Default: this session's model." },
-        effort: { type: "string", enum: EFFORT_LEVELS, description: "Reasoning effort, one the model takes. Default: this session's, where the model takes it." },
+        effort: { type: "string", enum: EFFORTS, description: "Reasoning effort, one the model takes. Default: this session's, where the model takes it." },
         machine: { type: "string", description: "Another of the user's machines to start it on, as ListSessions (all: true) names them before the / of an id: mac, or a server's name. Leave out for this machine." },
         folder: { type: "string", description: "With machine: the folder on that machine to start in (an absolute path, or one from ~)." },
         here: { type: "boolean", description: "true: in this session's folder itself, sharing its files. Default false: a worktree of its own." },

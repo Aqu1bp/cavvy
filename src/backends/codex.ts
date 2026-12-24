@@ -19,6 +19,8 @@ import { ONE_OFF_TIMEOUT_MS, oneOffAnswer, oneOffPrompt, oneOffRefusal } from ".
 import { ProviderError } from "../providers/types";
 import type { ProviderDef } from "../providers/registry";
 import type { AnsweredQuestion, PlanLimits } from "../server/protocol";
+import { effortFor } from "../config/settings";
+import { turnDuration } from "../server/duration";
 import { cliNotice } from "./notice-data";
 import { codexReachedType, creditsNote, limitAccountLabel, limitNotice, limitStopOf, limitStopReport, mergeLimits, parseCodexRateLimits, resetSentence } from "./limits";
 import { MODE_INFO, STRICTNESS, type PermissionMode } from "../permissions/modes";
@@ -500,6 +502,7 @@ export class CodexBackend implements AgentBackendClient {
             shown.sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)));
             return shown.map((m) =>
                 backendModel(this.def.id, m.model, typeof m.displayName === "string" ? m.displayName : undefined, {
+                    defaultEffort: typeof m.defaultReasoningEffort === "string" ? m.defaultReasoningEffort : undefined,
                     effortLevels: Array.isArray(m.supportedReasoningEfforts) ? m.supportedReasoningEfforts.map((e: any) => e?.reasoningEffort).filter((e: unknown) => typeof e === "string") : undefined,
                     supportsFastMode: codexFastTier(m) !== undefined,
                     fastModeTier: codexFastTier(m),
@@ -752,6 +755,16 @@ export class CodexTurn {
     protected threadModels = new Map<string, string>();
     /** Each thread's reasoning effort as Codex last reported it or was told it. */
     protected threadEfforts = new Map<string, string>();
+
+    /**
+     * The effort to ask for. A turn that names none keeps the thread's last one (0.177 to 0.180), so a thread left at
+     * persistent is told the model's own: persistent turned off, or a model without it, doesn't run on at it.
+     */
+    protected effortOf(t: BackendTurn): string | undefined {
+        const effort = effortFor(t.model, t.effort);
+        if (effort && (!t.model.effortLevels || t.model.effortLevels.includes(effort))) return effort;
+        return this.threadEfforts.get(this.threadId ?? "") === "persistent" ? (t.model.defaultEffort ?? "medium") : undefined;
+    }
     /** Threads in Codex's own plan mode. It stays with the thread, after a resume too, until a turn/start says otherwise. */
     protected planThreads = new Set<string>();
     /** Plans presented, by the turn they came in (the last few). */
@@ -1191,7 +1204,7 @@ export class CodexTurn {
                     // The policy for the mode as it is now: it may have changed since the last turn.
                     const mode = this.cliSession.mode();
                     const policy = codexPolicy(mode, t.additionalDirectories, Boolean(t.readOnly), this.hooked("PreToolUse") && !this.nativeHooks);
-                    const effort = t.effort && (!t.model.effortLevels || t.model.effortLevels.includes(t.effort)) ? t.effort : undefined;
+                    const effort = this.effortOf(t);
                     const planning = this.planning(t, mode, model, effort, activate);
                     const note = planning.own ? undefined : modeNote(mode);
                     const asked = skills ? codexInput(text, request, skills, t.skills, after) : { text: pastedPrompt(text, request, t.skills ?? [], after), items: [] };
@@ -2098,6 +2111,12 @@ export class CodexTurn {
                 // Its query usually comes only when it's done (item/completed).
                 const query = webQuery(item);
                 open = { name: "WebSearch", input: { query }, title: `WebSearch(${query})`, started: Date.now() };
+                break;
+            }
+            case "sleep": {
+                // It rests between checks (a persistent turn's), for as long as this unless something wakes it.
+                const ms = Number(item.durationMs) || 0;
+                open = { name: "Sleep", input: { duration_ms: ms }, title: `Wait(${turnDuration(ms)})`, started: Date.now() };
                 break;
             }
             case "collabAgentToolCall": {

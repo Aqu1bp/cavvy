@@ -15,7 +15,7 @@
 // actions, with the agent named in the prompt. They can't delegate further,
 // and only one that can change files runs at a time.
 
-import { EFFORT_LEVELS, type Effort } from "../config/settings";
+import { EFFORT_LEVELS, effortFor, type Effort } from "../config/settings";
 import type { ModelInfo } from "../providers/types";
 import { modelRef, parseModelRef } from "../providers/types";
 import { getProvider, type ProviderDef } from "../providers/registry";
@@ -139,7 +139,7 @@ export async function catalog(cwd: string, o: CatalogOptions = {}): Promise<stri
 
 /** An unsupported inherited effort uses the child's model default. */
 export function inheritedEffort(model: ModelInfo, effort?: Effort): Effort | undefined {
-    return effort && (!model.effortLevels || model.effortLevels.includes(effort)) ? effort : undefined;
+    return effort && effortFor(model, effort) && (!model.effortLevels || model.effortLevels.includes(effort)) ? effort : undefined;
 }
 
 export interface ChildRequest {
@@ -598,7 +598,7 @@ export function orchestratorTools(h: OrchestratorHost): ServerTool[] {
                 if (n && nativeModel(h.caller(), ref)) return { text: `${model} is one of your own ${n.models}: use ${n.own} for it. delegate is for other providers' models.`, isError: true };
                 const checked = await h.checkModel(model);
                 if (typeof checked === "string") return { text: checked, isError: true };
-                const levels = checked.effortLevels ?? EFFORT_LEVELS;
+                const levels: Effort[] = checked.effortLevels ?? EFFORT_LEVELS;
                 if (args.effort !== undefined && (typeof args.effort !== "string" || !levels.includes(args.effort as Effort))) return { text: `Unsupported effort "${String(args.effort)}" for ${model}. Valid levels: ${levels.join(", ") || "none"}.`, isError: true };
                 // Asked for, else the agent type's (where the model has it), else the session's.
                 const effort = (args.effort as Effort | undefined) ?? (def.effort && levels.includes(def.effort) ? def.effort : checked.effort);

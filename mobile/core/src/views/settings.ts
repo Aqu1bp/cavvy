@@ -4,7 +4,8 @@
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { MODE_LABELS, type ComputerAccessState, type EditorInfo, type GuiSettings, type HelloResult, type ProviderModels, type TrashedSessionSummary } from "@shared/protocol";
 import { modelName, refLabel } from "../../../../gui/src/components/ModelPicker";
-import { effortLevels } from "../../../../gui/src/lib/effort";
+import { EFFORTS } from "../../../../gui/src/lib/effort";
+import { savedEffort } from "../../../../gui/src/lib/saved-effort";
 import { ago } from "../../../../gui/src/lib/format";
 import { connOn, linkFor, machineReady, reportError, restoredFrom, rpc } from "../../../../gui/src/state/app";
 import { prefs, setPrefs } from "../../../../gui/src/state/prefs";
@@ -121,10 +122,15 @@ page<{ key: string }>("defaults", ({ key }) => {
     const s = settingsOf(key);
     const models = asked<ProviderModels[]>(async () => (await linkFor(key)).call("models.list", {}));
     const providers = asked(async () => (await linkFor(key)).call("providers.list", {}));
-    act({ "defaults.set": (p) => s.update({ [p.name]: p.name === "effort" && !p.value ? "" : p.value } as GuiSettings) });
+    act({ "defaults.set": (p) => {
+        const was = s.get()?.effort;
+        if (p.value === "persistent" && was !== "persistent") setPrefs("effortBefore", "new", was);
+        return s.update({ [p.name]: p.name === "effort" && !p.value ? "" : p.value } as GuiSettings);
+    } });
     return () => {
         const v = s.get();
         const all = models.get() ?? [];
+        const effort = savedEffort(all, v ?? {});
         const api = all.filter((g) => providers.get()?.find((x) => x.id === g.provider.split("@")[0])?.kind !== "agent");
         return {
             title: "New sessions", sub: nameOn(key), loading: !v && !s.error(), error: s.error(),
@@ -132,7 +138,7 @@ page<{ key: string }>("defaults", ({ key }) => {
                 {
                     rows: [
                         { k: "pick", id: "model", label: "Model", value: v.model ?? "", options: modelOptions(all, v.model, "Automatic"), do: ["defaults.set", { name: "model" }] },
-                        { k: "pick", id: "effort", label: "Reasoning effort", value: v.effort ?? "", options: [{ id: "", label: "Provider's default" }, ...effortLevels(undefined).map((e) => ({ id: e.id as string, label: e.label }))], do: ["defaults.set", { name: "effort" }] },
+                        { k: "pick", id: "effort", label: "Reasoning effort", value: effort.value ?? "", options: [{ id: "", label: "Provider's default" }, ...EFFORTS.filter((e) => e.id !== "persistent" || effort.persistent).map((e) => ({ id: e.id as string, label: e.label }))], do: ["defaults.set", { name: "effort" }] },
                         { k: "pick", id: "mode", label: "Permission mode", value: v.defaultMode ?? "default", options: MODES.filter((m) => m !== "bypassPermissions" || v.allowBypass).map((m) => ({ id: m, label: MODE_LABELS[m].label })), do: ["defaults.set", { name: "defaultMode" }] },
                     ],
                 },

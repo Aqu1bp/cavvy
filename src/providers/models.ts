@@ -23,7 +23,7 @@ import { createBackend } from "../backends/index";
 import { agentCli, baseCli } from "../backends/defs";
 import { backendModel, isAgentBackend } from "../backends/types";
 import { acpModelTraits } from "../backends/acp/agents";
-import { readJson, writeJson } from "../config/settings";
+import { readJson, writeJson, type EffortDepth } from "../config/settings";
 import { ensureDir, paths } from "../config/paths";
 import { dirname } from "path";
 import { account, defaultAccount } from "./accounts";
@@ -152,7 +152,7 @@ function readCache(): CacheFile {
         if (getProvider(provider)?.kind !== "anthropic") continue;
         for (const model of entry.models) {
             const t = anthropicTraits(model.id);
-            model.nativeEffortLevels ??= model.effortLevels ?? t.effort;
+            model.nativeEffortLevels ??= (model.effortLevels as EffortDepth[] | undefined) ?? t.effort;
             // Before budget support was explicit, unknown ids were marked true.
             // Never promote that guess into a thinking control, even if a newer
             // table now recognizes the id as adaptive.
