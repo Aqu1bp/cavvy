@@ -34,7 +34,9 @@
 //   [[slow]]          starts a command and waits for session/cancel: answers cancelled
 //   [[stall]]         as OpenCode on a model that refuses: says "Before", logs its title's and its reply's stream
 //                     errors (to stderr, with --print-logs) and says nothing more until session/cancel.
-//                     [[stall:resume]]: then, a moment later, goes on: " after" and ends end_turn
+//                     [[stall:resume]]: then, a moment later, gives the whole reply again, as the same message
+//                     ("Before after"), and ends end_turn. [[stall:write]]: the same, its connection lost while it
+//                     writes a file's content: that call never runs, and is said to have failed at the end
 //   [[crash]]         starts a command, says something, then writes "fatal: boom" to stderr and exits 3
 //   [[auth]]          answers -32000 Authentication required. [[disabled]]: -32603 Model access is disabled
 //   [[late]]          ends, then sends a message chunk after its answer
@@ -286,7 +288,18 @@ async function prompt(id: number, p: any) {
             if (await untilCancel(10_000)) return end("cancelled");
             break;
         case "stall": {
+            const call = (id: string, o: object) => update(sid, { sessionUpdate: "tool_call_update", toolCallId: id, kind: "edit", title: "write", locations: [], rawInput: {}, ...o });
+            const pending = (id: string) => update(sid, { sessionUpdate: "tool_call", toolCallId: id, kind: "edit", title: "write", status: "pending", locations: [], rawInput: {} });
+            if (arg === "write") {
+                // A step before it, finished: its words and its command stay.
+                update(sid, { sessionUpdate: "agent_message_chunk", messageId: "m0", content: { type: "text", text: "Looking." } });
+                update(sid, { sessionUpdate: "tool_call", toolCallId: "call_ls", title: "bash", kind: "execute", status: "pending", locations: [], rawInput: {} });
+                update(sid, { sessionUpdate: "tool_call_update", toolCallId: "call_ls", status: "in_progress", kind: "execute", title: "bash", rawInput: { command: "ls" } });
+                update(sid, { sessionUpdate: "tool_call_update", toolCallId: "call_ls", status: "completed", kind: "execute", title: "ls", rawInput: { command: "ls" }, content: [{ type: "content", content: { type: "text", text: "a.txt" } }] });
+                update(sid, { sessionUpdate: "agent_thought_chunk", messageId: "p1", content: { type: "text", text: "Hm" } });
+            }
             update(sid, { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Before" } });
+            if (arg === "write") pending("call_cut");
             await sleep(50);
             if (process.argv.includes("--print-logs")) {
                 const line = (small: boolean) => `timestamp=2026-11-28T00:12:19.614Z level=ERROR run=e01524ae message="stream error" providerID=opencode modelID=big-pickle session.id=${sid} small=${small} agent=${small ? "title" : "build"} mode=primary error.error="AI_APICallError: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go"\n`;
@@ -296,7 +309,19 @@ async function prompt(id: number, p: any) {
             }
             if (arg === "resume") {
                 await sleep(300);
+                update(sid, { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Before" } });
                 update(sid, { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: " after" } });
+                return end();
+            }
+            if (arg === "write") {
+                await sleep(300);
+                update(sid, { sessionUpdate: "agent_thought_chunk", messageId: "p2", content: { type: "text", text: "Hm" } });
+                update(sid, { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Before" } });
+                pending("call_whole");
+                const rawInput = { filePath: "/tmp/b.txt", content: "x" };
+                call("call_whole", { status: "in_progress", rawInput });
+                call("call_whole", { status: "completed", rawInput, title: "b.txt", content: [{ type: "content", content: { type: "text", text: "Wrote file successfully." } }] });
+                call("call_cut", { status: "failed", content: [{ type: "content", content: { type: "text", text: "Tool execution aborted" } }], rawOutput: { error: "Tool execution aborted" } });
                 return end();
             }
             if (await untilCancel(10_000)) return end("cancelled");

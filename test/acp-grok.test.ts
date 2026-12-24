@@ -80,8 +80,8 @@ const notices = (es: AgentEvent[]) => es.flatMap((e) => (e.type === "notice" ? [
 const tools = (es: AgentEvent[]) => es.flatMap((e) => (e.type === "tool_start" ? [`start ${e.call.name} ${e.title}`] : e.type === "tool_end" ? [`end ${e.call.name}${e.result.isError ? " error" : ""}: ${e.result.content}`] : []));
 
 /** A connection to a recorded Grok session, opened in a mode at low effort (what the probes set). */
-async function replay(name: string, o: { mode?: PermissionMode; answer?: (r: BackendPermission) => PermissionAnswer | Promise<PermissionAnswer> } = {}) {
-    const rec = new Replay(`grok-1.0.70-${name}`);
+async function replay(name: string, o: { mode?: PermissionMode; answer?: (r: BackendPermission) => PermissionAnswer | Promise<PermissionAnswer>; version?: string } = {}) {
+    const rec = new Replay(`grok-${o.version ?? "1.0.70"}-${name}`);
     const events: CliEvent[] = [];
     const { h, asked, usage } = host({ mode: () => o.mode ?? "default", answer: o.answer });
     const conn = new AcpConnection(rec as any, (e) => events.push(e), h, GROK, acpAgent("grok"), "/tmp/acp-grok");
@@ -153,6 +153,25 @@ describe("Grok Build 1.0.70, recorded", () => {
         // `sleep` ran unasked, as Grok runs read-only commands: no tripwire notice.
         expect(notices(r.agentEvents())).toEqual([]);
         expect((await r.turn("Reply with the single word: after")).reason).toBe("done");
+    });
+
+    test("its connection lost in the middle of a reply: said so, and the reply it gives again from the start takes the cut one's place", async () => {
+        const r = await replay("retry", { version: "1.0.112" });
+        expect((await r.turn("First run the command `echo kiwi`.")).reason).toBe("done");
+        const es = r.agentEvents();
+        const retries = es.flatMap((e) => (e.type === "retry" ? [e] : []));
+        expect(retries.map((e) => [e.attempt, e.keep ?? false])).toEqual([[1, true], [2, true], [2, false]]);
+        expect(retries[0]!.reason).toContain("reqwest error stream");
+        // The command and what was said before it are of a response that ended: the cut one starts after them.
+        const cut = es.findIndex((e) => e.type === "retry" && !e.keep);
+        const started = es.findLastIndex((e, i) => i < cut && e.type === "request_start");
+        expect(es.findIndex((e) => e.type === "tool_end")).toBeLessThan(started);
+        expect(texts(es.slice(started, cut))).toStartWith("The command printed kiwi.\nn1");
+        expect(texts(es.slice(cut))).toStartWith("The command printed kiwi.\n\nn1");
+        // What's kept of the turn has it once.
+        const said = es.flatMap((e) => (e.type === "assistant" ? e.message.content.flatMap((c) => (c.type === "text" ? [c.text] : [])) : []));
+        expect(said).toHaveLength(2);
+        expect(said[1]).toBe(texts(es.slice(cut)));
     });
 
     test("plan mode: session/set_mode plan", async () => {

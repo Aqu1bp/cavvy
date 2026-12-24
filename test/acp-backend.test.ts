@@ -107,11 +107,28 @@ describe("OpenCode that waits out a refusal", () => {
         await done;
     });
 
-    test("one that goes on after the wait: what it said before stays, and the wait is over", async () => {
-        const { events, run } = await makeAgent();
+    const seen = (events: AgentEvent[]) =>
+        events.flatMap((e) =>
+            e.type === "retry" ? [e.keep ? "waits" : "again"] : e.type === "activity" && !e.text ? ["resumed"] : e.type === "text" || e.type === "thinking" ? [`${e.type}:${e.text}`] : e.type === "request_start" ? ["response"] : e.type === "tool_start" ? [e.title] : e.type === "tool_end" && e.result.isError ? [`failed:${e.call.id}`] : [],
+        );
+
+    const kept = (session: { messages: any[] }) => session.messages.flatMap((m) => (m.role === "assistant" ? m.content.flatMap((c: any) => (c.type === "text" ? [c.text] : [])) : []));
+
+    test("one that goes on after the wait: what it said before stays until it gives the whole reply again", async () => {
+        const { events, run, session } = await makeAgent();
         await run("[[stall:resume]]");
-        const kinds = events.flatMap((e) => (e.type === "retry" ? ["retry"] : e.type === "activity" && !e.text ? ["resumed"] : e.type === "text" ? [`text:${e.text}`] : []));
-        expect(kinds).toEqual(["text:Before", "retry", "resumed", "text: after"]);
+        expect(seen(events).filter((x) => x !== "response")).toEqual(["text:Before", "waits", "again", "resumed", "text:Before", "text: after"]);
+        expect(kept(session)).toEqual(["Before after"]);
+    });
+
+    test("cut while it writes a file: its finished step stays, and the call that never ran is no failed one", async () => {
+        const { events, run, session } = await makeAgent({ mode: "bypassPermissions" });
+        await run("[[stall:write]]");
+        const all = seen(events);
+        expect(all.slice(all.indexOf("text:Looking."))).toEqual([
+            "text:Looking.", "Bash(ls)", "response", "thinking:Hm", "text:Before", "waits", "again", "resumed", "thinking:Hm", "text:Before", expect.stringContaining("b.txt"),
+        ]);
+        expect(kept(session)[0]).toBe("Looking.\n\nBefore");
     });
 });
 

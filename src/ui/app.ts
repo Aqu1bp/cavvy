@@ -1583,7 +1583,7 @@ export class App {
                 this.notice(e.message, e.level);
                 break;
             case "retry":
-                // It goes on with the same response (`keep`): what's shown stays.
+                // It waits to ask for the response again (`keep`): what's shown stays until then.
                 if (e.keep) {
                     this.status = `${e.reason.slice(0, 80)} · retrying (attempt ${e.attempt})`;
                     break;

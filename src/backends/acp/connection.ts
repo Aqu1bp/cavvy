@@ -85,11 +85,17 @@ interface ToolState {
 
 interface Turn {
     ref: string;
+    /** A tool started since the agent last spoke: what it says next is another response. */
+    acted?: boolean;
+    /** It has streamed words or thinking of the response it's on. */
+    spoke?: boolean;
     /** Times its agent said it's waiting to try again (AcpAgent.stalled). */
     retries?: number;
-    /** It said so, and nothing of the turn has come since: what comes next ends the wait. */
-    stalled?: boolean;
+    /** The response broke off and it waits to ask for it again (or AcpAgent.retrying said so): what comes next is that one. */
+    stalled?: { reason: string; attempt: number; /** Until then (a time), what comes is still of the one that broke off. */ leftover: number };
     tools: Map<string, ToolState>;
+    /** Tool calls of a response that broke off before they ran: whatever the agent still says of them. */
+    dropped?: Set<string>;
     /** Tool calls the agent asked about, or Cavvy's gate answered. */
     asked: Set<string>;
     /**
@@ -199,6 +205,8 @@ const CANCELLED = { outcome: { outcome: "cancelled" } };
 /** How long a stopped turn waits for the agent's record to say its prompt ended (Interject.record), looking this often. */
 const RECORD_WAIT_MS = 1000;
 const RECORD_POLL_MS = 20;
+/** How long after the stderr line that says a response broke off (AcpAgent.stalled) its last words may still be read. */
+const LEFTOVER_MS = 200;
 
 /** What the gate (AcpAgent.gate) says to a call held while the turn is stopping. */
 const TURN_STOPPED = "Turn stopped";
@@ -269,15 +277,13 @@ export class AcpConnection implements CliConnection {
         this.rpc = new AcpRpc(proc, (m, p) => this.onNotification(m, p), (m, p) => this.onRequest(m, p));
         this.done = this.rpc.done.then(() => this.lost());
         // An error it waits out without a word over ACP (OpenCode's refusals): the turn says why it's waiting.
-        // What it streamed stays: it goes on with the same prompt.
         if (agent.stalled) {
             proc.onStderrLine = (line) => {
                 const turn = this.turn;
                 if (!turn || turn.ended || !this.sessionId) return;
                 const why = agent.stalled!(line, this.sessionId);
                 if (!why) return;
-                turn.stalled = true;
-                this.emit({ type: "retry", attempt: (turn.retries = (turn.retries ?? 0) + 1), delayMs: 0, reason: redact(why), keep: true });
+                this.brokeOff(turn, why, (turn.retries = (turn.retries ?? 0) + 1), Date.now() + LEFTOVER_MS);
             };
         }
     }
@@ -815,16 +821,17 @@ export class AcpConnection implements CliConnection {
         if (method !== "session/update") {
             if (this.turn && !this.turn.ended && this.agent.interject) this.ownPrompt(this.turn, method, p);
             // Its own (Grok's _x.ai/...): mostly for its own UI, so quietly dropped, but for what it says the user should hear.
+            const again = this.turn && !this.turn.ended ? this.agent.retrying?.(method, p) : undefined;
+            if (again) return this.brokeOff(this.turn!, again.reason, again.attempt);
             const notice = this.turn && !this.turn.ended ? this.agent.notice?.(method, p) : undefined;
             if (notice) this.emit({ type: "notice", level: "warn", message: notice });
             return;
         }
         const u = p.update ?? {};
-        // Going on after a wait it said (AcpAgent.stalled): no longer retrying.
-        if (this.turn?.stalled && !this.turn.ended && /^(agent_message_chunk|agent_thought_chunk|tool_call)/.test(String(u.sessionUpdate))) {
-            this.turn.stalled = false;
-            this.emit({ type: "activity" });
-        }
+        // Going on after a wait (brokeOff). Not the last words of the response that broke off, read after the stderr line
+        // that said so: no answer to the next request comes this soon.
+        const waits = this.turn && !this.turn.ended ? this.turn.stalled : undefined;
+        if (waits && /^(agent_message_chunk|agent_thought_chunk|tool_call)$/.test(String(u.sessionUpdate)) && Date.now() >= waits.leftover) this.startsOver(this.turn!);
         switch (u.sessionUpdate) {
             case "config_option_update":
                 if (Array.isArray(u.configOptions)) this.config = u.configOptions;
@@ -853,16 +860,53 @@ export class AcpConnection implements CliConnection {
             case "agent_message_chunk":
                 if (u.content?.type !== "text" || typeof u.content.text !== "string" || !u.content.text) return;
                 if (u.messageId !== turn.messageId) this.flushText(turn);
+                this.nextResponse(turn);
+                turn.spoke = true;
                 turn.messageId = u.messageId;
                 turn.text += u.content.text;
                 return this.emit({ type: "text", text: u.content.text });
             case "agent_thought_chunk":
-                if (u.content?.type === "text" && typeof u.content.text === "string" && u.content.text) this.emit({ type: "thinking", text: u.content.text });
-                return;
+                if (u.content?.type !== "text" || typeof u.content.text !== "string" || !u.content.text) return;
+                this.nextResponse(turn);
+                turn.spoke = true;
+                return this.emit({ type: "thinking", text: u.content.text });
             case "tool_call":
             case "tool_call_update":
                 return this.onTool(turn, u);
         }
+    }
+
+    /** The first of a response after a tool: what came before it stands, whatever becomes of this one (startsOver). */
+    private nextResponse(turn: Turn) {
+        if (!turn.acted) return;
+        turn.acted = turn.spoke = false;
+        this.emit({ type: "request_start" });
+    }
+
+    /** The response being streamed broke off, and the agent waits to ask for it again. What came of it stays meanwhile: the turn may end there. */
+    private brokeOff(turn: Turn, reason: string, attempt: number, leftover = 0) {
+        if (turn.cancelling) return;
+        this.nextResponse(turn);
+        turn.stalled = { reason: redact(reason), attempt, leftover };
+        this.emit({ type: "retry", attempt, delayMs: 0, reason: turn.stalled.reason, keep: true });
+    }
+
+    /** Asked for again, it comes from its start: what came of it before is no part of the answer. */
+    private startsOver(turn: Turn) {
+        const { reason, attempt } = turn.stalled!;
+        turn.stalled = undefined;
+        if (turn.spoke) this.emit({ type: "retry", attempt, delayMs: 0, reason });
+        turn.text = "";
+        turn.spoke = false;
+        // A call it was still writing never runs (OpenCode says at the end that it failed, with no input).
+        const wasAsking = this.asking(turn);
+        for (const [id, t] of turn.tools) {
+            if (t.call) continue;
+            turn.tools.delete(id);
+            (turn.dropped ??= new Set()).add(id);
+        }
+        if (wasAsking) this.askingEnded(turn);
+        this.emit({ type: "activity" });
     }
 
     /** What was said so far, as a message of its own (before a tool, at the end). */
@@ -874,7 +918,7 @@ export class AcpConnection implements CliConnection {
 
     private onTool(turn: Turn, u: any) {
         const id = typeof u.toolCallId === "string" ? u.toolCallId : "";
-        if (!id) return;
+        if (!id || turn.dropped?.has(id)) return;
         let t = turn.tools.get(id);
         if (!t) turn.tools.set(id, (t = { id }));
         const wasAsking = this.asking(turn);
@@ -915,6 +959,7 @@ export class AcpConnection implements CliConnection {
     private startTool(turn: Turn, t: ToolState, as?: OwnTool) {
         if (t.call) return;
         this.flushText(turn);
+        turn.acted = true;
         const { name, input, title } = as ?? cavvyTool(t, this.cwd, this.orchestrator(), this.agent);
         t.call = { name, input, title: title ?? (name === t.title || !CAVVY_TOOLS.has(name) ? (t.title ?? name) : titleFor(name, input)), started: Date.now() };
         this.emit({ type: "tool_start", call: { type: "tool_call", id: t.id, name, input }, title: t.call.title });
