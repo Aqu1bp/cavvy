@@ -326,6 +326,43 @@ for (const live of [true, false]) {
                 expect(a.rows().map((r) => r.said)).toEqual([...(skipped ? [] : ["The user went on without answering this plan: keep planning."]), "The user rejected the plan."]);
             });
 
+        test("what the user says as they decline a command, after the plan: the plan is without it, so it isn't asked about", async () => {
+            const a = await makeAgent({ answers: [{ approved: true, mode: "default" }] });
+            Object.assign(process.env, { FAKE_PLAN_AFTER_MS: "2000", FAKE_STEER_WAKES: "1" });
+            const done = a.run("add a greeting");
+            await until(() => a.events.some((e) => e.type === "tool_start" && e.call.name === "ExitPlanMode"), "the plan");
+            const client = (await clientFor("codex")) as any;
+            const turn = live ? client.live.pool.list()[0].adapter.conn : [...client.turns][0];
+            expect(turn.decision({ allow: false, message: "Write it in French.", fromUser: true }, "cmd-1", undefined)).toBe("decline");
+            expect(await done).toBe("done");
+            expect(a.shown).toEqual([]);
+            expect(a.rows().map((r) => r.said)).toEqual(["The user went on without answering this plan: keep planning."]);
+        });
+
+        test("a Codex that doesn't say what the thread's goal is: it's told in words to only plan, as before", async () => {
+            process.env.FAKE_NO_GOALS = "1";
+            const a = await makeAgent({ answers: [{ approved: true, mode: "default" }] });
+            expect(await a.run("add a greeting")).toBe("done");
+            expect(turns()[0]!.mode).toBeUndefined();
+            expect(turns()[0]!.text).toContain("Plan mode is active");
+            expect(a.shown).toEqual([]);
+        });
+
+        if (live)
+            test("a plan Codex writes in a turn of its own, then the user's prompt goes into that turn: the plan isn't asked about once the turn is taken over", async () => {
+                const env = { FAKE_CODEX_SCENARIOS: "bg,plan,cmd", FAKE_BG_MS: "100", FAKE_PLAN_AFTER_MS: "1500", FAKE_STEER_WAKES: "1", FAKE_ONE_TURN: "1" };
+                Object.assign(process.env, env);
+                const a = await makeAgent({ answers: [{ approved: true, mode: "default" }] });
+                expect(await a.run("start it")).toBe("done");
+                await until(() => a.wakes.length > 0 && turns().length === 2, "Codex's own turn");
+                expect(turns()[1]!.mode).toBe("plan");
+                await Bun.sleep(200);
+                expect(await a.run("In French, please.")).toBe("done");
+                await a.adopt(a.wakes[0]!);
+                expect(a.shown).toEqual([]);
+                expect(a.rows().map((r) => r.said)).toEqual(["The user went on without answering this plan: keep planning."]);
+            });
+
         test("two plans in one turn, a message of the user's between them: each keeps its own row, and the last is asked about", async () => {
             const a = await makeAgent({ answers: [{ approved: false }] });
             Object.assign(process.env, { FAKE_PLAN_AFTER_MS: "2000", FAKE_STEER_WAKES: "1", FAKE_PLAN_AGAIN: "# In French" });

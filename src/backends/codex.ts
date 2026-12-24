@@ -680,6 +680,8 @@ export interface PresentedPlan {
 interface PendingSteer {
     turnId: string;
     text: string;
+    /** Not the user's words: a hook's, Cavvy's, a watch's events. */
+    aside?: boolean;
     taken?: () => Promise<void>;
     dropped: () => Promise<void> | void;
     waiting?: AbortController;
@@ -1283,14 +1285,14 @@ export class CodexTurn {
 
     /**
      * How a turn plans. Plan mode is Codex's own (`own`): it asks its questions and presents a plan the user answers
-     * (reviewPlan). PLAN_NOTE instead where nobody could answer (-p, the SDK, a sub-agent), and with a goal, which
-     * Codex doesn't go on with in its plan mode (0.177). `params` are turn/start's; `taken`: it was accepted with them.
+     * (reviewPlan). PLAN_NOTE instead where nobody could answer (-p, the SDK, a sub-agent), and with a goal, or none
+     * known yet: Codex doesn't go on with one in its plan mode (0.177). `params` are turn/start's; `taken`: it was accepted with them.
      */
     protected planning(t: BackendTurn, mode: PermissionMode, model: string | undefined, effort: string | undefined, goal: boolean): { own: boolean; params: Record<string, unknown>; taken: () => void } {
         const thread = this.threadId!;
         // Codex wants the model by name here, and an effort left out goes back to the model's default (0.177).
         const id = model ?? this.threadModels.get(thread);
-        const own = mode === "plan" && id !== undefined && !t.untilQuiet && !t.readOnly && !goal && this.goal?.status !== "active";
+        const own = mode === "plan" && id !== undefined && !t.untilQuiet && !t.readOnly && !goal && this.goal !== undefined && this.goal?.status !== "active";
         const said = id !== undefined && (own || this.planThreads.has(thread));
         return {
             own,
@@ -2055,9 +2057,7 @@ export class CodexTurn {
                 this.unsteered.push({ text, images: [], documents: [] });
             };
             if (!this.turnId || this.status !== undefined) return dropped();
-            const turn = this.turnId;
-            // A plan it wrote before it had the answer is without it.
-            const sent = this.steerTurn(turn, this.input(text, []), text, { taken: async () => this.passPlan(turn), dropped });
+            const sent = this.steerTurn(this.turnId, this.input(text, []), text, { dropped });
             this.steering = this.steering.then(() => sent).then(() => {});
         };
         const pending = run().catch(() => {
@@ -2471,7 +2471,7 @@ export class CodexTurn {
                     return { permissions: {}, scope: "turn" };
                 }
                 // Granting nothing lets the turn go on without them; what the user said goes in with it.
-                if (!a.allow && a.fromUser) this.steer(a.message, true, from);
+                if (!a.allow && a.fromUser) this.steer(a.message, true, from, true);
                 if (!a.allow && a.stop) this.interrupt(from);
                 return a.allow ? { permissions: p.permissions ?? {}, scope: "turn" } : { permissions: {}, scope: "turn" };
             }
@@ -2579,7 +2579,7 @@ export class CodexTurn {
         if (a.allow) return "accept";
         if (typeof itemId === "string" && itemId) this.refusals.set(itemId, a.message);
         if (a.stop) return "cancel";
-        if (a.fromUser) this.steer(a.message, true, from);
+        if (a.fromUser) this.steer(a.message, true, from, true);
         else this.steer(`<system-reminder>\n${APP_TITLE} refused that: ${a.message}\n</system-reminder>`, false, from);
         return "decline";
     }
@@ -2613,10 +2613,9 @@ export class CodexTurn {
             }
             // With what's attached to them: turn/steer takes the same input items as turn/start (an image alone too).
             await this.steerTurn(turnId, this.input(joined(messages), imagesOf(messages)), joined(messages), {
+                aside: messages.every((m) => this.sink.fromWake?.(m.text)),
                 // Codex has it: one with attachments is the host's to record now.
                 taken: async () => {
-                    // The user's (a watch's events aren't): a plan it wrote before is without them.
-                    if (messages.some((m) => !this.sink.fromWake?.(m.text))) this.passPlan(turnId);
                     for (const m of messages) await m.settle?.(true);
                 },
                 // Refused, or dropped with its turn: each as it was queued, so the user's words and a watch's events stay told apart.
@@ -2631,9 +2630,9 @@ export class CodexTurn {
      * after answering, a command still running). So it's delivered only once Codex takes it: its userMessage item, whose
      * clientId is the clientUserMessageId it went with (`taken`). Refused, or its turn over before that, it wasn't
      * (`dropped`, in the steering chain, so a turn's end waits for it). One or the other, once. Returns whether Codex
-     * accepted it.
+     * accepted it. A plan the turn wrote before it took the user's words is without them: it isn't asked about.
      */
-    protected async steerTurn(turnId: string, input: unknown[], text: string, on: { taken?: () => Promise<void>; dropped: () => Promise<void> | void }): Promise<boolean> {
+    protected async steerTurn(turnId: string, input: unknown[], text: string, on: { aside?: boolean; taken?: () => Promise<void>; dropped: () => Promise<void> | void }): Promise<boolean> {
         const id = clientMessageId("steer");
         // Once the user item or the turn's end settles delivery, waiting for a lost acknowledgement
         // would hold up the next input, including the dropped message's own follow-up turn.
@@ -2674,6 +2673,7 @@ export class CodexTurn {
             this.takenItems.add(itemId);
             if (this.takenItems.size > 64) this.takenItems.delete(this.takenItems.keys().next().value!);
         }
+        if (!s.aside) this.passPlan(s.turnId);
         void s.taken?.().catch(() => {});
     }
 
@@ -2730,7 +2730,7 @@ export class CodexTurn {
      * A sub-agent's turn is steered the same way (checked with 0.163), but
      * nothing starts another of its turns.
      */
-    protected steer(text: string, followUp = true, from?: Origin) {
+    protected steer(text: string, followUp = true, from?: Origin, fromUser = false) {
         if (from) {
             if (from.turnId) void this.rpc.request("turn/steer", { threadId: from.thread, expectedTurnId: from.turnId, input: this.input(text, []) }).catch(() => {});
             return;
@@ -2743,6 +2743,7 @@ export class CodexTurn {
         // In the steering chain, so a turn that ends meanwhile waits to see whether Codex took it. Not taken, the
         // user's words go with the next turn, or the next prompt after a stop.
         const sent = this.steerTurn(this.turnId, this.input(text, []), text, {
+            aside: !fromUser,
             // Stopped: kept for the next prompt. Otherwise a follow-up, which is capped like a hook's (a refused
             // decline's feedback would start turns without end).
             dropped: () => {
