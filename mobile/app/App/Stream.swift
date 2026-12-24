@@ -1,6 +1,7 @@
 import AVFoundation
 import ImageIO
 import SwiftUI
+import UIKit.UIGestureRecognizerSubclass
 
 /// A machine's pictures of a page or a simulator, and what a finger does to them, on a socket of their own.
 @MainActor final class Pictures: NSObject {
@@ -115,6 +116,22 @@ import SwiftUI
     }
 }
 
+/// Takes a finger as it lands on a device's picture, so iOS doesn't take its swipe as the way back. The touches still go to the view.
+private final class Holding: UIGestureRecognizer {
+    var mine: (CGPoint) -> Bool = { _ in false }
+    private var down: Set<UITouch> = []
+    init() { super.init(target: nil, action: nil); cancelsTouchesInView = false; delaysTouchesEnded = false }
+    override func touchesBegan(_ s: Set<UITouch>, with e: UIEvent) {
+        down.formUnion(s)
+        if state == .possible { state = s.contains { mine($0.location(in: view)) } ? .began : .failed }
+    }
+    private func up(_ s: Set<UITouch>, _ end: State) { down.subtract(s); if down.isEmpty, state == .began || state == .changed { state = end } }
+    override func touchesEnded(_ s: Set<UITouch>, with e: UIEvent) { up(s, .ended) }
+    override func touchesCancelled(_ s: Set<UITouch>, with e: UIEvent) { up(s, .cancelled) }
+    override func reset() { down = [] }
+    override func canBePrevented(by _: UIGestureRecognizer) -> Bool { false }
+}
+
 /// The picture, as large as fits, and the hand on it.
 final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDelegate {
     enum Kind { case page, device }
@@ -157,13 +174,16 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
         pictures.opened = { [weak self] in self?.asked = .zero; self?.watch() }
         isAccessibilityElement = true; accessibilityTraits = .allowsDirectInteraction
         accessibilityLabel = kind == .page ? "Page" : "Simulator screen"
-        guard kind == .page else { return }
+        guard kind == .page else { let hold = Holding(); hold.mine = { [weak self] in self?.on($0) ?? false }; addGestureRecognizer(hold); return }
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped)), pan = UIPanGestureRecognizer(target: self, action: #selector(panned)), hold = UILongPressGestureRecognizer(target: self, action: #selector(pressed)), pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched)), two = UIPanGestureRecognizer(target: self, action: #selector(moved))
         pan.maximumNumberOfTouches = 1; two.minimumNumberOfTouches = 2; two.delegate = self; pinch.delegate = self; hold.minimumPressDuration = 0.35
+        pan.delegate = self
         [tap, pan, hold, pinch, two].forEach(addGestureRecognizer)
     }
     required init?(coder _: NSCoder) { nil }
     func gestureRecognizer(_ a: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith b: UIGestureRecognizer) -> Bool { a.numberOfTouches > 1 && b.numberOfTouches > 1 }
+    /// A finger across a page is the page's. Only from the screen's edge is it the way back.
+    func gestureRecognizer(_ a: UIGestureRecognizer, shouldBeRequiredToFailBy b: UIGestureRecognizer) -> Bool { b.view !== self && b is UIPanGestureRecognizer && !(b is UIScreenEdgePanGestureRecognizer) }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -286,6 +306,8 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
     // MARK: A device's: the finger is the finger.
 
     private var finger: UITouch?
+    /// Whether a finger there is on the picture, or as good as.
+    private func on(_ p: CGPoint) -> Bool { at.width > 0 && at.insetBy(dx: -14, dy: -14).contains(p) }
     private func touch(_ phase: String, _ t: UITouch) {
         guard at.width > 0 else { return }
         let p = t.location(in: self)
@@ -310,7 +332,7 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
     }
     private var held: (CGPoint, () -> Void)?
     private func press() { let h = held; held = nil; h?.1() }
-    override func touchesBegan(_ s: Set<UITouch>, with e: UIEvent?) { guard kind == .device else { return super.touchesBegan(s, with: e) }; if finger == nil, let t = s.first, at.insetBy(dx: -14, dy: -14).contains(t.location(in: self)) { finger = t; touch("down", t) } }
+    override func touchesBegan(_ s: Set<UITouch>, with e: UIEvent?) { guard kind == .device else { return super.touchesBegan(s, with: e) }; if finger == nil, let t = s.first, on(t.location(in: self)) { finger = t; touch("down", t) } }
     override func touchesMoved(_ s: Set<UITouch>, with e: UIEvent?) { guard kind == .device else { return super.touchesMoved(s, with: e) }; if let f = finger, s.contains(f) { touch("move", f) } }
     override func touchesEnded(_ s: Set<UITouch>, with e: UIEvent?) { guard kind == .device else { return super.touchesEnded(s, with: e) }; if let f = finger, s.contains(f) { touch("up", f); finger = nil } }
     override func touchesCancelled(_ s: Set<UITouch>, with e: UIEvent?) { guard kind == .device else { return super.touchesCancelled(s, with: e) }; if let f = finger, s.contains(f) { touch("up", f); finger = nil } }
