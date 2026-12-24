@@ -134,13 +134,16 @@ let inputQueue = DispatchQueue(label: "cavvy-sim.input")
 var pendingMove: CGPoint?
 var moveScheduled = false
 var lastTouch = Date.distantPast
+/// The app's way up as the finger went down: one that turns under it doesn't move the finger.
+var touchWay = Way.upright
 /// SimulatorKit makes no message for a move within 16 ms of the last touch event.
 let moveGap = 0.017
 
 /// A touch at a point given as a fraction of the screen (0…1 on each side). On inputQueue. Moves come as fast as a
 /// pointer moves; only the newest is sent, once the gap since the last has passed, so they never pile up.
 func touch(_ phase: UInt, _ x: Double, _ y: Double) throws {
-    let p = CGPoint(x: min(max(x, 0), 1), y: min(max(y, 0), 1))
+    if phase == touchDown { touchWay = way }
+    let p = touchWay.framebuffer(CGPoint(x: min(max(x, 0), 1), y: min(max(y, 0), 1)))
     if phase == touchMove {
         pendingMove = p
         scheduleMove()
@@ -268,14 +271,65 @@ func surface() -> IOSurface? {
     screen.perform(NSSelectorFromString("framebufferSurface"))?.takeUnretainedValue() as? IOSurface
 }
 
+/// Which way up the app in front draws. The framebuffer and touches stay as the device is held upright; the
+/// accessibility tree goes by the app. Cavvy gets it all the app's way up: pictures and sizes turned, touches turned back.
+enum Way: UInt32 {
+    case upright = 1, upsideDown = 2, topAtLeft = 3, topAtRight = 4  // The screen's uiOrientation
+
+    var sideways: Bool { self == .topAtLeft || self == .topAtRight }
+
+    /// Where a place in the app's picture is in the framebuffer, both as fractions from their top left.
+    func framebuffer(_ p: CGPoint) -> CGPoint {
+        switch self {
+        case .upright: p
+        case .upsideDown: CGPoint(x: 1 - p.x, y: 1 - p.y)
+        case .topAtLeft: CGPoint(x: p.y, y: 1 - p.x)
+        case .topAtRight: CGPoint(x: 1 - p.y, y: p.x)
+        }
+    }
+
+    /// How the framebuffer's picture is turned to be the app's.
+    var turn: CGImagePropertyOrientation {
+        switch self {
+        case .upright: .up
+        case .upsideDown: .down
+        case .topAtLeft: .right
+        case .topAtRight: .left
+        }
+    }
+}
+
+let wayLock = NSLock()
+var wayNow = Way.upright
+/// As the screen last said (`readWay`).
+var way: Way { wayLock.withLock { wayNow } }
+
+func readWay() {
+    guard screen.responds(to: NSSelectorFromString("screenProperties")), let p = screen.perform(NSSelectorFromString("screenProperties"))?.takeUnretainedValue() as? NSObject, p.responds(to: NSSelectorFromString("uiOrientation")) else { return }
+    typealias Orientation = @convention(c) (AnyObject, Selector) -> UInt32
+    let (orientationOf, sel) = imp(p, "uiOrientation", as: Orientation.self)
+    let now = Way(rawValue: orientationOf(p, sel)) ?? .upright
+    wayLock.withLock { wayNow = now }
+}
+
+/// The picture's size in pixels, the app's way up.
+func pixels(_ s: IOSurface, _ way: Way) -> (width: Int, height: Int) {
+    way.sideways ? (s.height, s.width) : (s.width, s.height)
+}
+
+func picture(_ s: IOSurface, _ way: Way) -> CIImage {
+    let img = CIImage(ioSurface: s)
+    return way == .upright ? img : img.oriented(way.turn)
+}
+
 /// The screen as an image, scaled so its longer side is at most `maxSide` pixels (0: as it is). `sharp`: scaled with
 /// Lanczos, which keeps small text crisp, rather than the quicker linear scaling pictures of a moving screen get.
-func image(_ s: IOSurface, maxSide: Int, sharp: Bool = false) -> CIImage {
-    let img = CIImage(ioSurface: s)
+func image(_ s: IOSurface, _ way: Way, maxSide: Int, sharp: Bool = false) -> CIImage {
+    let img = picture(s, way), full = pixels(s, way)
     let longest = max(s.width, s.height)
     guard maxSide > 0 && longest > maxSide else { return img }
     let f = Double(maxSide) / Double(longest)
-    let size = CGRect(x: 0, y: 0, width: (Double(s.width) * f).rounded(.down), height: (Double(s.height) * f).rounded(.down))
+    let size = CGRect(x: 0, y: 0, width: (Double(full.width) * f).rounded(.down), height: (Double(full.height) * f).rounded(.down))
     if sharp, let lanczos = CIFilter(name: "CILanczosScaleTransform") {
         lanczos.setValue(img, forKey: kCIInputImageKey)
         lanczos.setValue(f, forKey: kCIInputScaleKey)
@@ -285,19 +339,19 @@ func image(_ s: IOSurface, maxSide: Int, sharp: Bool = false) -> CIImage {
     return img.transformed(by: CGAffineTransform(scaleX: f, y: f)).cropped(to: size)
 }
 
-func jpeg(_ s: IOSurface, quality: Double, maxSide: Int, sharp: Bool = false) -> Data? {
-    ciContext.jpegRepresentation(of: image(s, maxSide: maxSide, sharp: sharp), colorSpace: sRGB, options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): quality])
+func jpeg(_ s: IOSurface, _ way: Way, quality: Double, maxSide: Int, sharp: Bool = false) -> Data? {
+    ciContext.jpegRepresentation(of: image(s, way, maxSide: maxSide, sharp: sharp), colorSpace: sRGB, options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): quality])
 }
 
-func png(_ s: IOSurface, maxSide: Int) -> Data? {
-    ciContext.pngRepresentation(of: image(s, maxSide: maxSide, sharp: true), format: .RGBA8, colorSpace: sRGB)
+func png(_ s: IOSurface, _ way: Way, maxSide: Int) -> Data? {
+    ciContext.pngRepresentation(of: image(s, way, maxSide: maxSide, sharp: true), format: .RGBA8, colorSpace: sRGB)
 }
 
 var lastSize = (0, 0)
 
 /// Tells Cavvy the screen's size when it changes (a rotation, another display mode).
-func noteSize(_ s: IOSurface) {
-    let size = (s.width, s.height)
+func noteSize(_ s: IOSurface, _ way: Way) {
+    let size: (Int, Int) = pixels(s, way)
     if size == lastSize { return }
     let first = lastSize == (0, 0)
     lastSize = size
@@ -365,8 +419,9 @@ func pump() {
     encoding = true
     let sharp = Date().timeIntervalSince(lastFrame) >= sharpAfter
     lastFrame = Date()
-    noteSize(s)
-    let data = jpeg(s, quality: sharp ? sharpQuality : quality, maxSide: maxSide, sharp: sharp)
+    let way = way
+    noteSize(s, way)
+    let data = jpeg(s, way, quality: sharp ? sharpQuality : quality, maxSide: maxSide, sharp: sharp)
     let shown = damage
     DispatchQueue.global(qos: .userInteractive).async {
         if let data { emit(UInt8(ascii: "F"), data) }
@@ -382,7 +437,7 @@ func pump() {
 func sharpen(_ shown: Int) {
     guard streaming, damage == shown, !dirty, !encoding, let s = surface() else { return }
     encoding = true
-    let data = jpeg(s, quality: sharpQuality, maxSide: maxSide, sharp: true)
+    let data = jpeg(s, way, quality: sharpQuality, maxSide: maxSide, sharp: true)
     DispatchQueue.global(qos: .userInitiated).async {
         // A change while it was made shows next, and gets its own sharp picture.
         if let data { emit(UInt8(ascii: "F"), data) }
@@ -439,10 +494,11 @@ func endVideo() {
 }
 
 /// On screenQueue: the encoder for the screen's shape and the size wanted, made again when either changes.
-func encoder(_ s: IOSurface) -> VTCompressionSession? {
+func encoder(_ s: IOSurface, _ way: Way) -> VTCompressionSession? {
     let f = min(1, Double(videoSide) / Double(max(s.width, s.height)))
-    let w = Int((Double(s.width) * f / 2).rounded()) * 2, h = Int((Double(s.height) * f / 2).rounded()) * 2
-    if let v = video, videoMade == (s.width, s.height, w, h) { return v }
+    let full = pixels(s, way)
+    let w = Int((Double(full.width) * f / 2).rounded()) * 2, h = Int((Double(full.height) * f / 2).rounded()) * 2
+    if let v = video, videoMade == (full.width, full.height, w, h) { return v }
     endVideo()
     let spec = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] as CFDictionary
     var made: VTCompressionSession?
@@ -463,7 +519,7 @@ func encoder(_ s: IOSurface) -> VTCompressionSession? {
     for (k, x) in set { VTSessionSetProperty(v, key: k, value: x as CFTypeRef) }
     VTCompressionSessionPrepareToEncodeFrames(v)
     video = v
-    videoMade = (s.width, s.height, w, h)
+    videoMade = (full.width, full.height, w, h)
     videoKey = true
     return v
 }
@@ -478,16 +534,20 @@ final class Shrink {
         #include <metal_stdlib>
         using namespace metal;
         constexpr sampler s(filter::linear, address::clamp_to_edge);
-        static float3 at(texture2d<float> i, float2 p, float2 size) {
+        static float3 at(texture2d<float> i, float2 p, float2 size, uint way) {
             float2 d = 0.25 / size, c = (p + 0.5) / size;
+            // As Way.framebuffer.
+            if (way == 2) c = 1 - c;
+            if (way == 3) { c = float2(c.y, 1 - c.x); d = d.yx; }
+            if (way == 4) { c = float2(1 - c.y, c.x); d = d.yx; }
             return (i.sample(s, c - d).rgb + i.sample(s, c + d).rgb + i.sample(s, c + float2(d.x, -d.y)).rgb + i.sample(s, c + float2(-d.x, d.y)).rgb) / 4;
         }
         static float light(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
-        kernel void luma(texture2d<float> i [[texture(0)]], texture2d<float, access::write> o [[texture(1)]], uint2 p [[thread_position_in_grid]]) {
-            o.write(float4(light(at(i, float2(p), float2(o.get_width(), o.get_height())))), p);
+        kernel void luma(texture2d<float> i [[texture(0)]], texture2d<float, access::write> o [[texture(1)]], constant uint &way [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {
+            o.write(float4(light(at(i, float2(p), float2(o.get_width(), o.get_height()), way))), p);
         }
-        kernel void chroma(texture2d<float> i [[texture(0)]], texture2d<float, access::write> o [[texture(1)]], uint2 p [[thread_position_in_grid]]) {
-            float3 c = at(i, float2(p), float2(o.get_width(), o.get_height()));
+        kernel void chroma(texture2d<float> i [[texture(0)]], texture2d<float, access::write> o [[texture(1)]], constant uint &way [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {
+            float3 c = at(i, float2(p), float2(o.get_width(), o.get_height()), way);
             float y = light(c);
             o.write(float4((c.b - y) / 1.8556 + 0.5, (c.r - y) / 1.5748 + 0.5, 0, 0), p);
         }
@@ -508,13 +568,15 @@ final class Shrink {
         return device.makeTexture(descriptor: d, iosurface: s, plane: plane)
     }
     /// False when it can't be done this way. `then`, in the order asked, says whether it was.
-    func callAsFunction(_ from: IOSurface, to: CVPixelBuffer, then: @escaping (Bool) -> Void) -> Bool {
+    func callAsFunction(_ from: IOSurface, _ way: Way, to: CVPixelBuffer, then: @escaping (Bool) -> Void) -> Bool {
         let w = CVPixelBufferGetWidth(to), h = CVPixelBufferGetHeight(to)
         guard IOSurfaceGetPixelFormat(from) == kCVPixelFormatType_32BGRA, let out = CVPixelBufferGetIOSurface(to)?.takeUnretainedValue(),
               let i = texture(from, 0, .bgra8Unorm, from.width, from.height, .shaderRead), let y = texture(out, 0, .r8Unorm, w, h, .shaderWrite), let c = texture(out, 1, .rg8Unorm, w / 2, h / 2, .shaderWrite),
               let b = queue.makeCommandBuffer(), let e = b.makeComputeCommandEncoder() else { return false }
-        for (way, o) in [(luma, y), (chroma, c)] {
-            e.setComputePipelineState(way)
+        var turned = way.rawValue
+        e.setBytes(&turned, length: MemoryLayout<UInt32>.size, index: 0)
+        for (step, o) in [(luma, y), (chroma, c)] {
+            e.setComputePipelineState(step)
             e.setTexture(i, index: 0)
             e.setTexture(o, index: 1)
             e.dispatchThreads(.init(width: o.width, height: o.height, depth: 1), threadsPerThreadgroup: .init(width: 16, height: 16, depth: 1))
@@ -554,8 +616,9 @@ func pumpVideo() {
     let wait = still ? max(0.12 - Date().timeIntervalSince(lastVideo), sharpAfter - Date().timeIntervalSince(lastDamage)) : 0.9 / videoFps - Date().timeIntervalSince(lastVideo)
     // A change doesn't wait out a still screen's pause.
     if wait > 0 { return pumpVideo(in: still ? min(wait, 1 / videoFps) : wait) }
-    guard let s = surface(), let v = encoder(s) else { return }
-    noteSize(s)
+    let way = way
+    guard let s = surface(), let v = encoder(s, way) else { return }
+    noteSize(s, way)
     guard let pool = VTCompressionSessionGetPixelBufferPool(v) else { return videoBroke() }
     var scaled: CVPixelBuffer?
     guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &scaled) == kCVReturnSuccess, let to = scaled else { return videoBroke() }
@@ -566,11 +629,16 @@ func pumpVideo() {
         encodeVideo(v, to, at: at, key: key, still: still, passed: passed)
     }
     let shrunk = { (ok: Bool) in screenQueue.async { if !ok { videoShrinks = false }; next(ok) } }
-    if !videoShrinks || Shrinks.one?(s, to: to, then: shrunk) != true {
-        var screenBuffer: Unmanaged<CVPixelBuffer>?
-        guard CVPixelBufferCreateWithIOSurface(nil, s, nil, &screenBuffer) == kCVReturnSuccess, let from = screenBuffer?.takeRetainedValue() else { return videoBroke() }
-        if videoScaler == nil { VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &videoScaler) }
-        guard let scaler = videoScaler, VTPixelTransferSessionTransferImage(scaler, from: from, to: to) == noErr else { return videoBroke() }
+    if !videoShrinks || Shrinks.one?(s, way, to: to, then: shrunk) != true {
+        if way == .upright {
+            var screenBuffer: Unmanaged<CVPixelBuffer>?
+            guard CVPixelBufferCreateWithIOSurface(nil, s, nil, &screenBuffer) == kCVReturnSuccess, let from = screenBuffer?.takeRetainedValue() else { return videoBroke() }
+            if videoScaler == nil { VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &videoScaler) }
+            guard let scaler = videoScaler, VTPixelTransferSessionTransferImage(scaler, from: from, to: to) == noErr else { return videoBroke() }
+        } else {
+            // VTPixelTransferSession doesn't turn a picture.
+            ciContext.render(image(s, way, maxSide: videoSide), to: to)
+        }
         screenQueue.async { next(true) }
     }
     videoFlying += 1
@@ -643,7 +711,12 @@ func encodeVideo(_ v: VTCompressionSession, _ to: CVPixelBuffer, at: CMTime, key
 func registerScreen() {
     typealias Register = @convention(c) (AnyObject, Selector, NSUUID, DispatchQueue, @escaping @convention(block) () -> Void, @escaping @convention(block) () -> Void, @escaping @convention(block) () -> Void) -> Void
     let (register, sel) = imp(screen, "registerScreenCallbacksWithUUID:callbackQueue:frameCallback:surfacesChangedCallback:propertiesChangedCallback:", as: Register.self)
-    register(screen, sel, NSUUID(), screenQueue, { frameArrived() }, { frameArrived() }, { frameArrived() })
+    register(screen, sel, NSUUID(), screenQueue, { frameArrived() }, { frameArrived() }, {
+        // On screenQueue, before the first picture the new way up. Said now: nobody may be watching the pictures.
+        readWay()
+        if let s = surface() { noteSize(s, way) }
+        frameArrived()
+    })
 }
 
 // MARK: - Accessibility
@@ -801,12 +874,13 @@ func recognize(_ s: IOSurface) throws -> [[String: Any]] {
     request.usesLanguageCorrection = true
     // Any script Vision reads (Arabic, Chinese, …), not only English's: a list of languages reads only the first's.
     request.automaticallyDetectsLanguage = true
-    try VNImageRequestHandler(ciImage: CIImage(ioSurface: s), options: [:]).perform([request])
-    let w = Double(s.width) / scale, h = Double(s.height) / scale
+    let way = way, full = pixels(s, way)
+    try VNImageRequestHandler(ciImage: picture(s, way), options: [:]).perform([request])
+    let w = Double(full.width) / scale, h = Double(full.height) / scale
     let lines = (request.results ?? []).map(\.boundingBox)
     return (request.results ?? []).flatMap { o -> [[String: Any]] in
         guard let c = o.topCandidates(1).first else { return [] }
-        return pieces(c, o.boundingBox, among: lines, s, w, h).map { text, b in
+        return pieces(c, o.boundingBox, among: lines, s, way, w, h).map { text, b in
             // Vision's box is a fraction of the picture from its bottom left; the tree's frames are points from the top left.
             ["text": text, "confidence": Double(c.confidence), "frame": [b.minX * w, (1 - b.maxY) * h, b.width * w, b.height * h].map { ($0 * 10).rounded() / 10 }]
         }
@@ -817,10 +891,10 @@ func recognize(_ s: IOSurface) throws -> [[String: Any]] {
 /// and a ref for each should land on it. Vision spreads a line's words evenly over its box, so the gaps are looked for
 /// in the picture: its widest gaps, one fewer than the words, are between the words. When that makes words of unlikely
 /// widths (a "|" Vision didn't read, taken for one), the line stays whole. Boxes are fractions of a picture `w`×`h` points.
-func pieces(_ c: VNRecognizedText, _ box: CGRect, among lines: [CGRect], _ s: IOSurface, _ w: Double, _ h: Double) -> [(String, CGRect)] {
+func pieces(_ c: VNRecognizedText, _ box: CGRect, among lines: [CGRect], _ s: IOSurface, _ way: Way, _ w: Double, _ h: Double) -> [(String, CGRect)] {
     let text = c.string
     let tokens = text.split(whereSeparator: { $0.isWhitespace })
-    guard tokens.count > 1, let runs = inkRuns(s, box), runs.count >= tokens.count else { return [(text, box)] }
+    guard tokens.count > 1, let runs = inkRuns(s, way, box), runs.count >= tokens.count else { return [(text, box)] }
     // Arabic's words go right to left.
     let first = try? c.boundingBox(for: tokens[0].startIndex..<tokens[0].endIndex)?.boundingBox
     let last = try? c.boundingBox(for: tokens[tokens.count - 1].startIndex..<tokens[tokens.count - 1].endIndex)?.boundingBox
@@ -860,21 +934,28 @@ func pieces(_ c: VNRecognizedText, _ box: CGRect, among lines: [CGRect], _ s: IO
 
 /// The stretches of a line's box with something drawn in them, left to right, as fractions of the picture's width:
 /// columns unlike the background, read just left of the box. On a picture behind the text, one long stretch.
-func inkRuns(_ s: IOSurface, _ box: CGRect) -> [Range<Double>]? {
+func inkRuns(_ s: IOSurface, _ way: Way, _ box: CGRect) -> [Range<Double>]? {
     guard s.bytesPerElement == 4, s.lock(options: .readOnly, seed: nil) == 0 else { return nil }
     defer { s.unlock(options: .readOnly, seed: nil) }
-    let width = s.width, height = s.height, row = s.bytesPerRow
+    let (width, height) = pixels(s, way), row = s.bytesPerRow
+    // Where the app's top left dot is, and how far on the next to its right and the one below it are.
+    let (first, right, down) = switch way {
+    case .upright: (0, 4, row)
+    case .upsideDown: ((s.height - 1) * row + (s.width - 1) * 4, -4, -row)
+    case .topAtLeft: ((s.height - 1) * row, -row, 4)
+    case .topAtRight: ((s.width - 1) * 4, row, -4)
+    }
     let x0 = max(0, Int(box.minX * Double(width))), x1 = min(width, Int(box.maxX * Double(width)))
     let y0 = max(0, Int((1 - box.maxY) * Double(height))), y1 = min(height, Int((1 - box.minY) * Double(height)))
     guard x1 > x0, y1 > y0 else { return nil }
-    let bytes = s.baseAddress.assumingMemoryBound(to: UInt8.self)
-    let ground = bytes + ((y0 + y1) / 2) * row + max(0, x0 - 3) * 4
+    let bytes = s.baseAddress.assumingMemoryBound(to: UInt8.self) + first
+    let ground = bytes + ((y0 + y1) / 2) * down + max(0, x0 - 3) * right
     var runs: [Range<Double>] = []
     var begun: Int?
     for x in x0..<x1 {
         var ink = false
         for y in y0..<y1 {
-            let p = bytes + y * row + x * 4
+            let p = bytes + y * down + x * right
             if abs(Int(p[0]) - Int(ground[0])) + abs(Int(p[1]) - Int(ground[1])) + abs(Int(p[2]) - Int(ground[2])) > 96 {
                 ink = true
                 break
@@ -959,9 +1040,10 @@ func handle(_ c: [String: Any]) throws -> [String: Any] {
         guard let s = surface() else { throw HelperError("Can't read the screen") }
         // In points when asked ("points": true), so a place in the picture is a place to touch.
         let side = c["points"] as? Bool == true ? Int((Double(max(s.width, s.height)) / scale).rounded()) : 0
-        guard let data = png(s, maxSide: side) else { throw HelperError("Can't read the screen") }
-        let f = side > 0 ? Double(side) / Double(max(s.width, s.height)) : 1
-        var meta: [String: Any] = ["id": c["id"] ?? 0, "width": Int((Double(s.width) * f).rounded()), "height": Int((Double(s.height) * f).rounded()), "scale": scale]
+        let way = way
+        guard let data = png(s, way, maxSide: side) else { throw HelperError("Can't read the screen") }
+        let f = side > 0 ? Double(side) / Double(max(s.width, s.height)) : 1, full = pixels(s, way)
+        var meta: [String: Any] = ["id": c["id"] ?? 0, "width": Int((Double(full.width) * f).rounded()), "height": Int((Double(full.height) * f).rounded()), "scale": scale]
         meta["bytes"] = data.count
         let header = try JSONSerialization.data(withJSONObject: meta)
         var length = UInt32(header.count).bigEndian
@@ -980,7 +1062,8 @@ func handle(_ c: [String: Any]) throws -> [String: Any] {
         return ["settled": still]
     case "size":
         guard let s = surface() else { throw HelperError("Can't read the screen") }
-        return ["width": s.width, "height": s.height, "scale": scale]
+        let full = pixels(s, way)
+        return ["width": full.width, "height": full.height, "scale": scale]
     default:
         throw HelperError("Unknown command")
     }
@@ -988,7 +1071,10 @@ func handle(_ c: [String: Any]) throws -> [String: Any] {
 }
 
 registerScreen()
-if let s = surface() { noteSize(s) }
+screenQueue.sync {
+    readWay()
+    if let s = surface() { noteSize(s, way) }
+}
 warmText()
 
 // A device that shuts down (elsewhere, or to restart) takes its screen and input with it, and they don't come back
