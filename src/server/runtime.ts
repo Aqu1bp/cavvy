@@ -149,7 +149,7 @@ import type {
 } from "./protocol";
 import type { PeerBlock, SessionFindMatch } from "./protocol";
 import { applyOp, coalesce, findBlock, findTurn, lastProgress, type SessionView } from "./timeline";
-import { planTitle } from "./plans";
+import { planName } from "./plans";
 import type { Engine, Workspace } from "./engine";
 import { MCP_SERVER_NAME } from "../agent/delegation";
 import { numberedTitles, titlesByNumber } from "./title-queue";
@@ -4498,7 +4498,7 @@ export class Runtime {
     }
 
     private planRef(p: { id: string; text: string; at: number } | undefined): PlanRef | undefined {
-        return p && { id: p.id, title: planTitle(p.text) || "Plan", at: p.at };
+        return p && { id: p.id, title: planName(p.text) || "Plan", at: p.at };
     }
 
     /** The plan presented last: one waiting on the card, else the last one recorded, else (older sessions) the last ExitPlanMode call. */
