@@ -246,9 +246,13 @@ struct Asked: Identifiable, Equatable {
     /// A page in the app, over what's there: a sign-in that ends on this phone's own port needs the app to stay awake.
     func open(_ u: URL) { if u.scheme == "http" || u.scheme == "https" { page = u } else { UIApplication.shared.open(u) } }
 
+    /// Midnight: Today is Yesterday.
+    func dayTurned() { Self.engine.tell("dayTurned", []) }
+    @ObservationIgnored private var front = false
     /// The app is on screen again, or leaves it.
     func shown(_ on: Bool) {
-        if on { Task { await Self.link.reopen(); await Self.link.networkChanged(); Self.engine.tell("shown", [true]) } }
+        front = on
+        if on { Task { await Self.link.reopen(); await Self.link.networkChanged(); if front { Self.engine.tell("shown", [true]) } } }
         else { Self.engine.tell("shown", [false]); Self.engine.settle(); keepList() }
     }
 }

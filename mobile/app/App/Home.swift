@@ -48,7 +48,7 @@ struct Home: View {
                     } label: { Image(systemName: "line.3.horizontal") }.accessibilityLabel("Menu")
                 }
             }
-            ToolbarItem(placement: .principal) { if picked == nil, !store.machines.isEmpty { machines } else { title(picked.map { $0.isEmpty ? "Select sessions" : "\($0.count) selected" } ?? "Sessions").accessibilityAddTraits(.isHeader) } }
+            ToolbarItem(placement: .principal) { if picked == nil, !store.machines.isEmpty { machines } else { title(picked.map { $0.isEmpty ? "Select sessions" : "\($0.count) selected" } ?? "All sessions").accessibilityAddTraits(.isHeader) } }
             if picked != nil { ToolbarItem(placement: .topBarTrailing) { let all = l.map(\.id.str); Button(picked == Set(all) ? "None" : "All") { picked = picked == Set(all) ? [] : Set(all) } } }
             else if !store.machines.isEmpty { ToolbarItem(placement: .topBarTrailing) { Button("Search", systemImage: "magnifyingglass") { store.sheet("find") } } }
         }
@@ -82,7 +82,7 @@ struct Home: View {
         } label: {
             // Their rows are as they were left: said once, here, not on each.
             VStack(spacing: 1) {
-                HStack(spacing: 5) { title(on ?? "Sessions"); Image(systemName: "chevron.down").font(.system(size: 10.5, weight: .bold)).foregroundStyle(p.fg3) }
+                HStack(spacing: 5) { title(on ?? "All sessions"); Image(systemName: "chevron.down").font(.system(size: 10.5, weight: .bold)).foregroundStyle(p.fg3) }
                 if let away { Text(away).font(.ui(12.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.middle).transition(.opacity) }
             }.frame(maxWidth: 240).contentShape(.rect).animation(.smooth, value: away)
         }.accessibilityLabel(on ?? "Sessions, all machines").accessibilityValue(away ?? "").accessibilityAddTraits(.isHeader)
@@ -170,7 +170,7 @@ struct SessionRow: View, Equatable {
     var s: J; var one = false
     /// It's among what's going on.
     var card = false
-    /// A result of Search.
+    /// Found by searching, or archived: under no heading that says it's pinned.
     var found = false
     /// Picked or not, while several are being chosen.
     var chosen: Bool?
@@ -224,7 +224,7 @@ struct ArchivedScreen: View {
             let l = v.rows.list.filter { q.isEmpty || $0.title.str.localizedCaseInsensitiveContains(q) || $0.project.str.localizedCaseInsensitiveContains(q) }
             List {
                 ForEach(l, id: \.id.str) { s in
-                    Button { store.nav.go(.session(s.id.str)) } label: { SessionRow(s: s).equatable() }.buttonStyle(RowPress()).plainRow(insets: 4)
+                    Button { store.nav.go(.session(s.id.str)) } label: { SessionRow(s: s, found: true).equatable() }.buttonStyle(RowPress()).plainRow(insets: 4)
                         .swipeActions(edge: .trailing) { Button("Restore", systemImage: "tray.and.arrow.up") { store.act("archive", ["id": s.id.str, "on": false]) }.tint(p.lineStrong) }
                         .contextMenu { Button("Restore", systemImage: "tray.and.arrow.up") { store.act("archive", ["id": s.id.str, "on": false]) }; Button("Delete", systemImage: "trash", role: .destructive) { store.act("delete", ["id": s.id.str]) } }
                 }

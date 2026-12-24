@@ -4,10 +4,10 @@ import WidgetKit
 
 private let fg = Color(hex: 0xEDEBE7), fg2 = Color(hex: 0xB5B0A8), fg3 = Color(hex: 0x8D8881), amber = Color(hex: 0xF0B04A), blue = Color(hex: 0x5B8CFF), green = Color(hex: 0x52C48C), red = Color(hex: 0xFF7B69)
 
-/// How one that isn't working stands: ended, failed, or its machine can't be heard.
+/// How one that isn't working stands: ended, failed, stopped, or its machine can't be heard.
 private struct End: View {
     let how: String; var size: CGFloat = 13
-    var body: some View { Image(systemName: how == "away" ? "wifi.slash" : how == "failed" ? "xmark" : "checkmark").font(.system(size: size, weight: .semibold)).foregroundStyle(how == "away" ? fg3 : how == "failed" ? red : green) }
+    var body: some View { Image(systemName: how == "away" ? "wifi.slash" : how == "failed" ? "xmark" : how == "stopped" ? "stop.fill" : "checkmark").font(.system(size: size, weight: .semibold)).foregroundStyle(how == "away" || how == "stopped" ? fg3 : how == "failed" ? red : green) }
 }
 
 private struct Words: View {

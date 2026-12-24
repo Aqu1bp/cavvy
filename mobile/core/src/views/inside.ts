@@ -3,7 +3,7 @@
 // It starts at the newest match, where the reader is. A result picked in Search lands here too, on that message.
 
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
-import type { SessionFindMatch, Turn } from "@shared/protocol";
+import { foldCase, type SessionFindMatch, type Turn } from "@shared/protocol";
 import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
 import { answerReads, answersOf, cardOf } from "../../../../gui/src/lib/cards";
 import { findParts, setEntityDecoder } from "../../../../gui/src/lib/find-text";
@@ -50,7 +50,7 @@ function downIn(all: string, at: number): number {
 /** The row match `m` is drawn in, and how far down it. Each answer to a call's questions has a row (rows.ts answerRows), opened when the match is in what was asked. */
 function rowOf(session: string, t: Turn, m: FindMatch, query: string): { row: string; down: number } {
     const all = findParts(t).find((p) => p.part === m.part)?.text ?? "";
-    const [low, q] = [all.toLowerCase(), query.toLowerCase()];
+    const [low, q] = [foldCase(all), foldCase(query)];
     let at = low.indexOf(q);
     for (let i = 0; i < (m.n ?? 0) && at >= 0; i++) at = low.indexOf(q, at + q.length);
     const b = t.blocks.find((x) => x.id === m.part);
@@ -59,7 +59,7 @@ function rowOf(session: string, t: Turn, m: FindMatch, query: string): { row: st
         const reads = answerReads(a);
         if (at > reads.length) { at -= reads.length + 1; continue; }
         const row = i ? `${m.part}:${i}` : m.part;
-        if (at > reads.indexOf("\n")) setOpen(session, row, true);
+        if (at >= reads.length - a.question.length) setOpen(session, row, true);
         return { row, down: downIn(reads, at) };
     }
     return { row: m.part, down: downIn(all, at) };

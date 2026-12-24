@@ -34,5 +34,6 @@ const phone = {
         shown(on);
         if (on) dayTurned(), wake();
     },
+    dayTurned,
 };
 (globalThis as unknown as { phone: typeof phone }).phone = phone;

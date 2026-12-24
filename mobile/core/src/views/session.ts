@@ -268,7 +268,7 @@ view("outside", () => {
         const steps = s && stepsLine(s.todos, s.busy);
         return {
             id: r.id, title: r.title, project: r.project, on: r.on, status: r.status, since: r.at, fresh: r.fresh, off: r.off,
-            line: r.ask ?? (r.status === "working" ? (steps?.now || "Working") : r.status === "failed" ? "Stopped with an error" : "Finished"),
+            line: r.ask ?? (r.status === "working" ? (steps?.now || "Working") : r.status === "failed" ? "Stopped with an error" : r.status === "stopped" ? "Stopped" : "Finished"),
             detail, it,
             others: mine().filter((x) => x.status === "needs" || x.status === "working").length - (r.status === "needs" || r.status === "working" ? 1 : 0),
         };

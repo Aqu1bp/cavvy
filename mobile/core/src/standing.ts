@@ -19,7 +19,7 @@ export function wordOf(s: SessionSummary, status: Status, unread: boolean): stri
 export const isLive = (s: SessionSummary, status: Status, unread: boolean) => status === "needs" || status === "working" || status === "away" || unread || !!s.woke;
 
 /**
- * Needs you, then what you haven't seen, then what's working, then the rest by day; within each, as they came. `was`
+ * Needs you, then what you haven't seen, then what's working, then the rest by day. `was`
  * keeps where each stood: one whose machine drops off no longer says what it was doing, and stays where it was.
  */
 export function standingOrder<T extends { live?: boolean; status: string; day: DayLabel }>(rows: readonly { s: SessionSummary; row: T }[], was: Map<string, number>): T[] {
@@ -29,7 +29,9 @@ export function standingOrder<T extends { live?: boolean; status: string; day: D
         was.set(s.id, now);
         return now;
     };
-    return rows.map((r) => ({ row: r.row, at: at(r) })).sort((a, b) => a.at - b.at).map((r) => r.row);
+    // Among those going on, as orderSessions has it but for the status, which goes with the machine.
+    const within = (a: SessionSummary, b: SessionSummary) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id);
+    return rows.map((r) => ({ ...r, at: at(r) })).sort((a, b) => a.at - b.at || (a.row.live ? within(a.s, b.s) : 0)).map((r) => r.row);
 }
 
 /** A machine's name where each row says it: "Ana's MacBook Pro" is MacBook Pro, unless another of `all` would be too. */

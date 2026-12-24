@@ -183,7 +183,7 @@ private struct GithubRow: View, Equatable {
                 HStack(spacing: 8) {
                     Text("#\(String(r.n.int ?? 0)) · \(r.at.date.map { ago($0) } ?? "")").monospacedDigit().fixedSize()
                     ForEach(Array(r.flags.list.enumerated()), id: \.offset) { _, f in Text(f[0].str).foregroundStyle(p.tone(f[1].str)).lineLimit(1) }
-                    ForEach(r.pulls.list, id: \.n.int) { x in HStack(spacing: 3) { Image(icon: stateIcon(x.state.str, pull: true)).font(.system(size: 11)).foregroundStyle(p.state(x.state.str)); Text("#\(String(x.n.int ?? 0))") }.fixedSize() }
+                    ForEach(r.pulls.list, id: \.n.int) { x in HStack(spacing: 3) { Image(icon: stateIcon(x.state.str, pull: true)).font(.system(size: 11)).foregroundStyle(p.state(x.state.str)); Text("#\(String(x.n.int ?? 0))") }.fixedSize().accessibilityElement(children: .ignore).accessibilityLabel("Pull request \(String(x.n.int ?? 0)), \(x.state.str)") }
                     Spacer(minLength: 0)
                     if let n = r.stack.int { HStack(spacing: 3) { Image(systemName: "square.3.layers.3d").font(.system(size: 11)); Text("\(n)") }.fixedSize().accessibilityElement(children: .ignore).accessibilityLabel("Stack of \(n)") }
                     if let n = r.comments.int { HStack(spacing: 3) { Image(systemName: "bubble").font(.system(size: 11)); Text("\(n)") }.fixedSize().accessibilityElement(children: .ignore).accessibilityLabel("\(n) comments") }

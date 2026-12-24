@@ -30,6 +30,14 @@ test("what needs you is first, then news, then what's working, then the rest by 
     expect(order(gone)).toEqual(["asks", "news", "working", "pinned", "today", "yesterday"]);
 });
 
+test("two at work keep their order when the first one's machine drops off", () => {
+    const stood = new Map<string, number>();
+    const row = (id: string, updatedAt: number, status = "working") => ({ s: s({ id, updatedAt, ...(status === "away" ? { away: "reconnecting" as const } : { status: "running" as const }) }), row: { id, status, live: true, day: "Today" as const } });
+    expect(standingOrder([row("newer", 2), row("older", 1)], stood).map((r) => r.id)).toEqual(["newer", "older"]);
+    // The window's order puts the one still heard from first.
+    expect(standingOrder([row("older", 1), row("newer", 2, "away")], stood).map((r) => r.id)).toEqual(["newer", "older"]);
+});
+
 test("a machine is said by what it is, unless two would read the same", () => {
     expect(shortName("Ana’s MacBook Pro", ["Ana’s MacBook Pro", "box"])).toBe("MacBook Pro");
     expect(shortName("Ana's MacBook Pro", ["Ana's MacBook Pro", "Work's MacBook Pro"])).toBe("Ana's MacBook Pro");

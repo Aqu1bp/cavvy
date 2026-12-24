@@ -16,7 +16,7 @@ import SwiftUI
             Root().environment(store)
                 .onOpenURL { u in if u.host == "pair" { store.scanned = u.absoluteString; store.sheet("pair") } else if u.host == "session" { store.show(u.lastPathComponent) } else { debugGo(u) } }
                 // Midnight: Today is Yesterday.
-                .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in if phase == .active { store.shown(true) } }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in store.dayTurned() }
         }
         .onChange(of: phase) { was, now in
             if now == .inactive, was == .active { Background.heard() }
