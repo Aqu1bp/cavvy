@@ -87,6 +87,8 @@ async function until(cond: () => boolean, ms = 8000, what = "condition") {
 interface Opts {
     settings?: any;
     ask?: (req: PermissionRequest) => PermissionResponse | Promise<PermissionResponse>;
+    /** The answer to a plan it presents (none: nobody to ask). */
+    plan?: NonNullable<import("../src/tools/types").ToolUI["approvePlan"]>;
     /** No wake handler: the run takes the CLI's report turns itself (as -p does). */
     oneShot?: boolean;
     session?: InstanceType<typeof Session>;
@@ -119,7 +121,7 @@ async function makeAgent(o: Opts = {}) {
         host: {
             emit: (e) => events.push(e),
             drainQueued: o.drain ?? (() => queued.shift() ?? []),
-            ui: {},
+            ui: o.plan ? { approvePlan: o.plan } : {},
             askPermission: o.ask ? async (req) => o.ask!(req) : o.oneShot ? undefined : async () => ({ allow: true }),
             ...(o.oneShot ? {} : { wake: (w: BackendWake) => void wakes.push(w) }),
         },
@@ -1064,6 +1066,51 @@ describe("the process: crashes, restarts, settings", () => {
         expect(await run("three")).toBe("done");
         expect(starts().length).toBe(1);
         expect(controls("set_permission_mode").map((r) => r.mode)).toEqual(["acceptEdits", "default"]);
+    });
+
+    test("moved by an answer mid-turn, it's set back to the mode shown before the next turn", async () => {
+        // Manual, "Allow all edits this session" (Accept edits, which Claude Code goes into itself), back to Manual while idle.
+        process.env.FAKE_SCENARIO = "write";
+        let asked = 0;
+        const a = await makeAgent({ ask: () => (asked++ ? { allow: true } : { allow: true, setMode: "acceptEdits" }) });
+        expect(await a.run("one")).toBe("done");
+        a.setMode("default");
+        expect(await a.run("two")).toBe("done");
+        expect(controls("set_permission_mode").map((r) => r.mode)).toEqual(["default"]);
+        // Told once: it's in that mode now.
+        expect(await a.run("three")).toBe("done");
+        expect(controls("set_permission_mode")).toHaveLength(1);
+        expect(starts().length).toBe(1);
+    });
+
+    test("a plan approved, then Plan again: it's put back in its plan mode", async () => {
+        process.env.FAKE_SCENARIO = "plan";
+        const a = await makeAgent({ plan: async () => ({ approved: true, mode: "acceptEdits" }) });
+        a.setMode("plan");
+        expect(await a.run("one")).toBe("done");
+        a.setMode("plan");
+        expect(await a.run("two")).toBe("done");
+        expect(controls("set_permission_mode").map((r) => r.mode)).toEqual(["plan"]);
+        expect(starts().length).toBe(1);
+    });
+
+    test("switched between turns, it's told at once: the turn a finished background command starts runs in the mode shown", async () => {
+        process.env.FAKE_SCENARIO = "shell-background";
+        process.env.FAKE_SHELL_MS = "1500";
+        try {
+            const a = await makeAgent();
+            a.setMode("acceptEdits");
+            expect(await a.run("run it in the background")).toBe("done");
+            a.setMode("default");
+            a.agent.noteModeChange("acceptEdits", "default");
+            await until(() => controls("set_permission_mode").length > 0, 1000, "the mode change");
+            expect(a.wakes).toEqual([]);
+            expect(controls("set_permission_mode").map((r) => r.mode)).toEqual(["default"]);
+            await until(() => a.wakes.length > 0, 5000, "the command's report");
+            expect(await a.adopt(a.wakes[0]!)).toBe("done");
+        } finally {
+            delete process.env.FAKE_SHELL_MS;
+        }
     });
 
     test("started in bypass, what a background sub-agent asks from Claude Code's own bypass mode (a hook's ask) gets a card", async () => {

@@ -122,6 +122,11 @@ export interface CliConnection {
     moveToBackground?(toolUseId: string): Promise<boolean>;
     /** Change settings on the running process; "restart" when it can't. */
     apply(s: Partial<LiveSettings>): Promise<"applied" | "restart">;
+    /**
+     * Whether the CLI is in this mode, as far as it said. An answer to it can have moved it since its last turn began
+     * (a plan approved, all edits allowed): the next turn then sets the mode, though Cavvy's is the one that turn had.
+     */
+    inMode?(mode: LiveSettings["mode"]): boolean;
     setMcpServers?(servers: Record<string, unknown>): Promise<{ failed: string[] }>;
     /** Ask the CLI to finish (stdin EOF, end_session); the session then stops the process. */
     close(): Promise<void>;

@@ -752,6 +752,10 @@ export class ClaudeConnection implements CliConnection {
         return "applied";
     }
 
+    inMode(mode: LiveSettings["mode"]): boolean {
+        return this.cliMode === MODES[mode];
+    }
+
     /** Cavvy's mode changed: Claude Code takes it now, between turns too (its background sub-agents follow it). */
     setMode(mode: Parameters<SessionHost["setMode"]>[0]): void {
         // Its mode once it says so: what it asks about till then, it asks under the earlier one.

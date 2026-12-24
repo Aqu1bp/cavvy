@@ -434,7 +434,7 @@ export interface AgentBackendClient extends ProviderClient {
     runTurn(t: BackendTurn): Promise<BackendResult>;
     /** Compact the backend session with the backend's own compaction. */
     compact(t: Omit<BackendTurn, "prompt" | "images"> & { instructions?: string }): Promise<BackendResult>;
-    /** The user changed the permission mode while a turn runs. */
+    /** The user changed the permission mode, during a turn or between turns. */
     setMode(m: PermissionMode): void;
     /** It can take over a turn its CLI started by itself (BackendTurn.adopt). */
     readonly adoptsTurns?: boolean;

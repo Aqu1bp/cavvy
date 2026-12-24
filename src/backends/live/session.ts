@@ -450,7 +450,8 @@ export class LiveCliSession {
                 if (this.background()) deferred = { tasks: this.background() };
                 else restart = true;
             }
-            const changed = restart ? undefined : settingsChange(this.settings, settings);
+            let changed = restart ? undefined : settingsChange(this.settings, settings);
+            if (!restart && conn.inMode?.(settings.mode) === false) changed = { ...changed, mode: settings.mode };
             if (changed) {
                 const r = await this.applySettings(proc, conn, changed, signal);
                 // The process went meanwhile: start over.
