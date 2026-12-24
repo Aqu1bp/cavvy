@@ -747,13 +747,18 @@ export class ClaudeConnection implements CliConnection {
         }
         if ("fastMode" in s) flags.fastMode = Boolean(s.fastMode && model.supportsFastMode);
         if (Object.keys(flags).length && !ok(await this.control({ subtype: "apply_flag_settings", settings: flags }))) return "restart";
-        if (s.mode && !ok(await this.control({ subtype: "set_permission_mode", mode: MODES[s.mode] }))) return "restart";
-        if (s.mode) this.cliMode = MODES[s.mode];
+        if (s.mode) {
+            // The mode now, not the turn's: a Stop hook's continuation reuses the turn it went on from, and the user can
+            // switch while a prompt waits (for Esc's clean-up, or the process to start).
+            const mode = MODES[this.host.mode()];
+            if (!ok(await this.control({ subtype: "set_permission_mode", mode }))) return "restart";
+            this.cliMode = mode;
+        }
         return "applied";
     }
 
-    inMode(mode: LiveSettings["mode"]): boolean {
-        return this.cliMode === MODES[mode];
+    inMode(): boolean {
+        return this.cliMode === MODES[this.host.mode()];
     }
 
     /** Cavvy's mode changed: Claude Code takes it now, between turns too (its background sub-agents follow it). */

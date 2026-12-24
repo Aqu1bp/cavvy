@@ -5,7 +5,7 @@
 // Esc stops only the answer. Nothing here runs the real CLI.
 
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 import { fakeLog } from "./helpers/fake-env";
@@ -127,9 +127,15 @@ async function makeAgent(o: Opts = {}) {
         },
     });
     const run = (text: string, signal = new AbortController().signal) => agent.run([{ type: "text", text }], { signal });
+    /** The mode as the user switches it: the agent hears of it (setMode: only as it's read next). */
+    const switchMode = (m: typeof mode) => {
+        const from = mode;
+        mode = m;
+        agent.noteModeChange(from, m);
+    };
     /** Adopt a wake as the runtime does: a wake turn that takes the CLI's own turn. */
     const adopt = (w: BackendWake, signal = new AbortController().signal) => agent.run([{ type: "text", text: w.label ?? "reported back" }], { signal, kind: w.prompt ? "prompt" : "wake", adopt: w });
-    return { agent, events, wakes, session, run, adopt, background, client: client as ClaudeCodeBackend, setMode: (m: typeof mode) => (mode = m), queued };
+    return { agent, events, wakes, session, run, adopt, background, client: client as ClaudeCodeBackend, setMode: (m: typeof mode) => (mode = m), switchMode, queued };
 }
 
 describe("final review, blocker 3: a task's label is redacted whole, then cut", () => {
@@ -1101,8 +1107,7 @@ describe("the process: crashes, restarts, settings", () => {
             const a = await makeAgent();
             a.setMode("acceptEdits");
             expect(await a.run("run it in the background")).toBe("done");
-            a.setMode("default");
-            a.agent.noteModeChange("acceptEdits", "default");
+            a.switchMode("default");
             await until(() => controls("set_permission_mode").length > 0, 1000, "the mode change");
             expect(a.wakes).toEqual([]);
             expect(controls("set_permission_mode").map((r) => r.mode)).toEqual(["default"]);
@@ -1111,6 +1116,47 @@ describe("the process: crashes, restarts, settings", () => {
         } finally {
             delete process.env.FAKE_SHELL_MS;
         }
+    });
+
+    test("on another model, a mode change still reaches the Claude Code it left running", async () => {
+        process.env.FAKE_SCENARIO = "silent";
+        const a = await makeAgent();
+        expect(await a.run("one")).toBe("done");
+        a.switchMode("acceptEdits");
+        a.agent.setModel({ provider: "codex", id: "gpt" }, { agentBackend: true, setMode() {} } as any);
+        a.switchMode("default");
+        await until(() => controls("set_permission_mode").length === 2, 1000, "both mode changes");
+        expect(controls("set_permission_mode").map((r) => r.mode)).toEqual(["acceptEdits", "default"]);
+    });
+
+    test("switched during a turn that a Stop hook keeps going: the rest stays in the mode shown", async () => {
+        process.env.FAKE_SCENARIO = "silent";
+        const flag = join(cwd, "hook-ran");
+        const a = await makeAgent({ settings: { hooks: { Stop: [{ command: `[ -e '${flag}' ] && exit 0; touch '${flag}'; sleep 0.5; echo 'keep going' >&2; exit 2` }] } } });
+        a.setMode("acceptEdits");
+        const run = a.run("one");
+        await until(() => existsSync(flag), 5000, "the Stop hook");
+        a.switchMode("default");
+        expect(await run).toBe("done");
+        expect(userTexts().at(-1)).toContain("keep going");
+        expect(controls("set_permission_mode").map((r) => r.mode)).toEqual(["default"]);
+    });
+
+    test("switched as a turn starts Claude Code: it's in the mode shown before the prompt goes", async () => {
+        process.env.FAKE_SCENARIO = "silent";
+        const a = await makeAgent();
+        a.setMode("acceptEdits");
+        // The turn is readied in Accept edits, and there's no process yet to tell.
+        const push = a.events.push.bind(a.events);
+        a.events.push = (e) => {
+            if (e.type === "request_start") a.switchMode("default");
+            return push(e);
+        };
+        expect(await a.run("one")).toBe("done");
+        const argv = starts()[0].argv;
+        expect(argv[argv.indexOf("--permission-mode") + 1]).toBe("acceptEdits");
+        const sent = received().flatMap((m) => (m.type === "user" ? ["prompt"] : m.request?.subtype === "set_permission_mode" ? [m.request.mode] : []));
+        expect(sent).toEqual(["default", "prompt"]);
     });
 
     test("started in bypass, what a background sub-agent asks from Claude Code's own bypass mode (a hook's ask) gets a card", async () => {

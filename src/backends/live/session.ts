@@ -432,6 +432,8 @@ export class LiveCliSession {
             const conn = this.conn;
             if (!proc || !conn) {
                 await this.start(spec, settings, { resumeId: c.resumeId, fork: c.forkSession }, signal, c.accountId, c.processMark);
+                // Switched while it started, before it could be told.
+                if (this.proc && this.conn?.inMode?.(settings.mode) === false) await this.applySettings(this.proc, this.conn, { mode: settings.mode }, signal);
                 return undefined;
             }
             const gen = this.generation;
