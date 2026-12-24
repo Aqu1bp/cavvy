@@ -10,18 +10,32 @@ import { isInside } from "../util/files";
 import { RpcError } from "./rpc-error";
 import { planTitle } from "./plan-title";
 
-export { planTitle };
+const HEADING = /^#{1,6}\s+/;
+/** A heading that names a part of the plan, not what it's for (Antigravity's plans often start with "Goal Description"). */
+const PART = /^(goal( description)?|objective|overview|summary|(implementation )?plan)$/i;
+
+/** What a plan is called away from its card (its worktree, branch and file, the list of plans): its title, or, where that only names a part of it, the first sentence under it. */
+export function planName(plan: string): string {
+    const title = planTitle(plan);
+    if (!PART.test(title)) return title;
+    const lines = plan.split("\n").map((l) => l.trim()).filter(Boolean);
+    const next = lines.slice(lines.findIndex((l) => HEADING.test(l)) + 1).find((l) => !HEADING.test(l) || !PART.test(planTitle(l)));
+    // Not a list's first step.
+    if (!next || !/^(#|\p{L}|`|\*\*)/u.test(next)) return title;
+    // Its brackets mostly hold a path.
+    return planTitle(next.replace(/\s*\([^)]*\)/g, "").replace(/[.:](\s.*)?$/, "")) || title;
+}
 
 /** Lowercase ASCII words joined by "-": safe as a branch name, a folder and a file name. */
 export function slugify(text: string, max = 48): string {
-    return text
+    const slug = text
         .normalize("NFKD")
         .replace(/[̀-ͯ]/g, "")
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-+|-+$/g, "")
-        .slice(0, max)
-        .replace(/-+$/, "");
+        .replace(/^-+|-+$/g, "");
+    // Too long: up to its last whole word (a single long one is cut).
+    return slug.length > max ? slug.slice(0, max + 1).replace(/-[^-]*$/, "").slice(0, max) : slug;
 }
 
 /** The prompt a new session gets: what it is, where it came from, where it works, then the plan. */
