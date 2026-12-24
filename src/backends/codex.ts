@@ -18,7 +18,7 @@ import type { AssistantMessage, ChatRequest, ImagePart, ModelInfo, Usage } from 
 import { ONE_OFF_TIMEOUT_MS, oneOffAnswer, oneOffPrompt, oneOffRefusal } from "./one-off";
 import { ProviderError } from "../providers/types";
 import type { ProviderDef } from "../providers/registry";
-import type { PlanLimits } from "../server/protocol";
+import type { AnsweredQuestion, PlanLimits } from "../server/protocol";
 import { cliNotice } from "./notice-data";
 import { codexReachedType, creditsNote, limitAccountLabel, limitNotice, limitStopOf, limitStopReport, mergeLimits, parseCodexRateLimits, resetSentence } from "./limits";
 import { MODE_INFO, STRICTNESS, type PermissionMode } from "../permissions/modes";
@@ -38,6 +38,8 @@ import { servedComputerTool } from "../tools/computer-tools";
 import { servedSessionTool } from "../tools/session-tools";
 import { servedSuggestTool } from "../tools/suggest-tools";
 import { servedWorktreeTool } from "../tools/worktree-tools";
+import { answeredDisplay, answeredQuestion } from "../tools/meta-tools";
+import { quoteMentions } from "../agent/skills";
 import { codexInput, codexSkills, pastedPrompt, skillFolder, type CodexSkill } from "./native-skills";
 import { accountEnv, defaultAccount } from "../providers/accounts";
 import { cliEnv } from "../providers/agent-env";
@@ -643,9 +645,13 @@ function noteMessage(a: Answer, turn: string | undefined, phase: unknown, text: 
 /** What a turn said and did: its messages, its answer, its actions. */
 export interface TurnOutput {
     texts: string[];
+    /** `texts` without what the user answered: Codex's own words. */
+    said: string[];
     actions: string[];
     answer: Answer;
 }
+
+export const wordsOf = (o: TurnOutput): Pick<BackendResult, "text" | "said"> => ({ text: o.texts.join("\n\n"), ...(o.said.length < o.texts.length ? { said: o.said.join("\n\n") } : {}) });
 
 export const answerOf = (a: Answer): string => (a.parts.length ? a.parts.join("\n\n") : a.last);
 
@@ -697,12 +703,15 @@ export class CodexTurn {
     /** What PreToolUse hooks (or the user, asked from one) already said of a call, for when Codex then asks about it. */
     protected hookAnswers = new Map<string, "allow">();
     protected streamed = new Set<string>();
+    private asyncMessages = new Set<string>();
+    protected questions = new Map<AbortController, Promise<void>>();
     protected texts: string[] = [];
+    protected said: string[] = [];
     /** The main thread's answer: what a sub-agent on Codex reports. */
     protected answer: Answer = { parts: [], last: "" };
     /** Where what the main thread says and does goes: this turn's (a live connection's: the Codex turn's it's in). */
     protected output(): TurnOutput {
-        return { texts: this.texts, actions: this.actions, answer: this.answer };
+        return { texts: this.texts, said: this.said, actions: this.actions, answer: this.answer };
     }
     protected actions: string[] = [];
     /** Codex's own sub-agents, by thread. */
@@ -1236,6 +1245,7 @@ export class CodexTurn {
                 this.sink.emit({ type: "goal", goal: this.goal ?? null });
             }
             if (this.threadId && this.goal?.status === "active") await withTimeout(this.rpc.request("thread/goal/set", { threadId: this.threadId, status: "paused" }), 2000, "").catch(() => {});
+            this.clearQuestions();
             stopSteering?.();
             t.signal.removeEventListener("abort", onAbort);
             if (abortTimer) clearTimeout(abortTimer);
@@ -1253,12 +1263,12 @@ export class CodexTurn {
         for (const [id, it] of this.items) this.endItem(id, it, this.aborted ? "Interrupted by user" : it.sub ? "Stopped with the sub-agent." : "Codex stopped before this finished.", true);
         // Sub-agents still working stopped with Codex.
         for (const sub of new Set(this.subs.values())) if (sub.turnId) this.endSubTurn(sub, "aborted");
-        const text = this.texts.join("\n\n");
+        const words = wordsOf(this.output());
         const answer = answerOf(this.answer) || undefined;
         const notSent = this.promptDelivery === "unsent" || this.promptDelivery === "refused";
-        if (this.aborted) return { reason: "aborted", text, answer, actions: this.actions, ...(notSent ? { refused: true } : {}) };
-        if (this.failure) return { reason: "error", text, answer, actions: this.actions, error: this.limitHit ? `${limitAccountLabel(this.def.id, this.t.accountId)}: usage limit reached. ${resetSentence(this.limits?.resetsAt, "Codex")} Choose another account with /account or the plan meter, then send again.` : this.failure, ...(this.limitHit ? { limit: limitStopOf(this.limits, this.limits?.resetsAt) } : {}), ...(notSent ? { refused: true } : {}) };
-        return { reason: "done", text, answer, actions: this.actions };
+        if (this.aborted) return { reason: "aborted", ...words, answer, actions: this.actions, ...(notSent ? { refused: true } : {}) };
+        if (this.failure) return { reason: "error", ...words, answer, actions: this.actions, error: this.limitHit ? `${limitAccountLabel(this.def.id, this.t.accountId)}: usage limit reached. ${resetSentence(this.limits?.resetsAt, "Codex")} Choose another account with /account or the plan meter, then send again.` : this.failure, ...(this.limitHit ? { limit: limitStopOf(this.limits, this.limits?.resetsAt) } : {}), ...(notSent ? { refused: true } : {}) };
+        return { reason: "done", ...words, answer, actions: this.actions };
     }
 
     /** What thread/start (`fresh`), thread/resume or thread/fork says of the thread it opened (threadId). */
@@ -1601,6 +1611,7 @@ export class CodexTurn {
         else this.restartIfStale();
         await Promise.race([done, this.rpc.done]);
         this.turnDone = undefined;
+        if (this.questions.size && this.status === "completed" && !this.aborted) await this.finishQuestions();
         // A command's PostToolUse hooks finish before the turn does (Codex can end it right after the command).
         if (this.hookRuns.size) await Promise.allSettled([...this.hookRuns]);
         this.adopted = false;
@@ -1653,7 +1664,7 @@ export class CodexTurn {
                 this.setGoal(null);
                 break;
             case "item/agentMessage/delta":
-                if (p.delta) {
+                if (p.delta && !this.asyncMessages.has(p.itemId)) {
                     this.streamed.add(p.itemId);
                     this.sink.emit({ type: "text", text: p.delta });
                 }
@@ -1929,6 +1940,8 @@ export class CodexTurn {
 
     protected onItemStarted(item: any, sub?: SubAgent) {
         const id = String(item.id ?? "");
+        // Async messages carry the complete text (and any choices) at completion.
+        if (!sub && item.type === "agentMessage" && item.delivery === "async") this.asyncMessages.add(id);
         let open: OpenItem | undefined;
         switch (item.type) {
             case "commandExecution": {
@@ -1992,9 +2005,79 @@ export class CodexTurn {
         this.pendingApprovals.delete(id);
     }
 
+    /** What the user answered: Codex has no call for its questions, so the chat's row is a notice. */
+    private showAnswer(a: AnsweredQuestion, sub?: SubAgent) {
+        const row: AgentEvent = { type: "notice", level: "info", message: `You answered: ${answeredDisplay([a]).summary}`, data: { answered: a } };
+        if (sub) this.subEmit(sub, row);
+        else this.sink.emit(row);
+    }
+
+    /** An async question is already acknowledged by Codex. Its answer is new user input, not an RPC response. */
+    protected askAsync(item: any, _turn?: string): boolean {
+        const { sink, signal } = this.t;
+        const ask = sink.askWhileWorking;
+        if (!ask || signal.aborted || !Array.isArray(item.questions) || !item.questions.length) return false;
+        // Codex's own turns (a goal's) go on without the user: what they ask is text, not a card the next one waits for.
+        // A goal's first turn runs with it still paused.
+        if (this.adopted || this.goal?.status === "active" || this.goal?.status === "paused") return false;
+        const questions: BackendQuestion[] = [];
+        for (const q of item.questions) {
+            if (typeof q?.title !== "string" || !q.title.trim()) return false;
+            const options = Array.isArray(q.options) ? q.options.filter((o: unknown) => typeof o === "string").map((label: string) => ({ label })) : [];
+            questions.push({ question: q.title, options });
+        }
+        const work = new AbortController();
+        const run = async () => {
+            const answers: string[] = [];
+            for (const q of questions) {
+                const picked = await ask(q, work.signal);
+                if (signal.aborted || !this.questions.has(work)) return;
+                if (!picked?.length) continue;
+                const answer = redact(picked.join("\n"));
+                // Other questions may be open, or skipped: it says which one it's for.
+                answers.push(`Answer to "${q.question}": ${answer}`);
+                // The chat shows the notice, not this: it's for the session's history, which another model may go on from.
+                this.output().texts.push(`[Codex asked "${q.question}", and the user answered: ${answer}]`);
+                this.showAnswer(answeredQuestion(q.question, picked));
+            }
+            if (!answers.length) return;
+            // A $name in it is quoted, from the question or its options: in code, it isn't read as a skill to run.
+            const text = quoteMentions(answers.join("\n"));
+            // If the turn ended before it took the reply, the next segment carries it.
+            const dropped = () => {
+                if (signal.aborted || this.aborted || this.status === "failed") {
+                    sink.emit({ type: "notice", level: "warn", message: "Codex didn’t receive your answer." });
+                    return;
+                }
+                this.unsteered.push({ text, images: [], documents: [] });
+            };
+            if (!this.turnId || this.status !== undefined) return dropped();
+            const sent = this.steerTurn(this.turnId, this.input(text, []), text, { dropped });
+            this.steering = this.steering.then(() => sent).then(() => {});
+        };
+        const pending = run().catch(() => {
+            if (!signal.aborted) sink.emit({ type: "notice", level: "warn", message: "Couldn’t send your answer." });
+        }).finally(() => this.questions.delete(work));
+        this.questions.set(work, pending);
+        return true;
+    }
+
+    /** Work and questions run concurrently. Only wait once Codex has finished its work. */
+    protected async finishQuestions() {
+        for (const work of this.questions.keys()) work.abort();
+        await Promise.all(this.questions.values());
+    }
+
+    protected clearQuestions() {
+        this.questions.clear();
+        this.asyncMessages.clear();
+    }
+
     protected onItemCompleted(item: any, turn: string | undefined, sub?: SubAgent) {
         const id = String(item.id ?? "");
         if (item.type === "agentMessage") {
+            if (!sub) this.asyncMessages.delete(id);
+            if (!sub && item.delivery === "async" && this.askAsync(item, turn)) return;
             const text = String(item.text ?? "");
             if (!text.trim()) return;
             // A sub-agent's answer is its report, when its turn ends; what it says on the way isn't the main agent's.
@@ -2002,6 +2085,7 @@ export class CodexTurn {
             if (sub) return;
             if (!this.streamed.has(id)) this.sink.emit({ type: "text", text });
             this.output().texts.push(text);
+            this.output().said.push(text);
             this.sink.emit({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }], provider: this.def.id, model: this.t.model.id } });
             return;
         }
@@ -2390,6 +2474,7 @@ export class CodexTurn {
                 const qs: any[] = Array.isArray(p.questions) ? p.questions : [];
                 const answers = await this.cliSession.askQuestions(
                     qs.map((q) => ({ question: String(q?.question ?? ""), header: typeof q?.header === "string" ? q.header : undefined, options: (Array.isArray(q?.options) ? q.options : []).map((o: any) => ({ label: String(o?.label ?? ""), description: typeof o?.description === "string" ? o.description : undefined })), attach: true })),
+                    (all) => all.forEach((a) => this.showAnswer(a, from?.sub)),
                 );
                 return { answers: Object.fromEntries(qs.map((q, i) => [String(q?.id ?? i), { answers: answers?.[i] ?? [] }])) };
             }
@@ -2497,7 +2582,9 @@ export class CodexTurn {
     /** What the turn has said and done so far, taken out: recorded before a message the user sent meanwhile. */
     protected progress(): BackendResult {
         const out = this.output();
-        return { reason: "done", text: out.texts.splice(0).join("\n\n"), actions: out.actions.splice(0) };
+        const words = wordsOf(out);
+        out.texts.length = out.said.length = 0;
+        return { reason: "done", ...words, actions: out.actions.splice(0) };
     }
 
     /**

@@ -193,8 +193,7 @@ test("a CLI's own turn that arrives while the session can't start one (a model s
 });
 
 // #408: an account switch lets the CLI's process go, and the turns it started by itself that wait to be taken
-// over go with it. What they reported is still shown and told to the model (#305); the user's own message sent
-// on Esc (a `prompt` adopt) goes back to the message box, once.
+// over go with it. What they reported is still shown and told to the model (#305).
 describe("an account switch with CLI-started turns waiting to be taken over (#408)", () => {
     const work = addAccount("claude-code", { id: "work-408", name: "Work" });
     const drafts = (events: ServerEvent[]) => events.filter((e): e is Extract<ServerEvent, { type: "draft" }> => e.type === "draft").map((e) => e.text);
@@ -222,24 +221,6 @@ describe("an account switch with CLI-started turns waiting to be taken over (#40
         }
     });
 
-    test("the user's message sent on Esc, waiting to be taken over, goes back to the message box once, and isn't sent", async () => {
-        const { engine, rt, events } = await session();
-        try {
-            await rt.ready;
-            (rt as any).switching = true;
-            rt.adoptWake({ provider: "claude-code", ref: "turn-p", label: "fix the flaky test 408", prompt: true });
-            await rt.setAccount("claude-code", work.id);
-            (rt as any).switching = false;
-            await Bun.sleep(1300);
-            expect(drafts(events)).toEqual(["fix the flaky test 408"]);
-            expect(taken(rt, "fix the flaky test 408")).toBe(false);
-            // Not a report: nothing about it is told to the model.
-            expect(rt.session.notices.some((n) => n.text.includes("started a turn of its own"))).toBe(false);
-        } finally {
-            await engine.stop();
-        }
-    });
-
     test("turns the earlier process starts while it's being let go of get the same: none is taken over", async () => {
         const { engine, c, id, rt, events } = await session();
         try {
@@ -250,15 +231,12 @@ describe("an account switch with CLI-started turns waiting to be taken over (#40
             agent.releaseAccountProcess = async (provider: string) => {
                 // Its process reports as it goes: nothing holds the session from starting a turn meanwhile.
                 rt.adoptWake({ provider: "claude-code", ref: "turn-x", label: "Background command finished: bun test", report: "TESTS-REPORT-408" });
-                rt.adoptWake({ provider: "claude-code", ref: "turn-y", label: "send this now 408", prompt: true });
                 await Bun.sleep(1200);
                 return release(provider);
             };
             await rt.setAccount("claude-code", "default");
             await Bun.sleep(1300);
             expect(rt.snapshot().turns.some((t) => t.prompt?.wake)).toBe(false);
-            expect(taken(rt, "send this now 408")).toBe(false);
-            expect(drafts(events)).toEqual(["send this now 408"]);
             expect(rt.session.notices.some((n) => n.text.includes("TESTS-REPORT-408"))).toBe(true);
             await engine.handle(c, "session.send", { id, text: "and now?" });
             await until(() => rt.idle && rt.session.messages.some((m) => m.role === "assistant"));

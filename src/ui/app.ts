@@ -1123,22 +1123,11 @@ export class App {
 
     /**
      * As the desktop's (Runtime.dropAdopt): a turn a CLI started by itself in the process an account change lets go
-     * of isn't taken over (#408). What it reported is shown and told to the model; a message of the user's it answers
-     * goes back to the prompt if nothing's typed there, to history (↑) if something is, as a blocked one does.
+     * of isn't taken over (#408). What it reported is shown and told to the model.
      */
     private dropAdopt(w: BackendWake) {
         this.adopts = this.adopts.filter((x) => x !== w);
-        if (!w.prompt) return void this.agent?.dropAdopt(w);
-        if (!w.label?.trim()) return;
-        const back: Draft = { text: w.label, attachments: new Map() };
-        const name = getProvider(w.provider)?.name ?? w.provider;
-        const free = this.editor.isEmpty && this.inputMode === "prompt";
-        if (free) this.editor.restore([back]);
-        else this.editor.pushHistory(w.label, back);
-        const message = `${name} was restarted for the account change before it answered your message. ${free ? "It's back in the prompt" : "It's in history (↑)"}, to send again.`;
-        this.session.recordNotice("warn", message);
-        this.notice(message, "warn");
-        this.renderLive();
+        this.agent?.dropAdopt(w);
     }
 
     /** A controller for the current session's /goal; a resumed session's goal comes back paused. */
@@ -2971,7 +2960,7 @@ export class App {
         const adopt = this.adopts.shift();
         if (adopt) {
             const label = adopt.label?.trim() || `${getProvider(adopt.provider)?.name ?? adopt.provider} reported back`;
-            return void this.startTurn(label, { display: label, kind: adopt.prompt ? "prompt" : "wake", adopt });
+            return void this.startTurn(label, { display: label, kind: "wake", adopt });
         }
         const wakes = this.toolState.wakes!.takeForTurn();
         if (!wakes.length) return;

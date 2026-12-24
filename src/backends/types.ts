@@ -15,7 +15,7 @@ import type { HookConfig } from "../config/settings";
 import type { HookEvent, HookOutcome, HookResult } from "../agent/hooks";
 import type { Skill } from "../agent/skills";
 import type { ClaudeAgentDefinition } from "./claude-agents";
-import type { NoticeData, PlanLimits } from "../server/protocol";
+import type { AnsweredQuestion, NoticeData, PlanLimits } from "../server/protocol";
 import type { BackgroundTaskInfo } from "./live/info";
 
 /** A permission prompt raised by the backend's own permission system. */
@@ -189,11 +189,6 @@ export interface BackendWake {
     /** What it's about, for the wake's row: "Background task finished: Map auth". */
     label?: string;
     /**
-     * The turn answers a message of the user's (`label`, as they typed it): one that Esc sent at once in place of
-     * the turn it stopped. Recorded as their prompt, not as a wake.
-     */
-    prompt?: boolean;
-    /**
      * What the background work it reports said (a finished command's output, a sub-agent's report), redacted:
      * shown, and told to the session's model, when the session can't take the turn over (it's on another model).
      */
@@ -212,8 +207,8 @@ export interface SessionHost {
     /** Fast mode now: a sub-agent's follows its session, which can change during its turn. BackendTurn.fastMode otherwise. */
     fastMode?(): boolean;
     permission(req: BackendPermission): Promise<PermissionAnswer>;
-    /** One answer list per question; undefined when the user dismissed them. */
-    askQuestions(questions: BackendQuestion[]): Promise<string[][] | undefined>;
+    /** One answer list per question; undefined when the user dismissed them. `shown`: gets the answers as the chat shows them. */
+    askQuestions(questions: BackendQuestion[], shown?: (answers: AnsweredQuestion[]) => void): Promise<string[][] | undefined>;
     approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; handoff?: boolean }>;
     /** The backend changed modes itself (a plan was approved). */
     setMode(m: PermissionMode): void;
@@ -239,6 +234,8 @@ export interface SessionHost {
 
 /** Where one turn's events go, and what the turn takes in while it runs (messages to steer with). */
 export interface TurnSink {
+    /** Ask alongside the turn. When the work ends, the question alone is waiting. */
+    askWhileWorking?(question: BackendQuestion, whileWorking: AbortSignal): Promise<string[] | undefined>;
     emit(e: AgentEvent): void;
     /** Messages the user typed while the backend was working. If any are drained,
      * consume and record preceding output before recording the queued prompt. `live`: whether the
@@ -408,6 +405,8 @@ export interface BackendResult {
     reason: TurnEndReason;
     /** The assistant's text over the whole turn. */
     text: string;
+    /** Its own words alone, when `text` has more for the history (what the user answered it): what hooks are given. */
+    said?: string;
     /** Its answer: what it said last, without the narration on the way (what a sub-agent reports). Text when not given. */
     answer?: string;
     /** What the backend did, e.g. Bash(npm test). */
@@ -429,6 +428,8 @@ export interface BackendResult {
     refused?: boolean;
     /** It stopped on the plan's usage limit; `resetsAt` (ms) when the backend said when that lifts. */
     limit?: { resetsAt?: number; /** The window that's reached ("5-hour"), when known. */ window?: string };
+    /** Stopped, but the CLI didn't say so in time (the user is told): it may still be at it, and take no prompt. */
+    unanswered?: boolean;
 }
 
 export interface AgentBackendClient extends ProviderClient {
@@ -450,12 +451,6 @@ export interface AgentBackendClient extends ProviderClient {
      * the task is reported not running (SessionEvent background_task); none here means the backend can't.
      */
     stopBackground?(sessionKey: string, ids?: string[]): Promise<Record<string, BackgroundStop>>;
-    /**
-     * Esc with a message the user sent while the turn ran: the backend sends it at once in place of the turn
-     * the interrupt stops (Claude Code's send_now), and reports its turn as a wake with `prompt`. False when it
-     * can't now: the message stays the caller's. Called just before the turn's signal is aborted.
-     */
-    sendNow?(sessionKey: string, text: string): boolean;
     /** Restart a session's live CLI process (it didn't answer an interrupt): what runs under it stops. */
     restart?(sessionKey: string): Promise<void>;
     /**

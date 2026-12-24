@@ -14,7 +14,7 @@ const { startMockLlm } = await import("../scripts/mock-llm");
 const { createDemoProject } = await import("../scripts/demo-project");
 const { answerAttachments, attachmentsDir, fileSaver } = await import("../src/server/attachments");
 const { answerWithAttachments, attachedAsText } = await import("../src/providers/files");
-const { AskUserQuestionTool, answerSummary } = await import("../src/tools/meta-tools");
+const { AskUserQuestionTool, answeredDisplay, answeredQuestion } = await import("../src/tools/meta-tools");
 import type { AttachedPart, Message, ToolResultPart } from "../src/providers/types";
 import type { QuestionInteraction, ServerEvent, SessionSnapshot } from "../src/server/protocol";
 import type { ToolContext } from "../src/tools/types";
@@ -107,8 +107,10 @@ describe("the AskUserQuestion tool", () => {
         expect(r.images).toEqual([attached[0]]);
         expect(r.content).toContain("It's saved at /p/.cavvy/attachments/s/x/big.zip");
         expect(r.display?.summary).toBe("A · attached big.zip and an image");
-        expect(answerSummary([], [{ type: "file", name: "a.md" }])).toBe("attached a.md");
-        expect(answerSummary(["A", "B"], [{ type: "image" }, { type: "image" }, { type: "file", name: "a.md" }, { type: "file", name: "b.csv" }])).toBe("A, B · attached a.md, b.csv and 2 images");
+        expect(r.display?.answers).toEqual([{ question: "Which?", answer: "A", attached: "big.zip and an image" }]);
+        const summary = (...a: [string[], { type: string; name?: string }[]]) => answeredDisplay([answeredQuestion("Which?", ...a)]).summary;
+        expect(summary([], [{ type: "file", name: "a.md" }])).toBe("attached a.md");
+        expect(summary(["A", "B"], [{ type: "image" }, { type: "image" }, { type: "file", name: "a.md" }, { type: "file", name: "b.csv" }])).toBe("A, B · attached a.md, b.csv and 2 images");
     });
 
     test("without attaching (the terminal), it asks as before", async () => {

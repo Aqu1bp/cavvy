@@ -685,6 +685,21 @@ describe("the backend, on the live pool, against a fake grok", () => {
         expect((await turn("next", { resumeId: a.ids[0] }).run).text).toBe("Hello there");
     });
 
+    test("Esc it doesn't answer: the turn ends as stopped, and says it went unanswered (nothing goes on to it then)", async () => {
+        process.env.FAKE_ACP_IGNORE_CANCEL = "1";
+        try {
+            await backend.shutdown();
+            backend = new AcpBackend(registry.getProvider("grok")!, { interruptMs: 200 });
+            const ac = new AbortController();
+            const a = turn("[[slow]]", { signal: ac.signal });
+            while (!a.events.some((e) => e.type === "tool_start")) await Bun.sleep(5);
+            ac.abort();
+            expect(await a.run).toMatchObject({ reason: "aborted", unanswered: true });
+        } finally {
+            delete process.env.FAKE_ACP_IGNORE_CANCEL;
+        }
+    });
+
     test("Esc, then out of auto before the deadline, unanswered: the turn ends aborted at Esc's deadline, and the auto process is stopped", async () => {
         process.env.FAKE_ACP_IGNORE_CANCEL = "1";
         try {
@@ -835,13 +850,14 @@ describe("the backend, on the live pool, against a fake grok", () => {
 
     test("its questions are Cavvy's question card; dismissed, it goes on without an answer", async () => {
         const asked: unknown[] = [];
-        const a = turn("[[ask]]", { ask: async (qs) => (asked.push(qs), [["Hot chocolate"], ["Nuts", "Figs"]]) });
+        const a = turn("[[ask]]", { ask: async (qs, shown) => (asked.push(qs), shown?.([{ question: "Tea or coffee?", answer: "Hot chocolate" }]), [["Hot chocolate"], ["Nuts", "Figs"]]) });
         expect(await a.run).toMatchObject({ reason: "done", text: '{"Tea or coffee?":["Hot chocolate"],"Which snacks?":["Nuts","Figs"]}' });
         expect(asked).toEqual([[
             { question: "Tea or coffee?", options: [{ label: "Tea", description: "A cup of tea." }, { label: "Coffee" }], multiSelect: false, attach: true },
             { question: "Which snacks?", options: [{ label: "Nuts" }, { label: "Figs" }], multiSelect: true, attach: true },
         ]]);
         expect(tools(a.events)[0]).toBe("start AskUserQuestion Tea or coffee?");
+        expect(a.events.flatMap((e) => (e.type === "tool_end" ? [e.result.display?.answers] : []))).toContainEqual([{ question: "Tea or coffee?", answer: "Hot chocolate" }]);
         const b = turn("[[ask]]", { key: "s2", ask: async () => undefined });
         expect(await b.run).toMatchObject({ reason: "done", text: "No answer" });
         expect(userAnswers().at(-1)).toEqual({ outcome: "cancelled" });

@@ -1,4 +1,5 @@
-import type { TodoItem, Tool } from "./types";
+import type { TodoItem, Tool, ToolDisplay } from "./types";
+import type { AnsweredQuestion } from "../server/protocol";
 import { MODE_INFO } from "../permissions/modes";
 import { redact } from "../util/redact";
 import { answerWithAttachments } from "../providers/files";
@@ -96,12 +97,22 @@ Only use this for tasks that require writing code or making changes, not for res
     },
 };
 
-/** A question's answer as its row says it: what was picked or typed, then what was attached, by name ("SAML · attached notes.md and an image"). */
-export function answerSummary(answers: readonly string[], attached: readonly { type: string; name?: string }[]): string {
+/** What was attached to an answer, by name: "notes.md and an image". */
+function attachedNames(attached: readonly { type: string; name?: string }[]): string | undefined {
     const images = attached.filter((p) => p.type === "image").length;
     const named = [...attached.flatMap((p) => (p.type === "file" && p.name ? [p.name] : [])), ...(images ? [images === 1 ? "an image" : `${images} images`] : [])];
-    const list = named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named[0];
-    return [answers.join(", "), list && `attached ${list}`].filter(Boolean).join(" · ");
+    return named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named[0];
+}
+
+export function answeredQuestion(question: string, answers: readonly string[], attached: readonly { type: string; name?: string }[] = []): AnsweredQuestion {
+    const names = attachedNames(attached);
+    return { question: redact(question), answer: redact(answers.join(", ")), ...(names ? { attached: redact(names) } : {}) };
+}
+
+/** How a call that asked the user ends: its line ("SAML · attached notes.md and an image"), and each answer for its row. */
+export function answeredDisplay(answers: AnsweredQuestion[]): ToolDisplay & { summary: string } {
+    const line = (a: AnsweredQuestion) => [a.answer, a.attached && `attached ${a.attached}`].filter(Boolean).join(" · ");
+    return { summary: answers.length === 1 ? line(answers[0]!) : answers.map((a) => `${a.question}: ${line(a)}`).join("; "), answers };
 }
 
 export const AskUserQuestionTool: Tool<{ question: string; options: { label: string; description?: string }[]; multi_select?: boolean }> = {
@@ -136,11 +147,11 @@ export const AskUserQuestionTool: Tool<{ question: string; options: { label: str
             const r = await ctx.ui.askQuestionAttaching(input.question, input.options ?? [], Boolean(input.multi_select), "content");
             if (!r || (!r.answers.length && !r.attached.length)) return { content: "The user dismissed the question without answering. Proceed with your best judgment and state your assumption.", display: { summary: "Dismissed" } };
             const { text, images } = answerWithAttachments(r.answers, r.attached);
-            return { content: text, ...(images.length ? { images } : {}), display: { summary: answerSummary(r.answers, r.attached) } };
+            return { content: text, ...(images.length ? { images } : {}), display: answeredDisplay([answeredQuestion(input.question, r.answers, r.attached)]) };
         }
         const answer = await ctx.ui.askQuestion(input.question, input.options ?? [], Boolean(input.multi_select));
         if (!answer) return { content: "The user dismissed the question without answering. Proceed with your best judgment and state your assumption.", display: { summary: "Dismissed" } };
-        return { content: `The user answered: ${answer.join(", ")}`, display: { summary: answer.join(", ") } };
+        return { content: `The user answered: ${answer.join(", ")}`, display: answeredDisplay([answeredQuestion(input.question, answer)]) };
     },
 };
 
