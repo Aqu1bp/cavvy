@@ -87,6 +87,15 @@ function baseOptions(e: ServerEntry, o: { forwardings?: boolean } = {}): string[
     return argv;
 }
 
+/** What puts this computer's key on a server that takes a password, for the user to run: checked against the key they trusted, as Cavvy's own connections are. */
+export function keyCopyCommand(e: ServerEntry): string {
+    const words = ["ssh-copy-id"];
+    if (e.identityFile) words.push("-i", expand(e.identityFile));
+    if (e.port) words.push("-p", String(e.port));
+    if (e.knownHostsFile) words.push("-o", `UserKnownHostsFile=${expand(e.knownHostsFile)}`);
+    return [...words, "-o", "StrictHostKeyChecking=yes", e.destination].map(shQuote).join(" ");
+}
+
 /** POSIX quoting: one word, whatever is in it. */
 export function shQuote(s: string): string {
     // Not `=`: zsh reads a word that starts with one as a command to look up.

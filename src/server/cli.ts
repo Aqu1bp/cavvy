@@ -102,7 +102,7 @@ export async function serveCommand(sub: "gui" | "serve", args: string[], env: Se
         log(`warning: ${message}`);
         show(redact(message));
     });
-    const srv = await startServer({ host, port, token, origins, allowBypass, staticDir: defaultStatic(), startCwd: process.cwd(), fallbackModel: env.fallbackModel, log, problem: (p) => problems.record(p) });
+    const srv = await startServer({ host, port, token, origins, allowBypass, staticDir: defaultStatic(), startCwd: process.cwd(), fallbackModel: env.fallbackModel, log, problem: (p) => problems.record(p), phones: true });
     for (const n of env.notes) log(`note: ${n}`);
     show = (message) => srv.engine.configWarning(message);
     early.forEach(show);

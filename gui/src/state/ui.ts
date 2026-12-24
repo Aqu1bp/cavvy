@@ -8,7 +8,7 @@ import type { InspectorPane } from "../lib/inspector";
 import type { Rpc } from "../lib/rpc";
 import type { Attachment } from "../lib/attachments";
 
-export type SettingsTab = "general" | "appearance" | "providers" | "plugins" | "usage" | "shortcuts" | "about";
+export type SettingsTab = "general" | "appearance" | "providers" | "plugins" | "usage" | "phone" | "shortcuts" | "about";
 
 export const [paletteOpen, setPaletteOpen] = createSignal(false);
 /** What covers the conversation: a section of Settings, or the GitHub screen ("github"), which leaves the rail in view. */

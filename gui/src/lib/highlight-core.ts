@@ -159,7 +159,7 @@ export async function highlight(code: string, lang: string | undefined): Promise
     const id = await ensure(lang);
     if (!id) return undefined;
     const h = await highlighter();
-    const html = h.codeToHtml(code, { lang: id, theme: "cavvy" });
+    const html = h.codeToHtml(code, { lang: id, theme: "cavvy", tokenizeTimeLimit: limits.line });
     // Keep just the code: the <pre> is ours. Each token's style as classes (see tokenHtml).
     const inner = html
         .replace(/^<pre[^>]*><code[^>]*>/, "")
@@ -207,6 +207,9 @@ function tokenHtml(t: ThemedToken): string {
     return style.length ? `<span style="${style.join(";")}">${escape(t.content)}</span>` : escape(t.content);
 }
 
+/** The ms a line may take before the rest of it stays plain (Shiki's own). The phone, whose engine doesn't compile, allows more. */
+export const limits = { line: 500 };
+
 /** Each line highlighted on its own (for diffs), or undefined. */
 export async function highlightLines(code: string, lang: string | undefined): Promise<string[] | undefined> {
     let out: string[] | undefined;
@@ -245,7 +248,7 @@ export async function highlightLineChunks(code: string, lang: string | undefined
     let state: GrammarState | undefined;
     for (let i = 0; i < lines.length; ) {
         const n = i ? CHUNK : first;
-        const { tokens, grammarState } = h.codeToTokens(lines.slice(i, i + n).join("\n"), { lang: id, theme: "cavvy", tokenizeMaxLineLength: MAX_LINE, ...(state ? { grammarState: state } : {}) });
+        const { tokens, grammarState } = h.codeToTokens(lines.slice(i, i + n).join("\n"), { lang: id, theme: "cavvy", tokenizeTimeLimit: limits.line, tokenizeMaxLineLength: MAX_LINE, ...(state ? { grammarState: state } : {}) });
         state = grammarState;
         const html = tokens.map((line) => line.map(tokenHtml).join(""));
         emit(i, html);
@@ -279,7 +282,7 @@ export async function highlightMore(stream: number, lines: string, lang: string 
     if (!id) return void writing.delete(stream);
     const h = await highlighter();
     // As Shiki splits them (a CRLF ends a line too): the last line carries no stray \r into the grammar's state.
-    const { tokens, grammarState } = h.codeToTokens(lines.replace(/\r?\n$/, ""), { lang: id, theme: "cavvy", ...(was.state ? { grammarState: was.state } : {}) });
+    const { tokens, grammarState } = h.codeToTokens(lines.replace(/\r?\n$/, ""), { lang: id, theme: "cavvy", tokenizeTimeLimit: limits.line, ...(was.state ? { grammarState: was.state } : {}) });
     // Ended while it waited for its grammar: it isn't kept.
     if (writing.has(stream)) writing.set(stream, { state: grammarState, chars });
     return tokens.map((line) => `<span class="line">${line.map(tokenHtml).join("")}\n</span>`).join("");

@@ -152,7 +152,7 @@ function Inline(p: { text: string }) {
 // A run of work in a turn: everything between two things the model said.
 
 /** One finished call, said as itself: what a command is for, the file an edit changed, else its verb and what it acted on. */
-function oneCall(t: ToolBlock): string {
+export function oneCall(t: ToolBlock): string {
     if (t.status === "denied" || t.status === "error" || t.agent) return summarize([t]);
     if (t.name === "Bash") return commandDescription(t) ?? summarize([t]);
     const path = String(t.input?.file_path ?? t.input?.notebook_path ?? "");
@@ -261,10 +261,10 @@ export function Stat(p: { added?: number; removed?: number }) {
 // The rows of a run: a plain line per call; sub-agents get their own row; the
 // call running now shimmers.
 
-const elapsed = (ms: number) => duration(Math.max(0, ms)).replace(/^(\d+)ms$/, "0s");
+export const elapsed = (ms: number) => duration(Math.max(0, ms)).replace(/^(\d+)ms$/, "0s");
 
 /** How long a running call has run; a wait, against how long it waits. */
-function liveTime(t: ToolBlock): string | undefined {
+export function liveTime(t: ToolBlock): string | undefined {
     if (!t.startedAt) return undefined;
     const ran = elapsed(now() - t.startedAt);
     const wait = t.name === "Bash" && t.status === "running" ? sleepSeconds(t.input?.command) : undefined;
@@ -481,7 +481,7 @@ function ActivityGroupContent(p: GroupProps) {
     );
 }
 
-const AGENT_STATUS: Record<AgentRun["status"], string> = {
+export const AGENT_STATUS: Record<AgentRun["status"], string> = {
     running: "Working",
     waiting: "Needs your approval",
     done: "Done",
@@ -489,7 +489,7 @@ const AGENT_STATUS: Record<AgentRun["status"], string> = {
     stopped: "Stopped",
 };
 
-const agentLive = (a: AgentRun) => a.status === "running" || a.status === "waiting";
+export const agentLive = (a: AgentRun) => a.status === "running" || a.status === "waiting";
 
 export function agentElapsed(a: AgentRun): string {
     return duration(Math.max(0, (a.endedAt ?? (agentLive(a) ? now() : a.startedAt)) - a.startedAt)).replace(/^(\d+)ms$/, "0s");
@@ -644,11 +644,11 @@ export function ToolRow(p: ToolRowProps) {
 }
 
 /** A call's state as the design's rows name it (data-state). */
-const STATE_OF: Partial<Record<ToolBlock["status"], string>> = { ok: "done", error: "failed", denied: "declined" };
+export const STATE_OF: Partial<Record<ToolBlock["status"], string>> = { ok: "done", error: "failed", denied: "declined" };
 
 const CODE_TOOLS = new Set(["Bash", "Grep", "Glob", "Skill", "ToolSearch"]);
 /** What follows a row's verb: a file's path (its folder quiet, its name plain), code (a command, a pattern), or words. */
-function targetKind(t: ToolBlock): "path" | "code" | "plain" {
+export function targetKind(t: ToolBlock): "path" | "code" | "plain" {
     const k = toolKind(t.name);
     if (FILE_TOOLS.has(k)) return "path";
     return CODE_TOOLS.has(k) || /^mcp__(?!cavvy__)/.test(t.name) ? "code" : "plain";
@@ -802,7 +802,7 @@ function ToolRowContent(p: ToolRowProps) {
 }
 
 /** The name an image a call brought goes by: its file's, else "Image". */
-const imageName = (t: ToolBlock) => toolLabel(t).arg?.split("/").pop() || "Image";
+export const imageName = (t: ToolBlock) => toolLabel(t).arg?.split("/").pop() || "Image";
 
 /** The viewer on the images a call's result brought, at `index`: each as it comes in. */
 function viewToolImages(sessionId: string | undefined, t: ToolBlock, index: number, from: Element) {
@@ -1072,7 +1072,7 @@ export function useCardFolds(): CardFolds {
 const SAYS_WHY = /\berror\b|\bfailed\b|\bfatal\b|not found|no such|denied|\bcannot\b|can't|\bunable\b|exception|traceback|refused|\binvalid\b|^usage:/i;
 
 /** Its last line; with `why`, the last that says why it failed, if one does. */
-function lastLine(text: string | undefined, why = false): string | undefined {
+export function lastLine(text: string | undefined, why = false): string | undefined {
     if (!text) return undefined;
     // Only the end is wanted: don't clean a long output to read one line of it.
     const lines = stripAnsi(text.slice(-4096)).split(/\r\n|\r|\n/);
@@ -1375,7 +1375,7 @@ function Output(p: { tool: ToolBlock; bare?: boolean }) {
 
 type DiagnosticReport = NonNullable<ToolBlock["diagnostics"]>;
 
-function diagnosticCounts(r: DiagnosticReport) {
+export function diagnosticCounts(r: DiagnosticReport) {
     return {
         errors: r.files.reduce((a, f) => a + f.newErrors, 0),
         warnings: r.files.reduce((a, f) => a + f.newWarnings, 0),
@@ -1384,7 +1384,7 @@ function diagnosticCounts(r: DiagnosticReport) {
 }
 
 /** A group's word from the language server: each file as its latest report in the group left it. */
-function groupDiagnostics(tools: ToolBlock[]): DiagnosticReport | undefined {
+export function groupDiagnostics(tools: ToolBlock[]): DiagnosticReport | undefined {
     const last = new Map<string, DiagnosticReport["files"][number]>();
     for (const t of tools) for (const f of t.diagnostics?.files ?? []) last.set(f.path, f);
     const files = [...last.values()];

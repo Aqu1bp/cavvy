@@ -57,7 +57,7 @@ export function ComposerMeter(p: { provider?: string; sessionId?: string; home?:
     const fullWhy = () => {
         const v = view(), whole = v.window ? ` The model holds ${tokens(v.window)}.` : "";
         if (autoOff()) return `Auto-compact is off.${whole}`;
-        if (cli()) return v.early ? `${providerInfo()?.name ?? "The CLI"} compacts at ${tokens(v.full!)}, your setting.${whole}` : `${providerInfo()?.name ?? "The CLI"} decides when to compact.${whole}`;
+        if (cli()) return v.early ? `${providerInfo()?.name ?? "The CLI"} compacts at ${tokens(v.full!)}.${whole}` : `${providerInfo()?.name ?? "The CLI"} decides when to compact.${whole}`;
         return `Compacts at ${tokens(v.full!)}.${whole}`;
     };
     const busy = () => !state() || Boolean(state()?.busy && !state()?.activity?.idle);

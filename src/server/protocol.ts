@@ -432,7 +432,7 @@ export interface TurnPrompt {
     /** Each image's width and height as shown (0, 0 when unknown): its place is kept while it's fetched. */
     imageSizes?: [number, number][];
     files?: FileChip[];
-    /** Started by a slash command (/init, /review, custom commands). */
+    /** Started by a slash command (/init, /review, custom commands, one its agent CLI runs itself). */
     command?: boolean;
     /** Started by a schedule, not the user: what it is ("Scheduled (every 10m)"). */
     scheduled?: string;
@@ -1044,8 +1044,8 @@ export interface SessionState {
     contextTokens: number;
     /**
      * Context, in tokens, at which this session compacts on its own: an agent CLI's auto-compact setting for
-     * this model and account (Claude Code's /autocompact window, Codex's model_auto_compact_token_limit), or
-     * Cavvy's own threshold. Absent when compaction is off here, or the CLI decides.
+     * this model and account (Claude Code's /autocompact window, Codex's model_auto_compact_token_limit), where Claude
+     * Code says it compacts by itself, or Cavvy's own threshold. Absent when compaction is off here, or the CLI decides.
      */
     compactAt?: number;
     cost: number;
@@ -2462,7 +2462,8 @@ export type SimulatorInputKind = "touch" | "keyboard" | "buttons";
 
 /** What a person did in the Simulator pane. A touch is at a fraction of the screen (0…1 each way); a key by KeyboardEvent.code. */
 export type SimulatorInput =
-    | { kind: "touch"; phase: "down" | "move" | "up"; x: number; y: number }
+    /** `tap`: down and up in one, for a window whose messages may be held up on the way. */
+    | { kind: "touch"; phase: "down" | "move" | "up" | "tap"; x: number; y: number }
     | { kind: "key"; code: string; down: boolean }
     | { kind: "button"; name: "home" | "lock" }
     /** Text as it is (a paste, an input method's result), not keys. */
@@ -2564,6 +2565,8 @@ export interface MachineOverview {
 /** Why something on a server didn't happen, in words for the user: what, ssh's own line, and what to do. */
 export interface ServerProblem {
     message: string;
+    /** It refused this computer's keys, and says it takes a password too (Cavvy signs in with keys only): the command that asks for it once and puts the key there. */
+    password?: string;
     detail?: string;
     fix?: string;
 }
@@ -2660,14 +2663,17 @@ export type ServerEvent =
     /**
      * A picture of the session's simulator screen, for a window watching it (simulator.watch), sent after it acknowledges the last
      * (simulator.ack). `data`: a JPEG, binary on the picture socket and base64 on the RPC connection; `width` and `height`:
-     * the screen's size in device pixels (the picture may be smaller).
+     * the screen's size in device pixels (the picture may be smaller). `video`: `data` is one of a video's (HEVC, each NAL unit after
+     * its length), for one that asked for it; `key` needs none before it, and `sets` are the parameter sets it's decoded with (base64).
      */
-    | { type: "simulator.frame"; sessionId: string; frameId: string; data: Uint8Array | string; width: number; height: number }
+    | { type: "simulator.frame"; sessionId: string; frameId: string; data: Uint8Array | string; width: number; height: number; video?: { key: boolean; sets?: string[] } }
     /**
      * `pos`: where in the shell's output this ends (the window gives it back to
      * terminal.attach). `reset`: the window's screen is to be reset before `data`,
      * which replays all the output kept.
      */
+    /** The phones let in, the pairing code on screen or who's connected changed (phones.state). */
+    | { type: "phones.changed"; state: PhonesState }
     /** An agent added or removed a server (ServerAdd, ServerRemove): how many this machine knows now. */
     | { type: "servers.changed"; count: number }
     | { type: "terminal.data"; id: string; data: string; pos: number; reset?: boolean }
@@ -2801,6 +2807,31 @@ export interface HelloResult {
     far?: boolean;
 }
 
+/** A phone this machine lets in (src/link). */
+export interface PhoneInfo {
+    /** Its public key. */
+    id: string;
+    name: string;
+    addedAt: number;
+    /** When it last connected. */
+    seenAt?: number;
+    connected: boolean;
+}
+
+/** `code`: the pairing code on screen, as its QR says it. */
+export interface PhonesState {
+    phones: PhoneInfo[];
+    code?: { url: string; expiresAt: number };
+}
+
+/** Where a machine is found by a phone, and what it's called: `id` its public key, `platform` its icon. */
+export interface MachineCardInfo {
+    id: string;
+    relay?: string;
+    name: string;
+    platform: string;
+}
+
 /** How late the server ran what was due, in ms, since `since` (ms since the epoch): over that many ticks, and the worst. */
 export interface LoopLag {
     since: number;
@@ -2871,6 +2902,17 @@ export interface Methods {
     "peers.send": { params: { id: string; message: string; from: { id: string; title: string; mode: string } }; result: unknown };
     /** A new session on this server in `cwd`, started by a session on another machine (`from`), with `prompt` as its first message. */
     "peers.start": { params: { cwd: string; prompt: string; title?: string; model?: string; effort?: string; from: { id: string; title: string; mode: string } }; result: unknown };
+    /** The phones this machine lets in. */
+    "phones.state": { params: Record<string, never>; result: PhonesState };
+    /** A new pairing code, good once, for two minutes; and off the screen again. */
+    "phones.showCode": { params: Record<string, never>; result: PhonesState };
+    "phones.hideCode": { params: Record<string, never>; result: null };
+    /** No longer let in, here and on the user's servers: what it has open is cut now. */
+    "phones.remove": { params: { id: string }; result: null };
+    /** On a server, from the user's own computer: lets in a phone paired there. */
+    "phones.allow": { params: { id: string; name: string; pairedAt?: number }; result: MachineCardInfo };
+    /** On a server, from the user's own computer: the phones only it had let in go (the server is being removed there). */
+    "phones.leave": { params: Record<string, never>; result: null };
     "servers.list": { params: Record<string, never>; result: { servers: ServerSummary[] } };
     /**
      * Each server's sessions, kept up to date from then on (servers.overview events) for the window that asks, which
@@ -2923,12 +2965,13 @@ export interface Methods {
     "browser.state": { params: { id: string }; result: BrowserState };
     /**
      * The window shows the session's current tab, in a pane of this size (CSS pixels; `scale`: device pixels per CSS pixel):
-     * the page takes that size, and frames come as browser.frame until browser.unwatch. Another call with a new size resizes.
+     * the page takes that size, and frames come as browser.frame until browser.unwatch. Another call with a new size resizes. `adapt`: they're as heavy as its
+     * connection takes, and may be WebP (src/browser/pace.ts); it says in its browser.ack how long a word there and back takes, in ms.
      */
-    "browser.watch": { params: { id: string; width: number; height: number; scale: number }; result: BrowserState };
+    "browser.watch": { params: { id: string; width: number; height: number; scale: number; adapt?: boolean }; result: BrowserState };
     "browser.unwatch": { params: { id: string }; result: null };
     /** The window has received this frame; decoding independently retains only the latest waiting picture. */
-    "browser.ack": { params: { id: string; frameId: string }; result: null };
+    "browser.ack": { params: { id: string; frameId: string; trip?: number }; result: null };
     /** What the person did in the pane; the agent is told of it (a pointer only moving isn't). */
     "browser.input": { params: { id: string; tab?: number; input: BrowserInput }; result: null };
     /** The address bar and the tab strip: the person opening or leaving a page drives the tab. */
@@ -2940,6 +2983,11 @@ export interface Methods {
      * `list` is that list's id: a pick made in a list that's been replaced since picks nothing.
      */
     "browser.choose": { params: { id: string; index?: number; tab?: number; list?: number }; result: null };
+    /**
+     * What the page has the focus on to type in, once the last input has reached it: a phone opens its keyboard for it. `kind`
+     * is an input's type or inputmode, absent when there's nothing to type in. `reveal` scrolls it into view.
+     */
+    "browser.typing": { params: { id: string; tab?: number; reveal?: boolean }; result: { kind?: string } };
     /** The pane's find bar, in a page of the headless browser: `query` ("" clears what it marked); `step` 0 searches anew, 1 and -1 go to the next and previous match. `active` counts from 1 (0: none). */
     "browser.find": { params: { id: string; query: string; step?: number; tab?: number }; result: { matches: number; active: number } };
     /**
@@ -2952,9 +3000,10 @@ export interface Methods {
     "simulator.state": { params: { id: string }; result: SimulatorState };
     /**
      * The window shows the session's simulator: its pictures come as simulator.frame until simulator.unwatch. `side`: the longest
-     * side the pane draws the screen at, in device pixels, so pictures aren't larger than shown (called again when it changes).
+     * side the pane draws the screen at, in device pixels, so pictures aren't larger than shown (called again when it changes). `video`: from a window across a
+     * network, which can show video: it gets that where the Mac can make it. Called again, it starts afresh.
      */
-    "simulator.watch": { params: { id: string; side?: number }; result: SimulatorState };
+    "simulator.watch": { params: { id: string; side?: number; video?: boolean }; result: SimulatorState };
     "simulator.unwatch": { params: { id: string }; result: null };
     /** The window has received this picture. */
     "simulator.ack": { params: { id: string; frameId: string }; result: null };
@@ -3019,7 +3068,7 @@ export interface Methods {
      */
     "sessions.lists": { params: { limit?: number }; result: { sessions: SessionSummary[]; archived: SessionSummary[]; seq: number } };
     /** Prompts and replies in every session containing `query` (literal, any case, 2–200 characters). `archived` limits it to archived (true) or other (false) sessions. */
-    "sessions.search": { params: { query: string; limit?: number; archived?: boolean; /** The rest of the search just asked: with what its servers found (SessionSearchResult.pending). */ rest?: boolean; /** From a window on a server (its name), of the user's own computer: its sessions and the other servers', that server searching its own. */ others?: string }; result: SessionSearchResult };
+    "sessions.search": { params: { query: string; limit?: number; archived?: boolean; /** The rest of the search just asked: with what its servers found (SessionSearchResult.pending). */ rest?: boolean; /** From a window on a server (its name), of the user's own computer: its sessions and the other servers', that server searching its own. */ others?: string; /** This computer's sessions only, not its servers' (a phone asks each of them itself). */ alone?: boolean }; result: SessionSearchResult };
     /** Search is about to be used (its box opened): what it reads is read meanwhile. Answered at once. */
     "sessions.searchWarm": { params: Record<string, never>; result: null };
     /**
@@ -3370,7 +3419,7 @@ export interface Methods {
     "limits.refresh": { params: { plans?: { provider: string; accountId?: string }[]; force?: boolean }; result: null };
     /** Tokens and cost per provider and model, from the session transcripts. */
     /** `brief`: without `buckets`, for another machine adding this one's to its own. */
-    "usage.summary": { params: { days: UsageDays; brief?: boolean; /** This computer's own at once if its servers are slow (UsageSummary.waiting), for a window that then asks for the rest. */ first?: boolean; /** The rest of the summary just asked for: with the servers it was waiting for. */ rest?: boolean }; result: UsageSummary };
+    "usage.summary": { params: { days: UsageDays; brief?: boolean; /** This computer's own at once if its servers are slow (UsageSummary.waiting), for a window that then asks for the rest. */ first?: boolean; /** This machine's own, without its servers': a phone asks each itself. */ alone?: boolean; /** The rest of the summary just asked for: with the servers it was waiting for. */ rest?: boolean }; result: UsageSummary };
     /** Whether the desktop app is behind origin/main, as of the last check. */
     "app.update.get": { params: Record<string, never>; result: AppUpdateInfo };
     /** Fetch origin/main now and compare it with the installed build. `maxAgeMs`: unless the last check is newer than that. */

@@ -69,6 +69,8 @@ export interface UserMessage {
     meta?: {
         kind?: "prompt" | "tool_results" | "interrupt" | "summary" | "command" | "reminder" | "continuation" | "wake";
         display?: string;
+        /** A prompt that's a /command its agent CLI runs itself. */
+        cliCommand?: true;
         /** The file checkpoint this prompt started (/rewind). */
         checkpoint?: number;
         /** Brought in from a Claude Code or Codex session started elsewhere: shown, never rewound to. */

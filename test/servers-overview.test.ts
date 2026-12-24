@@ -16,6 +16,7 @@ const A = "aaaaaaaaaaaa-1";
 
 const { startMockLlm } = await import("../scripts/mock-llm");
 const { startServer } = await import("../src/server/server");
+const { thisDesktop } = await import("../src/servers/store");
 const { remoteStatus, stopRemote } = await import("../src/servers/service");
 import type { BuildSource } from "../src/servers/build";
 import type { MachineOverview } from "../src/server/protocol";
@@ -290,8 +291,17 @@ test("a server that was stopped is said to be, and isn't started by being watche
     expect((await w.call("servers.list")).servers).toEqual([{ name: "box", destination: "dev@box.example", connected: false }]);
     expect(await w.call("servers.connect", { name: "box" })).toMatchObject({ status: "connected" });
     await until("it to be listed once more", () => w.machine("box")?.state === "connected", 10_000);
+    // The phones this computer had it let in go by the connection there is, with SSH no longer answering; others stay.
+    const phones = join(fake.home, ".cavvy", "server", "link", "phones.json");
+    mkdirSync(join(phones, ".."), { recursive: true });
+    const phone = (n: string, more: object) => ({ id: n.repeat(64), name: n, addedAt: 1, ...more });
+    writeFileSync(phones, JSON.stringify([phone("a", { by: { [thisDesktop().id]: 1 } }), phone("b", { here: true })]));
+    const held = fake.hold();
     await w.call("servers.remove", { name: "box" });
     await until("it to be gone", () => w.machine("box")?.state === "removed");
+    await until("its phone to be let in no more", () => JSON.parse(readFileSync(phones, "utf-8")).length === 1);
+    expect(JSON.parse(readFileSync(phones, "utf-8"))[0].name).toBe("b");
+    held.release();
     expect((await w.call("servers.overview")).machines).toEqual([]);
     w.ws.close();
 });

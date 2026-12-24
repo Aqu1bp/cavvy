@@ -3,7 +3,7 @@
 // when it's been changed.
 
 import { createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
-import { AlertTriangle, ArrowLeft, ChartNoAxesColumn, Check, KeyRound, CircleAlert, Copy, ExternalLink, Info, Keyboard, Minus, Palette, Plus, Puzzle, RotateCcw, SlidersHorizontal, X } from "lucide-solid";
+import { AlertTriangle, ArrowLeft, ChartNoAxesColumn, Check, KeyRound, CircleAlert, Copy, ExternalLink, Info, Keyboard, Minus, Palette, Plus, Puzzle, RotateCcw, SlidersHorizontal, Smartphone, X } from "lucide-solid";
 import { MODE_LABELS, type ComputerAccessState, type EffortLevel, type FollowUpMode, type GuiSettings, type PermissionModeId, type ProviderInfo } from "@shared/protocol";
 import { app, linkFor, refreshModels, refreshProviders, refreshSettings, reportError, rpc, serversUi, setApp, toast } from "../state/app";
 import { createStore, reconcile } from "solid-js/store";
@@ -16,6 +16,7 @@ import { themeTraits } from "../state/theme-traits";
 
 /** Settings → Appearance → Theme: loaded when Appearance first opens. */
 const ThemeGallery = lazy(() => import("./ThemeGallery").then((m) => ({ default: m.ThemeGallery })));
+const PhoneSettings = lazy(() => import("./PhoneSettings").then((m) => ({ default: m.PhoneSettings })));
 const SubscriptionGrid = lazy(() => import("./SubscriptionGrid"));
 import { setSettingsTab, settingsTab, type SettingsTab } from "../state/ui";
 import { loadSimulatorState } from "../state/simulator";
@@ -48,6 +49,7 @@ const TABS: { id: SettingsTab; label: string; icon: typeof Palette }[] = [
     { id: "providers", label: "Providers", icon: KeyRound },
     { id: "plugins", label: "Plugins", icon: Puzzle },
     { id: "usage", label: "Usage", icon: ChartNoAxesColumn },
+    { id: "phone", label: "Phone", icon: Smartphone },
     { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
     { id: "about", label: "About", icon: Info },
 ];
@@ -323,7 +325,7 @@ function General() {
                         }}
                     />
                 </Row>
-                <Row title="Compact automatically" desc="When the context fills up">
+                <Row title="Compact automatically" desc="When an API model's context fills up">
                     <Toggle label="Compact automatically" checked={s().autoCompact !== false} onChange={(v) => void update({ autoCompact: v })} />
                 </Row>
                 <Row title="Messages sent while working" desc={`${mod}+Shift+Enter does the other for one message`}>
@@ -1303,6 +1305,11 @@ export function SettingsPage() {
                         </Match>
                         <Match when={tab() === "usage"}>
                             <UsageView />
+                        </Match>
+                        <Match when={tab() === "phone"}>
+                            <Suspense>
+                                <PhoneSettings />
+                            </Suspense>
                         </Match>
                         <Match when={tab() === "shortcuts"}>
                             <Shortcuts />

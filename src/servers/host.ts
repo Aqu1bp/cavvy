@@ -33,6 +33,7 @@ import { findCli } from "../backends/cli";
 import { cachedChrome } from "../browser/chrome";
 import { APP_NAME, APP_VERSION, cavvyHome, ensureDir, paths } from "../config/paths";
 import { loadSettings, writeJson, type Settings } from "../config/settings";
+import { PhoneLink } from "../link/link";
 import { sandboxEnabled, sandboxKind } from "../permissions/sandbox";
 import { defaultMode, type PermissionMode } from "../permissions/modes";
 import { readAgentConfig, saveAgentConfig } from "../providers/registry";
@@ -372,7 +373,7 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
     // A Mac goes to sleep with nobody at it: not while a session here works (wake.ts).
     let busy: (() => boolean) | undefined;
     const wake = process.platform === "darwin" ? new (await import("./wake")).WakeLock({ working: () => busy?.() ?? false }) : undefined;
-    const srv = await startServer({ host: "127.0.0.1", port, signIns, run, staticDir, startCwd: homedir(), fallbackModel: env.fallbackModel, log, problem: (p) => problems.record(p), away: true, working: join(hostDir(), "working.json"), onTurns: wake && ((running) => wake.turnsRunning(running)) });
+    const srv = await startServer({ host: "127.0.0.1", port, signIns, run, staticDir, startCwd: homedir(), fallbackModel: env.fallbackModel, log, problem: (p) => problems.record(p), away: true, phones: true, working: join(hostDir(), "working.json"), onTurns: wake && ((running) => wake.turnsRunning(running)) });
     busy = () => srv.engine.activity().working > 0;
     for (const n of env.notes) log(`note: ${n}`);
 
@@ -430,8 +431,15 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
                 // nothing it sends comes after.
                 if (!client) noteMachine(machine, undefined);
                 const closed = srv.dropMachine(machine, client);
+                // The phones only it had let in go now, before anything that's waited for.
+                let phones: string | undefined;
+                try {
+                    if (!client) srv.engine.phones?.machineGone(machine);
+                } catch (e) {
+                    phones = redact((e as Error).message);
+                }
                 if (!client) await srv.engine.forgetSyncedMachine(machine).catch(() => undefined);
-                return Response.json({ closed });
+                return Response.json({ closed, ...(phones ? { phones } : {}) });
             }
             if (path === "/connect-cli") {
                 // A CLI signed in here by `host login`: turned on as the GUI's own Connect does, which checks it again.
@@ -624,6 +632,8 @@ async function hostLogin(id: string | undefined, accountId = "default"): Promise
 
 /** Exit code for "no server is running here": told apart from a command that failed. */
 export const NOT_RUNNING = 3;
+/** `revoke` signed the machine out, and couldn't take the phones it had let in off the list. */
+export const PHONES_KEPT = 47;
 
 export async function hostCommand(args: string[], env: HostRunEnv): Promise<number> {
     const sub = args[0];
@@ -659,9 +669,16 @@ export async function hostCommand(args: string[], env: HostRunEnv): Promise<numb
         const machine = flag("--machine");
         if (!machine || !MACHINE_ID.test(machine)) die("revoke needs --machine <id>");
         const r = await control<Record<string, unknown>>("/revoke", { machine, client: flag("--client") });
-        // With no server running, nothing signs that machine in anyway.
+        // With no server running, nothing signs that machine in anyway: only its phones are still on the list.
+        let phones = typeof r?.phones === "string" ? r.phones : undefined;
+        try {
+            if (!r && !flag("--client")) new PhoneLink({ port: () => 0, name: () => "", dropped: () => undefined }).machineGone(machine);
+        } catch (e) {
+            phones = (e as Error).message;
+        }
         print(r ?? { closed: 0 });
-        return 0;
+        if (phones) process.stderr.write(`Its phones are still let in: ${phones}\n`);
+        return phones ? PHONES_KEPT : 0;
     }
     if (sub === "stop") {
         const r = await control<{ pid: number }>("/stop", {});

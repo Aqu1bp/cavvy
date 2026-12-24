@@ -1229,9 +1229,13 @@ function contextCommand(app: App) {
     const measured = app.agent?.contextTokens ?? 0;
     const total = measured || sys + tools + msgs;
     const lines = ["", heading("Context usage")];
-    if (win) {
+    // Measured to where it compacts, as the footer is.
+    const at = app.compactAt();
+    const full = win && Math.min(at || win, win);
+    if (full) {
+        const scale = Math.max(full, total);
         const W = Math.min(50, termCols() - 20);
-        const cell = (n: number) => Math.round((n / win) * W);
+        const cell = (n: number) => Math.round((n / scale) * W);
         const parts = [
             { n: sys, c: theme.accent, label: "System prompt" },
             { n: tools, c: theme.info, label: "Tool definitions" },
@@ -1240,10 +1244,13 @@ function contextCommand(app: App) {
         let bar = "";
         for (const p of parts) bar += p.c("█".repeat(cell(p.n)));
         bar += theme.subtle("░".repeat(Math.max(0, W - width(bar))));
-        lines.push(`  ${bar}  ${bold(`${Math.round((total / win) * 100)}%`)} ${theme.muted(`of ${formatTokens(win)}`)}`);
+        lines.push(`  ${bar}  ${bold(`${Math.round(Math.min(1, total / full) * 100)}%`)} ${theme.muted(`of ${formatTokens(full)}`)}`);
         for (const p of parts) lines.push(`  ${p.c("█")} ${padEnd(p.label, 18)}${formatTokens(p.n)}`);
-        const threshold = app.settings.autoCompactThreshold ?? 0.92;
-        lines.push(theme.muted(`  Auto-compact ${app.settings.autoCompact === false ? "off" : `at ~${Math.round(threshold * 100)}%`} · /compact to summarize now`));
+        const cli = agentCli(m.provider);
+        // An agent CLI compacts by itself, whatever Cavvy's setting says: where, when that's known.
+        const auto = at !== undefined ? `Auto-compact at ~${formatTokens(at)}` : cli ? undefined : "Auto-compact off";
+        const now = cli?.caps.compact === "none" ? undefined : "/compact to summarize now";
+        if (auto || now) lines.push(theme.muted(`  ${[auto, now].filter(Boolean).join(" · ")}`));
         const due = app.idleCompact.due;
         if (due !== undefined) lines.push(theme.muted(`  Left idle, it compacts in ${Math.max(1, Math.ceil((due - Date.now()) / 60_000))}m, before the prompt cache expires`));
     } else lines.push(kv("Estimated", formatTokens(total)), theme.muted("  (this model's context window is unknown)"));
@@ -1436,7 +1443,7 @@ async function configCommand(app: App) {
         const onOff = (b: boolean | undefined) => (b ? theme.success("on") : theme.muted("off"));
         const items: SelectItem<K>[] = [
             { label: "Show thinking text", value: "showThinking", detail: onOff(s.showThinking), description: "full reasoning text when the provider returns it" },
-            { label: "Auto-compact", value: "autoCompact", detail: onOff(s.autoCompact !== false), description: "summarize the conversation near the context limit" },
+            { label: "Auto-compact", value: "autoCompact", detail: onOff(s.autoCompact !== false), description: "summarize an API model's conversation near its context limit" },
             {
                 label: "Compact while idle",
                 value: "idleCompaction",

@@ -165,8 +165,8 @@ export const defaultsOf = (on: string | undefined) => settingsOn(awayKey(on));
 export interface StartPick {
     /** The suggesting session. */
     sessionId: string;
-    /** Its title and machine. */
-    from: { title: string; on: string | undefined };
+    /** Its title and machine; `peer`: what another machine calls that one, where its key here isn't it (a phone's). */
+    from: { title: string; on: string | undefined; peer?: string };
     suggestion: SuggestionState;
     on: string | undefined;
     cwd: string;
@@ -313,7 +313,7 @@ export async function startSuggestion(pick: StartPick, calls: StartCalls = windo
             session: sessionId,
             title: pick.from.title,
             // As the target names the suggesting session's machine: the new session's agent is told to message it there.
-            ...(pick.on !== suggesterOn ? { machine: peerName(suggesterOn) } : {}),
+            ...(pick.on !== suggesterOn ? { machine: pick.from.peer ?? peerName(suggesterOn) } : {}),
         },
     };
     let result: StartTaskResult;

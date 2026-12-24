@@ -246,7 +246,8 @@ export class Rpc {
         this.updateNotice();
         // Events put off a moment (state/app.ts upsertSoon) are in before what an answer is awaited for reads.
         this.beforeAnswer?.();
-        if ("error" in msg) p.reject(new RpcError(msg.error.message, msg.error.code, msg.error.folder));
+        // Asked of an older Cavvy (a server's): said as something to act on.
+        if ("error" in msg) p.reject(new RpcError(msg.error.code === "unknown_method" ? "The Cavvy there is too old for this. Update it first." : msg.error.message, msg.error.code, msg.error.folder));
         else p.resolve(msg.result);
     }
 

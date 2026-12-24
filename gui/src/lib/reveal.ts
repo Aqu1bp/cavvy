@@ -114,9 +114,9 @@ export function revealEnd(text: string, pos: number, n: number): number {
 
 /**
  * The text to show, and whether some of it is still to come out (the reply reads as streaming until it has).
- * `again`: drawn again (DrawnAgain), so what has come shows at once.
+ * `again`: drawn again (DrawnAgain), so what has come shows at once. `gap`: how far apart arrivals are (nextGap), where that's known before any.
  */
-export function createReveal(text: Accessor<string>, streaming: Accessor<boolean>, again = false): [Accessor<string>, Accessor<boolean>] {
+export function createReveal(text: Accessor<string>, streaming: Accessor<boolean>, again = false, gap?: number): [Accessor<string>, Accessor<boolean>] {
     let target = untrack(text);
     // New while the reply streams (not a block drawn again mid-reply): from its start, as the rest of it will come.
     const fresh = !again && untrack(streaming) && target.length <= MAX_FRESH && typeof requestAnimationFrame !== "undefined";
@@ -128,9 +128,8 @@ export function createReveal(text: Accessor<string>, streaming: Accessor<boolean
     let carry = 0;
     /** When what has arrived should all be out (performance.now() ms). */
     let due = 0;
-    /** When text last arrived, and the gap between arrivals so far (nextGap). */
+    /** When text last arrived. */
     let arrived: number | undefined;
-    let gap: number | undefined;
     const run = (on: boolean) => {
         if (on === running) return;
         running = on;

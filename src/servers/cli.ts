@@ -13,7 +13,7 @@ import { ServerLink, type LinkState } from "./connect";
 import type { HostCheck, HostStatus } from "./host";
 import { ensureBuildThere, ServerBusy, setUpServer, type SetupProgress, type SetupResult } from "./install";
 import { LOGIN, LOGIN_EXIT, NOT_SET_UP, probeServer, REMOTE_CURRENT, REMOTE_DIR, remoteBuildDir } from "./remote";
-import { applyBuild, BOOT_TAKEN, bootCommand, NotSetUp, previousBuild, remoteCheck, remoteStatus, revokeOverSsh, serviceReport, stopRemote, UpdateFailed, type ServiceReport } from "./service";
+import { applyBuild, BOOT_TAKEN, bootCommand, NotSetUp, PhonesKept, previousBuild, remoteCheck, remoteStatus, revokeOverSsh, serviceReport, stopRemote, UpdateFailed, type ServiceReport } from "./service";
 import { hostOf, offeredHostKey, printable, remoteSh, shQuote, ssh, sshCommandArgv, SshError, trustHostKey } from "./ssh";
 import { draftServer, listServers, removeServer, requireServer, saveServer, ServerError, setServerSync, thisDesktop, type ServerEntry } from "./store";
 import { ServerLinks } from "./manager";
@@ -590,14 +590,14 @@ async function remove(args: string[]): Promise<number> {
         }
     }
     const e = removeServer(name);
-    let signedOut = true;
+    let but = "";
     try {
         await revokeOverSsh(e, thisDesktop().id);
     } catch (x) {
         if (!(x instanceof ServerError)) throw x;
-        signedOut = false;
+        but = x instanceof PhonesKept ? ` ${x.message}` : " It couldn't be reached to sign this machine out.";
     }
-    out(`Removed ${e.name}.${signedOut ? "" : ` It couldn't be reached to sign this machine out.`}`);
+    out(`Removed ${e.name}.${but}`);
     // Forgetting it doesn't give it back to its provider.
     if (e.cloud) out(`It's a rented machine (${[e.cloud.provider, e.cloud.cost].filter(Boolean).join(", ")}) and still runs.${e.cloud.teardown?.length ? ` To delete it: ${e.cloud.teardown.map((c) => c.join(" ")).join(" && ")}` : ""}`);
     out(`To put it back: ${APP_NAME} servers add ${e.name} ${e.destination}${e.port ? ` --port ${e.port}` : ""}${e.identityFile ? ` --identity ${shQuote(e.identityFile)}` : ""}`);
