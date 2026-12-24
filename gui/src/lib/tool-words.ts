@@ -29,6 +29,10 @@ export const VERBS: Record<string, string> = {
     GitPush: "Push",
     CreatePullRequest: "Open pull request",
     WatchPullRequest: "Watch pull request",
+    ReadPullRequest: "Read pull request",
+    CommentOnPullRequest: "Comment on pull request",
+    UpdatePullRequest: "Update pull request",
+    MergePullRequest: "Merge pull request",
     UnwatchPullRequest: "Stop watching",
     // Claude Code's: it loads tools it has only the names of.
     ToolSearch: "Find tools",
@@ -99,6 +103,10 @@ export const RUNNING: Record<string, string> = {
     GitPush: "Pushing",
     CreatePullRequest: "Opening pull request",
     WatchPullRequest: "Reading pull request",
+    ReadPullRequest: "Reading pull request",
+    CommentOnPullRequest: "Commenting on pull request",
+    UpdatePullRequest: "Updating pull request",
+    MergePullRequest: "Merging pull request",
     UnwatchPullRequest: "Ending the watch",
     ToolSearch: "Finding tools",
     Agent: "Agent working",
@@ -145,7 +153,7 @@ type Words = { verb: string; running: string; arg?: string };
 /** The sign-ins Cavvy knows, as the cards name them; one of the user's own is said by what the agent called it. */
 const SIGN_IN_NAMES: Record<string, string> = { gh: "GitHub", github: "GitHub", aws: "AWS", gcloud: "Google Cloud", claude: "Claude Code", codex: "Codex" };
 
-/** An action on a page or the simulator, done and under way. */
+/** An action on a page, the simulator or a Mac app, done and under way. */
 const ACTS: Record<string, [string, string]> = {
     click: ["Click", "Clicking"],
     double_click: ["Double-click", "Double-clicking"],
@@ -161,6 +169,10 @@ const ACTS: Record<string, [string, string]> = {
     long_press: ["Long-press", "Long-pressing"],
     swipe: ["Swipe", "Swiping"],
     button: ["Press", "Pressing"],
+    right_click: ["Right-click", "Right-clicking"],
+    menu: ["Choose", "Choosing"],
+    drag: ["Drag", "Dragging"],
+    open: ["Open", "Opening"],
 };
 
 /** A page's address without the scheme: what's read. */
@@ -169,7 +181,7 @@ const shortUrl = (u: unknown) => (typeof u === "string" && u ? u.replace(/^https
 /** What it acted on, from what the browser said it did ('Clicked button "Save" [e12]'): a ref (e12) means nothing to a reader. */
 function actedOn(output: string | undefined): string | undefined {
     const first = output?.split("\n", 1)[0] ?? "";
-    const m = /^(?:Clicked|Double-clicked|Right-clicked|Hovered|Typed into|Replaced the text of) (.+?)(?: \[e\d+\])?(?: and pressed Enter)?$/.exec(first);
+    const m = /^(?:Clicked|Double-clicked|Right-clicked|Hovered|Typed (?:".*" )?into|Replaced the text of) (.+?)(?: \[e\d+\]| and pressed \w+)*$/.exec(first);
     return m?.[1];
 }
 
@@ -213,6 +225,8 @@ function ownWords(t: ToolBlock): Words | undefined {
     const i = t.input ?? {};
     const s = (k: string) => (typeof i[k] === "string" && i[k] ? (i[k] as string) : undefined);
     const kind = toolKind(t.name);
+    // A Mac app, a bundle id by its last part: "com.apple.Notes" is Notes.
+    const app = kind.startsWith("Computer") ? s("app")?.replace(/^\w+\..*\./, "") : undefined;
     const cavvy = t.agent ? undefined : CAVVY[kind];
     // To what, by its name ("GitHub", not the "gh" the agent passes).
     if (cavvy && kind === "RequestSignIn" && s("target")) return { verb: "Ask to sign in to", running: "Checking the sign-in to", arg: SIGN_IN_NAMES[s("target")!.toLowerCase()] ?? s("target") };
@@ -262,13 +276,16 @@ function ownWords(t: ToolBlock): Words | undefined {
             const [verb, running, arg] = words[a] ?? ["Use the simulator", "Using the simulator"];
             return { verb, running, arg };
         }
+        case "ComputerSnapshot":
+            return { verb: "Read", running: "Reading", arg: app ?? "open apps" };
+        case "ComputerAct":
         case "BrowserAct":
         case "SimulatorAct": {
             const a = s("action") ?? "";
             const [verb, running] = ACTS[a] ?? (kind === "SimulatorAct" ? ["Act on the screen", "Acting on the screen"] : ["Act on the page", "Acting on the page"]);
             // What it pressed or waited for; else what it clicked or typed into, once it says.
-            const arg = a === "press" ? s("key") : a === "button" ? s("button") : a === "wait" ? (s("text") ?? s("selector")) : a === "select" ? s("value") : actedOn(t.output);
-            return { verb, running, arg };
+            const arg = a === "press" ? s("key") : a === "button" ? s("button") : a === "wait" ? (s("text") ?? s("selector")) : a === "select" ? (s("value") ?? s("text")) : (s("menu") ?? actedOn(t.output));
+            return { verb, running, arg: app && arg ? `${arg} in ${app}` : (arg ?? app) };
         }
     }
     return undefined;
@@ -277,7 +294,7 @@ function ownWords(t: ToolBlock): Words | undefined {
 /** A call whose result only says again what its row does ("Clicked button "Save" [e12]", the address it opened): none shown. */
 export function resultEchoes(t: ToolBlock): boolean {
     const kind = toolKind(t.name);
-    return t.status === "ok" && (kind === "BrowserNavigate" || kind === "BrowserAct" || kind === "SimulatorAct" || kind === "SimulatorControl");
+    return t.status === "ok" && (kind === "BrowserNavigate" || kind === "BrowserAct" || kind === "SimulatorAct" || kind === "SimulatorControl" || kind === "ComputerAct");
 }
 
 /** Another MCP server's tool, by its own name in words: mcp__github__create_issue is "Create issue", from github. */
@@ -328,7 +345,7 @@ export function toolLabel(t: ToolBlock): { verb: string; arg?: string } {
     if (t.name === "TodoWrite" || t.name === "ExitPlanMode" || t.name === "GitPush") a = undefined;
     if (t.name === "GitCommit") a = String(input.message ?? arg ?? "").split("\n")[0];
     if (t.name === "CreatePullRequest") a = String(input.title ?? arg ?? "");
-    if (t.name === "WatchPullRequest" || t.name === "UnwatchPullRequest") a = input.pr !== undefined && input.pr !== "" ? `#${String(input.pr).replace(/^#/, "").replace(/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\//, "")}` : undefined;
+    if (/^(Watch|Unwatch|Read|CommentOn|Update|Merge)PullRequest$/.test(t.name)) a = input.pr !== undefined && input.pr !== "" ? `#${String(input.pr).replace(/^#/, "").replace(/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\//, "")}` : undefined;
     if (t.name === "ToolSearch") a = toolsAsked(String(input.query ?? arg ?? ""));
     return { verb: verbOf(t.name), arg: a || undefined };
 }

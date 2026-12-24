@@ -43,8 +43,9 @@ function run(cmd: string[], cwd = repo) {
  * `serverBuilds`: the app carries this build made for Linux servers too (Contents/Resources/server-builds), so it
  * can put Cavvy on a server: an installed app has no checkout to make one from (src/servers/build.ts). The installer
  * asks for them; a build made to try something out goes without, and can't set a server up.
+ * `certificate`: whoever called signs it with one afterwards, as the installer does (`sign` and `release` imply it).
  */
-export async function pack(o: { install?: boolean; serverBuilds?: boolean; release?: boolean; sign?: { identity: string; keychain?: string } } = {}): Promise<string> {
+export async function pack(o: { install?: boolean; serverBuilds?: boolean; release?: boolean; certificate?: boolean; sign?: { identity: string; keychain?: string } } = {}): Promise<string> {
     if (process.platform !== "darwin") throw new Error("The desktop app is built for macOS only for now.");
     const info = appInfo();
     const arch = process.arch === "arm64" ? "arm64" : "x64";
@@ -99,12 +100,13 @@ export async function pack(o: { install?: boolean; serverBuilds?: boolean; relea
         // Native modules can't be loaded from inside the archive.
         asar: { unpack: "**/*.node" },
         extraResource: extra,
-        ignore: [/^\/\./, /^\/src($|\/)/, /^\/stage($|\/)/, /^\/out($|\/)/, /^\/bench[^/]*\.ts$/, /^\/pack\.ts$/, /^\/check-input\.ts$/, /^\/app-info\.ts$/, /^\/tsconfig\.json$/, /^\/[A-Z]+\.md$/, /^\/bun\.lock$/],
+        ignore: [/^\/\./, /^\/src($|\/)/, /^\/stage($|\/)/, /^\/out($|\/)/, /^\/bench[^/]*\.(ts|json)$/, /^\/perf-bench\.ts$/, /^\/pack\.ts$/, /^\/check-input\.ts$/, /^\/app-info\.ts$/, /^\/tsconfig\.json$/, /^\/[A-Z]+\.md$/, /^\/bun\.lock$/],
     });
     const app = join(out!, `${info.productName}.app`);
     const bundled = join(app, "Contents", "MacOS", "cavvy");
     copyFileSync(server, bundled);
     chmodSync(bundled, 0o755);
+    await addComputerUse(app, info.version, arch, Boolean(o.certificate || o.release || o.sign));
     if (!existsSync(join(app, "Contents", "MacOS", "cavvy-desktop"))) throw new Error(`${app} has no Contents/MacOS/cavvy-desktop`);
     // What makes it a downloaded app, which updates from releases (docs/releasing.md); written before it's signed.
     if (release) writeFileSync(join(app, "Contents", "Resources", "release.json"), JSON.stringify(release) + "\n");
@@ -118,6 +120,22 @@ export async function pack(o: { install?: boolean; serverBuilds?: boolean; relea
     // All of it is in the app now: the copies here (over a hundred MB with the servers' builds) aren't kept.
     rmSync(stage, { recursive: true, force: true });
     return app;
+}
+
+/**
+ * Contents/Helpers/Cavvy Computer Use.app: the app that uses other apps' windows for the computer tools
+ * (src/computer/helper.swift), one of its own so macOS's permissions are given to it and not to Cavvy. macOS keeps
+ * them by its identifier and certificate: an ad hoc build gets another identifier, or it would undo what the user
+ * allowed the signed one.
+ */
+async function addComputerUse(app: string, version: string, arch: "arm64" | "x64", certificate: boolean) {
+    const { HELPER_ID, HELPER_NAME, LOCAL_HELPER_ID, compileCommand, helperPlist, helperProgram } = await import("../src/computer/helper.ts");
+    const helper = join(app, "Contents", "Helpers", `${HELPER_NAME}.app`);
+    mkdirSync(join(helper, "Contents", "MacOS"), { recursive: true });
+    mkdirSync(join(helper, "Contents", "Resources"), { recursive: true });
+    run(compileCommand(join(repo, "src", "computer", "helper.swift"), helperProgram(helper), arch));
+    writeFileSync(join(helper, "Contents", "Info.plist"), helperPlist(certificate ? HELPER_ID : LOCAL_HELPER_ID, version));
+    copyFileSync(join(repo, "desktop", "src-tauri", "icons", "icon.icns"), join(helper, "Contents", "Resources", "icon.icns"));
 }
 
 /**

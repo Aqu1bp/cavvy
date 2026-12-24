@@ -53,9 +53,11 @@ import type { AgentCliAdapter, CliConnection, CliEvent, CliEventSink, LiveSettin
 import type { BackgroundTaskInfo } from "./live/info";
 import { CLAUDE_PREFIX, claudeNames, claudePrompt, forClaudeCode, skillFolder } from "./native-skills";
 import type { BackendResult, BackendTurn, BackgroundStop, SessionHost, SteerMessage, TurnSink } from "./types";
+import { settledTurn } from "./types";
 import type { ImagePart, PdfPart } from "../providers/types";
 import { servedBrowserTool } from "../tools/browser-tools";
 import { servedSimulatorTool } from "../tools/simulator-tools";
+import { servedComputerTool } from "../tools/computer-tools";
 import { servedSessionTool } from "../tools/session-tools";
 import { servedSuggestTool, suggestNote } from "../tools/suggest-tools";
 import {
@@ -66,6 +68,7 @@ import {
     claudeArgs,
     claudeConfigDir,
     claudeGoal,
+    claudeSessionGone,
     claudeVersionAtLeast,
     claudeWorktreeMove,
     describeBackground,
@@ -92,6 +95,8 @@ export const CARRIER_COMMAND = "/effort";
 
 /** The live path's waits (changeable for tests). */
 export const liveTiming = {
+    /** Startup includes loading the user's settings, extensions and a resumed conversation. */
+    initializeMs: 30_000,
     /** For the carrier to be queued by Claude Code before it's asked for at once. */
     carrierQueuedMs: 3000,
     /** For a control request's answer. */
@@ -446,7 +451,8 @@ export class ClaudeConnection implements CliConnection {
     /** Send initialize (registering Cavvy's hooks) and wait for its answer. Rejects when the CLI ends first (a session it can't resume). */
     initialize(): Promise<void> {
         return (this.initialized ??= (async () => {
-            const r = await this.control({ subtype: "initialize", ...this.hookRegistration() }, Number.POSITIVE_INFINITY);
+            const r = await this.control({ subtype: "initialize", ...this.hookRegistration() }, liveTiming.initializeMs);
+            if (!r && !this.failure && !this.ended && !this.proc.hasExited) throw new Error(`${this.def.name} didn't answer initialize in time.`);
             if (!r) throw this.failure ? new Error(this.failure) : new CliEnded(`${this.def.name} ended before it answered`);
             if (r.subtype !== "success") throw new Error(`${this.def.name}: ${String(r.error ?? "initialize failed")}`);
             const res = r.response ?? {};
@@ -473,6 +479,7 @@ export class ClaudeConnection implements CliConnection {
             throw new PromptRefused(e instanceof Error ? e.message : String(e));
         }
         if (!(await this.settled()) || this.ended) throw new PromptRefused(`${this.def.name} has exited`);
+        if (this.cfg.signal.aborted) throw new PromptRefused("Stopped before sending the prompt.");
         const uuid = randomUUID();
         const context = this.turn().context;
         // The text goes last: Claude Code reads a /command only from the last block (what's before it goes along with it).
@@ -480,7 +487,12 @@ export class ClaudeConnection implements CliConnection {
         this.prompts.set(uuid, { ref: uuid, kind: "prompt", state: "sent" });
         this.outstanding.set(uuid, new Set([uuid]));
         this.answeredBy.set(uuid, []);
-        void this.sendUser(uuid, content, input.synthetic);
+        // Publish the ref immediately, so Esc and streamed output don't wait on a large attachment's pipe.
+        void this.sendUser(uuid, content, input.synthetic).then((sent) => {
+            if (sent || this.proc.hasExited || this.prompts.get(uuid)?.state !== "sent") return;
+            this.retired = true;
+            this.endTurn(uuid, "error", `${this.def.name} closed its input before the prompt could be sent.`, undefined, true);
+        });
         liveDebug("claude", "prompt", { uuid, chars: input.text.length, images: input.images.length });
         return { ref: uuid };
     }
@@ -900,7 +912,10 @@ export class ClaudeConnection implements CliConnection {
             });
             const sent = await Promise.all(writes);
             // Written whole to its stdin: one with attachments is the host's to record now; not, it stays queued.
-            for (const [i, m] of taken.entries()) await m.settle?.(sent[i]!);
+            for (const [i, m] of taken.entries()) {
+                if (m.settle) await m.settle(sent[i]!);
+                else if (!sent[i] && m.parts) cfg.undelivered?.(m.parts);
+            }
         } finally {
             this.draining.delete(ref);
             this.gate = undefined;
@@ -1925,19 +1940,23 @@ export class ClaudeConnection implements CliConnection {
         const id = requestId();
         if (request.subtype !== "initialize") liveDebug("claude", "control", { subtype: request.subtype });
         return new Promise((resolve) => {
-            const timer = Number.isFinite(timeoutMs)
-                ? setTimeout(() => {
-                      this.controls.delete(id);
-                      liveDebug("claude", "control: no answer", { subtype: request.subtype });
-                      resolve(undefined);
-                  }, timeoutMs)
-                : undefined;
+            const timer = setTimeout(() => {
+                this.controls.delete(id);
+                liveDebug("claude", "control: no answer", { subtype: request.subtype });
+                resolve(undefined);
+            }, timeoutMs);
             this.controls.set(id, (r) => {
                 clearTimeout(timer);
                 if (request.subtype !== "initialize") liveDebug("claude", "control: answer", { subtype: request.subtype, ok: r?.subtype });
                 resolve(r);
             });
-            this.proc.send({ type: "control_request", request_id: id, request });
+            void this.proc.send({ type: "control_request", request_id: id, request }).then((ok) => {
+                if (ok || this.proc.hasExited || !this.controls.delete(id)) return;
+                clearTimeout(timer);
+                this.retired = true;
+                if (request.subtype === "initialize") this.failure = `${this.def.name} closed its input before initialization.`;
+                resolve(undefined);
+            });
         });
     }
 
@@ -1991,21 +2010,21 @@ export class ClaudeConnection implements CliConnection {
 
     private async onControlRequest(m: Record<string, any>) {
         const req = m.request ?? {};
-        const reply = (response: Record<string, unknown>) => this.proc.send({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response } });
+        const reply = (response: Record<string, unknown>) => this.proc.send({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response } }, { required: true });
         if (req.subtype === "hook_callback") {
             const cb = this.hookCallbacks.get(String(req.callback_id ?? ""));
             const handler = this.host.hookHandler;
             if (!cb || !handler) return reply({});
             const input: Record<string, unknown> = req.input && typeof req.input === "object" ? req.input : {};
             // Cavvy's browser, simulator and session tools run the hooks themselves, as BrowserAct and the rest: this CLI's run would be a second one.
-            if (servedBrowserTool(this.cfg.orchestrator?.name, input.tool_name) || servedSimulatorTool(this.cfg.orchestrator?.name, input.tool_name) || servedSessionTool(this.cfg.orchestrator?.name, input.tool_name) || servedSuggestTool(this.cfg.orchestrator?.name, input.tool_name)) return reply({});
+            if (servedBrowserTool(this.cfg.orchestrator?.name, input.tool_name) || servedSimulatorTool(this.cfg.orchestrator?.name, input.tool_name) || servedComputerTool(this.cfg.orchestrator?.name, input.tool_name) || servedSessionTool(this.cfg.orchestrator?.name, input.tool_name) || servedSuggestTool(this.cfg.orchestrator?.name, input.tool_name)) return reply({});
             // The session's signal, not a turn's: a background sub-agent's hooks run between turns too.
             const r = await handler(cb.event, cb.hook, input, this.hookAbort.signal).catch(() => undefined);
             reply(r ? claudeCodeHookOutput(cb.event, r) : {});
             return;
         }
         if (req.subtype !== "can_use_tool") {
-            this.proc.send({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: `${String(req.subtype)} isn't supported by this host` } });
+            this.proc.send({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: `${String(req.subtype)} isn't supported by this host` } }, { required: true });
             return;
         }
         try {
@@ -2314,14 +2333,17 @@ export class ClaudeLive {
             }
         } finally {
             stopSteering?.();
+            // Ended, or failed to start: its settings are kept, not its prompt, images and documents.
+            if (adapter.current?.t === t) adapter.current = { t: settledTurn(t) };
         }
-        if (adapter.current?.t === t) adapter.current = { t };
         liveDebug("claude", "turn result", { key, ref: r.ref, reason: r.reason, unanswered: r.unanswered, deferred: r.deferred });
         if (r.unanswered) t.sink.emit({ type: "notice", level: "warn", message: "Claude Code didn't answer the stop in time. The turn ended here; its process is kept, with what it runs in the background. If it stays busy, restart it with /tasks restart (that stops its background work)." });
         if (r.deferred) t.sink.emit({ type: "notice", level: "info", message: `New Claude Code settings apply once its background work ends (${plural(r.deferred.tasks, "task")} running). /tasks restart applies them now, stopping it.` });
         const out = rec.take();
         const error = r.error;
-        const resumeFailed = Boolean(t.resumeId && !t.adopt && r.reason === "error" && !live.sessionId && /no conversation found|session.{0,40}(not found|doesn't exist|does not exist)/i.test(error ?? ""));
+        // An idle process may have been reaped. Its id remains on the live session during the new
+        // process's startup, even if that process reports the conversation has gone.
+        const resumeFailed = Boolean(!t.adopt && r.reason === "error" && r.refused && claudeSessionGone(t.resumeId, error ?? ""));
         if (r.reason === "error") return { ...out, reason: "error", error: resumeFailed ? `Couldn't resume the Claude Code session: ${error}` : (error ?? "Claude Code stopped with an error."), resumeFailed, ...(r.limit ? { limit: r.limit } : {}), ...(r.refused && !t.adopt ? { refused: true } : {}) };
         if (r.reason === "done" && !rec.any && !t.adopt && !t.prompt.trimStart().startsWith("/")) t.sink.emit({ type: "notice", level: "warn", message: "Claude Code ended the turn without a reply." });
         return { ...out, reason: r.reason, ...(r.refused && !t.adopt ? { refused: true } : {}) };

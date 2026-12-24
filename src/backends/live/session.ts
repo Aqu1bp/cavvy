@@ -80,6 +80,9 @@ export interface LiveTurnResult {
     deferred?: { tasks: number };
     /** The prompt never reached the CLI: its process couldn't start, or the CLI refused the prompt (BackendResult.refused). */
     refused?: boolean;
+    /** The CLI confirmed that this session cannot be continued. Only then can the host replay the conversation. */
+    resumeFailed?: boolean;
+    forkUnsupported?: boolean;
 }
 
 /** A turn the CLI started by itself, waiting to be adopted. */
@@ -241,6 +244,7 @@ export class LiveCliSession {
                 deferred = await this.prepare(o.spawn, o.settings, signal);
             } catch (e) {
                 if (e instanceof Stopped || (e instanceof StartError && (this.closed || signal.aborted))) return { reason: "aborted", refused: true };
+                if (e instanceof SessionUnavailable) return { reason: "error", error: e.message, refused: true, resumeFailed: true, ...(e.forkUnsupported ? { forkUnsupported: true } : {}) };
                 if (e instanceof StartError) return { reason: "error", error: e.message, refused: true };
                 throw e;
             }
@@ -421,7 +425,8 @@ export class LiveCliSession {
                 continue;
             }
             // Once the CLI has a session of its own, a new process resumes that (a fork is forked once).
-            const c = this.cliSessionId ? { ...cfg, resumeId: this.cliSessionId, forkSession: false } : cfg;
+            const shared = cfg.forkSession && cfg.resumeId === this.cliSessionId;
+            const c = this.cliSessionId && !shared ? { ...cfg, resumeId: this.cliSessionId, forkSession: false } : cfg;
             const spec = this.adapter.spawn(c);
             const proc = this.proc;
             const conn = this.conn;
@@ -546,6 +551,13 @@ export class LiveCliSession {
 
     /** Until the process exits on its own: then whatever ran in it is gone. */
     private async watch(proc: JsonLinesProcess, conn: CliConnection, gen: number) {
+        // A CLI that closes stdout without exiting can no longer finish a turn. Give a normal exit time to
+        // report its own status. Only reap a process that is still ours.
+        void conn.done.catch(() => {}).then(async () => {
+            if (gen !== this.generation || proc.hasExited) return;
+            await Promise.race([proc.exited, Bun.sleep(EXIT_DRAIN_MS)]);
+            if (gen === this.generation && !proc.hasExited) await proc.kill();
+        });
         const code = await proc.exited;
         await Promise.race([Promise.all([conn.done.catch(() => {}), proc.stderrEnded]), Bun.sleep(EXIT_DRAIN_MS)]);
         if (gen !== this.generation) return;
@@ -745,7 +757,7 @@ export class LiveCliSession {
     private noteSessionId(id: string | undefined) {
         if (!id || id === this.cliSessionId) return;
         this.cliSessionId = id;
-        this.host?.sessionId(id);
+        this.host?.sessionId(id, this.adapter.def.protocol === "acp" ? this.conn?.caps.fork : undefined);
     }
 
     private emitSession(e: CliEvent) {
@@ -777,6 +789,12 @@ export class LiveCliSession {
 
 /** A process that couldn't be started, or exited while starting: the turn ends with it as its error. */
 class StartError extends Error {}
+/** A missing session or unsupported operation, distinct from a transient failure to open the CLI. */
+export class SessionUnavailable extends StartError {
+    constructor(message: string, readonly forkUnsupported = false) {
+        super(message);
+    }
+}
 /** A CLI's connection ended before it answered, without saying why: its exit (and stderr) says more. */
 export class CliEnded extends Error {}
 

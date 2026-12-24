@@ -1,14 +1,7 @@
-// Opening a session's file from Go to file, Search in project and the file viewer: in the viewer (in the
-// inspector column, where the diff reader goes), in the editor, or into the composer as an @-mention. Loaded with them.
+// What Go to file, Search in project and the Files tab share: a path as an @-mention in the composer, and a line typed
+// after a path. Loaded with them.
 
-import { setReview } from "../state/ui";
 import { os } from "./platform";
-
-/** The file viewer on `path` (relative to the session's folder), at `line`. */
-export function viewFile(path: string, line?: number) {
-    // Over the diff reader: closing the viewer goes back to it (closeReview).
-    setReview((r) => ({ file: { path, ...(line ? { line } : {}) }, back: r?.file ? r.back : r }));
-}
 
 /** "@path", quoted when it has a space, as the composer's @ menu writes it. */
 export const mentionOf = (rel: string) => `@${/\s/.test(rel) ? `"${rel}"` : rel}`;
@@ -18,7 +11,7 @@ export const mentionOf = (rel: string) => `@${/\s/.test(rel) ? `"${rel}"` : rel}
  * as if typed there: the input takes it as it takes typing (and Undo takes it back). False when there's no input.
  */
 export function addToChat(rel: string): boolean {
-    const ta = document.querySelector<HTMLTextAreaElement>('.stage-pane:not([data-focused="off"]):not([data-parked]) .composer-field textarea');
+    const ta = document.querySelector<HTMLTextAreaElement>('.stage-pane:not([data-focused="off"]):not([data-parked]) .composer-field textarea, .home .composer-field textarea');
     if (!ta) return false;
     ta.focus();
     ta.setSelectionRange(ta.value.length, ta.value.length);

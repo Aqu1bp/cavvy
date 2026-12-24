@@ -127,10 +127,13 @@ class FakeAdapter implements AgentCliAdapter {
      * after its exit and the end of its stderr are seen; with nothing said, connect never settles.
      */
     exitsAtStart?: { says?: string; ended?: boolean; endsFirst?: boolean };
+    /** Accepts the prompt and closes its output, without exiting or answering. */
+    dropsOutput?: boolean;
     /** Written to stderr as it starts, which something it started then holds open for 3 s after it exits. */
     stderrAtStart?: string;
     spawn(cfg: SpawnConfig): SpawnSpec {
         const spec = { bin: this.bin, args: [FIXTURE], cwd: cfg.cwd, fingerprint: spawnFingerprint({ system: cfg.appendSystemPrompt }) };
+        if (this.dropsOutput) return { ...spec, bin: "/bin/sh", args: ["-c", `read -r line; echo '{"type":"opened","session":"kept"}'; read -r line; exec 1>&-; exec sleep 30`] };
         if (this.stderrAtStart === undefined) return spec;
         return { ...spec, bin: "/bin/sh", args: ["-c", 'printf "%s\\n" "$0" >&2; sleep 3 >/dev/null </dev/null & exec "$1" "$2"', this.stderrAtStart, this.bin, FIXTURE] };
     }
@@ -756,6 +759,19 @@ test("a CLI that can't be spawned ends the turn with the error and leaves the se
     fake.bin = process.execPath;
     expect((await turn(s, "two")).reason).toBe("done");
 });
+
+test("a CLI that closes its output mid-turn is reaped and the next prompt resumes its session", async () => {
+    const { fake, pool } = setup();
+    const s = pool.session("a", "fake");
+    fake.dropsOutput = true;
+    const failed = await turn(s, "one");
+    expect(failed.reason).toBe("error");
+    expect(failed.refused).toBeFalsy();
+    expect(fake.connections[0]!.proc.hasExited).toBe(true);
+    fake.dropsOutput = false;
+    expect((await turn(s, "two")).reason).toBe("done");
+    expect(fake.of(s).opens[0]?.resumeId).toBe("kept");
+}, 15_000);
 
 test("a CLI that exits as it starts: the turn ends with what it said, read after the exit, else with the exit", async () => {
     const { fake, pool } = setup();

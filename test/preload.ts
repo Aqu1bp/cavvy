@@ -13,6 +13,8 @@ if (!process.env.CAVVY_HOME) {
     });
 }
 process.env.CAVVY_NO_KEYCHAIN ??= "1";
+// No test asks models.dev for prices (src/providers/live-prices.ts) unless it names a list of its own.
+process.env.CAVVY_PRICES_URL ??= "";
 // No real inhibitor while tests run turns (src/agent/keep-awake.ts): bun test runs no "exit" handlers to stop it.
 process.env.CAVVY_NO_KEEP_AWAKE ??= "1";
 

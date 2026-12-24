@@ -6,9 +6,11 @@ import { BashTool, BashOutputTool, KillShellTool } from "./bash";
 import { MonitorTool } from "./monitor";
 import { BROWSER_TOOLS } from "./browser-tools";
 import { SIMULATOR_TOOLS } from "./simulator-tools";
+import { COMPUTER_TOOLS } from "./computer-tools";
 import { GlobTool, GrepTool, LSTool } from "./search-tools";
 import { WebFetchTool, WebSearchTool } from "./web-tools";
 import { GitCommitTool, GitPushTool, CreatePullRequestTool, WatchPullRequestTool, UnwatchPullRequestTool } from "./git-tools";
+import { GITHUB_TOOLS } from "./github-tools";
 import { TodoWriteTool, ExitPlanModeTool, AskUserQuestionTool, RequestSecretTool, TaskTool, TaskStatusTool, ListModelsTool } from "./meta-tools";
 import { EnterWorktreeTool, ExitWorktreeTool } from "./worktree-tools";
 import { RequestSignInTool } from "./sign-in-tools";
@@ -33,11 +35,13 @@ export const BUILTIN_TOOLS: Tool<any>[] = [
     WebSearchTool,
     ...BROWSER_TOOLS,
     ...SIMULATOR_TOOLS,
+    ...COMPUTER_TOOLS,
     GitCommitTool,
     GitPushTool,
     CreatePullRequestTool,
     WatchPullRequestTool,
     UnwatchPullRequestTool,
+    ...GITHUB_TOOLS,
     EnterWorktreeTool,
     ExitWorktreeTool,
     TodoWriteTool,

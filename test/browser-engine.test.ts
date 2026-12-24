@@ -929,7 +929,7 @@ describe("what a page may load", () => {
     test("frames from other sites, and theirs, are held until their loads are checked like the page's", async () => {
         const { page, fake } = await paused((url) => (new URL(url).hostname === "blocked.example" ? "Denied by permission rule WebFetch(domain:blocked.example)" : undefined));
         const [attach] = (await fake.sent("Target.setAutoAttach")).filter((c) => c.sessionId === page.sessionId);
-        expect(attach!.params).toMatchObject({ autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: "iframe" }, { exclude: true }] });
+        expect(attach!.params).toMatchObject({ autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: "iframe" }, { type: "worker" }, { exclude: true }] });
         const of = async (method: string, sessionId: string) => (await fake.sent(method)).filter((c) => c.sessionId === sessionId);
         // A frame starts: it isn't let go before its loads are checked.
         await fake.hold("Fetch.enable");
@@ -955,6 +955,94 @@ describe("what a page may load", () => {
         await fake.emit("Target.attachedToTarget", { sessionId: "F9", targetInfo: { targetId: "I9", type: "iframe", url: "" }, waitingForDebugger: true }, "S99");
         await Bun.sleep(100);
         expect(await of("Fetch.enable", "F9")).toEqual([]);
+    });
+
+    test("workers held as they start are let go, the page's with their requests in its log", async () => {
+        const { page, fake } = await paused();
+        const of = async (method: string, sessionId: string) => (await fake.sent(method)).filter((c) => c.sessionId === sessionId);
+        const start = (sessionId: string, type: string, parent: string) => fake.emit("Target.attachedToTarget", { sessionId, targetInfo: { targetId: `T-${sessionId}`, type, url: "" }, waitingForDebugger: true }, parent);
+        const letGo = (sessionId: string) => until(async () => (await of("Runtime.runIfWaitingForDebugger", sessionId)).length === 1, `${sessionId} to be let go`);
+        const entry = (id: string) => page.network.entries.find((e) => e.id === id);
+        // Its script is asked for by the page, and answered on the worker's own session: listened to before it's let go.
+        await fake.emit("Network.requestWillBeSent", { requestId: "Q1", type: "Script", request: { method: "GET", url: "http://localhost:4000/w.js" } }, page.sessionId);
+        await fake.hold("Network.enable");
+        await start("W1", "worker", page.sessionId);
+        await until(async () => (await of("Network.enable", "W1")).length === 1, "the worker's requests to be listened to");
+        expect(await of("Runtime.runIfWaitingForDebugger", "W1")).toEqual([]);
+        await fake.release("Network.enable");
+        await letGo("W1");
+        await fake.emit("Network.responseReceived", { requestId: "Q1", type: "Script", response: { status: 200 } }, "W1");
+        await fake.emit("Network.loadingFinished", { requestId: "Q1" }, "W1");
+        await until(() => entry("Q1")?.done === true, "the script to have loaded");
+        expect(entry("Q1")).toMatchObject({ status: 200 });
+        // A worker's worker, and one of a frame's, whose requests aren't in the page's log (nor are the frame's).
+        await start("W2", "worker", "W1");
+        await letGo("W2");
+        await start("F1", "iframe", page.sessionId);
+        await letGo("F1");
+        await start("W3", "worker", "F1");
+        await letGo("W3");
+        expect(await of("Network.enable", "W3")).toEqual([]);
+        // Once a worker's worker has its script, nothing is kept of it, however many come and go.
+        await fake.emit("Network.requestWillBeSent", { requestId: "Q3", type: "Script", request: { method: "GET", url: "http://localhost:4000/inner.js" } }, "W1");
+        await fake.emit("Network.responseReceived", { requestId: "Q3", type: "Script", response: { status: 200 } }, "W2");
+        await fake.emit("Network.loadingFinished", { requestId: "Q3" }, "W2");
+        await until(() => entry("Q3")?.done === true, "the inner script to have loaded");
+        expect((page as any).workerRequests.size).toBe(0);
+        // One that ends while it loads something leaves nothing to wait for; nor do those it started, told of or not.
+        await fake.emit("Network.requestWillBeSent", { requestId: "Q2", type: "Fetch", request: { method: "GET", url: "http://localhost:4000/slow" } }, "W2");
+        await until(() => page.inflight === 1, "the worker's request");
+        await fake.emit("Target.detachedFromTarget", { sessionId: "W1" }, page.sessionId);
+        await until(() => page.inflight === 0, "the request to end with the worker");
+    });
+
+    test("a page with a saved service worker is sent round once, when the worker has started; one refused never starts it", async () => {
+        const { page, fake } = await paused((url) => (new URL(url).hostname === "blocked.example" ? "Denied by permission rule WebFetch(domain:blocked.example)" : undefined));
+        await fake.emit("ServiceWorker.workerRegistrationUpdated", { registrations: ["https://app.example/", "https://app.example/deep/", "https://blocked.example/", "https://gone.example/", "https://next.example/", "https://app.example/"].map((scopeURL, i) => ({ registrationId: `${i}`, scopeURL, isDeleted: false })) }, page.sessionId);
+        await fake.emit("ServiceWorker.workerRegistrationUpdated", { registrations: [{ registrationId: "3", scopeURL: "https://gone.example/", isDeleted: true }] }, page.sessionId);
+        // The command's answer isn't the worker being loaded: nothing is sent round until Chrome says it's starting.
+        const starts = (registrationId: string) => fake.emit("ServiceWorker.workerVersionUpdated", { versions: [{ registrationId, runningStatus: "starting" }] }, page.sessionId);
+        await fake.emit("Fetch.requestPaused", { requestId: "H0", networkId: "L0", frameId: page.targetId, resourceType: "Document", request: { url: "https://app.example/" } }, page.sessionId);
+        await until(async () => (await fake.sent("ServiceWorker.startWorker")).length === 1, "the worker to be started");
+        await Bun.sleep(100);
+        expect(await fake.sent("Fetch.fulfillRequest")).toEqual([]);
+        // Any with the scope will do: one was saved by a frame on another site, and Chrome starts the site's own.
+        await starts("5");
+        await until(async () => (await fake.sent("Fetch.fulfillRequest")).length === 1, "the page to be sent round");
+        await starts("1");
+        await starts("4");
+        let n = 0;
+        /** The page's document held on its way to `url`: what was done with it. */
+        const held = async (url: string, networkId: string, frameId = page.targetId) => {
+            const requestId = `H${++n}`;
+            await fake.emit("Fetch.requestPaused", { requestId, networkId, frameId, resourceType: "Document", request: { url } }, page.sessionId);
+            await until(async () => (await fake.log()).some((c) => c.params?.requestId === requestId && c.method.startsWith("Fetch.")), "the answer");
+            const { method, params } = (await fake.log()).find((c) => c.params?.requestId === requestId && c.method.startsWith("Fetch."))!;
+            return method === "Fetch.fulfillRequest" ? `${params.responseCode} ${params.responseHeaders[0].value}` : method;
+        };
+        const started = async () => (await fake.sent("ServiceWorker.startWorker")).map((c) => c.params.scopeURL);
+        expect(await held("https://app.example/deep/x", "L1")).toBe("307 https://app.example/deep/x");
+        expect(await started()).toEqual(["https://app.example/", "https://app.example/deep/"]);
+        // Come round, it goes on: never twice.
+        expect(await held("https://app.example/deep/x", "L1")).toBe("Fetch.continueRequest");
+        // Nor for the site's own redirect within its scope, or a chain of them would hit Chrome's limit.
+        expect(await held("https://app.example/deep/y", "L1")).toBe("Fetch.continueRequest");
+        // The site sending it on to another with a worker of its own is another matter.
+        expect(await held("https://next.example/", "L1")).toBe("307 https://next.example/");
+        expect(await held("https://next.example/", "L1")).toBe("Fetch.continueRequest");
+        expect(await held("https://blocked.example/", "L2")).toBe("Fetch.failRequest");
+        for (const url of ["https://gone.example/", "https://other.example/"]) expect(await held(url, url), url).toBe("Fetch.continueRequest");
+        // Another site's frame has its workers apart.
+        expect(await held("https://app.example/", "L3", "FRAME")).toBe("Fetch.continueRequest");
+        expect(await started()).toHaveLength(3);
+        // The site's own redirects are still in the log, the page's round isn't.
+        const asked = (url: string, redirect?: number) => fake.emit("Network.requestWillBeSent", { requestId: "L1", loaderId: "L1", frameId: page.targetId, type: "Document", request: { method: "GET", url }, ...(redirect ? { redirectResponse: { status: redirect } } : {}) }, page.sessionId);
+        (page as any).sentRound.set("L1", { scopes: new Set(), hopDue: true });
+        await asked("https://app.example/deep/x");
+        await asked("https://app.example/deep/x", 307);
+        await asked("https://app.example/deep/y", 302);
+        await until(() => page.network.entries.length === 2, "the requests");
+        expect(page.network.entries.map((e) => [e.url, e.status])).toEqual([["https://app.example/deep/x", 302], ["https://app.example/deep/y", undefined]]);
     });
 
     test("a deny rule for a host holds against a page that goes there by itself, with the reason in the console", async () => {

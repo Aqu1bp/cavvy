@@ -13,6 +13,7 @@ import type { LspManager } from "../lsp/manager";
 import type { DiagnosticReport } from "../lsp/diagnostics";
 import type { BrowserSession } from "../browser/session";
 import type { SimulatorSession } from "../simulator/session";
+import type { ComputerSession } from "../computer/session";
 import type { Lends } from "./lent";
 import type { SessionPeers } from "../agent/peers";
 import type { SuggestHost } from "../agent/suggestions";
@@ -101,6 +102,8 @@ export interface ToolState {
     browser?: BrowserSession;
     /** The session's use of Xcode's simulators (src/simulator); made when it's first needed, closed with the session, shared with its sub-agents. */
     simulator?: SimulatorSession;
+    /** The session's use of the apps on the user's Mac (src/computer); made when it's first needed, closed with the session, shared with its sub-agents. */
+    computer?: ComputerSession;
     /** The way to a machine that lends this one tools (the user's Mac: simulators and browser: src/tools/lent.ts). */
     lends?: Lends;
     /**
@@ -268,6 +271,11 @@ const SIMULATOR_TOOL_NAMES = new Set(["SimulatorControl", "SimulatorSnapshot", "
 
 export function isSimulatorTool(name: string): boolean {
     return SIMULATOR_TOOL_NAMES.has(name);
+}
+
+/** The tools that use the apps on the user's Mac (src/tools/computer-tools.ts). */
+export function isComputerTool(name: string): boolean {
+    return name === "ComputerSnapshot" || name === "ComputerAct";
 }
 
 /** A browser call that only moves the pointer over the page: it goes unasked, though not in plan mode (a page's hover handlers run). */

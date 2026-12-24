@@ -4,6 +4,10 @@ Cavvy can run other coding agents you have installed, over the [Agent Client Pro
 
 Supported: OpenCode and Grok Build, described here, and Antigravity, which has [its own page](antigravity.md).
 
+If a CLI is busy, signed out or stops answering during startup, Cavvy keeps the native conversation for the next attempt. A new conversation with the saved history starts only when the CLI reports the old one is gone, can't resume it in this folder or doesn't support resuming.
+
+When a CLI offers `session/fork` and the fork point matches its saved conversation, Cavvy asks it to make a separate copy for each side before sending any more messages. Otherwise the original keeps its native conversation and the fork starts with the selected history. If the CLI fails to make a distinct copy, Cavvy stops before sending the prompt.
+
 ## OpenCode
 
 ### Setup
@@ -27,7 +31,7 @@ Supported: OpenCode and Grok Build, described here, and Antigravity, which has [
 - `esc` stops the turn (`session/cancel`). The process stays for the next one.
 - **Steer** (a message you send while the turn runs) goes to OpenCode at once, as a second prompt. It leaves Cavvy's queue then, and shows in the transcript where it joined the turn. OpenCode folds it into the running turn: the model reads it at its next step, after the tool running now, or with one more step after the answer it's writing. Both prompts end together, as one Cavvy turn, and their tokens are counted once. Images and text files go with it. `esc` stops both.
 - Usage is recorded in tokens, and in dollars only when OpenCode reports a cost in USD.
-- **Cavvy's tools.** The agent gets the tools Claude Code and Codex get from Cavvy, on Cavvy's MCP server: the browser, the simulator, delegation to other models, secrets, sign-ins, schedules, pull request watches, themes, your other sessions, your servers, and EnterWorktree and ExitWorktree (see [An agent working in another worktree](git.md#an-agent-working-in-another-worktree)). Cavvy checks each call by your rules and mode, as it checks its own. A call that only looks like one of these by name (a command called `cavvy_browser_navigate`) is checked as what it is.
+- **Cavvy's tools.** The agent gets the tools Claude Code and Codex get from Cavvy, on Cavvy's MCP server: the browser, the simulator, [the apps on your Mac](computer-use.md), delegation to other models, secrets, sign-ins, schedules, pull request watches, themes, your other sessions, your servers, and EnterWorktree and ExitWorktree (see [An agent working in another worktree](git.md#an-agent-working-in-another-worktree)). Cavvy checks each call by your rules and mode, as it checks its own. A call that only looks like one of these by name (a command called `cavvy_browser_navigate`) is checked as what it is.
 
 ### The agent's credentials
 
@@ -37,7 +41,7 @@ Cavvy never reads, copies or stores OpenCode's sign-in. It starts your installed
 
 - Several accounts, or plan limits: OpenCode runs with its own default sign-in.
 - Cavvy's hooks on the agent's own tool calls (they run on calls of Cavvy's tools).
-- `/compact` (OpenCode keeps its own context, and Cavvy doesn't auto-compact it), forking its session (a fork starts its own with the conversation), importing OpenCode's sessions, and its usage logs.
+- `/compact` (OpenCode keeps its own context, and Cavvy doesn't auto-compact it), importing OpenCode's sessions, and its usage logs.
 - OpenCode's own slash commands, an ACP agent registry, and running another ACP command of your choice.
 - One-off requests (titles, goal checks, summaries): set `smallModel` to another provider's model.
 
@@ -72,12 +76,12 @@ Cavvy never reads, copies or stores OpenCode's sign-in. It starts your installed
 - Changing the mode during a turn: Grok can't leave auto mode mid-turn, so switching from Auto to a stricter mode stops its turn and resumes it under the new one. A looser mode applies from the next turn.
 - What Grok asks about itself (`session/request_permission`) goes through the same rules. A yes is "allow once": "don't ask again" saves a Cavvy rule, never one of Grok's. A request Cavvy can't check is refused. When such an ask is refused, Grok ends its turn there, so say what to do instead in your next message.
 - Not covered: a search or listing of a folder is checked by its folder, so `Read` deny rules don't stop Grok's own searches or listings of the files inside a folder you allow. A project's `.grok/` and `.claude/` settings follow Grok's own folder trust, not Cavvy's, and Grok's own hooks run as they're set up. A subagent Grok runs in the background can't run anything once the turn has ended: Cavvy refuses its calls then.
-- **Cavvy's tools.** The agent gets the tools Claude Code and Codex get from Cavvy, on Cavvy's MCP server: the browser, the simulator, delegation to other models, secrets, sign-ins, schedules, pull request watches, themes, your other sessions, your servers, and EnterWorktree and ExitWorktree (see [An agent working in another worktree](git.md#an-agent-working-in-another-worktree)). Cavvy checks each call by your rules and mode, as it checks its own. A call that only looks like one of these by name (a command called `cavvy_browser_navigate`) is checked as what it is.
+- **Cavvy's tools.** The agent gets the tools Claude Code and Codex get from Cavvy, on Cavvy's MCP server: the browser, the simulator, [the apps on your Mac](computer-use.md), delegation to other models, secrets, sign-ins, schedules, pull request watches, themes, your other sessions, your servers, and EnterWorktree and ExitWorktree (see [An agent working in another worktree](git.md#an-agent-working-in-another-worktree)). Cavvy checks each call by your rules and mode, as it checks its own. A call that only looks like one of these by name (a command called `cavvy_browser_navigate`) is checked as what it is.
 
 ### Other details
 
 - `esc` stops the turn (`session/cancel`). The process stays for the next one.
-- **Steer** (a message you send while the turn runs) goes to Grok at once, as an interjection (`_x.ai/interject`). It leaves Cavvy's queue then, and shows in the transcript where it joined the turn. Grok adds it at its next step, after the tool running now, or with one more model call after the answer it's writing. The turn ends once, and its tokens cover it. If it reaches Grok just as the turn ends, Grok runs it as a prompt of its own: Cavvy keeps the turn open until that's done, and counts its tokens too. Text only (text files go as text): a message with an image waits for its own turn. `esc` stops the turn, and Grok drops an interjection it hadn't taken yet. Cavvy hands those back for the next turn. It knows which they are from Grok's own record of the session (`updates.jsonl` under `GROK_HOME`, `~/.grok` by default), so `esc` can take up to a second longer while Grok finishes writing it. If the record can't be read, Cavvy guesses from what Grok did after the message went. If the turn has to be ended before Grok answers the stop, Cavvy reads what the record says so far, and a message Grok records later may be sent twice.
+- **Steer** (a message you send while the turn runs) goes to Grok at once, as an interjection (`_x.ai/interject`). It leaves Cavvy's queue then, and shows in the transcript where it joined the turn. Grok adds it at its next step, after the tool running now, or with one more model call after the answer it's writing. The turn ends once, and its tokens cover it. If it reaches Grok just as the turn ends, Grok runs it as a prompt of its own: Cavvy keeps the turn open until that's done, and counts its tokens too. Text only (text files go as text): a message with an image waits for its own turn. `esc` stops the turn, and Grok drops an interjection it hadn't taken yet. Cavvy hands those back for the next turn. It knows which they are from Grok's own record of the session (`updates.jsonl` under `GROK_HOME`, `~/.grok` by default), so `esc` can take up to a second longer while Grok finishes writing it. Even if the record ends early or has a damaged line, Cavvy keeps the evidence for messages Grok took. For other messages it uses what Grok did after they went. If Grok didn't confirm a message and the record is incomplete, Cavvy warns you and doesn't send a second copy. If the turn has to be ended before Grok answers the stop, Cavvy reads what the record says so far, and a message Grok records later may be sent twice.
 - Usage is recorded in tokens only. Grok reports a cost in a unit it doesn't document, so no dollar cost is recorded.
 - An image too small for Grok (under 512 pixels in all) is dropped, and the transcript says so.
 

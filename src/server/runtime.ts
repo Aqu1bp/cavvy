@@ -15,10 +15,12 @@ import type { SuggestionAction, SuggestionState } from "./protocol";
 import { appPeers } from "./session-peers";
 import type { ScheduledJob } from "../agent/schedule";
 import { GIT_TOOL_HEADINGS } from "../tools/git-tools";
+import { GITHUB_TOOL_HEADINGS } from "../tools/github-tools";
 import { BROWSER_TOOL_HEADINGS } from "../tools/browser-tools";
 import { BrowserSession } from "../browser/session";
 import { SimulatorSession } from "../simulator/session";
 import { SIMULATOR_TOOL_HEADINGS } from "../tools/simulator-tools";
+import { COMPUTER_TOOL_HEADINGS } from "../tools/computer-tools";
 import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, wakesFrom, type Wake } from "../agent/wakes";
 import { turnDuration } from "./duration";
 import { existsSync, readFileSync, realpathSync } from "fs";
@@ -95,7 +97,7 @@ import { excludeManagedWorktrees, mainCheckoutOf, readMarker } from "./worktrees
 import { gitPublishInfo, gitPublish, gitPrState } from "./git-publish";
 import { COMMIT_MESSAGE_SYSTEM, gitCommit, gitCommitPrompt } from "./git-commit";
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED, gitPrPrompt, parsePrText, PR_TEXT_SYSTEM, type DraftWhat } from "./git-generate";
-import { AGENT_KEPT, agentFromCall, agentHead, agentStep, agentsFromTurns, cutOffPrompt, INTERRUPTED, isPrompt, runsAgent, promptKey, promptText, liveNotice, noticeBlock, readSegments, replay, resultPatch, shownStep, STEERING, toolBlockFromCall, UiLog, uiLogFile, withoutActionsNote, type AgentHead, type Segment, type ToolMeta } from "./history";
+import { AGENT_KEPT, agentFromCall, agentHead, agentStep, agentsFromTurns, cutOffPrompt, INTERRUPTED, isPrompt, leftAsLogged, runsAgent, promptKey, promptPlace, promptText, liveNotice, noticeBlock, readSegments, replay, resultPatch, shownStep, STEERING, toolBlockFromCall, UiLog, uiLogFile, withoutActionsNote, type AgentHead, type Segment, type ToolMeta } from "./history";
 import { TurnSnapshots } from "../agent/turn-snapshots";
 import { callText, claim, detachedOfItsOwn, lastMoved, MADE_SLACK_MS, madeByHow, madeBySession, madeWorktrees, onBranchOfItsOwn, ownedPath, sameMade, startCommit, worktreeNow, type CallWindow, type MadeRank, type MadeWorktree } from "../agent/worktree-owners";
 import { IdleCompactTimer } from "../agent/idle-compact";
@@ -379,6 +381,8 @@ export function opDelay(o: SessionOp, shown: () => boolean): number {
 }
 /** A tool call still under way is written to the UI log this often at most (its end at once): ops come every flush. */
 const LIVE_STEP_MS = 2000;
+/** How long after a reply a run still going reads as "Working" (SessionRuntime.replyOver). */
+const REPLY_OVER_MS = 1000;
 
 interface Pending {
     interaction: Interaction;
@@ -733,6 +737,10 @@ export class Runtime {
     private activityCall?: { id: string; label: string };
     /** A retry kept what streamed (AgentEvent retry `keep`): the next words in the open block say it's writing again. */
     private writingAgain = false;
+    /** A reply's text is still arriving. Not openText: a steer closes that block while the reply goes on. */
+    private replyStreaming = false;
+    /** Until a finished reply reads as working again (replyOver). */
+    private replyTimer?: ReturnType<typeof setTimeout>;
     /** Background shell id -> the description of the call that started it, whole (a block's input is cut). */
     private shellDescriptions = new Map<string, string>();
     /** Each sub-agent's label (how its permission prompts name it) and its open text block while it writes. */
@@ -750,8 +758,10 @@ export class Runtime {
     private agentsLogged = new Map<string, { head: Map<string, string>; blocks: Map<string, string> }>();
     /** The log's record of the turn running now (where it started): its end goes there, a steering message's turn's too. */
     private uiTurn?: { seg: number; index: number; at: number; prompt?: string };
-    /** The mode it was left in, when that isn't the one it reopened in (bypass, not chosen again): the model is told. */
+    /** The mode it was left in, when that isn't the one it reopened in (Bypass, not taken up again): the model is told. */
     private leftIn?: PermissionMode;
+    /** Opened from disk in the mode it was left in, and its model not told so yet. */
+    private opened = false;
 
     constructor(
         private engine: Engine,
@@ -790,12 +800,18 @@ export class Runtime {
             this.ui.readAll();
             tailAt = undefined;
         }
-        // A reopened session keeps the mode it was left in (bypass only when chosen again) and the effort chosen for it.
+        // A reopened session keeps the mode it was left in and the effort chosen for it. Bypass only while it's still
+        // turned on, and not where a terminal has gone on with the session since: it may have been left in another there.
         const left = opts.resumed && this.ui.state.mode && PERMISSION_MODES.includes(this.ui.state.mode) ? this.ui.state.mode : undefined;
-        this.mode = (left !== "bypassPermissions" ? left : undefined) ?? opts.mode ?? ws.settings.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : "default");
+        const kept = left === "bypassPermissions" && !(this.bypassAllowed() && leftAsLogged(this.ui, session.segments - 1, session)) ? undefined : left;
+        this.mode = kept ?? opts.mode ?? ws.settings.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : "default");
         // Asked only for Bypass: it reads the user's settings.
         if (this.mode === "bypassPermissions") this.mode = modeAllowed(this.mode, this.bypassAllowed());
-        if (left && left !== this.mode) this.leftIn = left;
+        if (left && left !== this.mode) {
+            this.leftIn = left;
+            // From now on it was left in this one: Bypass, turned on again later, doesn't come back.
+            if (this.ui.state.at !== "") this.ui.write({ t: "state", ...this.ui.state, at: "" });
+        } else if (left) this.opened = true;
         const effort = opts.resumed ? this.ui.state.effort : undefined;
         if (effort && EFFORT_LEVELS.includes(effort)) this.effort = effort;
         // Secrets live as long as the session is loaded: unloading it (closed, or idle with no window on it) drops them.
@@ -1594,8 +1610,8 @@ export class Runtime {
     private recordState(opts: { force?: boolean } = {}) {
         if (!opts.force && !existsSync(this.session.path)) return;
         const s = this.ui.state;
-        const state = { mode: this.mode, effort: this.effort, contextTokens: this.view.state.contextTokens, messages: this.session.messageCount };
-        if (s.mode === state.mode && s.effort === state.effort && s.contextTokens === state.contextTokens && s.messages === state.messages) return;
+        const state = { mode: this.mode, effort: this.effort, contextTokens: this.view.state.contextTokens, messages: this.session.messageCount, at: promptPlace(this.segment, this.session) };
+        if (s.mode === state.mode && s.effort === state.effort && s.contextTokens === state.contextTokens && s.messages === state.messages && s.at === state.at) return;
         this.ui.write({ t: "state", ...state });
     }
 
@@ -1741,8 +1757,10 @@ export class Runtime {
             const patch: AgentHead = {};
             for (const [k, v] of Object.entries(head)) {
                 const json = JSON.stringify(v);
-                if (json !== undefined && logged.head.get(k) !== json) {
-                    logged.head.set(k, json);
+                // Kept to compare against: a long value (its prompt, its report) as a hash of it.
+                const seen = json === undefined || json.length <= 256 ? json : `#${json.length}:${Bun.hash(json).toString(36)}`;
+                if (seen !== undefined && logged.head.get(k) !== seen) {
+                    logged.head.set(k, seen);
                     (patch as Record<string, unknown>)[k] = v;
                 }
             }
@@ -2853,8 +2871,11 @@ export class Runtime {
             },
         });
         if (this.session.model === undefined && this.model) this.session.setModel(modelRef(this.model));
-        // Left in bypass, it opened in another mode: the model hears of it, as of any switch.
+        // Left in Bypass, it opened in another mode: the model hears of it, as of any switch. Opened in Bypass, it hears
+        // that: Bypass may have been picked just before it was left, with the model still told to plan.
         if (this.leftIn) this.agent.noteModeChange(this.leftIn, this.mode);
+        else if (this.opened && this.mode === "bypassPermissions") this.agent.noteModeNow();
+        this.opened = false;
         // A side chat's model hears what it is with the first question (an agent made again before then too).
         if (this.side && !this.session.messageCount) this.agent.addReminder(sideChatReminder(this.side.context));
         this.leftIn = undefined;
@@ -2991,6 +3012,19 @@ export class Runtime {
     }
 
     /** Ends the text or thinking block being streamed. */
+    /**
+     * A reply is whole and the run may go on with nothing to show for a long while (Codex says nothing while it
+     * writes a call's input): it reads as working again, not as writing, which shows no line. Held back, since
+     * a turn's last reply is followed by its end at once, and the line would flash.
+     */
+    private replyOver() {
+        this.replyStreaming = false;
+        clearTimeout(this.replyTimer);
+        this.replyTimer = setTimeout(() => {
+            if (!this.replyStreaming && this.view.state.activity?.label === "Writing") this.activity("Working");
+        }, REPLY_OVER_MS);
+    }
+
     private closeOpen() {
         if (this.openThinking) {
             const b = this.blockIn(this.turnId, this.openThinking);
@@ -3026,6 +3060,7 @@ export class Runtime {
                 break;
             }
             case "text": {
+                this.replyStreaming = true;
                 if (this.continuationText) {
                     this.closeOpen();
                     this.openText = this.continuationText.id;
@@ -3106,6 +3141,7 @@ export class Runtime {
             }
             case "assistant":
                 this.finishResponse(e.message);
+                this.replyOver();
                 break;
             case "tool_start": {
                 this.argsSoFar.delete(e.call.id);
@@ -4160,6 +4196,11 @@ export class Runtime {
         } else if (SIMULATOR_TOOL_HEADINGS[tool.name]) {
             // What it does ("Start iPhone 17", "Tap e4 on the simulator") heads the prompt where the preview says.
             it.heading = req.preview?.summary ? redact(req.preview.summary) : SIMULATOR_TOOL_HEADINGS[tool.name]!;
+        } else if (COMPUTER_TOOL_HEADINGS[tool.name]) {
+            // What it does in which app ("Click button "Save" in Notes"), and a long text it types in full.
+            it.heading = req.preview?.summary ? redact(req.preview.summary) : COMPUTER_TOOL_HEADINGS[tool.name]!;
+            if (req.preview?.body) it.command = redact(req.preview.body);
+            if (suggestions.length && decision.grant) it.options.push({ id: "always", label: `Always allow ${redact(decision.grant.label)} in ${projectName}`, short: `Always allow ${redact(decision.grant.label)}` });
         } else if (BROWSER_TOOL_HEADINGS[tool.name]) {
             it.heading = BROWSER_TOOL_HEADINGS[tool.name]!;
             if (tool.name === "BrowserNavigate") it.url = String(input.url ?? "");
@@ -4173,8 +4214,8 @@ export class Runtime {
                 if (req.preview?.summary && req.preview.summary !== it.heading) it.description = redact(req.preview.summary);
             }
             if (suggestions.length) it.options.push(tool.name === "BrowserNavigate" ? { id: "always", label: `Always allow ${suggestions[0]!.replace(/^WebFetch\(domain:(.*)\)$/, "$1")}` } : { id: "always", label: `Always allow in ${projectName}`, short: "Always allow" });
-        } else if (GIT_TOOL_HEADINGS[tool.name]) {
-            it.heading = GIT_TOOL_HEADINGS[tool.name]!;
+        } else if (GIT_TOOL_HEADINGS[tool.name] ?? GITHUB_TOOL_HEADINGS[tool.name]) {
+            it.heading = (GIT_TOOL_HEADINGS[tool.name] ?? GITHUB_TOOL_HEADINGS[tool.name])!;
             if (req.preview?.body) it.command = redact(req.preview.body);
             if (req.preview?.summary) it.description = redact(req.preview.summary);
             if (suggestions.length) it.options.push({ id: "always", label: `Always allow in ${projectName}`, short: "Always allow" });
@@ -4694,7 +4735,10 @@ export class Runtime {
         this.queueUpdated();
         const attachments = take.flatMap((q) => q.attachments ?? []);
         // What the agent CLI said before them goes first, so their prompt's place in the session is where it lands.
+        // An ACP one files its reply so far as a whole one to do that: the reply itself goes on.
+        const streaming = this.replyStreaming;
         record?.();
+        this.replyStreaming = streaming;
         const turn = this.drainedTurn(take.map((q) => q.text).filter((t) => t.trim()).join("\n\n"), attachments);
         if (id !== undefined) this.steeredTurns.set(id, turn.id);
         // Prepared as a sent prompt's are: the user hears what the model may not take (said in their turn).
@@ -4758,6 +4802,8 @@ export class Runtime {
         this.op({ op: "turn", turn });
         if (prev && this.backendTurns.has(prev)) this.backendTurns.set(turn.id, this.segment);
         this.turnId = turn.id;
+        // Nothing is being written in the new turn: a reply's "Writing" would leave it blank.
+        if (!this.replyStreaming && this.view.state.activity?.label === "Writing") this.activity("Working");
         // After a finished answer they start a turn of their own: the one before can be forked now. (Claude
         // Code and Codex take them in the middle of theirs, before its answer is recorded: it's still running.)
         if (!steering && last?.role === "assistant") this.runStart = this.session.messageCount;
@@ -6566,6 +6612,9 @@ export class Runtime {
         }
     }
 
+    /** Closed with its turn still stopping: its agent may still save files' history as it does (Engine.unload). */
+    closedMidTurn = false;
+
     /** SessionEnd hooks and background shells, when the server stops or the session is closed. */
     async close() {
         this.schedules.dispose();
@@ -6577,6 +6626,7 @@ export class Runtime {
         this.cancelInteractions();
         this.toolState.secrets?.clear();
         this.signIns.dispose();
+        clearTimeout(this.replyTimer);
         stopWatchers(this.toolState);
         this.toolState.wakes?.dispose();
         if (this.shellTimer) clearInterval(this.shellTimer);
@@ -6597,7 +6647,7 @@ export class Runtime {
             killAllShells({ state: this.toolState }),
             this.toolState.lsp?.dispose(),
             this.toolState.browser?.dispose(),
-            this.toolState.simulator?.dispose(),
+            this.toolState.simulator?.dispose(), this.toolState.computer?.dispose(),
             commit,
         ]);
         try {
@@ -6607,6 +6657,7 @@ export class Runtime {
                 // Still stopping (the server's own exit doesn't wait long enough for a CLI backend's): noted for it,
                 // and the file let go now, so what it writes when it does stop isn't recorded after that.
                 await this.agent?.noteStopped();
+                this.closedMidTurn = true;
                 // Its log too (noting the stop ended the turn there): another process may have the session next.
                 this.ui.close();
                 this.session.release();
@@ -6614,7 +6665,8 @@ export class Runtime {
             await ending;
         } finally {
             // The session's, not the agent's: a session whose agent is gone still has its last turn's end to wait for.
-            await TurnSnapshots.for(this.session, this.ws.cwd)?.stop();
+            // Only one it has: none is made just to be stopped.
+            await TurnSnapshots.existing(this.session)?.stop();
             await commit;
             this.ui.close();
             this.session.release();

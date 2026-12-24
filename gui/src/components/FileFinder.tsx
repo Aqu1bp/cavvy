@@ -3,18 +3,19 @@
 //
 // Go to file: the session's files (as the composer's @ lists them) best matching what's typed; "path:12" opens at
 // line 12. Search in project: text in the session's folder, by file, with the line each match is on. On a row,
-// Enter opens the file viewer, ⌥Enter the editor, ⌘Enter adds the file to the message as an @-mention.
+// Enter opens it in the Files tab, ⌥Enter the editor, ⌘Enter adds the file to the message as an @-mention.
 
 import { batch, createEffect, createMemo, createRoot, createSignal, For, on, onCleanup, Show, type JSX } from "solid-js";
 import { render } from "solid-js/web";
-import { CaseSensitive, File, Regex, Search, WholeWord } from "lucide-solid";
+import { CaseSensitive, ChevronRight, File, Folder, Regex, Search, WholeWord } from "lucide-solid";
 import type { ProjectSearchResult, SearchHit } from "@shared/protocol";
-import { app, rpc } from "../state/app";
-import { openInEditor } from "../state/actions";
+import { app, handleFor, homeOn, rpc, rpcFor } from "../state/app";
+import { openOutside, openPanelFile, projectKey } from "../state/file-panel";
 import { settingsTab } from "../state/ui";
 import { actionOf } from "../state/keybindings";
+import { basename } from "../lib/format";
 import { dirOf, nameOf } from "../lib/inspector";
-import { addToChat, altKey, viewFile, withLine } from "../lib/file-view";
+import { addToChat, altKey, withLine } from "../lib/file-view";
 import { isMod, mod } from "../lib/platform";
 import { Dialog } from "./ui/Dialog";
 import { tip } from "../lib/tip";
@@ -30,14 +31,14 @@ let mounted = false;
  * time (this module is loaded then, state/ui.ts openFinder), and kept: closed, it's an empty dialog.
  */
 export function openFinder(mode: "files" | "search") {
-    if (!app.activeId || settingsTab()) return;
+    if ((!app.activeId && (!app.homeCwd || mode !== "files")) || settingsTab()) return;
     if (!mounted) {
         mounted = true;
         const host = document.body.appendChild(document.createElement("div"));
         host.className = "finder-host";
         render(() => <FileFinder />, host);
         // Another session, or Settings: it's closed (it was about the session on screen).
-        createRoot(() => createEffect(on([() => app.activeId, settingsTab], () => setFinderOpen(undefined), { defer: true })));
+        createRoot(() => createEffect(on([() => app.activeId, () => !app.activeId && app.homeCwd, homeOn, settingsTab], () => setFinderOpen(undefined), { defer: true })));
     }
     setFinderOpen(finderOpen() === mode ? undefined : mode);
 }
@@ -47,15 +48,7 @@ type Row = { path: string; line?: number; hit?: SearchHit };
 
 /** Files asked for (the server caps it too). */
 const FILES = 50;
-
-/** What a row's keys and clicks do: open it in the viewer, the editor, or add it to the message. */
-function act(sessionId: string, row: Row, how: "view" | "editor" | "chat") {
-    setFinderOpen(undefined);
-    if (how === "view") viewFile(row.path, row.line);
-    else if (how === "editor") void openInEditor(row.path, row.line, { sessionId });
-    // Once the dialog has given focus back to where it was: the input takes it then.
-    else queueMicrotask(() => addToChat(row.path));
-}
+const PAGE = 200;
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -89,8 +82,29 @@ function Preview(p: { hit: SearchHit }) {
 function FileFinder() {
     const sessionId = () => app.activeId;
     const mode = () => finderOpen();
+    const title = () => mode() === "files" ? "Go to file" : "Search in project";
     const close = () => setFinderOpen(undefined);
     const [q, setQ] = createSignal("");
+    // Before the first message, browse one folder at a time. A query searches the whole project.
+    const [dir, setDir] = createSignal("");
+    const [limit, setLimit] = createSignal(PAGE);
+    const browsing = () => !sessionId() && !q().trim();
+    const crumbs = createMemo(() => dir().split("/").filter(Boolean));
+    const go = (path: string) => {
+        batch(() => {
+            setDir(path);
+            setQ("");
+        });
+        input?.focus();
+    };
+    let trail: HTMLElement | undefined;
+    createEffect(on([dir, browsing], () => queueMicrotask(() => {
+        if (trail) trail.scrollLeft = trail.scrollWidth;
+    })));
+    const attach = (path: string) => {
+        close();
+        queueMicrotask(() => addToChat(path));
+    };
     const [sel, setSel] = createSignal(0);
     const [caseSensitive, setCase] = createSignal(false);
     const [wholeWord, setWord] = createSignal(false);
@@ -111,15 +125,15 @@ function FileFinder() {
 
     // Each mode starts empty; what was typed in the other one isn't carried over.
     createEffect(on(mode, (m) => {
-        if (!m) return;
         batch(() => {
             setQ("");
+            setDir("");
             setSel(0);
             setError(undefined);
             setPaths([]);
             setFound(undefined);
         });
-        queueMicrotask(() => input?.focus());
+        if (m) queueMicrotask(() => input?.focus());
     }));
 
     // Asked once typing pauses; a newer ask makes an older answer moot (and the server stops the older search).
@@ -131,18 +145,32 @@ function FileFinder() {
         searching = false;
         void rpc.call("fs.searchCancel", { sessionId: sessionId() }).catch(() => undefined);
     };
-    createEffect(on([mode, q, caseSensitive, wholeWord, regex], ([m, raw, cs, ww, re]) => {
+    createEffect(on([mode, q, caseSensitive, wholeWord, regex, dir], ([m, raw, cs, ww, re, folder]) => {
         clearTimeout(wait);
         enterWaits = undefined;
         const mine = ++asked;
         const id = sessionId();
-        if (!m || !id) return;
+        if (!m || (!id && !app.homeCwd)) return;
         if (m === "files") {
-            const { query } = withLine(raw.trim());
+            const query = withLine(raw.trim()).query;
+            const cwd = app.homeCwd!;
+            if (!id) {
+                setPaths([]);
+                setError(undefined);
+                setLimit(PAGE);
+                if (list) list.scrollTop = 0;
+            }
             setBusy(true);
-            // Typed quickly: asked once per pause. Empty: at once (the shortest paths first).
+            // Typed quickly: asked once per pause. Empty: at once.
             wait = setTimeout(() => {
-                rpc.call("fs.files", { sessionId: id, query, limit: FILES }).then(
+                // Only names are needed until the user chooses a file.
+                const files = id
+                    ? rpc.call("fs.files", { sessionId: id, query, limit: FILES })
+                    : (query
+                        ? rpcFor(undefined).call("fs.mentions", { cwd, query, limit: FILES })
+                        : rpcFor(undefined).call("fs.children", { cwd, dir: folder })
+                    ).then((paths) => ({ paths }));
+                files.then(
                     (r) => {
                         if (mine !== asked) return;
                         batch(() => (setPaths(r.paths), setError(undefined), setSel(0)));
@@ -153,7 +181,7 @@ function FileFinder() {
             }, query ? 40 : 0);
             return;
         }
-        if (!raw) {
+        if (!id || !raw) {
             stopSearch();
             batch(() => (setFound(undefined), setError(undefined), setBusy(false)));
             return;
@@ -185,14 +213,22 @@ function FileFinder() {
     const rows = createMemo<Row[]>(() => {
         if (mode() === "files") {
             const line = withLine(q().trim()).line;
-            return paths().map((path) => ({ path, line }));
+            return paths().slice(0, limit()).map((path) => ({ path, line }));
         }
         return (found()?.files ?? []).flatMap((f) => f.hits.map((hit) => ({ path: f.path, line: hit.line, hit })));
     });
     const run = (i: number, how: "view" | "editor" | "chat") => {
         const r = rows()[i];
         const id = sessionId();
-        if (r && id) act(id, r, how);
+        if (!r) return;
+        if (how === "chat") return attach(r.path);
+        if (r.path.endsWith("/")) return go(r.path);
+        const cwd = id ? handleFor(id)?.view.state.cwd : app.homeCwd;
+        if (!cwd) return;
+        close();
+        if (how === "editor") return void openOutside(cwd, id, r.path, r.line);
+        // Every file opens in the Files tab, the one viewer.
+        openPanelFile(projectKey(cwd, id), { path: r.path, line: r.line });
     };
     const onKey = (e: KeyboardEvent) => {
         // ⌘P and ⌘⇧F go from one to the other while it's open (the window's keys don't reach past a dialog).
@@ -200,6 +236,7 @@ function FileFinder() {
         if (global === "app:goToFile" || global === "app:searchFiles") {
             e.preventDefault();
             const to = global === "app:goToFile" ? "files" : "search";
+            if (!sessionId() && to === "search") return;
             return to === mode() ? close() : setFinderOpen(to);
         }
         if (mode() === "search" && e.altKey && !isMod(e) && /^Key[CWR]$/.test(e.code)) {
@@ -207,10 +244,18 @@ function FileFinder() {
             ({ KeyC: () => setCase((v) => !v), KeyW: () => setWord((v) => !v), KeyR: () => setRegex((v) => !v) })[e.code as "KeyC"]();
             return;
         }
-        const n = rows().length;
+        if (!sessionId() && !q() && dir() && e.key === "Backspace" && !e.repeat) {
+            e.preventDefault();
+            return go(dirOf(dir().slice(0, -1)));
+        }
+        let n = rows().length;
         if (e.key === "ArrowDown" || e.key === "ArrowUp") {
             e.preventDefault();
             if (!n) return;
+            if (e.key === "ArrowDown" && sel() === n - 1 && n < paths().length && browsing()) {
+                setLimit((v) => v + PAGE);
+                n = rows().length;
+            }
             setSel((s) => (s + (e.key === "ArrowDown" ? 1 : -1) + n) % n);
             requestAnimationFrame(() => list?.querySelector(".pal-row[data-active]")?.scrollIntoView({ block: "nearest" }));
         } else if (e.key === "Enter") {
@@ -249,7 +294,7 @@ function FileFinder() {
 
     return (
         <Dialog open={Boolean(mode())} onClose={close} bare top width={mode() === "search" ? 760 : 620} class="palette finder" labelledBy="finder-h">
-            <h2 id="finder-h" class="sr-only">{mode() === "files" ? "Go to file" : "Search in project"}</h2>
+            <h2 id="finder-h" class="sr-only">{title()}</h2>
             <div class="pal-input">
                 <Show when={mode() === "files"} fallback={<Search size={15} class="pal-input-icon" />}>
                     <File size={15} class="pal-input-icon" />
@@ -260,8 +305,8 @@ function FileFinder() {
                     value={q()}
                     onInput={(e) => setQ(e.currentTarget.value)}
                     onKeyDown={onKey}
-                    placeholder={mode() === "files" ? "Go to file" : "Search in project"}
-                    aria-label={mode() === "files" ? "Go to file" : "Search in project"}
+                    placeholder={title()}
+                    aria-label={title()}
                     spellcheck={false}
                     autocomplete="off"
                 />
@@ -275,6 +320,23 @@ function FileFinder() {
                 </Show>
                 <span class="kbd-group" aria-hidden="true"><kbd class="kbd">esc</kbd></span>
             </div>
+            <Show when={browsing() && dir()}>
+                <div class="ff-location">
+                    <nav ref={trail} aria-label="Folder path">
+                        <button onClick={() => go("")}>{basename(app.homeCwd ?? "")}</button>
+                        <For each={crumbs()}>{(part, i) => (
+                            <>
+                                <ChevronRight size={13} />
+                                <button
+                                    aria-current={i() === crumbs().length - 1 ? "location" : undefined}
+                                    onClick={() => go(crumbs().slice(0, i() + 1).join("/") + "/")}
+                                >{part}</button>
+                            </>
+                        )}</For>
+                    </nav>
+                    <button class="btn btn-sm" disabled={busy() || !!error()} onClick={() => attach(dir())}>Add folder to chat</button>
+                </div>
+            </Show>
             <div class="pal-list" ref={list} role="listbox" aria-label={mode() === "files" ? "Files" : "Results"}>
                 <Show
                     when={mode() === "files"}
@@ -306,16 +368,28 @@ function FileFinder() {
                         </For>
                     }
                 >
-                    <For each={rows()} fallback={<Show when={!busy() && !error()}><div class="pal-empty">No matching files</div></Show>}>
-                        {(r, i) => (
-                            <Option i={i()}>
-                                <span class="pal-label">{nameOf(r.path)}</span>
-                                <Show when={dirOf(r.path)}>
-                                    <span class="pal-meta">{dirOf(r.path)}</span>
-                                </Show>
-                            </Option>
-                        )}
+                    <For each={rows()} fallback={<Show when={!busy() && !error()}><div class="pal-empty">{browsing() ? "Empty folder" : "No matching files"}</div></Show>}>
+                        {(r, i) => {
+                            const folder = r.path.endsWith("/");
+                            const path = folder ? r.path.slice(0, -1) : r.path;
+                            return (
+                                <Option i={i()}>
+                                    <Show when={!sessionId()}>
+                                        {folder ? <Folder size={16} class="pal-input-icon" /> : <File size={16} class="pal-input-icon" />}
+                                    </Show>
+                                    <span class="pal-label">{nameOf(path)}</span>
+                                    <Show when={!browsing() && dirOf(path)}>
+                                        <span class="pal-meta">{dirOf(path)}</span>
+                                    </Show>
+                                </Option>
+                            );
+                        }}
                     </For>
+                    <Show when={paths().length > limit()}>
+                        <button class="pal-row pal-row-more" onClick={() => { setLimit((n) => n + PAGE); input?.focus(); }}>
+                            <span class="pal-label">Show more</span>
+                        </button>
+                    </Show>
                 </Show>
             </div>
             <Show when={error()}>
@@ -327,10 +401,20 @@ function FileFinder() {
                         <span class="pal-foot-text truncate" role="status">{summary()}</span>
                     </Show>
                     <span class="ff-keys" aria-hidden="true">
-                        <span><kbd class="kbd">↵</kbd> Open</span>
-                        <span><span class="kbd-group"><kbd class="kbd">{altKey.replace("+", "")}</kbd><kbd class="kbd">↵</kbd></span> Open in editor</span>
-                        <span><span class="kbd-group"><kbd class="kbd">{mod}</kbd><kbd class="kbd">↵</kbd></span> Add to chat</span>
-                        <Show when={mode() === "files"}><span><kbd class="kbd">:</kbd> Go to line</span></Show>
+                        <Show when={sessionId()} fallback={
+                            <Show when={rows()[sel()]?.path.endsWith("/")} fallback={<>
+                                <span><kbd class="kbd">↵</kbd> Open</span>
+                                <span><span class="kbd-group"><kbd class="kbd">{mod}</kbd><kbd class="kbd">↵</kbd></span> Add to chat</span>
+                            </>}>
+                                <span><kbd class="kbd">↵</kbd> Open folder</span>
+                                <span><span class="kbd-group"><kbd class="kbd">{mod}</kbd><kbd class="kbd">↵</kbd></span> Add to chat</span>
+                            </Show>
+                        }>
+                            <span><kbd class="kbd">↵</kbd> Open</span>
+                            <span><span class="kbd-group"><kbd class="kbd">{altKey.replace("+", "")}</kbd><kbd class="kbd">↵</kbd></span> Open in editor</span>
+                            <span><span class="kbd-group"><kbd class="kbd">{mod}</kbd><kbd class="kbd">↵</kbd></span> Add to chat</span>
+                            <Show when={mode() === "files"}><span><kbd class="kbd">:</kbd> Go to line</span></Show>
+                        </Show>
                     </span>
                 </div>
             </Show>

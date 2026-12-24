@@ -66,6 +66,7 @@ import { ClaudeLive, liveTiming } from "./claude-live";
 import type { AgentCliStatus } from "./index";
 import { servedBrowserTool } from "../tools/browser-tools";
 import { servedSimulatorTool } from "../tools/simulator-tools";
+import { servedComputerTool } from "../tools/computer-tools";
 import { servedSessionTool } from "../tools/session-tools";
 import { servedSuggestTool, suggestNote } from "../tools/suggest-tools";
 import { SESSION_VAR } from "../util/session-processes";
@@ -80,6 +81,12 @@ const GOAL_POLL_MS = 400;
 
 /** How long each turn waits for approved MCP servers and delegation before sending the prompt (changeable for tests). */
 export const attachTiming = { timeoutMs: 30_000 };
+
+/** Claude Code 2.1.325 names the missing conversation in its error, before accepting a prompt.
+ * An extension or a missing file can also say "session ... not found". Keep the id in those cases. */
+export function claudeSessionGone(id: string | undefined, error: string): boolean {
+    return Boolean(id && [...error.matchAll(/(?:no conversation found with session id|session not found):\s*([^\s;,]+)/gi)].some((m) => m[1] === id));
+}
 
 /** Waiting on Claude Code's background work once the prompt is answered (changeable for tests). */
 export const backgroundTiming = {
@@ -405,7 +412,7 @@ export class ClaudeCodeBackend implements AgentBackendClient {
         req.signal?.addEventListener("abort", kill, { once: true });
         const timer = setTimeout(kill, ONE_OFF_TIMEOUT_MS);
         try {
-            proc.send({ type: "user", message: { role: "user", content: [{ type: "text", text: oneOffPrompt(req) }] }, parent_tool_use_id: null, session_id: "" });
+            proc.send({ type: "user", message: { role: "user", content: [{ type: "text", text: oneOffPrompt(req) }] }, parent_tool_use_id: null, session_id: "" }, { required: true });
             for await (const m of proc.messages()) {
                 if (m.type !== "result") continue;
                 if (m.is_error || m.subtype !== "success") throw new ProviderError(`${this.def.name}: ${cliMessage(String(m.result ?? m.subtype ?? "the request failed"))}`);
@@ -433,7 +440,7 @@ export class ClaudeCodeBackend implements AgentBackendClient {
         const timer = setTimeout(kill, 30_000);
         try {
             const id = requestId();
-            proc.send({ type: "control_request", request_id: id, request: { subtype: "initialize" } });
+            proc.send({ type: "control_request", request_id: id, request: { subtype: "initialize" } }, { required: true });
             for await (const m of proc.messages()) {
                 if (m.type !== "control_response" || m.response?.request_id !== id) continue;
                 if (m.response.subtype !== "success") throw new ProviderError(`Claude Code: ${String(m.response.error ?? "initialize failed")}`);
@@ -1403,7 +1410,7 @@ class ClaudeTurn {
         };
         const id = requestId();
         const answered = new Promise<Record<string, any>>((resolve) => this.controls.set(id, resolve));
-        this.proc.send({ type: "control_request", request_id: id, request: { subtype: "mcp_set_servers", servers } });
+        this.proc.send({ type: "control_request", request_id: id, request: { subtype: "mcp_set_servers", servers } }, { required: true });
         let timer: ReturnType<typeof setTimeout> | undefined;
         let timedOut = false;
         const r = await Promise.race([answered, this.proc.exited.then(() => undefined), new Promise<undefined>((resolve) => (timer = setTimeout(() => {
@@ -1461,9 +1468,27 @@ class ClaudeTurn {
         signal.addEventListener("abort", onAbort, { once: true });
         // A message to steer with goes to Claude Code as it's sent (see forwardQueued).
         const stopSteering = this.sink.onQueued?.(() => this.steerSoon());
-        this.proc.send({ type: "control_request", request_id: requestId(), request: { subtype: "initialize", ...this.hookRegistration() } });
-        // The prompt waits for the MCP server, so its first request has Cavvy's tools.
-        void this.attach().then(() => this.aborted || this.sendUser(content, this.t.synthetic));
+        // As on the live path, don't hand over a prompt before the CLI accepts the initialization
+        // (including its hooks). The MCP server can still be attached while that answer is on its way.
+        const id = requestId();
+        const failStart = (message: string) => {
+            if (this.finishing || this.aborted || this.proc.hasExited) return;
+            this.failure = message;
+            void this.proc.kill();
+        };
+        const initTimer = setTimeout(() => failStart("Claude Code didn't answer initialize in time."), liveTiming.initializeMs);
+        const initialized = new Promise<boolean>((resolve) => this.controls.set(id, (r) => {
+            clearTimeout(initTimer);
+            this.controls.delete(id);
+            if (r.subtype !== "success") failStart(`Claude Code: ${redact(String(r.error ?? "initialize failed"))}`);
+            resolve(r.subtype === "success");
+        }));
+        void this.proc.send({ type: "control_request", request_id: id, request: { subtype: "initialize", ...this.hookRegistration() } }).then((sent) => {
+            if (!sent && this.controls.has(id)) failStart("Claude Code closed its input before initialization.");
+        });
+        void Promise.all([initialized, this.attach()]).then(async ([ok]) => {
+            if (ok && !this.aborted && !(await this.sendUser(content, this.t.synthetic))) failStart("Claude Code closed its input before the prompt could be sent.");
+        });
         const goalTimer = setInterval(() => this.goals?.poll(), GOAL_POLL_MS);
         let threw = true;
         try {
@@ -1506,6 +1531,8 @@ class ClaudeTurn {
             threw = false;
         } finally {
             stopSteering?.();
+            clearTimeout(initTimer);
+            this.controls.delete(id);
             clearInterval(goalTimer);
             this.goals?.poll();
             signal.removeEventListener("abort", onAbort);
@@ -1555,13 +1582,15 @@ class ClaudeTurn {
         const error = this.failure && this.diagnostic && !this.failure.includes(this.diagnostic) ? `${this.failure} ${this.diagnostic}` : this.failure;
         // A session it can't find ends with an error result (or exit) before init.
         const err = this.proc.stderr();
-        const resumeFailed = Boolean(this.t.resumeId && !this.sessionId && /no conversation found|session.{0,40}(not found|doesn't exist|does not exist)/i.test(`${this.failure ?? ""}\n${err}`));
-        if (!this.answered || this.unanswered.size || resumeFailed) {
+        const resumeFailed = !this.sessionId && claudeSessionGone(this.t.resumeId, `${this.failure ?? ""}\n${err}`);
+        // An initialization error can arrive as a result with no prompt id. It didn't answer our
+        // prompt if the CLI exited before we could send one.
+        if (!this.prompted || !this.answered || this.unanswered.size || resumeFailed) {
             const code = await this.proc.exited;
             const why = [error, cliMessage(err)].filter(Boolean).join(": ") || `claude exited with code ${code}`;
             // No turn started (no init): it exited before taking the prompt, which isn't in its session. Once a turn has
             // started, it keeps the prompt in its transcript, even when the request then fails (signed out, the limit).
-            const refused = this.turnCount === 0 && !resumeFailed;
+            const refused = (!this.prompted || this.turnCount === 0) && !resumeFailed;
             return { reason: "error", text, actions: this.actions, backgroundStopped, error: resumeFailed ? `Couldn't resume the Claude Code session: ${why}` : `Claude Code stopped: ${why}`, resumeFailed, ...this.limitStop(), ...(refused ? { refused } : {}) };
         }
         const reason = this.reason ?? "done";
@@ -2113,21 +2142,21 @@ class ClaudeTurn {
         if (!cb || !this.cliSession.hookHandler) return {};
         const input: Record<string, unknown> = req.input && typeof req.input === "object" ? req.input : {};
         // Cavvy's browser, simulator and session tools run the hooks themselves, as BrowserAct and the rest: this CLI's run would be a second one.
-        if (servedBrowserTool(this.t.orchestrator?.name, input.tool_name) || servedSimulatorTool(this.t.orchestrator?.name, input.tool_name) || servedSessionTool(this.t.orchestrator?.name, input.tool_name) || servedSuggestTool(this.t.orchestrator?.name, input.tool_name)) return {};
+        if (servedBrowserTool(this.t.orchestrator?.name, input.tool_name) || servedSimulatorTool(this.t.orchestrator?.name, input.tool_name) || servedComputerTool(this.t.orchestrator?.name, input.tool_name) || servedSessionTool(this.t.orchestrator?.name, input.tool_name) || servedSuggestTool(this.t.orchestrator?.name, input.tool_name)) return {};
         const r = await this.cliSession.hookHandler(cb.event, cb.hook, input, this.t.signal);
         return claudeCodeHookOutput(cb.event, r);
     }
 
     private async onControlRequest(m: Record<string, any>) {
         const req = m.request ?? {};
-        const reply = (response: Record<string, unknown>) => this.proc.send({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response } });
+        const reply = (response: Record<string, unknown>) => this.proc.send({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response } }, { required: true });
         if (req.subtype === "hook_callback") {
             // A hook that fails says nothing (Cavvy has shown why): Claude Code goes on as if it weren't there.
             reply(await this.hookCallback(req).catch(() => ({})));
             return;
         }
         if (req.subtype !== "can_use_tool") {
-            this.proc.send({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: `${String(req.subtype)} isn't supported by this host` } });
+            this.proc.send({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: `${String(req.subtype)} isn't supported by this host` } }, { required: true });
             return;
         }
         try {

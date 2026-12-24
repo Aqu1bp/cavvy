@@ -51,12 +51,14 @@ let known: boolean | undefined;
 export function onServer(): boolean {
     if (known !== undefined) return known;
     // Run from source, the program is Bun whatever started it: the tests' pretend server says which program it
-    // stands for (test/helpers/fake-ssh.ts). A compiled Cavvy, which is what everyone else runs, is asked nothing,
-    // and is a server's only on the systems a server's build is made for: Linux and macOS. A Mac's desktop app runs
-    // its own program from inside the app, never from a server's install, so it's never taken for one.
-    const fromSource = /(^|[/\\])bun(\.exe)?$/.test(process.execPath);
+    // stands for (test/helpers/fake-ssh.ts). Bun says which it is: not the program's name (the app's own Bun is named
+    // cavvy), which only a Bun before 1.4 is judged by, nor import.meta.path, which a bytecode build has as the source
+    // file's. A compiled Cavvy, which is what everyone else runs, is asked nothing, and is a server's only on the
+    // systems a server's build is made for: Linux and macOS. A Mac's desktop app runs its own program from inside the
+    // app, never from a server's install, so it's never taken for one.
+    const compiled = (Bun.isStandaloneExecutable as boolean | undefined) ?? !/(^|[/\\])bun(\.exe)?$/.test(process.execPath);
     const made = process.platform === "linux" || process.platform === "darwin";
-    const program = fromSource ? process.env.CAVVY_SERVER_PROGRAM : made ? process.execPath : undefined;
+    const program = !compiled ? process.env.CAVVY_SERVER_PROGRAM : made ? process.execPath : undefined;
     return (known = Boolean(program) && inServerInstall(program!, homedir()));
 }
 

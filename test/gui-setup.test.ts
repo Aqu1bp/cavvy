@@ -49,6 +49,7 @@ async function panel() {
         React: { Fragment: "Fragment" },
         For: "For", Show: "Show", Play: "Play", Plus: "Plus", RotateCw: "RotateCw", TerminalIcon: "TerminalIcon", X: "X", ChevronDown: "ChevronDown", PanelBottomClose: "PanelBottomClose", KeyRound: "KeyRound", Maximize2: "Maximize2", Minimize2: "Minimize2", MessageSquarePlus: "MessageSquarePlus", Copy: "Copy", ClipboardPaste: "ClipboardPaste", TextSelect: "TextSelect", Eraser: "Eraser",
         terminalMax: () => false, setTerminalMax() {}, setTerminalShown() {}, shellLayout: () => ({ terminal: { most: 560 } }), panelHold: () => undefined,
+        createMemo: (fn: () => unknown) => fn,
         createSignal: (initial: unknown) => {
             let value = initial;
             const read = () => value;
@@ -156,6 +157,15 @@ test("login tabs retain their account on restart without attaching it to setup t
     expect(p.calls[2]).toMatchObject({ method: "scripts.run", params: { setup: setup.ticket } });
     expect(p.calls[2]!.params.login).toBeUndefined();
     expect(p.tabs()[1].login).toBeUndefined();
+});
+
+test("asking for a sign-in that's waiting shows its tab again, not a second one", async () => {
+    const p = await panel();
+    p.terminalActions.loginAccount!("grok", "default", "Grok Build");
+    p.terminalActions.loginAccount!("grok", "default", "Grok Build");
+    expect(p.tabs()).toHaveLength(1);
+    p.terminalActions.loginAccount!("grok", "work", "Work");
+    expect(p.tabs()).toHaveLength(2);
 });
 
 test("manual script clicks still run without a setup ticket", async () => {

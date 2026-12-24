@@ -28,7 +28,7 @@ const UserPrompt = component(source, "UserPrompt", {
     openReview() {},
     tip,
     CopyButton: (p: { label: string; words?: string }) => { const n = node("copy"); n.props.label = p.label; n.props.words = p.words; return n; },
-    BellRing: icon("bell"), Clock: icon("clock"), SquareTerminal: icon("terminal"), MessageSquareText: icon("comment"), FileText: icon("file"), RotateCcw: icon("rewind"),
+    CornerDownRight: icon("steer"), BellRing: icon("bell"), Clock: icon("clock"), SquareTerminal: icon("terminal"), MessageSquareText: icon("comment"), FileText: icon("file"), RotateCcw: icon("rewind"),
 });
 
 const classOf = (n: Node) => String(n.props.class ?? "").split(/\s+/).filter(Boolean);
@@ -66,7 +66,11 @@ test("your words: the bubble, then under it (outside it) Copy and Rewind as icon
 });
 
 test("no time when the turn has none, and no Rewind for a steered prompt (no index) or an archived one", () => {
-    const steered = mount({ prompt: { text: "also check the header" } }, () => {});
+    const steered = mount({ prompt: { text: "also check the header", steered: true } }, () => {});
+    // Sending a steer doesn't prove the CLI took it.
+    const tag = find(steered.row, "msg-tag")!;
+    expect(text(tag).trim()).toBe("Steering message");
+    expect(tag.props.title).toBe("Sent during a reply");
     expect(all(steered.row).some((n) => n.tag === "time")).toBe(false);
     expect(all(steered.row).some((n) => n.props["aria-label"] === "Rewind to before this prompt")).toBe(false);
     expect(all(steered.row).some((n) => n.tag === "copy")).toBe(true);

@@ -2,7 +2,7 @@
 
 ## Reviewing changes
 
-**Changes** (the side panel's Changes icon, the title bar's changes chip, a turn's **Review changes**, or Ctrl+Shift+G, ⇧⌘G on a Mac, which closes it too) opens a review pane: the changed files with git's status letter and +/− counts, and each file's diff, unified or split. It refreshes after each edit a turn makes, when a turn ends, when you come back to the window, and after the terminal panel goes quiet; the title bar's chip is read again with it when it opens, so the two show the same counts. In a Git repository it shows what git sees, whoever made the change (Cavvy's tools, Claude Code or Codex, a shell command or you):
+**Changes** (the side panel's Changes tab, the title bar's changes chip, a turn's **Review changes**, or Ctrl+Shift+G, ⇧⌘G on a Mac, which closes the panel when pressed again) opens a review pane, at the side panel's width: the changed files with git's status letter and +/− counts, and each file's diff, unified or split. It refreshes after each edit a turn makes, when a turn ends, when you come back to the window, and after the terminal panel goes quiet; the title bar's chip is read again with it when it opens, so the two show the same counts. In a Git repository it shows what git sees, whoever made the change (Cavvy's tools, Claude Code or Codex, a shell command or you):
 
 - **This session**, the default once a turn has finished: what the session's turns wrote, as recorded. It is its finished turns' own changes (what each one's card lists, below), combined in order, and nothing else: so it adds up to what the cards say, and never lists a file no turn wrote. A file runs from how the first turn that wrote it found it to how the last one left it; a change one turn made and a later one undid cancels out, and the file isn't listed. What happens to the folder between turns (a pull, a merge, a rebase, a branch switch, your own edits and commits, another session) never changes it.
   - Where something else changed a file between two turns that both wrote it, away from their lines, the file still has one diff: both turns' changes, and none of the other change. Cavvy doesn't follow lines for this. It asks Git (`git merge-file`) to take the earlier turns' change out of the version the later turn began from, and the file's diff runs from there to what the later turn left.
@@ -88,6 +88,8 @@ Fetching follows the same rules as publishing: the repository's own transport co
 The terminal app has no command for these; use `git` there.
 
 ## Working on a pull request
+
+To read, review and merge them in the app, see [Pull requests and issues](github.md).
 
 **Work on a pull request…** (in the command palette, and in Home's worktree menu) lists the open pull requests of the folder's GitHub repository, with their author, branch, and whether they're drafts or from a fork. Pick one, or type its number (`#123`) or URL; typing either in the branch dialog offers the same. Cavvy then:
 

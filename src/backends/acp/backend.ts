@@ -27,7 +27,7 @@ import type { AgentCliAdapter, CliConnection, CliEventSink, SpawnConfig, SpawnSp
 import { WholeTurnsOnly, oneOffRefusal } from "../one-off";
 import { backendModel, type AgentBackendClient, type BackendResult, type BackendTurn, type SessionHost } from "../types";
 import { acpAgent, acpModelTraits, type AcpAgent } from "./agents";
-import { AcpConnection, RESUME_FAILED, type AttachedFiles, type SteerSource } from "./connection";
+import { AcpConnection, type AttachedFiles, type SteerSource } from "./connection";
 import { AcpGone, AcpRpc } from "./rpc";
 
 /** How long the status check waits for initialize. */
@@ -217,11 +217,10 @@ export class AcpBackend implements AgentBackendClient {
     async runTurn(t: BackendTurn, command = false): Promise<BackendResult> {
         const name = this.cli.name;
         if (t.adopt) return { reason: "error", text: "", actions: [], error: `${name} doesn't start turns of its own.` };
-        // A fork shares the session it came from: it can't be copied, so the fork starts one of its own with the conversation.
-        if (t.forkSession && t.resumeId) return { reason: "error", text: "", actions: [], error: `${RESUME_FAILED} ${name} session: ${name} sessions can't be forked`, resumeFailed: true, forkUnsupported: true, refused: true };
         const key = t.sessionKey;
         // The mode now, not t.mode: a Stop hook's continuation reuses the turn it went on from, readied before a switch.
         const run: AcpRun = { t, mode: t.session.mode(), part: new AbortController() };
+        const current = { cwd: t.cwd, orchestrator: t.orchestrator, readOnly: t.readOnly };
         const onAbort = () => run.part.abort();
         t.signal.addEventListener("abort", onAbort, { once: true });
         if (t.signal.aborted) onAbort();
@@ -234,10 +233,14 @@ export class AcpBackend implements AgentBackendClient {
                 liveDebug("acp", "session changed: releasing", { key, was: live.sessionId, now: t.resumeId });
                 await this.release(key);
                 live = this.pool.session(key, this.def.id);
+            } else if (t.forkSession && live.sessionId) {
+                // The original is still open. Its next prompt must go to a copy too. Keep its linked attachments.
+                await live.restart();
             }
             run.live = live;
             const adapter = live.adapter as AcpAdapter;
-            adapter.current = t;
+            // Only what its process reads between turns: not the prompt and its images, kept until the next turn.
+            adapter.current = current;
             const rec = new TurnRecord(t.sink);
             // A message the user sends to steer the turn goes as it's queued (the connection sends it into the running
             // turn), recorded after what was said before it; one taken that never went goes with the next turn.
@@ -266,7 +269,7 @@ export class AcpBackend implements AgentBackendClient {
         } finally {
             stopSteering?.();
             const adapter = run.live?.adapter as AcpAdapter | undefined;
-            if (adapter?.current === t) adapter.steering = undefined;
+            if (adapter?.current === current) adapter.steering = undefined;
             this.runs.delete(run);
             t.signal.removeEventListener("abort", onAbort);
         }
@@ -279,7 +282,7 @@ export class AcpBackend implements AgentBackendClient {
         const refused = r.refused ? { refused: true } : {};
         if (r.reason === "error") {
             const error = r.error ?? `${name} stopped with an error.`;
-            return { ...out, reason: "error", error, resumeFailed: Boolean(t.resumeId && error.startsWith(RESUME_FAILED)), ...refused };
+            return { ...out, reason: "error", error, resumeFailed: Boolean(t.resumeId && r.resumeFailed && r.refused), ...(r.forkUnsupported ? { forkUnsupported: true } : {}), ...refused };
         }
         if (r.reason === "done" && !rec.any && !command) t.sink.emit({ type: "notice", level: "warn", message: `${name} ended the turn without a reply.` });
         return { ...out, reason: r.reason, ...refused };

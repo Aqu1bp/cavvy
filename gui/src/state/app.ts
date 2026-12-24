@@ -13,7 +13,7 @@ import { allLinks, dropLink, LinkError, linkProblem, linkTo, opened, type LinkPr
 import { canReveal, credentials, focused, isElectron, machine, notify, isDesktop, showWindow, windowKey } from "../lib/platform";
 import { problemsToServer } from "../lib/problems";
 import { prefs, setPrefs } from "./prefs";
-import { backgroundOf, COALESCE_MS, combineEnded, noticeRoute, tabOf, workTabFor } from "../lib/background";
+import { COALESCE_MS, combineEnded, noticeRoute } from "../lib/background";
 import { mayCreateFiles } from "../lib/pathcache";
 import { listChanges } from "../lib/list-changes";
 // filelinks imports rpc from here: used only once events arrive, so the cycle is harmless.
@@ -23,18 +23,20 @@ export type { Toast } from "../lib/toasts";
 import { DelayedPending } from "../lib/delayed-pending";
 import { safeRenderText } from "../lib/render-error";
 import { afterFailedReopen } from "../lib/reopen";
-import { jumpTarget, setAgentFocus, setFindOpen, setInspectorPane, setJumpTarget, setSettingsTab, settingsTab } from "./ui";
+import { jumpTarget, setAgentFocus, setFindOpen, setInspectorPane, setReview, setJumpTarget, setSettingsTab, settingsTab } from "./ui";
 import { applyKeybindingsFile, keymap } from "./keybindings";
 import { orderSessions } from "../lib/session-order";
 import { composerStorage } from "../lib/drafts";
 import { pickedPatch, takePicked, type Picked } from "../lib/picked";
-import { composerDrafts } from "../lib/composer-draft";
+import { composerDrafts, composerStashes } from "../lib/composer-draft";
 import { onStep } from "../lib/stream-clock";
 import { waitedOn } from "../lib/waited-on";
 import { keyedTurn, placeBefore, restoredShown, transcriptPositions, type TurnKey } from "../lib/transcript-scroll";
 
 // On a server, the window talks to the Cavvy there; this computer's own Cavvy says where that is (lib/machines.ts).
 export const serversUi = () => import("../components/Servers");
+/** Setting up (a model, a first project), in place of Home's card: fetched when it's first needed. */
+export const setupUi = () => import("../components/Setup");
 /** Why a window on a server isn't connected, in a few words, for the banner that says it's reconnecting. */
 export const [connNote, setConnNote] = createSignal<string>();
 export const rpc = new Rpc(machine ? async (stream?: boolean) => (await serversUi()).machineCredentials(stream) : credentials, windowKey);
@@ -59,8 +61,9 @@ export function linkedMachine(id: string): { on: string; link: Rpc } | undefined
 rpc.route = (method, params) => {
     // A session's own call names it `id`; one about something of a session's (a path in it), `sessionId`. Others'
     // ids (an account's, a terminal's) aren't sessions', whatever they're called.
-    // What this computer lends a server's session (offers.*) is this computer's own, whichever machine that session is on.
-    if (method.startsWith("offers.")) return undefined;
+    // What this computer lends a server's session (offers.*) is this computer's own, whichever machine that session is
+    // on. So are the pages it holds for a new session there (projects.browserMove).
+    if (method.startsWith("offers.") || method === "projects.browserMove") return undefined;
     const p = params as { id?: unknown; sessionId?: unknown } | undefined;
     const id = /^(session|browser|simulator)\./.test(method) && typeof p?.id === "string" ? p.id : typeof p?.sessionId === "string" ? p.sessionId : undefined;
     const link = id !== undefined ? away.get(id) : undefined;
@@ -91,7 +94,7 @@ const [homeAway, setHomeAway] = createSignal<{ on: string; cwd: string; link: Rp
 const [awayModes, setAwayModes] = createStore<Record<string, PermissionModeId>>({});
 /** Each other machine's recent projects, for Home's project menu while it's on that machine. */
 const [machineProjects, setMachineProjects] = createStore<Record<string, ProjectInfo[]>>({});
-function machineProjectsAgain(on: string, link: Rpc): Promise<unknown> {
+export function machineProjectsAgain(on: string, link: Rpc): Promise<unknown> {
     return link.call("projects.recent", {}).then((p) => setMachineProjects(on, reconcile(p, { key: "path" })), () => undefined);
 }
 /** Each other machine's settings, for Home on it: the model, effort and permission mode a session made there starts with. */
@@ -619,6 +622,8 @@ export interface AppState {
     sessions: SessionSummary[];
     archived: SessionSummary[];
     sessionsLoaded: boolean;
+    /** The recent projects have been asked for and answered: with no folder then, there's none to start in. */
+    projectsLoaded: boolean;
     sessionsError: boolean;
     models: ProviderModels[];
     modelsLoading: boolean;
@@ -683,6 +688,7 @@ export const [app, setApp] = createStore<AppState>({
     sessions: [],
     archived: [],
     sessionsLoaded: false,
+    projectsLoaded: false,
     sessionsError: false,
     models: [],
     modelsLoading: false,
@@ -1800,9 +1806,10 @@ export async function refreshProjects() {
     const projects = await rpc.call("projects.recent", {});
     setApp("projects", reconcile(projects, { key: "path" }));
     if (!app.homeCwd) {
-        const start = app.hello?.startCwd;
-        setApp("homeCwd", start ?? projects[0]?.path);
+        const start = app.hello?.startCwd ?? projects[0]?.path ?? (await setupUi().then((m) => m.firstFolder()).catch(() => undefined));
+        setApp("homeCwd", start);
     }
+    setApp("projectsLoaded", true);
 }
 
 let watchingEditor = false;
@@ -1921,7 +1928,9 @@ export function forgetSession(id: string) {
     setSessionPresenceVersion((v) => v + 1);
     if (jumpTarget()?.sessionId === id) setJumpTarget(undefined);
     composerDrafts.delete(id);
+    composerStashes.delete(id);
     composerStorage.delete(id);
+    paths.delete(id);
     setApp("sessions", (l) => l.filter((s) => s.id !== id));
     setApp("archived", (l) => l.filter((s) => s.id !== id));
     if (handles.delete(id)) setHandleVersion((v) => v + 1);
@@ -2071,6 +2080,10 @@ function onEvent(ev: ServerEvent) {
             // In a window on a server, this computer's Cavvy says (lib/machines.ts): the server's has no app to update.
             if (!machine) setApp("update", reconcile(ev.info));
             return;
+        case "providers.signIn":
+            // A sign-in the setup screen started: its own code hears how it goes.
+            void setupUi().then((m) => m.onCliSignIn(ev));
+            return;
         case "models.changed":
             void refreshProviders().catch(() => undefined);
             // A provider removed resets the defaults that named it, and changes what Automatic picks.
@@ -2106,7 +2119,7 @@ function backgroundEnded(ev: Extract<ServerEvent, { type: "notify" }>) {
     toldEnded.add(tag);
     const reveal = () => {
         void activate(ev.sessionId);
-        revealBackground(ev.sessionId, ev.task?.id);
+        revealBackground(ev.sessionId);
     };
     desktopEnded(ev.sessionId, ev.title, ev.body, tag, reveal);
 }
@@ -2129,15 +2142,19 @@ function desktopEnded(sessionId: string, title: string, body: string, tag: strin
     g.tags.push(tag);
 }
 
-/** The side panel on a session's background work: on that task's tab, else Agents while a sub-agent runs, else Commands. */
-export function revealBackground(sessionId = app.activeId, taskId?: string) {
-    setAgentFocus(undefined);
-    setPrefs("panel", true);
-    const h = sessionId ? handleFor(sessionId) : undefined;
-    if (!h) return;
-    const tasks = backgroundOf(h.view.state);
-    const task = taskId ? tasks.find((t) => t.id === taskId) : undefined;
-    setInspectorPane(task ? tabOf(task) : workTabFor(tasks, h.view.agents));
+/** Counts each time the list is asked for: all of it shows again, whatever was filtered (TasksPane). */
+export const [backgroundAsked, setBackgroundAsked] = createSignal(0);
+
+/** Notifications, /tasks and the composer open the same combined list. */
+export function revealBackground(sessionId = app.activeId) {
+    if (!sessionId) return;
+    batch(() => {
+        setBackgroundAsked((n) => n + 1);
+        setAgentFocus(undefined);
+        setReview(undefined);
+        setInspectorPane("tasks");
+        setPrefs("panel", true);
+    });
 }
 
 /** How long the window waits for the first screen before it shows what there is (the splash, while the server starts). */
@@ -2212,6 +2229,8 @@ export function start() {
                 ahead = undefined;
                 reportError(e);
             }
+            // The first run's screen is a picture: drawn too, or SHOW_WINDOW_MS is up.
+            if (!machine && !app.homeCwd) await setupUi().then((m) => m.drawn, () => undefined);
             // The first screen is drawn, with what it shows: the window comes up on it.
             showWindow();
         })();

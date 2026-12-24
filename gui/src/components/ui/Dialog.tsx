@@ -59,6 +59,8 @@ function DialogInner(p: DialogProps) {
         const onKey = (e: KeyboardEvent) => {
             if (stack[stack.length - 1] !== me || !box) return;
             if (e.key === "Escape") {
+                // A menu opened from the dialog closes first, on its own.
+                if (document.querySelector(".popover.over-dialog")) return;
                 e.preventDefault();
                 e.stopPropagation();
                 p.onClose();
