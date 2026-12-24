@@ -1805,7 +1805,7 @@ export class Engine {
     }
 
     /** `unlisted`: its folder isn't one of the user's projects (a session that lends to one on a server: guestFor). */
-    async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string; from?: string; startedOn?: string; suggestedBy?: SuggestedBy; sorts?: boolean } = {}): Promise<Runtime> {
+    async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string; from?: string; startedOn?: string; onBranch?: boolean; suggestedBy?: SuggestedBy; sorts?: boolean } = {}): Promise<Runtime> {
         const p = resolve(expandHome(cwd));
         if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
         const ws = this.workspaceFor(p);
@@ -1814,6 +1814,7 @@ export class Engine {
         if (opts.startedBy) session.meta.startedBy = opts.startedBy;
         if (opts.from) session.meta.from = opts.from;
         if (opts.startedOn) session.meta.startedOn = opts.startedOn;
+        if (opts.onBranch) session.meta.onBranch = true;
         if (opts.suggestedBy) session.meta.suggestedBy = opts.suggestedBy;
         if (opts.sorts) session.meta.sorts = true;
         // Apply inherited selections before Runtime starts model setup; native threads stay fresh.
@@ -5577,7 +5578,8 @@ export class Engine {
                 if (p.worktree !== undefined && (!p.worktree || typeof p.worktree !== "object")) throw new RpcError("worktree must be an object", "invalid");
                 // Redacted before it's cut: a key across the cut can't leave a piece of itself in the name.
                 const about = typeof p.worktree?.about === "string" ? redactPrefix(p.worktree.about, 20_000) : "";
-                const rt = p.worktree ? await this.createInOwnWorktree(str(p.cwd, "cwd"), about, opts, checkStart(p.worktree.from)) : await this.createSession(str(p.cwd, "cwd"), opts);
+                const project = p.worktree ? undefined : worktreeProject(str(p.cwd, "cwd"), optStr(p.project));
+                const rt = p.worktree ? await this.createInOwnWorktree(str(p.cwd, "cwd"), about, opts, checkStart(p.worktree.from)) : await this.createSession(str(p.cwd, "cwd"), { ...opts, ...(project ? { from: project, onBranch: true } : {}) });
                 this.watch(client, rt.id);
                 return rt.snapshot() satisfies SessionSnapshot;
             }
@@ -6952,6 +6954,15 @@ export class Engine {
 
 function expandHome(p: string): string {
     return p === "~" ? homedir() : p.startsWith("~/") ? join(homedir(), p.slice(2)) : p;
+}
+
+/** The project a session in worktree `cwd` is listed under: `project`, when it's in the repository `cwd` is a worktree of. */
+function worktreeProject(cwd: string, project: string | undefined): string | undefined {
+    if (!project) return undefined;
+    const main = mainOfWorktree(resolve(expandHome(cwd)));
+    const folder = resolve(expandHome(project));
+    const root = main && isDir(folder) ? gitRoot(folder) : undefined;
+    return root && realPath(root) === main ? folder : undefined;
 }
 
 function isDir(p: string): boolean {

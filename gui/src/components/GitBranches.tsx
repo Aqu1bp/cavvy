@@ -372,7 +372,7 @@ function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
 /** A new session in the pull request's worktree. `text`: what its message box starts with (default: which pull request it is). */
 export async function openPrSession(made: GitPrWorktree, at: HomeAt, text?: string): Promise<void> {
     try {
-        const h = await createSession(made.path, at);
+        const h = await createSession(made.path, at, undefined, made.project);
         setApp("activeId", h.id);
         h.addDraft({ text: text ?? `Pull request #${made.pr.number}: ${made.pr.title}\n${made.pr.url}\n\n` });
         requestComposerFocus();

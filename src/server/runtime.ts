@@ -2859,7 +2859,7 @@ export class Runtime {
         this.agent = new Agent({
             session: this.session,
             // Made in a worktree of its own, on no branch (createInOwnWorktree): its agent names the branch.
-            ...(this.session.meta.from ? { appendSystemPrompt: ownWorktreeNote(this.session.meta.startedOn) } : {}),
+            ...(this.session.meta.from && !this.session.meta.onBranch ? { appendSystemPrompt: ownWorktreeNote(this.session.meta.startedOn) } : {}),
             ...(this.side ? { context: () => this.side?.context ?? [] } : {}),
             trusted: () => this.ws.trusted,
             skills: () => this.ws.freshSkills(),

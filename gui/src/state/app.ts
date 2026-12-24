@@ -1530,11 +1530,11 @@ export function homeStartsFrom(): string | undefined {
  * Make a session in `cwd`, on Home's machine as it was when `at` was taken (the user may have moved on since).
  * `own`: in a worktree of its own there, named from what it's about (its first message), from the branch `from`.
  */
-export async function createSession(cwd: string, at: HomeAt = homeAt(), own?: { about: string; from?: string }): Promise<SessionHandle> {
+export async function createSession(cwd: string, at: HomeAt = homeAt(), own?: { about: string; from?: string }, project?: string): Promise<SessionHandle> {
     // From Home on another machine: made there, and opened here as one of its sessions is.
     const { there, mode } = at;
     const before = prefs.effortBefore.new;
-    const snap = await (there ? there.link : rpc).call("session.create", { cwd, mode, ...(own ? { worktree: own } : {}) });
+    const snap = await (there ? there.link : rpc).call("session.create", { cwd, mode, ...(own ? { worktree: own } : {}), project });
     if (there) {
         away.set(snap.state.id, there.link);
         awayOn.set(snap.state.id, there.on);

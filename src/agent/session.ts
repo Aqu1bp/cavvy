@@ -40,6 +40,8 @@ export interface SessionMeta {
     from?: string;
     /** The branch the user picked for that worktree to start from. */
     startedOn?: string;
+    /** That worktree is on a branch already, a pull request's: its agent isn't told to make one. */
+    onBranch?: true;
     /** Started by the user from another session's suggested task (tasks.start). */
     suggestedBy?: SuggestedBy;
     /** Made to sort its project's suggested tasks (suggestions.sort): its agent may update the notes of them all. */
@@ -1287,7 +1289,7 @@ export class Session {
             }
             try {
                 const l = JSON.parse(raw) as Line;
-                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}), ...(typeof l.from === "string" ? { from: l.from } : {}), ...(typeof l.startedOn === "string" ? { startedOn: l.startedOn } : {}), ...(validSuggestedBy(l.suggestedBy) ? { suggestedBy: l.suggestedBy } : {}), ...(l.sorts === true ? { sorts: true as const } : {}) };
+                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}), ...(typeof l.from === "string" ? { from: l.from } : {}), ...(typeof l.startedOn === "string" ? { startedOn: l.startedOn } : {}), ...(l.onBranch === true ? { onBranch: true as const } : {}), ...(validSuggestedBy(l.suggestedBy) ? { suggestedBy: l.suggestedBy } : {}), ...(l.sorts === true ? { sorts: true as const } : {}) };
                 else lines.push(l);
             } catch {
                 // a torn final line from a crash; ignore it

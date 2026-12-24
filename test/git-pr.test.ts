@@ -99,6 +99,9 @@ test("a pull request from this repository: its branch in a worktree, tracking th
     expect(git(made.path, "rev-parse", "--abbrev-ref", "@{upstream}")).toBe("origin/feature/login");
     // Asked again: the same worktree, as it is.
     expect(await gitPrWorktree(cwd, "https://github.com/example/project/pull/7")).toEqual({ ...made, reused: true });
+    // Listed under the repository's project, also asked for from its worktree.
+    expect(made.project).toBe(cwd);
+    expect((await gitPrWorktree(made.path, "7")).project).toBe(cwd);
 });
 
 test("a fork's pull request: its head from refs/pull/N/head on pr-N, without an upstream", async () => {

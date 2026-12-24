@@ -14,6 +14,7 @@ const { Engine } = await import("../src/server/engine");
 const { sessionWorktreeName } = await import("../src/server/runs");
 const { enterSessionWorktree, readMarker } = await import("../src/server/worktrees");
 const { OWN_WORKTREE_NOTE } = await import("../src/server/runtime");
+const { forkSession } = await import("../src/agent/fork");
 const { madeWorktrees } = await import("../src/agent/worktree-owners");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 import type { SessionSnapshot } from "../src/server/protocol";
@@ -101,6 +102,36 @@ describe("session.create with a worktree of its own", () => {
             expect(plain.state.cwd).toBe(main);
             expect((engine.runtimes.get(plain.state.id) as any).session.meta.from).toBeUndefined();
             expect((engine.runtimes.get(plain.state.id) as any).agent.systemPrompt()).not.toContain(OWN_WORKTREE_NOTE);
+        } finally {
+            await engine.stop();
+        }
+    }, 30_000);
+
+    test("in a pull request's worktree: listed under its project, not told to make a branch, kept in a fork; another repository's folder is ignored", async () => {
+        const main = repo("pull");
+        const other = repo("pull-other");
+        const path = join(main, ".claude", "worktrees", "fix-login");
+        git(main, "worktree", "add", "-b", "fix-login", path);
+        const engine = new Engine();
+        try {
+            const c = client(engine);
+            const snap = (await engine.handle(c, "session.create", { cwd: path, project: main })) as SessionSnapshot;
+            const rt = engine.runtimes.get(snap.state.id)! as any;
+            expect(snap.state).toMatchObject({ cwd: path, projectName: basename(main) });
+            expect(engine.summaryOf(rt)).toMatchObject({ cwd: path, from: main, projectName: basename(main) });
+            expect(rt.agent.systemPrompt()).not.toContain(OWN_WORKTREE_NOTE);
+            // The user's branch, not one the session made.
+            expect(rt.session.made).toEqual([]);
+            rt.session.push({ role: "user", content: [{ type: "text", text: "Fix it" }], meta: { kind: "prompt" } });
+            expect(forkSession(rt.session, { cut: 1 }).meta).toMatchObject({ cwd: path, from: main, onBranch: true });
+
+            for (const project of [other, path, join(main, "gone")]) {
+                const s = (await engine.handle(c, "session.create", { cwd: path, project })) as SessionSnapshot;
+                expect((engine.runtimes.get(s.state.id) as any).session.meta.from).toBeUndefined();
+            }
+            // In the project's own folder, it's an ordinary session there.
+            const plain = (await engine.handle(c, "session.create", { cwd: main, project: main })) as SessionSnapshot;
+            expect((engine.runtimes.get(plain.state.id) as any).session.meta.from).toBeUndefined();
         } finally {
             await engine.stop();
         }
