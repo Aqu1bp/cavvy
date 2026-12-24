@@ -39,6 +39,8 @@ export interface AcpAgent {
     stalled?(line: string, sessionId: string): string | undefined;
     /** One of its own notifications (not session/update) that says the same: why, and which attempt comes next. */
     retrying?(method: string, params: any): { reason: string; attempt: number } | undefined;
+    /** One of its own notifications says a response ended: what it says next is another. */
+    responded?(method: string, params: any): boolean;
     /**
      * Its own plan mode, set to `plan` in Cavvy's plan mode and back to `normal` outside it: a config option
      * (`configId`), or its session mode (session/set_mode) when there's none.
@@ -657,6 +659,7 @@ const GROK: AcpAgent = {
         if (method !== "_x.ai/session_notification" || u?.sessionUpdate !== "retry_state" || u.type !== "retrying") return undefined;
         return { reason: String(u.reason ?? "").trim() || "Grok Build is retrying", attempt: Number(u.attempt) || 1 };
     },
+    responded: (method, p) => method === "_x.ai/session_notification" && p?.update?.sessionUpdate === "response_completed",
     // An image too small for it is dropped before it's sent (grok-1.0.70-image.jsonl).
     notice(method, p) {
         const u = p?.update;

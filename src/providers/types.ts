@@ -197,7 +197,9 @@ export type StreamEvent =
     | { type: "tool_call_start"; id: string; name: string }
     | { type: "tool_call_delta"; id: string; partial: string }
     | { type: "server_tool"; name: string; detail: string }
-    | { type: "retry"; attempt: number; delayMs: number; reason: string; /** What it streamed stays for now: it waits to ask for the response again, and another retry drops it as it does. */ keep?: boolean }
+    | { type: "retry"; attempt: number; delayMs: number; reason: string; /** What it streamed stays while it waits to ask for the response again (`starts_over`). */ keep?: boolean }
+    /** The response a retry kept comes again from its start: what streamed of it goes. */
+    | { type: "starts_over" }
     /** `resent`: the request was sent again (a feature or reasoning dropped, tool JSON malformed). */
     | { type: "notice"; message: string; resent?: true }
     | { type: "usage"; usage: Usage };

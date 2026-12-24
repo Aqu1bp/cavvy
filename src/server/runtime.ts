@@ -3287,17 +3287,19 @@ export class Runtime {
                 if (place) this.ui.write({ t: "step", ...place, drop: at.blockId });
                 break;
             }
+            case "starts_over":
             case "retry": {
                 // The partial response is thrown away and asked for again, or stays until it is (`keep`).
                 const turnId = this.turnId;
-                if (!e.keep) {
+                if (e.type === "starts_over" || !e.keep) {
                     if (this.continuationText) this.patchBlock(this.continuationText.id, { text: this.continuationText.prefix }, turnId);
                     if (turnId) for (const id of this.responseBlocks) this.op({ op: "block.remove", turnId: this.responseTurn.get(id) ?? turnId, blockId: id });
                     this.responseBlocks = [];
                     this.responseTurn.clear();
                     this.openText = this.openThinking = undefined;
                 }
-                this.activity(`Retrying${e.delayMs > 0 ? ` in ${Math.ceil(e.delayMs / 1000)}s` : ""} · Stop to cancel`, `${e.reason.slice(0, 160)} (attempt ${e.attempt})`);
+                if (e.type === "starts_over") this.setState({ activity: undefined });
+                else this.activity(`Retrying${e.delayMs > 0 ? ` in ${Math.ceil(e.delayMs / 1000)}s` : ""} · Stop to cancel`, `${e.reason.slice(0, 160)} (attempt ${e.attempt})`);
                 break;
             }
             case "usage": {
@@ -3643,9 +3645,13 @@ export class Runtime {
                 this.op({ op: "agent.block", id, block });
                 break;
             }
-            case "retry":
-                this.agentPatch(id, { activity: `Retrying: ${redact(e.reason)}` });
+            case "starts_over":
+            case "retry": {
+                const cut = this.agentText.get(id);
+                if (cut && (e.type === "starts_over" || !e.keep)) this.op({ op: "agent.block.patch", id, blockId: cut, patch: { text: "" } });
+                this.agentPatch(id, { activity: e.type === "retry" ? `Retrying: ${redact(e.reason)}` : undefined });
                 break;
+            }
             case "usage":
                 this.agentPatch(id, { tokens: a.tokens + e.usage.inputTokens + e.usage.outputTokens + (e.usage.cacheReadTokens ?? 0) });
                 break;

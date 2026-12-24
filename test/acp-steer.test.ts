@@ -229,6 +229,10 @@ describe("recorded: Grok 1.0.70", () => {
         await until(() => Boolean(r.ended()));
         expect(r.ended()!.reason).toBe("done");
         expect(texts(r.agentEvents())).toMatch(/alpha\s*banana/);
+        // The answer it was writing ended there: what it says for the steer is another response, kept apart from it.
+        const said = r.agentEvents().flatMap((e) => (e.type === "assistant" ? e.message.content.flatMap((c) => (c.type === "text" ? [c.text] : [])) : []));
+        expect(said).toEqual(["alpha", "alpha\nbanana"]);
+        expect(r.agentEvents().filter((e) => e.type === "request_start")).toHaveLength(1);
         expect(r.rec.sent.filter((m) => m.method === "_x.ai/interject")).toHaveLength(1);
     });
 
@@ -345,6 +349,17 @@ for (const cli of ["opencode", "grok"] as const) {
             expect(a.undelivered).toEqual([]);
             expect(a.listening()).toBe(false);
         });
+
+        if (cli === "opencode")
+            test("one sent while a reply that broke off is waited for: that reply is kept once, whole", async () => {
+                const a = turn("[[stall:resume]]");
+                await until(() => a.events.some((e) => e.type === "retry"));
+                await Bun.sleep(60);
+                a.send({ text: "banana" });
+                expect(await a.run).toMatchObject({ reason: "done" });
+                expect(a.taken).toEqual(["banana"]);
+                expect(a.events.flatMap((e) => (e.type === "assistant" ? e.message.content.flatMap((c) => (c.type === "text" ? [c.text] : [])) : []))).toEqual(["Before after"]);
+            });
 
         test("one with attachments goes where the agent takes them, and is the queue's until it has", async () => {
             const a = turn("[[steps:4]]");

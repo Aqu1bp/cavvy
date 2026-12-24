@@ -186,7 +186,7 @@ describe("output token limit continuation", () => {
             const texts = () => rt.snapshot().turns.at(-1)!.blocks.flatMap((b) => (b.t === "text" || b.t === "thinking" ? [b.text] : []));
             const label = () => (rt as any).view.state.activity?.label as string | undefined;
             const shown: string[][] = [];
-            // As the connection says it (request_start and activity go straight to the runtime: the agent passes no
+            // As the connection says it (request_start and starts_over go straight to the runtime: the agent passes no
             // provider's on).
             const say = (e: any) => (rt as any).onEvent(e);
             const a = scripted((_req, _n, onEvent) => {
@@ -197,8 +197,7 @@ describe("output token limit continuation", () => {
                 onEvent({ type: "retry", attempt: 1, delayMs: 0, reason: "Free usage limit reached.", keep: true });
                 seen.push(label());
                 shown.push(texts());
-                onEvent({ type: "retry", attempt: 1, delayMs: 0, reason: "Free usage limit reached." });
-                say({ type: "activity" });
+                say({ type: "starts_over" });
                 seen.push(label());
                 shown.push(texts());
                 onEvent({ type: "text", text: "Before after" });
@@ -210,6 +209,16 @@ describe("output token limit continuation", () => {
             await rt.startTurn("hi");
             expect(seen).toEqual(["Retrying · Stop to cancel", undefined, "Writing"]);
             expect(shown).toEqual([["Looking.", "Hm", "Before"], ["Looking."], ["Looking.", "Before after"]]);
+            // The same in the activity of an agent it delegated to, whose reply starts over.
+            const sub = (event: any) => say({ type: "subagent", parentId: "d1", label: "Look", event });
+            say({ type: "tool_start", call: { type: "tool_call", id: "d1", name: "Task", input: { description: "Look" } }, title: "Task(Look)" });
+            sub({ type: "text", text: "Before" });
+            sub({ type: "retry", attempt: 1, delayMs: 0, reason: "cut", keep: true });
+            const said = () => (rt as any).view.agents.at(-1).blocks.flatMap((b: any) => (b.t === "text" ? [b.text] : []));
+            expect(said()).toEqual(["Before"]);
+            sub({ type: "starts_over" });
+            sub({ type: "text", text: "Before after" });
+            expect(said()).toEqual(["Before after"]);
         } finally {
             await engine.stop();
         }

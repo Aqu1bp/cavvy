@@ -160,10 +160,10 @@ describe("Grok Build 1.0.70, recorded", () => {
         expect((await r.turn("First run the command `echo kiwi`.")).reason).toBe("done");
         const es = r.agentEvents();
         const retries = es.flatMap((e) => (e.type === "retry" ? [e] : []));
-        expect(retries.map((e) => [e.attempt, e.keep ?? false])).toEqual([[1, true], [2, true], [2, false]]);
+        expect(retries.map((e) => [e.attempt, e.keep])).toEqual([[1, true], [2, true]]);
         expect(retries[0]!.reason).toContain("reqwest error stream");
         // The command and what was said before it are of a response that ended: the cut one starts after them.
-        const cut = es.findIndex((e) => e.type === "retry" && !e.keep);
+        const cut = es.findIndex((e) => e.type === "starts_over");
         const started = es.findLastIndex((e, i) => i < cut && e.type === "request_start");
         expect(es.findIndex((e) => e.type === "tool_end")).toBeLessThan(started);
         expect(texts(es.slice(started, cut))).toStartWith("The command printed kiwi.\nn1");

@@ -308,7 +308,10 @@ async function prompt(id: number, p: any) {
                 process.stderr.write(line(false));
             }
             if (arg === "resume") {
-                await sleep(300);
+                // The cut reply's last words, read after the line that said it was cut.
+                await sleep(20);
+                update(sid, { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: " af" } });
+                await sleep(500);
                 update(sid, { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Before" } });
                 update(sid, { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: " after" } });
                 return end();
