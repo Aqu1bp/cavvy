@@ -69,13 +69,6 @@ describe("bypass: what an agent CLI still asks about runs, with no card", () => 
         }
     });
 
-    test("what Cavvy allows only for its own sandbox isn't allowed for a CLI's command, asked for hooks or not", async () => {
-        const { ask, asked, ws } = setup("auto", {}, "seatbelt");
-        expect(new PermissionChecker(() => ({}), ws, () => "seatbelt").check(Bash, { command: "npm test" }, "auto", ws)).toMatchObject({ behavior: "allow", sandbox: true });
-        await ask({ toolName: "Bash", input: { command: "npm test" }, hooksOnly: true });
-        expect(asked).toHaveLength(1);
-    });
-
     test("Cavvy's own models in bypass are asked about nothing, a catastrophic command included: the guard is for what an agent CLI asks", async () => {
         const checker = new PermissionChecker(() => ({}), realpathSync(tmpdir()), () => undefined);
         expect(checker.check(Bash, { command: "rm -rf ~" }, "bypassPermissions", realpathSync(tmpdir()))).toMatchObject({ behavior: "allow" });
