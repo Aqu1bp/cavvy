@@ -105,7 +105,7 @@ struct TerminalScreen: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button("New terminal", systemImage: "plus") { add() }.disabled(v.full.bool)
-                        Button("Paste", systemImage: "doc.on.clipboard") { paste() }.disabled(now == nil)
+                        PasteButton(payloadType: String.self) { l in Task { @MainActor in paste(l.joined()) } }.disabled(now == nil)
                         if let now { Section { Button("Close terminal", systemImage: "xmark", role: .destructive) { close(now, tabs) } } }
                     } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Terminal actions")
                 }
@@ -118,7 +118,8 @@ struct TerminalScreen: View {
         store.act("term.close", ["tab": now.id.str])
         if tabs.count < 2 { nav.back() } else { tab = tabs[i == 0 ? 1 : i - 1].id.str }
     }
-    private func paste() { if let s = UIPasteboard.general.string, let screen { let b = screen.terminalStateSnapshot().bracketedPasteMode; screen.send(txt: b ? "\u{1b}[200~\(s)\u{1b}[201~" : s) } }
+    /// iOS's own button hands it over: read from the pasteboard, it asks first or says nothing.
+    private func paste(_ s: String) { if let screen { let b = screen.terminalStateSnapshot().bracketedPasteMode; screen.send(txt: b ? "\u{1b}[200~\(s)\u{1b}[201~" : s); _ = screen.becomeFirstResponder() } }
     private func over<C: View>(_ t: String, @ViewBuilder _ c: () -> C) -> some View { VStack(spacing: 14) { if !t.isEmpty { Text(t).font(.ui(16)).foregroundStyle(p.fg2).multilineTextAlignment(.center) }; c() }.padding(26).frame(maxWidth: 300).pane(26) }
     private func strip(_ tabs: [J], _ now: J?) -> some View {
         ScrollView(.horizontal) { HStack(spacing: 4) { ForEach(tabs, id: \.id.str) { t in

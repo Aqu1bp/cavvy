@@ -2,9 +2,9 @@
 
 import { openExternal } from "./platform";
 import { ask } from "./shims";
+import { own } from "./sign-in-page";
 
 type At = { id: string; relay?: string } | undefined;
-const own = (u: URL) => /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0|.+\.localhost)$/.test(u.hostname);
 /** How long a sign-in's page has to call back. */
 const CALLS_BACK_MS = 10 * 60_000;
 /** By machine and port: a second try has its own time. */

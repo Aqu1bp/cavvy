@@ -14,6 +14,7 @@ import { act } from "../act";
 import { machineOfKey } from "../hub";
 import { toJson } from "../json";
 import { openPrinted } from "../links";
+import { signInPage } from "../sign-in-page";
 import { asked, page, type PageRow } from "../page";
 import { short } from "../paths";
 import { view } from "../view";
@@ -122,6 +123,7 @@ class Shell {
         const { terminal } = tab;
         try {
             const shell = { id: terminal, cwd: tab.cwd, ...this.size };
+            this.printed = tab.login && !tab.login.install ? "" : undefined;
             if (script) await this.link.call("scripts.run", { ...shell, script: script.id, ...(ticket ? { setup: ticket } : {}) });
             else await this.link.call("terminal.open", { ...shell, login: tab.login, ...(signIn ? { signIn } : {}) });
             this.opened = this.attach = true;
@@ -190,6 +192,7 @@ class Shell {
         if (e.type === "terminal.data") {
             if (!this.started) return;
             this.pos = e.pos;
+            this.page(e.data, Boolean(e.reset) || this.attaching);
             this.emit({ data: e.data, ...(e.reset ? { reset: true } : {}), ...(this.attaching || e.reset ? { replay: true } : {}) });
         } else if (e.type === "terminal.exit") this.exited(e.exitCode);
         else if (e.type === "terminal.moved") {
@@ -199,6 +202,15 @@ class Shell {
             this.forget();
             batch(() => (this.setAway(false), this.setEnded("This terminal moved to another window.")));
         }
+    }
+    /** What an account's sign-in has printed, until its page is opened: on a Mac the CLI does that itself. */
+    private printed?: string;
+    private page(data: string, before: boolean) {
+        if (this.printed === undefined) return;
+        const url = before ? null : signInPage((this.printed += data));
+        if (url === undefined && this.printed.length < 20_000) return;
+        this.printed = undefined;
+        if (url) void openPrinted(machineOfKey(this.at.on), url).catch(reportError);
     }
     conn(open: boolean) {
         if (!open) {
