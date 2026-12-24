@@ -1051,9 +1051,12 @@ export class SimulatorSession {
         const start = Date.now();
         let before: string | undefined;
         while (true) {
+            const was = helper.size;
             const [r, read] = await Promise.all([this.describe(helper), this.readText(helper)]);
             const tree = JSON.stringify(r.tree ?? {});
-            const moving = Number(r.stillMs) < 150 && tree !== before && Date.now() - start < 1500;
+            // Turned as it was read: the tree or the text may be of the screen before.
+            const turned = helper.size!.width !== was!.width || helper.size!.height !== was!.height;
+            const moving = (turned || (Number(r.stillMs) < 150 && tree !== before)) && Date.now() - start < 1500;
             before = tree;
             if (moving) {
                 await sleep(150);

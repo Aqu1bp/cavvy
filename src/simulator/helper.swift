@@ -6,7 +6,7 @@
 //
 // Usage: cavvy-sim <developer dir> <device UDID>
 // Commands arrive on stdin, one JSON object per line, each with an "id". Messages go out on stdout, each a type byte
-// ("J" JSON, "F" a JPEG frame of the stream, "V" one of the video, "S" a PNG screenshot answering a command), a 4-byte big-endian length,
+// ("J" JSON, "F" a JPEG frame of the stream behind its size, "V" one of the video, "S" a PNG screenshot answering a command), a 4-byte big-endian length,
 // then the payload. Every command is answered with {"id", "ok"} or {"id", "error"} ("S" carries its id in the JSON
 // before it). Events: {"event":"ready"|"size", "width", "height", "scale"} in device pixels (ready with "held":
 // whether Xcode's device input service says it has the device's input); {"event":"input", "held"} when that changes,
@@ -402,6 +402,12 @@ func settle(quiet: Double, least: Double, timeout: Double) -> Bool {
     return false
 }
 
+/// A picture of the stream, behind the screen's size as it was taken (two 2-byte big-endian numbers): the app may have
+/// turned the screen since.
+func emitFrame(_ jpeg: Data, _ size: (width: Int, height: Int)) {
+    emit(UInt8(ascii: "F"), Data([size.width, size.height].flatMap { [UInt8($0 >> 8 & 255), UInt8($0 & 255)] }) + jpeg)
+}
+
 /// On screenQueue: encodes the newest picture if the stream is on, the screen changed and the last one is far enough back.
 func pump() {
     guard streaming, dirty, !encoding else { return }
@@ -421,10 +427,11 @@ func pump() {
     lastFrame = Date()
     let way = way
     noteSize(s, way)
+    let size = pixels(s, way)
     let data = jpeg(s, way, quality: sharp ? sharpQuality : quality, maxSide: maxSide, sharp: sharp)
     let shown = damage
     DispatchQueue.global(qos: .userInteractive).async {
-        if let data { emit(UInt8(ascii: "F"), data) }
+        if let data { emitFrame(data, size) }
         screenQueue.async {
             encoding = false
             pump()
@@ -437,10 +444,11 @@ func pump() {
 func sharpen(_ shown: Int) {
     guard streaming, damage == shown, !dirty, !encoding, let s = surface() else { return }
     encoding = true
+    let way = way, size = pixels(s, way)
     let data = jpeg(s, way, quality: sharpQuality, maxSide: maxSide, sharp: true)
     DispatchQueue.global(qos: .userInitiated).async {
         // A change while it was made shows next, and gets its own sharp picture.
-        if let data { emit(UInt8(ascii: "F"), data) }
+        if let data { emitFrame(data, size) }
         screenQueue.async {
             encoding = false
             pump()
@@ -713,10 +721,9 @@ func registerScreen() {
     typealias Register = @convention(c) (AnyObject, Selector, NSUUID, DispatchQueue, @escaping @convention(block) () -> Void, @escaping @convention(block) () -> Void, @escaping @convention(block) () -> Void) -> Void
     let (register, sel) = imp(screen, "registerScreenCallbacksWithUUID:callbackQueue:frameCallback:surfacesChangedCallback:propertiesChangedCallback:", as: Register.self)
     register(screen, sel, NSUUID(), screenQueue, { frameArrived() }, { frameArrived() }, {
-        // On screenQueue, before the first picture the new way up. While pictures are sent, the size goes with the next:
-        // one the old way up may still be on its way.
+        // On screenQueue, before the first picture the new way up. Said now: nobody may be watching the pictures.
         readWay()
-        if !streaming, let s = surface() { noteSize(s, way) }
+        if let s = surface() { noteSize(s, way) }
         frameArrived()
     })
 }

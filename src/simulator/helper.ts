@@ -156,7 +156,8 @@ export class SimHelper {
             this.chunks = rest.length ? [rest] : [];
             this.buffered = rest.length;
             if (type === "F") {
-                if (this.size) this.events.frame?.(payload, this.size);
+                // Behind its own size: the app may have turned the screen since it was taken.
+                if (this.size) this.events.frame?.(payload.subarray(4), { ...this.size, width: payload.readUInt16BE(0), height: payload.readUInt16BE(2) });
             } else if (type === "V") {
                 const headerLength = payload.readUInt32BE(0);
                 const { key, width, height, sets } = JSON.parse(payload.subarray(4, 4 + headerLength).toString("utf8")) as VideoPicture;
