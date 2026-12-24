@@ -450,7 +450,8 @@ describe("Codex", () => {
     test("one Codex starts first when refusing a turn/start runs under the mode now: switched to plan, it's restarted", async () => {
         process.env.FAKE_GOAL_TURNS = "3";
         process.env.FAKE_GOAL_RACE = "1";
-        process.env.FAKE_TURN_MS = "80";
+        // Long enough that the message and the switch land in the first turn on a busy machine too.
+        process.env.FAKE_TURN_MS = "600";
         // Codex doesn't go on by itself before the turn/start (which it then refuses, starting its own).
         process.env.FAKE_GOAL_CONTINUE_MS = "3000";
         const queue: string[] = [];
@@ -471,11 +472,12 @@ describe("Codex", () => {
         expect(received().filter((m) => m.method === "turn/steer" && (m.params.expectedTurnId === "turn-2" || /also fix the links/.test(m.params.input[0].text)))).toEqual([]);
         expect(JSON.stringify(starts[2]!.input)).toContain("also fix the links");
         expect(a.goals().at(-1)).toMatchObject({ status: "complete" });
-    });
+    }, 20_000);
 
     test("a message for Codex's next goal turn waits for its restart when the mode switched to plan since", async () => {
         process.env.FAKE_GOAL_TURNS = "3";
-        process.env.FAKE_TURN_MS = "80";
+        // Long enough that the message and the switch land in the first turn on a busy machine too.
+        process.env.FAKE_TURN_MS = "600";
         const queue: string[] = [];
         const a = await makeAgent("codex", undefined, queue);
         const done = a.run("/goal the docs build");
