@@ -18,7 +18,7 @@ const RUNTIME = new Set(["file", "persist", "strictWrites", "holding", "released
 /** Every field of it, as data. */
 function fields(s: InstanceType<typeof Session>): Record<string, unknown> {
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(s)) if (!RUNTIME.has(k) && typeof v !== "function") out[k] = v instanceof Map ? [...v] : v;
+    for (const [k, v] of Object.entries(s)) if (!RUNTIME.has(k) && typeof v !== "function") out[k] = v instanceof Map || v instanceof Set ? [...v] : v;
     // Its messages as they're asked for (read then, where a checkpoint has a digest of them in their place).
     out.messages = s.messages;
     return JSON.parse(JSON.stringify(out));
