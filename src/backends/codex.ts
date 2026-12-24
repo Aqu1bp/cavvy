@@ -1328,6 +1328,7 @@ export class CodexTurn {
         const out = this.output();
         noteMessage(out.answer, String(turn), "final_answer", text);
         out.texts.push(text);
+        out.said.push(text);
     }
 
     private planCall(p: PresentedPlan) {
@@ -1390,6 +1391,8 @@ export class CodexTurn {
             return { text: IMPLEMENT_PLAN };
         }
         this.endPlan(p, { content: feedback ? `The user wants changes to the plan:\n${feedback}` : "The user rejected the plan.", isError: true });
+        // For the session's history, which another model may go on from (the chat has it on the card).
+        if (feedback) this.output().texts.push(`[The user answered the plan: ${feedback}]`);
         return feedback ? { text: feedback, request: feedback } : undefined;
     }
 
@@ -2052,7 +2055,9 @@ export class CodexTurn {
                 this.unsteered.push({ text, images: [], documents: [] });
             };
             if (!this.turnId || this.status !== undefined) return dropped();
-            const sent = this.steerTurn(this.turnId, this.input(text, []), text, { dropped });
+            const turn = this.turnId;
+            // A plan it wrote before it had the answer is without it.
+            const sent = this.steerTurn(turn, this.input(text, []), text, { taken: async () => this.passPlan(turn), dropped });
             this.steering = this.steering.then(() => sent).then(() => {});
         };
         const pending = run().catch(() => {

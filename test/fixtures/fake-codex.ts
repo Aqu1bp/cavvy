@@ -45,7 +45,8 @@
 // FAKE_IDLE_LIMIT_MS  after a turn ends, sends FAKE_LIMIT_UPDATE's account/rateLimits/updated this much later (idle)
 // FAKE_SCENARIO       cmd (default) | rename | perms | slow | mcp | subagent | elicit | web | steps (command, message, command, answer)
 //                     | plan (in Codex's plan mode it writes a plan, FAKE_PLAN its text, as its item of the turn: FAKE_PLAN_MS
-//                     apart from its start; FAKE_PLAN_AGAIN: another one after a steer; in the default mode it says "Built it.")
+//                     apart from its start; FAKE_PLAN_AGAIN: another one after a steer; FAKE_PLAN_ASKS: a question
+//                     it doesn't wait for, before the first turn's; in the default mode it says "Built it.")
 //                     | async-question (keeps working) | async-finished (ends before the answer): FAKE_ASYNC_TITLES, a JSON
 //                       list, a message each; FAKE_ASYNC_BLOCKING=1, a requestUserInput right after, which it waits for;
 //                       FAKE_ASYNC_AFTER_MS, how long it works before it asks
@@ -614,6 +615,11 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
         const planning = modes.get(threadId)?.mode === "plan";
         const item = { type: "plan", id: `${turnId}-plan`, text: "" };
         const text = process.env.FAKE_PLAN ?? "# Add a greeting\n\n1. Write hello.txt";
+        if (planning && process.env.FAKE_PLAN_ASKS && turnSeq === 1) {
+            const ask = { type: "agentMessage", id: `ask-${turnId}`, delivery: "async", phase: "final_answer", questions: [{ title: process.env.FAKE_PLAN_ASKS, options: ["English", "French"] }] };
+            notify("item/started", { threadId, turnId, item: { ...ask, text: "" } });
+            notify("item/completed", { threadId, turnId, item: { ...ask, text: process.env.FAKE_PLAN_ASKS } });
+        }
         if (planning) {
             notify("item/started", { threadId, turnId, item });
             notify("item/plan/delta", { threadId, turnId, itemId: item.id, delta: text });

@@ -71,7 +71,7 @@ async function until(ok: () => boolean, what: string, ms = 5000) {
 }
 
 for (const live of [true, false]) {
-    async function makeAgent(o: { mode?: Mode; answers?: (Answer | (() => Promise<Answer>))[]; queue?: string[]; adopts?: boolean; session?: InstanceType<typeof Session>; drain?: () => (string | Admitted)[] } = {}) {
+    async function makeAgent(o: { mode?: Mode; answers?: (Answer | (() => Promise<Answer>))[]; queue?: string[]; adopts?: boolean; session?: InstanceType<typeof Session>; drain?: () => (string | Admitted)[]; ask?: () => Promise<string[] | undefined> } = {}) {
         fakeEnv.write();
         const settings = { agentCli: { liveSessions: live } } as any;
         const session = o.session ?? Session.create(cwd, { persist: false });
@@ -100,6 +100,7 @@ for (const live of [true, false]) {
                         const a = o.answers?.shift() ?? { approved: false };
                         return typeof a === "function" ? a() : a;
                     },
+                    ...(o.ask ? { askWhileWorking: o.ask } : {}),
                 } as any,
                 ...(o.adopts === false ? {} : { wake: (w: BackendWake) => void wakes.push(w) }),
             },
@@ -150,6 +151,8 @@ for (const live of [true, false]) {
             expect(await a.run("add a greeting")).toBe("done");
             expect(turns().map((t) => [t.mode, t.text.split("\n").at(-1)])).toEqual([["plan", "add a greeting"], ["plan", "Make it French."], ["default", expect.stringContaining("Implement the plan.")]]);
             expect(a.rows().map((r) => r.said)).toEqual(["The user wants changes to the plan:\nMake it French.", "The user approved the plan (permission mode: Manual)."]);
+            // Another model the session goes on with knows what they said to the first one.
+            expect(a.session.messages.map(textOf).join("\n")).toContain("[The user answered the plan: Make it French.]");
         });
 
         test("the user keeps planning: the turn is over, still in plan mode", async () => {
@@ -290,6 +293,38 @@ for (const live of [true, false]) {
             expect(turns()).toHaveLength(1);
             expect(a.rows().map((r) => r.said)).toEqual(["The user went on without answering this plan: keep planning."]);
         });
+
+        test("a question answered after the plan, in the same turn: the plan is without the answer, so it isn't asked about", async () => {
+            let answer = (_: string[] | undefined) => {};
+            const a = await makeAgent({ answers: [{ approved: false }], ask: () => new Promise((r) => (answer = r)) });
+            Object.assign(process.env, { FAKE_PLAN_ASKS: "Which language?", FAKE_PLAN_AFTER_MS: "2000", FAKE_STEER_WAKES: "1", FAKE_PLAN_AGAIN: "# In French" });
+            const done = a.run("add a greeting");
+            await until(() => a.events.some((e) => e.type === "tool_start" && e.call.name === "ExitPlanMode"), "the plan");
+            answer(["French"]);
+            expect(await done).toBe("done");
+            expect(turns()).toHaveLength(1);
+            expect(a.shown).toEqual(["# In French"]);
+        });
+
+        for (const skipped of [false, true])
+            test(`a question still open as the plan's turn ends is asked first; ${skipped ? "skipped, the plan is asked about" : "its answer goes to Codex, which plans again"}`, async () => {
+                const order: string[] = [];
+                const a = await makeAgent({
+                    answers: [async () => (order.push("plan"), { approved: false })],
+                    ask: async () => {
+                        await until(() => fakeLog(LOG).length > 0 && a.events.some((e) => e.type === "tool_start" && e.call.name === "ExitPlanMode"), "the plan");
+                        await Bun.sleep(60);
+                        order.push("question");
+                        return skipped ? undefined : ["French"];
+                    },
+                });
+                process.env.FAKE_PLAN_ASKS = "Which language?";
+                expect(await a.run("add a greeting")).toBe("done");
+                expect(order).toEqual(["question", "plan"]);
+                expect(turns().map((t) => t.mode)).toEqual(skipped ? ["plan"] : ["plan", "plan"]);
+                if (!skipped) expect(turns()[1]!.text).toContain('Answer to "Which language?": French');
+                expect(a.rows().map((r) => r.said)).toEqual([...(skipped ? [] : ["The user went on without answering this plan: keep planning."]), "The user rejected the plan."]);
+            });
 
         test("two plans in one turn, a message of the user's between them: each keeps its own row, and the last is asked about", async () => {
             const a = await makeAgent({ answers: [{ approved: false }] });
