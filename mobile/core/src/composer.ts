@@ -256,7 +256,8 @@ export function stash(session: string | undefined) {
 export function unstash(session: string | undefined, i: number, drop = false) {
     const b = boxFor(session);
     const d = b.draft.stashes()[i];
-    if (!d) return;
+    // What's on its way is still in the box: nothing takes its place.
+    if (!d || (!drop && b.sending())) return;
     if (drop) {
         const undo = b.draft.dropStash(d);
         if (undo) toast("Stash discarded", "info", { label: "Undo", run: undo });
@@ -278,6 +279,18 @@ function answer(b: Box, it: Interaction, text: string, files: Attachment[]): Pro
 /** Side chats: their boxes take no commands (gui/src/components/SideChatPane.tsx). */
 export const asides = new Set<string>();
 
+/** What was typed on after `at` was sent, into the box of the chat it went to: one already open shows it after what's in it. */
+export function moveOn(b: Box, at: ReturnType<Box["draft"]["capture"]>, to: string) {
+    const there = to === at.key ? undefined : boxes.get(to);
+    const had = composerDrafts.get(to);
+    b.draft.moveTyped(at, to);
+    b.setRev((n) => n + 1);
+    const came = composerDrafts.get(to);
+    if (!there || !came || came === had) return;
+    there.draft.edit(to, () => ({ text: [had?.text, came.text].filter(Boolean).join("\n"), attachments: [...(had?.attachments ?? []), ...came.attachments] }));
+    there.setRev((n) => n + 1);
+}
+
 export type Sent = "sent" | "kept" | "command";
 /** Sends what's in the box: to the card up (`ask`, the one on screen), else the session (or a new one from Home). */
 export async function submit(session: string | undefined, o: { text?: string; opposite?: boolean; ask?: string; draft?: string } = {}): Promise<{ how: Sent; id?: string; home?: true }> {
@@ -293,7 +306,7 @@ export async function submit(session: string | undefined, o: { text?: string; op
     if (session && !handleFor(session)) return toast("Not sent: still opening"), { how: "kept" };
     const it = b.state()?.interactions[0];
     const card = b.card();
-    const at = b.draft.capture();
+    const at = b.draft.capture(), home = app.homeCwd;
     const { text, attachments } = at.draft;
     // They wait: a command doesn't take them.
     const comments = session && !card && takesComments(text) ? [...reviewComments.list(session)] : [];
@@ -339,7 +352,8 @@ export async function submit(session: string | undefined, o: { text?: string; op
                       made = id;
                       if (!wasDeleted(id) && text.trim()) composerStorage.remember(id, text);
                       // Typed on while it was on its way: that stays, in the box of the chat it went to.
-                      if (!quick && b.sending()) b.draft.moveTyped(at, session ? at.key : id), b.setRev((n) => n + 1);
+                      // Not on another project's new session, gone to meanwhile.
+                      if (!quick && b.sending() && (session || app.homeCwd === home)) moveOn(b, at, session ? at.key : id);
                       if (comments.length) reviewComments.removeSent(id, comments);
                   },
               });
