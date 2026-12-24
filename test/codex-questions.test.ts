@@ -26,7 +26,7 @@ for (const live of [true, false]) {
             const check = () => {
                 expect(h.turns()).toHaveLength(1);
                 const blocks = h.turns()[0]!.blocks;
-                expect(blocks.filter((b) => b.t === "notice" && b.answeredQuestion)).toMatchObject([{ text: "Blue", answeredQuestion: "Which color?" }]);
+                expect(blocks.filter((b) => b.t === "notice" && b.answered)).toMatchObject([{ answered: { question: "Which color?", answer: "Blue" } }]);
                 expect(blocks.filter((b) => b.t === "text").map((b) => b.text).join(" ")).not.toContain("- Red");
             };
             check();
@@ -47,7 +47,7 @@ for (const skip of [true, false]) {
             h.rt.respond(h.rt.asks[0]!.id, { kind: "question", answers: skip ? undefined : ["Green"] });
             await until(() => h.ended(0));
             expect(h.prompts().slice(1)).toEqual(skip ? [] : ['Answer to "Which color?": Green']);
-            expect(h.notices().includes("Green")).toBe(!skip);
+            expect(h.notices().includes("You answered: Green")).toBe(!skip);
             // Skipped, it left the chat: it doesn't come back as the reply's words.
             if (skip) expect(h.lastAnswer()).not.toContain("Which color?");
         }, { env: { FAKE_PHASES: "1", FAKE_CODEX_SCENARIOS: "async-finished,cmd" } });
@@ -63,7 +63,7 @@ test("stopping withdraws an outstanding async question without answering", async
         expect(h.rt.asks).toHaveLength(0);
         expect(h.turns()[0]!.status).toBe("aborted");
         expect(h.received().some((m) => m.method === "turn/steer")).toBe(false);
-        expect(h.turns()[0]!.blocks.some((b) => b.t === "notice" && b.answeredQuestion)).toBe(false);
+        expect(h.turns()[0]!.blocks.some((b) => b.t === "notice" && b.answered)).toBe(false);
     }, { env: { FAKE_CODEX_SCENARIO: "async-question" } });
 }, 20000);
 

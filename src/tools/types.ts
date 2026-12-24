@@ -11,6 +11,7 @@ import type { WakeQueue } from "../agent/wakes";
 import type { SessionBackground } from "../agent/background";
 import type { LspManager } from "../lsp/manager";
 import type { DiagnosticReport } from "../lsp/diagnostics";
+import type { AnsweredQuestion } from "../server/protocol";
 import type { BrowserSession } from "../browser/session";
 import type { SimulatorSession } from "../simulator/session";
 import type { ComputerSession } from "../computer/session";
@@ -40,6 +41,8 @@ export interface ToolDisplay {
     diff?: { path: string; before: string; after: string };
     /** What the language server found after an edit (src/lsp). */
     diagnostics?: DiagnosticReport;
+    /** What the user answered, when the call asked them (AskUserQuestion): a row for each in the chat. */
+    answers?: AnsweredQuestion[];
 }
 
 export interface ToolResult {

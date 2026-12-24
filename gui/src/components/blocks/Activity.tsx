@@ -35,7 +35,7 @@ import {
     X, Ban, Brain, GitCommitHorizontal, ArrowUpFromLine, GitPullRequestArrow, Laptop } from "lucide-solid";
 import type { AgentRun, Block, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
 import { duration, firstChangedLine, plural, sleepSeconds, stripAnsi } from "../../lib/format";
-import { commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel } from "../../lib/tool-words";
+import { commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, askedOf } from "../../lib/tool-words";
 import { commandCut, commandLabel, commandMeta, exitCode, firstLine, highlightShell, outputLines, passTally, taskOf, type ShellToken } from "../../lib/command-row";
 import { enterRow, lineTone, STAGGER_MS } from "../../lib/live-line";
 import { short, summarize } from "../../lib/run-summary";
@@ -54,7 +54,8 @@ import { Counts, DiffView } from "./DiffView";
 import { Markdown } from "./Markdown";
 import { PlanCard } from "./PlanCard";
 import { motionMs } from "../LiveLine";
-import { cardOf, EDIT_TOOLS, type Card } from "../../lib/cards";
+import { answersOf, cardOf, EDIT_TOOLS, type Card } from "../../lib/cards";
+import { Answers } from "./Answers";
 
 /** A task the agent suggested, as a card: loaded with the first one (its styles too). */
 const SuggestCard = lazy(() => import("./SuggestCard"));
@@ -149,9 +150,6 @@ function Inline(p: { text: string }) {
 // ---------------------------------------------------------------------------
 // A run of work in a turn: everything between two things the model said.
 
-/** A question the user answered: its images are what they attached, not what it looked at, and its answer is worth a look. */
-const answered = (t: ToolBlock) => t.name === "AskUserQuestion" && t.status === "ok" && Boolean(t.summary);
-
 /** One finished call, said as itself: what a command is for, the file an edit changed, else its verb and what it acted on. */
 function oneCall(t: ToolBlock): string {
     if (t.status === "denied" || t.status === "error" || t.agent) return summarize([t]);
@@ -198,39 +196,16 @@ export function WorkRun(p: { items: Item[]; /** The turn's live line says what's
     /** Its one step is an image read, and the image is all there is to see: the line opens the viewer, not a card. */
     const pictured = createMemo(() => {
         const only = done().length === 1 && tools().length === 1 && !p.items.some((it) => it.kind !== "activity") ? done()[0]! : undefined;
-        return only?.imageKeys?.length && !only.diff && only.status === "ok" && !answered(only) ? only : undefined;
-    });
-    /** Its one step is a question answered: what was answered and attached, after the question (the row opens to both in full). */
-    const answer = createMemo(() => {
-        const only = done().length === 1 ? done()[0]! : undefined;
-        return only && answered(only) ? only.summary : undefined;
+        return only?.imageKeys?.length && !only.diff && only.status === "ok" ? only : undefined;
     });
     return (
         <div class="tools run" data-open={(lined() && open() && !pictured()) || undefined}>
             <Show when={lined()}>
                 <div class="tools-line">
                     <button class={`tools-head run-h ${pictured() ? "pictured" : ""}`} data-find-skip aria-expanded={pictured() ? undefined : open()} onClick={(e) => (pictured() ? viewToolImages(folds.sessionId, pictured()!, 0, e.currentTarget) : folds.set(key(), !open()))}>
-                        <Show
-                            when={answer()}
-                            fallback={
-                                <span class="tools-summary truncate">
-                                    <Inline text={title()} />
-                                </span>
-                            }
-                        >
-                            {(a) => (
-                                // The answer whole, the question giving way to it; short of room for a few of its words, the
-                                // question steps aside (onto a line out of sight) and only the answer is cut: one "…" at most.
-                                <span class="run-qa">
-                                    <span class="run-q">
-                                        <span class="tools-summary truncate">
-                                            <Inline text={title()} />
-                                        </span>
-                                    </span>
-                                    <span class="run-a truncate">{a()}</span>
-                                </span>
-                            )}
-                        </Show>
+                        <span class="tools-summary truncate">
+                            <Inline text={title()} />
+                        </span>
                         <Stat added={stats().added} removed={stats().removed} />
                         <Show when={groupDiagnostics(done())}>{(r) => <DiagnosticsChip report={r()} />}</Show>
                         <Show when={failed()}>
@@ -308,6 +283,17 @@ type GroupProps = {
     hideLive?: boolean;
 };
 
+/** The images a call brought, or that came with an answer. */
+function Thumbs(p: { tool: ToolBlock }) {
+    return (
+        <Show when={p.tool.imageKeys?.length}>
+            <span class="tool-thumbs">
+                <For each={p.tool.imageKeys!.slice(0, 3)}>{(_, i) => <ToolImage tool={p.tool} index={i()} />}</For>
+            </span>
+        </Show>
+    );
+}
+
 export function ActivityGroup(p: GroupProps) {
     const folds = useContext(CardFoldsContext);
     // A suggested task's card, once the session has the suggestion: a call without one (a fork's copy, an older
@@ -328,7 +314,7 @@ export function ActivityGroup(p: GroupProps) {
                         fallback={<Show when={t().status !== "streaming" && t().status !== "queued"}><PlanCard tool={t()} sessionId={folds.sessionId} /></Show>}
                     >
                         <Show when={!(p.hideLive && isLive(t()))}>
-                            {p.card === "edit" ? <EditCard tool={t()} /> : <CommandCard tool={t()} />}
+                            {p.card === "edit" ? <EditCard tool={t()} /> : p.card === "answer" ? <Answers answers={answersOf(t()) ?? []} part={t().id}><Thumbs tool={t()} /></Answers> : <CommandCard tool={t()} />}
                         </Show>
                     </Show>
                 )}
@@ -691,7 +677,7 @@ function ToolRowContent(p: ToolRowProps) {
     const [open, setOpen] = createSignal(false);
     const folds = useContext(CardFoldsContext);
     /** What it brought is an image, and the image is all there is to see: its row opens the viewer, not itself. */
-    const pictured = () => Boolean(p.tool.imageKeys?.length) && !p.tool.diff && !p.also?.length && !answered(p.tool);
+    const pictured = () => Boolean(p.tool.imageKeys?.length) && !p.tool.diff && !p.also?.length;
     createEffect(() => { if (p.detailsOnly) setOpen(true); });
     // Shown by find: its whole title, where the match may be past the cut.
     const found = () => findReveal()?.part === p.tool.id;
@@ -722,8 +708,6 @@ function ToolRowContent(p: ToolRowProps) {
         if (t.name === "GitCommit" && label().arg && t.summary?.endsWith(` ${label().arg}`)) return t.summary.slice(0, -label().arg!.length - 1);
         return resultOf(t.summary);
     };
-    /** Pictures in the row's end, in place of Open: what it brought, or what was attached to an answer. */
-    const thumbs = () => pictured() || (answered(p.tool) && p.tool.imageKeys?.length);
     const toggle = (e: Event) => (pictured() ? viewToolImages(folds.sessionId, p.tool, 0, e.currentTarget as Element) : setOpen(!open()));
     return (
         <div ref={(el) => enterRow(el, motionMs(STAGGER_MS))} class={`tool st-${p.tool.status} ${found() ? "found" : ""}`} data-open={open() || undefined} data-state={STATE_OF[p.tool.status] ?? "running"} data-find={p.tool.id}>
@@ -762,7 +746,7 @@ function ToolRowContent(p: ToolRowProps) {
                     <Show when={p.also?.length}>
                         <span class="tool-times num" title={`${all().length} times in a row`} data-find-skip>×{all().length}</span>
                     </Show>
-                    <Show when={!thumbs() && toolFile(p.tool)}>
+                    <Show when={!pictured() && toolFile(p.tool)}>
                         {(f) => (
                             <span class="tcard-tools" data-find-skip>
                                 <OpenFileButton path={f().path} line={f().line} />
@@ -798,11 +782,8 @@ function ToolRowContent(p: ToolRowProps) {
                     </Show>
                 </div>
                 {/* What it brought, in place of its result's words (the file itself may be one the session can't open). */}
-                {/* An answer's images are what was attached to it: there too. */}
-                <Show when={thumbs()}>
-                    <span class="tool-thumbs">
-                        <For each={p.tool.imageKeys!.slice(0, 3)}>{(_, i) => <ToolImage tool={p.tool} index={i()} />}</For>
-                    </span>
+                <Show when={pictured()}>
+                    <Thumbs tool={p.tool} />
                 </Show>
             </div>
             <Show when={!open() && p.tool.status === "running" && p.tool.progress}>
@@ -1549,11 +1530,12 @@ function ToolDetailsContent(p: { tool: ToolBlock; openLink?: boolean }) {
                 </Match>
                 <Match when={t().name === "AskUserQuestion"}>
                     <Section label="Question">
-                        <div class="detail-q">{String(input().question ?? "")}</div>
+                        <div class="detail-q">{askedOf(input())}</div>
                     </Section>
-                    <Show when={t().summary}>
+                    {/* Claude Code's, from before its answers were kept: its own words for them. */}
+                    <Show when={t().summary ?? (t().status === "ok" && t().output)}>
                         <Section label="Answer">
-                            <div class="detail-q">{t().summary}</div>
+                            <div class="detail-q">{t().summary ?? t().output}</div>
                         </Section>
                     </Show>
                 </Match>

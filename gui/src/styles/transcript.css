@@ -338,13 +338,15 @@
     }
 }
 
-.answered-question {
+.answers {
+    display: grid;
+    gap: calc(8 * var(--sp));
     font-size: 0.929rem;
     color: var(--fg-2);
     overflow-wrap: anywhere;
 }
 
-.answered-question summary {
+.answers summary {
     display: flex;
     align-items: center;
     gap: calc(7 * var(--sp));
@@ -354,27 +356,27 @@
     white-space: nowrap;
 }
 
-.answered-question svg {
+.answers svg {
     flex: none;
 }
 
-.answered-question strong {
+.answers strong {
     color: var(--fg);
     font-weight: 500;
     overflow: hidden;
     text-overflow: ellipsis;
 }
 
-.answered-question[open] strong,
-.answered-question > div {
+.answers [open] strong,
+.answers details > div {
     white-space: pre-wrap;
 }
 
-.answered-question[open] svg:last-child {
+.answers [open] svg:last-child {
     transform: rotate(90deg);
 }
 
-.answered-question > div {
+.answers details > div {
     margin: calc(8 * var(--sp)) 0 0 calc(23 * var(--sp));
 }
 
@@ -692,39 +694,6 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
-}
-
-/* A question answered: the question, then its answer, the part to read, so a step brighter. The answer is placed first
-   (order, in a reversed row) so it keeps its room: the question takes what's left and is cut, and with less than a few
-   of its words' room it wraps onto the second line, out of sight, and the answer alone is cut. */
-.run-qa {
-    display: flex;
-    flex-direction: row-reverse;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    min-width: 0;
-    height: 1lh;
-    overflow: hidden;
-}
-
-.run-q {
-    display: flex;
-    flex: 1 1 calc(84 * var(--sp));
-    min-width: 0;
-}
-
-.run-q::after {
-    content: "·";
-    flex: none;
-    padding: 0 0.35em;
-    color: var(--fg-4);
-}
-
-.run-a {
-    order: -1;
-    flex: none;
-    max-width: 100%;
-    color: var(--fg);
 }
 
 /* A turn's steps: a row each. */

@@ -18,7 +18,7 @@ import type { AssistantMessage, ChatRequest, ImagePart, ModelInfo, Usage } from 
 import { ONE_OFF_TIMEOUT_MS, oneOffAnswer, oneOffPrompt, oneOffRefusal } from "./one-off";
 import { ProviderError } from "../providers/types";
 import type { ProviderDef } from "../providers/registry";
-import type { PlanLimits } from "../server/protocol";
+import type { AnsweredQuestion, PlanLimits } from "../server/protocol";
 import { cliNotice } from "./notice-data";
 import { codexReachedType, creditsNote, limitAccountLabel, limitNotice, limitStopOf, limitStopReport, mergeLimits, parseCodexRateLimits, resetSentence } from "./limits";
 import { STRICTNESS, type PermissionMode } from "../permissions/modes";
@@ -38,6 +38,7 @@ import { servedComputerTool } from "../tools/computer-tools";
 import { servedSessionTool } from "../tools/session-tools";
 import { servedSuggestTool } from "../tools/suggest-tools";
 import { servedWorktreeTool } from "../tools/worktree-tools";
+import { answeredDisplay, answeredQuestion } from "../tools/meta-tools";
 import { codexInput, codexSkills, pastedPrompt, skillFolder, type CodexSkill } from "./native-skills";
 import { accountEnv, defaultAccount } from "../providers/accounts";
 import { cliEnv } from "../providers/agent-env";
@@ -1828,6 +1829,16 @@ export class CodexTurn {
         this.pendingApprovals.delete(id);
     }
 
+    /** What the user answered: Codex has no call for its questions, so the chat's row is a notice. */
+    private showAnswer(a: AnsweredQuestion, sub?: SubAgent) {
+        const { summary } = answeredDisplay([a]);
+        const row: AgentEvent = { type: "notice", level: "info", message: `You answered: ${summary}`, data: { answered: a } };
+        if (sub) return this.subEmit(sub, row);
+        // The chat shows the notice, not this: it's for the session's history, which another model may go on from.
+        this.output().texts.push(`[Codex asked "${a.question}", and the user answered: ${summary}]`);
+        this.sink.emit(row);
+    }
+
     /** An async question is already acknowledged by Codex. Its answer is new user input, not an RPC response. */
     protected askAsync(item: any, _turn?: string): boolean {
         const { sink, signal } = this.t;
@@ -1852,9 +1863,7 @@ export class CodexTurn {
                 const answer = redact(picked.join("\n"));
                 // Other questions may be open, or skipped: it says which one it's for.
                 answers.push(`Answer to "${q.question}": ${answer}`);
-                // The chat shows the notice, not this: it's for the session's history, which another model may go on from.
-                this.output().texts.push(`[Codex asked "${q.question}", and the user answered: ${answer}]`);
-                sink.emit({ type: "notice", level: "info", message: `You chose ${answer}`, data: { answeredQuestion: redact(q.question), text: answer } });
+                this.showAnswer(answeredQuestion(q.question, picked));
             }
             if (!answers.length) return;
             // A $name in it is quoted, from the question or its options: in code, it isn't read as a skill to run.
@@ -2289,6 +2298,7 @@ export class CodexTurn {
                 const qs: any[] = Array.isArray(p.questions) ? p.questions : [];
                 const answers = await this.cliSession.askQuestions(
                     qs.map((q) => ({ question: String(q?.question ?? ""), header: typeof q?.header === "string" ? q.header : undefined, options: (Array.isArray(q?.options) ? q.options : []).map((o: any) => ({ label: String(o?.label ?? ""), description: typeof o?.description === "string" ? o.description : undefined })), attach: true })),
+                    (all) => all.forEach((a) => this.showAnswer(a, from?.sub)),
                 );
                 return { answers: Object.fromEntries(qs.map((q, i) => [String(q?.id ?? i), { answers: answers?.[i] ?? [] }])) };
             }

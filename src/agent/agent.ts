@@ -43,6 +43,7 @@ import { formatWakes, wakeDisplay, type Wake } from "./wakes";
 import { ComputerSession } from "../computer/session";
 import { isComputerTool, isReadOnly, isShellTool } from "../tools/types";
 import { coerceInput, validateInput, EXPLORE_TOOLS, toSchema } from "../tools/index";
+import { answeredQuestion } from "../tools/meta-tools";
 import { isReadOnlyCommand, notReadOnly } from "../permissions/bash-safety";
 import { mcpToolMatches, workingBashRules } from "../permissions/rules";
 import { toolNameFor } from "../mcp/manager";
@@ -123,7 +124,7 @@ import {
 import { isTrusted, trustedByUser } from "../config/trust";
 import { deniedWithin } from "../permissions/rules";
 import { canonical, expandPath, isInside } from "../util/files";
-import type { NoticeData, OthersIn, PlanLimits, StoppedTask } from "../server/protocol";
+import type { AnsweredQuestion, NoticeData, OthersIn, PlanLimits, StoppedTask } from "../server/protocol";
 import type { NativeGoal } from "./goal";
 import { cavvyCompactAt, outputReserve } from "../backends/compact-at";
 import { endLeftRunning, leftNotice } from "../util/session-processes";
@@ -2539,10 +2540,11 @@ export class Agent {
                 if (!a.allow && a.stop && !req.agentLabel && !req.signal?.aborted && !own.aborted) declined = true;
                 return a;
             },
-            askQuestions: async (qs) => {
+            askQuestions: async (qs, shown) => {
                 const ask = this.o.host.ui.askQuestion;
                 if (!ask) return undefined;
                 const out: string[][] = [];
+                const answered: AnsweredQuestion[] = [];
                 const ui = this.o.host.ui;
                 for (const q of qs) {
                     // The CLI's answer is text: what's attached goes in it, framed in or where it's saved.
@@ -2550,12 +2552,15 @@ export class Agent {
                         const r = await ui.askQuestionAttaching(q.question, q.options, Boolean(q.multiSelect), "paths");
                         if (!r || (!r.answers.length && !r.attached.length)) return undefined;
                         out.push([...r.answers.map(redact), ...attachedAsText(r.attached)]);
+                        answered.push(answeredQuestion(q.question, r.answers, r.attached));
                         continue;
                     }
                     const a = await ask(q.question, q.options, Boolean(q.multiSelect));
                     if (!a) return undefined;
                     out.push(a.map(redact));
+                    answered.push(answeredQuestion(q.question, a));
                 }
+                shown?.(answered);
                 return out;
             },
             approvePlan: async (plan) => {

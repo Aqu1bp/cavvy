@@ -35,7 +35,7 @@ import type { AssistantMessage, ChatRequest, ImagePart, ModelInfo, PdfPart, Usag
 import { ONE_OFF_TIMEOUT_MS, oneOffAnswer, oneOffPrompt, oneOffRefusal } from "./one-off";
 import { ProviderError } from "../providers/types";
 import type { ProviderDef } from "../providers/registry";
-import type { PlanLimits } from "../server/protocol";
+import type { AnsweredQuestion, PlanLimits } from "../server/protocol";
 import { cliNotice } from "./notice-data";
 import { creditsNote, limitAccountLabel, limitNews, limitNotice, limitStopOf, limitStopReport, mergeLimits, nearLimitWords, parseClaudeRateLimit, parseClaudeUsage, resetPhrase, resetSentence } from "./limits";
 import { accountEnv, defaultAccount } from "../providers/accounts";
@@ -69,6 +69,7 @@ import { servedSimulatorTool } from "../tools/simulator-tools";
 import { servedComputerTool } from "../tools/computer-tools";
 import { servedSessionTool } from "../tools/session-tools";
 import { servedSuggestTool, suggestNote } from "../tools/suggest-tools";
+import { answeredDisplay } from "../tools/meta-tools";
 import { SESSION_VAR } from "../util/session-processes";
 
 /** checkAgentCli, imported when it's asked for (index.ts imports this file). */
@@ -561,6 +562,8 @@ export interface PendingTool {
     input: Record<string, unknown>;
     title: string;
     started: number;
+    /** What the user answered, when it asked them. */
+    answered?: AnsweredQuestion[];
 }
 
 /** One `claude -p` run: a prompt, plus any messages queued while it worked. */
@@ -2038,6 +2041,7 @@ class ClaudeTurn {
 
     private endTool(id: string, p: PendingTool, content: string, isError: boolean, display?: ToolDisplay, images?: ImagePart[]) {
         this.tools.delete(id);
+        if (p.answered && !isError) display = answeredDisplay(p.answered);
         if (!this.listedEarly.delete(id)) this.actions.push(p.title);
         this.sink.emit({ type: "tool_end", call: { type: "tool_call", id, name: p.name, input: p.input }, result: { content, isError, display, ...(images?.length ? { images } : {}) }, durationMs: Date.now() - p.started });
     }
@@ -2181,7 +2185,10 @@ class ClaudeTurn {
                 multiSelect: Boolean(q?.multiSelect),
                 attach: true,
             }));
-            const answers = await this.cliSession.askQuestions(questions);
+            const answers = await this.cliSession.askQuestions(questions, (answered) => {
+                const call = this.tools.get(req.tool_use_id);
+                if (call) call.answered = answered;
+            });
             if (!answers) return { behavior: "deny", message: "The user dismissed the question without answering.", interrupt: true };
             return { behavior: "allow", updatedInput: { ...raw, answers: Object.fromEntries(questions.map((q, i) => [q.question, (answers[i] ?? []).join(", ")])) } };
         }
