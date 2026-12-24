@@ -37,7 +37,6 @@ import { PromptRefused, SessionUnavailable, spawnFingerprint, type LiveCliSessio
 import type { AgentCliAdapter, CliConnection, CliEvent, CliEventSink, LiveSettings, SpawnConfig, SpawnSpec } from "./live/types";
 import type { BackgroundTaskInfo } from "./live/info";
 import { liveDebug, liveDebugOn } from "./live/debug";
-import { ControlTimeout } from "./live/requests";
 import type { BackendPermission, BackendResult, BackendTurn, BackgroundStop, SessionHost, SteerMessage, TurnSink } from "./types";
 import { settledTurn } from "./types";
 import type { AgentCliStatus } from "./index";
@@ -1351,11 +1350,10 @@ export class CodexLiveConnection extends CodexTurn {
             const notes = this.notes.splice(0);
             const text = `<system-reminder>\n${notes.map((n) => n.text).join("\n\n")}\n</system-reminder>`;
             try {
-                await this.rpc.request("turn/steer", { threadId: this.threadId, expectedTurnId: turn, input: this.input(text, []) });
+                // No deadline: unanswered, Codex may have it, so it isn't sent again; refused, however late, it is.
+                await this.rpc.request("turn/steer", { threadId: this.threadId, expectedTurnId: turn, input: this.input(text, []) }, undefined, 0);
                 liveDebug("codex", "notes steered into the running turn", { thread: this.threadId, turn, notes: notes.length });
-            } catch (e) {
-                // Unanswered, Codex may have it: never sent twice.
-                if (e instanceof ControlTimeout) return;
+            } catch {
                 this.keepNotes(notes);
                 this.flushNotesSoon();
             }

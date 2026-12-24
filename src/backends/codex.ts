@@ -125,14 +125,14 @@ export class Rpc {
         }
     }
 
-    request<T = any>(method: string, params: unknown, signal?: AbortSignal): Promise<T> {
+    request<T = any>(method: string, params: unknown, signal?: AbortSignal, timeoutMs?: number): Promise<T> {
         if (signal?.aborted) return Promise.reject(new CodexNotSent(`Stopped before ${method} could be sent.`));
         if (this.closedWith || this.proc.hasExited) return Promise.reject(new CodexNotSent(this.closedWith?.message ?? `Codex stopped before ${method} could be sent.`));
         const id = ++this.seq;
         // No deadline where the answer (or the turn's own events) says which turn started: Esc needs it to stop that
         // turn, however late it comes.
         const starts = method === "turn/start" || method === "thread/compact/start";
-        const result = this.pending.wait(id, `Codex ${method}`, starts ? 0 : undefined, signal);
+        const result = this.pending.wait(id, `Codex ${method}`, starts ? 0 : timeoutMs, signal);
         if (method === "turn/start") {
             const { clientUserMessageId: client, threadId } = params as { clientUserMessageId?: string; threadId?: string };
             if (client && threadId) {

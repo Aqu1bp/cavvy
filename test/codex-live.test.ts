@@ -264,6 +264,21 @@ describe("one app-server per session", () => {
         }
     });
 
+    test("a finished command's report Codex refuses late still reaches it, once", async () => {
+        process.env.FAKE_CODEX_SCENARIOS = "bg,hang,cmd";
+        process.env.FAKE_BG_MS = "400";
+        process.env.FAKE_HANG_MS = "600";
+        process.env.FAKE_STEER_MS = "900";
+        process.env.FAKE_STEER_FAIL = "1";
+        const a = await makeAgent();
+        expect(await a.run("start it")).toBe("done");
+        requestTiming.controlMs = 250;
+        expect(await a.run("something else")).toBe("done");
+        expect(calls("turn/steer")).toHaveLength(1);
+        expect(await a.adopt(await a.nextWake())).toBe("done");
+        expect(turnTexts().filter((t) => t.includes("has finished with exit code 0"))).toHaveLength(1);
+    });
+
     test("a thread that can't be opened for now doesn't keep the turn's prompt in memory", async () => {
         const a = await makeAgent();
         expect(await a.run("one")).toBe("done");
