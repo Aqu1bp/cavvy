@@ -1,6 +1,8 @@
 // A sign-in card's page opens by itself on the phone Sign in was pressed on: for that press, once.
 
 import { createEffect, createRoot, onCleanup } from "solid-js";
+import type { SessionState } from "@shared/protocol";
+import { signInCardFor } from "../../../gui/src/lib/card-keys";
 import { handleFor } from "../../../gui/src/state/app";
 import { openExternal } from "./platform";
 import { cardPage } from "./sign-in-page";
@@ -8,8 +10,6 @@ import { cardPage } from "./sign-in-page";
 /** What the command prints comes in pieces: the link may still grow. */
 const WHOLE_MS = 300;
 const GIVE_UP_MS = 10 * 60_000;
-/** From when the machine heard: it may look first whether that's signed in by now, and then no card comes. */
-const NO_CARD_MS = 20_000;
 
 /** The one press followed: a later one takes its place. */
 interface Press { session: string; card?: string; page?: string; end(): void }
@@ -27,12 +27,13 @@ export const dropCard = (session: string, card: string) => { if (now?.session ==
 export const dropPage = (url: string) => { if (now?.page === url) drop(now); };
 
 /**
- * `card`: the one it was pressed on. Left out for a sign-in put off before, whose card is only coming.
- * `heard`: whether the machine took the press.
+ * `of.card`: the one it was pressed on. `of.watch`: a sign-in put off before, whose card is only coming; not if it
+ * turns out signed in by now, and then it's no longer listed. Gives what to call when the machine didn't take the press.
  */
-export function openPageOf(session: string, card?: string, cards = () => handleFor(session)?.view.state.interactions): { heard(taken: boolean): void } {
+export function openPageOf(session: string, of: { card: string } | { watch: string }, state: () => Pick<SessionState, "interactions" | "watches"> | undefined = () => handleFor(session)?.view.state): () => void {
     drop(now);
-    const press: Press = { session, card, end: () => {} };
+    const watch = "watch" in of ? of.watch : undefined;
+    const press: Press = { session, card: "card" in of ? of.card : undefined, end: () => {} };
     now = press;
     const done = () => drop(press);
     createRoot((end) => {
@@ -41,11 +42,11 @@ export function openPageOf(session: string, card?: string, cards = () => handleF
         let ran = false;
         createEffect(() => {
             press.page = undefined;
-            const all = cards();
-            if (!all) return;
-            const it = all.find((x) => x.kind === "signin" && (!press.card || x.id === press.card));
+            const s = state();
+            if (!s) return;
+            const it = s.interactions.find((x) => x.kind === "signin" && (press.card ? x.id === press.card : signInCardFor(watch!, x)));
             // Not come yet, or answered.
-            if (it?.kind !== "signin") return void (press.card && queueMicrotask(done));
+            if (it?.kind !== "signin") return void ((press.card || !s.watches?.some((w) => w.id === watch)) && queueMicrotask(done));
             press.card = it.id;
             ran ||= Boolean(it.busy);
             const page = cardPage(it, ran);
@@ -56,5 +57,5 @@ export function openPageOf(session: string, card?: string, cards = () => handleF
             onCleanup(() => clearTimeout(t));
         });
     });
-    return { heard: (taken) => (taken ? void setTimeout(() => press.card || done(), NO_CARD_MS) : done()) };
+    return done;
 }

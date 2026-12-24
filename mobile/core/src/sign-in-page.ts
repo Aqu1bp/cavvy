@@ -26,6 +26,8 @@ export function cardPage(it: Pick<SignInInteraction, "step" | "busy" | "ended" |
     if (it.busy) return undefined;
     // Still as it was when Try again was pressed.
     if (it.ended) return ran ? null : undefined;
+    // Picked, and it has no page to wait for.
+    if (it.step === "token" || it.step === "command") return null;
     if (it.step === "paste" || (it.step === "browser" && it.open)) return it.url;
     return ran ? null : undefined;
 }

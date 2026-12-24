@@ -183,16 +183,16 @@ act({
         const send = () => respond(p.id, p.it, { kind: "signin", ...a });
         if (a.action !== "start" && a.action !== "retry" && a.action !== "pick") return (dropCard(p.id, p.it), send());
         signInPressed.at = Date.now();
-        const press = openPageOf(p.id, p.it);
-        return send().then((taken) => (press.heard(taken), taken));
+        const drop = openPageOf(p.id, { card: p.it });
+        return send().then((taken) => (taken || drop(), taken));
     },
     async signInTerminal(p) {
         if (await signInAt(p.id, p.it)) return respond(p.id, p.it, { kind: "signin", action: "ran" });
     },
     askSignIn(p) {
         signInPressed.at = Date.now();
-        const press = openPageOf(p.id);
-        return rpc.call("session.signIn", { id: p.id, watchId: p.watch }).then((r) => (press.heard(true), r), (e) => { press.heard(false); throw e; });
+        const drop = openPageOf(p.id, { watch: p.watch });
+        return rpc.call("session.signIn", { id: p.id, watchId: p.watch }).catch((e) => { drop(); throw e; });
     },
     stopWatch: (p) => rpc.call("session.stopWatch", { id: p.id, watchId: p.watch }),
     resumeAfterLimit: (p) => rpc.call("session.resumeAfterLimit", { id: p.id }),
