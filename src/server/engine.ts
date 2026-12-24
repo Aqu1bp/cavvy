@@ -3885,6 +3885,11 @@ export class Engine {
         this.broadcast({ type: "served", served: { provider, accountId, model, served } });
     }
 
+    /** A session's CLI said where it compacts, and it's news (compact-at.ts has it): the others on that model show it too. */
+    compactAtReported() {
+        for (const rt of this.runtimes.values()) rt.refreshCompactAt();
+    }
+
     private saveLimits() {
         try {
             savePlanLimits([...this.limits.values()], [...this.served.values()]);

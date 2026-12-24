@@ -431,7 +431,7 @@ export interface TurnPrompt {
     /** Each image's width and height as shown (0, 0 when unknown): its place is kept while it's fetched. */
     imageSizes?: [number, number][];
     files?: FileChip[];
-    /** Started by a slash command (/init, /review, custom commands). */
+    /** Started by a slash command (/init, /review, custom commands, one its agent CLI runs itself). */
     command?: boolean;
     /** Started by a schedule, not the user: what it is ("Scheduled (every 10m)"). */
     scheduled?: string;
@@ -1043,8 +1043,8 @@ export interface SessionState {
     contextTokens: number;
     /**
      * Context, in tokens, at which this session compacts on its own: an agent CLI's auto-compact setting for
-     * this model and account (Claude Code's /autocompact window, Codex's model_auto_compact_token_limit), or
-     * Cavvy's own threshold. Absent when compaction is off here, or the CLI decides.
+     * this model and account (Claude Code's /autocompact window, Codex's model_auto_compact_token_limit), where Claude
+     * Code says it compacts by itself, or Cavvy's own threshold. Absent when compaction is off here, or the CLI decides.
      */
     compactAt?: number;
     cost: number;
