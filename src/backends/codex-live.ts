@@ -175,7 +175,8 @@ interface Terminal {
 interface Note {
     text: string;
     label: string;
-    wake: boolean;
+    /** "always": whatever codex.wakeOnBackgroundCommand says (it isn't about a command). */
+    wake: boolean | "always";
 }
 
 /**
@@ -514,9 +515,9 @@ export class CodexLiveConnection extends CodexTurn {
                 () => {},
             );
         for (const [thread, sub] of this.subs) {
-            if (!sub.turnId || this.subRoots.get(thread) !== ref) continue;
-            sub.stopping = sub.turnId;
-            void this.sendInterrupt(thread, sub.turnId);
+            if (this.subRoots.get(thread) !== ref) continue;
+            this.subStopped(thread, sub);
+            if (sub.turnId) void this.sendInterrupt(thread, sub.turnId);
         }
         // What the turn is running is named first (nameCommands): once it's stopped, Codex leaves the command going.
         await this.nameCommands();
@@ -564,7 +565,7 @@ export class CodexLiveConnection extends CodexTurn {
         const turnId = this.subs.get(id)?.turnId;
         if (sub && turnId) {
             sub.stopping = true;
-            this.subs.get(id)!.stopping = turnId;
+            this.subStopped(id, this.subs.get(id)!);
             await this.rpc.request("turn/interrupt", { threadId: id, turnId });
             return;
         }
@@ -752,6 +753,9 @@ export class CodexLiveConnection extends CodexTurn {
         this.turnId = undefined;
         this.restartFor = undefined;
         this.compacting = false;
+        // Sub-agents stopped for the mode that no restarted turn spoke of: this run's ended with it; those working since earlier turns go on.
+        if (run.aborted || run.failure) for (const [thread, sub] of this.subsStopped) if (run.turns.has(this.subRoots.get(thread) ?? "")) this.subStopped(thread, sub);
+        if (this.subsStopped.size) this.sayStoppedSubs();
         this.flushNotesSoon();
     }
 
@@ -1402,9 +1406,8 @@ export class CodexLiveConnection extends CodexTurn {
         }
         if (this.liveRun || this.starting || this.hostStarting) return;
         const wakeOn = this.adapter.t?.wakeOnBackgroundCommand !== false;
-        const wake = wakeOn && this.notes.some((n) => n.wake);
-        const goalGoesOn = this.goalPausedForMode;
-        if (!wake && !goalGoesOn) {
+        const wakes = () => this.notes.some((n) => n.wake === "always" || (n.wake && wakeOn));
+        if (!wakes() && !this.goalPausedForMode) {
             if (this.notes.length) liveDebug("codex", "notes wait for the next prompt", { thread: this.threadId, notes: this.notes.length, wakeOn });
             return;
         }
@@ -1412,12 +1415,15 @@ export class CodexLiveConnection extends CodexTurn {
         await this.reloadSubs().finally(() => (this.hostStarting = false));
         // A prompt, or a turn of Codex's own, came first: the notes go with that one.
         if (this.mainTurn || this.liveRun || this.starting || this.closing) return this.flushNotesSoon();
+        // As it is now: the session may have left Codex meanwhile (leaveGoal).
+        const goalGoesOn = this.goalPausedForMode;
+        if (!wakes() && !goalGoesOn) return;
         await this.hostTurn(goalGoesOn);
     }
 
     /** Into the turn running now, or in one started for it: a sub-agent stopped while nothing else runs goes on by itself. */
     protected override tellSubs(note: string) {
-        this.addNote({ text: note.replace(/<\/?system-reminder>\n?/g, "").trim(), label: "Codex goes on with its sub-agent under the new mode", wake: true });
+        this.addNote({ text: note.replace(/<\/?system-reminder>\n?/g, "").trim(), label: "Codex goes on with its sub-agent under the new mode", wake: "always" });
     }
 
     protected override forgetSub(thread: string) {

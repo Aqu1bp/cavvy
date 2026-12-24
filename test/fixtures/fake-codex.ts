@@ -521,8 +521,11 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
         const item = { type: "subAgentActivity", id: `act-${turnId}`, kind: helper.started ? "interacted" : "started", agentThreadId: child, agentPath: "/root/helper", model: "gpt-test", reasoningEffort: "medium" };
         helper.started = true;
         const under = (helper.loaded ??= { approvalPolicy: policy.approvalPolicy, sandbox: policy.sandboxPolicy?.type });
-        notify("item/started", { threadId, turnId, item });
-        notify("item/completed", { threadId, turnId, item });
+        // FAKE_HELPER_EARLY=1: its turn starts (and works) before the main thread says it messaged it.
+        const early = process.env.FAKE_HELPER_EARLY === "1";
+        const named = () => (notify("item/started", { threadId, turnId, item }), notify("item/completed", { threadId, turnId, item }));
+        if (!early) named();
+        else setTimeout(named, 200);
         log({ helper: { turn: childTurn, ...under } });
         const over = new Promise<void>((resolve) => {
             const stop = (status: string) => {
