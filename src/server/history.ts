@@ -751,8 +751,9 @@ let actionsNote: RegExp | undefined;
 
 /**
  * Text without the note Claude Code or Codex leave after their reply in history,
- * "[Claude Code used: Bash(…), Edit(…)]" (Agent.recordBackendTurn). It's there so
- * other models know what was done; the transcript shows the steps themselves.
+ * "[Claude Code used: Bash(…), Edit(…)]", or what the user answered its question
+ * (Agent.recordBackendTurn). It's there so other models know; the transcript shows
+ * the steps themselves.
  */
 export function withoutActionsNote(text: string): string {
     return text.replace(actionsNoteRe(), "").trim();
@@ -764,7 +765,7 @@ function actionsNoteRe(): RegExp {
         const names = allProviders()
             .filter((p) => p.kind === "agent" && !p.instanceOf)
             .map((p) => `${p.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?: · [^\\]\\n]+?)?`);
-        actionsNote = new RegExp(`(^|\\n\\n)\\[(?:${names.join("|")}) used: ([\\s\\S]*?)\\](?=\\n\\n|$)`, "g");
+        actionsNote = new RegExp(`(^|\\n\\n)\\[(?:${names.join("|")}) (used:|asked) ([\\s\\S]*?)\\](?=\\n\\n|$)`, "g");
     }
     actionsNote.lastIndex = 0;
     return actionsNote;
@@ -772,7 +773,7 @@ function actionsNoteRe(): RegExp {
 
 /** What the note lists ("Bash(npm test), Edit(src/x.ts)"), for turns whose steps weren't seen (imported ones). */
 export function actionsInNote(text: string): string[] {
-    return [...text.matchAll(actionsNoteRe())].map((m) => m[2]!.trim()).filter(Boolean);
+    return [...text.matchAll(actionsNoteRe())].flatMap((m) => (m[2] === "used:" && m[3]!.trim()) || []);
 }
 
 /**

@@ -43,7 +43,7 @@ import { formatWakes, wakeDisplay, type Wake } from "./wakes";
 import { ComputerSession } from "../computer/session";
 import { isComputerTool, isReadOnly, isShellTool } from "../tools/types";
 import { coerceInput, validateInput, EXPLORE_TOOLS, toSchema } from "../tools/index";
-import { answeredQuestion } from "../tools/meta-tools";
+import { answeredDisplay, answeredQuestion } from "../tools/meta-tools";
 import { isReadOnlyCommand, notReadOnly } from "../permissions/bash-safety";
 import { mcpToolMatches, workingBashRules } from "../permissions/rules";
 import { toolNameFor } from "../mcp/manager";
@@ -2561,6 +2561,8 @@ export class Agent {
                     answered.push(answeredQuestion(q.question, a));
                 }
                 shown?.(answered);
+                // Its own questions, not an MCP server's form.
+                this.answered.push(...answered.filter((_, i) => qs[i]!.attach));
                 return out;
             },
             approvePlan: async (plan) => {
@@ -2585,7 +2587,11 @@ export class Agent {
         };
         const ask = this.o.host.ui.askWhileWorking;
         const sink: TurnSink = {
-            askWhileWorking: ask && ((q, work) => ask(q.question, q.options, work)),
+            askWhileWorking: ask && (async (q, work) => {
+                const picked = await ask(q.question, q.options, work);
+                if (picked?.length) this.answered.push(answeredQuestion(q.question, picked));
+                return picked;
+            }),
             emit: (e) => this.emitFromBackend(e),
             onQueued: (listener) => {
                 this.queueListeners.add(listener);
@@ -2901,6 +2907,9 @@ export class Agent {
         }
         const content: AssistantMessage["content"] = [];
         if (r.text.trim()) content.push({ type: "text", text: r.text });
+        // Beside its words, not in them: hooks are given those as what it said.
+        const answers = this.answered.splice(0).map((a) => `[${name} asked "${a.question}", and the user answered: ${answeredDisplay([a]).summary}]`);
+        if (answers.length) content.push({ type: "text", text: answers.join("\n") });
         if (r.actions.length) content.push({ type: "text", text: backendActionsNote(name, r.actions) });
         if (!content.length) return;
         this.session.push({ role: "assistant", content, provider, model: this.model.id, stopReason: r.reason === "done" ? "end_turn" : "other" });
@@ -2909,6 +2918,9 @@ export class Agent {
         // Redacted as the stored turn is: it goes to another model.
         this.backendReport = redact([answer, r.actions.length ? backendActionsNote(name, r.actions, REPORT_ACTIONS_CHARS) : ""].filter(Boolean).join("\n\n"));
     }
+
+    /** What the user answered a backend's questions, until its turn is recorded: other models are told. */
+    private answered: AnsweredQuestion[] = [];
 
     /** The last backend turn as its report, when this agent is a sub-agent on a backend. */
     private backendReport?: string;

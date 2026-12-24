@@ -1,6 +1,7 @@
 // What the user answered an agent's question is a row of its own in the chat, whoever asked: Claude Code, Codex when it
 // waits, an API model. (Codex asking while it works: codex-questions.test.ts; Grok, Antigravity: their own files.)
 import { expect, test } from "bun:test";
+import type { Message } from "../src/providers/types";
 import type { ToolBlock } from "../src/server/protocol";
 import { isolate } from "./helpers/isolate";
 import { mode, switchKit, until } from "./helpers/switch-app";
@@ -12,10 +13,18 @@ const { toolLabel } = await import("../gui/src/lib/tool-words");
 const { leadingNotices } = await import("../gui/src/lib/notices");
 const { workSegments } = await import("../gui/src/lib/live-line");
 const { quoteMentions } = await import("../src/agent/skills");
+const { actionsInNote, withoutActionsNote } = await import("../src/server/history");
 const { foldWork } = await import("../src/server/runtime");
 
 const BLUE = [{ question: "Which color?", answer: "Blue" }];
 const tool = (t: Partial<ToolBlock>): ToolBlock => ({ t: "tool", id: "q1", name: "AskUserQuestion", title: "AskUserQuestion", status: "ok", ...t });
+
+/** Another model picking the session up is told the answer, beside what the agent said and not in it: a Stop hook is given its words alone. */
+function told(h: { rt: { session: { messages: Message[] } } }, name: string) {
+    const parts = h.rt.session.messages.at(-1)!.content.map((p) => (p.type === "text" ? p.text : ""));
+    expect(parts).toContain(`[${name} asked "Which color?", and the user answered: Blue]`);
+    expect(parts[0]).not.toContain("the user answered");
+}
 
 for (const live of [true, false]) {
     test(`Claude Code (${mode(live)}): its question's row says what was asked and answered, after reopening too`, async () => {
@@ -30,8 +39,10 @@ for (const live of [true, false]) {
                 expect(findParts(h.turns()[0]!)).toContainEqual({ part: row.id, text: "You chose Blue\nWhich color?" });
             };
             check();
+            told(h, "Claude Code");
             await h.reopen();
             check();
+            expect(h.turns()[0]!.blocks.some((b) => b.t === "text" && b.text.includes("the user answered"))).toBe(false);
         }, { env: { FAKE_SCENARIO: "ask" } });
     }, 20000);
 
@@ -43,10 +54,7 @@ for (const live of [true, false]) {
             await until(() => h.ended(0));
             const answered = () => h.turns()[0]!.blocks.flatMap((b) => (b.t === "notice" && b.answered ? [b.answered] : []));
             expect(answered()).toEqual(BLUE);
-            // Beside what Codex said, not in it: a Stop hook is given its words alone.
-            const [words, did] = h.rt.session.messages.at(-1)!.content.map((p) => (p.type === "text" ? p.text : ""));
-            expect(did).toContain('a question the user answered "Blue": Which color?');
-            expect(words).not.toContain("Which color?");
+            told(h, "Codex");
             await h.reopen();
             expect(answered()).toEqual(BLUE);
         }, { env: { FAKE_CODEX_SCENARIO: "ask" } });
@@ -86,6 +94,14 @@ test("what an older session kept: its answer from the summary, none where it was
 test("attachments are named; alone, they're what was answered", () => {
     expect(answerReads({ question: "Which?", answer: "SAML", attached: "notes.md" })).toBe("You chose SAML · notes.md\nWhich?");
     expect(answerReads({ question: "Which?", answer: "", attached: "notes.md and an image" })).toBe("You attached notes.md and an image\nWhich?");
+});
+
+test("a terminal session opened in the app doesn't read the answer's line in the history as the agent's words", () => {
+    const line = '[Codex asked "Which [one]?", and the user answered: a list[0]\nand more]\n[Codex asked "And?", and the user answered: No]';
+    expect(withoutActionsNote(line)).toBe("");
+    expect(withoutActionsNote(`Done.\n\n${line}\n\n[Codex used: Bash(ls)]`)).toBe("Done.");
+    expect(actionsInNote(`${line}\n\n[Codex used: Bash(ls)]`)).toEqual(["Bash(ls)"]);
+    expect(withoutActionsNote("Codex asked nothing.")).toBe("Codex asked nothing.");
 });
 
 test("folded, an older answer to a long question is still a row", () => {

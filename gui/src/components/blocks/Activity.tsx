@@ -1532,8 +1532,8 @@ function ToolDetailsContent(p: { tool: ToolBlock; openLink?: boolean }) {
                     <Section label="Question">
                         <div class="detail-q">{askedOf(input())}</div>
                     </Section>
-                    {/* Claude Code's (its input has no one question), from before its answers were kept: its own words for them. */}
-                    <Show when={t().summary ?? (t().status === "ok" && !input().question && t().output)}>
+                    {/* Claude Code's (its input has questions, no one question), from before its answers were kept: its own words for them. */}
+                    <Show when={t().summary ?? (t().status === "ok" && input().questions && !input().question && t().output)}>
                         <Section label="Answer">
                             <div class="detail-q">{t().summary ?? t().output}</div>
                         </Section>

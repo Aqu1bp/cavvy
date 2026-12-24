@@ -1832,12 +1832,9 @@ export class CodexTurn {
 
     /** What the user answered: Codex has no call for its questions, so the chat's row is a notice. */
     private showAnswer(a: AnsweredQuestion, sub?: SubAgent) {
-        const { summary } = answeredDisplay([a]);
-        const row: AgentEvent = { type: "notice", level: "info", message: `You answered: ${summary}`, data: { answered: a } };
-        if (sub) return this.subEmit(sub, row);
-        // For the session's history, which another model may go on from. Not in what Codex said: hooks are given that.
-        this.output().actions.push(`a question the user answered "${summary}": ${a.question}`);
-        this.sink.emit(row);
+        const row: AgentEvent = { type: "notice", level: "info", message: `You answered: ${answeredDisplay([a]).summary}`, data: { answered: a } };
+        if (sub) this.subEmit(sub, row);
+        else this.sink.emit(row);
     }
 
     /** An async question is already acknowledged by Codex. Its answer is new user input, not an RPC response. */
