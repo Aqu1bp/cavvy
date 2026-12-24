@@ -189,6 +189,32 @@ describe("one from an earlier turn", () => {
     });
 });
 
+test("a stricter mode just as an earlier turn's is set going, not named yet: stopped before it runs anything", async () => {
+    const a = await makeAgent("bypassPermissions");
+    expect(await a.run("have a helper do it")).toBe("done");
+    process.env.FAKE_HELPER_EARLY = "1";
+    const done = a.run("have the same helper do more");
+    await working(2);
+    a.setMode("default");
+    delete process.env.FAKE_HELPER_EARLY;
+    fakeEnv.write();
+    expect(await done).toBe("done");
+    expect(logged("helperRan").map((r) => [r.turn, r.asked])).toEqual([["turn-helper-1", false], ["turn-helper-3", true]]);
+});
+
+test("the main turn fails as it restarts for the mode: its sub-agent isn't gone on with by itself", async () => {
+    process.env.FAKE_HELPER = "works";
+    process.env.FAKE_FAIL_TURN_START_AT = "2";
+    const a = await makeAgent("bypassPermissions");
+    const done = a.run("have a helper do it");
+    await working();
+    await Bun.sleep(30);
+    a.setMode("default");
+    expect(await done).toBe("error");
+    await Bun.sleep(400);
+    expect(a.wakes).toEqual([]);
+});
+
 describe("a Codex that keeps its threads loaded", () => {
     test("set going before the main thread names it: stopped before it runs anything", async () => {
         process.env.FAKE_NO_ARCHIVE = "1";
@@ -200,6 +226,22 @@ describe("a Codex that keeps its threads loaded", () => {
         expect(await a.run("have the same helper do more")).toBe("done");
         expect(logged("helper")).toHaveLength(2);
         expect(logged("helperRan")).toHaveLength(1);
+    });
+
+    test("Esc right after it was stopped: Codex isn't told to go on with it, nor woken", async () => {
+        process.env.FAKE_NO_ARCHIVE = "1";
+        const a = await makeAgent("bypassPermissions");
+        expect(await a.run("have a helper do it")).toBe("done");
+        a.setMode("default");
+        const stop = new AbortController();
+        const done = a.run("have the same helper do more", stop.signal);
+        await until(() => calls("turn/interrupt").length === 1, "the helper's stop");
+        stop.abort();
+        expect(await done).toBe("aborted");
+        await Bun.sleep(400);
+        expect(a.wakes).toEqual([]);
+        expect(texts("turn/steer")).toEqual([]);
+        expect(calls("turn/start")).toHaveLength(2);
     });
 
     test("an app-server per run: a main thread that doesn't wait for it still hears to start another", async () => {
