@@ -213,7 +213,7 @@ export function overLink(sessionId: string | undefined): boolean {
     return on !== undefined ? on !== "" : machine !== undefined || app.hello?.far === true;
 }
 /** An editor can open the files of `sessionId`: not a server's. (From a phone, the Mac's own editor opens the Mac's.) */
-export const editorReaches = (sessionId: string | undefined) => isPhone || !overLink(sessionId);
+export const editorReaches = (sessionId: string | undefined) => isPhone || !(awayMachine(sessionId) ?? machine);
 /** What a button that opens a file of it says: with no editor to open it, the Files tab does (openInEditor). */
 export const openFileLabel = (sessionId: string | undefined) => (editorReaches(sessionId) ? "Open in editor" : "Open file");
 /** A new session from `sessionId` (its project, New session while it's shown) goes on its machine: this is it, when that isn't the window's. */

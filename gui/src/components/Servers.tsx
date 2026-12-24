@@ -17,7 +17,7 @@ import { Dialog } from "./ui/Dialog";
 import { Menu } from "./ui/Menu";
 import { Spinner } from "./ui/bits";
 import { ServerConnect } from "./ServerConnect";
-import { machineState, watchOthers } from "./OtherMachines";
+import { listedOthers, machineState, watchOthers } from "./OtherMachines";
 import "../lib/lent";
 import "../styles/servers.css";
 
@@ -31,8 +31,6 @@ const runsOn = () => {
 };
 /** To `name` (undefined: this computer): Home on the window's own machine, in its latest project, or the window there. */
 const goTo = (name: string | undefined) => {
-    // A window on a server goes back whole: only Home would, and Settings and all else would still be the server's.
-    if (name === undefined && machine) return switchMachine(undefined);
     if (runsOn() === name && !goingTo()) return;
     // One known not to be reachable as it is (can't be reached, stopped, waiting on the user): the window goes there,
     // where the cover says why and what to do, as at once as before.
@@ -182,7 +180,11 @@ function ServerMenu(p: { anchor: () => HTMLElement | undefined }) {
         () =>
             servers()
                 .call("servers.list", {})
-                .then((r) => r.servers)
+                .then((r) => {
+                    // One added or removed with `cavvy servers` in a terminal: its sessions are listed, or gone, from here on.
+                    if (listedOthers(r.servers.map((s) => s.name))) watchOthers(HERE);
+                    return r.servers;
+                })
                 .catch(() => []),
     );
     const close = () => setServerMenu(false);

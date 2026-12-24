@@ -309,7 +309,7 @@ assert.equal(await send("/context"), "command");
 assert.deepEqual(contextOpenings, [true]);
 assert.deepEqual(calls, []);
 
-// A server's file opens in the Files tab, at its line; one outside the session's folder is asked for as before.
+// A server's file opens in the Files tab, at its line; one outside the session's folder can't, and it says so.
 app.activeId = "on-server";
 failure = undefined;
 calls.length = 0;
@@ -322,7 +322,10 @@ assert.deepEqual(panelFiles, [
     [["/srv/project", "on-server"], { path: "notes.md", line: undefined }],
 ]);
 await openInEditor("/srv/project-two/a.ts");
+await openInEditor("~/project/a.ts");
+assert.deepEqual(calls, []);
+assert.deepEqual(notices.slice(-2).map((n) => n.text), Array(2).fill("Only this project's files open here"));
 editorHere = true;
 await openInEditor("/srv/project/src/a.ts");
-assert.deepEqual(calls.map((c) => c.method), ["fs.open", "fs.open"]);
+assert.deepEqual(calls.map((c) => c.method), ["fs.open"]);
 assert.equal(panelFiles.length, 2);

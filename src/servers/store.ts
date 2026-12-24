@@ -4,9 +4,9 @@
 // connection signs in again over SSH (src/servers/connect.ts).
 
 import { randomBytes } from "crypto";
-import { existsSync, linkSync, readFileSync, rmSync, watch, writeFileSync } from "fs";
+import { existsSync, linkSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { hostname } from "os";
-import { basename, isAbsolute, join, resolve } from "path";
+import { isAbsolute, join, resolve } from "path";
 import { cavvyHome, ensureDir } from "../config/paths";
 import { writeJson } from "../config/settings";
 
@@ -163,50 +163,6 @@ export function draftServer(e: { name: string; destination: string; port?: numbe
     const entry = checked({ ...e, ...withPort(e) });
     if (getServer(entry.name)) throw new ServerError(`There's already a server named ${entry.name}.`);
     return entry;
-}
-
-/**
- * Calls `changed` when a server is added to the list or taken off it by another Cavvy on this machine (`cavvy servers`
- * in a terminal). `seen`: the list as it is now is known, this Cavvy having changed it.
- */
-export function watchServerNames(changed: () => void, debounceMs = 150): { seen(): void; stop(): void } {
-    const names = () => {
-        try {
-            return listServers().map((s) => s.name).sort().join("\n");
-        } catch {
-            return undefined; // half written, or broken by hand: not a change
-        }
-    };
-    let last = names();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const look = () => {
-        timer = undefined;
-        const now = names();
-        if (now === undefined || now === last) return;
-        last = now;
-        changed();
-    };
-    let watcher: ReturnType<typeof watch> | undefined;
-    try {
-        ensureDir(cavvyHome());
-        const file = basename(serversFile());
-        // A save renames a temp file over it, which may be reported under either name.
-        watcher = watch(cavvyHome(), { persistent: false }, (_e, name) => {
-            if (name && !String(name).includes(file)) return;
-            clearTimeout(timer);
-            timer = setTimeout(look, debounceMs);
-        });
-        watcher.on("error", () => undefined);
-    } catch {
-        // Can't be watched here: seen the next time a window asks.
-    }
-    return {
-        seen: () => void (last = names() ?? last),
-        stop() {
-            clearTimeout(timer);
-            watcher?.close();
-        },
-    };
 }
 
 /** Turns `name`'s sync with this machine on or off (ServerEntry.sync). */

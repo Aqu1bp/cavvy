@@ -929,11 +929,10 @@ export async function openInEditor(path: string, line?: number, o: { col?: numbe
     if (sessionId && !editorReaches(sessionId) && !o.folder && !o.editor && o.gitToken === undefined) {
         const cwd = handleFor(sessionId)?.view.state.cwd;
         const inside = cwd && (path.startsWith(`${cwd}/`) ? path.slice(cwd.length + 1) : path.startsWith("/") ? undefined : path);
-        if (inside) {
-            const files = await import("./file-panel");
-            files.openPanelFile(files.projectKey(cwd, sessionId), { path: inside, line });
-            return true;
-        }
+        if (!inside || inside.startsWith("~")) return void toast("Only this project's files open here", "warn");
+        const files = await import("./file-panel");
+        files.openPanelFile(files.projectKey(cwd, sessionId), { path: inside, line });
+        return true;
     }
     try {
         await (o.via ?? ((params) => rpc.call("fs.open", params)))({ ...(o.cwd ? { cwd: o.cwd } : { sessionId }), ...(o.gitToken !== undefined ? { gitToken: o.gitToken } : { path }), line, col: o.col, folder: o.folder, ...(o.editor ? { editor: o.editor } : {}) });

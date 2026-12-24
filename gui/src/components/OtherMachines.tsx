@@ -47,6 +47,9 @@ const TONES: Partial<Record<MachineOverview["state"], string>> = { unreachable: 
 /** How this computer's Cavvy last heard `name` was (servers.overview): undefined, not heard yet. */
 export const machineState = (name: string): MachineOverview["state"] | undefined => servers.get(name)?.state;
 
+/** Whether `names` are other servers than those whose sessions are listed. */
+export const listedOthers = (names: string[]) => names.length !== servers.size || names.some((n) => !servers.has(n));
+
 /** The other machines' sessions, each with its machine. */
 const rows = () => otherRows(machine, mac.values(), servers.values());
 

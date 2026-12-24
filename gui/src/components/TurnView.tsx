@@ -513,7 +513,8 @@ function ChangesCard(p: ChangesProps) {
                                             <Show when={f.since}>{(since) => <span class="tag">{since() === "gone" ? "not in folder" : "changed since"}</span>}</Show>
                                         </button>
                                         <Stat {...f} />
-                                        <Show when={f.status !== "deleted"}>
+                                        {/* A name kept from the screen can only be handed to an editor (gitToken). */}
+                                        <Show when={f.status !== "deleted" && (!f.pathToken || editorReaches(p.sessionId))}>
                                             <button class="icon-btn icon-btn-sm open-editor" title={openFileLabel(p.sessionId)} aria-label={editorReaches(p.sessionId) ? `Open ${f.path} in editor` : `Open ${f.path}`} onClick={() => openFile(f)}>
                                                 <ExternalLink size={13} />
                                             </button>
