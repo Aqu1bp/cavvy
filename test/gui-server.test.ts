@@ -3426,18 +3426,16 @@ describe("reopening a Claude Code session", () => {
             process.env.FAKE_CONTEXT_USAGE = JSON.stringify({ rawMaxTokens: 200_000, autocompactSource: "model-default", autoWindowAhead: 150_000, autoCompactThreshold: 167_000, isAutoCompactEnabled: true });
             const c = await client();
             await c.call("models.list", { refresh: true });
-            const id = await c.open("session.create", { cwd: project() });
-            await c.call("session.setModel", { id, ref: "claude-code:default", persist: false });
+            const [id, other] = [await c.open("session.create", { cwd: project() }), await c.open("session.create", { cwd: project() })];
+            for (const s of [id, other]) await c.call("session.setModel", { id: s, ref: "claude-code:default", persist: false });
             await c.call("session.send", { id, text: "map the auth module" });
             await c.until(id, (v) => v.state.activity?.label === "Compacting conversation", 15_000);
             await c.until(id, (v) => v.state.activity?.label === "Thinking", 15_000);
             await c.until(id, done, 15_000);
             // Asked once the turn is over: 150K less what it keeps free of its window.
             await c.until(id, (v) => v.state.compactAt === 117_000, 10_000);
-            // Kept for the next start, before any turn of it.
-            clearCompactCache();
-            const { loadCompactAt } = await import("../src/server/limits-store");
-            expect(loadCompactAt()).toEqual([{ provider: "claude-code", accountId: "default", model: "default", at: 117_000 }]);
+            // Another session open on that model, idle, shows it too.
+            await c.until(other, (v) => v.state.compactAt === 117_000, 10_000);
             c.close();
         } finally {
             for (const k of ["FAKE_COMPACT_MS", "FAKE_AFTER_COMPACT_MS", "FAKE_CONTEXT_USAGE"]) delete process.env[k];

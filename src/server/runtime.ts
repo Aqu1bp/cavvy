@@ -2202,6 +2202,11 @@ export class Runtime {
         return sessionCompactAt({ model: m, accountId: this.session.accountId(m.provider), project: () => this.cliProject(), served: this.servedModel, settings: this.settings() });
     }
 
+    refreshCompactAt() {
+        // Sent along as it differs (setState).
+        if (this.view && this.compactAt() !== this.view.state.compactAt) this.setState({});
+    }
+
     /** Where an agent CLI's turn runs and whether it reads that project's settings, as its turns do (Agent.backendTurn). */
     private cliProject(): { cwd: string; trusted: boolean } {
         const cwd = this.agent?.cliCwd ?? this.ws.cwd;
@@ -3144,8 +3149,6 @@ export class Runtime {
         switch (e.type) {
             case "compacts_at":
                 this.engine.compactAtReported();
-                // Sent along when it's another figure now (setState).
-                this.setState({});
                 break;
             case "activity":
                 if (e.text) this.activity(e.text);

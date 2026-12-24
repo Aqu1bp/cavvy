@@ -4,7 +4,8 @@
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { listAccounts } from "../providers/accounts";
-import type { Settings } from "../config/settings";
+import { paths } from "../config/paths";
+import { writeJson, type Settings } from "../config/settings";
 import { agentCli, baseCli } from "./defs";
 
 /** Each file as last read, by its stamp: it's asked for each session's state, which changes all through a turn. */
@@ -117,20 +118,19 @@ export function claudeCompactAt(contextWindow: number | undefined, configured: n
 }
 
 /**
- * Where Claude Code says it compacts (get_context_usage), when that's its own choice: it may compact well before the
- * model's window is full (at 367K of 1M, 2.1.354), which no settings file says. Null: its auto-compact is off.
- * Undefined when it doesn't say, or a setting decides: Cavvy reads that where it is, so a change shows at once.
+ * Where Claude Code says it compacts (get_context_usage). By its own choice that may be well before the model's window
+ * is full (at 367K of 1M, 2.1.354), which no settings file says. Null: its auto-compact is off. Undefined: it doesn't say.
  * Until the session's second turn it gives the model's whole window, and the one it's about to take as `autoWindowAhead`.
  */
 export function claudeReportedCompactAt(r: Record<string, unknown>): number | null | undefined {
     if (r.isAutoCompactEnabled === false) return null;
     const at = tokenCount(r.autoCompactThreshold);
-    if (at === undefined || r.autocompactSource === "settings") return undefined;
+    if (at === undefined) return undefined;
     const ahead = tokenCount(r.autoWindowAhead), window = tokenCount(r.rawMaxTokens);
     return ahead && window && ahead < window && window > at ? Math.max(0, ahead - (window - at)) : at;
 }
 
-/** Where a CLI said it compacts by itself, for a model on an account; null: it doesn't. */
+/** Where a CLI last said it compacts by itself, for a model on an account; null: it doesn't. */
 export interface ReportedCompactAt {
     provider: string;
     accountId: string;
@@ -139,21 +139,40 @@ export interface ReportedCompactAt {
     at: number | null;
 }
 
-/** What the CLIs said, for every session on that account and model. The server keeps it across restarts (limits-store.ts). */
-const reported = new Map<string, ReportedCompactAt>();
+/** What the CLIs last said, for every session on that account and model: kept in a file, so it's known before a session's first turn. */
+const reported = new Map<string, number | null>();
+let reportedFrom: string | undefined;
 const reportedKey = (r: Omit<ReportedCompactAt, "at">) => JSON.stringify([r.provider, r.accountId, r.model]);
+
+function loadReported(file: string) {
+    reported.clear();
+    reportedFrom = file;
+    for (const [key, at] of Object.entries(readJson(file) ?? {})) if (at === null || tokenCount(at)) reported.set(key, at as number | null);
+}
+
+function reportedCompactAt(r: Omit<ReportedCompactAt, "at">): number | null | undefined {
+    const file = paths.cliCompactAt();
+    if (reportedFrom !== file) loadReported(file);
+    return reported.get(reportedKey(r));
+}
 
 /** Whether it's news. */
 export function noteCompactAt(r: ReportedCompactAt): boolean {
+    if (reportedCompactAt(r) === r.at) return false;
+    const file = paths.cliCompactAt();
+    // With what another Cavvy (the terminal's, the app's) wrote meanwhile.
+    loadReported(file);
     const key = reportedKey(r);
-    if (reported.get(key)?.at === r.at) return false;
     reported.delete(key);
-    reported.set(key, r);
+    reported.set(key, r.at);
     if (reported.size > 200) reported.delete(reported.keys().next().value!);
+    try {
+        writeJson(file, Object.fromEntries(reported));
+    } catch {
+        // Known until Cavvy closes, then: the CLI says it again.
+    }
     return true;
 }
-
-export const reportedCompactAts = (): ReportedCompactAt[] => [...reported.values()];
 
 /** Codex's top-level `model_auto_compact_token_limit` in its config.toml. */
 export function codexCompactLimit(codexHome: string): number | undefined {
@@ -200,10 +219,10 @@ function readSetting(provider: "claude-code" | "codex", accountId: string, proje
     return baseCli(provider) === "claude-code" ? claudeCompactWindow(folder, project, models) : codexCompactLimit(folder);
 }
 
-/** For tests: read the files again, with nothing said by a CLI. */
+/** For tests: read the files again. */
 export function clearCompactCache(): void {
     cache.clear();
-    reported.clear();
+    reportedFrom = undefined;
 }
 
 /**
@@ -232,9 +251,10 @@ export function sessionCompactAt(o: { model: { id: string; name?: string; provid
     if (compact === "none" || compact === "command") return undefined;
     const cli = baseCli(m.provider);
     if (cli === "claude-code" || cli === "codex") {
-        const said = reported.get(reportedKey({ provider: m.provider, accountId, model: m.id }))?.at;
+        const said = reportedCompactAt({ provider: m.provider, accountId, model: m.id });
         if (said === null) return undefined;
         const setting = cliCompactSetting(m.provider, accountId, o.project(), modelKeys(m, o.served));
+        // A setting read here is as it is now; what the CLI said is from when it was last asked.
         if (cli === "claude-code") return setting === undefined && said !== undefined ? Math.min(said, window ?? said) : claudeCompactAt(window, setting, m.maxOutput);
         return setting && window ? Math.min(setting, window) : setting;
     }

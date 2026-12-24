@@ -391,8 +391,10 @@ export class ClaudeConnection implements CliConnection {
     private contextTokens?: number;
     /** It said it's compacting its context, and not yet that it's done. */
     private compacting = false;
-    /** The model it was last asked about (askCompactAt). */
-    private compactAskedFor?: string;
+    /** The models it was asked about (askCompactAt). */
+    private compactAsked = new Set<string>();
+    /** What the process runs on, which isn't the turn's while a restart waits for its background work. */
+    private cliOn: { accountId: string; model: string };
     private limits?: PlanLimits;
     private fastModeNotice?: string;
     private fastModeObserved = false;
@@ -451,6 +453,7 @@ export class ClaudeConnection implements CliConnection {
         this.resuming = resumed;
         // Started for this turn, in the mode it was then (ClaudeCliAdapter.spawn).
         this.cliMode = MODES[this.host.mode()];
+        this.cliOn = { accountId: this.cfg.accountId ?? "default", model: this.cfg.model.id };
         this.done = this.read();
     }
 
@@ -726,7 +729,10 @@ export class ClaudeConnection implements CliConnection {
         const ok = (r: Record<string, any> | undefined) => r?.subtype === "success";
         const model: ModelInfo = s.model ?? this.cfg.model;
         liveDebug("claude", "apply", { model: s.model?.id, effort: s.effort, mode: s.mode, fastMode: s.fastMode });
-        if (s.model && !ok(await this.control({ subtype: "set_model", model: s.model.id }))) return "restart";
+        if (s.model) {
+            if (!ok(await this.control({ subtype: "set_model", model: s.model.id }))) return "restart";
+            this.cliOn.model = s.model.id;
+        }
         const flags: Record<string, unknown> = {};
         if ("effort" in s) {
             // No effort (or one this model doesn't have) can't be set back on a running process.
@@ -1360,14 +1366,16 @@ export class ClaudeConnection implements CliConnection {
 
     /** Where it compacts by itself: asked once a model has answered, once per process and model (no model call; under a second). */
     private async askCompactAt() {
-        const { accountId = "default", model } = this.cfg;
-        const { host } = this;
-        // Not in a /compact of its own, whose host takes no such news: at the next turn.
-        if (this.compactAskedFor === model.id || !host.compactsAt) return;
-        this.compactAskedFor = model.id;
+        const { accountId, model } = this.cliOn;
+        // Not in a /compact of Cavvy's, whose host takes no such news: at the next turn.
+        if (this.compactAsked.has(model) || !this.host.compactsAt) return;
+        this.compactAsked.add(model);
         const r = await this.control({ subtype: "get_context_usage" });
         const at = r?.subtype === "success" ? claudeReportedCompactAt(r.response ?? {}) : undefined;
-        if (at !== undefined) host.compactsAt({ provider: this.def.id, accountId, model: model.id, at });
+        if (at === undefined) return;
+        // The turn's host may have changed meanwhile, for a /compact's too.
+        if (this.host.compactsAt) this.host.compactsAt({ provider: this.def.id, accountId, model, at });
+        else this.compactAsked.delete(model);
     }
 
     private reportFastMode(m: Record<string, any>) {
@@ -1533,6 +1541,7 @@ export class ClaudeConnection implements CliConnection {
                 // Its own compaction, at a full context: nothing else comes until it's done (about a minute at 370K).
                 // A sub-agent's isn't said (2.1.354).
                 if (m.status === "compacting") {
+                    if (this.cur && this.stopping.has(this.cur.ref)) return;
                     this.compacting = true;
                     this.emit({ type: "activity", text: "Compacting conversation" });
                 } else if (this.compacting) {

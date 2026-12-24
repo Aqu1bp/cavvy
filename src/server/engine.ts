@@ -63,8 +63,7 @@ import { agentEnvInfo, saveAgentEnv, turnOffAgent } from "../providers/agent-env
 import { addInstance, listInstances, removeInstance, updateInstance, type InstanceInput } from "../providers/instances";
 
 import { checkAgentPlan, checkPlanLimits, vendorOf, type AgentCliStatus } from "../backends/index";
-import { noteCompactAt, reportedCompactAts } from "../backends/compact-at";
-import { loadCompactAt, loadPlanLimits, loadServedModels, savePlanLimits } from "./limits-store";
+import { loadPlanLimits, loadServedModels, savePlanLimits } from "./limits-store";
 import { reportedOf } from "./plan-meter";
 import { AppUpdates } from "./app-update";
 import { findCli, stopTiming } from "../backends/cli";
@@ -3630,7 +3629,6 @@ export class Engine {
             if (!prev || prev.at < l.at) this.limits.set(key, l);
         }
         for (const s of loadServedModels()) if (agentCli(s.provider) && cliAccounts(s.provider).some((a) => a.id === s.accountId)) this.served.set(JSON.stringify([s.provider, s.accountId, s.model]), s);
-        for (const c of loadCompactAt()) if (agentCli(c.provider) && cliAccounts(c.provider).some((a) => a.id === c.accountId)) noteCompactAt(c);
     }
 
     /** The model each alias was last served as, by CLI, account and alias (a model limit covers it or not): saved with the limits. */
@@ -3647,14 +3645,14 @@ export class Engine {
         this.broadcast({ type: "served", served: { provider, accountId, model, served } });
     }
 
-    /** A CLI said where it compacts, and it's news (compact-at.ts has it). */
+    /** A session's CLI said where it compacts, and it's news (compact-at.ts has it): the others on that model show it too. */
     compactAtReported() {
-        this.saveLimits();
+        for (const rt of this.runtimes.values()) rt.refreshCompactAt();
     }
 
     private saveLimits() {
         try {
-            savePlanLimits([...this.limits.values()], [...this.served.values()], reportedCompactAts());
+            savePlanLimits([...this.limits.values()], [...this.served.values()]);
         } catch (e) {
             this.failed(`Couldn't save plan limits: ${(e as Error).message}`, e);
         }

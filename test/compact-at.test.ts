@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isolate } from "./helpers/isolate";
 import { claudeCompactAt, claudeCompactWindow, claudeEnvWindow, claudeReportedCompactAt, claudeSettingsKey, clearCompactCache, codexCompactLimit, cavvyCompactAt, modelKeys, noteCompactAt, outputReserve, sessionCompactAt } from "../src/backends/compact-at";
 
 const dir = () => mkdtempSync(join(tmpdir(), "compact-at-"));
@@ -126,32 +127,41 @@ test("Claude Code's own point: as it says it, before and after its default windo
     expect(claudeReportedCompactAt(first)).toBe(367_000);
     expect(claudeReportedCompactAt({ rawMaxTokens: 400_000, autocompactSource: "experiment", autoCompactThreshold: 367_000, isAutoCompactEnabled: true })).toBe(367_000);
     expect(claudeReportedCompactAt({ ...first, autoWindowAhead: undefined })).toBe(967_000);
-    // Off: it never does. A setting: Cavvy reads it where it is. An answer without the figures says nothing.
+    expect(claudeReportedCompactAt({ rawMaxTokens: 600_000, autocompactSource: "settings", autoCompactThreshold: 567_000, isAutoCompactEnabled: true })).toBe(567_000);
+    // Off: it never does. An answer without the figures says nothing.
     expect(claudeReportedCompactAt({ rawMaxTokens: 1_000_000, autocompactSource: "auto", isAutoCompactEnabled: false })).toBeNull();
-    expect(claudeReportedCompactAt({ rawMaxTokens: 600_000, autocompactSource: "settings", autoCompactThreshold: 567_000, isAutoCompactEnabled: true })).toBeUndefined();
     expect(claudeReportedCompactAt({})).toBeUndefined();
 });
 
 test("a session's point: a setting over what its CLI said, by account and model; Cavvy's setting only for its own models", () => {
+    const iso = isolate();
     clearCompactCache();
-    const model = { id: "opus", provider: "claude-code", contextWindow: 1_000_000, maxOutput: 64_000 };
-    const at = (o: { accountId?: string; settings?: object; model?: object } = {}) => sessionCompactAt({ model: { ...model, ...o.model }, accountId: o.accountId ?? "none-such", project: () => ({ cwd: "/", trusted: false }), settings: (o.settings ?? {}) as never });
-    expect(at()).toBe(967_000);
-    expect(noteCompactAt({ provider: "claude-code", accountId: "none-such", model: "opus", at: 367_000 })).toBe(true);
-    expect(noteCompactAt({ provider: "claude-code", accountId: "none-such", model: "opus", at: 367_000 })).toBe(false);
-    expect(at()).toBe(367_000);
-    expect(at({ settings: { autoCompact: false } })).toBe(367_000);
-    expect(at({ accountId: "another" })).toBe(967_000);
-    expect(at({ model: { id: "haiku", contextWindow: 200_000 } })).toBe(167_000);
-    process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "600k";
-    clearCompactCache();
-    noteCompactAt({ provider: "claude-code", accountId: "none-such", model: "opus", at: 367_000 });
-    // No account folder to read here: what the CLI said stands.
-    expect(at()).toBe(367_000);
-    noteCompactAt({ provider: "claude-code", accountId: "none-such", model: "opus", at: null });
-    expect(at()).toBeUndefined();
-    const own = { id: "claude-x", provider: "anthropic", contextWindow: 200_000, maxOutput: 8_000 };
-    expect(at({ model: own })).toBe(Math.floor(192_000 * 0.92));
-    expect(at({ model: own, settings: { autoCompact: false } })).toBeUndefined();
-    clearCompactCache();
+    try {
+        const model = { id: "opus", provider: "claude-code", contextWindow: 1_000_000, maxOutput: 64_000 };
+        const at = (o: { accountId?: string; settings?: object; model?: object } = {}) => sessionCompactAt({ model: { ...model, ...o.model }, accountId: o.accountId ?? "default", project: () => ({ cwd: "/", trusted: false }), settings: (o.settings ?? {}) as never });
+        const say = (n: number | null) => noteCompactAt({ provider: "claude-code", accountId: "default", model: "opus", at: n });
+        expect(at()).toBe(967_000);
+        expect([say(367_000), say(367_000)]).toEqual([true, false]);
+        expect(at()).toBe(367_000);
+        expect(at({ settings: { autoCompact: false } })).toBe(367_000);
+        expect(at({ accountId: "another" })).toBe(967_000);
+        expect(at({ model: { id: "haiku", contextWindow: 200_000 } })).toBe(167_000);
+        // The next start, and the terminal app beside this one, know it before a turn.
+        clearCompactCache();
+        expect(at()).toBe(367_000);
+        // Off, then on again with a window of its own: the last word stands.
+        say(null);
+        expect(at()).toBeUndefined();
+        say(567_000);
+        expect(at()).toBe(567_000);
+        process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "500k";
+        clearCompactCache();
+        expect(at()).toBe(467_000);
+        const own = { id: "claude-x", provider: "anthropic", contextWindow: 200_000, maxOutput: 8_000 };
+        expect(at({ model: own })).toBe(Math.floor(192_000 * 0.92));
+        expect(at({ model: own, settings: { autoCompact: false } })).toBeUndefined();
+    } finally {
+        iso.cleanup();
+        clearCompactCache();
+    }
 });
