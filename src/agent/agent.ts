@@ -3860,7 +3860,8 @@ export class Agent {
         // Bypass: whatever an agent CLI (or its sub-agent) still asks about runs (above), as in the CLI's own bypass mode,
         // where it asks about nothing. Deny rules and Cavvy's credential store refused it above (extra sandbox access too).
         // Codex and Grok told to ask only so PreToolUse hooks see the call (hooksOnly): the mode decides, as it would have.
-        if (req.hooksOnly && decision.behavior === "allow") ruled = true;
+        // Not what it allows only for running in Cavvy's sandbox, which the CLI's commands don't.
+        if (req.hooksOnly && decision.behavior === "allow" && !decision.sandbox) ruled = true;
         // But what an agent CLI asks about in Bypass that is catastrophic (rm -rf ~, mkfs; on a server, a push to the
         // default branch) reaches the user, whatever else allowed it.
         const guarded = mode === "bypassPermissions" && decision.behavior === "allow" ? this.o.checker.bypassGuard(tool, input, cwd) : undefined;

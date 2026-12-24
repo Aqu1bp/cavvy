@@ -468,7 +468,9 @@ export class CodexLiveConnection extends CodexTurn {
      */
     async forkThread(): Promise<void> {
         const from = this.threadId;
-        const r: any = await withTimeout(this.rpc.request("thread/fork", { ...this.threadParams, threadId: from, excludeTurns: true }), 30_000, "Codex didn't fork the thread");
+        // Under the policy its last turn set, not the one the thread was opened with: a compaction runs in it before any turn sets it.
+        const p = codexPolicy(this.threadMode ?? this.cliSession.mode(), this.t.additionalDirectories, Boolean(this.t.readOnly), this.hooked("PreToolUse") && !this.nativeHooks);
+        const r: any = await withTimeout(this.rpc.request("thread/fork", { ...this.threadParams, approvalPolicy: p.approvalPolicy, sandbox: p.sandbox, approvalsReviewer: p.approvalsReviewer, threadId: from, excludeTurns: true }), 30_000, "Codex didn't fork the thread");
         const id: string | undefined = typeof r?.thread?.id === "string" ? r.thread.id : undefined;
         if (!id || id === from) throw new Error("Codex didn't fork the thread");
         this.threadId = id;
