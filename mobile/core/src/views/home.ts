@@ -82,7 +82,7 @@ view("home", () => {
             cwd: a?.cwd, project: a && basename(homeProject() || a.cwd), folder: a && short(a.cwd), error: here ? i?.error : undefined, git: (a && git) || undefined, asking: !i || undefined, branch: p?.branch,
             own: homeOwnWorktree() || undefined, start: startName(p), ownOffered: homeOwnOffered() || undefined, making: homeMaking() || undefined, trust,
             projects: recentProjects(homeProjects()).map((x) => ({ path: x.path, name: x.name, folder: short(x.path), on: x.path === homeProject() || undefined })),
-            model: { ...modelView(undefined, undefined, settings.model), effort: settings.effort, fast: settings.fastMode || undefined }, mode: homeShownMode() ? modeView(homeShownMode()!, Boolean(settings.allowBypass)) : modeView(settings.defaultMode ?? "acceptEdits", Boolean(settings.allowBypass)),
+            model: { ...modelView(undefined, undefined, settings.model, settings.effort), fast: settings.fastMode || undefined }, mode: homeShownMode() ? modeView(homeShownMode()!, Boolean(settings.allowBypass)) : modeView(settings.defaultMode ?? "acceptEdits", Boolean(settings.allowBypass)),
             connect: none ? providersFor(undefined).filter((x) => x.agentCli?.installed && !x.configured).map((x) => ({ id: x.id, name: x.name, plan: x.agentCli!.plan })) : undefined,
             several: comparePicks()?.length || undefined,
         };

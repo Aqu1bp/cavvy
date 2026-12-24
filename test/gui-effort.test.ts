@@ -2,7 +2,7 @@
 // along them (lib/effort.ts), and the EffortSlider control itself
 // (fixtures/gui-effort-bars.ts, real Solid reactivity in an in-memory DOM).
 import { expect, test } from "bun:test";
-import { EFFORTS, effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, takesEffort } from "../gui/src/lib/effort";
+import { EFFORTS, effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, savedEffort, takesEffort } from "../gui/src/lib/effort";
 
 const key = (k: string, mods: Partial<Record<"metaKey" | "ctrlKey" | "altKey", boolean>> = {}) => ({ key: k, metaKey: false, ctrlKey: false, altKey: false, ...mods });
 
@@ -70,6 +70,19 @@ test("the pointer: the nearest stop, clamped to the track", () => {
     expect(effortAt(10, 0, 0, 4)).toBe(0);
     expect(effortAt(10, 0, 40, 4, 20)).toBe(0);
     expect(effortAt(90, 0, 100, 1)).toBe(0);
+});
+
+test("Settings offers persistent, and says it's set, where the default model has it", () => {
+    const models = [{ ref: "codex:astra", effortLevels: ["low", "persistent"] }, { ref: "codex:sol", effortLevels: ["low"] }] as any;
+    const saved = (m: any, s: any) => { const e = savedEffort(m, s); return [e.levels.some((l) => l.id === "persistent"), e.value]; };
+    expect(saved(models, { model: "codex:astra", effort: "persistent" })).toEqual([true, "persistent"]);
+    expect(saved(models, { model: "codex:sol", effort: "persistent" })).toEqual([false, undefined]);
+    expect(saved(models, { model: "codex:sol", effort: "max" })).toEqual([false, "max"]);
+    // Automatic is the model it picks; a set one that isn't listed isn't that.
+    expect(saved(models, { autoModel: "codex:astra", effort: "low" })).toEqual([true, "low"]);
+    expect(saved(models, { model: "codex:default", autoModel: "codex:astra", effort: "persistent" })).toEqual([false, undefined]);
+    // Not listed yet: as it's set.
+    expect(saved([], { model: "codex:sol", effort: "persistent" })).toEqual([true, "persistent"]);
 });
 
 test("the effort word beside the model's name, unless the name says it already", () => {

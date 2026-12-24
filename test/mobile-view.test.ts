@@ -49,3 +49,17 @@ globalThis.toJson = toJson;`);
     for (const v of ["\u{1f600}", "\\ud83d", "\\\\ud83d \u{1f600}"]) expect(JSON.parse(json(v))).toBe(v);
     expect(json(undefined)).toBe("null");
 });
+
+test("the phone says persistent only on a model that has it", async () => {
+    const entry = join(dir, "effort.ts");
+    writeFileSync(entry, `import ${JSON.stringify(join(root, "mobile/core/src/shims.ts"))};
+import { modelView } from ${JSON.stringify(join(root, "mobile/core/src/views/session.ts"))};
+globalThis.shown = (levels, effort, saved) => { const v = modelView("s", { model: { ref: "codex:m", provider: "codex", name: "M", effortLevels: levels }, effort }, undefined, saved); return JSON.stringify([v.effort ?? null, v.effortName ?? null, v.efforts.some((e) => e.id === "persistent")]); };`);
+    const ctx = createContext({ native: new Proxy({}, { get: () => () => {} }), boot: { storage: {}, name: "Phone", locale: "en-US" }, console });
+    runInContext(readFileSync((await buildCore({ entry, outdir: dir, name: "effort.js" })).path, "utf8"), ctx);
+    const shown = (...a: unknown[]) => JSON.parse((ctx.shown as (...a: unknown[]) => string)(...a));
+    expect(shown(["low", "persistent"], "persistent")).toEqual(["persistent", "Persistent", true]);
+    expect(shown(["low"], "persistent")).toEqual([null, null, false]);
+    expect(shown(["low"], undefined, "persistent")).toEqual([null, null, false]);
+    expect(shown(["low"], "low", "persistent")).toEqual(["low", "Low", false]);
+});

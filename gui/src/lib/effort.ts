@@ -42,6 +42,17 @@ export function effortOn(m: Pick<ModelSummary, "effortLevels"> | undefined, id: 
 }
 
 /**
+ * The effort new sessions start with, as Settings shows it: every step, whatever the model, and persistent where the
+ * default model (`s.model`, else the automatic one) offers it. Until the models are listed, as it's set.
+ */
+export function savedEffort(models: ModelSummary[], s: { model?: string; autoModel?: string; effort?: EffortLevel }): { levels: Effort[]; value?: EffortLevel } {
+    const m = models.find((x) => x.ref === (s.model ?? s.autoModel));
+    const value = models.length ? effortOn(m, s.effort) : s.effort;
+    const offered = effortOn(m, "persistent") ?? value;
+    return { levels: EFFORTS.filter((e) => e.id !== "persistent" || offered === e.id), value };
+}
+
+/**
  * Where a key moves the selection along `n` bars from `at` (-1: none picked yet),
  * or undefined for a key the bars don't take. Arrows step, Home/End jump to
  * the ends, and 1–n pick a bar directly.
