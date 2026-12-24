@@ -6,7 +6,9 @@ Your sessions on your Mac and your servers, on your iPhone, from anywhere. It's 
 
 In the desktop app, open **Settings → Phone** and scan the code with the iPhone app. A code lets in one phone, and is good for two minutes and only while that page is open.
 
-The servers your Mac is connected to come along: each is told about the phone over the Mac's own SSH connection, and from then on the phone reaches it directly. The Mac can be asleep or off, and the servers' sessions still work. A server you add later is told when the Mac connects to it, and one can be added from the phone as well.
+The servers your Mac is connected to come along: each is told about the phone over the Mac's own SSH connection, and from then on the phone reaches it directly. The Mac can be asleep or off, and the servers' sessions still work. A server you add later is told when the Mac connects to it, and one can be added from the phone as well: **…** → **Add a machine** → **Add a server**.
+
+A server is added through a Mac you've paired, which reaches it over SSH with its own keys, checks its key with you, and copies Cavvy to it. Where the server only lets that Mac in with a password, **Use its password** opens a terminal on the Mac with the command that copies the Mac's key over: you type the password there. Once added, the phone reaches the server without the Mac.
 
 There's no account and nothing to set up on your network. Phone and machine find each other by their keys over [iroh](https://iroh.computer), and connect directly where the networks between them let them. Where they don't, iroh's public relays pass the traffic on. It's encrypted between the phone and the machine, so a relay can't read it, but it does see that the two are talking and from which addresses.
 
@@ -27,14 +29,19 @@ A machine listens for phones only while a code is showing or it has a phone, and
 
 - **Sessions** lists every machine's, or one's: tap the title. What needs you, what has finished since you looked and what's working come first, then the rest by day. Swipe a row to pin, snooze or archive it, and hold it for the rest.
 - **A session** has the conversation, approvals, questions, plans, the queue, steering and Stop as on the desktop. The panels button opens its changes, files, terminal, browser, simulator, side chats and background work.
-- **The browser** is the one on the machine the session runs on, as in the desktop's pane: what you open there, the agent can see. A page can be shown at the phone's width or a desktop's (one also open in the Mac's window keeps that window's), and **Open on this iPhone** opens it in Safari.
+- **The browser** is the one on the machine the session runs on, as in the desktop's pane: what you open there, the agent can see. A page can be shown at the phone's width or a desktop's (one also open in the Mac's window keeps that window's), and **Open on this iPhone** opens it in Safari. A link to `localhost` in a conversation or a terminal opens on the phone too: the port is brought over the connection.
 - **The simulator** needs a Mac with Xcode, as on the desktop.
 - On a slow connection the simulator's video and a page's pictures get coarser while they move, and sharp once they stop.
 - **Pull requests and issues** ([github.md](github.md)) are under **…** on the sessions list, and **GitHub** in a session's panels: read and comment, review the files line by line, see checks and their logs, merge, and start a session on one. They use the `gh` sign-in of the machine the project is on.
-- **New sessions** start in a folder on any machine, with the model, mode and branch the desktop offers.
+- **Signing in** ([sign-in.md](sign-in.md)) happens on the phone: the page opens there, and nothing opens in the Mac's browser. A command you run in a terminal opened from the phone prints its link instead of opening it.
+- **New sessions** start in a folder on any machine, with the model, mode, branch and start the desktop offers.
 - **Settings** changes the settings of the machine you pick.
 
 Left out: what's only for a desktop (keyboard shortcuts, app updates, windows) and themes made by agents; the phone has Cavvy's own.
+
+### Needs you at the Mac
+
+macOS asks for some permissions on its own screen, and only there: using apps, recording the screen, a folder it protects. Updating the Mac app is done there as well, and so is a page the agent uses in the Mac window's own browser.
 
 ## Notifications
 

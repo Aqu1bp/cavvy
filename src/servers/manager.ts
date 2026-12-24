@@ -74,7 +74,7 @@ export interface ServerLinkEvent {
     problem?: ServerProblem;
 }
 
-function problemOf(e: unknown): ServerProblem {
+export function problemOf(e: unknown): ServerProblem {
     // Some of these words are a server's own: nothing in them may draw on a screen.
     if (e instanceof SshError) return { message: printable(e.message, 2000), ...(e.kind === "auth" && /\((?=[^)]*\b(?:password|keyboard-interactive)\b)/.test(e.detail ?? "") ? { password: true as const } : {}), ...(e.detail ? { detail: printable(e.detail) } : {}), ...(e.fix ? { fix: printable(e.fix) } : {}) };
     if (e instanceof ServerError) return { message: printable(e.message, 2000) };

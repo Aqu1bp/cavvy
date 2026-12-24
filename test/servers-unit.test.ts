@@ -58,6 +58,15 @@ describe("what an ssh failure means", () => {
         expect(sshFailure(stderr, entry).kind).toBe(kind);
     });
 
+    test("whether it lets anyone in with a password is said only when it said so", async () => {
+        const { problemOf } = await import("../src/servers/manager");
+        const password = (stderr: string) => problemOf(sshFailure(stderr, entry)).password;
+        expect(password("dev@box.example: Permission denied (publickey,password).")).toBe(true);
+        expect(password("dev@box.example: Permission denied (publickey,keyboard-interactive).")).toBe(true);
+        expect(password("dev@box.example: Permission denied (publickey).")).toBeUndefined();
+        expect(password("ssh: connect to host box.example port 22: Connection refused")).toBeUndefined();
+    });
+
     test("only a server that can't be reached is worth trying again by itself", () => {
         const permanent = (stderr: string) => sshFailure(stderr, entry).permanent;
         expect(permanent("ssh: connect to host box.example port 22: Connection refused")).toBe(false);
