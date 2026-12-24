@@ -405,7 +405,7 @@ describe("wrapLine", () => {
 
     test("styled text that starts with a space does not produce a visually empty line", () => {
         const lines = wrapLine("\x1b[31m 日日日日日", 4);
-        expect(lines.map(stripAnsi).every((l) => l.trim() !== "")).toBe(true);
+        expect(lines.map(stripAnsi)).toEqual([" 日", "日日", "日日"]);
     });
 
     test("with an indent, no continuation line is wider than cols", () => {
