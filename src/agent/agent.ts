@@ -487,6 +487,9 @@ function readOnlyRefusal(toolName: string, command?: string, why?: string): stri
 /** How much of a wake's report is shown and told when the session can't take the wake over (#305). */
 const WAKE_REPORT_CHARS = 4000;
 
+/** What a wake is about, in brackets, for the line that says what it reported. */
+const aboutWake = (w: BackendWake) => (w.label?.trim() ? ` (${w.label.trim()})` : "");
+
 /** For a backend whose last turn was stopped without its knowing (Cavvy was closed or died while it worked). */
 const BACKEND_CUT_OFF = "Your last turn in this session was cut off: Cavvy stopped while you were working (it was closed, or it crashed), so that turn may not have finished what it set out to do.";
 
@@ -905,12 +908,14 @@ export class Agent {
         // Codex's edits are checked too: what came after their wait goes with this prompt (after a /goal, with the next).
         const late = keepNotes ? undefined : this.lateDiagnostics();
         if (late) parts.push(late);
-        const prompt = this.session.push({ role: "user", content: parts, meta: { kind: opts.kind ?? "prompt", display: opts.display, checkpoint, ...(opts.from ? { from: opts.from } : {}), ...(opts.kind === "wake" && opts.adopt ? { background: true as const } : {}) } });
+        // A CLI's own turn that this model can't take over: nothing answers its row, which isn't a turn cut off (`ended`).
+        const unadopted = opts.adopt && !(isAgentBackend(this.client) && this.client.adoptsTurns && opts.adopt.provider === this.model.provider) ? opts.adopt : undefined;
+        const prompt = this.session.push({ role: "user", content: parts, meta: { kind: opts.kind ?? "prompt", display: opts.display, checkpoint, ...(opts.from ? { from: opts.from } : {}), ...(opts.kind === "wake" && opts.adopt ? { background: true as const } : {}), ...(unadopted ? { ended: true as const } : {}) } });
         this.prompted = true;
+        if (unadopted) return this.cannotAdopt(unadopted);
 
         // Claude Code, Codex: the backend runs the whole turn with its own tools (the prompt as stored: redacted).
         if (isAgentBackend(this.client)) return this.runBackend(this.client, prompt.content, signal, opts.kind === "wake", opts.adopt);
-        if (opts.adopt) return this.cannotAdopt(opts.adopt);
 
         let turns = 0;
         let maxTokenStrikes = 0;
@@ -2081,13 +2086,16 @@ export class Agent {
         if (left) this.emit({ type: "notice", level: "info", message: `${left} background task${left === 1 ? " keeps" : "s keep"} running (/tasks stop stops ${left === 1 ? "it" : "them"}).` });
     }
 
-    /** A wake turn to adopt, on a model that can't take one (another provider's now, or one that runs no CLI). Its report is shown, and told to the model. */
+    /**
+     * A wake turn to adopt, on a model that can't take one (another provider's now, or one that runs no CLI). Nothing
+     * went wrong: the background work ended, as the turn's own row says, and the model hears of it with the next prompt.
+     */
     private cannotAdopt(w: BackendWake): TurnEndReason {
         const name = getProvider(w.provider)?.name ?? w.provider;
-        const on = this.model.provider === w.provider ? "" : ` (it's on ${this.model.name ?? this.model.id})`;
-        this.reportUnadopted(w, name, `this session can't take it over now${on}`, "which this session ran on earlier");
-        this.emit({ type: "turn_end", reason: "error" });
-        return "error";
+        const report = this.tellUnadopted(w, name, "which this session ran on earlier");
+        this.keptNotice(report ? `The model gets this with your next message:\n${report}` : `${name} is following up on it.`);
+        this.emit({ type: "turn_end", reason: "done" });
+        return "done";
     }
 
     /**
@@ -2097,24 +2105,30 @@ export class Agent {
      */
     dropAdopt(w: BackendWake) {
         const name = getProvider(w.provider)?.name ?? w.provider;
-        this.reportUnadopted(w, name, "it ran on the account this session used before, whose process stops for the account change", "on the account this session used before");
+        const report = this.tellUnadopted(w, name, "on the account this session used before");
+        this.endNotice("warn", `${name} started a turn of its own, but it ran on the account this session used before, whose process stops for the account change.${report ? ` What it reported${aboutWake(w)}:\n${report}` : ""}`);
     }
 
-    /** A wake turn not taken over: what its background work reported isn't lost with it (#305). Shown, and told to the model with the next prompt. */
-    private reportUnadopted(w: BackendWake, name: string, why: string, whose: string) {
+    /** A wake turn not taken over: what its background work reported isn't lost with it (#305). Told to the model with the next prompt, and returned to be shown. */
+    private tellUnadopted(w: BackendWake, name: string, whose: string): string | undefined {
         const said = w.report?.trim() ? redact(w.report.trim()) : undefined;
         const report = said && said.length > WAKE_REPORT_CHARS ? `${said.slice(0, WAKE_REPORT_CHARS)}…` : said;
-        const about = w.label?.trim() ? ` (${w.label.trim()})` : "";
-        this.endNotice("warn", `${name} started a turn of its own, but ${why}.${report ? ` What it reported${about}:\n${report}` : ""}`);
-        if (report) this.addReminder(`${name}, ${whose}, reported on background work it was doing${about}:\n${report}`);
-        else void this.laterReport(w, name, about, whose);
+        if (report) this.addReminder(`${name}, ${whose}, reported on background work it was doing${aboutWake(w)}:\n${report}`);
+        else void this.laterReport(w, name, whose);
+        return report;
+    }
+
+    /** An info line that's kept with the session, for a reopened one to show too. */
+    private keptNotice(message: string) {
+        this.session.recordNotice("info", message);
+        this.emit({ type: "notice", level: "info", message });
     }
 
     /**
      * A wake not taken over that carried no report (a Claude Code monitor's event: only the turn it started saw its
      * output): what that turn said, once it ends, is shown and told to the model, as a report is (#305).
      */
-    private async laterReport(w: BackendWake, name: string, about: string, whose: string) {
+    private async laterReport(w: BackendWake, name: string, whose: string) {
         // Every backend is asked now, not once the one before has answered: a process about to be let go of (an
         // account change) still has the turn now, and gives what it says until the turn ends with the process.
         const asks = [...this.backendsUsed].map((b) => b.wakeReport?.(w).catch(() => undefined));
@@ -2124,8 +2138,8 @@ export class Agent {
             const text = redact(said.trim());
             if (!text || this.disposed) return;
             const report = text.length > WAKE_REPORT_CHARS ? `${text.slice(0, WAKE_REPORT_CHARS)}…` : text;
-            this.emit({ type: "notice", level: "info", message: `What ${name}'s turn said${about}:\n${report}` });
-            this.addReminder(`${name}, ${whose}, took a turn of its own on background work it was doing${about}, and said:\n${report}`);
+            this.keptNotice(`What ${name}'s turn said${aboutWake(w)}:\n${report}`);
+            this.addReminder(`${name}, ${whose}, took a turn of its own on background work it was doing${aboutWake(w)}, and said:\n${report}`);
             return;
         }
     }
@@ -2421,7 +2435,6 @@ export class Agent {
 
     /** `woken`: the turn is for wakes, so its prompt carries others' words (see BackendTurn.synthetic). */
     private async runBackend(backend: AgentBackendClient, parts: UserContent[], signal: AbortSignal, woken = false, adopt?: BackendWake): Promise<TurnEndReason> {
-        if (adopt && (!backend.adoptsTurns || adopt.provider !== this.model.provider)) return this.cannotAdopt(adopt);
         // A wake while the backend works is offered to it as a message the user queued is (Codex steers with it at once).
         const stopWaking = this.o.isSubagent ? undefined : this.state.wakes?.onReady(() => this.queueChanged());
         // A message of the user's own: what it runs into is pointed out afresh, whatever was pointed out or put off before.
@@ -3026,8 +3039,7 @@ export class Agent {
         if (hadSession && !resume) {
             const name = getProvider(provider)?.name ?? provider;
             const message = `${name}'s account folder changed. Starting a new ${name} thread with this conversation as context.`;
-            this.session.recordNotice("info", message);
-            this.emit({ type: "notice", level: "info", message });
+            this.keptNotice(message);
         }
         return resume;
     }

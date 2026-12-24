@@ -54,6 +54,13 @@ test("a note Cavvy adds as the turn ends (stopped background tasks, messages to 
     expect(listed(session(prompt("hi"), reply("Done."), keepGoing).meta.id)?.stopped).toBe(true);
 });
 
+test("background work of a CLI the session has left ended last: its row, with no reply, isn't a turn cut off", () => {
+    const row = (o: Record<string, unknown> = {}) => ({ role: "user", content: [{ type: "text", text: "Background command finished: checks" }], meta: { kind: "wake", display: "Background command finished: checks", background: true, ...o } }) as never;
+    expect(listed(session(prompt("hi"), reply("Started."), row({ ended: true }), row({ ended: true })).meta.id)?.stopped).toBeUndefined();
+    // One its CLI's turn was to answer, and didn't: cut off.
+    expect(listed(session(prompt("hi"), reply("Started."), row()).meta.id)?.stopped).toBe(true);
+});
+
 test("stopped, before or during its tools: stopped", () => {
     expect(listed(session(prompt("hi"), interrupt).meta.id)?.stopped).toBe(true);
     expect(listed(session(prompt("hi"), calling, toolInterrupt).meta.id)?.stopped).toBe(true);

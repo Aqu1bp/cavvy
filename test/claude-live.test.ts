@@ -599,8 +599,8 @@ describe("background work across turns", () => {
         await until(() => wakes.length > 0, 5000, "the wake");
         expect(wakes[0]!.report).toContain("sign-in strategies");
         agent.setModel({ provider: "openai", id: "gpt-x", name: "GPT X" } as any, {} as any);
-        expect(await adopt(wakes[0]!)).toBe("error");
-        expect(notices(events).find((n) => n.includes("can't take it over now"))).toContain("sign-in strategies");
+        expect(await adopt(wakes[0]!)).toBe("done");
+        expect(notices(events).find((n) => n.includes("The model gets this with your next message"))).toContain("sign-in strategies");
         const reminders: string[] = ((agent as any).pendingReminders as { text: string }[]).map((r) => r.text);
         expect(reminders.some((r) => r.includes("sign-in strategies") && r.includes("Claude Code"))).toBe(true);
     });
@@ -608,8 +608,8 @@ describe("background work across turns", () => {
     /** Handed to another model (the session is on one now): the notice that shows it, and what the model is told. */
     async function handedOver(a: Awaited<ReturnType<typeof makeAgent>>) {
         a.agent.setModel({ provider: "openai", id: "gpt-x", name: "GPT X" } as any, {} as any);
-        expect(await a.adopt(a.wakes[0]!)).toBe("error");
-        const notice = notices(a.events).find((n) => n.includes("can't take it over now")) ?? "";
+        expect(await a.adopt(a.wakes[0]!)).toBe("done");
+        const notice = notices(a.events).find((n) => n.includes("The model gets this with your next message")) ?? "";
         const reminders: string[] = ((a.agent as any).pendingReminders as { text: string }[]).map((r) => r.text);
         return { notice, told: reminders.find((r) => r.startsWith("Claude Code, which this session ran on earlier")) ?? "" };
     }
@@ -798,7 +798,7 @@ describe("background work across turns", () => {
         await until(() => wakes.length > 0, 5000, "the monitor's wake");
         expect(wakes[0]!.report).toBeUndefined();
         agent.setModel({ provider: "openai", id: "gpt-x", name: "GPT X" } as any, {} as any);
-        expect(await adopt(wakes[0]!)).toBe("error");
+        expect(await adopt(wakes[0]!)).toBe("done");
         await until(() => notices(events).some((n) => /Monitor notification \d/.test(n)), 5000, "what the monitor's turn said");
         const reminders: string[] = ((agent as any).pendingReminders as { text: string }[]).map((r) => r.text);
         expect(reminders.some((r) => /Monitor notification \d/.test(r) && r.includes("Claude Code"))).toBe(true);
@@ -814,7 +814,7 @@ describe("background work across turns", () => {
         expect(await run("watch the checks")).toBe("done");
         await until(() => wakes.length > 0, 5000, "the monitor's wake");
         agent.setModel({ provider: "openai", id: "gpt-x", name: "GPT X" } as any, {} as any);
-        expect(await adopt(wakes[0]!)).toBe("error");
+        expect(await adopt(wakes[0]!)).toBe("done");
         await until(() => notices(events).some((n) => n.includes("Monitor notification 1.")), 5000, "what the monitor's turn said late");
         const reminders: string[] = ((agent as any).pendingReminders as { text: string }[]).map((r) => r.text);
         expect(reminders.some((r) => r.includes("Monitor notification 1."))).toBe(true);
