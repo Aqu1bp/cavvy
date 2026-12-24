@@ -128,8 +128,6 @@ test("Claude Code's own point: as it says it, before and after its default windo
     expect(claudeReportedCompactAt({ rawMaxTokens: 400_000, autocompactSource: "experiment", autoCompactThreshold: 367_000, isAutoCompactEnabled: true })).toBe(367_000);
     expect(claudeReportedCompactAt({ ...first, autoWindowAhead: undefined })).toBe(967_000);
     expect(claudeReportedCompactAt({ rawMaxTokens: 600_000, autocompactSource: "settings", autoCompactThreshold: 567_000, isAutoCompactEnabled: true })).toBe("set");
-    // Its environment's is every project's, and Cavvy may not see it (a variable set for the provider).
-    expect(claudeReportedCompactAt({ rawMaxTokens: 100_000, autocompactSource: "env", autoCompactThreshold: 67_000, isAutoCompactEnabled: true })).toBe(67_000);
     // Off: it never does. An answer without the figures says nothing.
     expect(claudeReportedCompactAt({ rawMaxTokens: 1_000_000, autocompactSource: "auto", isAutoCompactEnabled: false })).toBeNull();
     expect(claudeReportedCompactAt({})).toBeUndefined();

@@ -118,7 +118,7 @@ export function claudeCompactAt(contextWindow: number | undefined, configured: n
 }
 
 /**
- * Where Claude Code says it compacts (get_context_usage), when that's its own choice (or its environment's): it may be well before the model's
+ * Where Claude Code says it compacts (get_context_usage), when that's its own choice: it may be well before the model's
  * window is full (at 367K of 1M, 2.1.354), which no settings file says. Null: its auto-compact is off. "set": a setting
  * decides, maybe one project's, so the figure isn't the account's: Cavvy reads settings itself. Undefined: it doesn't say.
  * Until the session's second turn it gives the model's whole window, and the one it's about to take as `autoWindowAhead`.
@@ -127,7 +127,7 @@ export function claudeReportedCompactAt(r: Record<string, unknown>): number | nu
     if (r.isAutoCompactEnabled === false) return null;
     const at = tokenCount(r.autoCompactThreshold);
     if (at === undefined) return undefined;
-    if (r.autocompactSource === "settings") return "set";
+    if (r.autocompactSource === "settings" || r.autocompactSource === "env") return "set";
     const ahead = tokenCount(r.autoWindowAhead), window = tokenCount(r.rawMaxTokens);
     return ahead && window && ahead < window && window > at ? Math.max(0, ahead - (window - at)) : at;
 }
