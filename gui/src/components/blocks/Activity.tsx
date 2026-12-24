@@ -42,7 +42,7 @@ import { short, summarize } from "../../lib/run-summary";
 import { backgroundOf } from "../../lib/background";
 import { agentProvider, agentStep } from "../../lib/agent-marks";
 import { now } from "../../lib/clock";
-import { app, editorReaches, handleFor, loadBlock, openFileLabel, reportError, rpc } from "../../state/app";
+import { app, handleFor, loadBlock, openFileLabel, reportError, rpc } from "../../state/app";
 import { prefs } from "../../state/prefs";
 import { openAgents, openInEditor, openReview, stopBackground } from "../../state/actions";
 import { findReveal, setViewedImage } from "../../state/ui";
@@ -624,7 +624,7 @@ export function OpenFileButton(p: { path: string; line?: number }) {
             class="icon-btn row-open"
             data-find-skip
             title={openFileLabel(app.activeId)}
-            aria-label={editorReaches(app.activeId) ? `Open ${p.path} in editor` : `Open ${p.path}`}
+            aria-label={`Open ${p.path}`}
             onClick={(e) => {
                 e.stopPropagation();
                 void openInEditor(p.path, p.line);

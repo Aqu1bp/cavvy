@@ -8,7 +8,8 @@ import { errorOf, type FormError } from "../../../../gui/src/components/Worktree
 import { basename, plural } from "../../../../gui/src/lib/format";
 import { RpcError } from "../../../../gui/src/lib/rpc";
 import { customProblem, snoozeChoices } from "../../../../gui/src/lib/snooze";
-import { archivedWithWorktree, trustAndContinue, undoRestore } from "../../../../gui/src/state/actions";
+import { archivedWithWorktree, trustAndContinue } from "../../../../gui/src/state/actions";
+import { undoRestore } from "../../../../gui/src/state/rewind-undo";
 import { activate, connFor, handleFor, reportError, rpc, rpcFor, sameMachine, setTrustRequest, toast, trustRequest } from "../../../../gui/src/state/app";
 import { archiveRequest, folderPickerOpen, rewindTarget, setArchiveRequest, setFolderPickerOpen, setPlanDialog, setRewindOpen } from "../../../../gui/src/state/ui";
 import { act } from "../act";

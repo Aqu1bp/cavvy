@@ -7,7 +7,7 @@ import { rewindOpen, rewindTarget, setRewindOpen } from "../state/ui";
 import { plural } from "../lib/format";
 import { rewindTimes } from "../lib/rewind-times";
 import { refreshGitChanges } from "../state/changes";
-import { undoRestore } from "../state/actions";
+import { undoRestore } from "../state/rewind-undo";
 import { Dialog } from "./ui/Dialog";
 import "../styles/rewind.css";
 import { userMovedFocus } from "../lib/focus-trap";
