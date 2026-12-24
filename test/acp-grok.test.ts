@@ -1336,3 +1336,46 @@ describe("Grok through the Agent loop and Cavvy's rules", () => {
         });
     });
 });
+
+describe("a reply that breaks off, in the app", () => {
+    test("a message Grok refuses while the reply is waited for: the reply shows once, and so when the session is reopened", async () => {
+        rmSync(LOG, { force: true });
+        process.env.FAKE_LOG = LOG;
+        process.env.FAKE_GROK_INTERJECT_REFUSED = "1";
+        registry.saveAgentConfig("grok", { path: fake });
+        forgetClient("grok");
+        const cwd = realpathSync(tempDir("grok-broke-proj-"));
+        const { Engine } = await import("../src/server/engine");
+        const engine = new Engine({ startCwd: cwd, listModels: async () => [] });
+        const client = { subs: new Set<string>(), send() {} };
+        engine.clients.add(client);
+        const first = (view: any) => view.turns[0].blocks.flatMap((b: any) => (b.t === "text" ? [b.text] : []));
+        const until = async (f: () => boolean) => {
+            for (let i = 0; i < 400 && !f(); i++) await Bun.sleep(20);
+            expect(f()).toBe(true);
+        };
+        try {
+            const { state } = await engine.handle(client, "session.create", { cwd });
+            const rt = engine.runtimes.get(state.id)!;
+            await engine.handle(client, "session.setModel", { id: state.id, ref: "grok:grok-4.7", persist: false });
+            await engine.handle(client, "session.send", { id: state.id, text: "[[broke]]" });
+            await until(() => /^Retrying/.test(rt.snapshot().state.activity?.label ?? ""));
+            expect(first(rt.snapshot())).toEqual(["Before"]);
+            await engine.handle(client, "session.send", { id: state.id, text: "banana", mode: "steer" });
+            await until(() => received().some((m) => m.method === "_x.ai/interject"));
+            await until(() => !rt.busy);
+            expect(first(rt.snapshot())).toEqual(["Before after"]);
+            await engine.stop();
+            const again = new Engine({ startCwd: cwd, listModels: async () => [] });
+            again.clients.add(client);
+            try {
+                expect(first(await again.handle(client, "session.open", { id: state.id }))).toEqual(["Before after"]);
+            } finally {
+                await again.stop();
+            }
+        } finally {
+            await engine.stop();
+            delete process.env.FAKE_GROK_INTERJECT_REFUSED;
+        }
+    });
+});

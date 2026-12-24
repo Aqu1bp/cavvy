@@ -3306,8 +3306,8 @@ export class Runtime {
                         for (const id of this.responseBlocks) {
                             const from: string = this.responseTurn.get(id) ?? turnId;
                             this.op({ op: "block.remove", turnId: from, blockId: id });
-                            // Said before a steer.
-                            if (from !== turnId) this.dropStep(from, id);
+                            // Its steps may have been let go already (a steer came after it).
+                            if (!this.stepsLogged.get(from)?.has(id)) this.dropStep(from, id);
                         }
                     this.responseBlocks = [];
                     this.responseTurn.clear();

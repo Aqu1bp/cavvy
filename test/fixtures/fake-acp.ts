@@ -90,9 +90,12 @@
 //   [[steps:N]]       as OpenCode's; _x.ai/interject joins it (the next step takes the text), as Grok's
 //                     (grok-1.0.70-steer.jsonl); a stop drops one not yet taken (-steer-taken.jsonl). Each step
 //                     thinks first; nothing says when one is taken
+//   [[broke]]         says "Before", says its connection broke (grok-1.0.112-retry.jsonl), then half a second later the
+//                     whole reply again: "Before after"
 //   [[requeue]]       answers as soon as an interjection comes, without it; that runs as a prompt of its own
 // _x.ai/interject with nothing running runs as a prompt of its own (grok-1.0.70-steer-params.jsonl): its
 // queue/changed names it running, it says "Fallback: TEXT", and its turn_completed carries its tokens.
+// FAKE_GROK_INTERJECT_REFUSED=1: an interjection is refused (an error).
 // FAKE_GROK_INTERJECT_MS: an interjection is taken (and answered) that long after it comes.
 // With GROK_HOME set, a session resumed (or loaded) in another folder than its own isn't found there: -32603 Path not
 // found (FS_NOT_FOUND), as Grok 1.0.70 answers, its sessions being kept by folder.
@@ -781,6 +784,12 @@ async function grokPrompt(id: number, p: any) {
             if (await untilCancel(Number(arg || 10_000))) return end("cancelled");
             break;
         }
+        case "broke":
+            gUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Before" } });
+            xai("session_notification", { sessionId: sid, update: { sessionUpdate: "retry_state", type: "retrying", attempt: 1, max_retries: 50, reason: "connection lost", error_type: "http" } });
+            await sleep(500);
+            gUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Before after" } });
+            return end();
         case "requeue": {
             const r = grokRunning!;
             if (!r.pending.length) await new Promise<void>((resolve) => ((r.arrived = resolve), setTimeout(resolve, 3000)));
@@ -862,6 +871,7 @@ function grokHandle(msg: any) {
         case "session/prompt":
             return void grokPrompt(id, p);
         case "_x.ai/interject": {
+            if (process.env.FAKE_GROK_INTERJECT_REFUSED === "1") return out({ id, error: { code: -32000, message: "Not now" } });
             if (typeof p?.text !== "string") return out({ id, error: { code: -32602, message: "Invalid params", data: "invalid params: missing field `text`" } });
             const take = () => {
                 if (!process.env.FAKE_GROK_SILENT_ACK) out({ id, result: { status: "queued" } });
