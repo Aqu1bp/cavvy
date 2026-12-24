@@ -1454,9 +1454,10 @@ export function homeAt(): HomeAt {
 export const [homeDirect, setHomeDirect] = createSignal<string>();
 /**
  * Home's folder, on its machine (homeKey), as Home last inspected it: whether its server offers a new session there a
- * worktree of its own, and the mode one starts in with none picked (an older one says neither).
+ * worktree of its own, and the mode one starts in with none picked (an older one says neither); `git`: it's in a Git
+ * repository, so Home names what a new session works on.
  */
-export const [homeInspected, setHomeInspected] = createSignal<{ key: string; own: boolean; mode?: PermissionModeId }>();
+export const [homeInspected, setHomeInspected] = createSignal<{ key: string; git?: boolean; own: boolean; mode?: PermissionModeId }>();
 /** A worktree of its own being made for the session sent from Home. */
 export const [homeMaking, setHomeMaking] = createSignal(false);
 /** The window's own machine (undefined) isn't this computer in a window on a server (""): one's mode isn't shown for the other's folder. */
@@ -1484,11 +1485,15 @@ export function ownWorktreeFor(cwd: string | undefined, on: string | undefined):
 }
 export const homeOwnWorktree = () => ownWorktreeFor(app.homeCwd, homeOn());
 /**
- * A session sent from `cwd` on `on` asks for a worktree of its own unless the user picked the folder itself: its server
- * makes one in a Git repository and works in the folder elsewhere (an older one ignores the ask). What Home shows of it
- * (homeInspected) doesn't decide it, so a folder not inspected yet, or a server updated since, isn't sent the wrong way.
+ * A session sent from `cwd` on `on` asks for a worktree of its own unless the user picked the folder itself, or Home
+ * names the folder's branch because none is offered (a repository with no commits yet when Home looked): what it shows
+ * is where it works. Its server makes one in a Git repository and works in the folder elsewhere (an older one ignores
+ * the ask), so a folder not inspected yet, or not in a repository then, isn't sent the wrong way.
  */
-export const asksOwnWorktree = (cwd: string, on: string | undefined) => homeDirect() !== homeKey(cwd, on);
+export function asksOwnWorktree(cwd: string, on: string | undefined): boolean {
+    const seen = inspectedAt(cwd, on);
+    return homeDirect() !== homeKey(cwd, on) && !(seen?.git && !seen.own);
+}
 
 /**
  * Make a session in `cwd`, on Home's machine as it was when `at` was taken (the user may have moved on since).

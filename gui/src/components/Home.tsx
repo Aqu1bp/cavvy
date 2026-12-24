@@ -109,7 +109,7 @@ export function Home() {
     createEffect(() => {
         const i = info();
         if (inspected.loading || !app.homeCwd || !i) return;
-        setHomeInspected({ key: homeKey(app.homeCwd, homeOn()), own: Boolean(i.ownWorktree), mode: i.startMode });
+        setHomeInspected({ key: homeKey(app.homeCwd, homeOn()), git: i.git, own: Boolean(i.ownWorktree), mode: i.startMode });
     });
     // The default mode, or whether Bypass can be chosen, changed in Settings, or the trust dialog was answered (a
     // message sent before the folder was trusted asks there): what the folder needs, and the mode a session here

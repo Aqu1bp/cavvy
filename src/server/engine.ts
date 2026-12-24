@@ -1779,6 +1779,8 @@ export class Engine {
         const from = resolve(expandHome(cwd));
         if (!isDir(from)) throw new RpcError(`${from} isn't a folder`);
         this.checkTrust(from);
+        // Nothing to check out: told from its files, not by Git failing to make one, which is no yes to work in the folder.
+        if (withoutCommits(from)) return await this.createSession(from, opts);
         const settings = this.workspaces.get(from)?.settings ?? loadSettings(from, { trusted: isTrusted(from) });
         const set = worktreeSettings(settings);
         const branchPrefix = set.branchPrefix, baseRef = opts.startedBy ? "head" : set.baseRef;
@@ -1790,9 +1792,8 @@ export class Engine {
         } catch (e) {
             // Trust is asked as for the folder itself.
             if (e instanceof RpcError && e.code === "needs_trust") throw e;
-            // Not in a Git repository (as Git says now: one made there since it was looked at counts), or in one with no
-            // commits to check out: the folder itself.
-            if (e instanceof RpcError && (e.code === "not_git" || e.code === "no_commits")) return await this.createSession(from, opts);
+            // Not in a Git repository (as Git says now: one made there since it was looked at counts): the folder itself.
+            if (e instanceof RpcError && e.code === "not_git") return await this.createSession(from, opts);
             // Anything else: the window offers to work in the folder instead.
             throw new RpcError(`Couldn't make a worktree: ${redact((e as Error)?.message ?? String(e))}`, "worktree_failed");
         }

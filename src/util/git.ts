@@ -1,5 +1,5 @@
 import { spawnSync } from "bun";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from "fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "fs";
 import { delimiter, dirname, isAbsolute, join } from "path";
 import { childEnv } from "./env";
 import { trustedByUser } from "../config/trust";
@@ -245,14 +245,18 @@ export function headBranch(cwd: string): string | undefined {
 
 /**
  * A repository nobody has committed to yet (`git init`), so a worktree has nothing to check out. From its files, as
- * headBranch is and for the same reason: the branch HEAD names isn't there, and nothing was packed or fetched. False
+ * headBranch is and for the same reason: HEAD names a branch, and there are no branches, here, packed or fetched. False
  * whenever the files don't simply say so.
  */
 export function withoutCommits(cwd: string): boolean {
     const head = plainHead(cwd);
-    // A linked worktree (commondir) was made from a commit.
-    if (!head?.branch || existsSync(`${head.gitDir}/commondir`)) return false;
-    return !["reftable", "packed-refs", "refs/remotes", `refs/heads/${head.branch}`].some((ref) => existsSync(`${head.gitDir}/${ref}`));
+    if (!head?.branch) return false;
+    try {
+        // A linked worktree (commondir) has its branches elsewhere, and was made from a commit.
+        return !["commondir", "reftable", "packed-refs", "refs/remotes"].some((f) => existsSync(`${head.gitDir}/${f}`)) && !readdirSync(`${head.gitDir}/refs/heads`).length;
+    } catch {
+        return false;
+    }
 }
 
 /** Branch discovery never reads working file contents or commit signatures. */

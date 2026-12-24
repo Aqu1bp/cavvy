@@ -1,6 +1,6 @@
 // What the user does, as calls to the server.
 
-import { batch, createEffect, createRoot, createSignal, untrack } from "solid-js";
+import { batch, createEffect, createRoot, createSignal } from "solid-js";
 import { onAnother, adjacentSession, sidebarEntries, sidebarIds, SESSION_PAGE } from "../lib/session-order";
 import { sidebarOrder, unselect } from "./sidebar";
 import { sessionCount, sessionNames } from "../lib/rail-select";
@@ -409,27 +409,28 @@ function agentTrustReason(message: string): string {
  */
 export const handOver: { pages?: (sessionId: string, cwd: string, on?: string) => Promise<unknown> } = {};
 
-/** The worktree a chat from Home couldn't get, while its error is up: Home's folder it was for, and what the error says. */
-const [unmade, setUnmade] = createSignal<{ key: string; message: string }>();
-function clearUnmade() {
-    const u = untrack(unmade);
-    if (!u) return;
-    withdrawError(u.message);
-    setUnmade(undefined);
+/** What the errors of worktrees that couldn't be made say, each with the Home (homeKey) whose message box it's about. */
+const unmade = new Map<string, string>();
+function clearUnmade(home: string) {
+    for (const [message, at] of unmade) if (at === home) {
+        unmade.delete(message);
+        withdrawError(message);
+    }
 }
-// It's about the message in Home's box there: gone once the folder itself is picked, or the user leaves that Home (told
-// of it somewhere else, not before they've been there).
-createRoot(() => createEffect<boolean>((was) => {
-    const u = unmade();
-    if (!u) return false;
-    const there = app.activeId === undefined && homeKey(app.homeCwd ?? "", homeOn()) === u.key;
-    if ((was && !there) || homeDirect() === u.key) clearUnmade();
-    return there;
-}, false));
+// Over once the user leaves that Home (told of it somewhere else, they've been there first), or picks the folder itself.
+createRoot(() => {
+    createEffect<string | undefined>((was) => {
+        const home = app.activeId === undefined && app.homeCwd ? homeKey(app.homeCwd, homeOn()) : undefined;
+        if (was !== undefined && was !== home) clearUnmade(was);
+        return home;
+    }, undefined);
+    createEffect(() => void (homeDirect() && clearUnmade(homeDirect()!)));
+});
 
 async function createIn(cwd: string, at: HomeAt, own?: { about: string }) {
     const link = at.there?.link ?? rpc;
-    clearUnmade();
+    const key = homeKey(cwd, at.there?.on);
+    clearUnmade(key);
     if (own) setHomeMaking(true);
     try {
         return await createSession(cwd, at, own);
@@ -443,9 +444,8 @@ async function createIn(cwd: string, at: HomeAt, own?: { about: string }) {
         }
         // The message stays in the box too: sent again, it goes to the folder itself if that's picked.
         if (own && e instanceof RpcError && e.code === "worktree_failed") {
-            const key = homeKey(cwd, at.there?.on);
             toast(e.message, "error", { label: `Work in ${basename(cwd)} instead`, run: () => void setHomeDirect(key) });
-            setUnmade({ key, message: e.message });
+            unmade.set(e.message, key);
             return undefined;
         }
         throw e;
