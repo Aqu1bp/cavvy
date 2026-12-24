@@ -22,7 +22,7 @@ afterAll(cleanup);
 const Bash = BUILTIN_TOOLS.find((t) => t.name === "Bash") as Tool<any>;
 const Write = BUILTIN_TOOLS.find((t) => t.name === "Write") as Tool<any>;
 
-function setup(mode: PermissionMode, settings: any = {}) {
+function setup(mode: PermissionMode, settings: any = {}, sandbox?: "seatbelt") {
     const ws = realpathSync(mkdtempSync(join(tmpdir(), "cavvy-test-ws-")));
     const asked: any[] = [];
     const agent = new Agent({
@@ -30,7 +30,7 @@ function setup(mode: PermissionMode, settings: any = {}) {
         model: { provider: "test", id: "test" } as any,
         client: { stream: async () => ({ role: "assistant", provider: "test", model: "test", stopReason: "end_turn", content: [] }) } as any,
         settings: () => ({ autoCompact: false, ...settings }),
-        checker: new PermissionChecker(() => ({ autoCompact: false, ...settings }), ws, () => undefined),
+        checker: new PermissionChecker(() => ({ autoCompact: false, ...settings }), ws, () => sandbox),
         tools: [Bash, Write],
         mode: { get: () => mode, set() {} },
         toolState: { cwd: ws, projectRoot: ws, fileState: new Map(), todos: [], shells: new Map() } as any,
@@ -67,6 +67,13 @@ describe("bypass: what an agent CLI still asks about runs, with no card", () => 
             await ask({ toolName: "Bash", input: { command: "rm -rf ~" }, ...extra });
             expect(asked.map((r) => [r.input.command, r.decision.dangerous])).toEqual([["rm -rf ~", true]]);
         }
+    });
+
+    test("what Cavvy allows only for its own sandbox isn't allowed for a CLI's command, asked for hooks or not", async () => {
+        const { ask, asked, ws } = setup("auto", {}, "seatbelt");
+        expect(new PermissionChecker(() => ({}), ws, () => "seatbelt").check(Bash, { command: "npm test" }, "auto", ws)).toMatchObject({ behavior: "allow", sandbox: true });
+        await ask({ toolName: "Bash", input: { command: "npm test" }, hooksOnly: true });
+        expect(asked).toHaveLength(1);
     });
 
     test("Cavvy's own models in bypass are asked about nothing, a catastrophic command included: the guard is for what an agent CLI asks", async () => {
