@@ -175,35 +175,56 @@ describe("output token limit continuation", () => {
         }
     });
 
-    test("a retry that keeps what streamed (OpenCode waiting out a refusal): the text stays, and what follows is written as it streams", async () => {
+    test("a reply given again after a wait: the cut one stays while it waits, then makes way; the steps before it stay", async () => {
         const { Engine } = await import("../src/server/engine");
         const engine = new Engine({ listModels: async () => [] });
         try {
             const rt = await engine.createSession(realpathSync(tempDir()));
             await rt.ready;
-            rt.session.setTitle("Kept through a wait");
+            rt.session.setTitle("Given again");
             const seen: (string | undefined)[] = [];
-            const live: string[] = [];
+            const texts = () => rt.snapshot().turns.at(-1)!.blocks.flatMap((b) => (b.t === "text" || b.t === "thinking" ? [b.text] : []));
             const label = () => (rt as any).view.state.activity?.label as string | undefined;
+            const shown: string[][] = [];
+            // As the connection says it (request_start and starts_over go straight to the runtime: the agent passes no
+            // provider's on).
+            const say = (e: any) => (rt as any).onEvent(e);
             const a = scripted((_req, _n, onEvent) => {
+                onEvent({ type: "text", text: "Looking." });
+                say({ type: "request_start" });
+                onEvent({ type: "thinking", text: "Hm" });
                 onEvent({ type: "text", text: "Before" });
                 onEvent({ type: "retry", attempt: 1, delayMs: 0, reason: "Free usage limit reached.", keep: true });
                 seen.push(label());
-                // As the connection says it when OpenCode goes on: straight to the runtime (the agent passes no
-                // provider's activity on).
-                (rt as any).onEvent({ type: "activity" });
+                shown.push(texts());
+                say({ type: "starts_over" });
                 seen.push(label());
-                onEvent({ type: "text", text: " after" });
+                shown.push(texts());
+                onEvent({ type: "text", text: "Before after" });
                 seen.push(label());
-                live.push(...rt.snapshot().turns.at(-1)!.blocks.filter((b) => b.t === "text").map((b) => b.text));
-                return reply([{ type: "text", text: "Before after" }], "end_turn");
+                shown.push(texts());
+                return reply([{ type: "text", text: "Looking.Before after" }], "end_turn");
             }, { session: rt.session, emit: (e) => (rt as any).onEvent(e) });
             Object.assign(rt, { model: a.agent.model, agent: a.agent });
             await rt.startTurn("hi");
             expect(seen).toEqual(["Retrying · Stop to cancel", undefined, "Writing"]);
-            // One block as it streams: Markdown that spans the wait (a code fence) stays whole.
-            expect(live).toEqual(["Before after"]);
-            expect(rt.snapshot().turns[0]!.blocks.filter((b) => b.t === "text").map((b) => b.text).join("")).toBe("Before after");
+            expect(shown).toEqual([["Looking.", "Hm", "Before"], ["Looking."], ["Looking.", "Before after"]]);
+            // The same in the activity of an agent it delegated to, whose reply starts over.
+            const sub = (event: any) => say({ type: "subagent", parentId: "d1", label: "Look", event });
+            say({ type: "tool_start", call: { type: "tool_call", id: "d1", name: "Task", input: { description: "Look" } }, title: "Task(Look)" });
+            sub({ type: "text", text: "Before" });
+            sub({ type: "retry", attempt: 1, delayMs: 0, reason: "cut", keep: true });
+            const said = () => (rt as any).view.agents.at(-1).blocks.flatMap((b: any) => (b.t === "text" ? [b.text] : []));
+            expect(said()).toEqual(["Before"]);
+            sub({ type: "starts_over" });
+            sub({ type: "text", text: "Before after" });
+            expect(said()).toEqual(["Before after"]);
+            // Another response, asked for with no tool between (a hook had it go on): only what came of that one goes.
+            sub({ type: "request_start" });
+            sub({ type: "text", text: " More" });
+            sub({ type: "starts_over" });
+            sub({ type: "text", text: " More to say" });
+            expect(said()).toEqual(["Before after More to say"]);
         } finally {
             await engine.stop();
         }
@@ -531,7 +552,7 @@ describe("a request that doesn't answer fails visibly, in bounded time", () => {
         const event = { type: "retry", attempt: 1, delayMs: 120_000, reason: "Rate limited" };
         const ops: any[] = [];
         const activity: string[] = [];
-        const runtime = { turnId: "turn", responseBlocks: ["partial-text", "partial-tool"], responseTurn: new Map<string, string>(), openText: "partial-text", openThinking: "thinking", op: (o: any) => ops.push(o), activity: (label: string) => activity.push(label), worked() {} };
+        const runtime = { turnId: "turn", responseBlocks: ["partial-text", "partial-tool"], responseTurn: new Map<string, string>(), stepsLogged: new Map(), dropStep() {}, openText: "partial-text", openThinking: "thinking", op: (o: any) => ops.push(o), activity: (label: string) => activity.push(label), worked() {} };
         (Runtime.prototype as any).onEvent.call(runtime, event);
         expect(ops).toEqual(["partial-text", "partial-tool"].map((blockId) => ({ op: "block.remove", turnId: "turn", blockId })));
         expect(runtime.responseBlocks).toEqual([]);

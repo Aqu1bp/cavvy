@@ -1722,7 +1722,6 @@
 /* ---- Diffs ---------------------------------------------------------- */
 
 .diff {
-    /* Opaque: the sticky gutters cover the code that scrolls under them. */
     --diff-bg: var(--well-solid);
     border-radius: var(--r-well);
     box-shadow: 0 0 0 0.5px var(--line-strong);
@@ -1774,13 +1773,13 @@
 }
 
 .diff-scroll {
-    overflow-x: auto;
+    overflow-x: hidden;
     max-height: calc(520 * var(--sp));
     overflow-y: auto;
 }
 
+/* Long lines wrap, one column of code or two, so none is cut off. */
 .diff-rows {
-    min-width: max-content;
     font-family: var(--font-mono);
     --diff-lh: 1.6;
     line-height: var(--diff-lh);
@@ -1789,16 +1788,11 @@
 .dl {
     display: grid;
     grid-template-columns: 3.4em 3.4em minmax(0, 1fr);
-    min-width: 100%;
-    /* A line's height in whole pixels, an empty one too: rows between pixels leave a hairline in the sticky gutter. */
+    /* A line's height in whole pixels, an empty one too: rows between pixels leave a hairline in the gutter. */
     min-height: round(up, calc(var(--diff-lh, 1.6) * 1em), 1px);
 }
 
 .dl .ln {
-    position: sticky;
-    /* The positioned code cells must scroll underneath the gutter. */
-    z-index: 1;
-    left: 0;
     text-align: right;
     padding: 0 calc(8 * var(--sp)) 0 calc(4 * var(--sp));
     color: var(--fg-3);
@@ -1809,8 +1803,6 @@
 }
 
 .dl .ln + .ln {
-    /* The grid's em uses the row font; these cells use a smaller font. */
-    left: calc(3.4em / 0.92);
     border-right: 1px solid var(--line);
 }
 
@@ -1825,7 +1817,8 @@
 
 .dl .txt {
     padding: 0 calc(16 * var(--sp)) 0 calc(22 * var(--sp));
-    white-space: pre;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     position: relative;
     color: var(--shiki-foreground);
 }
@@ -1875,11 +1868,7 @@
     --diff-gutter-tint: color-mix(in srgb, var(--hover) 50%, transparent);
 }
 
-/* Side by side: wrapped, so both halves stay in view. */
-.diff-rows.split {
-    min-width: 0;
-}
-
+/* Side by side. */
 .sl {
     display: grid;
     grid-template-columns: 3.4em minmax(0, 1fr) 3.4em minmax(0, 1fr);
@@ -1939,18 +1928,9 @@
     font-size: 0.92em;
 }
 
-/* A long diff in the review pane draws only the rows near the view (blocks/DiffView): spacers stand in for
-   the rest, and a row of no height holds its widest lines, so it scrolls sideways as far as it would drawn whole. */
+/* A long diff in the review pane draws only the rows near the view (blocks/DiffView): spacers stand in for the rest. */
 .dv-gap {
     overflow-anchor: none;
-}
-
-.dl.dv-sizer {
-    height: 0;
-    overflow: hidden;
-    visibility: hidden;
-    user-select: none;
-    -webkit-user-select: none;
 }
 
 .diff-more {
@@ -1978,8 +1958,8 @@
 }
 
 /* In an edit card: one line-number column (the old number on a removed line,
-   the new one otherwise), whole rows tinted, long lines wrapped under
-   themselves rather than cut off. The review pane's diff keeps its own look. */
+   the new one otherwise), whole rows tinted. The review pane's diff keeps
+   its own look. */
 .diff.inline {
     --diff-bg: transparent;
     border-radius: 0;
@@ -1989,12 +1969,10 @@
 }
 
 .diff.inline .diff-scroll {
-    overflow-x: hidden;
     max-height: none;
 }
 
 .diff.inline .diff-rows {
-    min-width: 0;
     padding: calc(6 * var(--sp)) 0;
     --diff-lh: 1.7;
 }
@@ -2004,7 +1982,6 @@
 }
 
 .diff.inline .dl .ln {
-    position: static;
     grid-column: 1;
     grid-row: 1;
     padding: 0 calc(10 * var(--sp)) 0 0;
@@ -2024,8 +2001,6 @@
     grid-column: 2;
     grid-row: 1;
     padding: 0 calc(12 * var(--sp)) 0 calc(18 * var(--sp));
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
 }
 
 .diff.inline .dl .txt::before {

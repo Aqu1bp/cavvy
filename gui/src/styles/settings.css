@@ -11,7 +11,6 @@
     transition: none;
 }
 
-
 .settings-back {
     display: flex;
     align-items: center;
@@ -135,10 +134,6 @@
     }
 }
 
-
-
-
-
 /* The design's .chip (its settings.css), here only: Cavvy's own .chip is the design's .tag (base.css). */
 .settings-pills .chip {
     display: inline-flex;
@@ -173,11 +168,6 @@
     letter-spacing: -0.01em;
 }
 
-
-
-
-
-
 .settings-main {
     flex: 1;
     min-height: 0;
@@ -201,7 +191,6 @@
     max-width: calc(1010 * var(--sp));
     padding: calc(26 * var(--sp)) calc(22 * var(--sp)) calc(56 * var(--sp));
 }
-
 
 .settings-title {
     margin: 0 0 calc(14 * var(--sp));
@@ -452,7 +441,6 @@
     transition: left 0.14s var(--ease);
 }
 
-
 .swatches {
     display: flex;
     gap: calc(7 * var(--sp));
@@ -592,10 +580,6 @@
     color: var(--text-2);
 }
 
-.paste-error {
-    color: var(--red);
-}
-
 .prow {
     min-height: calc(46 * var(--sp));
 }
@@ -716,7 +700,6 @@ a.btn {
     gap: calc(12 * var(--sp));
 }
 
-
 /* ---------- shortcuts ---------- */
 
 /* A list of keys (the design's panels.css .keys). */
@@ -827,18 +810,6 @@ a.btn {
     font-size: calc(12.5 * var(--sp));
 }
 
-.about-log {
-    margin: 0;
-    padding: calc(10 * var(--sp)) calc(14 * var(--sp));
-    border-top: 1px solid var(--line);
-    background: var(--code-bg);
-    color: var(--text-2);
-    font-size: calc(12 * var(--sp));
-    line-height: 1.55;
-    overflow-x: auto;
-    outline-offset: -2px;
-}
-
 .about-commits {
     gap: calc(6 * var(--sp));
     padding-top: calc(10 * var(--sp));
@@ -889,7 +860,6 @@ a.btn {
 .about-details dd.mono {
     font-size: calc(12 * var(--sp));
 }
-
 
 /* ---------- a narrow window: headings go above their rows ---------- */
 

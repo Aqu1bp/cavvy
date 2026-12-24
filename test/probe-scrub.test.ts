@@ -7,10 +7,12 @@ test("a recorded frame keeps no email, home, account, organization or install id
     const frame = {
         account: { email: "someone@example.com", organization: "someone@example.com's Organization", accountUuid: "0b9c4d2e-1111-4222-8333-944455556666" },
         plugins: [{ name: "design", path: "/Users/someone/.claude/plugins/synced/a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d_f6e5d4c3-b2a1-4f0e-9d8c-7b6a5f4e3d2c/design~g2" }],
+        // Grok's folder for a session, named for the project's path.
+        log: "/tmp/.grok/sessions/%2FUsers%2Fsomeone%2Fproject/1.log",
         params: { status: "disabled", installationId: "39a1b2c3-d4e5-4f60-8a1b-2c3d4e5f6a7b", deviceId: "dev-123456", user_id: "user-abc" },
     };
     const out = JSON.stringify(scrub(frame));
-    for (const leak of ["someone@example.com", "/Users/someone", "0b9c4d2e", "a1b2c3d4", "f6e5d4c3", "39a1b2c3", "dev-123456", "user-abc"]) expect(out).not.toContain(leak);
+    for (const leak of ["someone@example.com", "/Users/someone", "%2Fsomeone", "0b9c4d2e", "a1b2c3d4", "f6e5d4c3", "39a1b2c3", "dev-123456", "user-abc"]) expect(out).not.toContain(leak);
     expect(out).toContain("/Users/<user>/.claude/plugins/synced/<org>_<account>/design~g2");
     expect(out).toContain('"installationId":"<id>"');
 });

@@ -287,7 +287,8 @@ function SessionRow(p: { s: SessionSummary; kind: RowKind; hold: (id: string, he
     let more: HTMLButtonElement | undefined;
     const needs = p.kind === "needs";
     const slim = p.kind === "slim";
-    const current = () => app.activeId === p.s.id;
+    // Not while Pull requests or Issues is in its place: that row is the current one.
+    const current = () => app.activeId === p.s.id && !onGithub();
     const unread = () => isUnread(p.s) && !current();
     const waiting = () => p.s.status === "waiting";
     const picked = () => !needs && p.pick.picked(p.s.id);
