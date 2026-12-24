@@ -73,7 +73,6 @@ import { GoalController, goalClearedNotice, goalSummary, parseGoalCommand } from
 import { checkAgentCli, vendorOf, type AgentCliStatus } from "../backends/index";
 import { findCli } from "../backends/cli";
 import { agentCli, baseCli } from "../backends/defs";
-import { sessionCompactAt } from "../backends/compact-at";
 import { acpAgent } from "../backends/acp/agents";
 import { account, accountSharingWarning, addAccount, holdLogin, listAccounts } from "../providers/accounts";
 import { loginCommand as accountLoginCommand } from "../backends/account-login";
@@ -1222,9 +1221,13 @@ function contextCommand(app: App) {
     const measured = app.agent?.contextTokens ?? 0;
     const total = measured || sys + tools + msgs;
     const lines = ["", heading("Context usage")];
-    if (win) {
+    // Measured to where it compacts, as the footer is.
+    const at = app.compactAt();
+    const full = win && Math.min(at ?? win, win);
+    if (full) {
+        const scale = Math.max(full, total);
         const W = Math.min(50, termCols() - 20);
-        const cell = (n: number) => Math.round((n / win) * W);
+        const cell = (n: number) => Math.round((n / scale) * W);
         const parts = [
             { n: sys, c: theme.accent, label: "System prompt" },
             { n: tools, c: theme.info, label: "Tool definitions" },
@@ -1233,10 +1236,9 @@ function contextCommand(app: App) {
         let bar = "";
         for (const p of parts) bar += p.c("█".repeat(cell(p.n)));
         bar += theme.subtle("░".repeat(Math.max(0, W - width(bar))));
-        lines.push(`  ${bar}  ${bold(`${Math.round((total / win) * 100)}%`)} ${theme.muted(`of ${formatTokens(win)}`)}`);
+        lines.push(`  ${bar}  ${bold(`${Math.round(Math.min(1, total / full) * 100)}%`)} ${theme.muted(`of ${formatTokens(full)}`)}`);
         for (const p of parts) lines.push(`  ${p.c("█")} ${padEnd(p.label, 18)}${formatTokens(p.n)}`);
         const cli = agentCli(m.provider);
-        const at = sessionCompactAt({ model: m, accountId: app.session.accountId(m.provider), project: () => ({ cwd: app.agent?.cliCwd ?? app.cwd, trusted: app.agent?.cliProjectTrusted() ?? false }), served: app.servedModel(), settings: app.settings });
         // An agent CLI compacts by itself, whatever Cavvy's setting says: where, when that's known.
         const auto = at !== undefined ? `Auto-compact at ~${formatTokens(at)}` : cli ? undefined : "Auto-compact off";
         const now = cli?.caps.compact === "none" ? undefined : "/compact to summarize now";
@@ -2316,6 +2318,13 @@ export function commandRefusesImages(app: App, text: string): string | undefined
     return cmd && !cmd.images ? cmd.name : undefined;
 }
 
+/** Whether the session's agent CLI runs /`name` itself. Until it has listed its commands (before the first turn), Claude Code is left to resolve it. */
+export function cliRuns(app: Pick<App, "cliCommands" | "model">, name: string): boolean {
+    const provider = app.model?.provider;
+    const listed = app.cliCommands?.provider === provider ? app.cliCommands?.names : undefined;
+    return listed ? listed.has(name) : baseCli(provider) === "claude-code";
+}
+
 /**
  * Returns false when the text isn't a command and should be sent as a prompt.
  * `draft` holds the images typed with it; a command that can't use them isn't
@@ -2336,8 +2345,7 @@ export async function runCommand(app: App, text: string, draft?: Draft): Promise
         if (name.includes("/") || name.includes(".")) return false;
         // One the session's agent CLI runs itself (Claude Code's /code-review, its skills and plugins).
         // Until it has listed them (before the first turn), let Claude Code resolve the name.
-        const cli = app.cliCommands?.provider === app.model?.provider ? app.cliCommands?.names : undefined;
-        if (cli?.has(name) || (!cli && baseCli(app.model?.provider) === "claude-code")) return false;
+        if (cliRuns(app, name)) return false;
         // The desktop app's side chat: not a command here, nor a message (it would join the session).
         if (name === "btw") {
             app.notice("Side chats are only in the desktop app.", "warn");

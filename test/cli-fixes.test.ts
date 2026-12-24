@@ -12,6 +12,7 @@ const { home: CAVVY_HOME, cleanup } = isolate();
 const { App } = await import("../src/ui/app");
 const { Session, listSessions } = await import("../src/agent/session");
 const { runCommand } = await import("../src/commands/index");
+const { noteCompactAt, clearCompactCache } = await import("../src/backends/compact-at");
 const { KeyParser } = await import("../src/ui/keys");
 const { stripAnsi } = await import("../src/ui/ansi");
 import type { AssistantMessage, ChatRequest } from "../src/providers/types";
@@ -396,4 +397,37 @@ describe("--append-system-prompt with -p", () => {
         expect(systems[2]).toBe(base);
         expect(listSessions(proj, 5).length).toBe(1);
     }, 60_000);
+});
+
+describe("an agent CLI's session in the terminal", () => {
+    const cliApp = () => {
+        const t = testApp();
+        t.app.model = { id: "opus", provider: "claude-code", contextWindow: 1_000_000 } as any;
+        return t;
+    };
+
+    test("the footer and /context measure the context to where the CLI compacts, and follow it when that changes", async () => {
+        const { app, text } = cliApp();
+        app.agent = { contextTokens: 100_000, systemPrompt: () => "", cliProjectTrusted: () => false } as any;
+        const share = () => stripAnsi((app as any).footer(120)).match(/(\d+)% context/)?.[1];
+        clearCompactCache();
+        expect(share()).toBe("10");
+        noteCompactAt({ provider: "claude-code", accountId: "default", model: "opus", at: 367_000 });
+        (app as any).onAgentEvent({ type: "compacts_at" });
+        expect(share()).toBe("27");
+        await runCommand(app, "/context");
+        expect(text()).toContain("27% of 367k");
+        // Past it (it compacts at its next chance): full, not more.
+        app.agent!.contextTokens = 400_000;
+        expect(share()).toBe("100");
+    });
+
+    test("a command the CLI runs is stored as one, so the desktop app draws it so; words and paths aren't", async () => {
+        const { app } = cliApp();
+        const sent: [string, unknown][] = [];
+        app.agent = { model: app.model, contextTokens: 0, run: async (parts: any, o: any) => (sent.push([parts[0].text, o.cliCommand]), "done") } as any;
+        app.cliCommands = { provider: "claude-code", names: new Set(["code-review"]) };
+        for (const t of ["/code-review 12", "/tmp is full", "/usr/bin/x fails", "look at /code-review"]) await app.startTurn(t);
+        expect(sent).toEqual([["/code-review 12", true], ["/tmp is full", undefined], ["/usr/bin/x fails", undefined], ["look at /code-review", undefined]]);
+    });
 });
