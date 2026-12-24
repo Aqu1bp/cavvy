@@ -57,7 +57,8 @@ function statusOf(rt: Runtime): PeerStatus {
 }
 
 function titleOf(rt: Runtime): string {
-    return (rt.title ?? rt.firstPrompt() ?? "New session").replace(/\s+/g, " ").trim().slice(0, 120);
+    // Its first prompt once it's in the history: until then its hooks may still refuse it.
+    return (rt.title ?? (rt.session.messageCount ? rt.firstPrompt() : undefined) ?? "New session").replace(/\s+/g, " ").trim().slice(0, 120);
 }
 
 export function runtimeSummary(rt: Runtime): PeerSummary {

@@ -67,27 +67,28 @@ for (const live of [true, false])
         );
     }, 40_000);
 
-test("Claude Code: a plan waiting for the user's yes is read while it waits", async () => {
-    await kit.withApp(
-        "claude-code",
-        true,
-        async (h) => {
-            const a = await h.engine.createSession(h.cwd, { mode: "bypassPermissions" });
-            await a.ready;
-            h.rt.setMode("plan");
-            await h.rt.send("plan it");
-            await until(() => h.rt.status === "waiting");
-            const block = h.turns().at(-1)!.blocks.find((b: any) => b.name === "ExitPlanMode") as any;
-            expect(block.input.plan.length).toBeGreaterThan(5);
-            const read = (await readSession(a.toolState.peers, { id: h.rt.id })).text;
-            expect(read).toContain(block.input.plan.split("\n").at(-1));
-            expect(read).toEndWith("[used ExitPlanMode]\n\n[This turn isn't over: it's waiting for the user.]");
-            h.rt.interrupt();
-            await until(() => h.rt.idle && !h.rt.busy);
-        },
-        { env: { FAKE_SCENARIO: "plan" } },
-    );
-}, 40_000);
+// The fake says "Working on it." before its plan: a CLI whose plan is what it just wrote says it once.
+for (const [what, plan, shown] of [
+    ["is read whole while it waits", `1. ${"Check each table. ".repeat(400)}\n2. Ship it`, `Working on it.\n\n1. ${"Check each table. ".repeat(400).trimEnd()} \n2. Ship it\n\n[used ExitPlanMode]`],
+    ["that is also its reply is read once", "Working on it.", "## User\nplan it\n\n## Assistant\nWorking on it.\n\n[used ExitPlanMode]"],
+] as const)
+    test(`Claude Code: a plan waiting for the user's yes ${what}`, async () => {
+        await kit.withApp(
+            "claude-code",
+            true,
+            async (h) => {
+                const a = await h.engine.createSession(h.cwd, { mode: "bypassPermissions" });
+                await a.ready;
+                h.rt.setMode("plan");
+                await h.rt.send("plan it");
+                await until(() => h.rt.status === "waiting");
+                expect((await readSession(a.toolState.peers, { id: h.rt.id })).text).toEndWith(`${shown}\n\n[This turn isn't over: it's waiting for the user.]`);
+                h.rt.interrupt();
+                await until(() => h.rt.idle && !h.rt.busy);
+            },
+            { env: { FAKE_SCENARIO: "plan", FAKE_PLAN: plan } },
+        );
+    }, 40_000);
 
 test("Codex: a message steered while it works, even refused, reaches it once and is shown once", async () => {
     await kit.withApp(

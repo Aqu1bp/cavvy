@@ -3022,8 +3022,10 @@ export class Runtime {
             if (b.t === "peer") return [{ from: b.from, message: b.text }];
             // A call still being written hasn't been made.
             if (b.t !== "tool" || b.status === "streaming") return [];
-            // A plan is something said: Codex's is put in the history as part of its reply.
-            return [...(b.name === "ExitPlanMode" && typeof b.input?.plan === "string" ? [{ text: b.input.plan }] : []), { tool: b.name }];
+            // A plan is something said: Codex's is put in the history as part of its reply. Whole as it was kept (its
+            // call's input is cut), and not again after a CLI that wrote it as its reply (Grok).
+            const plan = b.name === "ExitPlanMode" ? this.session.plans.find((p) => p.id === b.id)?.text.trim() : undefined;
+            return [...(plan && !turn.blocks.some((x) => x.t === "text" && x.text.includes(plan)) ? [{ text: plan }] : []), { tool: b.name }];
         });
         const p = turn.prompt;
         const kind = p?.from || p?.wake ? "wake" : p?.command ? "command" : "prompt";
