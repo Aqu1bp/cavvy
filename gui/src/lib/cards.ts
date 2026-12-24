@@ -13,7 +13,8 @@ export function cardOf(t: ToolBlock): Card | undefined {
     if (t.agent) return undefined;
     if (EDIT_TOOLS.has(t.name)) return "edit";
     if (t.name === "Bash") return "command";
-    if (t.name === "ExitPlanMode") return "plan";
+    // Stopped before it was written, there's no plan to show: a step like any other.
+    if (t.name === "ExitPlanMode") return t.status === "error" && !t.input?.plan ? undefined : "plan";
     // A call that was refused (an input too long, one too many this turn) made no card: it's a step like any other.
     if (SUGGEST_TOOLS.has(t.name)) return t.status === "error" ? undefined : "suggest";
     return undefined;
