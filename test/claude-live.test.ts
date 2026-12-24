@@ -876,6 +876,38 @@ describe("background work across turns", () => {
         await until(() => wakes.length > 0, 5000, "its report");
     });
 
+    /** A background sub-agent's permission prompt nobody answers: it goes only when it's withdrawn. */
+    const unanswered = async () => {
+        process.env.FAKE_SCENARIO = "agent-background-ask";
+        let asked: PermissionRequest | undefined;
+        const a = await makeAgent({
+            ask: (req) => {
+                asked = req;
+                return new Promise((resolve) => req.signal!.addEventListener("abort", () => resolve({ allow: false }), { once: true }));
+            },
+        });
+        expect(await a.run("start it")).toBe("done");
+        await until(() => asked, 5000, "the sub-agent's ask");
+        expect(asked!.signal!.aborted).toBe(false);
+        return { ...a, asked: asked! };
+    };
+
+    test("stopped while its permission prompt waits, a background sub-agent's prompt is withdrawn, and nothing is answered", async () => {
+        const { agent, asked, run } = await unanswered();
+        expect(await agent.stopBackground(["agent-1"])).toEqual({ "agent-1": "stopped" });
+        await until(() => asked.signal!.aborted, 3000, "the prompt withdrawn");
+        // The next turn goes on as usual, and Claude Code never got an answer it no longer waits for.
+        process.env.FAKE_SCENARIO = "text";
+        expect(await run("next")).toBe("done");
+        expect(received().filter((m) => m.type === "control_response" && m.response?.response?.behavior)).toEqual([]);
+    });
+
+    test("Claude Code gone while a background sub-agent's permission prompt waits: the prompt is withdrawn", async () => {
+        const { asked } = await unanswered();
+        process.kill(logLines().find((l) => l.received)!.proc, "SIGKILL");
+        await until(() => asked.signal!.aborted, 5000, "the prompt withdrawn");
+    });
+
     test("switched to Bypass between turns, a background sub-agent's request under the earlier mode isn't asked about", async () => {
         process.env.FAKE_SCENARIO = "agent-background-ask";
         const asked: PermissionRequest[] = [];
