@@ -1,13 +1,12 @@
-// The page a CLI's sign-in wants opened, from what it prints.
+// The page a CLI's sign-in wants opened: from what it prints, or from its card.
+
+import type { SignInInteraction } from "@shared/protocol";
 
 /** An address only the machine that says it reaches. */
 export const own = (u: URL) => /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0|.+\.localhost)$/.test(u.hostname);
 
-/** The sessions whose sign-in was started here: its page opens by itself, once. Another device's doesn't. */
-export const startedHere = new Set<string>();
-
 /** Said to be one, or one as they look ("Enter AB12-CD34 at …"). Not "Claude Code". */
-const CODE = /\bcode\b|\b[A-Z0-9]{4}-[A-Z0-9]{4,6}\b/;
+const CODE = /\bcode\b|\bCode:|\b[A-Z0-9]{4}-[A-Z0-9]{4,6}\b/;
 /**
  * The page, once its whole link is printed; null when what's printed is to be read first (a code to type on the page),
  * undefined while there's none yet. Not a link to the machine itself: that's where the page calls back.
@@ -20,4 +19,13 @@ export function signInPage(printed: string): string | null | undefined {
         return CODE.test(text.slice(0, m.index)) ? null : m[0];
     }
     return undefined;
+}
+
+/** A card's page, once it can be opened; null when it isn't to open by itself (it failed, or a code comes first). `ran`: its command has started since Sign in was pressed. */
+export function cardPage(it: Pick<SignInInteraction, "step" | "busy" | "ended" | "open" | "url">, ran: boolean): string | null | undefined {
+    if (it.busy) return undefined;
+    // Still as it was when Try again was pressed.
+    if (it.ended) return ran ? null : undefined;
+    if (it.step === "paste" || (it.step === "browser" && it.open)) return it.url;
+    return ran ? null : undefined;
 }

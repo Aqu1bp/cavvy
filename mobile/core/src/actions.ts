@@ -23,7 +23,7 @@ import { addMachine, askAgain, forgets, heard, machineList, machineOfKey, onWake
 import { sendAnswer } from "./outside";
 import { copyText, openExternal } from "./platform";
 import { ask } from "./shims";
-import { startedHere } from "./sign-in-page";
+import { dropPage, openPageOf } from "./sign-in-open";
 import { dismiss, editSuggestion, openIt, pickFolder, restore, startIt } from "./suggest";
 import { keyOf, plainTitle, waiting } from "../../../gui/src/state/suggested";
 import { tagText } from "../../../src/agent/suggestion-tags";
@@ -152,7 +152,7 @@ act({
     },
     copy: (p) => copyText(p.text).then((ok) => ok && p.said && toast(p.said, "success")),
     copyReply: (p) => copyText(replyOf(p.session, p.turn)),
-    open: (p) => openExternal(p.url),
+    open: (p) => (dropPage(), openExternal(p.url)),
     toolThumb: (p) => toolThumb(p.session, p.key),
     async toolImage(p) {
         const i = await toolImage(p.session, p.key);
@@ -181,14 +181,18 @@ act({
     signin(p) {
         const a = p.do as SignInAction;
         if (a.action === "start" || a.action === "retry" || a.action === "pick") signInPressed.at = Date.now();
-        if (a.action === "start" || a.action === "retry" || a.action === "pick") startedHere.add(p.id);
-        else startedHere.delete(p.id);
-        return respond(p.id, p.it, { kind: "signin", ...a });
+        if (a.action === "start" || a.action === "retry" || a.action === "pick") openPageOf(p.id, p.it);
+        else dropPage();
+        return respond(p.id, p.it, { kind: "signin", ...a }).then((taken) => (taken || dropPage(), taken));
     },
     async signInTerminal(p) {
         if (await signInAt(p.id, p.it)) return respond(p.id, p.it, { kind: "signin", action: "ran" });
     },
-    askSignIn: (p) => ((signInPressed.at = Date.now()), startedHere.add(p.id), rpc.call("session.signIn", { id: p.id, watchId: p.watch })),
+    askSignIn(p) {
+        signInPressed.at = Date.now();
+        openPageOf(p.id);
+        return rpc.call("session.signIn", { id: p.id, watchId: p.watch }).catch((e) => { dropPage(); throw e; });
+    },
     stopWatch: (p) => rpc.call("session.stopWatch", { id: p.id, watchId: p.watch }),
     resumeAfterLimit: (p) => rpc.call("session.resumeAfterLimit", { id: p.id }),
 

@@ -1,6 +1,6 @@
 // Which page a CLI's sign-in wants opened (mobile/core/src/sign-in-page.ts).
 import { expect, test } from "bun:test";
-import { signInPage } from "../mobile/core/src/sign-in-page";
+import { cardPage, signInPage } from "../mobile/core/src/sign-in-page";
 
 test("a sign-in's page is opened once its whole link is there", () => {
     const claude = "Opening browser to sign in\u2026\r\nIf the browser didn't open, visit:\r\n";
@@ -18,7 +18,21 @@ test("a code to type on the page is read first: the user opens it", () => {
     // As Codex 0.177 prints it: the code comes after the link.
     expect(signInPage("Follow these steps to sign in with ChatGPT using device code authorization:\r\n\r\n1. Open this link in your browser and sign in to your account\r\n   \x1b[94mhttps://auth.openai.com/codex/device\x1b[0m\r\n")).toBeNull();
     expect(signInPage("Enter AB12-CD34 at https://example.com/device\r\n")).toBeNull();
+    expect(signInPage("Code: 123456\r\nVisit https://example.com/device\r\n")).toBeNull();
     expect(signInPage("Claude Code\r\nVisit https://claude.ai/oauth/authorize?z-s7 \r\n")).toBe("https://claude.ai/oauth/authorize?z-s7");
     // As Grok prints it: its link has the code in it already.
     expect(signInPage("To sign in, open this URL in your browser:\r\n\r\n  https://accounts.x.ai/oauth2/device?user_code=AB12-CD34\r\n\r\nConfirm this code in your browser:")).toBe("https://accounts.x.ai/oauth2/device?user_code=AB12-CD34");
+});
+
+test("a card's page opens for the press that started it", () => {
+    const url = "https://signin.example.com/a";
+    // Try again was pressed: the card still says what went wrong, with the last page's address.
+    expect(cardPage({ step: "paste", ended: true, url }, false)).toBeUndefined();
+    expect(cardPage({ step: "browser", busy: true }, true)).toBeUndefined();
+    expect(cardPage({ step: "paste", url }, true)).toBe(url);
+    expect(cardPage({ step: "browser", open: true, url }, true)).toBe(url);
+    // The machine opened it itself, a code is copied first, or it failed.
+    expect(cardPage({ step: "browser", url }, true)).toBeNull();
+    expect(cardPage({ step: "code", url }, true)).toBeNull();
+    expect(cardPage({ step: "browser", ended: true, url }, true)).toBeNull();
 });

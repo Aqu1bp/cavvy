@@ -80,7 +80,8 @@ function picks(session: string, s: SuggestionState, key: string) {
 
 function blockedBy(p: ReturnType<typeof picks>, card: Card | undefined): string | undefined {
     const k = awayKey(p.on);
-    if (["reconnecting", "unavailable", "unauthorized"].includes(connOn(k))) return `${boxOf(p.on)} isn't connected.`;
+    // Where it was found is asked first, wherever it runs.
+    for (const on of [p.home, p.on]) if (["reconnecting", "unavailable", "unauthorized"].includes(connOn(awayKey(on)))) return `${boxOf(on)} isn't connected.`;
     if (!modelsKnownOn(k)) return card?.unlisted === (k ?? "") ? `${boxOf(p.on)} didn't answer.` : "Loading models…";
     if (!p.title.trim()) return "Give it a title.";
     if (!p.prompt.trim()) return "Write what to do.";
