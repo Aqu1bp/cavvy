@@ -29,7 +29,7 @@ export interface AnsweredQuestion {
 
 /** The most of a plan that's kept in the conversation: a model without its own copy is sent it with every request. */
 const PLAN_CHARS = 20_000;
-/** The most of a declined call that's kept: enough to tell which it was. */
+/** The most of a declined call that's kept, and of what was shown with it: enough to tell which it was. */
 const CALL_CHARS = 1_000;
 
 /** Cut to `max`, redacted first: a secret cut short isn't one the redactor knows. */
@@ -74,9 +74,11 @@ export function askedPlan(by: Asker, plan: string, r: { approved: boolean; feedb
     return message("plan", by, `${by.name} presented this plan:\n${cut(plan.trim(), PLAN_CHARS)}\n\n${verdict}`);
 }
 
-export function askedCall(by: Asker, call: string, words?: string): UserMessage {
+/** `reason`: what the user was shown with it. */
+export function askedCall(by: Asker, call: string, words?: string, reason?: string): UserMessage {
     const text = words?.trim();
-    return message("permission", by, `${said(`${by.name} asked to use`, cut(call, CALL_CHARS))}\n${text ? said("The user declined, and said", text) : "The user declined."}`);
+    const why = reason?.trim();
+    return message("permission", by, [said(`${by.name} asked to use`, cut(call, CALL_CHARS)), ...(why ? [said("The request said", cut(why, CALL_CHARS))] : []), text ? said("The user declined, and said", text) : "The user declined."].join("\n"));
 }
 
 /** What such a message says, without the marks around it; undefined for any other. */

@@ -4295,7 +4295,7 @@ export class Runtime {
                 return { allow: true, setMode: "acceptEdits" };
             default: {
                 const feedback = answer?.kind === "permission" ? answer.feedback?.trim() : undefined;
-                return { allow: false, feedback: feedback || undefined };
+                return { allow: false, feedback: feedback || undefined, ...(answer ? {} : { unanswered: true }) };
             }
         }
     }
@@ -6737,6 +6737,7 @@ export class Runtime {
             await TurnSnapshots.existing(this.session)?.stop();
             await commit;
             this.ui.close();
+            this.agent?.placeAsked(true);
             this.session.release();
             // Nothing more of it is saved: whatever still reaches the session for a while doesn't keep this with it.
             this.session.onSaving = undefined;

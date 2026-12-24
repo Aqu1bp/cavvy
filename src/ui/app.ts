@@ -480,6 +480,8 @@ export class App {
             for (const line of await finishWorktree().catch((e: Error) => [theme.error(`Couldn't remove the worktree: ${redact(e.message)}`)])) this.screen.print(line);
             this.screen.flushNow();
         }
+        // A turn that hasn't stopped by now: how it ended, and what an agent CLI was answered meanwhile.
+        await this.agent?.noteStopped();
         this.screen.stop();
         this.exitResolve?.();
         process.exit(code);

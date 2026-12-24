@@ -201,6 +201,8 @@ export interface PermissionResponse {
     feedback?: string;
     /** "Yes, and allow this for the session": the request's decision.grant takes effect. */
     grant?: boolean;
+    /** Nobody said no: the prompt closed by itself (its turn was stopped or ended). */
+    unanswered?: boolean;
 }
 
 export interface AgentHost {
@@ -1335,8 +1337,7 @@ export class Agent {
      */
     noteStopped(): Promise<void> {
         const stopping = this.noteInterrupt();
-        // The turn they waited for ends here (noteAsked).
-        for (const a of this.askedLater.splice(0)) this.session.push(a.message);
+        this.placeAsked(true);
         return stopping;
     }
 
@@ -2479,11 +2480,10 @@ export class Agent {
         this.placeAsked();
     }
 
-    /** Write what waited (noteAsked). Called when what it waited on is over. */
-    placeAsked() {
-        // Cut off, the session's file is let go: noteStopped wrote what waited.
-        if (this.cutOff || this.askedHolds) return;
-        const waits = this.running || Boolean(this.o.host.placingTurn?.());
+    /** Write what waited (noteAsked). Called when what it waited on is over, or (`last`) as the session's file is let go. */
+    placeAsked(last = false) {
+        if (!last && (this.cutOff || this.askedHolds)) return;
+        const waits = !last && (this.running || Boolean(this.o.host.placingTurn?.()));
         for (const a of this.askedLater.splice(0)) {
             if (waits && !a.inTurn()) this.askedLater.push(a);
             else this.session.push(a.message);
@@ -2586,7 +2586,7 @@ export class Agent {
                 // saying it no longer matters (req.signal: its sub-agent's turn ended), withdraws it.
                 // A request the backend withdraws (req.signal) withdraws its prompt too.
                 const own = req.background ? this.lifetime.signal : sessionSignal();
-                const a = await this.backendPermission(req, req.signal ? AbortSignal.any([own, req.signal]) : own, (call, words) => this.noteAsked(askedCall(asker(), call, words), inTurn));
+                const a = await this.backendPermission(req, req.signal ? AbortSignal.any([own, req.signal]) : own, (...said) => this.noteAsked(askedCall(asker(), ...said), inTurn));
                 // A no to one of the backend's own sub-agents stops that one (the backend says so to it), not this turn;
                 // nor does one the backend withdrew (it no longer waits for it). Nor is it a no at all when the turn
                 // was stopped while it waited (Stop, or the app quitting): nobody answered, and the turn ends as
@@ -2818,7 +2818,12 @@ export class Agent {
         sink.drainWaiting = drainWaiting && ((progress, live) => this.holdingAsked(() => drainWaiting(progress, live)));
         // A stop from Cavvy's checks of a tool it serves the backend (a hook, a PermissionRequest interrupt) ends the backend's turn, as a stop on its own call does.
         const stopper = new AbortController();
-        this.servedDeclined = (call, words) => this.noteAsked(askedCall(asker(), call, words), inTurn);
+        this.servedDeclined = (...said) => {
+            // Stopped, the prompt closed without an answer. And the CLIs of a session share its server: with another's
+            // work still running, the call may be that one's.
+            if (sessionSignal().aborted || this.runningCliTasks().some((t) => t.provider !== provider)) return;
+            this.noteAsked(askedCall(asker(), ...said), inTurn);
+        };
         this.stopServedTurn = () => {
             declined = true;
             stopper.abort();
@@ -3269,7 +3274,7 @@ export class Agent {
         const answer = await this.o.host.askPermission({ tool, input, title: tool.title(input), decision: { ...decision, suggestions: [] }, signal });
         if (signal.aborted) return refuse("Interrupted by user");
         if (!answer.allow) {
-            this.servedDeclined?.(tool.title(input), answer.feedback);
+            if (!answer.unanswered) this.servedDeclined?.(declinedCall(name, tool.title(input), input), answer.feedback);
             return refuse("The user declined this tool call. Don't retry it; wait for the user to say how to proceed.");
         }
         return undefined;
@@ -3477,7 +3482,7 @@ export class Agent {
             if (signal.aborted) return refuse("Interrupted by user");
             if (!answer.allow) {
                 const fb = answer.feedback?.trim();
-                this.servedDeclined?.(declinedCall("RunWithSecrets", `RunWithSecrets(${names})`, input), fb);
+                if (!answer.unanswered) this.servedDeclined?.(declinedCall("RunWithSecrets", `RunWithSecrets(${names})`, input), fb);
                 return refuse(fb ? `The user declined this command and said:\n${redact(fb)}` : "The user declined this command. Don't retry it; wait for the user to say how to proceed.");
             }
         }
@@ -3531,7 +3536,7 @@ export class Agent {
         if (signal.aborted) return { allow: false, message: "Interrupted by user", stop: true };
         if (answer.allow) return { allow: true };
         const fb = answer.feedback?.trim();
-        declined?.(declinedCall(tool.name, title, input), fb);
+        if (!answer.unanswered) declined?.(declinedCall(tool.name, title, input), fb);
         if (fb) return { allow: false, message: `The user declined this tool call and said:\n${redact(fb)}`, stop: false, fromUser: true };
         return { allow: false, message: "The user declined this tool call. Stop and wait for the user to tell you how to proceed; don't retry it.", stop: true };
     }
@@ -3704,7 +3709,7 @@ export class Agent {
         }
         const fb = answer.feedback?.trim();
         // With what it said it's for: the access Codex asks for is named there alone.
-        declined?.([declinedCall(tool.name, title, input), req.reason].filter(Boolean).join("\n"), fb);
+        if (!answer.unanswered) declined?.(declinedCall(tool.name, title, input), fb, req.reason);
         if (fb) return { allow: false, message: `The user declined this tool call and said:\n${redact(fb)}`, stop: false, fromUser: true };
         return { allow: false, message: "The user declined this tool call. Stop and wait for the user to tell you how to proceed; don't retry it.", stop: true };
     }
@@ -3838,12 +3843,14 @@ export class Agent {
             return { result: this.errorResult(call, `No such tool: ${call.name}. Available tools: ${this.tools.map((t) => t.name).join(", ")}`, undefined, quiet) };
         }
         let input: any = coerceInput(tool, call.input ?? {});
-        let title = call.name;
-        try {
-            title = tool.title(input);
-        } catch {
-            // keep the bare name
-        }
+        const titled = () => {
+            try {
+                return tool.title(input);
+            } catch {
+                return call.name;
+            }
+        };
+        let title = titled();
         if (!quiet) this.emit({ type: "tool_start", call, title, tool });
 
         const ctx = this.toolContext(call.id, signal);
@@ -3865,6 +3872,7 @@ export class Agent {
             if (h?.updatedInput) {
                 // The hook's input replaces the model's, and is checked like it.
                 input = coerceInput(tool, h.updatedInput);
+                title = titled();
                 // An app's rules go by what its name is found to be (the tool's own check), so it's looked up again.
                 const err = isComputerTool(tool.name) ? await this.inputRefusal(tool, input, ctx) : validateInput(tool, input);
                 if (err) return { result: this.errorResult(call, `A PreToolUse hook changed the input to something invalid: ${err}`, undefined, quiet) };
@@ -3981,7 +3989,7 @@ export class Agent {
         }
         const fb = answer.feedback?.trim();
         // One of the session's own model is in the history with its result.
-        if (served) this.servedDeclined?.(declinedCall(tool.name, title, input), fb);
+        if (served && !answer.unanswered) this.servedDeclined?.(declinedCall(tool.name, title, input), fb);
         if (fb) {
             return { result: this.errorResult(call, `The user declined this tool call and said:\n${fb}`, undefined, quiet) };
         }
@@ -4429,8 +4437,8 @@ export class Agent {
     }
 }
 
-/** The user said no to a call an agent CLI asked about, with what they said, if anything. */
-type Declined = (call: string, words?: string) => void;
+/** The user said no to a call an agent CLI asked about, with what they said, if anything, and what was shown with it. */
+type Declined = (call: string, words?: string, reason?: string) => void;
 
 /** The call they declined, with its command whole: a title can leave it out, or cut it. */
 function declinedCall(name: string, title: string, input: Record<string, unknown>): string {

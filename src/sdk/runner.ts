@@ -436,7 +436,7 @@ async function askVia(ask: CanUseTool, req: PermissionRequest, turnSignal: Abort
         denied(req.tool.name);
         const message = (e as Error)?.message ?? String(e);
         emit({ type: "notice", level: "warn", message: `canUseTool failed for ${req.title}, so the call was denied: ${message}` });
-        return { allow: false, feedback: `The permission check failed (${message}), so this call was denied.` };
+        return { allow: false, feedback: `The permission check failed (${message}), so this call was denied.`, unanswered: true };
     } finally {
         signal.removeEventListener("abort", onAbort!);
     }

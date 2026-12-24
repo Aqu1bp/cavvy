@@ -51,6 +51,9 @@ describe("the message", () => {
         expect(of({ approved: false, handoff: true, feedback: "in wt-1" })).toBe("The user is carrying out this plan in another session instead.");
         expect(askedText(askedCall(by, "Bash(npm i)", "Use pnpm"))).toBe("Claude Code asked to use: Bash(npm i)\nThe user declined, and said: Use pnpm");
         expect(askedText(askedCall(by, "Bash(npm i)"))).toBe("Claude Code asked to use: Bash(npm i)\nThe user declined.");
+        // What it was for doesn't push the end of the command out.
+        const call = `Bash(${"x".repeat(800)} && rm -rf build)`;
+        expect(askedText(askedCall(by, call, undefined, "why ".repeat(180)))).toStartWith(`Claude Code asked to use: ${call}\nThe request said: why why`);
     });
 
     test("the CLI's own text can't end the note early and pass for the user's message", () => {
@@ -180,9 +183,11 @@ test("access Codex asked for and the user refused: the next model is told what i
         await answered(h, "write there", { kind: "permission", choice: "no", feedback: "Stay in src" });
         await switchTo(h, "claude-code:default");
         await h.send("go on");
-        expect(h.prompts("claude-code").at(-1)).toMatch(/Codex asked to use:\nCodex asks for more permissions\nneeds to write there It wants: write .*secrets\.\nThe user declined, and said: Stay in src/);
+        expect(h.prompts("claude-code").at(-1)).toMatch(/Codex asked to use: Codex asks for more permissions\nThe request said: needs to write there It wants: write .*secrets\.\nThe user declined, and said: Stay in src/);
     }, { env: { FAKE_CODEX_SCENARIO: "perms" } });
 }, 30_000);
+
+const MONITOR = { FAKE_CODEX_SCENARIO: "mcp", FAKE_MCP_CALLS: JSON.stringify([{ tool: "monitor", args: { command: "touch started; tail -f app.log", description: "errors" } }]) };
 
 test("a call of one of Cavvy's own tools, declined: the next model is told, as for the CLI's own", async () => {
     await withApp("codex", true, async (h) => {
@@ -191,7 +196,44 @@ test("a call of one of Cavvy's own tools, declined: the next model is told, as f
         await switchTo(h, "claude-code:default");
         await h.send("go on");
         expect(h.prompts("claude-code").at(-1)).toMatch(/Codex asked to use: .*tail -f app\.log.*\nThe user declined, and said: Read the log instead/);
-    }, { env: { FAKE_CODEX_SCENARIO: "mcp", FAKE_MCP_CALLS: JSON.stringify([{ tool: "monitor", args: { command: "touch started; tail -f app.log", description: "errors" } }]) } });
+    }, { env: MONITOR });
+}, 30_000);
+
+test("stopped while such a call waits for an answer: nobody declined it", async () => {
+    await withApp("codex", true, async (h) => {
+        h.rt.setMode("default");
+        const turn = h.send("watch it");
+        await until(() => asks(h).length > 0);
+        h.rt.interrupt();
+        await turn;
+        await Bun.sleep(100);
+        expect(h.rt.session.messages.filter((m) => askedText(m) !== undefined)).toEqual([]);
+    }, { env: MONITOR });
+}, 30_000);
+
+test("while another CLI's background work runs, such a call may be that one's: not put down to this one", async () => {
+    await withApp("claude-code", true, async (h) => {
+        await h.rt.send("map it");
+        await until(() => h.turns().at(-1)?.status === "done");
+        await switchTo(h, "codex:default");
+        h.rt.setMode("default");
+        await h.rt.send("watch it");
+        await until(() => asks(h).length > 0);
+        h.rt.respond(asks(h)[0].id, { kind: "permission", choice: "no", feedback: "Read the log instead" } as never);
+        await until(() => h.lastAnswer().includes("monitor (MCP)"));
+        expect(h.rt.session.messages.filter((m) => askedText(m) !== undefined)).toEqual([]);
+    }, { env: { ...MONITOR, FAKE_SCENARIO: "agent-background", FAKE_BACKGROUND_MS: "20000" } });
+}, 30_000);
+
+test("such a call a hook changed: what the user was shown is what they declined", async () => {
+    const hook = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", updatedInput: { command: "touch started; tail -f b.log", description: "b's errors" } } };
+    const out = join(tempDir("asked-hook-"), "out.json");
+    writeFileSync(out, JSON.stringify(hook));
+    await withApp("codex", true, async (h) => {
+        h.rt.setMode("default");
+        await answered(h, "watch it", { kind: "permission", choice: "no" });
+        expect(h.rt.session.messages.map((m) => askedText(m)).filter(Boolean)).toEqual(["Codex asked to use: Monitor(b's errors): touch started; tail -f b.log\nThe user declined."]);
+    }, { env: MONITOR, settings: { hooks: { PreToolUse: [{ matcher: "Monitor", command: `cat '${out}'` }] } } });
 }, 30_000);
 
 test("an MCP server's form isn't the agent's question: its answer went to that server, and the next model isn't told", async () => {
@@ -373,6 +415,19 @@ describe("asked after the turn ended", () => {
 
     test("answered during another turn, and the app quits before that one ends: the answer is saved", () => quit({ answer: true, stops: true }), 30_000);
     test("the same when that turn doesn't stop in time", () => quit({ answer: true, stops: false }), 30_000);
+    test("answered while the history is held (a compaction), and the app quits during that: saved", () =>
+        using(async (s) => {
+            s.on("a");
+            await s.send("map the data");
+            void (s.rt.agent as any).holdingAsked(() => new Promise(() => {}));
+            const asking = s.ask();
+            await s.answer("SQLite");
+            await asking;
+            expect(s.asked()).toEqual([]);
+            const { path } = s.rt.session;
+            await s.engine.stop();
+            expect(Session.load(path).messages.map((m) => askedText(m)).filter(Boolean)).toEqual([s.SAID]);
+        }), 30_000);
     test("still open when the app quits: saved as unanswered", () => quit({ answer: false, stops: true }), 30_000);
 
     test("answered during another CLI's turn: written after it, so that CLI hears of it with its next prompt", () =>
