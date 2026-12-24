@@ -391,7 +391,7 @@ class StdioTransport extends MessageTransport {
     }
 
     override stderrTail(): string {
-        return redactEnd(this.stderr, STDERR_TAIL, configSecrets(this.cfg)).trim().split("\n").slice(-5).join("\n");
+        return redactEnd(this.stderr, STDERR_TAIL, [...new Map(configSecrets(this.cfg))]).trim().split("\n").slice(-5).join("\n");
     }
 
     private onData(chunk: string) {
