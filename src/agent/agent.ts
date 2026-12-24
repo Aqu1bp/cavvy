@@ -2064,11 +2064,9 @@ export class Agent {
     /**
      * A turn its CLI started by itself, waiting to be taken over in the process releaseAccountProcess lets go of for
      * an account change (#408): it isn't taken over. What it reported is shown and told to the model, as cannotAdopt
-     * does (#305). One answering the user's own message (`prompt`) reported nothing: the caller puts their message
-     * back. Called before the release, so what a turn without a report says is still collected, as it ends with it.
+     * does (#305). Called before the release, so what a turn without a report says is still collected, as it ends with it.
      */
     dropAdopt(w: BackendWake) {
-        if (w.prompt) return;
         const name = getProvider(w.provider)?.name ?? w.provider;
         this.reportUnadopted(w, name, "it ran on the account this session used before, whose process stops for the account change", "on the account this session used before");
     }
@@ -2122,17 +2120,6 @@ export class Agent {
     /** The session's background work, as one list (src/agent/background.ts): running and ended. */
     backgroundTasks(): BackgroundTaskInfo[] {
         return (this.state.background ?? new SessionBackground()).list({ delegated: this.delegatedTasks, shells: this.state.shells });
-    }
-
-    /**
-     * Esc with a message the user sent meanwhile: the backend sends it at once in place of the running turn
-     * (Claude Code's send-now), which it reports back as a wake turn to adopt as the user's. False when it can't.
-     */
-    sendNow(text: string): boolean {
-        // Not one the user's UserPromptSubmit hooks haven't admitted (they may block it, or add to it): it waits in
-        // the queue, and goes through them as a prompt of its own once the turn has stopped.
-        if (!this.o.isSubagent && this.hookSettings().hooks?.UserPromptSubmit?.length) return false;
-        return isAgentBackend(this.client) && Boolean(this.client.sendNow?.(this.session.meta.id, text));
     }
 
     /** Restart the session's live CLI process (it didn't answer a stop): what it runs in the background stops. */

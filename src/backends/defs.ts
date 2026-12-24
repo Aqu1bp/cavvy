@@ -26,6 +26,11 @@ export interface CliCapabilities {
      * any other kind waits for its own turn, whole (not split).
      */
     steersAttachments: readonly AttachmentKind[];
+    /**
+     * What its own app does with the messages waiting when the user stops a turn: sends them all as one (`together`),
+     * or goes on with the next (`next`). Left out: they go back to the message box.
+     */
+    afterStop?: "together" | "next";
     /** It runs work that outlives a turn (background shells, sub-agents, monitors). */
     backgroundTasks: boolean;
     /** One background task can be stopped on its own. */
@@ -151,6 +156,8 @@ const CLAUDE_CODE: AgentCliDef = {
         // A mid-turn stream-json user message's image blocks reach the model; its document blocks (PDFs) are dropped
         // without a word (2.1.304: test/fixtures/protocol/claude-2.1.304-steer-*.jsonl). Text files go as text.
         steersAttachments: ["image", "text"],
+        // Esc in 2.1.354 sends everything that waits, and one turn answers it.
+        afterStop: "together",
         backgroundTasks: true,
         stopTask: true,
         // background_tasks {tool_use_id} exists in 2.1.304; nothing sends it yet.
@@ -327,8 +334,8 @@ const GROK: AgentCliDef = {
     // No projectConfig: a project's .grok/ and .claude/settings*.json are behind its own folder trust, not Cavvy's.
     preferredModels: [/^grok-4\.7$/],
     // Auto mode is its own reviewer (session _meta.autoMode). It steers with text only (_x.ai/interject takes no
-    // images): one with an image waits for its own turn.
-    caps: { ...ACP_CAPS, autoReviewer: true },
+    // images): one with an image waits for its own turn. Stopped (1.0.112), it goes on with the next message queued.
+    caps: { ...ACP_CAPS, autoReviewer: true, afterStop: "next" },
 };
 
 // Antigravity's CLI 1.5.17 over ACP (`agy acp`): test/fixtures/protocol/agy-1.5.17-acp-*.jsonl. It runs as it runs on
