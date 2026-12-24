@@ -2398,7 +2398,7 @@ export interface BrowserTabInfo {
     targetId?: string;
     /** Why the page at `url` didn't load, in a line: there's nothing of it to show. */
     failed?: string;
-    /** The last download refused in the tab (downloads are), counted: another is a new `id`. */
+    /** The last download the person started in the tab, refused (all are), counted: another is a new `id`. */
     download?: { id: number; name: string };
     /** A confirm or prompt waiting for an answer. */
     dialog?: { type: string; message: string; defaultPrompt?: string };

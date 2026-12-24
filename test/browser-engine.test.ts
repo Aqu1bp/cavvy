@@ -1127,7 +1127,12 @@ describe("what a page may load", () => {
         await fake.emit("Browser.downloadWillBegin", { frameId: "T1", url: "http://x.test/f.bin", suggestedFilename: "f.bin" });
         await until(() => page.console.entries.some((e) => e.level === "download"), "the note");
         expect(page.console.entries.at(-1)!.text).toContain("f.bin");
-        expect(page.download).toEqual({ id: 1, name: "f.bin" });
+        // the agent's is its own to read of; the person is told of theirs
+        expect(page.download).toBeUndefined();
+        page.control.humanInput();
+        await fake.emit("Browser.downloadWillBegin", { frameId: "T1", url: "http://x.test/g.bin", suggestedFilename: "g.bin" });
+        await until(() => page.download !== undefined, "the person to be told");
+        expect(page.download).toEqual({ id: 1, name: "g.bin" });
     });
 
     test("why a page didn't load, in the person's words", () => {
@@ -1151,6 +1156,9 @@ describe("what a page may load", () => {
         await until(() => tab().failed !== undefined, "the failure");
         expect(tab()).toMatchObject({ url: "http://localhost:4997/x?a=1", failed: "Nothing is running at localhost:4997" });
         expect(session.tabsText()).toContain("http://localhost:4997/x?a=1 (didn't load)");
+        await failed("http://me:hunter2@localhost:4997/", "L1");
+        await until(() => tab().url.includes("@"), "the address with a password");
+        expect(session.tabsText()).not.toContain("hunter2");
         // the page itself is still the browser's own: what was let be done at the address isn't let be done there
         expect(page.url).toBe("chrome-error://chromewebdata/");
         // a frame's document that failed before says nothing of this one, whose own reason comes after

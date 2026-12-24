@@ -251,6 +251,10 @@ const SHARED_ASK_MS = 1000;
 const SHARED_GO_MS = 50;
 /** A page that hasn't answered for this long as it's about to be left is hung (endIfHung). */
 const HUNG_MS = 2000;
+/** How long a page sharing its process with a hung one has to answer (endIfHung). */
+const KIN_MS = 500;
+/** A person's address waits for as long as the site takes: they can go elsewhere meanwhile. */
+const PERSON_LOAD_MS = 10 * 60_000;
 /** How long the error page of a load that failed has to show. */
 const ERROR_PAGE_MS = 2000;
 /** A shared worker's script is asked for right after the worker is made known: one known for longer than this is another tab's. */
@@ -269,10 +273,12 @@ export class Page {
     failed?: { url: string; error?: string; loaderId?: string };
     /** The last document that failed to load, by its load: told before the error page is. */
     private lastFailure?: { loaderId: string; error: string };
-    /** The last download refused in this tab, counted. */
+    /** The last download of the person's refused in this tab, counted. */
     download?: { id: number; name: string };
-    /** Its page is being ended for the next one (endIfHung), then has been: that's no crash to tell of. */
+    /** Its page is being ended for the next one (endIfHung), then has been, until that one comes: no crash to tell of. */
     private ending?: "asked" | "ended";
+    /** It, the page that opened it and the ones it opened (openedBy), which may run in one process: ending one ends them all. */
+    private kin = new Set<Page>([this]);
     dialog?: PendingDialog;
     choice?: PendingChoice;
     /** The dropdown `choice` is about, held in the page; and the press that opened it, whose release isn't the page's either. */
@@ -513,6 +519,7 @@ export class Page {
             this.url = p.frame.url;
             this.title = "";
             this.crashed = false;
+            this.ending = undefined;
             const { unreachableUrl, loaderId } = p.frame;
             this.failed = unreachableUrl ? { url: unreachableUrl, loaderId, ...(this.lastFailure?.loaderId === loaderId ? { error: this.lastFailure?.error } : {}) } : undefined;
             this.refs.invalidate();
@@ -530,6 +537,8 @@ export class Page {
             const why = this.refusal(this.url);
             if (why) void this.block(this.url, why);
             this.changed();
+            // Now, not only once it has loaded: a page that never does is one to go back from.
+            void this.refreshHistory();
         });
         this.on("Page.navigatedWithinDocument", (p: { frameId: string; url: string }) => {
             if (!mainFrame(p)) return;
@@ -873,6 +882,7 @@ export class Page {
     /** A download it started was refused: the agent reads it in the log, the person is told by the pane. */
     downloadRefused(name: string) {
         this.console.add("download", `A download was blocked: ${name}. Downloads aren't saved.`);
+        if (this.control.owner !== "human") return;
         this.download = { id: (this.download?.id ?? 0) + 1, name };
         this.changed();
     }
@@ -934,12 +944,15 @@ export class Page {
      * `timeoutMs`. `start` answers false when there is no new page to wait for.
      */
     private async navigate(start: () => Promise<void | false>, signal: AbortSignal | undefined, timeoutMs: number): Promise<boolean> {
-        await this.endIfHung(signal);
         const before = this.navigations;
-        if ((await start()) === false) return true;
         const deadline = Date.now() + timeoutMs;
-        // A navigation that changes nothing (the same fragment) or is refused leaves the count where it was: not waited for long.
-        if (!(await this.waitUntil(() => this.navigations > before, Math.min(timeoutMs, 5000), signal))) return true;
+        try {
+            if ((await start()) === false) return true;
+            // A navigation that changes nothing (the same fragment) or is refused leaves the count where it was: not waited for long.
+            if (!(await this.waitUntil(() => this.navigations > before, Math.min(timeoutMs, 5000), signal))) return true;
+        } finally {
+            this.leftAsCrashed();
+        }
         const loaded = await this.waitUntil(() => !this.loading, deadline - Date.now(), signal);
         if (loaded) await this.settle(signal);
         return loaded;
@@ -947,27 +960,51 @@ export class Page {
 
     /**
      * Before the tab goes elsewhere: a page that hangs (an endless loop) never lets go of it, so one that doesn't
-     * answer is ended. Asked before, not after: Chrome won't end a page that is already on its way somewhere.
+     * answer is ended. Asked before, not after: Chrome neither asks nor ends a page that is on its way somewhere, so
+     * a load under way is stopped first.
      */
     private async endIfHung(signal: AbortSignal | undefined) {
-        // One holding a dialog answers nothing either, and isn't hung.
-        if (this.crashed || this.dialog) return;
+        if (this.loading) this.send("Page.stopLoading").catch(() => undefined);
+        if (await this.answers(HUNG_MS, signal)) return;
+        // Another tab in its process would go with it, and what was typed there: such a tab is held by the loop too.
+        const kin = await Promise.all([...this.kin].filter((p) => p !== this && !p.closed).map((p) => p.answers(KIN_MS, signal)));
+        if (kin.includes(false)) return;
+        this.ending = "asked";
+        // Not waited for: the page is gone before it could answer.
+        this.send("Page.crash").catch(() => undefined);
+        try {
+            if (await this.waitUntil(() => this.ending === "ended", HUNG_MS, signal)) return;
+            this.ending = undefined;
+        } catch (e) {
+            this.leftAsCrashed();
+            throw e;
+        }
+    }
+
+    /** Whether the page takes anything in within `ms`. One that crashed or holds a dialog doesn't, but isn't hung. */
+    private answers(ms: number, signal?: AbortSignal): Promise<boolean> {
         let answered = false;
         const answer = () => {
             answered = true;
             this.wake();
         };
-        this.send("Runtime.evaluate", { expression: "0" }).then(answer, answer);
-        if (await this.waitUntil(() => answered || this.dialog !== undefined, HUNG_MS, signal)) return;
-        this.ending = "asked";
-        try {
-            // Neither is waited for: the page is gone before it could answer.
-            this.send("Page.stopLoading").catch(() => undefined);
-            this.send("Page.crash").catch(() => undefined);
-            await this.waitUntil(() => this.ending === "ended", HUNG_MS, signal);
-        } finally {
-            this.ending = undefined;
+        if (!this.crashed && !this.dialog) this.send("Runtime.evaluate", { expression: "0" }).then(answer, answer);
+        return this.waitUntil(() => answered || this.crashed || this.dialog !== undefined, ms, signal);
+    }
+
+    /** Opened by `opener`, a tab of the same browser. */
+    openedBy(opener: Page) {
+        this.kin = opener.kin;
+        this.kin.add(this);
+    }
+
+    /** Nothing came in place of a page ended for it (endIfHung): it's a crashed one after all. */
+    private leftAsCrashed() {
+        if (this.ending === "ended") {
+            this.crashed = true;
+            this.changed();
         }
+        this.ending = undefined;
     }
 
     /**
@@ -978,15 +1015,27 @@ export class Page {
     goto(url: string, signal?: AbortSignal, timeoutMs = LOAD_TIMEOUT_MS, person = false): Promise<boolean> {
         this.ready();
         return this.navigate(async () => {
+            await this.endIfHung(signal);
             if (signal) this.stillAgent(signal);
             const before = this.documents;
-            const r = await this.send<{ errorText?: string }>("Page.navigate", { url });
+            const r = await (person ? this.sentByPerson(url) : this.send<{ errorText?: string }>("Page.navigate", { url }));
             if (!r.errorText) return;
             if (!person) throw new BrowserError(navigationFailure(url, r.errorText));
             // Left for another page before it came, a download, or an answer with no page: the tab stays where it is.
             if (/ERR_ABORTED/.test(r.errorText)) return false;
             if (!(await this.waitUntil(() => this.documents > before, ERROR_PAGE_MS, signal))) throw new BrowserError(`${loadFailure(url, r.errorText)}.`);
         }, signal, timeoutMs);
+    }
+
+    /** Page.navigate, answered once the site has: however long it takes, or as the tab is closed. */
+    private async sentByPerson(url: string): Promise<{ errorText?: string }> {
+        const over = new AbortController();
+        const left = { errorText: "net::ERR_ABORTED" };
+        try {
+            return await Promise.race([this.send<{ errorText?: string }>("Page.navigate", { url }, PERSON_LOAD_MS), this.waitUntil(() => false, PERSON_LOAD_MS, over.signal).then(() => left, () => left)]);
+        } finally {
+            over.abort();
+        }
     }
 
     /**
@@ -1022,6 +1071,7 @@ export class Page {
             const h = await this.send<{ currentIndex: number; entries: { id: number }[] }>("Page.getNavigationHistory");
             const entry = h.entries[h.currentIndex + delta];
             if (!entry) throw new BrowserError(delta < 0 ? "This tab has no earlier page to go back to." : "This tab has no later page to go forward to.");
+            await this.endIfHung(signal);
             if (signal) this.stillAgent(signal);
             await this.send("Page.navigateToHistoryEntry", { entryId: entry.id });
         }, signal, timeoutMs);
@@ -1031,6 +1081,7 @@ export class Page {
         if (this.closed) return Promise.reject(new BrowserError("This tab was closed."));
         return this.navigate(async () => {
             // A crashed tab and one holding a dialog are what a reload is for.
+            await this.endIfHung(signal);
             if (signal) this.stillAgent(signal);
             if (this.dialog) await this.send("Page.handleJavaScriptDialog", { accept: false }).catch(() => undefined);
             if (signal) this.stillAgent(signal);
@@ -1315,6 +1366,7 @@ export class Page {
     dispose() {
         if (this.closed) return;
         this.closed = true;
+        this.kin.delete(this);
         this.streaming = false;
         this.streamEpoch++;
         clearTimeout(this.settleTimer);

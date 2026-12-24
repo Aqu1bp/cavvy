@@ -140,15 +140,18 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
     let frame: Size | undefined;
     let sized: Size | undefined;
     const [draft, setDraft] = createSignal<string>();
-    /** Where the tab was last sent from the address bar, until it's somewhere: a slow page isn't there yet. */
-    const [going, setGoing] = createSignal<{ tab?: number; url: string }>();
-    createEffect(on(() => tab()?.url, (url) => url && url !== "about:blank" && setGoing(undefined), { defer: true }));
+    /** Where tabs were last sent from the address bar, until they're somewhere (a slow page isn't there yet): by tab, and `from` where it was. */
+    const [going, setGoing] = createSignal<{ tab?: number; url: string; from?: string }[]>([]);
     const shownAddress = () => {
-        const to = going();
-        return to && (to.tab === undefined || to.tab === tab()?.id) ? to.url : addressOf(tab()?.url ?? "");
+        const at = tab();
+        // With no tab open yet, the one that opens for it.
+        const to = going().find((g) => (g.tab === undefined ? !at || at.url === "" || at.url === "about:blank" : g.tab === at?.id && g.from === at.url));
+        return to?.url ?? addressOf(at?.url ?? "");
     };
-    createEffect(on(() => ({ tab: tab()?.id, download: tab()?.download?.id }), (now, was) => {
-        if (was && now.tab === was.tab && now.download !== was.download && tab()?.owner === "human") toast("Downloads are blocked in this browser", "info");
+    // Counted over the tabs: a download is told of whichever tab shows by the time it's refused.
+    const refused = createMemo(() => state()?.tabs.reduce((n, t) => n + (t.download?.id ?? 0), 0));
+    createEffect(on(refused, (now, was) => {
+        if (now !== undefined && was !== undefined && now > was) toast("Downloads are blocked in this browser", "info");
     }));
     const [movingToMac, setMovingToMac] = createSignal(false);
     const [hasPicture, setHasPicture] = createSignal(false);
@@ -491,9 +494,11 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
 
     const call = (c: BrowserCommand, extra: { url?: string; tab?: number } = {}) => stream.call("browser.command", { id: id(), command: c, ...extra }).then((s) => adoptBrowserState(id(), s), reportError);
     const command = (c: BrowserCommand, extra: { url?: string; tab?: number } = {}) => {
-        const to = extra.url ? { tab: extra.tab, url: extra.url.trim() } : undefined;
-        setGoing(to);
-        void call(c, extra).finally(() => to && going() === to && setGoing(undefined));
+        const to = extra.url ? { tab: extra.tab, url: extra.url.trim(), from: tab()?.url } : undefined;
+        // Sent somewhere else, or reloaded: no longer on its way there. Another tab's stays.
+        const rest = (g: { tab?: number }) => g.tab !== extra.tab || c === "switch_tab";
+        setGoing((all) => [...all.filter(rest), ...(to ? [to] : [])]);
+        void call(c, extra).finally(() => to && setGoing((all) => all.filter((g) => g !== to)));
     };
     const moveToMac = () => {
         if (movingToMac() || !br.move) return;
