@@ -3566,6 +3566,33 @@ describe("reopening a Claude Code session", () => {
         }
     }, 60_000);
 
+    test("a file written over with a secret's placeholder: its card says it changes a secret, where the diff shows nothing", async () => {
+        const { registerSecret, unregisterSecret } = await import("../src/util/redact");
+        const key = "gui-card-secret-0123456789";
+        registerSecret(key, "demo");
+        try {
+            const { c, id, dir } = await claudeCodeSession("text", "default");
+            writeFileSync(join(dir, "out.txt"), `${key}\n`);
+            process.env.FAKE_SCENARIO = "write";
+            process.env.FAKE_CONTENT = "[REDACTED demo]\n";
+            c.call("session.close", { id });
+            const other = await c.open("session.create", { cwd: dir });
+            await c.call("session.setModel", { id: other, ref: "claude-code:default", persist: false });
+            await c.call("session.setMode", { id: other, mode: "default" });
+            await c.call("session.send", { id: other, text: "write it" });
+            await c.until(other, (v) => v.state.interactions.length > 0);
+            const it = c.view(other).state.interactions[0]!;
+            expect(it).toMatchObject({ kind: "permission", path: expect.stringContaining("out.txt"), reason: expect.stringContaining("This changes a secret, hidden here") });
+            expect(JSON.stringify(it)).not.toContain(key);
+            await c.call("session.interrupt", { id: other });
+            c.close();
+        } finally {
+            unregisterSecret(key);
+            delete process.env.FAKE_CONTENT;
+            await cleanup();
+        }
+    }, 60_000);
+
     test("Bypass isn't taken up again once a terminal has gone on with the session, in a mode of its own", async () => {
         try {
             const { c, id } = await claudeCodeSession("write", "acceptEdits");

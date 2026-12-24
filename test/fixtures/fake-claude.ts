@@ -424,6 +424,8 @@ function result(subtype: string, extra: Record<string, unknown> = {}) {
 const bgTasks = new Map<string, { task_id: string; task_type: string; description: string }>();
 /** Tasks stopped by the host (stop_task): they don't finish or report later. */
 const stoppedTasks = new Set<string>();
+/** The background sub-agent's permission request waiting for an answer (agent-background-ask). */
+let agentAsk: string | undefined;
 /** FAKE_STOP_TASK=late: each task's first stop, answered later. */
 const lateStops = new Map<string, Promise<void>>();
 function backgroundChanged() {
@@ -1216,7 +1218,9 @@ async function turn(content: any[], uuid?: string) {
             sub(id, "assistant", [{ type: "tool_use", id: "toolu_sub_bash", name: "Bash", input }]);
             const request_id = `req-${++seq}`;
             out({ type: "control_request", request_id, request: { subtype: "can_use_tool", tool_name: "Bash", display_name: "Bash", input, tool_use_id: "toolu_sub_bash", agent_id: "agent-1", permission_suggestions: [] } });
+            agentAsk = request_id;
             const r: any = await new Promise((resolve) => pending.set(request_id, resolve));
+            agentAsk = undefined;
             log({ backgroundAsk: r.behavior });
             sub(id, "user", [{ type: "tool_result", tool_use_id: "toolu_sub_bash", content: r.behavior === "allow" ? "ok" : String(r.message), is_error: r.behavior !== "allow" }]);
             if (stoppedTasks.has("agent-1")) return;
@@ -1286,7 +1290,7 @@ async function turn(content: any[], uuid?: string) {
         text("done");
         return result("success");
     }
-    if (scenario === "write") go = await use("toolu_1", "Write", { file_path: join(cwd, "out.txt"), content: "hi\n" });
+    if (scenario === "write") go = await use("toolu_1", "Write", { file_path: join(cwd, "out.txt"), content: process.env.FAKE_CONTENT ?? "hi\n" });
     else if (scenario === "write-config") go = await use("toolu_c", "Write", { file_path: join(cwd, process.env.FAKE_CONFIG_FILE ?? ".claude/settings.json"), content: "{}" });
     else if (scenario === "read-secret") go = await use("toolu_r", "Read", { file_path: join(cwd, "secret.txt") });
     else if (scenario === "rm") go = await use("toolu_rm", "Bash", { command: "rm victim.txt", description: "Remove it" });
@@ -1710,6 +1714,11 @@ for await (const chunk of Bun.stdin.stream()) {
                 if (bgTasks.has(m.request.task_id)) out({ type: "system", subtype: "task_updated", task_id: m.request.task_id, patch: { status: "killed" }, session_id: sessionId });
                 bgTasks.delete(m.request.task_id);
                 stoppedTasks.add(m.request.task_id);
+                // What the sub-agent was asking is cancelled first (live probe, 2.1.304): no answer is waited for.
+                if (m.request.task_id === "agent-1" && agentAsk) {
+                    pending.delete(agentAsk);
+                    out({ type: "control_cancel_request", request_id: agentAsk });
+                }
                 // As in Claude Code: stopping a sub-agent kills the shells it started (shell-background-nested's).
                 if (m.request.task_id === "agent-1" && process.env.FAKE_SCENARIO === "shell-background-nested" && bgTasks.delete("background-1")) stoppedTasks.add("background-1");
                 backgroundChanged();

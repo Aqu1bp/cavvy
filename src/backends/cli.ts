@@ -7,7 +7,7 @@ import { basename, delimiter, isAbsolute, join } from "path";
 import { homedir } from "os";
 import type { Subprocess } from "bun";
 import { childEnv } from "../util/env";
-import { redact } from "../util/redact";
+import { keepEnd, redact, redactEnd } from "../util/redact";
 import { SESSION_VAR } from "../util/session-processes";
 import { ProviderError } from "../providers/types";
 import { readAgentConfig } from "../providers/registry";
@@ -240,13 +240,13 @@ export class JsonLinesProcess {
                 const lines = (partial + text).split("\n");
                 partial = lines.pop()!;
                 for (const l of lines) {
-                    if (!inLog && !LOG_LINE.test(l)) this.err = `${this.err}${l}\n`.slice(-STDERR_TAIL);
+                    if (!inLog && !LOG_LINE.test(l)) this.err = keepEnd(`${this.err}${l}\n`, STDERR_TAIL);
                     inLog = false;
                     this.onStderrLine?.(l);
                 }
                 // Told by its start, which a long line that goes on loses.
                 inLog ||= LOG_LINE.test(partial);
-                partial = partial.slice(-STDERR_TAIL);
+                partial = keepEnd(partial, STDERR_TAIL);
                 this.errPartial = inLog ? "" : partial;
             }
         } catch {
@@ -261,7 +261,7 @@ export class JsonLinesProcess {
 
     /** What the CLI wrote to stderr (the end of it), redacted; its log, if it writes one there, left out. */
     stderr(): string {
-        return redact((this.err + this.errPartial).slice(-STDERR_TAIL));
+        return redactEnd(this.err + this.errPartial, STDERR_TAIL);
     }
 
     /**
@@ -367,7 +367,7 @@ export class JsonLinesProcess {
                     try {
                         msg = JSON.parse(line);
                     } catch {
-                        this.err = (this.err + line + "\n").slice(-STDERR_TAIL);
+                        this.err = keepEnd(`${this.err}${line}\n`, STDERR_TAIL);
                         continue;
                     }
                     if (msg && typeof msg === "object" && !Array.isArray(msg)) yield msg as Record<string, any>;

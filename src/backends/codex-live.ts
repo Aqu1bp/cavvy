@@ -468,7 +468,9 @@ export class CodexLiveConnection extends CodexTurn {
      */
     async forkThread(): Promise<void> {
         const from = this.threadId;
-        const r: any = await withTimeout(this.rpc.request("thread/fork", { ...this.threadParams, threadId: from, excludeTurns: true }), 30_000, "Codex didn't fork the thread");
+        // Under the policy its last turn set, not the one the thread was opened with: a compaction runs in it before any turn sets it.
+        const p = codexPolicy(this.threadMode ?? this.cliSession.mode(), this.t.additionalDirectories, Boolean(this.t.readOnly), this.hooked("PreToolUse") && !this.nativeHooks);
+        const r: any = await withTimeout(this.rpc.request("thread/fork", { ...this.threadParams, approvalPolicy: p.approvalPolicy, sandbox: p.sandbox, approvalsReviewer: p.approvalsReviewer, threadId: from, excludeTurns: true }), 30_000, "Codex didn't fork the thread");
         const id: string | undefined = typeof r?.thread?.id === "string" ? r.thread.id : undefined;
         if (!id || id === from) throw new Error("Codex didn't fork the thread");
         this.threadId = id;
@@ -857,7 +859,7 @@ export class CodexLiveConnection extends CodexTurn {
         const effort = this.effortOf(t);
         const model = t.model.id === "default" ? undefined : t.model.id;
         const planning = this.planning(t, mode, model, effort, activate);
-        const note = planning.own ? undefined : modeNote(mode, Boolean(t.readOnly));
+        const note = planning.own ? undefined : modeNote(mode);
         const asked = run.skills ? codexInput(text, request, run.skills, t.skills, after) : { text: pastedPrompt(text, request, t.skills ?? [], after), items: [] };
         const input = [...this.input(note ? `${note}\n\n${asked.text}` : asked.text, seg.images), ...asked.items];
         const serviceTier = this.serviceTier(t);
@@ -1453,7 +1455,7 @@ export class CodexLiveConnection extends CodexTurn {
         const effort = this.effortOf(this.host.effort ? { ...t, effort: this.host.effort() } : t);
         const model = t.model.id === "default" ? undefined : t.model.id;
         const planning = this.planning(t, mode, model, effort, goalGoesOn);
-        const note = planning.own ? undefined : modeNote(mode, Boolean(t.readOnly));
+        const note = planning.own ? undefined : modeNote(mode);
         const serviceTier = this.serviceTier(t);
         this.hostStarting = true;
         this.starting = true;
