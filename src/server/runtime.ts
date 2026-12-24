@@ -446,6 +446,8 @@ export function cleanTitle(title: string): string {
     return title.replace(/\s+/g, " ").trim().slice(0, 120);
 }
 
+const NO_MODEL = "No model is selected. Add an API key in Settings → Providers, then pick a model.";
+
 /** What a session's title is asked to be. */
 const TITLE_RULES = "2 to 6 words, sentence case, no quotes, no trailing punctuation. Describe the task, not the user.";
 
@@ -2734,7 +2736,7 @@ export class Runtime {
                 return;
             case "set": {
                 if (!this.agent) await this.ready.catch(() => undefined);
-                if (!this.agent) throw new RpcError("No model is selected. Add an API key in Settings → Providers, then pick a model.");
+                if (!this.agent) throw new RpcError(NO_MODEL);
                 const { prompt, display } = this.goal.set(c.condition);
                 if (!this.helperAnswers()) this.notice(`No model besides ${this.model?.name ?? "this one"} can check the goal, so it reports for itself each turn. Set a small model on another provider in Settings for an independent check.`);
                 void this.startTurn(prompt, { display, kind: "command", attachments, goal: true }).catch((e) => this.notice(redact((e as Error).message), "error"));
@@ -5034,7 +5036,7 @@ export class Runtime {
             await this.ready.catch(() => undefined);
             if (this.closed) return;
             if (!this.agent) {
-                this.notice("No model is selected. Add an API key in Settings → Providers, then pick a model.", "error");
+                this.notice(NO_MODEL, "error");
                 return;
             }
         }
@@ -5303,6 +5305,16 @@ export class Runtime {
         if (gone) {
             this.holdForAccount(gone);
             return this.settleGoal(false);
+        }
+        // No model any more (its only key was removed): what waits goes back to the message box, as nothing can take it.
+        if (!this.agent && !isCommand(next)) {
+            await this.ready.catch(() => undefined);
+            if (this.closed || this.busy) return;
+            if (!this.agent) {
+                this.returnQueued();
+                this.notice(NO_MODEL, "error");
+                return this.settleGoal(false);
+            }
         }
         this.queued = this.queued.filter((q) => q !== next);
         this.queueUpdated();

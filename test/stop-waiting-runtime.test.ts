@@ -465,10 +465,15 @@ test("the model goes away while it compacts (its key removed): the session isn't
         await until(() => !s.rt.busy);
         await s.send("/compact");
         await until(() => Boolean(compacted));
+        // Nothing can take them any more: they go back to the message box.
+        await s.send("one");
+        await s.send("two");
         const agent = s.rt.agent;
         (s.rt as any).agent = undefined;
         compacted();
-        await until(() => !s.rt.busy);
+        await until(() => !s.rt.busy && s.box().length > 0);
+        expect(s.box().map((d) => d.text)).toEqual(["one\n\ntwo"]);
+        expect(s.rt.nextQueued()).toBeUndefined();
         (s.rt as any).agent = agent;
     } finally {
         await s.engine.stop();
