@@ -164,6 +164,8 @@ async function connect(key: string): Promise<ConnectResult> {
     }
 }
 
+/** What the machine `by` calls `m`, when it brings it. */
+const calledBy = (m: Machine, by: string) => (m.via === by ? (m.as ?? m.name) : m.also?.[by]);
 /** What a machine brings: the user's servers it introduces this phone to, and which of those it brought it no longer has. */
 async function introductions(from: Machine) {
     const r = await ask<{ machines: MachineCardInfo[]; names: string[]; waiting: { name: string; why: "away" | "old" }[] }>("machines", { id: from.id });
@@ -171,7 +173,7 @@ async function introductions(from: Machine) {
     if (!machines.some((m) => m.id === from.id)) return;
     for (const c of r.machines) if (!declined[c.id]) addMachine(c, from.id);
     // By what that machine calls it, not what it's been named here. One that isn't answering it is only named.
-    const calls = (m: Machine) => (m.via === from.id ? (m.as ?? m.name) : m.also?.[from.id]);
+    const calls = (m: Machine) => calledBy(m, from.id);
     // Another by its name now is where it was.
     for (const m of machines) if (calls(m) !== undefined && (!r.names.includes(calls(m)!) || r.machines.some((c) => c.name === calls(m))) && !r.machines.some((c) => c.id === m.id)) noLonger(m, from.id);
     waitingOn.set(from.id, r.waiting);
@@ -190,7 +192,9 @@ function askLater(m: Machine, away: boolean) {
     later.set(m.id, { tries: tries + 1, timer: setTimeout(() => machineOfKey(m.key) && overviewOf(m.key) === "connected" && void askAgain(m), ASK_AGAIN_MS[Math.min(tries, ASK_AGAIN_MS.length - 1)]) });
 }
 /** Servers of a machine's that haven't let this phone in yet, by the machine's id, and why. */
-export const waitingOn = new Map<string, { name: string; why: "away" | "old" }[]>();
+const waitingOn = new Map<string, { name: string; why: "away" | "old" }[]>();
+/** Not those this phone has already: it reaches them itself, whether that machine does or not. */
+export const waitingAt = (id: string) => (waitingOn.get(id) ?? []).filter((w) => !machines.some((m) => calledBy(m, id) === w.name));
 const asking = new Map<string, Promise<void>>();
 export function askAgain(m: Machine): Promise<void> {
     let now = asking.get(m.id);

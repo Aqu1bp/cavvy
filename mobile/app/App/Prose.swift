@@ -103,7 +103,7 @@ extension EnvironmentValues { @Entry var session = "" }
 
 /// Code in a box. `lang` is what it's called; `syntax` what it's written in, when that isn't it. `open`: still being written.
 struct CodeWell: View {
-    var lang: String; var code: String; var tones: [Int]?; var bad = false; var plain = false; var syntax: String?; var open = false
+    var lang: String; var code: String; var tones: [Int]?; var bad = false; var plain = false; var wraps = false; var syntax: String?; var open = false
     @Environment(\.p) private var p
     @Environment(\.found) private var found
     @State private var copied = false
@@ -118,10 +118,10 @@ struct CodeWell: View {
                 }.padding(.leading, 14)
                 VStack(alignment: .leading, spacing: 0) {
                     Coloured(code: written(lines), lang: plain || tones != nil ? "" : syntax ?? lang) { runs in
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            VStack(alignment: .leading, spacing: 5) { ForEach(Array((cut ? Array(lines.prefix(60)) : lines).enumerated()), id: \.offset) { i, l in line(l.isEmpty ? " " : l, i, runs.flatMap { $0.indices.contains(i) ? $0[i] : nil }) } }
-                                .frame(minWidth: 0, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 12)
-                        }.scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                        let all = VStack(alignment: .leading, spacing: 5) { ForEach(Array((cut ? Array(lines.prefix(60)) : lines).enumerated()), id: \.offset) { i, l in line(l.isEmpty ? " " : l, i, runs.flatMap { $0.indices.contains(i) ? $0[i] : nil }) } }
+                            .frame(minWidth: 0, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 12)
+                        // On a page it's there to be read or compared (a server's key): all of it shows.
+                        if wraps { all } else { ScrollView(.horizontal, showsIndicators: false) { all }.scrollBounceBehavior(.basedOnSize, axes: .horizontal) }
                     }
                     if cut { Button("All \(lines.count) lines") { whole = true }.buttonStyle(.plain).font(.ui(14, .medium)).foregroundStyle(p.fg2).padding(.horizontal, 14).padding(.bottom, 12) }
                 }.frame(maxWidth: .infinity, alignment: .leading).background(p.well)
@@ -138,7 +138,7 @@ struct CodeWell: View {
         Group {
             if plain || tones != nil { let t = tones.flatMap { $0.indices.contains(i) ? $0[i] : 0 } ?? 0; Text(l).font(.code(13)).foregroundStyle(t == 1 || (bad && tones == nil) ? p.danger : t == 2 ? p.ok : p.fg2) }
             else { Text(paint(l, runs, p, 13).marking(found, p)) }
-        }.fixedSize(horizontal: true, vertical: false)
+        }.fixedSize(horizontal: !wraps, vertical: wraps)
     }
 }
 

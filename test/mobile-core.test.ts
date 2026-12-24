@@ -87,9 +87,11 @@ describe("the core on its own", () => {
         expect(names()).toEqual(["Mac", "Studio", "Box", "Other"]);
         // Named here, it's still the one its Mac calls "Box", also while that Mac can't reach it.
         await call("machine.rename", { key: "Box", name: "Mine" });
-        answers.machines = (p) => ({ machines: [], names: brings[p.id], waiting: [] });
+        answers.machines = (p) => ({ machines: [], names: [...brings[p.id]!, "Far"], waiting: [{ name: "Box", why: "away" }, { name: "Far", why: "away" }] });
         await call("machine.ask", { key: "Mac" });
         expect(names()).toEqual(["Mac", "Studio", "Mine", "Other"]);
+        // Said once: only the one this phone doesn't have waits for that Mac to reach it.
+        expect(views.get("v1").machines[0].waiting.map((w: any) => w.name)).toEqual(["Far"]);
         await call("machine.remove", { key: "Mac" });
         expect(names()).toEqual(["Studio", "Mine"]);
         answers.machines = (p) => ({ machines: brings[p.id]!.map((n) => of[n]), names: brings[p.id], waiting: [] });

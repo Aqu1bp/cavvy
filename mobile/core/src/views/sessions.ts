@@ -8,7 +8,7 @@ import { DAYS, dayOf, isSnoozed, orderSessions } from "../../../../gui/src/lib/s
 import { wakeTime } from "../../../../gui/src/lib/format";
 import { snoozeChoices } from "../../../../gui/src/lib/snooze";
 import { app, connFor, connOn, isUnread, problemFor } from "../../../../gui/src/state/app";
-import { machineList, machineOfKey, onMachines, overviewOf, waitingOn } from "../hub";
+import { machineList, machineOfKey, onMachines, overviewOf, waitingAt } from "../hub";
 import { prefs } from "../../../../gui/src/state/prefs";
 import { act } from "../act";
 import { view } from "../view";
@@ -50,7 +50,7 @@ export function machineRows() {
         return {
             key: m.key, name: m.name, kind: kindOf(m.platform), up: state === "connected", via: m.via && machineList().find((x) => x.id === m.via)?.name,
             note: state === "connected" ? undefined : state === "removed" ? "Removed" : state === "old" ? "Needs an update" : state === "connecting" || state === undefined ? "Connecting" : "Offline",
-            waiting: (waitingOn.get(m.id) ?? []).map((w) => ({ name: w.name, why: w.why })),
+            waiting: waitingAt(m.id).map((w) => ({ name: w.name, why: w.why })),
         };
     });
 }

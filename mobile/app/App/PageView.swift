@@ -116,7 +116,7 @@ private struct PageRow: View, Equatable {
         case "button": Act(r: r) { busy in Text(r.label.str).shine(busy) }.buttonStyle(Press(kind: r.tone.str == "danger" ? .danger : r.tone.str == "accent" ? .ink : .quiet, height: 46)).padding(.vertical, 5)
         case "note": Text(r.mono.bool ? AttributedString(r.label.str) : marked(r.label.str)).font(r.mono.bool ? .code(13) : .ui(15)).lineSpacing(3).foregroundStyle(r.tone.exists ? ink : p.fg2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding(.vertical, 5)
         case "wait": Text(r.label.str).font(.ui(15)).foregroundStyle(p.fg2).shine().frame(minHeight: 44)
-        case "code": CodeWell(lang: r.label.str, code: r.value.str.isEmpty ? r.detail.str : r.value.str, plain: true).padding(.vertical, 5)
+        case "code": CodeWell(lang: r.label.str, code: r.value.str.isEmpty ? r.detail.str : r.value.str, plain: true, wraps: true).padding(.vertical, 5)
         case "md": Prose(md: r.md, size: 16.5).equatable().padding(.vertical, 5)
         case "meter":
             VStack(spacing: 7) { HStack { Text(r.label.str).foregroundStyle(p.fg2); Spacer(); if let v = r.value.string { Text(v).foregroundStyle(r.tone.exists ? ink : p.fg) }; if let d = r.detail.string { Text(d).foregroundStyle(p.fg3) } }.font(.ui(14.5)).monospacedDigit(); Bar(share: (r.pct.double ?? 0) / 100, tone: r.tone.str) }.padding(.vertical, 9)
