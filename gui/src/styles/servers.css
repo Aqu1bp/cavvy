@@ -17,11 +17,6 @@
     font-size: calc(13 * var(--sp));
 }
 
-.input-invalid,
-.input-invalid:focus {
-    box-shadow: inset 0 0 0 1px var(--red), 0 0 0 3px color-mix(in srgb, var(--red) 16%, transparent);
-}
-
 .fp {
     margin: 0;
     border-radius: var(--radius-m);
@@ -161,21 +156,6 @@
     min-width: 0;
 }
 
-.machine-trouble {
-    flex: none;
-    color: var(--text-3);
-    font-size: calc(12 * var(--sp));
-    white-space: nowrap;
-}
-
-.machine-trouble[data-tone='red'] {
-    color: var(--red);
-}
-
-.machine-trouble[data-tone='amber'] {
-    color: var(--amber);
-}
-
 .machine-acts {
     display: inline-flex;
     justify-content: flex-end;
@@ -276,19 +256,6 @@
     font-size: calc(13 * var(--sp));
 }
 
-.cover-list {
-    border-radius: var(--radius-m);
-    box-shadow: inset 0 0 0 1px var(--line);
-}
-
-.cover-list li {
-    padding: calc(7 * var(--sp)) calc(12 * var(--sp));
-}
-
-.cover-list li + li {
-    border-top: 1px solid var(--line);
-}
-
 .cover-foot {
     display: flex;
     align-items: center;
@@ -318,13 +285,6 @@
 /* Kept in sync with this computer: the sync button, on. */
 .machine-act[aria-pressed="true"] {
     color: var(--accent);
-}
-
-/* The server a set-aside or archived session is on, after its title (the sidebar's rows: components/Sidebar.tsx). */
-.slim-at {
-    flex: none;
-    font-size: 0.786rem;
-    color: color-mix(in srgb, var(--rail-fg-2) 72%, transparent);
 }
 
 :where(.cover-card) p {

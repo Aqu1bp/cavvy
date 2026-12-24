@@ -186,21 +186,6 @@
     background: var(--red);
 }
 
-/* An icon's status dot (here, and the sub-agent's bar and rows elsewhere). */
-.lic {
-    position: relative;
-    width: calc(16 * var(--sp));
-    height: calc(16 * var(--sp));
-    flex: none;
-    color: var(--fg-3);
-}
-
-
-
-
-
-
-
 /* "None": a quiet line, where a list has nothing (a command's output, usage). */
 .none {
     display: flex;

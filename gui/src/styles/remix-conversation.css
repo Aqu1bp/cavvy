@@ -246,12 +246,6 @@
     white-space: nowrap;
 }
 
-.tools-count {
-    flex: none;
-    color: var(--text-3);
-    font-size: calc(12 * var(--sp));
-}
-
 /* No fade: the rows are on screen already when the run gets its line (#126). */
 .tools-list {
     display: flex;
