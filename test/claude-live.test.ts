@@ -169,6 +169,23 @@ describe("a prompt with Cavvy's catch-up (after a model switch) goes as the user
 });
 
 describe("one Claude Code process per session", () => {
+    for (const liveSessions of [true, false]) test(`a silent initialize ends the turn, preserves the saved session and sends no user message (live ${liveSessions})`, async () => {
+        const { run, client, session, events } = await makeAgent({ settings: { agentCli: { liveSessions } } });
+        expect(await run("already answered")).toBe("done");
+        const before = { ...session.backends.get("claude-code")! };
+        await client.shutdown();
+        liveTiming.initializeMs = 350;
+        process.env.FAKE_HANG_INITIALIZE = "1";
+        expect(await run("not received")).toBe("error");
+        expect(notices(events).join(" ")).toContain("initialize");
+        expect(userTexts().join(" ")).not.toContain("not received");
+        expect(session.backends.get("claude-code")).toEqual(before);
+        delete process.env.FAKE_HANG_INITIALIZE;
+        expect(await run("try again")).toBe("done");
+        expect(userTexts().join(" ").split("not received")).toHaveLength(2);
+        expect(starts().at(-1).argv).toContain(before.id);
+    });
+
     test("serves two turns on one process (the same pid)", async () => {
         const { run, events } = await makeAgent();
         process.env.FAKE_SCENARIO = "silent";
@@ -1215,6 +1232,38 @@ describe("the process: crashes, restarts, settings", () => {
         const s = starts();
         expect(s.length).toBe(2);
         expect(s[1].argv).toContain("--resume");
+    });
+
+    test("after an idle exit, a missing native conversation starts over once with the conversation", async () => {
+        liveTiming.idleMs = 150;
+        process.env.FAKE_SCENARIO = "silent";
+        const { run, client, session } = await makeAgent();
+        expect(await run("remember me")).toBe("done");
+        const id = session.backends.get("claude-code")!.id;
+        await until(() => client.live.get(session.meta.id)!.state === "dead", 3000, "reaped");
+        process.env.FAKE_GONE_ID = id;
+        expect(await run("go on")).toBe("done");
+        expect(starts().map((x) => x.argv.includes("--resume"))).toEqual([false, true, false]);
+        expect(session.backends.get("claude-code")?.id).not.toBe(id);
+        expect(userTexts().at(-2)).toContain("remember me");
+        expect(userTexts().at(-1)).toBe("go on");
+    });
+
+    for (const liveSessions of [true, false]) test(`unrelated missing session files don't discard a conversation (live ${liveSessions})`, async () => {
+        const { run, client, session } = await makeAgent({ settings: { agentCli: { liveSessions } } });
+        expect(await run("remember me")).toBe("done");
+        const id = session.backends.get("claude-code")!.id;
+        await client.shutdown();
+        process.env.FAKE_CLAUDE_RESUME_ERROR = "session config file not found";
+        expect(await run("try once")).toBe("error");
+        expect(session.backends.get("claude-code")?.id).toBe(id);
+        expect(starts()).toHaveLength(2);
+        delete process.env.FAKE_CLAUDE_RESUME_ERROR;
+        expect(await run("continue")).toBe("done");
+        expect(starts().at(-1).argv).toContain(id);
+        expect(userTexts().at(-2)).toContain("try once");
+        expect(userTexts().at(-2)).not.toContain("remember me");
+        expect(userTexts().at(-1)).toBe("continue");
     });
 });
 

@@ -255,8 +255,8 @@ function syncEnv() {
 }
 const firstScenario = () => process.env.FAKE_SCENARIO ?? "write";
 // FAKE_GONE_ID: a session id (a real-looking UUID) that no longer exists.
-if (resume?.startsWith("gone") || (resume && resume === process.env.FAKE_GONE_ID)) {
-    out({ type: "result", subtype: "error_during_execution", is_error: true, errors: [`No conversation found with session ID: ${resume}`], usage: {}, session_id: resume });
+if (resume?.startsWith("gone") || (resume && (resume === process.env.FAKE_GONE_ID || process.env.FAKE_CLAUDE_RESUME_ERROR))) {
+    out({ type: "result", subtype: "error_during_execution", is_error: true, errors: [process.env.FAKE_CLAUDE_RESUME_ERROR ?? `No conversation found with session ID: ${resume}`], usage: {}, session_id: resume });
     process.exit(1);
 }
 /** FAKE_TRANSCRIPTS: the folder this project's transcripts are in, as Claude Code names it. */

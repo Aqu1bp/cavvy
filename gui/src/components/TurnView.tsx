@@ -158,11 +158,11 @@ export function UserPrompt(p: { turn: Turn; sessionId?: string; onRewind?: (inde
     // At the right, as wide as its text: attachments above it, and under it, always there, Copy and Rewind.
     return (
         <div class={`msg-user ${p.turn.prompt?.steered ? "steered" : ""}`}>
-            {/* Sent while the turn before ran, and joined it at its next step (that turn ended for it). */}
+            {/* A steer can appear before the CLI confirms delivery. */}
             <Show when={p.turn.prompt?.steered}>
-                <span class="msg-tag" data-find-skip title="Joined at the next step">
+                <span class="msg-tag" data-find-skip title="Sent during a reply">
                     <CornerDownRight size={12} aria-hidden="true" />
-                    Steered in
+                    Steering message
                 </span>
             </Show>
             <Show when={p.turn.prompt?.scheduled}>
