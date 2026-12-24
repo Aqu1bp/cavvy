@@ -1317,7 +1317,7 @@ describe("Claude Code's background work (live test findings)", () => {
 describe("Codex backend", () => {
     const turnStarts = () => received().filter((m) => m.method === "turn/start").map((m) => m.params);
 
-    test("a turn: Cavvy rules answer Codex's approval; manual mode is untrusted + read-only", async () => {
+    test("a turn: Cavvy rules answer Codex's approval; manual mode asks about everything, with no sandbox around what's approved", async () => {
         const { run, events, session, asked } = await makeAgent({ provider: "codex", model: { id: "gpt-test" }, settings: { permissions: { allow: ["Bash(touch:*)"] } }, ask: () => ({ allow: true }) });
         expect(await run("make x")).toBe("done");
         expect(asked).toHaveLength(0);
@@ -1326,8 +1326,9 @@ describe("Codex backend", () => {
         expect(end.result).toMatchObject({ isError: false, content: "ok\n" });
         expect(received().find((m) => m.result?.decision)?.result.decision).toBe("accept");
         const p = turnStarts()[0];
-        expect(p).toMatchObject({ threadId: "thr-new", model: "gpt-test", approvalPolicy: "untrusted", sandboxPolicy: { type: "readOnly", networkAccess: false } });
-        expect(p.input[0].text).toEndWith("</system-reminder>\n\nmake x");
+        expect(p).toMatchObject({ threadId: "thr-new", model: "gpt-test", approvalPolicy: "untrusted", sandboxPolicy: { type: "dangerFullAccess" } });
+        expect(p.input[0].text).toEndWith("make x");
+        expect(p.input[0].text).not.toContain("sandbox");
         expect(session.backends.get("codex")?.id).toBe("thr-new");
         expect(session.cost).toBe(0);
         const said = session.messages.at(-1)!.content.map((x) => (x as any).text).join("\n");
@@ -1336,7 +1337,10 @@ describe("Codex backend", () => {
     });
 
     test("modes map to Codex's approval policy and sandbox", () => {
-        expect(codexPolicy("default", [])).toMatchObject({ approvalPolicy: "untrusted", sandbox: "read-only", approvalsReviewer: "user" });
+        // What asks about everything has no sandbox: an approved command would run inside it first, and fail there (0.177).
+        for (const mode of ["default", "acceptEdits"] as const) expect(codexPolicy(mode, ["/x"])).toEqual({ approvalPolicy: "untrusted", sandbox: "danger-full-access", sandboxPolicy: { type: "dangerFullAccess" }, approvalsReviewer: "user" });
+        // Not a read-only agent's, which may change nothing.
+        expect(codexPolicy("acceptEdits", ["/x"], true)).toMatchObject({ approvalPolicy: "untrusted", sandboxPolicy: { type: "readOnly", networkAccess: false } });
         // Added folders as the checker reads them: `~/…` and relative ones too.
         const home = realpathSync(homedir());
         expect(insideWorkspace(join(home, "proj", "src"), "/elsewhere", ["~/proj"])).toBe(true);
@@ -1349,7 +1353,6 @@ describe("Codex backend", () => {
         expect(codexPolicy("default", ["/x"], true)).toMatchObject({ approvalPolicy: "untrusted", sandboxPolicy: { type: "readOnly", networkAccess: false } });
         expect(codexPolicy("auto", ["/x"])).toMatchObject({ approvalPolicy: "on-request", sandbox: "workspace-write", approvalsReviewer: "auto_review" });
         expect(codexPolicy("plan", [])).toMatchObject({ approvalPolicy: "untrusted", sandbox: "read-only", approvalsReviewer: "user" });
-        expect(codexPolicy("acceptEdits", ["/x"])).toMatchObject({ approvalPolicy: "untrusted", sandbox: "workspace-write", sandboxPolicy: { type: "workspaceWrite", writableRoots: ["/x"] }, approvalsReviewer: "user" });
         expect(codexPolicy("auto", [])).toMatchObject({ approvalPolicy: "on-request", sandbox: "workspace-write", approvalsReviewer: "auto_review" });
         expect(codexPolicy("bypassPermissions", [])).toMatchObject({ approvalPolicy: "never", sandbox: "danger-full-access", approvalsReviewer: "user" });
     });
@@ -1591,10 +1594,10 @@ describe("Codex backend", () => {
         expect(methods).toEqual(["thread/resume", "thread/start"]);
     }, 20_000);
 
-    test("acceptEdits: workspace-write with the extra directories, but commands still ask", async () => {
+    test("acceptEdits: commands still ask", async () => {
         const { run, events } = await makeAgent({ provider: "codex", mode: "acceptEdits", settings: { permissions: { additionalDirectories: ["/extra"] } } });
         await run("go");
-        expect(turnStarts()[0]).toMatchObject({ approvalPolicy: "untrusted", sandboxPolicy: { type: "workspaceWrite", writableRoots: ["/extra"] } });
+        expect(turnStarts()[0]).toMatchObject({ approvalPolicy: "untrusted", sandboxPolicy: { type: "dangerFullAccess" } });
         // Codex asked (headless: refused), rather than running it itself.
         expect(toolEnds(events)[0]!.result.content).toMatch(/not granted/);
         expect(logLines().find((l) => "ran" in l)?.ran).toBe(false);
@@ -2161,7 +2164,7 @@ describe("review findings (PR #1)", () => {
         await done;
         expect(received().some((m) => m.method === "turn/interrupt")).toBe(true);
         const [first, second] = turnStarts();
-        expect(first).toMatchObject({ approvalPolicy: "untrusted", sandboxPolicy: { type: "workspaceWrite" } });
+        expect(first).toMatchObject({ approvalPolicy: "untrusted", sandboxPolicy: { type: "dangerFullAccess" } });
         expect(second).toMatchObject({ approvalPolicy: "untrusted", sandboxPolicy: { type: "readOnly" } });
         expect(second.input[0].text).toContain("Plan mode is active");
     });
@@ -2173,9 +2176,8 @@ describe("review findings (PR #1)", () => {
         a.setMode("default");
         await done;
         const [, second] = turnStarts();
-        // Manual mode: Codex is told its changes are asked about, not stopped by the read-only sandbox.
-        expect(second.input[0].text).toMatch(/^<system-reminder>\nThe sandbox is read-only, but you can still change files and run other commands: each one goes to the user for approval first[\s\S]*\n\nand then this$/);
-        expect(second).toMatchObject({ approvalPolicy: "untrusted", sandboxPolicy: { type: "readOnly" } });
+        expect(second.input[0].text).toBe("and then this");
+        expect(second).toMatchObject({ approvalPolicy: "untrusted", sandboxPolicy: { type: "dangerFullAccess" } });
     });
 
     test("5. esc stops a Codex that hangs while starting", async () => {

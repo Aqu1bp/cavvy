@@ -31,8 +31,8 @@ In the desktop app, the first new session does all of this for you: it installs 
 
   | Cavvy | Claude Code | Codex (approval policy, sandbox) |
   |---|---|---|
-  | Manual | `default` | `untrusted`, read-only |
-  | Accept edits | `acceptEdits` (Claude Code's own: edits and file commands such as `rm`, `mv`, `sed` inside the workspace run without asking) | `untrusted`, workspace-write; Cavvy approves edits inside the workspace (Codex has no accept-edits mode of its own) |
+  | Manual | `default` | `untrusted`, no sandbox: every command and edit asks Cavvy, and what's approved runs as it would in your terminal |
+  | Accept edits | `acceptEdits` (Claude Code's own: edits and file commands such as `rm`, `mv`, `sed` inside the workspace run without asking) | as Manual; Cavvy approves edits inside the workspace (Codex has no accept-edits mode of its own) |
   | Plan | `plan` | Codex's own plan mode, `untrusted`, read-only: it asks its questions and presents a plan for you to approve, as Claude Code does; requests for more permissions are refused. With a goal going (Codex doesn't go on with one in its plan mode), or where nobody can approve (`cavvy -p`, the SDK, a sub-agent), it's told to only plan instead |
   | Auto | `auto` (Claude Code's own auto mode) | `on-request`, workspace-write, with Codex's own reviewer (`auto_review`): commands and edits inside the sandbox run without asking, and the reviewer decides on the rest |
   | Bypass permissions | `bypassPermissions`; anything it still asks about (an `rm` whose target is a variable, say) is allowed without asking you, but a catastrophic command asks, and so does what a hook or an ask rule of yours says to ask about. It asks Cavvy about almost nothing in this mode, so in practice it runs catastrophic commands unasked too | `never`, no sandbox: Codex asks nothing, so catastrophic commands run unasked (with your own PreToolUse hooks on a Codex older than 0.160, it asks about every command, and those ask you) |

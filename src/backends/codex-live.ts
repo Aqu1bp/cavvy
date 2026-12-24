@@ -845,7 +845,7 @@ export class CodexLiveConnection extends CodexTurn {
         const effort = t.effort && (!t.model.effortLevels || t.model.effortLevels.includes(t.effort)) ? t.effort : undefined;
         const model = t.model.id === "default" ? undefined : t.model.id;
         const planning = this.planning(t, mode, model, effort, activate);
-        const note = planning.own ? undefined : modeNote(mode, Boolean(t.readOnly));
+        const note = planning.own ? undefined : modeNote(mode);
         const asked = run.skills ? codexInput(text, request, run.skills, t.skills, after) : { text: pastedPrompt(text, request, t.skills ?? [], after), items: [] };
         const input = [...this.input(note ? `${note}\n\n${asked.text}` : asked.text, seg.images), ...asked.items];
         const serviceTier = this.serviceTier(t);
@@ -1415,7 +1415,7 @@ export class CodexLiveConnection extends CodexTurn {
         const effort = t.effort && (!t.model.effortLevels || t.model.effortLevels.includes(t.effort)) ? t.effort : undefined;
         const model = t.model.id === "default" ? undefined : t.model.id;
         const planning = this.planning(t, mode, model, effort, goalGoesOn);
-        const note = planning.own ? undefined : modeNote(mode, Boolean(t.readOnly));
+        const note = planning.own ? undefined : modeNote(mode);
         const serviceTier = this.serviceTier(t);
         this.hostStarting = true;
         this.starting = true;
