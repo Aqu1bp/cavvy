@@ -319,17 +319,18 @@ Returns the screen once it's still, as a new outline; it says when the user used
                 return undefined;
         }
     },
-    async preview(input) {
-        // What it does, as one would say it ("Tap e12 on the simulator"): it heads the prompt, and a notification
-        // puts "Wants to" before it.
+    async preview(input, ctx) {
+        // What it does, as one would say it ("Tap button "Save" on the simulator"): it heads the prompt, and a
+        // notification puts "Wants to" before it. A simulator on another machine (a server's session) has only the ref.
+        const ref = input.ref && redact(ctx?.state?.simulator?.named(input.ref) ?? input.ref);
         const on = " on the simulator";
         if (input.action === "type") {
             // Nothing to type: it empties the field.
-            if (!input.text && input.clear) return { summary: `Clear ${input.ref ?? "the field"}${on}` };
-            const into = input.ref ? ` into ${input.ref}` : "";
+            if (!input.text && input.clear) return { summary: `Clear ${ref || "the field"}${on}` };
+            const into = ref ? ` into ${ref}` : "";
             return { summary: `Type ${typedText(input.text ?? "", PROMPT_HEADING_MAX - 5 - into.length - on.length)}${into}${on}` };
         }
-        const where = input.ref ? ` ${input.action === "swipe" ? "from " : ""}${input.ref}` : typeof input.x === "number" ? ` at ${Math.round(input.x)},${Math.round(input.y ?? 0)}` : "";
+        const where = ref ? ` ${input.action === "swipe" ? "from " : ""}${ref}` : typeof input.x === "number" ? ` at ${Math.round(input.x)},${Math.round(input.y ?? 0)}` : "";
         const what = input.action === "press" ? ` ${input.key}` : input.action === "button" ? ` the ${input.button} button` : input.direction ? ` ${input.direction}` : "";
         return { summary: `${ACT_VERBS[input.action] ?? input.action}${what}${where}${on}` };
     },

@@ -10,7 +10,8 @@ import type { SessionHandle } from "../state/app";
 import { app, reportError } from "../state/app";
 import { adoptSimulatorState, loadSimulatorState, setSimulatorShown, sim, simulatorState } from "../state/simulator";
 import { settingsTab } from "../state/ui";
-import { AGENT_ACTIVE_MS, cornerRadius, deviceDetail, paneNote, placeScreen, screenFraction, takenNote, WHEEL_JUMP, wheelPaced, WHEEL_SERIES_MS, wheelStart, wheelSwipesAgain, wheelTurn, type Rect, type Size, type WheelSwipe } from "../lib/simulator";
+import { AGENT_ACTIVE_MS, cornerRadius, deviceDetail, paneNote, placeScreen, screenFraction, takenNote, type Rect, type Size } from "../lib/simulator";
+import { onScreen, WHEEL_ADDS_MS, WHEEL_JUMP, wheelDrags, wheelPaced, WHEEL_SERIES_MS, wheelStart, wheelSwipesAgain, wheelTurn, type WheelSwipe } from "../lib/simulator-wheel";
 import { Menu } from "./ui/Menu";
 import { Spinner } from "./ui/bits";
 import "../styles/browser-pane.css";
@@ -220,11 +221,15 @@ export function SimulatorPane(p: { handle: SessionHandle }) {
               swipe: WheelSwipe;
               /** When the last turn came. */
               at: number;
-              /** Where the finger is going at the pace (wheelPaced), and the frame moving it. */
+              /** Where the pointer was at the last turn: the finger goes down there. */
+              grip: { x: number; y: number };
+              /** Where the finger is going at the pace (wheelPaced), past the screen's edge too, and the frame moving it. */
               to?: { x: number; y: number };
               frame?: number;
           }
         | undefined;
+    /** Turns too small so far for a drag (wheelDrags). */
+    let turned: { x: number; y: number; at: number } | undefined;
     let moving = 0;
     let move: { x: number; y: number } | undefined;
 
@@ -245,6 +250,7 @@ export function SimulatorPane(p: { handle: SessionHandle }) {
         move = undefined;
         lift();
         endWheel();
+        turned = undefined;
         for (const code of heldKeys) send({ kind: "key", code, down: false });
         heldKeys.clear();
     };
@@ -289,11 +295,16 @@ export function SimulatorPane(p: { handle: SessionHandle }) {
     };
     const paceWheel = (now: number, before: number) => {
         if (!wheel?.to) return;
-        const p = wheelPaced(wheel, wheel.to, now - before);
+        const { at: p, to, lifted } = wheelPaced(wheel, wheel.to, now - before, wheel.grip);
+        if (lifted) {
+            send({ kind: "touch", phase: "move", ...lifted });
+            send({ kind: "touch", phase: "up", ...lifted });
+        }
         wheel.x = p.x;
         wheel.y = p.y;
-        if (now !== before) send({ kind: "touch", phase: "move", ...p });
-        if (p.x === wheel.to.x && p.y === wheel.to.y) {
+        wheel.to = to;
+        if (now !== before) send({ kind: "touch", phase: lifted ? "down" : "move", x: p.x, y: p.y });
+        if (p.x === to.x && p.y === to.y) {
             wheel.to = wheel.frame = undefined;
             wheel.timer = setTimeout(endWheel, WHEEL_IDLE_MS);
         } else wheel.frame = requestAnimationFrame((t) => paceWheel(t, now));
@@ -306,30 +317,44 @@ export function SimulatorPane(p: { handle: SessionHandle }) {
         const r = at();
         const pxY = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
         const pxX = e.deltaMode === 1 ? e.deltaX * 16 : e.deltaX;
-        const dy = pxY / r.height;
-        const dx = pxX / r.width;
+        let dy = pxY / r.height;
+        let dx = pxX / r.width;
         const size = Math.abs(pxX) + Math.abs(pxY);
         if (wheel && p0 && wheelSwipesAgain(wheel.swipe, size)) endWheel();
-        const alone = !wheel || e.timeStamp - wheel.at >= WHEEL_SERIES_MS;
+        const last = wheel ?? turned;
+        const alone = !last || e.timeStamp - last.at >= WHEEL_SERIES_MS;
         if (!wheel) {
-            wheel = { ...p0!, timer: 0 as unknown as ReturnType<typeof setTimeout>, swipe: wheelStart(size), at: e.timeStamp };
+            // No finger until it's a drag: down and up again on the spot, it would press what's under the pointer.
+            const before = turned && e.timeStamp - turned.at < WHEEL_ADDS_MS ? turned : { x: 0, y: 0 };
+            dx += before.x;
+            dy += before.y;
+            const s = state()?.screen;
+            if (!s) return;
+            const { by, drags } = wheelDrags(p0!, { x: dx, y: dy }, { width: s.width / scale(), height: s.height / scale() });
+            if (!drags) {
+                turned = { ...by, at: e.timeStamp };
+                return;
+            }
+            turned = undefined;
+            wheel = { ...p0!, grip: p0!, timer: 0 as unknown as ReturnType<typeof setTimeout>, swipe: wheelStart(size), at: e.timeStamp };
             send({ kind: "touch", phase: "down", x: wheel.x, y: wheel.y });
         }
         wheel.at = e.timeStamp;
+        wheel.grip = p0 ?? wheel.grip;
         clearTimeout(wheel.timer);
         // Content follows the finger: turning the wheel down moves the finger up, as a trackpad scrolls.
         const from = wheel.to ?? wheel;
         if (!wheel.swipe.coasting && alone && (wheel.to || Math.abs(dx) + Math.abs(dy) >= WHEEL_JUMP)) {
-            wheel.swipe = wheelTurn(wheel.swipe, size, false);
-            wheel.to = { x: Math.min(Math.max(from.x - dx, 0), 1), y: Math.min(Math.max(from.y - dy, 0), 1) };
+            // Notches getting smaller aren't a trackpad's fingers leaving: the finger stays down until it's there.
+            wheel.swipe = wheelStart(size);
+            wheel.to = { x: from.x - dx, y: from.y - dy };
             wheel.frame ??= requestAnimationFrame((t) => paceWheel(t, t));
             return;
         }
         // A series after all: it starts from where the finger was going.
         if (wheel.to) {
             cancelAnimationFrame(wheel.frame!);
-            wheel.x = wheel.to.x;
-            wheel.y = wheel.to.y;
+            Object.assign(wheel, onScreen(wheel.to));
             wheel.to = wheel.frame = undefined;
         }
         wheel.timer = setTimeout(endWheel, WHEEL_IDLE_MS);
@@ -339,8 +364,7 @@ export function SimulatorPane(p: { handle: SessionHandle }) {
         const along = Math.abs(dx) >= Math.abs(dy) ? x : y;
         wheel.swipe = wheelTurn(wheel.swipe, size, along < 0 || along > 1);
         if (coasted) return;
-        wheel.x = Math.min(Math.max(x, 0), 1);
-        wheel.y = Math.min(Math.max(y, 0), 1);
+        Object.assign(wheel, onScreen({ x, y }));
         send({ kind: "touch", phase: "move", x: wheel.x, y: wheel.y });
         if (wheel.swipe.coasting) send({ kind: "touch", phase: "up", x: wheel.x, y: wheel.y });
     };

@@ -1,6 +1,6 @@
 // The simulator's screen as text: its accessibility tree (read by the helper) as an indented outline, with a ref
-// like [e12] on each element the agent can tap, which stands for the element's center. Text read from the picture
-// that the tree doesn't have (a web page's: its elements live in another process the tree doesn't reach) follows,
+// like [e12] on each element the agent can tap, which stands for where it's pressed: its center, as a rule. Text read
+// from the picture that the tree doesn't have (a web page's: its elements live in another process the tree doesn't reach) follows,
 // as `seen` lines with refs of their own. The picture also says whether the tree is the screen's: one read as the
 // screen changes, or before it has (the front app changes a second or more after the picture does), has text the
 // picture hasn't got.
@@ -15,6 +15,8 @@ export interface AxNode {
     identifier?: string;
     placeholder?: string;
     frame?: number[];
+    /** Where iOS presses it, when that's told (helper.swift). */
+    press?: number[];
     disabled?: boolean;
     selected?: boolean;
     /** A field's selection: where it starts and how long it is (0: a caret). */
@@ -32,8 +34,12 @@ export interface SeenLine {
 export interface RefTarget {
     x: number;
     y: number;
+    /** Its middle, when it's pressed elsewhere: a swipe goes across the whole of it. */
+    middle?: { x: number; y: number };
     frame: [number, number, number, number];
     name: string;
+    /** What it is, as one would say it: `button "Save"`. */
+    what: string;
     /** A password field: what's typed in it isn't said back. */
     secure?: boolean;
     /** What it is in the tree, to find it there again (a `seen` line has none). */
@@ -179,7 +185,7 @@ export function outline(root: AxNode, screen: { width: number; height: number },
             if (n.selected) line += " (selected)";
             if (f) {
                 const partly = f[0] < 0 || f[1] < 0 || f[0] + f[2] > screen.width || f[1] + f[3] > screen.height;
-                // The center of what's on screen, so a tap lands on the element.
+                // Where iOS presses it, or the center of what's on screen, so a tap lands on the element.
                 const x0 = Math.max(f[0], 0);
                 const y0 = Math.max(f[1], 0);
                 const x1 = Math.min(f[0] + f[2], screen.width);
@@ -187,11 +193,15 @@ export function outline(root: AxNode, screen: { width: number; height: number },
                 const ref = `e${++seq}`;
                 // A button over the whole screen is what's around something (a menu's "Dismiss"): its center may be the thing.
                 const around = role === "button" && x1 - x0 >= screen.width * 0.9 && y1 - y0 >= screen.height * 0.9;
+                const [px = -1, py = -1] = n.press ?? [];
+                // Clear of its edges: an element may have moved a little by the time it's tapped (refNow).
+                const press = px >= x0 + 5 && px <= x1 - 5 && py >= y0 + 5 && py <= y1 - 5;
+                const middle = { x: around ? x0 + 10 : Math.round(((x0 + x1) / 2) * 10) / 10, y: around ? statusBar(screen) + 10 : Math.round(((y0 + y1) / 2) * 10) / 10 };
                 refs.set(ref, {
-                    x: around ? x0 + 10 : Math.round(((x0 + x1) / 2) * 10) / 10,
-                    y: around ? statusBar(screen) + 10 : Math.round(((y0 + y1) / 2) * 10) / 10,
+                    ...(press && !around ? { x: px, y: py, middle } : middle),
                     frame: f,
                     name: label || value || role,
+                    what: label || placeholder ? `${role} ${quoted(label || placeholder, 60)}` : role,
                     ...(role === "securefield" ? { secure: true } : {}),
                     element: { role: n.role, label },
                 });
@@ -215,7 +225,7 @@ export function outline(root: AxNode, screen: { width: number; height: number },
         const ref = `e${++seq}`;
         if (!add(`- seen ${quoted(l.text)} [${ref}]`)) break;
         const [x, y, w, h] = l.frame;
-        refs.set(ref, { x: Math.round((x + w / 2) * 10) / 10, y: Math.round((y + h / 2) * 10) / 10, frame: l.frame, name: l.text });
+        refs.set(ref, { x: Math.round((x + w / 2) * 10) / 10, y: Math.round((y + h / 2) * 10) / 10, frame: l.frame, name: l.text, what: quoted(l.text, 60) });
         texts.push(l.text);
     }
     // A phrase that wraps is on two lines.

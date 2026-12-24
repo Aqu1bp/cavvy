@@ -1132,6 +1132,11 @@ export class SimulatorSession {
         throw new SimulatorError(`Not done: ${ref} isn't there any more: the screen has changed. If its label keeps changing, tap it by x,y.\n\n${after}`);
     }
 
+    /** What a ref of the last snapshot stands for (`button "Save"`), for the card asking about it. */
+    named(ref: string): string | undefined {
+        return this.refs.get(ref.replace(/^\[|\]$/g, ""))?.what;
+    }
+
     /**
      * Where a ref or a point is, as a fraction of the screen. Using a ref uses up the screen it's of: what's done next
      * changes it, and the action returns a new one (another action alongside this one gets an error, not a guess).
@@ -1195,7 +1200,8 @@ export class SimulatorSession {
         if (o.to) end = await this.at(helper, o.to);
         else {
             const r = start.target;
-            // Across most of the element (or the screen), centered on where it starts.
+            // Across most of the element (or the screen), centered on it: a row's middle, not the switch at its end.
+            if (r?.middle) start = { ...start, x: r.middle.x / screen.width, y: r.middle.y / screen.height };
             const spanX = r ? (r.frame[2] * 0.7) / screen.width : 0.6;
             const spanY = r ? (r.frame[3] * 0.7) / screen.height : 0.5;
             const dir = o.direction ?? "up";
