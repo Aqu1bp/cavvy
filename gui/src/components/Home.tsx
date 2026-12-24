@@ -1,26 +1,26 @@
 // Home (a new session): a card asking what to work on, with where the session will run (the
-// machine, the project, its folder and branch or worktree) and the sessions from this project's
+// machine, the project, its branch or worktree) and the sessions from this project's
 // terminal to carry on here; a card to trust the folder when its settings run commands. The cards
 // are centred in the column; the composer is at its foot, where a session has it.
 //
 // On the user's own computer with no model yet, or no project, setting up takes their place (Setup.tsx).
 
-import { createEffect, createResource, createSignal, For, onCleanup, Show, type Component } from "solid-js";
+import { createEffect, createResource, createSignal, For, lazy, onCleanup, Show, Suspense, type Component } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import { Check, ChevronDown, FolderOpen, ShieldQuestion } from "lucide-solid";
-import { app, homeKey, homeOn, homeProjects, homeSettings, noModel, refreshProjects, reportError, rpcFor, serversUi, setHomeInspected, setupUi, trustRequest } from "../state/app";
+import { ChevronDown, FolderOpen, ShieldQuestion } from "lucide-solid";
+import { app, homeKey, homeOn, homeProject, homeProjects, homeSettings, noModel, refreshProjects, reportError, rpcFor, serversUi, setHomeInspected, setupUi, trustRequest } from "../state/app";
 import { chooseProject, homeJumped, openProject, trustAndContinue } from "../state/actions";
-import { homeHeld, paneDock, requestComposerFocus, setHomeHeld, setupOpen } from "../state/ui";
-import { ago, basename, tildify } from "../lib/format";
+import { gitDialog, homeHeld, paneDock, requestComposerFocus, setHomeHeld, setupOpen } from "../state/ui";
+import { basename } from "../lib/format";
 import { isElectron, isWindowShown, machine } from "../lib/platform";
-import { now } from "../lib/clock";
 import { CliSessions } from "./CliSessions";
 import { forgetInspected, inspect, inspectedBefore } from "../state/home-ahead";
 import { Composer } from "./Composer";
-import { Menu } from "./ui/Menu";
-import { WorktreePicker } from "./WorktreePicker";
+import { homeMenus, WorktreePicker } from "./WorktreePicker";
 import { ErrorCards } from "./ErrorCards";
 import { motionMs } from "./LiveLine";
+
+const ProjectMenu = lazy(() => homeMenus().then((m) => ({ default: m.ProjectMenu })));
 
 /** The composer's prefixes, under it at its far end: a click types one where the caret is. */
 const HINTS = [
@@ -109,15 +109,15 @@ export function Home() {
     createEffect(() => {
         const i = info();
         if (inspected.loading || !app.homeCwd || !i) return;
-        setHomeInspected({ key: homeKey(app.homeCwd, homeOn()), own: Boolean(i.ownWorktree), mode: i.startMode });
+        setHomeInspected({ key: homeKey(app.homeCwd, homeOn()), own: Boolean(i.ownWorktree), from: i.worktreeFrom, mode: i.startMode, project: i.project });
     });
-    // The default mode, or whether Bypass can be chosen, changed in Settings, or the trust dialog was answered (a
-    // message sent before the folder was trusted asks there): what the folder needs, and the mode a session here
-    // starts in, are asked for again. Not as Home moves to another machine: the folder is asked about then anyway.
+    // The default mode, or whether Bypass can be chosen, changed in Settings, the trust dialog was answered (a
+    // message sent before the folder was trusted asks there), or the branch dialog closed: what the folder needs, its
+    // branch, and the mode a session here starts in, are asked for again. Not as Home moves to another machine: the folder is asked about then anyway.
     let modeFrom: [string | undefined, string] | undefined;
     createEffect(() => {
         const s = homeSettings();
-        const now: typeof modeFrom = [homeOn(), `${s.defaultMode}${s.allowBypass}${Boolean(trustRequest())}`];
+        const now: typeof modeFrom = [homeOn(), `${s.defaultMode}${s.allowBypass}${Boolean(trustRequest())}${Boolean(gitDialog())}`];
         if (modeFrom && modeFrom[0] === now[0] && modeFrom[1] !== now[1]) void refetch();
         modeFrom = now;
     });
@@ -252,30 +252,15 @@ export function Home() {
                             </Show>
                             <div class="home-row">
                                 <span class="home-label">Project</span>
-                                <button class="select home-select" title={app.homeCwd ? "Choose another folder" : undefined} aria-haspopup="menu" aria-expanded={pickerOpen()} onClick={togglePicker}>
-                                    <FolderOpen size={16} />
-                                    <span class="select-value">{app.homeCwd ? basename(app.homeCwd) : "Choose a project"}</span>
+                                <button class="select home-select" title={app.homeCwd} aria-haspopup="menu" aria-expanded={pickerOpen()} onPointerEnter={() => void homeMenus()} onFocus={() => void homeMenus()} onClick={togglePicker}>
+                                    <FolderOpen size={14} />
+                                    <span class="select-value">{homeProject() ? basename(homeProject()!) : "Choose a project"}</span>
                                     <ChevronDown size={13} class="select-caret" />
                                 </button>
                             </div>
-                            <Show when={app.homeCwd}>
-                                {(cwd) => (
-                                    <div class="home-row">
-                                        <span class="home-label">Folder</span>
-                                        {/* Cut in the middle, so the folder's own name stays. */}
-                                        <span class="home-value home-path mono" title={cwd()}>
-                                            <span class="home-path-dir">{tildify(cwd(), app.hello?.homeDir).slice(0, tildify(cwd(), app.hello?.homeDir).length - basename(cwd()).length)}</span>
-                                            <span class="home-path-name">{basename(cwd())}</span>
-                                        </span>
-                                    </div>
-                                )}
-                            </Show>
                             {/* Worktrees are made on the window's own machine. */}
                             <Show when={app.homeCwd && info()?.git}>
-                                <div class="home-row">
-                                    <span class="home-label">Branch</span>
-                                    <WorktreePicker cwd={app.homeCwd!} branch={info()?.branch} />
-                                </div>
+                                <WorktreePicker cwd={app.homeCwd!} branch={info()?.branch} base={info()?.project && (info()!.worktreeFrom ?? "")} onMoved={() => void refetch()} />
                             </Show>
                             {/* This computer's terminal sessions in the folder, to carry on here. */}
                             <Show when={app.homeCwd && homeOn() === undefined ? app.homeCwd : undefined} keyed>
@@ -322,43 +307,16 @@ export function Home() {
                 </div>
             </Show>
 
-            <Menu label="Recent projects" open={pickerOpen()} anchor={pickerAnchor} onClose={() => setPickerOpen(false)} width={336} align="end" class="menu menu-wide">
-                <div class="menu-label">Recent projects</div>
-                <For each={homeProjects()} fallback={<p class="menu-none">No projects yet.</p>}>
-                    {(pr) => (
-                        <button
-                            role="menuitemradio"
-                            aria-checked={pr.path === app.homeCwd}
-                            class="menu-item menu-item-two"
-                            onClick={() => {
-                                setPickerOpen(false);
-                                void openProject(pr.path, true);
-                                requestComposerFocus();
-                            }}
-                        >
-                            <span class="menu-check">
-                                <Show when={pr.path === app.homeCwd}>
-                                    <Check size={14} />
-                                </Show>
-                            </span>
-                            <span class="menu-item-text">
-                                <span class="menu-item-name">{pr.name}</span>
-                                <span class="menu-item-sub truncate" title={pr.path}>
-                                    <span class="mono">{tildify(pr.path, app.hello?.homeDir)}</span>
-                                </span>
-                            </span>
-                            <Show when={pr.openedAt}>
-                                <span class="menu-item-note">opened {(now(), /^(now|\d+[mh])$/.test(ago(pr.openedAt!)) ? "today" : ago(pr.openedAt!))}</span>
-                            </Show>
-                        </button>
-                    )}
-                </For>
-                <div class="menu-sep" />
-                <button role="menuitem" class="menu-item" onClick={() => void pick()}>
-                    <FolderOpen size={14} />
-                    <span class="menu-item-name">Open folder…</span>
-                </button>
-            </Menu>
+            <Suspense>
+                <Show when={pickerAnchor()}>
+                    <ProjectMenu
+                        open={pickerOpen()} anchor={pickerAnchor} onClose={() => setPickerOpen(false)}
+                        projects={homeProjects()} value={homeProject()} home={app.hello?.homeDir}
+                        onPick={(path) => (setPickerOpen(false), void openProject(path, true), requestComposerFocus())}
+                        onBrowse={() => void pick()}
+                    />
+                </Show>
+            </Suspense>
         </div>
     );
 }

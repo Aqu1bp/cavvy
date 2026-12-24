@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, createUniqueId, For, Match, on,
 import { isMod, machine, mod } from "../lib/platform";
 import { ArrowUp, CornerDownRight, Database, FileText, Folder, KeyRound, ListEnd, Maximize2, Minimize2, Slash, Sparkles, Square, SquareTerminal, Plus, X } from "lucide-solid";
 import type { CommandInfo, FollowUpMode, McpResourceInfo, PermissionModeId } from "@shared/protocol";
-import { app, awayMachine, connFor, handleFor, homeDraftKey, homeSettings, homeShownMode, modelsFor, overLink, reportError, rpc, rpcFor, serversUi, showSending, toast, wasDeleted } from "../state/app";
+import { app, awayMachine, connFor, handleFor, homeDraftKey, homeSettings, homeShownMode, homeStartsFrom, modelsFor, overLink, pickStart, reportError, rpc, rpcFor, serversUi, showSending, toast, wasDeleted } from "../state/app";
 import { far, interrupt, send, setMode } from "../state/actions";
 import { prefs } from "../state/prefs";
 import { comparePicks, setComparePicks, composerAdd, setComposerAdd, focusComposer,modePickerOpen, modelPickerOpen, setModePickerOpen, setModelPickerOpen, setReview, settingsTab, columnHeight, glideDock, shellLayout } from "../state/ui";
@@ -561,7 +561,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         const quick = !card && !picks && sessionId && !busy() && !atts.length && !sentComments.length && !message.trimStart().startsWith("/") && !shell() ? showSending(sessionId, message) : undefined;
         if (quick) sent();
         const opening = p.aside && !sessionId ? p.aside.open : undefined;
-        const ok = card ? await card.answer(t.trim(), [...atts]).catch(() => false) : picks ? await startRun({ path: app.homeCwd!, models: [...picks], text: t, attachments: atts, mode: mode() }) : opening ? await opening(message, atts) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId }, literal: true } : {}), sent, accepted: (id) => {
+        const ran = picks && { path: app.homeCwd!, models: [...picks], text: t, attachments: atts, mode: mode(), from: homeStartsFrom() };
+        const ok = card ? await card.answer(t.trim(), [...atts]).catch(() => false) : ran ? await startRun(ran) : opening ? await opening(message, atts) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId }, literal: true } : {}), sent, accepted: (id) => {
             if (!wasDeleted(id) && t.trim()) composerStorage.remember(id, t);
             // Sent: out of the box and the diff. Ones added meanwhile stay for the next message.
             if (sentComments.length) reviewComments.removeSent(id, sentComments);
@@ -572,9 +573,10 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
             if (!ok) draft.putBack(submitted);
         }
         if (ok) {
-            if (picks) {
+            if (ran) {
                 composerStorage.remember(submitted.key, t);
                 setComparePicks(undefined);
+                pickStart(ran.path, undefined);
             }
             collapseSent();
             draft.clearSent(submitted, ok === "command");

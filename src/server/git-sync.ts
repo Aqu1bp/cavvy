@@ -148,22 +148,24 @@ export async function gitPull(cwd: string, signal?: AbortSignal): Promise<GitPul
     return { ...base, ahead: 0, behind: 0, result: "pulled", pulled: behind };
 }
 
-const MAX_BRANCHES = 400;
+const MAX_BRANCHES = 1000;
 
 /** Local branches, then remote ones, each most recently committed first; names that hide a secret are left out. */
 export async function gitBranches(cwd: string, signal?: AbortSignal): Promise<GitBranchList> {
     const [current, out] = await Promise.all([
         git(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"], signal, true),
-        git(cwd, ["for-each-ref", "--sort=-committerdate", "--format=%(refname)%00%(upstream:short)%00%(committerdate:unix)%00%(worktreepath)%00%(symref)", "refs/heads", "refs/remotes"], signal),
+        git(cwd, ["for-each-ref", "--sort=-committerdate", "--format=%(refname)%00%(upstream:short)%00%(committerdate:unix)%00%(worktreepath)%00%(symref)%00%(objectname)", "refs/heads", "refs/remotes"], signal),
     ]);
     const list: GitBranchList = { ...(current ? { current: redact(current) } : {}), local: [], remote: [] };
+    const remotes = new Map(out.split("\n").flatMap((l) => (l.startsWith("refs/remotes/") ? [[l.slice(13, l.indexOf("\0")), l.slice(l.lastIndexOf("\0") + 1)] as const] : [])));
     for (const line of out.split("\n")) {
-        const [ref, upstream, date, worktree, symref] = line.split("\0");
+        const [ref, upstream, date, worktree, symref, commit] = line.split("\0");
+        if (ref === "refs/remotes/origin/HEAD" && symref?.startsWith("refs/remotes/") && redact(symref) === symref) list.main = symref.slice(13);
         if (!ref || symref) continue;
         const local = ref.startsWith("refs/heads/");
         const name = ref.slice(local ? 11 : 13);
         if (redact(name) !== name) continue;
-        const entry = { name, at: Number(date) * 1000 || undefined, ...(upstream && redact(upstream) === upstream ? { upstream } : {}), ...(worktree && name !== current ? { worktree } : {}) };
+        const entry = { name, at: Number(date) * 1000 || undefined, ...(upstream && redact(upstream) === upstream ? { upstream, ...(local && remotes.get(upstream) === commit ? { synced: true as const } : {}) } : {}), ...(worktree && name !== current ? { worktree } : {}) };
         const into = local ? list.local : list.remote;
         if (into.length < MAX_BRANCHES) into.push(entry);
     }
