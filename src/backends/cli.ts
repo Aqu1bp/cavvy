@@ -175,6 +175,9 @@ export function cliStatusString(value: unknown): string | undefined {
 
 const STDERR_TAIL = 16_000;
 
+/** A line of a log a CLI writes to its stderr (Antigravity's, asked to: AcpAgent.stalled). A fatal one (F) says why it ended. */
+const LOG_LINE = /^[IWE]\d{4} \d\d:\d\d:\d\d\.\d+ /;
+
 /** How long to wait on a CLI that's asked to stop (changeable for tests). */
 export const stopTiming = {
     /** After an interrupt request, before terminating it. */
@@ -190,6 +193,7 @@ const EXIT_SEEN_MS = 100;
 export class JsonLinesProcess {
     private proc: Subprocess<"pipe", "pipe", "pipe">;
     private err = "";
+    private errPartial = "";
     private closed = false;
     private gone = false;
     private killing = false;
@@ -216,11 +220,15 @@ export class JsonLinesProcess {
         try {
             for await (const chunk of this.proc.stderr) {
                 const text = d.decode(chunk, { stream: true });
-                this.err = (this.err + text).slice(-STDERR_TAIL);
-                if (!this.onStderrLine) continue;
                 const lines = (partial + text).split("\n");
-                partial = lines.pop()!.slice(-STDERR_TAIL);
-                for (const l of lines) this.onStderrLine(l);
+                partial = lines.pop()!;
+                // A long line that goes on keeps its start: it says what kind of line it is.
+                if (partial.length > STDERR_TAIL) partial = partial.slice(0, 100) + partial.slice(100 - STDERR_TAIL);
+                for (const l of lines) {
+                    if (!LOG_LINE.test(l)) this.err = `${this.err}${l}\n`.slice(-STDERR_TAIL);
+                    this.onStderrLine?.(l);
+                }
+                this.errPartial = LOG_LINE.test(partial) ? "" : partial;
             }
         } catch {
             // the process went away
@@ -232,9 +240,9 @@ export class JsonLinesProcess {
         return this.gone;
     }
 
-    /** What the CLI wrote to stderr (the end of it), redacted. */
+    /** What the CLI wrote to stderr (the end of it), redacted; its log, if it writes one there, left out. */
     stderr(): string {
-        return redact(this.err);
+        return redact(this.err + this.errPartial);
     }
 
     /**

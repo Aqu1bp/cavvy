@@ -10,7 +10,9 @@ import { join } from "path";
 const FIXTURES = join(import.meta.dir, "..", "fixtures", "protocol");
 
 export class Replay {
-    private frames: { dir: "in" | "out"; frame: any }[];
+    frames: { dir: "in" | "out" | "err"; frame: any }[];
+    /** A line it wrote to its stderr ("err" in the recording), in its place among its messages. */
+    onStderrLine?: (line: string) => void;
     private pos = 0;
     private queue: Record<string, any>[] = [];
     private wake?: () => void;
@@ -26,7 +28,7 @@ export class Replay {
             .trim()
             .split("\n")
             .map((l) => JSON.parse(l))
-            .filter((l) => (l.dir === "in" || l.dir === "out") && typeof l.frame === "object");
+            .filter((l) => ((l.dir === "in" || l.dir === "out") && typeof l.frame === "object") || (l.dir === "err" && typeof l.frame === "string"));
         this.flush();
     }
 
@@ -37,7 +39,11 @@ export class Replay {
 
     /** The agent's frames up to the next one the client sent. */
     private flush() {
-        while (this.pos < this.frames.length && this.frames[this.pos]!.dir === "in") {
+        while (this.pos < this.frames.length && this.frames[this.pos]!.dir !== "out") {
+            if (this.frames[this.pos]!.dir === "err") {
+                this.push({ stderrLine: this.frames[this.pos++]!.frame });
+                continue;
+            }
             const f = { ...this.frames[this.pos++]!.frame };
             if (f.method === undefined && this.ids.has(f.id)) f.id = this.ids.get(f.id);
             this.push(f);
@@ -73,7 +79,9 @@ export class Replay {
     async *messages(): AsyncGenerator<Record<string, any>> {
         for (;;) {
             if (this.queue.length) {
-                yield this.queue.shift()!;
+                const m = this.queue.shift()!;
+                if (typeof m.stderrLine === "string") this.onStderrLine?.(m.stderrLine);
+                else yield m;
                 continue;
             }
             if (this.closed) return;

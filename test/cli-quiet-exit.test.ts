@@ -27,3 +27,15 @@ test("without the option, reading waits for stdout to end", async () => {
     expect(seen).toEqual([{ n: 1 }]);
     expect(Date.now() - started).toBeGreaterThanOrEqual(900);
 });
+
+// How Antigravity's log reaches Cavvy (agy acp --log-file /dev/stderr): the CLI opens its own stderr by name.
+test("a log a CLI writes to /dev/stderr is read line by line, and isn't taken for why it stopped", async () => {
+    const log = `I1224 14:09:55.983484     388 x.go:5] signed in as someone`;
+    const proc = new JsonLinesProcess("/bin/sh", ["-c", `echo '${log}' >> /dev/stderr; echo 'error: no such model' >&2; printf 'E1224 14:09:56.1 half a li' >> /dev/stderr; sleep 0.2; exit 1`], { cwd: process.cwd(), env: process.env as Record<string, string> });
+    const lines: string[] = [];
+    proc.onStderrLine = (l) => lines.push(l);
+    await proc.stderrEnded;
+    expect(lines).toEqual([log, "error: no such model"]);
+    expect(proc.stderr()).toBe("error: no such model\n");
+    await proc.exited;
+});

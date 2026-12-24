@@ -11,6 +11,7 @@ Cavvy can run Google's Antigravity CLI (`agy`) with your Antigravity plan, the w
 ## How it works
 
 - Each Cavvy session gets one `agy acp` process in the session's folder, kept between turns, speaking the [Agent Client Protocol](https://agentclientprotocol.com). Your next message continues the same Antigravity conversation, also after a restart. If that conversation is gone, a new one starts with the conversation so far as context.
+- When its connection drops, Antigravity tries again without saying so over ACP, and writes the reply again from its start. Cavvy reads that from Antigravity's log (`--log-file /dev/stderr`): it shows that it's retrying, and the new reply takes the cut one's place. So these sessions leave no log of their own in `~/.gemini/antigravity-cli/log`.
 - **Modes.** Each of Cavvy's modes is one of `agy`'s own:
 
   | Cavvy mode | `agy` |

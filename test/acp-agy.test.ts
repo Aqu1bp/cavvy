@@ -220,9 +220,9 @@ describe("Antigravity 1.5.17 over ACP, recorded", () => {
 
     test("Bypass: its own flag, so it asks nothing; and an ask that comes anyway (before its restart) is let go", async () => {
         const g = acpAgent("antigravity");
-        expect(g.spawn({ cwd: "/w", mode: "bypassPermissions" } as any).args).toEqual(["--dangerously-skip-permissions"]);
-        expect(g.spawn({ cwd: "/w", mode: "default" } as any).args).toEqual([]);
-        expect(g.spawn({ cwd: "/w", mode: "bypassPermissions", readOnly: true } as any).args).toEqual([]);
+        expect(g.spawn({ cwd: "/w", mode: "bypassPermissions" } as any).args).toEqual(["--log-file", "/dev/stderr", "--dangerously-skip-permissions"]);
+        expect(g.spawn({ cwd: "/w", mode: "default" } as any).args).toEqual(["--log-file", "/dev/stderr"]);
+        expect(g.spawn({ cwd: "/w", mode: "bypassPermissions", readOnly: true } as any).args).toEqual(["--log-file", "/dev/stderr"]);
         expect(g.spawn({ cwd: "/w", mode: "auto", additionalDirectories: ["/a", "../b", "/a"] } as any).args).toEqual(["--add-dir", "/a", "--add-dir", "/b"]);
         const r = await replay("mode-bypass", { mode: "bypassPermissions" });
         await r.turn("Do these three steps");
@@ -543,6 +543,41 @@ describe("Antigravity 1.5.21's own tools over ACP, recorded", () => {
         expect(starts[4]!.input).toEqual({ description: "OK Echoer", prompt: "Reply OK", subagent_type: "echoer" });
         // Its ask about the workflow: worded as one, with the script it would run.
         expect(r.asked).toEqual([expect.objectContaining({ native: true, toolName: "Workflow", title: "Workflow(Print hello)", input: expect.objectContaining({ Script: 'print("hello")' }) })]);
+    });
+});
+
+describe("Antigravity 1.6.4, its connection lost in the middle of a reply, recorded with its log", () => {
+    const run = async (edit?: (frames: any[]) => any[]) => {
+        const r = await replay("retry", { version: "1.6.4" });
+        if (edit) r.rec.frames = edit(r.rec.frames);
+        expect((await r.turn("First run the command `echo kiwi`.")).reason).toBe("done");
+        const es = r.agentEvents();
+        return { es, said: es.flatMap((e) => (e.type === "assistant" ? e.message.content.flatMap((c) => (c.type === "text" ? [c.text] : [])) : [])) };
+    };
+    const retries = (es: AgentEvent[]) => es.flatMap((e) => (e.type === "retry" ? [[e.attempt, e.keep, e.reason]] : e.type === "starts_over" ? ["again"] : e.type === "activity" && !e.text ? ["goes on"] : []));
+
+    test("it's said while it waits, and the reply it gives again takes the cut one's place", async () => {
+        const { es, said } = await run();
+        expect(retries(es)).toEqual([[1, true, "stream reading error: unexpected EOF"], [2, true, expect.stringContaining("request failed")], "again"]);
+        expect(said).toHaveLength(1);
+        expect(said[0]!.trim()).toStartWith("The command printed `kiwi`.");
+        expect(said[0]!.match(/kiwi/g)).toHaveLength(1);
+    });
+
+    test("a sub-agent's request failing while the reply is written takes nothing out of it", async () => {
+        const isText = (f: any) => f.frame?.params?.update?.sessionUpdate === "agent_message_chunk";
+        const { es, said } = await run((frames) => {
+            const errs = frames.filter((f) => f.dir === "err");
+            // Said after the first words of step-3, which goes on; step-6 left out.
+            const rest = frames.filter((f) => f.dir !== "err" && !(isText(f) && f.frame.params.update.messageId === "step-6"));
+            const i = rest.findIndex(isText);
+            return [...rest.slice(0, i + 1), ...errs, ...rest.slice(i + 1)];
+        });
+        expect(retries(es).slice(0, 2)).toHaveLength(2);
+        expect(retries(es)).not.toContain("again");
+        expect(said).toHaveLength(1);
+        expect(said[0]).toStartWith("The command printed `kiwi`.\n\nn1\nn2");
+        expect(said[0]).toEndWith("n26");
     });
 });
 
