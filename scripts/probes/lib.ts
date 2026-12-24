@@ -51,6 +51,8 @@ export function scrub<T>(v: T, sessions = new Map<string, string>()): T {
         .replace(/("Recipient"\s*:\s*)"[0-9a-f]{8}-[0-9a-f-]{27}"/g, '$1"<agent-id>"')
         .replace(/("(?:email|name|display_?name)"\s*:\s*)"[^"]*@[^"]*"/gi, '$1"<email>"')
         .replace(/\/Users\/[^/"\s]+/g, "/Users/<user>")
+        // Grok names a folder's sessions for its path, URL-encoded.
+        .replace(/%2FUsers%2F[^%/"\s]+/gi, "%2FUsers%2F<user>")
         // macOS's per-user temporary folder (a probe's scratch folder from mkdtemp), and Claude Code's name for it.
         .replace(/(?:\/private)?\/var\/folders\/[^/"\s]+\/[^/"\s]+\/T\//g, "/tmp/")
         .replace(/-private-var-folders-[A-Za-z0-9]+-[A-Za-z0-9-]+?-T-/g, "-tmp-")

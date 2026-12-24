@@ -7,13 +7,14 @@ import { activate, app, refreshProjects, refreshSessions, rpc } from "../state/a
 import { toWire } from "../lib/attachments";
 import { createRunSheet, type RunPhase as Phase } from "../lib/run-sheet";
 import { basename, tildify } from "../lib/format";
+import { branchName } from "../lib/home-project";
 import { modelName, runModelName } from "../lib/model-name";
 import { Dialog } from "./ui/Dialog";
 import { Spinner } from "./ui/bits";
 import { ProviderIcon } from "./ui/ProviderIcon";
 
 const controller = createRunSheet({
-    start: (req, confirmPaid) => rpc.call("runs.start", { path: req.path, models: req.models, text: req.text, ...toWire(req.attachments), mode: req.mode, confirmPaid }),
+    start: (req, confirmPaid) => rpc.call("runs.start", { path: req.path, models: req.models, text: req.text, ...toWire(req.attachments), mode: req.mode, from: req.from, confirmPaid }),
     trust: (folder, trust) => rpc.call("projects.trust", { path: folder, trust }),
     refresh: () => { void refreshSessions(); void refreshProjects(); },
 });
@@ -73,7 +74,7 @@ export function RunSheet() {
                         )}
                     </Match>
                     <Match when={phase()?.kind === "done"}>
-                        <span class="dlg-foot-note">Each worktree starts from {basename(s()!.req.path)}'s last commit.</span>
+                        <span class="dlg-foot-note">Each worktree starts from {s()!.req.from ? branchName(s()!.req.from!) : `${basename(s()!.req.path)}'s last commit`}.</span>
                         <button class="btn" autofocus onClick={close}>
                             Done
                         </button>

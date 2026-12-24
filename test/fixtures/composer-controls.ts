@@ -59,6 +59,8 @@ const runSheet = createRunSheet({
     trust: async () => {}, refresh: () => {},
 });
 const replies: ReturnType<typeof Promise.withResolvers<string[]>>[] = [];
+/** The branch picked in Home's "Starts from". */
+let startsFrom: string | undefined;
 let sends = 0;
 /** Files looked up over a session's own connection (rpcFor): the session asked for, and the one on screen then. */
 const askedFor: [string | undefined, string | undefined][] = [];
@@ -113,6 +115,8 @@ const deps = { ...solid, ...components, ComposerBoxContext, InteractionTab, Step
     // which asked through it is noted.
     get rpcFor() { return (sessionId?: string) => ({ call: (method: string, params: unknown) => (askedFor.push([sessionId, session()]), this.rpc.call(method, params)) }); },
     connFor: () => appState.conn, awayMachine: () => undefined, overLink: () => false, modelsFor: () => appState.models ?? [], providersFor: () => appState.providers ?? [], limitsFor: () => appState.limits ?? {}, homeSettings: () => appState.settings ?? {}, homeModeOf: () => appState.homeMode, homeShownMode: () => appState.homeMode, homeDraftKey: () => "home", serversUi: async () => ({}),
+    // Home's "Starts from".
+    homeStartsFrom: () => startsFrom, pickStart: (_cwd: string, _on: string | undefined, ref?: string) => { startsFrom = ref; },
     rpc: { call: async (method: string, params: any) => { calls.push({ method, params }); if (method === "commands.list") { commandLists++; if (holdCommands) return new Promise(() => {}); return [{ name: "help", description: "Help" }, { name: "pdf", description: "Read PDFs", skill: true }, { name: "compact", description: "Summarize", noAttachments: true }]; } const reply = Promise.withResolvers<string[]>(); replies.push(reply); return reply.promise; } },
     window: { innerHeight: 800, matchMedia: () => ({ matches: narrow }) },
     document: { get activeElement() { return focused; }, querySelector: () => modal ? {} : undefined, documentElement: { getBoundingClientRect: () => ({ top: 0, bottom: 800 }) } },
@@ -476,13 +480,14 @@ for (const results of [[failure, failure], [success, success], [success, failure
     // Separate user edits from the preceding clear's millisecond timestamp.
     await Bun.sleep(2);
     setComparePicks(models);
+    startsFrom = "release/2";
     const prompt = `Compare ${results.filter((r) => r.ok).length} successes`;
     input(prompt);
     composerStorage.flush();
     assert.equal(persisted().draft("home"), prompt);
     assert.ok(nodes.some((n) => n.props["aria-label"] === "Send to 2 models"));
     key("Enter");
-    assert.deepEqual(runs.at(-1)!.request, { path: "/workspace", models, text: prompt, attachments: [], mode: "default" });
+    assert.deepEqual(runs.at(-1)!.request, { path: "/workspace", models, text: prompt, attachments: [], mode: "default", from: "release/2" });
     runs.at(-1)!.response.resolve({ results });
     await Bun.sleep(0);
     runSheet.close();
@@ -493,6 +498,7 @@ for (const results of [[failure, failure], [success, success], [success, failure
     assert.equal(composerStorage.history("home").includes(prompt), ok);
     assert.equal(persisted().history("home").includes(prompt), ok);
     assert.deepEqual(comparePicks(), ok ? undefined : models);
+    assert.equal(startsFrom, ok ? undefined : "release/2", "the branch picked holds for one run, and stays when none started");
     if (ok) {
         key("ArrowUp");
         assert.equal(ta.props.value, prompt);

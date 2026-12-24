@@ -1,12 +1,11 @@
 import { batch, createEffect, createMemo, createResource, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
-import { GalleryVerticalEnd, Check, FileDiff, Folder, Globe, MessageSquareText, PanelRight, Plus, Smartphone, SquareTerminal, X } from "lucide-solid";
+import { GalleryVerticalEnd, Check, FileDiff, Folder, Globe, MessageSquareText, Plus, Smartphone, SquareTerminal, X } from "lucide-solid";
 import type { ChangesInfo, GitFileDiff } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { app, awayMachine, connOn, homeOn, reportError, rpc, rpcFor } from "../state/app";
-import { setPrefs } from "../state/prefs";
+import { prefs, setPrefs } from "../state/prefs";
 import { inspectorPane, setInspectorPane, setReview } from "../state/ui";
 import { collapsePanel } from "../state/actions";
-import { withShortcut } from "../state/keybindings";
 import { changedOutside, defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { whereWorks, workView } from "../lib/working-in";
 import { agentRows, backgroundOf, commandRows, rowLive, type WorkRow } from "../lib/background";
@@ -105,14 +104,24 @@ function PanelTabs(p: { handle?: SessionHandle; work?: PanelWork; reviewing?: bo
     const tabs = createMemo(() => openTabs().filter(offered));
     const [menu, setMenu] = createSignal(false);
     let add: HTMLButtonElement | undefined;
+    let bar!: HTMLDivElement;
     let strip!: HTMLDivElement;
-    const reveal = () => strip.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    /** The tabs' names don't all fit: only the current one keeps its name, the rest are their icons. All or none, never some. */
+    const [tight, setTight] = createSignal(false);
+    /** What the strip takes with every name, measured while it has them. */
+    let whole = 0;
+    const fit = () => {
+        if (!tight()) whole = strip.scrollWidth;
+        setTight(whole > bar.clientWidth - add!.offsetWidth - parseFloat(getComputedStyle(strip).marginRight));
+        strip.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    };
     onMount(() => {
-        const observer = new ResizeObserver(reveal);
-        observer.observe(strip);
+        const observer = new ResizeObserver(fit);
+        observer.observe(bar);
         onCleanup(() => observer.disconnect());
     });
-    createEffect(on([tabs, current], () => queueMicrotask(reveal)));
+    // Other tabs, a count or the text's size: measured again with the names on (in this task, so it's never drawn between).
+    createEffect(on([() => tabs().map((id) => id + (count(id) ?? "")).join(), current, () => prefs.fontSize], () => queueMicrotask(() => (setTight(false), fit()))));
 
     // Also catch panes opened from a shortcut, a notification or the conversation.
     createEffect(() => {
@@ -210,40 +219,39 @@ function PanelTabs(p: { handle?: SessionHandle; work?: PanelWork; reviewing?: bo
     return (
         <>
             <header class="inspector-head">
-                <div ref={strip} class="panel-tabs" role="tablist" aria-label="Side panel">
-                    <For each={tabs()}>{(id) => {
-                        const selected = () => current() === id;
-                        return (
-                            <div class="panel-tab" data-pane={id} classList={{ selected: selected() }}>
-                                <button type="button" role="tab" aria-selected={selected()} tabIndex={selected() ? 0 : -1}
-                                    aria-label={name(id)} data-tip={name(id)} onKeyDown={(e) => navigate(e, id)}
-                                    onClick={() => show(id)} onAuxClick={(e) => e.button === 1 && close(id)}>
-                                    <Label id={id} />
-                                </button>
-                                <button class="tab-close" type="button" aria-label={`Close ${TITLES[id]} tab`} onClick={() => close(id)}><X size={13} /></button>
-                            </div>
-                        );
-                    }}</For>
+                <div ref={bar} class="panel-bar">
+                    <div ref={strip} class="panel-tabs" data-tight={tight() || undefined} role="tablist" aria-label="Side panel">
+                        <For each={tabs()}>{(id) => {
+                            const selected = () => current() === id;
+                            return (
+                                <div class="panel-tab" data-pane={id} classList={{ selected: selected() }}>
+                                    <button type="button" role="tab" aria-selected={selected()} tabIndex={selected() ? 0 : -1}
+                                        aria-label={name(id)} data-tip={name(id)} onKeyDown={(e) => navigate(e, id)}
+                                        onClick={() => show(id)} onAuxClick={(e) => e.button === 1 && close(id)}>
+                                        <Label id={id} />
+                                    </button>
+                                    <button class="tab-close" type="button" aria-label={`Close ${TITLES[id]} tab`} onClick={() => close(id)}><X size={13} /></button>
+                                </div>
+                            );
+                        }}</For>
+                    </div>
+                    <button ref={add} class="rail-tab" aria-label="Add tab" data-tip="Add tab" aria-haspopup="menu" aria-expanded={menu()} data-state={menu() ? "open" : undefined} onClick={() => setMenu(!menu())}>
+                        <Plus size={19} />
+                        <Show when={behind()}>{(m) => <span class="rail-dot" data-tone={m().tone} title={m().text} />}</Show>
+                    </button>
+                    <Menu label="Add tab" open={menu()} anchor={() => add} onClose={() => setMenu(false)} placement="bottom" align="start" width={244}>
+                        <For each={tools.filter(offered)}>{(id) => (
+                            <button class="menu-item" role="menuitem" aria-label={name(id)} title={name(id)} onClick={() => show(id)}>
+                                <Label id={id} />
+                                <Show when={tabs().includes(id)}><Check size={14} /></Show>
+                            </button>
+                        )}</For>
+                    </Menu>
+                    <span class="grow" />
                 </div>
-                <button ref={add} class="rail-tab" aria-label="Add tab" data-tip="Add tab" aria-haspopup="menu" aria-expanded={menu()} data-state={menu() ? "open" : undefined} onClick={() => setMenu(!menu())}>
-                    <Plus size={19} />
-                    <Show when={behind()}>{(m) => <span class="rail-dot" data-tone={m().tone} title={m().text} />}</Show>
-                </button>
-                <Menu label="Add tab" open={menu()} anchor={() => add} onClose={() => setMenu(false)} placement="bottom" align="start" width={244}>
-                    <For each={tools.filter(offered)}>{(id) => (
-                        <button class="menu-item" role="menuitem" aria-label={name(id)} title={name(id)} onClick={() => show(id)}>
-                            <Label id={id} />
-                            <Show when={tabs().includes(id)}><Check size={14} /></Show>
-                        </button>
-                    )}</For>
-                </Menu>
-                <span class="grow" />
                 <Show when={!picking()}>
                     <PanelActions handle={p.handle} />
                 </Show>
-                <button class="rail-tab" type="button" aria-label="Collapse side panel" data-tip={withShortcut("Collapse side panel", "app:togglePanel")} onClick={collapsePanel}>
-                    <PanelRight size={16} />
-                </button>
             </header>
             {/* The same tools before and during a session. */}
             <Show when={current() === "browser"}>

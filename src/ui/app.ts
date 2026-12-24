@@ -1585,9 +1585,10 @@ export class App {
                 if (this.continuationSource === undefined) this.flushStream();
                 this.notice(e.message, e.level);
                 break;
+            case "starts_over":
             case "retry":
-                // It goes on with the same response (`keep`): what's shown stays.
-                if (e.keep) {
+                // It waits to ask for the response again (`keep`): what's shown stays until then.
+                if (e.type === "retry" && e.keep) {
                     this.status = `${e.reason.slice(0, 80)} · retrying (attempt ${e.attempt})`;
                     break;
                 }
@@ -1609,7 +1610,7 @@ export class App {
                     this.printAssistant(this.md.push(this.mdSource));
                     this.screen.redraw();
                 }
-                this.status = `${e.reason.slice(0, 80)} · retrying in ${Math.ceil(e.delayMs / 1000)}s (attempt ${e.attempt})`;
+                this.status = e.type === "starts_over" ? undefined : `${e.reason.slice(0, 80)} · retrying in ${Math.ceil(e.delayMs / 1000)}s (attempt ${e.attempt})`;
                 break;
             case "goal":
                 // Not from a CLI the session has switched away from (its goal paused there as the switch went through).

@@ -192,17 +192,6 @@ kbd,
     box-shadow: inset 0 0 0 1px var(--red-line);
 }
 
-.btn-accent {
-    background: var(--accent);
-    color: var(--on-accent);
-    box-shadow: none;
-}
-
-.btn-accent:hover,
-.btn-accent:active {
-    background: var(--accent-hover);
-}
-
 .btn-danger-solid {
     background: var(--red);
     color: #fff;
@@ -613,13 +602,6 @@ button.menu-item:focus-visible {
     gap: 1px;
     flex: 1;
     min-width: 0;
-}
-
-.menu-item-title {
-    display: inline-flex;
-    align-items: center;
-    gap: calc(6 * var(--sp));
-    font-weight: 500;
 }
 
 .menu-item-sub {
@@ -1075,11 +1057,6 @@ button.select[aria-expanded="true"] {
     font-family: var(--font-mono);
 }
 
-.badge-fail {
-    background: var(--red-soft);
-    color: var(--red);
-}
-
 @keyframes rise-in {
     from {
         opacity: 0;
@@ -1091,15 +1068,6 @@ button.menu-item:hover:not(:disabled,
 [aria-disabled="true"]),
 .menu-sub[aria-expanded="true"] {
     background: var(--fill-2);
-}
-
-.menu-item-check {
-    align-items: flex-start;
-    padding: calc(7 * var(--sp)) calc(9 * var(--sp));
-}
-
-.menu-item-title svg {
-    color: var(--text-2);
 }
 
 /* Marks overlapping in a row: a compare run's models (the sidebar's run heading), then "+N" past the few shown. */
@@ -1229,12 +1197,6 @@ button.menu-item:hover:not(:disabled,
     opacity: 0.5;
 }
 
-.select-sm {
-    height: calc(24 * var(--sp));
-    padding: 0 calc(5 * var(--sp)) 0 calc(8 * var(--sp));
-    font-size: calc(12 * var(--sp));
-}
-
 .select-value {
     flex: 1;
     min-width: 0;
@@ -1354,12 +1316,6 @@ button.row:hover {
     white-space: nowrap;
     color: var(--text-3);
     font-size: calc(12 * var(--sp));
-}
-
-.row-icon {
-    display: inline-flex;
-    flex: none;
-    color: var(--text-3);
 }
 
 .note {
@@ -1484,4 +1440,3 @@ button.row:hover {
 .bar[data-tone="red"] > i {
     background: var(--red);
 }
-

@@ -377,7 +377,7 @@ function forkLines(original: Session, o: ForkOptions & { source?: Line[]; id?: s
     const parked = o.shareBackends === false ? [] : original.parkedBackends().filter((p) => p.session.synced <= o.cut && original.markParkedForked(p));
     const model = o.model ?? original.model;
     const lines: Line[] = [
-        { t: "meta", id, cwd: original.meta.cwd, createdAt: o.createdAt ?? Date.now(), version: APP_VERSION, system: original.meta.system, forkOf, ...(original.meta.from ? { from: original.meta.from } : {}) },
+        { t: "meta", id, cwd: original.meta.cwd, createdAt: o.createdAt ?? Date.now(), version: APP_VERSION, system: original.meta.system, forkOf, ...(original.meta.from ? { from: original.meta.from } : {}), ...(original.meta.startedOn ? { startedOn: original.meta.startedOn } : {}) },
         ...copied.map((l) => l.t === "import" ? { ...l, inherited: true as const } : l),
         { t: "title", title: forkTitle(shown) },
         ...(model ? [{ t: "model" as const, model }] : []),

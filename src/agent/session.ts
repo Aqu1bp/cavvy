@@ -38,6 +38,8 @@ export interface SessionMeta {
     startedBy?: string;
     /** The folder it was started from, when Cavvy made it a worktree of its own there: the project it's listed under. */
     from?: string;
+    /** The branch the user picked for that worktree to start from. */
+    startedOn?: string;
     /** Started by the user from another session's suggested task (tasks.start). */
     suggestedBy?: SuggestedBy;
 }
@@ -1269,7 +1271,7 @@ export class Session {
             }
             try {
                 const l = JSON.parse(raw) as Line;
-                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}), ...(typeof l.from === "string" ? { from: l.from } : {}), ...(validSuggestedBy(l.suggestedBy) ? { suggestedBy: l.suggestedBy } : {}) };
+                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}), ...(typeof l.from === "string" ? { from: l.from } : {}), ...(typeof l.startedOn === "string" ? { startedOn: l.startedOn } : {}), ...(validSuggestedBy(l.suggestedBy) ? { suggestedBy: l.suggestedBy } : {}) };
                 else lines.push(l);
             } catch {
                 // a torn final line from a crash; ignore it

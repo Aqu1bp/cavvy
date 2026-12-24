@@ -231,6 +231,10 @@ describe("recorded: Grok 1.0.70", () => {
         await until(() => Boolean(r.ended()));
         expect(r.ended()!.reason).toBe("done");
         expect(texts(r.agentEvents())).toMatch(/alpha\s*banana/);
+        // The answer it was writing ended there: what it says for the steer is another response, kept apart from it.
+        const said = r.agentEvents().flatMap((e) => (e.type === "assistant" ? e.message.content.flatMap((c) => (c.type === "text" ? [c.text] : [])) : []));
+        expect(said).toEqual(["alpha", "alpha\nbanana"]);
+        expect(r.agentEvents().filter((e) => e.type === "request_start")).toHaveLength(1);
         expect(r.rec.sent.filter((m) => m.method === "_x.ai/interject")).toHaveLength(1);
     });
 
@@ -338,6 +342,11 @@ describe("when its model has read a message: with the first response begun after
                 if (cli === "antigravity") rec.update({ sessionUpdate: "usage_update", used: 100, size: 1000 });
                 await Bun.sleep(5);
             },
+            /** As Grok says it asks for the response again (grok-1.0.112-retry.jsonl). */
+            breaksOff: async () => {
+                rec.update({ sessionUpdate: "retry_state", type: "retrying", attempt: 1, reason: "connection lost" }, "_x.ai/session_notification");
+                await Bun.sleep(5);
+            },
             call: async (id: string, status: "in_progress" | "completed") => {
                 rec.update({ sessionUpdate: status === "completed" ? "tool_call_update" : "tool_call", toolCallId: id, title: "wait", kind: "other", status, rawInput: {} });
                 await Bun.sleep(5);
@@ -441,6 +450,22 @@ describe("when its model has read a message: with the first response begun after
         expect(t.read).toEqual(["banana"]);
     });
 
+    test("grok: one that comes as a response breaks off isn't read by that response asked for again", async () => {
+        const t = await turn("grok");
+        await t.thinks();
+        await t.says();
+        await t.send("banana");
+        await t.breaksOff();
+        await t.thinks();
+        await t.says();
+        await t.whole();
+        await t.call("a", "in_progress");
+        expect(t.read).toEqual([]);
+        await t.call("a", "completed");
+        await t.thinks();
+        expect(t.read).toEqual(["banana"]);
+    });
+
     test("opencode: calls that run at once are one response's", async () => {
         const t = await turn("opencode");
         await t.says();
@@ -467,7 +492,7 @@ function queueSink(events: AgentEvent[], o: { holdMs?: number; liveAfterHold?: b
             return () => listeners.delete(l);
         },
         // Hooks run first (holdMs), then whether the turn still takes them; `liveAfterHold: false`: checked first.
-        drainQueued: async (_progress, live) => {
+        drainQueued: async (progress, live) => {
             if (!queue.length) return [];
             if (o.liveAfterHold === false && live && !live()) return [];
             if (o.liveAfterHold === false && queue.length) {
@@ -478,6 +503,8 @@ function queueSink(events: AgentEvent[], o: { holdMs?: number; liveAfterHold?: b
             }
             if (o.holdMs) await Bun.sleep(o.holdMs);
             if (live && !live()) return [];
+            // What the turn said so far is recorded before them, as the Agent does.
+            progress?.();
             const out = queue.splice(0);
             taken.push(...out.map((m) => m.text));
             return out;
@@ -559,6 +586,17 @@ for (const cli of ["opencode", "grok"] as const) {
             expect(a.undelivered).toEqual([]);
             expect(a.listening()).toBe(false);
         });
+
+        if (cli === "opencode")
+            test("one sent while a reply that broke off is waited for: that reply is kept once, whole", async () => {
+                const a = turn("[[stall:resume]]");
+                await until(() => a.events.some((e) => e.type === "retry"));
+                await Bun.sleep(60);
+                a.send({ text: "banana" });
+                expect(await a.run).toMatchObject({ reason: "done" });
+                expect(a.taken).toEqual(["banana"]);
+                expect(a.events.flatMap((e) => (e.type === "assistant" ? e.message.content.flatMap((c) => (c.type === "text" ? [c.text] : [])) : []))).toEqual(["Before after"]);
+            });
 
         test("one with attachments goes where the agent takes them, and is the queue's until it has", async () => {
             const a = turn("[[steps:4]]");

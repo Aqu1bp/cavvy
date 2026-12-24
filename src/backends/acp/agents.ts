@@ -34,9 +34,13 @@ export interface AcpAgent {
     planLimits?(bin: string, signal?: AbortSignal, env?: Record<string, string>, why?: (reason: string) => void): Promise<PlanLimits | undefined>;
     /**
      * A line of its stderr that says the running prompt hit an error it's waiting out by itself, unsaid over ACP: why.
-     * `sessionId`: the session Cavvy opened.
+     * It then asks for the response again, from its start. `sessionId`: the session Cavvy opened.
      */
     stalled?(line: string, sessionId: string): string | undefined;
+    /** One of its own notifications (not session/update) that says the same: why, and which attempt comes next. */
+    retrying?(method: string, params: any): { reason: string; attempt: number } | undefined;
+    /** One of its notifications says a response ended (its calls come after): what it says next is another. */
+    responded?(method: string, params: any): boolean;
     /**
      * Its own plan mode, set to `plan` in Cavvy's plan mode and back to `normal` outside it: a config option
      * (`configId`), or its session mode (session/set_mode) when there's none.
@@ -63,8 +67,6 @@ export interface AcpAgent {
      * folds that into the running one at its next step, answering both together; Grok would queue it to run after.
      */
     interject?: Interject;
-    /** A notification of its that says a response of its model's is whole; that response's calls come after it. */
-    responded?(method: string, params: any): boolean;
     /**
      * A second session/prompt ends the running one, and the work goes on under the new one (Antigravity 1.5.17:
      * agy-1.5.17-acp-steer.jsonl): the turn's own prompt is the last one sent, so it can be steered again.
@@ -650,6 +652,14 @@ const GROK: AcpAgent = {
         if (n(u.reasoningTokens)) usage.reasoningTokens = n(u.reasoningTokens);
         return { usage, ...(n(m.totalTokens) ? { contextTokens: n(m.totalTokens) } : {}) };
     },
+    // A response that broke off (its connection dropped) is asked for again and streamed from its start, thinking
+    // included (grok-1.0.112-retry.jsonl).
+    retrying(method, p) {
+        const u = p?.update;
+        if (method !== "_x.ai/session_notification" || u?.sessionUpdate !== "retry_state" || u.type !== "retrying") return undefined;
+        return { reason: String(u.reason ?? "").trim() || "Grok Build is retrying", attempt: Number(u.attempt) || 1 };
+    },
+    responded: (method, p) => method === "_x.ai/session_notification" && p?.update?.sessionUpdate === "response_completed",
     // An image too small for it is dropped before it's sent (grok-1.0.70-image.jsonl).
     notice(method, p) {
         const u = p?.update;
@@ -676,7 +686,6 @@ const GROK: AcpAgent = {
         graceMs: 500,
         record: GROK_RECORD,
     },
-    responded: (method, p) => method === "_x.ai/session_notification" && p?.update?.sessionUpdate === "response_completed",
 };
 
 /** How long `agy models` may take. */

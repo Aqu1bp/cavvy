@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { columns, Heights, joinRanges, rowsIn, widest, wrappedLines } from "../gui/src/lib/diff-window";
+import { columns, Heights, joinRanges, rowsIn, wrappedLines } from "../gui/src/lib/diff-window";
 import { highlightLineChunks, highlightLines } from "../gui/src/lib/highlight-core";
 
 test("heights: guesses until measured, offsets sum both, and the row at a point", () => {
@@ -28,11 +28,9 @@ test("ranges join where they touch or overlap, in order", () => {
     expect(joinRanges([[10, 20], [3, 3], [21, 25], [5, 4], [18, 19], [40, 41]])).toEqual([[3, 3], [10, 25], [40, 41]]);
 });
 
-test("widest lines by columns: tabs to the next stop, wide characters as two", () => {
+test("a line's width in columns: tabs to the next stop, wide characters as two", () => {
     expect(columns("ab\tc")).toBe(9);
     expect(columns("日本")).toBe(4);
-    expect(widest(["short", "a much longer line here", "\t\t\tx", "日本語日本語日本語日本語"], 2)).toEqual(["\t\t\tx", "日本語日本語日本語日本語"]);
-    expect(widest([], 3)).toEqual([]);
 });
 
 test("wrapped lines: at spaces and hyphens where it can, mid-word where it must", () => {
@@ -42,6 +40,9 @@ test("wrapped lines: at spaces and hyphens where it can, mid-word where it must"
     expect(wrappedLines("aaaa-bbbb-cccc", 10)).toBe(2);
     expect(wrappedLines("x".repeat(25), 10)).toBe(3);
     expect(wrappedLines("ab " + "x".repeat(25), 10)).toBe(4);
+    // Tabs take the width they're drawn at.
+    expect(wrappedLines("\t\tabcdef", 10, 2)).toBe(1);
+    expect(wrappedLines("\t\tabcdef", 10, 4)).toBe(2);
 });
 
 test("highlighting in parts gives the lines one pass would, the first part early", async () => {
