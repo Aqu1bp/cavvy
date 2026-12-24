@@ -157,4 +157,15 @@ describe("a list in the app", () => {
         expect(e.data!.issues!.every((x) => x.title === "me/two")).toBe(true);
         expect(e.data!.issues!.length).toBe(50);
     });
+
+    test("asked twice for its next page, it has that page once", async () => {
+        const { place, of } = setup({ "github.list": async (p) => { await Bun.sleep(1); const from = Number(p.after ?? 0); return { repo: "me/one", total: 200, issues: Array.from({ length: 50 }, (_, i) => ({ number: 200 - from - i, title: "x" })), ...(from < 150 ? { next: String(from + 50) } : {}) }; } });
+        const e = listEntry(place, "issue", "is:open");
+        await e.load();
+        await Promise.all([moreOf(place, "issue", "is:open"), moreOf(place, "issue", "is:open")]);
+        const asked = of("github.list").length;
+        await e.load();
+        expect(of("github.list").length).toBe(asked + 2);
+        expect(e.data!.issues!.length).toBe(100);
+    });
 });

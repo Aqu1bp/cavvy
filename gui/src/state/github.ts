@@ -223,10 +223,11 @@ export function ahead(p: Place, kind: "pr" | "issue", number: number) {
 /** The list's next page, after the rows it has. */
 export async function moreOf(p: Place, kind: "pr" | "issue", query: string): Promise<void> {
     const e = listEntry(p, kind, query);
-    const was = e.data;
-    if (!was?.next) return;
-    const next = await linkOf(p).call("github.list", { cwd: p.cwd, kind, query, after: was.next });
-    if (e.data?.next !== was.next) return;
+    // Its value now: the list itself changes in place.
+    const after = e.data?.next;
+    if (!after) return;
+    const next = await linkOf(p).call("github.list", { cwd: p.cwd, kind, query, after });
+    if (e.data?.next !== after) return;
     e.put(withNext(unwrap(e.data) as Paged, next));
 }
 /** Kept, or without a name forgotten. */
