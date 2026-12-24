@@ -1833,6 +1833,8 @@ export class CodexTurn {
         const { sink, signal } = this.t;
         const ask = sink.askWhileWorking;
         if (!ask || signal.aborted || !Array.isArray(item.questions) || !item.questions.length) return false;
+        // Codex's own turns (a goal's) go on without the user: what they ask is text, not a card the next one waits for.
+        if (this.adopted || this.goal?.status === "active") return false;
         const questions: BackendQuestion[] = [];
         for (const q of item.questions) {
             if (typeof q?.title !== "string" || !q.title.trim()) return false;
@@ -1840,18 +1842,17 @@ export class CodexTurn {
             questions.push({ question: q.title, options });
         }
         const work = new AbortController();
-        // The chat shows the card, not these: they're for the session's history, which another model may go on from.
-        const asked = String(item.text ?? "").trim() || questions.map((q) => q.question).join("\n");
-        this.output().texts.push(asked);
         const run = async () => {
             const answers: string[] = [];
-            for (const [index, q] of questions.entries()) {
+            for (const q of questions) {
                 const picked = await ask(q, work.signal);
                 if (signal.aborted || !this.questions.has(work)) return;
                 if (!picked?.length) continue;
                 const answer = redact(picked.join("\n"));
-                answers.push(questions.length === 1 ? answer : `${index + 1}. ${answer}`);
-                this.output().texts.push(`[The user answered "${q.question}": ${answer}]`);
+                // Other questions may be open, or skipped: it says which one it's for.
+                answers.push(`Answer to "${q.question}": ${answer}`);
+                // The chat shows the notice, not this: it's for the session's history, which another model may go on from.
+                this.output().texts.push(`[Codex asked "${q.question}", and the user answered: ${answer}]`);
                 sink.emit({ type: "notice", level: "info", message: `You chose ${answer}`, data: { answeredQuestion: redact(q.question), text: answer } });
             }
             if (!answers.length) return;

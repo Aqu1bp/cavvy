@@ -4055,7 +4055,7 @@ export class Runtime {
 
     private pendingList(): Interaction[] {
         // A request that blocks the agent (especially an approval) comes first.
-        const later = (i: Interaction) => Number(i.kind === "question" && i.nonblocking);
+        const later = (i: Interaction) => (i.kind === "question" && i.nonblocking ? 1 : 0);
         return [...this.pending.values()].map((p) => p.interaction).sort((a, b) => later(a) - later(b));
     }
 

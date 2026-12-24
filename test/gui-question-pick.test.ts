@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { pickOption } from "../gui/src/lib/question-pick";
+import { heldPicks, holdPicks, pickOption } from "../gui/src/lib/question-pick";
 
 test("one question, nothing picked, typed or attached: a click sends that option", () => {
     expect(pickOption("SAML", { reviewing: false, picked: [] })).toEqual({ send: ["SAML"] });
@@ -22,4 +22,14 @@ test("several may be picked: a click adds or removes one, never sends", () => {
     expect(pickOption("a", { multi: true, reviewing: false, picked: [] })).toEqual({ picked: ["a"] });
     expect(pickOption("b", { multi: true, reviewing: false, picked: ["a"] })).toEqual({ picked: ["a", "b"] });
     expect(pickOption("a", { multi: true, reviewing: true, picked: ["a", "b"] })).toEqual({ picked: ["b"] });
+});
+
+test("a pick not sent yet is there again when the question comes back from behind an approval", () => {
+    holdPicks("s1", "q1", ["Blue"]);
+    expect(heldPicks("s1", "q1")).toEqual(["Blue"]);
+    // Not for the session's next question, nor another session's.
+    expect(heldPicks("s1", "q2")).toEqual([]);
+    expect(heldPicks("s2", "q1")).toEqual([]);
+    holdPicks("s1", "q2", []);
+    expect(heldPicks("s1", "q1")).toEqual([]);
 });

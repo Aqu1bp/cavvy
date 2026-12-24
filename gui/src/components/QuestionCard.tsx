@@ -9,14 +9,17 @@ import { respond } from "../state/actions";
 import { handleFor, toast } from "../state/app";
 import { findReveal } from "../state/ui";
 import { usePane } from "../state/split";
-import { pickOption } from "../lib/question-pick";
+import { heldPicks, holdPicks, pickOption } from "../lib/question-pick";
 import { blockedBy, toWire, type Attachment } from "../lib/attachments";
 import { useComposerBox } from "../lib/card-answer";
 import { Head, Key, mayFocus, useKeys } from "./InteractionDock";
 
 export default function QuestionCard(p: { sessionId: string; it: QuestionInteraction }) {
     const box = useComposerBox();
-    const [picked, setPicked] = createSignal<string[]>([]);
+    const id = p.it.id;
+    const [picked, setPicked] = createSignal(heldPicks(p.sessionId, id));
+    // An approval comes before a question the agent works beside, and takes this card's place until it's answered.
+    onCleanup(() => holdPicks(p.sessionId, id, picked()));
     const [busy, setBusy] = createSignal(false);
     const readsImages = () => handleFor(p.sessionId)?.view.state.model?.supportsImages !== false;
     /** Written or attached in the box: it goes with the answer. */

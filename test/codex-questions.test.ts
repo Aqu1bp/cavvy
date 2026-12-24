@@ -22,12 +22,12 @@ for (const live of [true, false]) {
             expect(steers).toHaveLength(1);
             const { pid, home } = h.lastProc();
             const file = join(home, "sessions", `${steers[0].params.threadId}.jsonl`);
-            expect(fakeLog(file).filter((m) => m.type === "fake-sent" && m.pid === pid && m.text === "Blue")).toHaveLength(1);
+            expect(fakeLog(file).filter((m) => m.type === "fake-sent" && m.pid === pid && m.text === 'Answer to "Which color?": Blue')).toHaveLength(1);
             const check = () => {
                 expect(h.turns()).toHaveLength(1);
                 const blocks = h.turns()[0]!.blocks;
                 expect(blocks.filter((b) => b.t === "notice" && b.answeredQuestion)).toMatchObject([{ text: "Blue", answeredQuestion: "Which color?" }]);
-                expect(blocks.filter((b) => b.t === "text").map((b) => b.text).join(" ")).not.toContain("Which color?");
+                expect(blocks.filter((b) => b.t === "text").map((b) => b.text).join(" ")).not.toContain("- Red");
             };
             check();
             // Another model picking the session up knows what was asked, and the answer.
@@ -46,8 +46,10 @@ for (const skip of [true, false]) {
             await until(() => h.rt.waitingKind === "question");
             h.rt.respond(h.rt.asks[0]!.id, { kind: "question", answers: skip ? undefined : ["Green"] });
             await until(() => h.ended(0));
-            expect(h.prompts().slice(1)).toEqual(skip ? [] : ["Green"]);
+            expect(h.prompts().slice(1)).toEqual(skip ? [] : ['Answer to "Which color?": Green']);
             expect(h.notices().includes("Green")).toBe(!skip);
+            // Skipped, it left the chat: it doesn't come back as the reply's words.
+            if (skip) expect(h.lastAnswer()).not.toContain("Which color?");
         }, { env: { FAKE_PHASES: "1", FAKE_CODEX_SCENARIOS: "async-finished,cmd" } });
     }, 20000);
 }
@@ -64,3 +66,40 @@ test("stopping withdraws an outstanding async question without answering", async
         expect(h.turns()[0]!.blocks.some((b) => b.t === "notice" && b.answeredQuestion)).toBe(false);
     }, { env: { FAKE_CODEX_SCENARIO: "async-question" } });
 }, 20000);
+
+test("of two open questions, the answer says which one it's for", async () => {
+    await kit.withApp("codex", true, async (h) => {
+        await h.rt.send("Ask me both");
+        await until(() => h.rt.asks.length === 2 && h.rt.waitingKind === "question");
+        h.rt.respond(h.rt.asks[0]!.id, { kind: "question", answers: undefined });
+        h.rt.respond(h.rt.asks[0]!.id, { kind: "question", answers: ["Blue"] });
+        await until(() => h.ended(0));
+        expect(h.prompts().slice(1)).toEqual(['Answer to "Update the docs?": Blue']);
+    }, { env: { FAKE_PHASES: "1", FAKE_CODEX_SCENARIOS: "async-finished,cmd", FAKE_ASYNC_TITLES: '["Publish it?","Update the docs?"]' } });
+}, 20000);
+
+test("a question Codex waits for comes before one it doesn't", async () => {
+    await kit.withApp("codex", true, async (h) => {
+        await h.rt.send("Ask me");
+        await until(() => h.rt.asks.length === 2);
+        const shown = h.rt.snapshot().state.interactions;
+        expect(shown.map((i: any) => i.question)).toEqual(["Which size?", "Which color?"]);
+        expect(h.rt.status).toBe("waiting");
+        h.rt.respond(shown[0]!.id, { kind: "question", answers: ["Big"] });
+        await until(() => h.lines().some((l) => l.userInput));
+        expect(h.rt.status).toBe("running");
+        h.rt.interrupt();
+        await until(() => h.ended(0));
+    }, { env: { FAKE_CODEX_SCENARIO: "async-question", FAKE_ASYNC_BLOCKING: "1" } });
+}, 20000);
+
+for (const live of [true, false]) {
+    test(`Codex (${mode(live)}): a goal goes on by itself, so what it asks is text and nothing waits for it`, async () => {
+        await kit.withApp("codex", live, async (h) => {
+            await h.rt.send("/goal Paint the shed");
+            const said = () => h.turns().flatMap((t) => t.blocks.flatMap((b) => (b.t === "text" ? [b.text] : []))).join("\n");
+            await until(() => said().split("Which color?").length > 2 && h.rt.idle);
+            expect(h.rt.asks).toHaveLength(0);
+        }, { env: { FAKE_PHASES: "1", FAKE_CODEX_SCENARIO: "async-finished", FAKE_ASYNC_AFTER_MS: "150", FAKE_GOAL_TURNS: "2" } });
+    }, 20000);
+}

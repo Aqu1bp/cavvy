@@ -10,3 +10,16 @@ export function pickOption(label: string, o: { multi?: boolean; reviewing: boole
     if (o.picked.includes(label)) return { picked: o.picked.filter((x) => x !== label) };
     return { picked: o.multi ? [...o.picked, label] : [label] };
 }
+
+/** What was picked but not sent when a session's question card went: one question's, the last. */
+const held = new Map<string, { id: string; picked: string[] }>();
+
+export function holdPicks(session: string, id: string, picked: string[]) {
+    if (picked.length) held.set(session, { id, picked });
+    else held.delete(session);
+}
+
+export function heldPicks(session: string, id: string): string[] {
+    const h = held.get(session);
+    return h?.id === id ? h.picked : [];
+}

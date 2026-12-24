@@ -44,7 +44,9 @@
 // FAKE_CRASH_FILE     exits (code 3) as soon as this file exists (and removes it): a crash on demand
 // FAKE_IDLE_LIMIT_MS  after a turn ends, sends FAKE_LIMIT_UPDATE's account/rateLimits/updated this much later (idle)
 // FAKE_SCENARIO       cmd (default) | rename | perms | slow | mcp | subagent | elicit | web | steps (command, message, command, answer)
-//                     | async-question (keeps working) | async-finished (ends before the answer)
+//                     | async-question (keeps working) | async-finished (ends before the answer): FAKE_ASYNC_TITLES, a JSON
+//                       list, a message each; FAKE_ASYNC_BLOCKING=1, a requestUserInput right after, which it waits for;
+//                       FAKE_ASYNC_AFTER_MS, how long it works before it asks
 //                     | ask (a question for the user, item/tool/requestUserInput; the answer is logged as userInput)
 //                     | edit (a patch, then work until steered; FAKE_EDIT_FILE, FAKE_EDIT_TEXT, FAKE_EDIT_WAIT)
 //                     subagent: Codex's own sub-agent (spawnAgent, then wait): its thread runs a command (which
@@ -576,11 +578,15 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
         return finish(t.interrupted ? "interrupted" : "completed");
     }
     if (scenario === "async-question" || scenario === "async-finished") {
-        const item = { type: "agentMessage", id: `ask-${turnId}`, delivery: "async", phase: "final_answer", questions: [{ title: "Which color?", options: ["Red", "Blue"] }] };
-        const text = "Which color?\n- Red\n- Blue";
-        notify("item/started", { threadId, turnId, item: { ...item, text: "" } });
-        notify("item/agentMessage/delta", { threadId, turnId, itemId: item.id, delta: text });
-        notify("item/completed", { threadId, turnId, item: { ...item, text } });
+        if (process.env.FAKE_ASYNC_AFTER_MS) await Bun.sleep(Number(process.env.FAKE_ASYNC_AFTER_MS));
+        for (const [i, title] of (JSON.parse(process.env.FAKE_ASYNC_TITLES ?? '["Which color?"]') as string[]).entries()) {
+            const item = { type: "agentMessage", id: `ask-${turnId}-${i}`, delivery: "async", phase: "final_answer", questions: [{ title, options: ["Red", "Blue"] }] };
+            const text = `${title}\n- Red\n- Blue`;
+            notify("item/started", { threadId, turnId, item: { ...item, text: "" } });
+            notify("item/agentMessage/delta", { threadId, turnId, itemId: item.id, delta: text });
+            notify("item/completed", { threadId, turnId, item: { ...item, text } });
+        }
+        if (process.env.FAKE_ASYNC_BLOCKING === "1") log({ userInput: await serverRequest("item/tool/requestUserInput", { threadId, turnId, itemId: `block-${turnId}`, questions: [{ id: "size", header: "Size", question: "Which size?", options: [{ label: "Big" }, { label: "Small" }] }] }) });
         if (scenario === "async-finished") return finish("completed");
     }
     if ((scenario === "slow" && turnSeq === 1) || scenario === "async-question") {
