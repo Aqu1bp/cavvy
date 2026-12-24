@@ -6280,7 +6280,8 @@ export class Runtime {
 
     /** The folder's branch may have moved (engine.branchMoved): the header shows the one it's on now. */
     branchMoved() {
-        if (!this.closed) this.showWorkingIn(this.workingIn);
+        // Its folder gone, where its agent works can't be read, and stays as it was saved.
+        if (!this.closed && !this.ws.absent) this.showWorkingIn(this.workingIn);
     }
 
     async gitCommit(paths: string[], message: string, expectedHead?: GitCommitHead, pathTokens?: string[], newBranch?: string): Promise<GitCommitInfo> {

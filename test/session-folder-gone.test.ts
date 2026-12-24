@@ -57,38 +57,66 @@ test("it opens to be read, says why nothing can run, and refuses all that would"
     }
 });
 
-test("the folder back, the first thing asked opens it again as any other, and its window asks for it anew", async () => {
+test("the folder back, the first thing asked isn't done but has its window open it again as any other", async () => {
     const s = await setup();
+    const reloads = () => s.events.filter((e) => e.type === "session.reload").length;
     try {
+        // Read before, its settings read again while it was gone: as they are now that it's back.
+        mkdirSync(join(s.dir, ".cavvy"));
+        writeFileSync(join(s.dir, ".cavvy", "settings.json"), JSON.stringify({ permissions: { defaultMode: "plan" } }));
+        await s.call("projects.trust", { path: s.dir, trust: true });
+        s.engine.workspaceFor(s.dir);
         s.away();
+        s.engine.reloadSettings();
         await s.call("session.open");
         const read = s.engine.runtimes.get(s.id)!;
+        expect(read.mode).not.toBe("plan");
         s.back();
-        // Two at once: opened again once.
-        await Promise.all([s.call("session.gitChanges", { scope: "uncommitted" }).catch((e) => expect(e.code).not.toBe("folder_missing")), s.call("session.setMode", { mode: "plan" })]);
+        // The window hasn't shown the mode the folder's settings give it: nothing is sent in it.
+        await expect(s.call("session.send", { text: "hello" })).rejects.toMatchObject({ code: "busy", message: "This session's folder is back. Try again." });
+        const again = await s.call("session.open");
         const rt = s.engine.runtimes.get(s.id)!;
         expect(rt).not.toBe(read);
-        expect([rt.ws.absent, rt.ws.trusted, s.engine.workspaceFor(s.dir) === rt.ws]).toEqual([false, true, true]);
-        expect(s.events.filter((e) => e.type === "session.reload")).toEqual([{ type: "session.reload", sessionId: s.id }]);
-        const again = await s.call("session.open");
-        expect(again.state.mode).toBe("plan");
+        expect([rt.ws.absent, rt.ws.trusted, s.engine.workspaceFor(s.dir) === rt.ws, reloads(), again.state.mode]).toEqual([false, true, true, 1, "plan"]);
         expect(JSON.stringify(again)).not.toContain(GONE);
+        expect(rt.session.messageCount).toBe(1);
     } finally {
         await s.engine.stop();
     }
 });
 
-test("what comes back with configuration that runs commands is asked about first, for its folder", async () => {
+test("opening it again does too, and tells the other windows", async () => {
+    const s = await setup();
+    try {
+        s.away();
+        await s.call("session.open");
+        const events: any[] = [];
+        const other: EngineClient = { subs: new Set(), send: (e) => void events.push(e) };
+        s.engine.clients.add(other);
+        await s.engine.handle(other, "session.open", { id: s.id });
+        s.back();
+        expect(JSON.stringify(await s.call("session.open"))).not.toContain(GONE);
+        expect(events.filter((e) => e.type === "session.reload")).toHaveLength(1);
+        expect(s.events.filter((e) => e.type === "session.reload")).toHaveLength(0);
+    } finally {
+        await s.engine.stop();
+    }
+});
+
+test("what comes back with configuration that runs commands is asked about first; answered, it's opened again", async () => {
     const s = await setup();
     try {
         writeFileSync(join(s.dir, ".mcp.json"), JSON.stringify({ mcpServers: { x: { command: "true" } } }));
         s.away();
         await s.call("session.open");
         s.back();
-        for (const [method, p] of [["session.send", { text: "hello" }], ["session.open", {}]] as const) await expect(s.call(method, p)).rejects.toMatchObject({ code: "needs_trust", folder: s.dir });
+        await expect(s.call("session.send", { text: "hello" })).rejects.toMatchObject({ code: "needs_trust", folder: s.dir });
+        await expect(s.call("session.open")).rejects.toMatchObject({ code: "needs_trust", folder: undefined });
         expect(s.engine.runtimes.get(s.id)!.ws.absent).toBe(true);
         await s.call("projects.trust", { path: s.dir, trust: true });
+        expect(s.events.some((e) => e.type === "session.reload") || !s.engine.runtimes.has(s.id)).toBe(true);
         expect((await s.call("session.open")).state.trusted).toBe(true);
+        expect(s.engine.runtimes.get(s.id)!.ws.absent).toBe(false);
     } finally {
         await s.engine.stop();
     }
