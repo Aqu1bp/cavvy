@@ -667,8 +667,8 @@ export class CodexLiveConnection extends CodexTurn {
             return undefined;
         }
         // The user's words name skills; a watch's events (others' words, such as a PR comment) come after and don't.
-        const typed = next.filter((x) => !x.answer && !run.t.sink.fromWake?.(x.text));
-        const woke = next.filter((x) => !typed.includes(x));
+        const typed = next.filter((x) => !run.t.sink.fromWake?.(x.text));
+        const woke = next.filter((x) => run.t.sink.fromWake?.(x.text));
         const queued = [...typed, ...woke];
         const text = joined(queued);
         // Nor does what a UserPromptSubmit hook added after them: what's scanned ends before the first.

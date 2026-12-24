@@ -1163,8 +1163,8 @@ export class CodexTurn {
                         break;
                     }
                     // The user's words name skills; a watch's events (others' words, such as a PR comment) come after and don't.
-                    const typed = next.filter((x) => !x.answer && !this.sink.fromWake?.(x.text));
-                    const woke = next.filter((x) => !typed.includes(x));
+                    const typed = next.filter((x) => !this.sink.fromWake?.(x.text));
+                    const woke = next.filter((x) => this.sink.fromWake?.(x.text));
                     queued = [...typed, ...woke];
                     text = joined(queued);
                     // What was attached to the user's messages goes with them.
@@ -1857,14 +1857,15 @@ export class CodexTurn {
                 sink.emit({ type: "notice", level: "info", message: `You chose ${answer}`, data: { answeredQuestion: redact(q.question), text: answer } });
             }
             if (!answers.length) return;
-            const text = answers.join("\n");
+            // A $name in it is quoted, from the question or its options: in code, it isn't read as a skill to run.
+            const text = answers.join("\n").replace(/(^|[\s(])(\$[a-zA-Z0-9][a-zA-Z0-9:_-]*)/g, "$1`$2`");
             // If the turn ended before it took the reply, the next segment carries it.
             const dropped = () => {
                 if (signal.aborted || this.aborted || this.status === "failed") {
                     sink.emit({ type: "notice", level: "warn", message: "Codex didn’t receive your answer." });
                     return;
                 }
-                this.unsteered.push({ text, images: [], documents: [], answer: true });
+                this.unsteered.push({ text, images: [], documents: [] });
             };
             if (!this.turnId || this.status !== undefined) return dropped();
             const sent = this.steerTurn(this.turnId, this.input(text, []), text, { dropped });

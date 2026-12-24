@@ -121,7 +121,20 @@ for (const live of [true, false]) {
             await until(() => h.ended(0));
             const input = h.received().filter((m) => m.method === "turn/start" && m.params.threadId !== "thr-oneoff").at(-1).params.input;
             expect(input.map((i: any) => i.type)).toEqual(["text"]);
-            expect(input[0].text).toEndWith('Answer to "Should I use $review?": No');
+            expect(input[0].text).toEndWith('Answer to "Should I use `$review`?": No');
         }, { env: { FAKE_PHASES: "1", FAKE_CODEX_SCENARIOS: "async-finished,cmd", FAKE_ASYNC_TITLES: '["Should I use $review?"]', FAKE_CODEX_SKILL: "review" } });
     }, 20000);
 }
+
+test("an answer and a message after it that the turn never took go on in the order they were said", async () => {
+    await kit.withApp("codex", true, async (h) => {
+        await h.rt.send("Ask me");
+        await until(() => h.rt.asks.length > 0);
+        h.rt.respond(h.rt.asks[0]!.id, { kind: "question", answers: ["Blue"] });
+        await h.rt.send("Actually, red", undefined, false, "steer");
+        await until(() => h.ended(0) && h.rt.idle, 15000);
+        const next = h.prompts()[1]!;
+        expect(next.indexOf("Blue")).toBeGreaterThan(-1);
+        expect(next.indexOf("Actually, red")).toBeGreaterThan(next.indexOf("Blue"));
+    }, { env: { FAKE_PHASES: "1", FAKE_CODEX_SCENARIOS: "async-question,cmd", FAKE_STEER_FAIL: "1", FAKE_SLOW_MS: "1200" } });
+}, 20000);

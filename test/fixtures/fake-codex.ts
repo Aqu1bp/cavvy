@@ -74,6 +74,7 @@
 // FAKE_UNIQUE_THREADS=1  each new thread has an id of its own (thr-new-…), as Codex's do; otherwise all are thr-new
 // FAKE_SLOW_RESUME, FAKE_SLOW_TURN_START  milliseconds before answering thread/resume, turn/start
 // FAKE_TURN_MS        how long every turn works before it answers
+// FAKE_SLOW_MS        in "slow" and "async-question", how long it works when nothing ends it (default 5000)
 // FAKE_STEER_MS       turn/steer is answered that many ms late (refused with FAKE_STEER_FAIL)
 // FAKE_STEER_DELAY_MS  milliseconds before answering turn/steer (refused then, with FAKE_STEER_FAIL)
 // FAKE_STEP_MS        in the "cmd" scenario, how long the step after the command takes (an interrupt meanwhile ends the turn)
@@ -591,7 +592,7 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
     }
     if ((scenario === "slow" && turnSeq === 1) || scenario === "async-question") {
         // The first turn works until interrupted (or a while).
-        await Promise.race([new Promise<void>((r) => (t.wake = r)), Bun.sleep(5000)]);
+        await Promise.race([new Promise<void>((r) => (t.wake = r)), Bun.sleep(Number(process.env.FAKE_SLOW_MS ?? 5000))]);
         // Its next step takes what was steered (FAKE_STEER_PENDING).
         if (!t.interrupted) takePending(t);
         // FAKE_STEER_WAKES=1: a steer ends the wait, and the answer says what it heard.
