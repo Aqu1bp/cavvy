@@ -46,20 +46,41 @@ export function wheelTurn(s: WheelSwipe, size: number, atEdge: boolean): WheelSw
 
 /**
  * A mouse wheel's notch is one large turn on its own, and a finger that far at once is a fling (the device sends a list
- * dozens of rows away). The finger goes there at this pace, in screens a second, where a list moves as far as it does.
+ * dozens of rows away). The finger goes there slowing down as it gets near, in screens a second for each screen left:
+ * a finger still moving as it lifts is a flick too, and the list goes further than the wheel.
  */
-const WHEEL_PACE = 0.55;
+const WHEEL_PACE = 10;
+const WHEEL_PACE_LEAST = 0.08;
+const WHEEL_PACE_MOST = 3;
+/** Less room than this between where the finger goes down and the screen's edge moves nothing. */
+const WHEEL_ROOM = 0.03;
 /** A turn this long after the last is on its own; closer, the turns are a series, a trackpad's, which come as they are. */
 export const WHEEL_SERIES_MS = 20;
 /** A turn moving the finger this far (a share of the screen) goes at the pace when it's on its own. */
 export const WHEEL_JUMP = 0.03;
 
-/** Where a finger going to `to` at the pace is after `ms`, at most there. */
-export function wheelPaced(from: { x: number; y: number }, to: { x: number; y: number }, ms: number): { x: number; y: number } {
+interface Point {
+    x: number;
+    y: number;
+}
+
+/** A point on the screen's edge for one past it. */
+export const onScreen = (p: Point): Point => ({ x: Math.min(Math.max(p.x, 0), 1), y: Math.min(Math.max(p.y, 0), 1) });
+
+/**
+ * Where a finger going to `to` at the pace is after `ms`, at most there. `to` can be past the screen's edge: there the
+ * finger lifts (`lifted`) and goes down again at `grip`, with the rest of the way to go, as a hand does on a long list.
+ */
+export function wheelPaced(from: Point, to: Point, ms: number, grip: Point): { at: Point; to: Point; lifted?: Point } {
     const left = Math.hypot(to.x - from.x, to.y - from.y);
-    const step = (WHEEL_PACE * ms) / 1000;
-    if (left <= step) return { x: to.x, y: to.y };
-    return { x: from.x + ((to.x - from.x) * step) / left, y: from.y + ((to.y - from.y) * step) / left };
+    const step = (Math.min(Math.max(left * WHEEL_PACE, WHEEL_PACE_LEAST), WHEEL_PACE_MOST) * ms) / 1000;
+    const at = left <= step ? to : { x: from.x + ((to.x - from.x) * step) / left, y: from.y + ((to.y - from.y) * step) / left };
+    const edge = onScreen(at);
+    if (edge.x === at.x && edge.y === at.y) return { at, to };
+    const rest = { x: grip.x + to.x - edge.x, y: grip.y + to.y - edge.y };
+    const end = onScreen(rest);
+    if (Math.hypot(end.x - grip.x, end.y - grip.y) < WHEEL_ROOM) return { at: edge, to: edge };
+    return { at: grip, to: rest, lifted: edge };
 }
 
 /** A turn much larger than the one before while coasting: the fingers are back, and this is a new swipe. */

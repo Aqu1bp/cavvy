@@ -66,12 +66,37 @@ test("what another app took of the device's input is named: all of it is its inp
     expect(takenNote(["keyboard"], true)).toBe("Another app took this device's keyboard");
 });
 
-test("a wheel's notch moves the finger at a pace, and stops where it was going", () => {
-    const to = { x: 0.5, y: 0.2 };
-    const p = wheelPaced({ x: 0.5, y: 0.5 }, to, 100);
-    expect(p.x).toBe(0.5);
-    expect(p.y).toBeCloseTo(0.445, 3);
-    expect(wheelPaced({ x: 0.5, y: 0.21 }, to, 100)).toEqual(to);
+test("a wheel's notch moves the finger at a pace, slower as it gets near, and stops where it was going", () => {
+    const grip = { x: 0.5, y: 0.5 };
+    const to = { x: 0.5, y: 0.4 };
+    const steps = [grip];
+    while (steps.at(-1)!.y !== to.y && steps.length < 100) steps.push(wheelPaced(steps.at(-1)!, to, 16, grip).at);
+    const moved = steps.slice(1).map((p, i) => steps[i]!.y - p.y);
+    expect(moved[0]).toBeCloseTo(0.016, 5);
+    expect(moved.every((m, i) => m > 0 && (!i || m <= moved[i - 1]! + 1e-9))).toBe(true);
+    expect(moved.at(-2)!).toBeLessThan(0.002);
+    // In half a second, and never faster than a hand.
+    expect(steps.length).toBeLessThan(32);
+    expect(wheelPaced(grip, { x: 0.5, y: -4 }, 100, grip).at.y).toBeCloseTo(0.2, 5);
+});
+
+test("many notches take the finger over the screen again and again, all the way", () => {
+    const grip = { x: 0.5, y: 0.7 };
+    let at = grip;
+    let to = { x: 0.5, y: 0.7 - 2.5 };
+    let gone = 0;
+    let lifts = 0;
+    for (let i = 0; i < 1000 && at.y !== to.y; i++) {
+        const next = wheelPaced(at, to, 16, grip);
+        gone += at.y - (next.lifted ?? next.at).y;
+        if (next.lifted) lifts++;
+        ({ at, to } = next);
+        expect(at.y).toBeGreaterThanOrEqual(0);
+    }
+    expect(gone).toBeCloseTo(2.5, 5);
+    expect(lifts).toBe(3);
+    // With no room to go from where the pointer is, it stops at the edge.
+    expect(wheelPaced({ x: 0.5, y: 0.01 }, { x: 0.5, y: -1 }, 100, { x: 0.5, y: 0.01 })).toEqual({ at: { x: 0.5, y: 0 }, to: { x: 0.5, y: 0 } });
 });
 
 const wheelRun = (sizes: number[], atEdge = -1) => {
