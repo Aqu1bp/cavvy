@@ -134,6 +134,14 @@ describe("session.create with a worktree of its own", () => {
                 expect(s.state).toMatchObject({ cwd, from: project });
             }
 
+            // Worktrees of a bare repository.
+            const bare = join(folders, "pull", "bare.git");
+            git(main, "clone", "--bare", main, bare);
+            const [one, two] = ["one", "two"].map((n) => join(folders, "pull", n)) as [string, string];
+            git(bare, "worktree", "add", "--detach", one);
+            git(bare, "worktree", "add", "--detach", two);
+            expect(((await engine.handle(c, "session.create", { cwd: two, project: one })) as SessionSnapshot).state.from).toBe(one);
+
             for (const project of [other, path, join(main, "gone")]) {
                 const s = (await engine.handle(c, "session.create", { cwd: path, project })) as SessionSnapshot;
                 expect((engine.runtimes.get(s.state.id) as any).session.meta.from).toBeUndefined();

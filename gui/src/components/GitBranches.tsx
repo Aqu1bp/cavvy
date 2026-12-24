@@ -9,7 +9,7 @@ import type { GitBranchEntry, GitBranchList, GitPrListInfo, GitPrWorktree, GitSy
 import { workingBranch } from "../lib/working-in";
 import { RpcError } from "../lib/rpc";
 import type { SessionHandle } from "../state/app";
-import { activate, app, connFor, createSession, handleFor, homeAt, homeFolderOf, homeKey, homeOn, linkedMachine, machineFor, machineOf, requestTrust, rpc, setApp, setHomeDirect, toast, type HomeAt } from "../state/app";
+import { activate, app, connFor, createSession, handleFor, homeAt, homeFolderOf, homeKey, homeOn, linkedMachine, machineFor, machineOf, requestTrust, rowOf, rpc, setApp, setHomeDirect, toast, type HomeAt } from "../state/app";
 import { newSession, openProject } from "../state/actions";
 import { changedOutside, refreshGitChanges, sessionReadReady } from "../state/changes";
 import { withShortcut } from "../state/keybindings";
@@ -369,6 +369,8 @@ function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
     );
 }
 
+/** The project a dialog opened from session `id` is in, as its row is listed (projectOf); none: `cwd`, Home's. */
+export const projectAt = (id: string | undefined, cwd: string) => id === undefined ? cwd : (rowOf(id)?.run?.cwd ?? homeFolderOf(id, cwd));
 /** A new session in the pull request's worktree, listed under `project`. `text`: what its message box starts with (default: which pull request it is). */
 export async function openPrSession(made: GitPrWorktree, at: HomeAt, project: string, text?: string): Promise<void> {
     try {
@@ -419,7 +421,7 @@ function PrDialog(p: { cwd: string; sessionId?: string; query?: string; start?: 
             setGitDialog(undefined);
             toast(made.reused ? `Opened #${made.pr.number} in ${made.branch}` : `Checked out #${made.pr.number} on ${made.branch}`, "success");
             afterGit();
-            await openPrSession(made, at, p.sessionId ? homeFolderOf(p.sessionId, p.cwd) : p.cwd);
+            await openPrSession(made, at, projectAt(p.sessionId, p.cwd));
         } catch (e) {
             setFailure({ text: e instanceof Error ? e.message : String(e), code: e instanceof RpcError ? e.code : undefined, folder: e instanceof RpcError ? e.folder : undefined, ref });
         } finally {
