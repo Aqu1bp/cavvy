@@ -599,7 +599,6 @@ export class CodexLiveConnection extends CodexTurn {
         this.steering = Promise.resolve();
         this.unsteered = [];
         this.steerWaiting = false;
-        this.heldOver = false;
         this.restartFor = undefined;
         this.goalOnRestart = false;
         // Back on Codex: the goal stays paused until the user resumes it, and turns Codex starts are the session's again.
@@ -824,7 +823,7 @@ export class CodexLiveConnection extends CodexTurn {
                 request = undefined;
                 after = "";
                 activate = true;
-            } else await this.goalKnown(this.host.mode());
+            } else await this.goalKnown();
         }
         // What Codex should hear that no turn of its own told it (finished commands, stops): put back if no turn takes them.
         const taken = this.takeNotes();

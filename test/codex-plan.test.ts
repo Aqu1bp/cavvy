@@ -291,6 +291,48 @@ for (const live of [true, false]) {
             expect(a.rows().map((r) => r.said)).toEqual(["The user went on without answering this plan: keep planning."]);
         });
 
+        test("two plans in one turn, a message of the user's between them: each keeps its own row, and the last is asked about", async () => {
+            const a = await makeAgent({ answers: [{ approved: false }] });
+            Object.assign(process.env, { FAKE_PLAN_AFTER_MS: "2000", FAKE_STEER_WAKES: "1", FAKE_PLAN_AGAIN: "# In French" });
+            const done = a.run("add a greeting");
+            await until(() => a.events.some((e) => e.type === "tool_start" && e.call.name === "ExitPlanMode"), "the plan");
+            a.queue.push("In French, please.");
+            a.agent.queueChanged();
+            expect(await done).toBe("done");
+            expect(turns()).toHaveLength(1);
+            expect(a.shown).toEqual(["# In French"]);
+            expect(a.rows().map((r) => [r.plan, r.said])).toEqual([
+                [PLAN, "The user went on without answering this plan: keep planning."],
+                ["# In French", "The user rejected the plan."],
+            ]);
+            const ids = a.events.flatMap((e) => (e.type === "tool_end" && e.call.name === "ExitPlanMode" ? [e.call.id] : []));
+            expect(new Set(ids).size).toBe(2);
+        });
+
+        test("into plan mode while the thread is being resumed: a goal active on it is still known first", async () => {
+            process.env.FAKE_GOAL_TURNS = "2";
+            const a = await makeAgent({ mode: "default" });
+            await a.run("/goal greet everyone");
+            const before = turns().length;
+            await a.agent.dispose(500);
+            await stopLiveCodex();
+            const goals = JSON.parse(readFileSync(LOG + ".goals.json", "utf-8"));
+            for (const g of Object.values<any>(goals)) Object.assign(g, { status: "active" });
+            writeFileSync(LOG + ".goals.json", JSON.stringify(goals));
+            process.env.FAKE_SLOW_RESUME = "150";
+            const b = await makeAgent({ session: a.session, mode: "default", answers: [{ approved: false }] });
+            const stop = new AbortController();
+            const done = b.run("add a greeting", stop.signal);
+            const resumes = () => fakeLog(LOG).filter((l: any) => l.received?.method === "thread/resume").length;
+            await until(() => resumes() > 0, "the resume");
+            b.setMode("plan");
+            await until(() => turns().length > before, "the turn");
+            stop.abort();
+            await done;
+            expect(turns()[before]!.mode).not.toBe("plan");
+            expect(turns()[before]!.text).toContain("Plan mode is active");
+        });
+
         test("a message that has to wait for the turn's end (an image Codex refused then) goes before the plan is asked about", async () => {
             const waiting = { text: "Like this picture.", refused: 0 };
             const image = { type: "image" as const, mediaType: "image/png", data: "iVBORw0KGgo=" };
@@ -310,6 +352,37 @@ for (const live of [true, false]) {
             expect(a.shown).toEqual([]);
             expect(a.rows().map((r) => r.said)).toEqual(["The user went on without answering this plan: keep planning."]);
         });
+
+        test("one Codex refused, then taken out of the queue again: nothing waits, so the plan is asked about", async () => {
+            const image = { type: "image" as const, mediaType: "image/png", data: "iVBORw0KGgo=" };
+            let queued = false;
+            const a = await makeAgent({
+                answers: [{ approved: false }],
+                drain: () => (queued ? [{ text: "Like this picture.", admission: "go" as const, attachments: [image], transaction: { accepted: () => true, refused: () => void (queued = false) } }] : []),
+            });
+            process.env.FAKE_PLAN_AFTER_MS = "150";
+            process.env.FAKE_STEER_FAIL = "1";
+            const done = a.run("add a greeting");
+            await until(() => a.events.some((e) => e.type === "tool_start" && e.call.name === "ExitPlanMode"), "the plan");
+            queued = true;
+            a.agent.queueChanged();
+            expect(await done).toBe("done");
+            expect(a.shown).toEqual([PLAN]);
+            expect(a.rows().map((r) => r.said)).toEqual(["The user rejected the plan."]);
+        });
+
+        if (live)
+            test("Codex told of a finished background command after its plan: that isn't the user going on, so the plan is asked about", async () => {
+                process.env.FAKE_PLAN_AFTER_MS = "200";
+                const a = await makeAgent({ answers: [{ approved: false }] });
+                const done = a.run("add a greeting");
+                await until(() => a.events.some((e) => e.type === "tool_start" && e.call.name === "ExitPlanMode"), "the plan");
+                ((await clientFor("codex")) as any).live.pool.list()[0].adapter.conn.addNote({ text: "The background command `sleep 1` has finished.", label: "Background command finished", wake: true });
+                expect(await done).toBe("done");
+                expect(fakeLog(LOG).filter((l: any) => l.received?.method === "turn/steer")).toHaveLength(1);
+                expect(a.shown).toEqual([PLAN]);
+                expect(a.rows().map((r) => r.said)).toEqual(["The user rejected the plan."]);
+            });
 
         test("into plan mode while Codex works, then the plan approved: the next prompt doesn't say plan mode is on", async () => {
             const a = await makeAgent({ mode: "default", answers: [{ approved: true, mode: "acceptEdits" }] });

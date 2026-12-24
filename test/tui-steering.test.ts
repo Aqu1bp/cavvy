@@ -409,5 +409,8 @@ describe("a plan passed over", () => {
         await (app as any).approvePlan("# Second\n\n1. Write bye.txt");
         (app as any).onAgentEvent(ends("p2", "# Second\n\n1. Write bye.txt", "The user rejected the plan."));
         expect(printed.join("\n").match(/Write bye\.txt/g)).toHaveLength(1);
+        // The same plan again, passed over this time.
+        (app as any).onAgentEvent(ends("p3", "# Second\n\n1. Write bye.txt", "The user went on without answering this plan: keep planning."));
+        expect(printed.join("\n").match(/Write bye\.txt/g)).toHaveLength(2);
     });
 });

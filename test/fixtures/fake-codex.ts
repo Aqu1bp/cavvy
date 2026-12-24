@@ -45,7 +45,7 @@
 // FAKE_IDLE_LIMIT_MS  after a turn ends, sends FAKE_LIMIT_UPDATE's account/rateLimits/updated this much later (idle)
 // FAKE_SCENARIO       cmd (default) | rename | perms | slow | mcp | subagent | elicit | web | steps (command, message, command, answer)
 //                     | plan (in Codex's plan mode it writes a plan, FAKE_PLAN its text, as its item of the turn: FAKE_PLAN_MS
-//                     apart from its start; in the default mode it says "Built it.")
+//                     apart from its start; FAKE_PLAN_AGAIN: another one after a steer; in the default mode it says "Built it.")
 //                     | ask (a question for the user, item/tool/requestUserInput; the answer is logged as userInput)
 //                     | edit (a patch, then work until steered; FAKE_EDIT_FILE, FAKE_EDIT_TEXT, FAKE_EDIT_WAIT)
 //                     subagent: Codex's own sub-agent (spawnAgent, then wait): its thread runs a command (which
@@ -610,6 +610,11 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
         spend(threadId, turnId, tokens(120, 20, 30, 5));
         // It stays a moment after the plan: a message can still be steered into it.
         if (process.env.FAKE_PLAN_AFTER_MS) await Promise.race([new Promise<void>((r) => (t.wake = r)), Bun.sleep(Number(process.env.FAKE_PLAN_AFTER_MS))]);
+        // With what was steered, another plan: the same item id, as one turn's plans have.
+        if (process.env.FAKE_PLAN_AGAIN && planning && t.steered?.length && !t.interrupted) {
+            notify("item/started", { threadId, turnId, item });
+            notify("item/completed", { threadId, turnId, item: { ...item, text: process.env.FAKE_PLAN_AGAIN } });
+        }
         return finish(t.interrupted ? "interrupted" : "completed");
     }
     if (scenario === "steps") {

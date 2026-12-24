@@ -728,8 +728,10 @@ export class CodexTurn {
     private plans = new Map<string, PresentedPlan>();
     /** The plan being written: Codex's item, and its row. */
     private planWriting?: { item: string; id: string };
+    /** The last plan's item id. */
+    private lastPlan?: string;
     private planSeq = 0;
-    /** A message of the user's that couldn't go into this run stays queued until it ends (holdOver). */
+    /** What was drained last had a message that can't go into this run: it stays queued until the run ends (holdOver). */
     protected heldOver = false;
     /** A reroute applies to the reported turn, not the next request for the thread. */
     protected turnModels = new Map<string, string>();
@@ -1038,7 +1040,7 @@ export class CodexTurn {
             // T3 Code's), under the mode, model and speed as they are now; the goal is made active once it has started.
             const goalCommand = opts.compact ? undefined : codexGoalCommand(t.prompt);
             const goalTurn = goalCommand ? await this.goalCommand(goalCommand) : undefined;
-            if (!goalCommand) await this.goalKnown(startMode);
+            if (!goalCommand) await this.goalKnown();
             if (goalCommand && !goalTurn) {
                 // Answered: no turn.
             } else if (opts.compact) {
@@ -1294,7 +1296,8 @@ export class CodexTurn {
     /** Codex writes its plan: its row shows from here. */
     private planStarted(item: any, turn: unknown) {
         // One item id per turn: a second plan in it (after a message steered into it) has a row of its own.
-        const id = this.plans.has(String(turn)) ? `${String(item.id)}-${++this.planSeq}` : String(item.id);
+        const id = this.lastPlan === String(item.id) ? `${String(item.id)}-${++this.planSeq}` : String(item.id);
+        this.lastPlan = String(item.id);
         this.planWriting = { item: String(item.id), id };
         this.sink.emit({ type: "tool_call_start", id, name: "ExitPlanMode" });
     }
@@ -1389,9 +1392,9 @@ export class CodexTurn {
     }
 
     /** The thread's goal, read before a prompt. Waited for only where it decides how the turn plans (planning). */
-    protected async goalKnown(mode: PermissionMode) {
+    protected async goalKnown() {
         const read = this.readGoal();
-        if (mode === "plan" && this.goal === undefined) await read;
+        if (this.cliSession.mode() === "plan" && this.goal === undefined) await read;
     }
 
     /** What the thread's goal is now, for the UI (a Codex without goals answers with an error: nothing to show). */
@@ -1670,18 +1673,12 @@ export class CodexTurn {
                 break;
             case "item/started":
                 if (p.item?.type === "plan") return this.planStarted(p.item, p.turnId);
-                if (p.item?.type === "userMessage") {
-                    this.steerTaken(p.item);
-                    this.passPlan(p.turnId);
-                }
+                if (p.item?.type === "userMessage") this.steerTaken(p.item);
                 this.onItemStarted(p.item ?? {});
                 break;
             case "item/completed":
                 if (p.item?.type === "plan") return this.planPresented(p.item, p.turnId);
-                if (p.item?.type === "userMessage") {
-                    this.steerTaken(p.item);
-                    this.passPlan(p.turnId);
-                }
+                if (p.item?.type === "userMessage") this.steerTaken(p.item);
                 this.onItemCompleted(p.item ?? {}, p.turnId);
                 break;
             case "turn/completed":
@@ -2526,6 +2523,8 @@ export class CodexTurn {
             await this.steerTurn(turnId, this.input(joined(messages), imagesOf(messages)), joined(messages), {
                 // Codex has it: one with attachments is the host's to record now.
                 taken: async () => {
+                    // The user's (a watch's events aren't): a plan it wrote before is without them.
+                    if (messages.some((m) => !this.sink.fromWake?.(m.text))) this.passPlan(turnId);
                     for (const m of messages) await m.settle?.(true);
                 },
                 // Refused, or dropped with its turn: each as it was queued, so the user's words and a watch's events stay told apart.
@@ -2605,7 +2604,7 @@ export class CodexTurn {
      * as a prompt of its own) unless Codex took it in a turn/steer (SteerMessage.settle).
      */
     protected async holdOver(messages: SteerMessage[]): Promise<SteerMessage[]> {
-        if (messages.some((m) => m.settle)) this.heldOver = true;
+        this.heldOver = messages.some((m) => m.settle);
         for (const m of messages) await m.settle?.(false);
         return messages.filter((m) => !m.settle);
     }

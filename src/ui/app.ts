@@ -2087,17 +2087,20 @@ export class App {
 
     /** A plan that ended without being asked about (the user went on, or had left plan mode): shown here, above how it ended. */
     private printSkippedPlan(call: ToolCallPart) {
-        const plan = call.name === "ExitPlanMode" ? call.input?.plan : undefined;
-        if (typeof plan !== "string" || !plan.trim() || plan === this.askedPlan) return;
+        if (call.name !== "ExitPlanMode") return;
+        const plan = call.input?.plan;
+        const asked = this.planAsked;
+        this.planAsked = false;
+        if (asked || typeof plan !== "string" || !plan.trim()) return;
         const text = redact(plan);
         this.screen.print((cols) => ["", `${theme.planMode(BULLET)} ${bold("Plan")}`, ...renderMarkdown(text, cols - 4).map((l) => "  " + l)]);
     }
 
-    /** The plan asked about last. */
-    private askedPlan?: string;
+    /** The plan was asked about (and so shown), until its call ends. */
+    private planAsked = false;
 
     private async approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string }> {
-        this.askedPlan = plan;
+        this.planAsked = true;
         this.screen.print((cols) => ["", `${theme.planMode(BULLET)} ${bold("Plan ready for review")}`, ...renderMarkdown(plan, cols - 4).map((l) => "  " + l)]);
         type C = "accept" | "manual" | "auto" | "no";
         const d = new SelectDialog<C>({
