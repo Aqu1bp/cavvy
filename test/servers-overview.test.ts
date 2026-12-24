@@ -218,6 +218,7 @@ test("an agent here reads a session there: the turn it's working on, and the tur
     const reader = await mine.engine.createSession(tempDir("cavvy-overview-proj-"), {});
     await reader.ready;
     const read = async (o: object) => (await readSession(reader.toolState.peers, { id: `box/${id}`, ...o })).text;
+    await until("its prompt to be in its history", async () => (await read({ turns: 1 })).includes("Turn 3 of 3"));
     const now = await read({ turns: 1 });
     expect(now).toStartWith(`Session box/${id} “`);
     expect(now).toContain("(Turn 3 of 3. To read the 2 before, pass before: 3.)");

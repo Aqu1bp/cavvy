@@ -3015,7 +3015,16 @@ export class Runtime {
         if (!turn?.pos || turn.status !== "running") return undefined;
         // Compacted since it began: its messages, from the summary on, are all there is.
         if (turn.pos.seg !== this.segment) return { at: this.session.messageCount, steps: [] };
-        const steps = turn.blocks.flatMap((b): PeerStep[] => (b.t === "text" ? [{ text: b.text }] : b.t === "tool" ? [{ tool: b.name }] : b.t === "peer" ? [{ from: b.from, message: b.text }] : []));
+        // Not in the history yet: its hooks may still refuse it, and it was never said.
+        if (!this.session.messageAt(turn.pos.index)) return undefined;
+        const steps = turn.blocks.flatMap((b): PeerStep[] => {
+            if (b.t === "text") return [{ text: b.text }];
+            if (b.t === "peer") return [{ from: b.from, message: b.text }];
+            // A call still being written hasn't been made.
+            if (b.t !== "tool" || b.status === "streaming") return [];
+            // A plan is something said: Codex's is put in the history as part of its reply.
+            return [...(b.name === "ExitPlanMode" && typeof b.input?.plan === "string" ? [{ text: b.input.plan }] : []), { tool: b.name }];
+        });
         const p = turn.prompt;
         const kind = p?.from || p?.wake ? "wake" : p?.command ? "command" : "prompt";
         return { at: turn.pos.index, prompt: { role: "user", content: [{ type: "text", text: p?.text ?? "" }], meta: { kind, ...(p?.from ? { from: p.from } : {}) } }, steps };

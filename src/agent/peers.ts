@@ -16,6 +16,7 @@ import { modelRef } from "../providers/types";
 import { EFFORT_LEVELS, type Effort } from "../config/settings";
 import type { PermissionMode } from "../permissions/modes";
 import { redact } from "../util/redact";
+import { allProviders } from "../providers/registry";
 import { STEERING } from "./history-digest";
 import { findSessionAnywhere, listAllSessions, Session, sessionHolder } from "./session";
 import type { WakeInput } from "./wakes";
@@ -330,14 +331,17 @@ export function farListText(rows: PeerSummary[], now = Date.now()): string {
 }
 
 /** A message the user sent while tools ran, which rides along with their results. */
-const steered = (m: UserMessage) => (m.meta?.kind === "tool_results" ? m.content.find((p) => p.type === "text" && p.text.startsWith(STEERING)) : undefined);
+function steered(m: UserMessage): string | undefined {
+    if (m.meta?.kind !== "tool_results") return undefined;
+    for (const p of m.content) if (p.type === "text" && p.text.startsWith(STEERING)) return p.text.slice(STEERING.length);
+    return undefined;
+}
 
-const isTurnStart = (m: Message): boolean => m.role === "user" && ([undefined, "prompt", "command", "wake", "summary"].includes(m.meta?.kind) || Boolean(steered(m)));
+const isTurnStart = (m: Message): boolean => m.role === "user" && ([undefined, "prompt", "command", "wake", "summary"].includes(m.meta?.kind) || steered(m) !== undefined);
 
 function promptOf(m: UserMessage): string {
-    const first = steered(m) ?? m.content.find((p) => p.type === "text" && !p.text.startsWith("<system-reminder>"));
-    const text = m.meta?.display ?? (first?.type === "text" ? first.text : "");
-    return (text.startsWith(STEERING) ? text.slice(STEERING.length) : text).replace(REMINDERS, "").trim();
+    const first = m.content.find((p) => p.type === "text" && !p.text.startsWith("<system-reminder>"));
+    return (steered(m) ?? m.meta?.display ?? (first?.type === "text" ? first.text : "")).replace(REMINDERS, "").trim();
 }
 
 /** Text quoted under a heading: its own lines that start with "#" are escaped, so it can't pass for another heading ("## User"). */
@@ -345,8 +349,14 @@ function quoted(text: string): string {
     return text.replace(/^(\s*)#/gm, "$1\\#");
 }
 
-/** The note a CLI's turn ends with in the history, "[Codex used: Bash(…), Edit(…)]" (agent.ts backendActionsNote): a text part of its own, the last. */
-const TOOLS_NOTE = /^\[[^\]\n]{1,80} used: ([^\n]*)\]$/;
+/**
+ * What the note a CLI's turn ends with in the history lists, "[Codex used: Bash(…), Edit(…)]" (agent.ts
+ * backendActionsNote): a text part of its own, the last. Named as the CLI is, or one of its instances ("Codex · Work").
+ */
+function noteList(text: string): string | undefined {
+    const m = /^\[(.+?) used: ([^\n]*)\]$/.exec(text);
+    return m && allProviders().some((p) => p.kind === "agent" && !p.instanceOf && (m[1] === p.name || m[1]!.startsWith(`${p.name} · `))) ? m[2] : undefined;
+}
 /**
  * Where the note's next tool starts. What a tool was given has commas too ("Bash(python3 -c 'f(a, g(b))')"), so only at
  * a name the CLIs' calls are noted by (backends' titleFor): with what it was given, or alone. One not known here is
@@ -354,13 +364,13 @@ const TOOLS_NOTE = /^\[[^\]\n]{1,80} used: ([^\n]*)\]$/;
  */
 const NEXT_TOOL = new RegExp(
     `, (?=(?:Bash|Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep|WebFetch|WebSearch|Task|Skill)\\(` +
-        `|(?:mcp__[\\w-]+__[\\w.-]+|[\\w.-]+ - [\\w.-]+ \\(MCP\\)|imageView|imageGeneration|and \\d+ more` +
+        `|(?:(?:Wait for|List) sub-agents|(?:Message|Resume|Interrupt|Close) a sub-agent|mcp__[\\w-]+__[\\w.-]+|[\\w.-]+ - [\\w.-]+ \\(MCP\\)|imageView|imageGeneration|and \\d+ more` +
         `|Agent|AskUserQuestion|BashOutput|EnterPlanMode|EnterWorktree|ExitPlanMode|ExitWorktree|KillShell|ListAgents|LSP|Monitor|PushNotification|SendMessage|TaskOutput|TaskStop|TodoWrite|ToolSearch)(?:, |$))`,
 );
 
 /** The tools a CLI turn's note lists, without what each was given; undefined when `text` isn't one. */
 export function notedTools(text: string): { tool: string; times?: number }[] | undefined {
-    const list = TOOLS_NOTE.exec(text.trim())?.[1];
+    const list = noteList(text.trim());
     if (list === undefined) return undefined;
     return list.split(NEXT_TOOL).map((item) => {
         const more = /^and (\d+) more$/.exec(item);
@@ -433,13 +443,15 @@ function turnsOf({ summary, messages, live }: PeerRead): PeerTurn[] {
         if (!head || head.meta?.kind === "tool_results") groups.at(-1)?.msgs.push(m);
         if (head) groups.push({ head, msgs: [] });
     }
+    const joined = live && messages[live.at];
+    if (joined?.role === "user" && joined.meta?.kind === "tool_results") groups.at(-1)?.msgs.push(joined);
     const turns: PeerTurn[] = groups.map((g) => ({ head: g.head, steps: stepsOf(g.msgs) }));
     if (live?.prompt) turns.push({ head: live.prompt, steps: [...live.steps] });
     else if (live) turns.at(-1)?.steps.push(...live.steps);
     const last = turns.at(-1);
     if (last && live) last.end = summary.status === "waiting" ? "[This turn isn't over: it's waiting for the user.]" : "[This turn isn't over: it's still working.]";
     // Open in another process, which may be in the middle of it: what a CLI does is saved when its turn ends.
-    else if (last && !last.steps.length && summary.status === "elsewhere") last.end = "[No reply is saved yet. If it's working on one, that shows here once it's done.]";
+    else if (last && last.steps.every((s) => "from" in s) && summary.status === "elsewhere") last.end = "[No reply is saved yet. If it's working on one, that shows here once it's done.]";
     return turns;
 }
 

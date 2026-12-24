@@ -2,7 +2,7 @@
 // src/server/session-peers.ts): what it lists and reads, and what a message or a new session does in the app.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { basename, dirname, join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
@@ -139,6 +139,9 @@ describe("what the agent reads", () => {
         // A reply that quotes one is a reply.
         expect(turn("It ends with this:\n\n[Codex used: Bash(ls)]")).toContain("[Codex used: Bash(ls)]");
         expect(turn("[Codex used: Bash(ls)]", "is what it says.")).toContain("[Codex used: Bash(ls)]");
+        expect(turn("[Tokens used: 1234]")).toContain("## Assistant\n[Tokens used: 1234]");
+        // An instance named with brackets; Codex's sub-agent tools, named in words.
+        expect(turn(backendActionsNote("Codex · Work [team]", ["Task(Count the files)", "Wait for sub-agents", "Message a sub-agent"]))).toContain("## Assistant\n[used Task, Wait for sub-agents, Message a sub-agent]");
     });
 
     test("a message the user sent while tools ran is a turn of its own, as the app shows it", () => {
@@ -150,7 +153,13 @@ describe("what the agent reads", () => {
         ];
         const r = readText({ summary: summary("s1", "/p"), messages }, {});
         expect(r.turns).toBe(2);
-        expect(r.text).toEndWith("## User\nfix the login bug\n\n## Assistant\n[used Read]\n\n## Message from session s2 (“Reviewer”)\nand the changelog\n\n## User\nthe README too\n\n## Assistant\nAll done.");
+        const before = "## User\nfix the login bug\n\n## Assistant\n[used Read]\n\n## Message from session s2 (“Reviewer”)\nand the changelog\n\n## User\nthe README too\n\n## Assistant\n";
+        expect(r.text).toEndWith(`${before}All done.`);
+        // While it answers, too: what joined with the results came before the user's message.
+        const live = { at: 2, prompt: asked("the README too") as any, steps: [{ text: "On it." }] };
+        expect(readText({ summary: summary("s1", "/p", { status: "working" }), messages: messages.slice(0, 3), live }, {}).text).toEndWith(`${before}On it.\n\n[This turn isn't over: it's still working.]`);
+        // A prompt that only quotes those words is as the user wrote it.
+        expect(readText({ summary: summary("s1", "/p"), messages: [asked(`${STEERING}is a line it adds`)] }, {}).text).toContain("The user sent this message while you were working:\nis a line it adds");
     });
 
     test("earlier turns are read with before, back to the first, however long the turns are", () => {
@@ -197,6 +206,7 @@ describe("what the agent reads", () => {
         expect(readText({ summary: summary("s1", "/p", { status: "working" }), messages, live }, { before: 2 }).text).not.toContain("isn't over");
         // Open in another process, which hasn't saved a reply: said, as it may be writing one. Not of one that's idle.
         expect(readText({ summary: summary("s1", "/p", { status: "elsewhere" }), messages: messages.slice(0, 3) }, {}).text).toContain("No reply is saved yet.");
+        expect(readText({ summary: summary("s1", "/p", { status: "elsewhere" }), messages: [asked("ship it"), messages[4]!] }, {}).text).toContain("wait for CI\n\n[No reply is saved yet.");
         expect(readText({ summary: summary("s1", "/p"), messages: messages.slice(0, 3) }, {}).text).toEndWith("## User\nship it");
     });
 
@@ -497,6 +507,30 @@ describe("in the app", () => {
         expect(read.text).toContain("Another session asked");
     });
 
+    test("a prompt a hook refuses isn't read by another session, while the hook decides or after", async () => {
+        const file = join(iso.home, "settings.json");
+        const settings = readFileSync(file, "utf-8");
+        const gate = join(project, "hook-ran");
+        writeFileSync(file, JSON.stringify({ ...JSON.parse(settings), hooks: { UserPromptSubmit: [{ command: `touch '${gate}'; sleep 1; echo no >&2; exit 2` }] } }));
+        engine.reloadSettings();
+        try {
+            const a = await engine.createSession(project, { mode: "bypassPermissions" });
+            const b = await engine.createSession(project, { mode: "bypassPermissions" });
+            await Promise.all([a.ready, b.ready]);
+            const read = async () => (await readSession(a.toolState.peers, { id: b.id })).text;
+            const sent = b.send("the launch code is tulip-91");
+            await until(() => existsSync(gate));
+            expect(b.busy).toBe(true);
+            expect(await read()).toContain("Nothing has been said in it yet.");
+            await sent;
+            await until(() => b.idle && !b.busy);
+            expect(await read()).not.toContain("tulip-91");
+        } finally {
+            writeFileSync(file, settings);
+            engine.reloadSettings();
+        }
+    });
+
     test("a new session started by one gets its prompt from it, in the same folder, no freer than it", async () => {
         const a = await engine.createSession(project, { mode: "acceptEdits" });
         await a.ready;
@@ -525,6 +559,7 @@ describe("in the app", () => {
         await b.send("pause please");
         await until(() => b.busy);
         // Read meanwhile: the turn it's in, not over.
+        await until(() => b.session.messages.length > 0);
         expect((await readSession(a.toolState.peers, { id: b.id })).text).toEndWith("## User\npause please\n\n[This turn isn't over: it's still working.]");
         const r = await sendToSession(a.toolState.peers, { id: b.id, message: "Check the migration too." });
         expect(r.text).toContain("It's working: it reads this at its next step.");
