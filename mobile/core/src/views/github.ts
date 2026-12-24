@@ -324,7 +324,8 @@ function mergeOf(v: GhPull, o: One) {
         ].filter(Boolean),
         ready: f.live && v.state === "draft" && (v.about.canWrite || v.mine) ? true : undefined,
         auto: f.live && v.state !== "draft" && v.about.canWrite && m.auto ? { text: `${METHODS[m.auto.method].does}, by ${m.auto.by}`, do: at } : undefined,
-        go: f.live && v.state !== "draft" && v.about.canWrite && !m.auto ? {
+        // In the queue there's nothing left to press.
+        go: f.live && v.state !== "draft" && v.about.canWrite && !m.auto && m.status !== "queued" ? {
             held: f.held || undefined, off: (!f.ready && !m.canAuto) || undefined, label: m.queue || (!f.ready && m.canAuto) ? "Merge when ready" : METHODS[how].does, ask: !f.ready && m.canAuto ? undefined : ask(), auto: m.canAuto ? { ...at, method: how } : undefined, both: (f.ready && m.canAuto) || undefined,
             methods: m.queue ? undefined : v.about.methods.map((x) => ({ id: x, name: METHODS[x].name, on: x === how || undefined })), past: f.past ? ask(true) : undefined, deletes: f.canDelete && !f.later ? gh.deletesBranch() : undefined,
         } : undefined,
