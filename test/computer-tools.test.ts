@@ -498,7 +498,7 @@ describe("a session's work in an app", () => {
         const cards: string[] = [];
         ctx.ui.confirm = async (o: any) => (cards.push(o.title), "no");
         const r = await use(ComputerSnapshotTool, { app: "Notes" });
-        expect(cards).toEqual(["Let Cavvy use apps on this Mac"]);
+        expect(cards).toEqual(["Let Cavvy use apps on your Mac"]);
         expect(r.isError).toBe(true);
         expect(r.content).toContain("System Settings > Privacy & Security");
         // Nobody to ask (a script): the same words, and no wait.

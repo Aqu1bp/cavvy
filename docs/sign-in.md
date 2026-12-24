@@ -17,6 +17,8 @@ The card asks `Sign in to GitHub?`, or `Sign in to GitHub on box?` when it's for
 | A token | A masked field. The token goes to the CLI's own sign-in and nowhere else. |
 | A name and password at prompts (`docker login`) | The CLI's own prompts, in the card. You type there. |
 
+Pressed on the [iPhone](mobile.md), it's done on the iPhone: the card goes as it does for a server (a code or a link, opened there), and nothing opens in the Mac's browser. A sign-in of your own that only has a command for a browser on the same machine (`signIns` with `here` alone) still opens on the Mac.
+
 The card closes by itself when the service says it's signed in. Cavvy decides that by asking the service (`gh auth status`, `aws sts get-caller-identity`), not by whether the sign-in command exited cleanly. So signing in some other way while the card is up, in a terminal of your own, closes it too. Cavvy asks every few seconds for the first two minutes after the card appears or you do something in it, then every half minute (a minute on a server): a card can stay up for hours, and each look runs the CLI.
 
 - **Use a token** is offered where the service takes one (GitHub).

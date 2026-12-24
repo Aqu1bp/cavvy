@@ -7,7 +7,7 @@
 // is and said to be so.
 
 import type { ConnectResult, MachineOverview, RELAYED_ARCHIVE_OFFER, RELAYED_SESSION_METHODS, ServerEvent, ServerSyncStatus, SessionSummary } from "../server/protocol";
-import { SUGGEST_LIMITS } from "../agent/suggestions";
+import { SUGGEST_LIMITS } from "../agent/suggest-limits";
 import { lendKind, type Lendable } from "../tools/lent";
 import { openBoundedSocket, type BoundedSocket } from "./bounded-socket";
 import type { SyncRunResult } from "./sync-state";
@@ -162,6 +162,7 @@ export function heardSession(v: unknown, kept = false): SessionSummary | undefin
         // As kept here (MachineWatch.resting), read back: not a server's to say.
         ...(kept && (s.away === "reconnecting" || s.away === "offline") ? { away: s.away } : {}),
         ...(s.neverSettle === true ? { neverSettle: true as const } : {}),
+        ...(status === "idle" && s.stopped === true ? { stopped: true as const } : {}),
         ...(typeof s.model === "string" && s.model ? { model: cut(s.model, 100) } : {}),
         ...(status === "waiting" && (s.waitingKind === "permission" || s.waitingKind === "question" || s.waitingKind === "plan" || s.waitingKind === "secret" || s.waitingKind === "signin" || s.waitingKind === "confirm") ? { waitingKind: s.waitingKind } : {}),
         ...(typeof s.turnStartedAt === "number" && Number.isFinite(s.turnStartedAt) ? { turnStartedAt: s.turnStartedAt } : {}),
@@ -216,6 +217,8 @@ export class MachineWatch {
              * answerPeers): this one says so on connecting.
              */
             peers?: (op: string, params: Record<string, unknown>) => Promise<unknown>;
+            /** Its own list of servers changed. */
+            servers?: () => void;
             /** Runs a call of one of those, through this machine's own checks. */
             lend?: (call: LentCall, signal: AbortSignal) => Promise<LentResult>;
             retryMs?: number[];
@@ -495,7 +498,7 @@ export class MachineWatch {
     }
 
     /** Asks the server's Cavvy about its sessions, for an agent on another of the user's machines (src/server/far-peers.ts), or for a search here. */
-    ask(method: "peers.list" | "peers.read" | "peers.send" | "peers.start" | "sessions.search" | "sessions.searchWarm" | "usage.summary" | "mcp.callback" | "sessions.trash", params: Record<string, unknown>, ms?: number): Promise<unknown> {
+    ask(method: "peers.list" | "peers.read" | "peers.send" | "peers.start" | "sessions.search" | "sessions.searchWarm" | "usage.summary" | "mcp.callback" | "sessions.trash" | "suggestions.list" | "phones.allow" | "phones.remove" | "phones.leave", params: Record<string, unknown>, ms?: number): Promise<unknown> {
         return this.request(method, params, PEERS_ANSWER, ms);
     }
 
@@ -934,6 +937,9 @@ export class MachineWatch {
                 if (!callId || !this.o.peers) return;
                 const params = ev.params && typeof ev.params === "object" && !Array.isArray(ev.params) ? (ev.params as Record<string, unknown>) : {};
                 const reply = (r: { result: unknown } | { error: string }) => ws.open && ws.send(JSON.stringify({ id: this.nextId++, method: "peers.result", params: { callId, ...r } }));
+                // Removed here, its connection only finishing up.
+                const gone = `${this.name} was removed from the user's Mac, so it isn't answered there.`;
+                if (this.forgotten) return void reply({ error: gone });
                 // A few at a time from one server: each may read sessions' history here.
                 if (peersBusy >= PEERS_AT_ONCE) return void reply({ error: "Cavvy on your computer is busy with other requests from this server. Try again in a moment." });
                 peersBusy++;
@@ -945,8 +951,10 @@ export class MachineWatch {
                     )
                     .then((r) => {
                         peersBusy--;
-                        reply(r);
+                        reply(this.forgotten ? { error: gone } : r);
                     });
+            } else if (ev.type === "servers.changed") {
+                this.o.servers?.();
             } else if (ev.type === "offers.cancel") {
                 if (typeof ev.callId === "string") lending.get(ev.callId)?.stop.abort();
             }

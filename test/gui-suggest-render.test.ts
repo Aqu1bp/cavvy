@@ -10,6 +10,7 @@ import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
 const source = readFileSync(new URL("../gui/src/components/blocks/SuggestCard.tsx", import.meta.url), "utf8")
     .replace(/^import [^;]*;\n/gm, "")
     .replace("export default function SuggestCard", "function SuggestCard")
+    .replace("export function Pending", "function Pending")
     .replace("export function SuggestJump", "function SuggestJump");
 
 type Node = { tag: string; props: Record<string, any> };
@@ -27,7 +28,7 @@ function createStore<T extends Record<string, any>>(init: T) {
     return [new Proxy({}, { get: (_t, k) => at(String(k))[0]() }), (k: string, v: any) => at(k)[1](() => v)] as const;
 }
 
-function card(o: { machine?: string; cwd?: string; start?: (pick: any) => Promise<any> } = {}) {
+function card(o: { machine?: string; cwd?: string; page?: { title: string; cwd: string; git: boolean }; start?: (pick: any) => Promise<any> } = {}) {
     const nodes: Node[] = [];
     const resolve = (value: any): any => (typeof value === "function" ? resolve(value()) : value);
     const renderer = {
@@ -96,7 +97,7 @@ function card(o: { machine?: string; cwd?: string; start?: (pick: any) => Promis
         chooseModel: (x: any) => x.picked ?? x.suggester,
         defaultsOf: () => ({}),
         HERE: "This Mac",
-        START_LIMITS: { title: 80, prompt: 20_000 },
+        START_LIMITS: { title: 80, prompt: 100_000 },
         linkOn: async () => ({}),
         listServers: async () => [],
         modelsOf: () => models,
@@ -124,12 +125,13 @@ function card(o: { machine?: string; cwd?: string; start?: (pick: any) => Promis
         },
         Check: icon, ChevronDown: icon, CircleAlert: icon, Folder: icon, Laptop: icon, Server: icon, TriangleAlert: icon, X: icon,
     };
-    const made = new Function(...Object.keys(deps), `${js}; return { SuggestCard, SuggestJump, problemOf };`)(...Object.values(deps));
+    const made = new Function(...Object.keys(deps), `${js}; return { SuggestCard, Pending, SuggestJump, problemOf };`)(...Object.values(deps));
     const suggestion = { id: "call-1", title: "Fix the flaky test", prompt: "It fails", why: "Saw it fail twice", at: 0, state: "pending" };
     let dispose!: () => void;
     solid.createRoot((d: () => void) => {
         dispose = d;
-        made.SuggestCard({ suggestion, sessionId: "s1" });
+        if (o.page) made.Pending({ suggestion, sessionId: "s1", key: "s1#call-1", enter: false, place: { from: o.page, dismiss: { label: "Dismiss", run() {} } } });
+        else made.SuggestCard({ suggestion, sessionId: "s1" });
     });
     const find = (pred: (n: Node) => boolean) => nodes.find(pred);
     const byClass = (c: string) => find((n) => typeof n.props.class === "string" && n.props.class.split(" ").includes(c));
@@ -145,6 +147,18 @@ test("it starts on the suggesting session's machine and folder, and nothing in i
         expect(c.byClass("sg-folder")!.props["data-tip"]).toBe("/srv/repo");
         // Nothing focuses itself.
         expect(c.nodes.some((n) => "autofocus" in n.props || "autoFocus" in n.props)).toBe(false);
+    } finally {
+        c.dispose();
+    }
+});
+
+test("on the Suggested page, with the session's worktree gone and the session open: it starts in the project it was made from", async () => {
+    const c = card({ cwd: "/home/me/repo/.claude/worktrees/gone", page: { title: "Fix the docs", cwd: "/home/me/repo", git: true } });
+    try {
+        expect(c.byClass("sg-folder")!.props["data-tip"]).toBe("~/repo");
+        c.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm btn-primary")!.props.onClick();
+        await Bun.sleep(0);
+        expect(c.starts[0]).toMatchObject({ cwd: "/home/me/repo", worktree: true });
     } finally {
         c.dispose();
     }
@@ -171,13 +185,13 @@ test("a prompt is sent as it's measured: without the blank space around it", asy
     const c = card();
     try {
         // As long as a prompt may be, with a few blank lines after: Start is on, and what's sent is what was counted.
-        const value = `${"x".repeat(20_000)}\n\n\n\n\n`;
+        const value = `${"x".repeat(100_000)}\n\n\n\n\n`;
         c.byClass("sg-prompt")!.props.onInput({ currentTarget: { value } });
         const start = c.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm btn-primary")!;
         expect(start.props.disabled).toBe(false);
         start.props.onClick();
         await Bun.sleep(0);
-        expect(c.starts[0].prompt).toHaveLength(20_000);
+        expect(c.starts[0].prompt).toHaveLength(100_000);
     } finally {
         c.dispose();
     }
@@ -288,7 +302,7 @@ test("after a Start that can be tried again, the button says Try again, and Star
         // A prompt longer than a start takes: said before Start, which is off, not after pressing it.
         c.byClass("sg-title")!.props.onInput({ currentTarget: { value: "Fix it" } });
         expect(button().props.disabled).toBe(false);
-        c.byClass("sg-prompt")!.props.onInput({ currentTarget: { value: "x".repeat(20_001) } });
+        c.byClass("sg-prompt")!.props.onInput({ currentTarget: { value: "x".repeat(100_001) } });
         expect(button().props.disabled).toBe(true);
         expect(c.byClass("sg-title")!.props.maxLength).toBe(80);
     } finally {

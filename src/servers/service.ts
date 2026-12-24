@@ -27,7 +27,7 @@ import { agentCli } from "../backends/defs";
 import { ServerError, type ServerEntry } from "./store";
 import { hostOf, printable, remoteSh, ssh, shQuote } from "./ssh";
 import { BUILD_ID, MAC_DAEMON, MAC_LABEL, macLaunchd, REMOTE_DIR, withMacPaths, type ServerFacts } from "./remote";
-import { NOT_RUNNING, type HostCheck, type HostStatus } from "./host";
+import { NOT_RUNNING, PHONES_KEPT, type HostCheck, type HostStatus } from "./host";
 import { PERMISSION_MODES } from "../permissions/modes";
 
 /**
@@ -366,7 +366,7 @@ exit 0
 const REVOKE = `${LIB}
 [ -x "$bin" ] || exit 0
 if [ -n "$2" ]; then "$bin" host revoke --machine "$1" --client "$2" >/dev/null 2>&1
-else "$bin" host revoke --machine "$1" >/dev/null 2>&1; fi
+else "$bin" host revoke --machine "$1" >/dev/null 2>&1; [ $? = 47 ] && exit 47; fi
 exit 0
 `;
 
@@ -624,6 +624,8 @@ export interface Pairing {
 
 /** Thrown when there's no Cavvy on the server to connect to: it needs setting up. */
 export class NotSetUp extends ServerError {}
+/** It signed this machine out, and still lets in the phones this machine had it let in. */
+export class PhonesKept extends ServerError {}
 
 /** Thrown to a connection coming back by itself when Cavvy there was stopped on purpose. */
 export class StoppedThere extends ServerError {}
@@ -671,7 +673,8 @@ export async function stopRemote(e: ServerEntry, signal?: AbortSignal): Promise<
 
 /** This machine's sign-ins there stop working: all of them, or the ones its connection `client` made. */
 export async function revokeOverSsh(e: ServerEntry, machine: string, o: { client?: string; signal?: AbortSignal } = {}): Promise<void> {
-    await ssh(e, remoteSh(timed(REVOKE), [machine, o.client ?? ""]), { timeoutMs: 30_000, signal: o.signal });
+    const r = await ssh(e, remoteSh(timed(REVOKE), [machine, o.client ?? ""]), { timeoutMs: 30_000, signal: o.signal });
+    if (r.code === PHONES_KEPT) throw new PhonesKept("It still lets in the phones paired with this computer.");
 }
 
 /** The server's own account of what's there for agents, and on a Mac how Xcode stands. */

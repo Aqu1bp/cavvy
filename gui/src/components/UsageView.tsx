@@ -108,13 +108,13 @@ function PlanLimitsGroup() {
 
 
 type Metric = "cost" | "tokens";
-const SHORT: Record<UsageSource, string> = { "claude-code": "Claude Code", codex: "Codex", plans: "Other plans", api: "API" };
+export const SHORT: Record<UsageSource, string> = { "claude-code": "Claude Code", codex: "Codex", plans: "Other plans", api: "API" };
 /** Counted by provider, not by account: a key's usage, and a plan CLI's that Cavvy recorded itself. */
-const byProvider = (s: UsageSource) => s === "api" || s === "plans";
-const amount = (r: Pick<UsageTotals, "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "cost">, m: Metric) => (m === "tokens" ? processed(r) : r.cost);
+export const byProvider = (s: UsageSource) => s === "api" || s === "plans";
+export const amount = (r: Pick<UsageTotals, "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "cost">, m: Metric) => (m === "tokens" ? processed(r) : r.cost);
 /** A cost as a figure: "$X+" when part of it had no price, "—" when none did, "~$X" when part is at an estimated price. Never "$0" for unpriced usage. */
-const costFigure = (r: { cost: number; unknown: boolean; estimated?: boolean }) => (r.unknown && !r.cost ? "—" : `${r.estimated ? "~" : ""}${usd(r.cost)}${r.unknown ? "+" : ""}`);
-const figure = (r: Parameters<typeof amount>[0] & { unknown: boolean }, m: Metric) => (m === "tokens" ? tokens(processed(r)) : costFigure(r));
+export const costFigure = (r: { cost: number; unknown: boolean; estimated?: boolean }) => (r.unknown && !r.cost ? "—" : `${r.estimated ? "~" : ""}${usd(r.cost)}${r.unknown ? "+" : ""}`);
+export const figure = (r: Parameters<typeof amount>[0] & { unknown: boolean }, m: Metric) => (m === "tokens" ? tokens(processed(r)) : costFigure(r));
 
 /**
  * Kept separate from loading so the actual dashboard can also be rendered in tests. One total, split the same

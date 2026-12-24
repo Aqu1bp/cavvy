@@ -256,6 +256,34 @@ export async function serverBuild(target: ServerTarget, o: { onStep?: (text: str
 }
 
 /**
+ * The part of the phones' connection that's a program for each kind of machine (src/link/native.ts), for `target`:
+ * `bun install` puts only this machine's own there. Fetched as bun.lock has it (checked against its hash) into `tmp`,
+ * then put beside this machine's.
+ */
+async function phoneLinkFor(root: string, target: ServerTarget, tmp: string, o: { bun: string; signal?: AbortSignal }): Promise<void> {
+    const [os, cpu] = target.split("-") as [string, string];
+    const name = `iroh-${os}-${cpu}${os === "linux" ? "-gnu" : ""}`;
+    const into = join(root, "node_modules", "@number0", name);
+    if (existsSync(join(into, "package.json"))) return;
+    const dir = join(tmp, `link-${target}`);
+    mkdirSync(dir);
+    for (const f of ["package.json", "bun.lock"]) cpSync(join(root, f), join(dir, f));
+    const got = await run([o.bun, "install", "--frozen-lockfile", "--ignore-scripts", "--production", "--os", os, "--cpu", cpu], dir, o.signal);
+    const from = join(dir, "node_modules", "@number0", name);
+    if (!got.ok || !existsSync(join(from, "package.json"))) throw new ServerError(o.signal?.aborted ? "Stopped." : `Couldn't get what connects phones for the server's build:\n${got.out}`);
+    // Whole or not at all, with two builds at once: put there under another name, then renamed.
+    const part = `${into}.${process.pid}`;
+    cpSync(from, part, { recursive: true, dereference: true });
+    try {
+        renameSync(part, into);
+    } catch (e) {
+        rmSync(part, { recursive: true, force: true });
+        if (!existsSync(join(into, "package.json"))) throw e;
+    }
+    rmSync(dir, { recursive: true, force: true });
+}
+
+/**
  * Compiles build `id` from the checkout at `root` for a server of that kind and packs it as `out` (a .tar.gz of the
  * program, and its GUI when there is one), working in `tmp`. One set of steps for every build a server gets: made
  * when it's needed (serverBuild), put in the desktop app when that's packed (desktop-electron/pack.ts), or published
@@ -265,6 +293,7 @@ export async function packServerBuild(root: string, id: string, target: ServerTa
     const stage = join(tmp, `stage-${target}`);
     mkdirSync(stage);
     o.onStep?.(`Building Cavvy for ${targetName(target)}…`);
+    await phoneLinkFor(root, target, tmp, o);
     const built = await run(
         [o.bun, "build", "--compile", "--minify", "--sourcemap=none", ...bytecodeFor(o.bun), `--target=bun-${target}-v${SERVER_BUN}`, "--define", `CAVVY_BUILD_ID=${JSON.stringify(id)}`, ...buildTimeDefine(), "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig", "--outfile", join(stage, "cavvy"), join(root, "src", "index.ts"), join(root, "src", "agent", "stat-worker.ts"), join(root, "src", "ui", "mention-worker.ts")],
         root,

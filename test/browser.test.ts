@@ -428,6 +428,25 @@ describe.skipIf(!chromePath)("the browser tools, with Chrome", () => {
         await session.command({ command: "close_tab", tab: theirs.id });
     });
 
+    test("a phone is told which keyboard what was pressed wants, and none where there's nothing to type in", async () => {
+        const { tab } = await openMain();
+        const press = async (id: string) => {
+            const at = JSON.parse((await run(BrowserEvalTool, { expression: `(() => { const e = document.getElementById("${id}"); e.scrollIntoView(); const r = e.getBoundingClientRect(); return {x: r.x + 5, y: r.y + 5}; })()` })).content);
+            void session.input({ kind: "mouse", type: "down", ...at, button: "left", buttons: 1, clickCount: 1 }, tab);
+            void session.input({ kind: "mouse", type: "up", ...at, button: "left", buttons: 0, clickCount: 1 }, tab);
+            return session.typing(true, tab);
+        };
+        expect(await press("q")).toBe("text");
+        expect(await press("pw")).toBe("password");
+        expect(await press("agree")).toBeUndefined();
+        await run(BrowserEvalTool, { expression: "document.getElementById('q').inputMode = 'decimal'" });
+        expect(await press("q")).toBe("decimal");
+        await run(BrowserEvalTool, { expression: "document.getElementById('q').readOnly = true" });
+        expect(await session.typing(false, tab)).toBeUndefined();
+        expect(await session.typing(false, 999)).toBeUndefined();
+        await nav({ action: "close_tab", tab });
+    });
+
     test("frames of the current tab stream to a watching pane one at a time, at its size, and stop when it leaves", async () => {
         const { tab } = await openMain();
         const frames: { width: number; height: number; data: string; tab: number; frameId: string }[] = [];

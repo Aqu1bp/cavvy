@@ -17,7 +17,7 @@ let wholeOf: (id: string, pos: unknown, key: string) => Promise<Img[]> = async (
 const viewed: { images: { name: string; full: unknown; preview?: string }[]; index: number }[] = [];
 const toasts: string[] = [];
 const UserPrompt = component(source, "UserPrompt", {
-    splitComments, linesLabel, linesPhrase, plural, promptTime, shortPrompt,
+    tagsFor: () => undefined, splitComments, linesLabel, linesPhrase, plural, promptTime, shortPrompt,
     formatSize: (n: number) => `${n} B`,
     findReveal: () => undefined,
     imagesReady: () => imagesReady,

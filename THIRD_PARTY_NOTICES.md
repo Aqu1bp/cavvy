@@ -100,9 +100,79 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## Inter and JetBrains Mono (SIL Open Font License 1.1)
+## SwiftTerm (MIT)
 
-The GUI bundles these fonts through `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`.
+The iPhone app draws terminals with SwiftTerm (https://github.com/migueldeicaza/SwiftTerm).
+
+```
+Copyright (c) 2019-2026 Miguel de Icaza (https://github.com/migueldeicaza)
+Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
+Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com)
+Copyright (c) 2012-2013, Christopher Jeffrey (https://github.com/chjj/)
+Copyright (c) 2016 Ryan L McIntyre (Powerline Extra Symbols flame silhouette, https://github.com/ryanoasis/powerline-extra-symbols)
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## iroh (MIT or Apache License 2.0)
+
+Phones and machines connect with iroh, by number 0
+(https://github.com/n0-computer/iroh): `@number0/iroh` on machines and
+`IrohLib` in the iPhone app. It's used here under the Apache License 2.0, whose
+full text is at the end of this file.
+
+## Shiki (MIT)
+
+The iPhone app's `core.js` bundles Shiki (https://github.com/shikijs/shiki) and
+grammars from it.
+
+```
+MIT License
+
+Copyright (c) 2021 Pine Wu
+Copyright (c) 2023 Anthony Fu <https://github.com/antfu>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Inter, JetBrains Mono, Geist and Geist Mono (SIL Open Font License 1.1)
+
+The GUI bundles these fonts through `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`, and Geist and Geist Mono through
+`@fontsource-variable/geist` and `@fontsource-variable/geist-mono`. The iPhone app has static cuts of the last two in
+`mobile/app/Fonts`.
 
 ```
 Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter) Inter-Italic[opsz,wght].ttf: Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
@@ -205,6 +275,12 @@ Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/
 
 
 (The rest of the JetBrains Mono license is the same SIL Open Font License 1.1 text as above.)
+```
+
+```
+Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font)
+
+(The rest of the license of Geist and Geist Mono is the same SIL Open Font License 1.1 text as above.)
 ```
 
 ## Apache License 2.0

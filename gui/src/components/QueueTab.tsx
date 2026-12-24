@@ -4,6 +4,7 @@ import type { SessionState } from "@shared/protocol";
 import { reportError, rpc, toast } from "../state/app";
 import { clampDrag, dragTarget, joiningRow, moved, movedAnnouncement, queueRow, settleMs, slotOf, stepTarget } from "../lib/queue";
 import { splitComments } from "../lib/review-comments";
+import { tagsFor } from "../lib/tags-slot";
 import { plural } from "../lib/format";
 
 /**
@@ -331,7 +332,7 @@ function QueuedText(p: { text: string; empty: string }) {
     const parts = createMemo(() => splitComments(p.text));
     return (
         <span class="queue-text">
-            {parts().text || (parts().comments.length ? "" : p.empty)}
+            {(parts().text && (tagsFor(parts().text)?.sentText(parts().text, []) ?? parts().text)) || (parts().comments.length ? "" : p.empty)}
             <Show when={parts().comments.length}>
                 <span class="queue-attached"> {parts().text ? "· " : ""}{plural(parts().comments.length, "review comment")}</span>
             </Show>

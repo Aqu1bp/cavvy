@@ -171,6 +171,9 @@ interface Terminal {
     unlisted?: ReturnType<typeof setTimeout>;
 }
 
+/** The wake for sub-agents stopped for a stricter mode. */
+const SUBS_LABEL = "Codex goes on with its sub-agent under the new mode";
+
 /** Something Codex should hear: with the next turn, or (`wake`) in a turn of its own. */
 interface Note {
     text: string;
@@ -515,7 +518,11 @@ export class CodexLiveConnection extends CodexTurn {
                 (r) => r?.goal && this.setGoal(r.goal),
                 () => {},
             );
-        for (const [thread, sub] of this.subs) if (sub.turnId && this.subRoots.get(thread) === ref) void this.sendInterrupt(thread, sub.turnId);
+        for (const [thread, sub] of this.subs) {
+            if (this.subRoots.get(thread) !== ref) continue;
+            this.subsStopped.delete(thread);
+            if (sub.turnId) void this.sendInterrupt(thread, sub.turnId);
+        }
         // What the turn is running is named first (nameCommands): once it's stopped, Codex leaves the command going.
         await this.nameCommands();
         // Refused before the turn is active (Codex answers turn/start first): again once it is (#439).
@@ -562,6 +569,7 @@ export class CodexLiveConnection extends CodexTurn {
         const turnId = this.subs.get(id)?.turnId;
         if (sub && turnId) {
             sub.stopping = true;
+            this.subsStopped.delete(id);
             await this.rpc.request("turn/interrupt", { threadId: id, turnId });
             return;
         }
@@ -782,6 +790,8 @@ export class CodexLiveConnection extends CodexTurn {
     /** A mode change (setMode): Codex's turns under another policy stop, and an idle goal goes on under the mode. */
     liveModeChanged() {
         this.modeChanged(this.host.mode());
+        // After a run the user stopped, what still works in the background is checked all the same.
+        this.stopStaleSubs();
         if (!this.liveRun && this.goalPausedForMode) this.flushNotesSoon();
     }
 
@@ -835,6 +845,8 @@ export class CodexLiveConnection extends CodexTurn {
                 activate = true;
             } else await this.goalKnown();
         }
+        await this.reloadSubs();
+        await this.noteSubs(false);
         // What Codex should hear that no turn of its own told it (finished commands, stops): put back if no turn takes them.
         const taken = this.takeNotes();
         if (taken.text) text = text ? `${taken.text}\n\n${text}` : taken.text;
@@ -1150,6 +1162,8 @@ export class CodexLiveConnection extends CodexTurn {
                 this.subRoots.delete(thread);
                 continue;
             }
+            // Being stopped for the mode: over in a moment, not left working.
+            if (sub.stopping === sub.turnId && !this.aborted) continue;
             if (!sub.turnId || sub.nested || this.bgSubs.has(thread) || this.subRoots.get(thread) !== turn) continue;
             const startedAt = Date.now();
             this.bgSubs.set(thread, { startedAt });
@@ -1393,13 +1407,36 @@ export class CodexLiveConnection extends CodexTurn {
         }
         if (this.liveRun || this.starting || this.hostStarting) return;
         const wakeOn = this.adapter.t?.wakeOnBackgroundCommand !== false;
-        const wake = wakeOn && this.notes.some((n) => n.wake);
-        const goalGoesOn = this.goalPausedForMode;
-        if (!wake && !goalGoesOn) {
+        const wakes = () => wakeOn && this.notes.some((n) => n.wake);
+        if (!wakes() && !this.goalPausedForMode) {
             if (this.notes.length) liveDebug("codex", "notes wait for the next prompt", { thread: this.threadId, notes: this.notes.length, wakeOn });
             return;
         }
+        this.hostStarting = true;
+        await this.reloadSubs().finally(() => (this.hostStarting = false));
+        // A prompt, or a turn of Codex's own, came first: the notes go with that one.
+        if (this.mainTurn || this.liveRun || this.starting || this.closing) return this.flushNotesSoon();
+        // As it is now: the session may have left Codex meanwhile (leaveGoal).
+        const goalGoesOn = this.goalPausedForMode;
+        if (!wakes() && !goalGoesOn) return;
         await this.hostTurn(goalGoesOn);
+    }
+
+    /** Into the turn running now; with none, Codex is woken for it, as for a finished command. */
+    protected override sayStoppedSubs() {
+        // The user's stop of one that hasn't ended yet: nothing to go on with.
+        for (const thread of this.subsStopped.keys()) if (this.bgSubs.get(thread)?.stopping) this.subsStopped.delete(thread);
+        void this.noteSubs(!this.liveRun && !this.mainTurn).then(() => this.flushNotesSoon());
+    }
+
+    private async noteSubs(wake: boolean) {
+        const text = await this.subsNote();
+        if (text) this.notes.push({ text, label: SUBS_LABEL, wake });
+    }
+
+    protected override forgetSub(thread: string) {
+        super.forgetSub(thread);
+        this.subRoots.delete(thread);
     }
 
     /** Start a turn of the host's: the notes (and the goal going on under the mode), adopted by the session as a wake. */
@@ -1410,7 +1447,7 @@ export class CodexLiveConnection extends CodexTurn {
         const mode = this.host.mode();
         const leaves = this.goalLeaves;
         const text = [notes.length ? `<system-reminder>\n${notes.map((n) => n.text).join("\n\n")}\n</system-reminder>` : "", goalGoesOn ? modeSwitched(mode) : ""].filter(Boolean).join("\n\n");
-        const label = notes.length === 1 ? notes[0]!.label : notes.length ? `${notes.length} background commands finished` : "Codex goes on with the goal under the new mode";
+        const label = notes.length === 1 ? notes[0]!.label : notes.some((n) => n.label === SUBS_LABEL) ? SUBS_LABEL : notes.length ? `${notes.length} background commands finished` : "Codex goes on with the goal under the new mode";
         const policy = codexPolicy(mode, t.additionalDirectories, Boolean(t.readOnly), this.hooked("PreToolUse") && !this.nativeHooks);
         const effort = t.effort && (!t.model.effortLevels || t.model.effortLevels.includes(t.effort)) ? t.effort : undefined;
         const model = t.model.id === "default" ? undefined : t.model.id;

@@ -5,6 +5,7 @@
 // Requests:  client -> { id, method, params }      server -> { id, result } | { id, error }
 // Events:    server -> { event }                   (session timelines, sidebar updates, notifications)
 
+import type { SuggestionNote } from "../agent/suggestion-notes";
 import type { DiagnosticReport } from "../lsp/diagnostics";
 import type { BackgroundTaskInfo } from "../backends/live/info";
 
@@ -789,6 +790,64 @@ export interface SuggestionState {
     claimedAt?: number;
     /** Where its turn is (as Turn.pos), so a window can go to its card in turns it hasn't fetched. Missing from older servers. */
     pos?: { seg: number; index: number };
+}
+
+export type { SuggestionNote };
+
+/** A task waiting for the user, as the Suggested page lists it: its card (SuggestionCard) is asked for when it's opened. */
+export interface SuggestionRow {
+    /** The session its agent suggested it in, and its id there. */
+    session: string;
+    id: string;
+    title: string;
+    /** When it was suggested, ms. */
+    at: number;
+    /** The repository's main checkout. */
+    project: string;
+    /** Its session's title, shortened. */
+    from?: string;
+    /** The server its session is on; none: the machine asked. */
+    machine?: string;
+    /** What the agent that sorted the list says of it; none: suggested since. */
+    note?: SuggestionNote;
+}
+
+/** What the Suggested page lists. `silent`: the servers that didn't answer: theirs aren't known, which isn't none. */
+export interface SuggestionList {
+    rows: SuggestionRow[];
+    silent: string[];
+    /** Sessions sorting a project's tasks now. */
+    sorting?: SuggestionSort[];
+}
+
+export interface SuggestionSort {
+    session: string;
+    project: string;
+    /** As SuggestionRow.machine. */
+    machine?: string;
+}
+
+/** A suggested task as the message box's @ offers it. */
+export interface SuggestionMatch {
+    title: string;
+    /** Nothing is left to do: why. */
+    done?: string;
+}
+
+/** One waiting task with what its card starts from, read without opening its session. */
+export interface SuggestionCard {
+    suggestion: SuggestionState;
+    from: SuggestionFrom;
+}
+
+/** The suggesting session, as a card needs it. */
+export interface SuggestionFrom {
+    title: string;
+    cwd: string;
+    model?: string;
+    effort?: EffortLevel;
+    /** Its folder is in a Git repository: a new worktree can be made there. */
+    git: boolean;
 }
 
 /** Where a suggestion went. */
@@ -2402,7 +2461,8 @@ export type SimulatorInputKind = "touch" | "keyboard" | "buttons";
 
 /** What a person did in the Simulator pane. A touch is at a fraction of the screen (0…1 each way); a key by KeyboardEvent.code. */
 export type SimulatorInput =
-    | { kind: "touch"; phase: "down" | "move" | "up"; x: number; y: number }
+    /** `tap`: down and up in one, for a window whose messages may be held up on the way. */
+    | { kind: "touch"; phase: "down" | "move" | "up" | "tap"; x: number; y: number }
     | { kind: "key"; code: string; down: boolean }
     | { kind: "button"; name: "home" | "lock" }
     /** Text as it is (a paste, an input method's result), not keys. */
@@ -2504,6 +2564,8 @@ export interface MachineOverview {
 /** Why something on a server didn't happen, in words for the user: what, ssh's own line, and what to do. */
 export interface ServerProblem {
     message: string;
+    /** It refused this computer's keys, and says it takes a password too (Cavvy signs in with keys only): the command that asks for it once and puts the key there. */
+    password?: string;
     detail?: string;
     fix?: string;
 }
@@ -2600,14 +2662,17 @@ export type ServerEvent =
     /**
      * A picture of the session's simulator screen, for a window watching it (simulator.watch), sent after it acknowledges the last
      * (simulator.ack). `data`: a JPEG, binary on the picture socket and base64 on the RPC connection; `width` and `height`:
-     * the screen's size in device pixels (the picture may be smaller).
+     * the screen's size in device pixels (the picture may be smaller). `video`: `data` is one of a video's (HEVC, each NAL unit after
+     * its length), for one that asked for it; `key` needs none before it, and `sets` are the parameter sets it's decoded with (base64).
      */
-    | { type: "simulator.frame"; sessionId: string; frameId: string; data: Uint8Array | string; width: number; height: number }
+    | { type: "simulator.frame"; sessionId: string; frameId: string; data: Uint8Array | string; width: number; height: number; video?: { key: boolean; sets?: string[] } }
     /**
      * `pos`: where in the shell's output this ends (the window gives it back to
      * terminal.attach). `reset`: the window's screen is to be reset before `data`,
      * which replays all the output kept.
      */
+    /** The phones let in, the pairing code on screen or who's connected changed (phones.state). */
+    | { type: "phones.changed"; state: PhonesState }
     /** An agent added or removed a server (ServerAdd, ServerRemove): how many this machine knows now. */
     | { type: "servers.changed"; count: number }
     | { type: "terminal.data"; id: string; data: string; pos: number; reset?: boolean }
@@ -2640,6 +2705,8 @@ export type ServerEvent =
     | ({ type: "providers.signIn" } & CliSignIn)
     /** A project's scripts changed (in any window); `project` is ProjectScripts.project. */
     | { type: "scripts.changed"; project: string }
+    /** What the list says of suggested tasks changed, or a session began or stopped sorting them. */
+    | { type: "suggestions.changed" }
     /** An agent CLI reported where the user's plan stands. */
     | { type: "limits"; limits: PlanLimits }
     /** A CLI served an alias as this model on this account (the model limits that cover it): ServedModel. */
@@ -2739,6 +2806,31 @@ export interface HelloResult {
     far?: boolean;
 }
 
+/** A phone this machine lets in (src/link). */
+export interface PhoneInfo {
+    /** Its public key. */
+    id: string;
+    name: string;
+    addedAt: number;
+    /** When it last connected. */
+    seenAt?: number;
+    connected: boolean;
+}
+
+/** `code`: the pairing code on screen, as its QR says it. */
+export interface PhonesState {
+    phones: PhoneInfo[];
+    code?: { url: string; expiresAt: number };
+}
+
+/** Where a machine is found by a phone, and what it's called: `id` its public key, `platform` its icon. */
+export interface MachineCardInfo {
+    id: string;
+    relay?: string;
+    name: string;
+    platform: string;
+}
+
 /** How late the server ran what was due, in ms, since `since` (ms since the epoch): over that many ticks, and the worst. */
 export interface LoopLag {
     since: number;
@@ -2809,6 +2901,17 @@ export interface Methods {
     "peers.send": { params: { id: string; message: string; from: { id: string; title: string; mode: string } }; result: unknown };
     /** A new session on this server in `cwd`, started by a session on another machine (`from`), with `prompt` as its first message. */
     "peers.start": { params: { cwd: string; prompt: string; title?: string; model?: string; effort?: string; from: { id: string; title: string; mode: string } }; result: unknown };
+    /** The phones this machine lets in. */
+    "phones.state": { params: Record<string, never>; result: PhonesState };
+    /** A new pairing code, good once, for two minutes; and off the screen again. */
+    "phones.showCode": { params: Record<string, never>; result: PhonesState };
+    "phones.hideCode": { params: Record<string, never>; result: null };
+    /** No longer let in, here and on the user's servers: what it has open is cut now. */
+    "phones.remove": { params: { id: string }; result: null };
+    /** On a server, from the user's own computer: lets in a phone paired there. */
+    "phones.allow": { params: { id: string; name: string; pairedAt?: number }; result: MachineCardInfo };
+    /** On a server, from the user's own computer: the phones only it had let in go (the server is being removed there). */
+    "phones.leave": { params: Record<string, never>; result: null };
     "servers.list": { params: Record<string, never>; result: { servers: ServerSummary[] } };
     /**
      * Each server's sessions, kept up to date from then on (servers.overview events) for the window that asks, which
@@ -2861,12 +2964,13 @@ export interface Methods {
     "browser.state": { params: { id: string }; result: BrowserState };
     /**
      * The window shows the session's current tab, in a pane of this size (CSS pixels; `scale`: device pixels per CSS pixel):
-     * the page takes that size, and frames come as browser.frame until browser.unwatch. Another call with a new size resizes.
+     * the page takes that size, and frames come as browser.frame until browser.unwatch. Another call with a new size resizes. `adapt`: they're as heavy as its
+     * connection takes, and may be WebP (src/browser/pace.ts); it says in its browser.ack how long a word there and back takes, in ms.
      */
-    "browser.watch": { params: { id: string; width: number; height: number; scale: number }; result: BrowserState };
+    "browser.watch": { params: { id: string; width: number; height: number; scale: number; adapt?: boolean }; result: BrowserState };
     "browser.unwatch": { params: { id: string }; result: null };
     /** The window has received this frame; decoding independently retains only the latest waiting picture. */
-    "browser.ack": { params: { id: string; frameId: string }; result: null };
+    "browser.ack": { params: { id: string; frameId: string; trip?: number }; result: null };
     /** What the person did in the pane; the agent is told of it (a pointer only moving isn't). */
     "browser.input": { params: { id: string; tab?: number; input: BrowserInput }; result: null };
     /** The address bar and the tab strip: the person opening or leaving a page drives the tab. */
@@ -2878,6 +2982,11 @@ export interface Methods {
      * `list` is that list's id: a pick made in a list that's been replaced since picks nothing.
      */
     "browser.choose": { params: { id: string; index?: number; tab?: number; list?: number }; result: null };
+    /**
+     * What the page has the focus on to type in, once the last input has reached it: a phone opens its keyboard for it. `kind`
+     * is an input's type or inputmode, absent when there's nothing to type in. `reveal` scrolls it into view.
+     */
+    "browser.typing": { params: { id: string; tab?: number; reveal?: boolean }; result: { kind?: string } };
     /** The pane's find bar, in a page of the headless browser: `query` ("" clears what it marked); `step` 0 searches anew, 1 and -1 go to the next and previous match. `active` counts from 1 (0: none). */
     "browser.find": { params: { id: string; query: string; step?: number; tab?: number }; result: { matches: number; active: number } };
     /**
@@ -2890,9 +2999,10 @@ export interface Methods {
     "simulator.state": { params: { id: string }; result: SimulatorState };
     /**
      * The window shows the session's simulator: its pictures come as simulator.frame until simulator.unwatch. `side`: the longest
-     * side the pane draws the screen at, in device pixels, so pictures aren't larger than shown (called again when it changes).
+     * side the pane draws the screen at, in device pixels, so pictures aren't larger than shown (called again when it changes). `video`: from a window across a
+     * network, which can show video: it gets that where the Mac can make it. Called again, it starts afresh.
      */
-    "simulator.watch": { params: { id: string; side?: number }; result: SimulatorState };
+    "simulator.watch": { params: { id: string; side?: number; video?: boolean }; result: SimulatorState };
     "simulator.unwatch": { params: { id: string }; result: null };
     /** The window has received this picture. */
     "simulator.ack": { params: { id: string; frameId: string }; result: null };
@@ -2957,7 +3067,7 @@ export interface Methods {
      */
     "sessions.lists": { params: { limit?: number }; result: { sessions: SessionSummary[]; archived: SessionSummary[]; seq: number } };
     /** Prompts and replies in every session containing `query` (literal, any case, 2–200 characters). `archived` limits it to archived (true) or other (false) sessions. */
-    "sessions.search": { params: { query: string; limit?: number; archived?: boolean; /** The rest of the search just asked: with what its servers found (SessionSearchResult.pending). */ rest?: boolean; /** From a window on a server (its name), of the user's own computer: its sessions and the other servers', that server searching its own. */ others?: string }; result: SessionSearchResult };
+    "sessions.search": { params: { query: string; limit?: number; archived?: boolean; /** The rest of the search just asked: with what its servers found (SessionSearchResult.pending). */ rest?: boolean; /** From a window on a server (its name), of the user's own computer: its sessions and the other servers', that server searching its own. */ others?: string; /** This computer's sessions only, not its servers' (a phone asks each of them itself). */ alone?: boolean }; result: SessionSearchResult };
     /** Search is about to be used (its box opened): what it reads is read meanwhile. Answered at once. */
     "sessions.searchWarm": { params: Record<string, never>; result: null };
     /**
@@ -3111,6 +3221,14 @@ export interface Methods {
     "session.planInfo": { params: { id: string; toolId?: string }; result: PlanInfo };
     /** A managed worktree on a new branch, and a new session there working on the plan; the plan card is answered so the planning session stops. */
     "session.implementPlan": { params: ImplementPlanParams; result: ImplementPlanResult };
+    /** Tasks waiting for the user on this machine; `servers`: and on the servers it's connected to. */
+    "suggestions.list": { params: { servers?: boolean }; result: SuggestionList };
+    /** Those waiting in `cwd`'s project whose title has every word of `query`, most important first. */
+    "suggestions.find": { params: { cwd: string; query: string }; result: SuggestionMatch[] };
+    /** Starts a session in `project` (or gives the one at it already) whose agent checks the tasks waiting there and notes each in plain words. */
+    "suggestions.sort": { params: { project: string; model: string; effort?: string }; result: { sessionId: string } };
+    /** One of them, to show its card outside its session. */
+    "session.suggestionCard": { params: { id: string; suggestionId: string }; result: SuggestionCard };
     /** A suggested task's card: claim it to start it, record how the start went, dismiss or restore it (SuggestionAction). */
     "session.suggestion": { params: { id: string; suggestionId: string } & SuggestionAction; result: SuggestionState };
     /**
@@ -3300,7 +3418,7 @@ export interface Methods {
     "limits.refresh": { params: { plans?: { provider: string; accountId?: string }[]; force?: boolean }; result: null };
     /** Tokens and cost per provider and model, from the session transcripts. */
     /** `brief`: without `buckets`, for another machine adding this one's to its own. */
-    "usage.summary": { params: { days: UsageDays; brief?: boolean; /** This computer's own at once if its servers are slow (UsageSummary.waiting), for a window that then asks for the rest. */ first?: boolean; /** The rest of the summary just asked for: with the servers it was waiting for. */ rest?: boolean }; result: UsageSummary };
+    "usage.summary": { params: { days: UsageDays; brief?: boolean; /** This computer's own at once if its servers are slow (UsageSummary.waiting), for a window that then asks for the rest. */ first?: boolean; /** This machine's own, without its servers': a phone asks each itself. */ alone?: boolean; /** The rest of the summary just asked for: with the servers it was waiting for. */ rest?: boolean }; result: UsageSummary };
     /** Whether the desktop app is behind origin/main, as of the last check. */
     "app.update.get": { params: Record<string, never>; result: AppUpdateInfo };
     /** Fetch origin/main now and compare it with the installed build. `maxAgeMs`: unless the last check is newer than that. */

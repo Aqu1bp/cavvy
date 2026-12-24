@@ -16,11 +16,11 @@ import { EnvDialog, InstanceDialog } from "./CliEnv";
 import { removedToast } from "../lib/reset-toast";
 
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
-const nameError = (name: string) => /^[a-zA-Z0-9][a-zA-Z0-9 _.-]{0,63}$/.test(name) && name === name.trim() && !name.includes("..") ? undefined : "Use 1–64 plain characters, starting with a letter or number, without '..'.";
+export const nameError = (name: string) => /^[a-zA-Z0-9][a-zA-Z0-9 _.-]{0,63}$/.test(name) && name === name.trim() && !name.includes("..") ? undefined : "Use 1–64 plain characters, starting with a letter or number, without '..'.";
 /** The CLIs report plans in lower case ("max", "plus"). */
-const planLabel = (plan?: string) => plan ? plan.charAt(0).toUpperCase() + plan.slice(1) : undefined;
+export const planLabel = (plan?: string) => plan ? plan.charAt(0).toUpperCase() + plan.slice(1) : undefined;
 /** What's wrong with an account, if anything: signed in says nothing. */
-const accountStatus = (a: AccountInfo) => a.invalid ? "Unavailable" : a.signedIn === false ? "Not signed in" : a.signedIn === undefined ? "Status not checked" : undefined;
+export const accountStatus = (a: AccountInfo) => a.invalid ? "Unavailable" : a.signedIn === false ? "Not signed in" : a.signedIn === undefined ? "Status not checked" : undefined;
 
 /**
  * A CLI provider (Claude Code, Codex) in Settings → Providers: one row with
