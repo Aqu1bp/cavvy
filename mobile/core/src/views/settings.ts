@@ -191,7 +191,7 @@ page<{ key: string }>("conversation", ({ key }) => {
                 },
                 {
                     rows: [
-                        on("compact", "Compact automatically", "autoCompact", v.autoCompact !== false, { detail: "When the context fills up" }),
+                        on("compact", "Compact automatically", "autoCompact", v.autoCompact !== false, { detail: "When an API model's context fills up" }),
                         { k: "pick", id: "idle", label: "Compact while idle", off: v.autoCompact === false, value: v.autoCompact === false || v.idleCompaction === false ? "off" : v.idleCompaction === "always" ? "always" : "hour", options: [{ id: "hour", label: "After an hour away" }, { id: "always", label: "After five minutes too" }, { id: "off", label: "Off" }], do: ["talk.set", { name: "idleCompaction" }] },
                     ],
                 },

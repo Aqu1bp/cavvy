@@ -1369,6 +1369,36 @@ describe("fork, rewind and compaction across a wake", () => {
         expect(events.some((e) => e.type === "compact_end")).toBe(true);
     });
 
+    test("a compaction of its own that fails shows while it lasts, then the turn goes on", async () => {
+        process.env.FAKE_SCENARIO = "compact-midway";
+        process.env.FAKE_COMPACT_FAILS = "1";
+        process.env.FAKE_COMPACT_MS = "50";
+        try {
+            const { run, events } = await makeAgent();
+            expect(await run("map auth")).toBe("done");
+            expect(events.flatMap((e) => (e.type === "activity" ? [e.text] : []))).toEqual(["Compacting conversation", "Thinking"]);
+            expect(events.some((e) => e.type === "notice" && e.data?.compacted)).toBe(false);
+        } finally {
+            delete process.env.FAKE_COMPACT_FAILS;
+            delete process.env.FAKE_COMPACT_MS;
+        }
+    });
+
+    test("where it compacts is asked once, and again after an /autocompact", async () => {
+        process.env.FAKE_CONTEXT_USAGE = JSON.stringify({ rawMaxTokens: 200_000, autocompactSource: "settings", autoCompactThreshold: 167_000, isAutoCompactEnabled: true });
+        try {
+            const { run, events } = await makeAgent();
+            const asked = async (prompt: string) => {
+                await run(prompt);
+                await Bun.sleep(100);
+                return events.filter((e) => e.type === "compacts_at").length;
+            };
+            expect([await asked("hi"), await asked("hi again"), await asked("/autocompact auto"), await asked("bye")]).toEqual([1, 1, 2, 2]);
+        } finally {
+            delete process.env.FAKE_CONTEXT_USAGE;
+        }
+    });
+
     test("a fork while the original's background work runs gets a session of its own; the original's work goes on", async () => {
         process.env.FAKE_SCENARIO = "two-shells";
         process.env.FAKE_SHELL_MS = "60000";

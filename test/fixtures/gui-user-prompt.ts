@@ -4,6 +4,7 @@ import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
 import { plural, promptTime, shortPrompt } from "../../gui/src/lib/format";
 import { linesLabel, linesPhrase, splitComments } from "../../gui/src/lib/review-comments";
+import { commandLead } from "../../gui/src/lib/commands";
 import { tip } from "../../gui/src/lib/tip";
 
 // The real UserPrompt (compiled from TurnView.tsx); icons, Copy and the image fetch are stand-ins.
@@ -17,7 +18,7 @@ let wholeOf: (id: string, pos: unknown, key: string) => Promise<Img[]> = async (
 const viewed: { images: { name: string; full: unknown; preview?: string }[]; index: number }[] = [];
 const toasts: string[] = [];
 const UserPrompt = component(source, "UserPrompt", {
-    tagsFor: () => undefined, splitComments, linesLabel, linesPhrase, plural, promptTime, shortPrompt,
+    tagsFor: () => undefined, commandLead, splitComments, linesLabel, linesPhrase, plural, promptTime, shortPrompt,
     formatSize: (n: number) => `${n} B`,
     findReveal: () => undefined,
     imagesReady: () => imagesReady,
@@ -167,8 +168,14 @@ test("each kind keeps its look: a shell line, a command, a long prompt clamped w
     expect(all(shell.row).some((n) => n.tag === "icon:terminal")).toBe(true);
     shell.dispose();
 
-    const command = mount({ prompt: { text: "/review", command: true, index: 1 } });
-    expect(classOf(kids(command.row)[0]!)).toEqual(expect.arrayContaining(["bubble", "bubble-command", "short"]));
+    // A command's name in the composer's color, what it was given as words; one sent as words is all words.
+    const command = mount({ prompt: { text: "/autocompact 300k", command: true, index: 1 } });
+    expect(text(find(command.row, "hl-cmd")!)).toBe("/autocompact");
+    expect(text(find(command.row, "user-text")!)).toBe("/autocompact 300k");
+    const literal = mount({ prompt: { text: "/autocompact 300k", index: 1 } });
+    expect(find(literal.row, "hl-cmd")).toBeUndefined();
+    expect(text(find(literal.row, "user-text")!)).toBe("/autocompact 300k");
+    literal.dispose();
     command.dispose();
 
     const long = mount({ prompt: { text: Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n"), index: 1 } });

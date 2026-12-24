@@ -564,6 +564,14 @@ describe("Claude Code backend", () => {
         expect(permissionReplies()[0].message).toContain("It went to a new worktree.");
     });
 
+    test("a compaction Claude Code starts itself shows while it lasts, then the turn goes on", async () => {
+        process.env.FAKE_SCENARIO = "compact-midway";
+        const a = await makeAgent({ provider: "claude-code", ask: () => ({ allow: true }) });
+        await a.run("map auth");
+        expect(a.events.flatMap((e) => (e.type === "activity" ? [e.text] : []))).toEqual(["Compacting conversation", "Thinking"]);
+        expect(a.events.some((e) => e.type === "notice" && e.data?.compacted)).toBe(true);
+    });
+
     test("/compact runs Claude Code's own compaction on the session", async () => {
         const { run, agent, events } = await makeAgent({ provider: "claude-code", ask: () => ({ allow: true }) });
         expect(await agent.compact({ auto: false, signal: new AbortController().signal })).toBe(false);

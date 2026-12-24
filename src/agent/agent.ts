@@ -133,7 +133,7 @@ import { deniedWithin } from "../permissions/rules";
 import { canonical, expandPath, isInside } from "../util/files";
 import type { AnsweredQuestion, NoticeData, OthersIn, PlanLimits, StoppedTask } from "../server/protocol";
 import type { NativeGoal } from "./goal";
-import { cavvyCompactAt, outputReserve } from "../backends/compact-at";
+import { cavvyCompactAt, noteCompactAt, outputReserve } from "../backends/compact-at";
 import { endLeftRunning, leftNotice } from "../util/session-processes";
 
 // ---------------------------------------------------------------------------
@@ -157,6 +157,8 @@ export type AgentEvent =
     /** The response a retry kept comes again from its start: what streamed of it goes. */
     | { type: "starts_over" }
     | { type: "usage"; usage: Usage; cost: CostEstimate; contextTokens: number; /** Already accounted for by the backend; only updates a sub-agent's display. */ displayOnly?: boolean }
+    /** An agent CLI said where it compacts by itself (compact-at.ts keeps it). */
+    | { type: "compacts_at" }
     /** `idle`: compacting a conversation left idle, before its prompt cache expires. */
     | { type: "compact_start"; auto: boolean; idle?: boolean }
     /** `kept`: the message waiting for an answer went on after the summary, the same message (it moved, it wasn't sent again). */
@@ -286,6 +288,8 @@ export interface RunOptions {
     signal: AbortSignal;
     display?: string;
     kind?: "prompt" | "command" | "wake";
+    /** The prompt is a /command the agent CLI runs itself. */
+    cliCommand?: boolean;
     /** A wake turn the backend's CLI started by itself (AgentHost.wake): nothing is sent; the turn takes its events until it ends. */
     adopt?: BackendWake;
     /** Its UserPromptSubmit hooks went already, when it was queued to steer, with what they added: they don't run again. */
@@ -940,7 +944,7 @@ export class Agent {
         if (late) parts.push(late);
         // A CLI's own turn that this model can't take over: nothing answers its row, which isn't a turn cut off (`ended`).
         const unadopted = opts.adopt && !(isAgentBackend(this.client) && this.client.adoptsTurns && opts.adopt.provider === this.model.provider) ? opts.adopt : undefined;
-        const prompt = this.session.push({ role: "user", content: parts, meta: { kind: opts.kind ?? "prompt", display: opts.display, checkpoint, ...(opts.from ? { from: opts.from } : {}), ...(opts.kind === "wake" && opts.adopt ? { background: true as const } : {}), ...(unadopted ? { ended: true as const } : {}) } });
+        const prompt = this.session.push({ role: "user", content: parts, meta: { kind: opts.kind ?? "prompt", display: opts.display, checkpoint, ...(opts.cliCommand ? { cliCommand: true as const } : {}), ...(opts.from ? { from: opts.from } : {}), ...(opts.kind === "wake" && opts.adopt ? { background: true as const } : {}), ...(unadopted ? { ended: true as const } : {}) } });
         this.session.reportsStored();
         this.prompted = true;
         if (unadopted) return this.cannotAdopt(unadopted);
@@ -2771,6 +2775,10 @@ export class Agent {
             },
             usage: (u, o) => this.recordBackendUsage(u, o),
             context: (tokens, window) => this.recordBackendContext(tokens, window),
+            compactsAt: (r) => {
+                noteCompactAt(r);
+                this.emit({ type: "compacts_at" });
+            },
             // An adopted turn's move of its place carries what it wasn't sent, in the same line (adoptedUnsent).
             sessionId: (id, canFork) => {
                 thread = id;
@@ -3762,7 +3770,7 @@ export class Agent {
             const reads = tool.category === "read" || tool.category === "network" || (tool.name === "Bash" && isReadOnlyCommand(String(input.command ?? "")));
             if (!reads) return { allow: false, message: readOnlyRefusal(tool.name, String(input.command ?? "")), stop: false };
         }
-        const d = this.o.checker.check(tool, input, mode, cwd);
+        const d = this.o.checker.check(tool, input, mode, cwd, { cli: true });
         if (d.behavior === "deny") return { allow: false, message: d.reason ?? "Denied by a permission rule.", stop: false };
         return { allow: true, updatedInput: input };
     }
@@ -3811,12 +3819,12 @@ export class Agent {
         // Approved without asking: by an allow rule, an action the user allowed for the session, or an edit Cavvy's mode
         // approves (accept edits: inside the workspace), unless the CLI's own mode decided it needs the user.
         const approves = (d: Decision) => d.behavior === "allow" && (Boolean(d.rule) || d.remembered === true || (tool.category === "edit" && !ownMode));
-        const memory = { memoryDir: this.o.memoryDir };
-        let decision = this.o.checker.check(tool, input, mode, cwd, memory);
+        const asCli = { memoryDir: this.o.memoryDir, cli: true };
+        let decision = this.o.checker.check(tool, input, mode, cwd, asCli);
         let ruled = approves(decision);
         for (const p of req.otherPaths ?? []) {
             if (decision.behavior === "deny") break;
-            const d = this.o.checker.check(tool, { ...input, file_path: p }, mode, cwd, memory);
+            const d = this.o.checker.check(tool, { ...input, file_path: p }, mode, cwd, asCli);
             if (d.behavior === "deny") decision = d;
             else if (!approves(d)) ruled = false;
         }
