@@ -58,6 +58,8 @@ test("a key of several lines, and one that repeats into the next piece", () => {
 test("values only a server's settings name, short ones and ones that overlap a known key too", () => {
     const text = `${KEY}-old:private-tail 11 end${" ".repeat(50)}`;
     for (let max = 50; max < text.length; max++) expect(redactEnd(text, max, [["-old:private-tail", "env A"], ["11", "env PIN"]])).not.toMatch(/priv|tail|11/);
+    const loop = `${"abcdefgh".repeat(3)}${" ".repeat(50)}`;
+    for (let max = 50; max < 75; max++) expect(redactEnd(loop, max, [["abcdefghabcdefgh", "env B"]])).not.toMatch(/[a-h]{3}/);
     expect(redactEnd("PIN 11", 100, [["11", "env PIN"]])).toBe("PIN [REDACTED env PIN]");
 });
 
