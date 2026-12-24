@@ -1135,6 +1135,27 @@ describe("what a page may load", () => {
         expect(page.download).toEqual({ id: 1, name: "g.bin" });
     });
 
+    test("a hung page ended for another is told of as no crash", async () => {
+        const { session, fake, page } = await paused();
+        const tab = () => session.state().tabs[0]!;
+        const crash = () => fake.emit("Inspector.targetCrashed", {}, page.sessionId);
+        await fake.hold("Runtime.evaluate");
+        await fake.hold("Page.navigate");
+        const going = session.command({ command: "goto", url: "http://localhost:3000/slow" });
+        await until(async () => (await fake.sent("Page.crash")).length === 1, "the hung page to be ended", 5000);
+        // told of twice, as the desktop app does
+        await crash();
+        await crash();
+        await until(async () => (await fake.sent("Page.navigate")).some((c) => c.params.url.endsWith("/slow")), "the navigation");
+        await fake.emit("Page.frameStartedLoading", { frameId: "T1" }, page.sessionId);
+        await until(() => tab().loading, "it to load");
+        expect(tab().crashed).toBe(false);
+        await fake.release("Page.navigate");
+        await fake.release("Runtime.evaluate");
+        await going;
+        expect(tab()).toMatchObject({ url: "http://localhost:3000/slow", crashed: false });
+    }, 20_000);
+
     test("why a page didn't load, in the person's words", () => {
         const said = (error?: string, url = "https://shop.example:8443/a?b") => loadFailure(url, error);
         expect(said("net::ERR_CONNECTION_REFUSED")).toBe("Nothing is running at shop.example:8443");

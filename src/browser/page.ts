@@ -251,8 +251,6 @@ const SHARED_ASK_MS = 1000;
 const SHARED_GO_MS = 50;
 /** A page that hasn't answered for this long as it's about to be left is hung (endIfHung). */
 const HUNG_MS = 2000;
-/** How long a page sharing its process with a hung one has to answer (endIfHung). */
-const KIN_MS = 500;
 /** A person's address waits for as long as the site takes: they can go elsewhere meanwhile. */
 const PERSON_LOAD_MS = 10 * 60_000;
 /** How long the error page of a load that failed has to show. */
@@ -276,8 +274,8 @@ export class Page {
     /** The last download of the person's refused in this tab, counted. */
     download?: { id: number; name: string };
     /** Its page is being ended for the next one (endIfHung), then has been, until that one comes: no crash to tell of. */
-    private ending?: "asked" | "ended";
-    /** It, the page that opened it and the ones it opened (openedBy), which may run in one process: ending one ends them all. */
+    private ending?: "asked" | "ended" | "loading";
+    /** It, the page that opened it and the ones it opened (openedBy), while they're open. */
     private kin = new Set<Page>([this]);
     dialog?: PendingDialog;
     choice?: PendingChoice;
@@ -497,6 +495,7 @@ export class Page {
         this.on("Page.frameStoppedLoading", (p) => {
             if (!mainFrame(p)) return;
             this.loading = false;
+            if (this.ending === "loading") this.leftAsCrashed();
             this.changed();
             void this.refreshHistory();
             // The browser's report of the title can come late or not at all: the pane's tab strip reads it from the page.
@@ -567,7 +566,7 @@ export class Page {
         this.on("Inspector.targetCrashed", () => {
             this.setChoice(undefined);
             this.choiceWorld = undefined;
-            if (this.ending) this.ending = "ended";
+            if (this.ending) this.ending = this.ending === "loading" ? "loading" : "ended";
             else this.crashed = true;
             this.loading = false;
             this.changed();
@@ -964,11 +963,18 @@ export class Page {
      * a load under way is stopped first.
      */
     private async endIfHung(signal: AbortSignal | undefined) {
+        if (signal) this.stillAgent(signal);
+        // One holding a dialog answers nothing either, and isn't hung. The page that opened it, or one it opened, would
+        // end with it (they share a process), and what was typed there: then it's left as it is.
+        if (this.crashed || this.dialog || this.kin.size > 1) return;
+        let answered = false;
+        const answer = () => {
+            answered = true;
+            this.wake();
+        };
         if (this.loading) this.send("Page.stopLoading").catch(() => undefined);
-        if (await this.answers(HUNG_MS, signal)) return;
-        // Another tab in its process would go with it, and what was typed there: such a tab is held by the loop too.
-        const kin = await Promise.all([...this.kin].filter((p) => p !== this && !p.closed).map((p) => p.answers(KIN_MS, signal)));
-        if (kin.includes(false)) return;
+        this.send("Runtime.evaluate", { expression: "0" }).then(answer, answer);
+        if (await this.waitUntil(() => answered || this.dialog !== undefined, HUNG_MS, signal)) return;
         this.ending = "asked";
         // Not waited for: the page is gone before it could answer.
         this.send("Page.crash").catch(() => undefined);
@@ -981,26 +987,19 @@ export class Page {
         }
     }
 
-    /** Whether the page takes anything in within `ms`. One that crashed or holds a dialog doesn't, but isn't hung. */
-    private answers(ms: number, signal?: AbortSignal): Promise<boolean> {
-        let answered = false;
-        const answer = () => {
-            answered = true;
-            this.wake();
-        };
-        if (!this.crashed && !this.dialog) this.send("Runtime.evaluate", { expression: "0" }).then(answer, answer);
-        return this.waitUntil(() => answered || this.crashed || this.dialog !== undefined, ms, signal);
-    }
-
     /** Opened by `opener`, a tab of the same browser. */
     openedBy(opener: Page) {
         this.kin = opener.kin;
         this.kin.add(this);
     }
 
-    /** Nothing came in place of a page ended for it (endIfHung): it's a crashed one after all. */
+    /** Nothing came in place of a page ended for it (endIfHung), nor is still to: it's a crashed one after all. */
     private leftAsCrashed() {
-        if (this.ending === "ended") {
+        if (this.ending && this.loading) {
+            this.ending = "loading";
+            return;
+        }
+        if (this.ending === "ended" || this.ending === "loading") {
             this.crashed = true;
             this.changed();
         }
@@ -1032,7 +1031,7 @@ export class Page {
         const over = new AbortController();
         const left = { errorText: "net::ERR_ABORTED" };
         try {
-            return await Promise.race([this.send<{ errorText?: string }>("Page.navigate", { url }, PERSON_LOAD_MS), this.waitUntil(() => false, PERSON_LOAD_MS, over.signal).then(() => left, () => left)]);
+            return await Promise.race([this.send<{ errorText?: string }>("Page.navigate", { url }, 2 * PERSON_LOAD_MS), this.waitUntil(() => false, PERSON_LOAD_MS, over.signal).then(() => left, () => left)]);
         } finally {
             over.abort();
         }

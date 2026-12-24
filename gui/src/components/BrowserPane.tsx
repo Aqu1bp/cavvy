@@ -120,6 +120,8 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
     const state = () => browserState(id());
     const tab = () => currentTab(state());
     const status = () => paneStatus(state());
+    /** The way to where the browser is, is gone for now: the desktop app's page is out of sight meanwhile, a streamed one keeps its last picture. */
+    const away = () => (native() ? connOn(its) !== "open" : !connected());
     /** Said where the page would be, when there's none to show. */
     const missing = createMemo(() => noPage(tab()));
     /** The agent drove the tab last and its turn is still going: what's said beside the tabs. */
@@ -144,15 +146,17 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
     const [going, setGoing] = createSignal<{ tab?: number; url: string; from?: string }[]>([]);
     const shownAddress = () => {
         const at = tab();
-        // With no tab open yet, the one that opens for it.
-        const to = going().find((g) => (g.tab === undefined ? !at || at.url === "" || at.url === "about:blank" : g.tab === at?.id && g.from === at.url));
-        return to?.url ?? addressOf(at?.url ?? "");
+        const url = addressOf(at?.url ?? "");
+        // Typed with no tab open yet: the one that opened for it is the only one.
+        const to = going().find((g) => at && g.tab === at.id && g.from === at.url) ?? (!url && (state()?.tabs.length ?? 0) < 2 ? going().find((g) => g.tab === undefined) : undefined);
+        return to?.url ?? url;
     };
-    // Counted over the tabs: a download is told of whichever tab shows by the time it's refused.
-    const refused = createMemo(() => state()?.tabs.reduce((n, t) => n + (t.download?.id ?? 0), 0));
-    createEffect(on(refused, (now, was) => {
-        if (now !== undefined && was !== undefined && now > was) toast("Downloads are blocked in this browser", "info");
-    }));
+    // In any tab: another may show by the time one is refused.
+    createEffect<Map<number, number> | undefined>((was) => {
+        const now = state() && new Map(state()!.tabs.map((t) => [t.id, t.download?.id ?? 0]));
+        if (was && now && [...now].some(([id, n]) => n > (was.get(id) ?? 0))) toast("Downloads are blocked in this browser", "info");
+        return now;
+    }, undefined);
     const [movingToMac, setMovingToMac] = createSignal(false);
     const [hasPicture, setHasPicture] = createSignal(false);
     const [dialogText, setDialogText] = createSignal("");
@@ -665,8 +669,8 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
                         }}
                     />
                 </Show>
-                <Show when={!native() && tab() && !missing() && (!connected() || !hasPicture())}>
-                    <div class="br-status" role="status">{connected() ? "Loading page…" : "Reconnecting browser…"}</div>
+                <Show when={tab() && !missing() && (away() || (!native() && !hasPicture()))}>
+                    <div class="br-status" role="status">{away() ? "Reconnecting browser…" : "Loading page…"}</div>
                 </Show>
                 <Show when={!tab()}>
                     <div class="blank">

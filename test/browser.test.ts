@@ -476,7 +476,7 @@ describe.skipIf(!chromePath)("the browser tools, with Chrome", () => {
         await nav({ action: "close_tab", tab });
     }, 20_000);
 
-    test("a busy page isn't ended for going back to nowhere, nor when the page that opened it would go too", async () => {
+    test("a busy page isn't ended for going back to nowhere, nor while the page that opened it is open", async () => {
         const { tab } = await openMain();
         const opener = await session.page(tab);
         const busy = (page: typeof opener) => page.send("Runtime.evaluate", { expression: "window.typed = 'mine'; setTimeout(() => { const end = Date.now() + 3000; while (Date.now() < end); })" });
