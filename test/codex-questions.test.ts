@@ -8,6 +8,7 @@ import { mode, switchKit, until, type SwitchApp } from "./helpers/switch-app";
 const kit = await switchKit(isolate());
 const { askedText } = await import("../src/agent/asked");
 const { uiLogFile } = await import("../src/server/history");
+const { listSessions } = await import("../src/agent/session");
 /** What the session has of what Codex asked (src/agent/asked.ts), and its question answered with Blue. */
 const asked = (h: SwitchApp) => h.rt.session.messages.flatMap((m) => askedText(m) ?? []);
 const BLUE = "Codex asked the user: Which color?\nOptions: Red; Blue\nThe user answered: Blue";
@@ -50,6 +51,23 @@ for (const live of [true, false]) {
             await h.send("go on");
             expect(h.prompts("claude-code").at(-1)).toContain(BLUE);
         }, { env: { FAKE_PHASES: "1", FAKE_CODEX_SCENARIO: "async-question", FAKE_STEER_WAKES: "1" } });
+    }, 20000);
+}
+
+for (const live of [true, false]) {
+    test(`Codex (${mode(live)}): a turn that says nothing after the answer has ended, not stopped`, async () => {
+        await kit.withApp("codex", live, async (h) => {
+            await h.rt.send("Choose a color");
+            await until(() => h.rt.asks.length > 0);
+            h.rt.respond(h.rt.asks[0]!.id, { kind: "question", answers: ["Blue"] });
+            await until(() => h.ended(0));
+            const { id, session } = h.rt;
+            expect(asked(h)).toEqual([BLUE]);
+            await h.reopen();
+            expect(listSessions(session.meta.cwd).filter((s) => s.id === id).map((s) => s.stopped)).toEqual([undefined]);
+            expect(h.turns()[0]!.status).toBe("done");
+            expect(JSON.stringify(h.turns())).not.toContain("Codex used");
+        }, { env: { FAKE_PHASES: "1", FAKE_CODEX_SCENARIO: "async-question", FAKE_CODEX_SILENT: "1", FAKE_SLOW_MS: "800" } });
     }, 20000);
 }
 

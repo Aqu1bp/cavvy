@@ -388,6 +388,8 @@ export function modeNote(mode: PermissionMode, readOnly: boolean): string | unde
 
 /** What Codex's own app sends once the user approves a plan. */
 const IMPLEMENT_PLAN = "Implement the plan.";
+/** Its question tools among the turn's actions, as Claude Code's is: a turn that only asks, and says nothing after the answer, still has a reply. */
+const ASKED = "AskUserQuestion";
 
 /** A hook rewrote a call Codex asked about: Codex can only run what it asked, so the call is refused. */
 const CANT_REWRITE = "A hook rewrote this call, and Codex can only run the call as it asked, so neither the rewrite nor the original ran.";
@@ -2054,6 +2056,7 @@ export class CodexTurn {
             if (!signal.aborted) sink.emit({ type: "notice", level: "warn", message: "Couldn’t send your answer." });
         }).finally(() => this.questions.delete(work));
         this.questions.set(work, pending);
+        this.output().actions.push(ASKED);
         return true;
     }
 
@@ -2466,6 +2469,7 @@ export class CodexTurn {
             }
             case "item/tool/requestUserInput": {
                 const qs: any[] = Array.isArray(p.questions) ? p.questions : [];
+                if (!from?.sub) this.output().actions.push(ASKED);
                 const answers = await this.cliSession.askQuestions(
                     qs.map((q) => ({ question: String(q?.question ?? ""), header: typeof q?.header === "string" ? q.header : undefined, options: (Array.isArray(q?.options) ? q.options : []).map((o: any) => ({ label: String(o?.label ?? ""), description: typeof o?.description === "string" ? o.description : undefined })), attach: true })),
                     (all) => all.forEach((a) => this.showAnswer(a, from?.sub)),
