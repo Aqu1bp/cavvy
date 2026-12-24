@@ -3,6 +3,7 @@
 // sent to every GUI window that has the session open. The terminal app does
 // the same work in ui/app.ts; this is its counterpart without a terminal.
 
+import { retryWords } from "../agent/retry-words";
 import { NO_SCHEDULES, SessionSchedules, type ScheduleAction } from "../agent/schedule-host";
 import { CRON_TOOLS, jobLine } from "../agent/schedule-tools";
 import { THEME_TOOLS } from "../themes/tools";
@@ -3314,7 +3315,7 @@ export class Runtime {
                     this.openText = this.openThinking = undefined;
                 }
                 if (e.type === "starts_over") this.setState({ activity: undefined });
-                else this.activity(`Retrying${e.delayMs > 0 ? ` in ${Math.ceil(e.delayMs / 1000)}s` : ""} · Stop to cancel`, `${e.reason.slice(0, 160)} (attempt ${e.attempt})`);
+                else this.activity(`Retrying${e.delayMs > 0 ? ` in ${Math.ceil(e.delayMs / 1000)}s` : ""} · Stop to cancel`, `${retryWords(e.reason).slice(0, 160)} (attempt ${e.attempt})`);
                 break;
             }
             case "usage": {
@@ -3667,7 +3668,7 @@ export class Runtime {
             case "retry": {
                 const cut = this.agentText.get(id);
                 if (cut && (e.type === "starts_over" || !e.keep)) this.op({ op: "agent.block.patch", id, blockId: cut, patch: { text: this.agentSaid(a).slice(0, this.agentFrom.get(id) ?? 0) } });
-                this.agentPatch(id, { activity: e.type === "retry" ? `Retrying: ${redact(e.reason)}` : undefined });
+                this.agentPatch(id, { activity: e.type === "retry" ? `Retrying: ${redact(retryWords(e.reason))}` : undefined });
                 break;
             }
             case "usage":
