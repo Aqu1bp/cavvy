@@ -680,6 +680,8 @@ interface PendingSteer {
     text: string;
     /** Not the user's words: a hook's, Cavvy's, a watch's events. */
     aside?: boolean;
+    accepted?: () => void;
+    read?: () => void;
     taken?: () => Promise<void>;
     dropped: () => Promise<void> | void;
     waiting?: AbortController;
@@ -2615,6 +2617,8 @@ export class CodexTurn {
             // With what's attached to them: turn/steer takes the same input items as turn/start (an image alone too).
             await this.steerTurn(turnId, this.input(joined(messages), imagesOf(messages)), joined(messages), {
                 aside: messages.every((m) => this.sink.fromWake?.(m.text)),
+                accepted: () => this.sink.steered?.(messages),
+                read: () => this.sink.steersRead?.(messages),
                 // Codex has it: one with attachments is the host's to record now.
                 taken: async () => {
                     for (const m of messages) await m.settle?.(true);
@@ -2633,7 +2637,7 @@ export class CodexTurn {
      * (`dropped`, in the steering chain, so a turn's end waits for it). One or the other, once. Returns whether Codex
      * accepted it. A plan the turn wrote before it took the user's words is without them: it isn't asked about.
      */
-    protected async steerTurn(turnId: string, input: unknown[], text: string, on: { aside?: boolean; taken?: () => Promise<void>; dropped: () => Promise<void> | void }): Promise<boolean> {
+    protected async steerTurn(turnId: string, input: unknown[], text: string, on: { aside?: boolean; accepted?: () => void; read?: () => void; taken?: () => Promise<void>; dropped: () => Promise<void> | void }): Promise<boolean> {
         const id = clientMessageId("steer");
         // Once the user item or the turn's end settles delivery, waiting for a lost acknowledgement
         // would hold up the next input, including the dropped message's own follow-up turn.
@@ -2643,6 +2647,7 @@ export class CodexTurn {
         this.pendingSteers.set(id, pending);
         try {
             await this.rpc.request("turn/steer", { threadId: this.threadId, expectedTurnId: turnId, input, clientUserMessageId: id }, signal);
+            this.steerAccepted(pending);
             return true;
         } catch (e) {
             // Esc stops waiting on the acknowledgement. The user item or turn end still decides delivery.
@@ -2653,6 +2658,13 @@ export class CodexTurn {
             pending.waiting = undefined;
             clearTimeout(pending.timer);
         }
+    }
+
+    /** Codex has a steer: it answered, or its item came first. Told once; no answer in time isn't one. */
+    private steerAccepted(s: PendingSteer) {
+        const told = s.accepted;
+        s.accepted = undefined;
+        told?.();
     }
 
     /** Codex took input into a turn of the main thread (a userMessage item): the steer of ours it was is delivered. */
@@ -2675,6 +2687,9 @@ export class CodexTurn {
             if (this.takenItems.size > 64) this.takenItems.delete(this.takenItems.keys().next().value!);
         }
         if (!s.aside) this.passPlan(s.turnId);
+        this.steerAccepted(s);
+        // Its item is there as a request takes it (seen on 0.177: 3 ms after the call it waited for, or the words it cut).
+        s.read?.();
         void s.taken?.().catch(() => {});
     }
 
@@ -2683,6 +2698,9 @@ export class CodexTurn {
         for (const [id, s] of [...this.pendingSteers]) {
             if (turnId !== undefined && s.turnId !== turnId) continue;
             this.pendingSteers.delete(id);
+            // It goes with the next prompt, which may be this run's: neither unread now, nor by a late answer.
+            s.accepted = undefined;
+            s.read?.();
             // When the turn ends while Codex is still answering, let a late refusal or Esc win
             // before starting a replacement turn. No wait once it has answered or the run is over.
             if (s.waiting && turnId !== undefined) s.timer = setTimeout(() => s.waiting?.abort(), STEER_END_GRACE_MS);

@@ -79,6 +79,8 @@ export interface ScheduleHostOptions {
      * setting one, or cancelling it, says nothing. Why one won't be set is still said.
      */
     resumeShown?: boolean;
+    /** The session left the account or model whose limit a resume waited for: what waited for that turn needn't. */
+    limitLeft?: () => void;
     /** After any change, for the UI. */
     changed?: () => void;
     clock?: Clock;
@@ -150,6 +152,7 @@ export class SessionSchedules {
             if (this.resumeFor !== undefined && this.o.identity && this.o.identity() !== this.resumeFor) {
                 this.resumeFor = undefined;
                 this.o.notice("The automatic resume is skipped: the account or model is not the one that reached the limit.", "info");
+                this.o.limitLeft?.();
                 return;
             }
             this.resumeFor = undefined;
@@ -178,6 +181,11 @@ export class SessionSchedules {
         this.scheduler.poke();
     }
 
+    /** A resume waits for the usage limit to reset (or is paused): a turn an event started would hit it again, and call the resume off. */
+    get resuming(): boolean {
+        return this.scheduler.list().some((j) => j.kind === "resume");
+    }
+
     /** The user sent something themselves: a resume waiting for the limit isn't needed any more. */
     userSent() {
         this.resumes = 0;
@@ -190,8 +198,10 @@ export class SessionSchedules {
      */
     cancelLimitResume(what: "account" | "model") {
         if (this.resumeFor !== undefined && this.o.identity && this.o.identity() === this.resumeFor) return;
-        if (this.scheduler.clear("resume") && !this.o.resumeShown) this.o.notice(`The automatic resume is cancelled: you switched the ${what}.`);
+        const was = this.scheduler.clear("resume");
+        if (was && !this.o.resumeShown) this.o.notice(`The automatic resume is cancelled: you switched the ${what}.`);
         this.resumeFor = undefined;
+        if (was) this.o.limitLeft?.();
     }
 
     /**

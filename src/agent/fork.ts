@@ -54,6 +54,7 @@ const COPIED: Record<Line["t"], boolean> = {
     tagged: true,
     // The original's background work stays its own: the fork doesn't inherit it.
     bgtask: false,
+    report: false,
     // A fork doesn't take the original's schedules: they'd run twice.
     schedules: false,
     // A goal belongs to the run that set it: the fork starts without one.

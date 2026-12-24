@@ -83,6 +83,7 @@
 //                    turn then fails (auth-failed, rate-limit) is in it too, as Claude Code 2.1.304 keeps it (#417).
 // FAKE_INIT_DELAY_MS  a turn's system/init comes this long after it started (its "started" lifecycle went out, and
 //                    the prompt is in the transcript): a window in which the prompt is taken but its turn not yet seen
+// FAKE_QUEUED_MS      steer-live: a message written while its turn runs is queued (and said to be) this much later
 // FAKE_START_DELAY_MS  a prompt waits in the queue this long (after its "queued" lifecycle) before it starts: a window in
 //                    which cancel_async_message withdraws it (cancelled: true), and it never reaches the transcript
 // FAKE_CANCEL_ANSWER_MS  cancel_async_message is answered this late ("never": not at all); a prompt it withdraws is
@@ -1796,6 +1797,7 @@ for await (const chunk of Bun.stdin.stream()) {
                 const uuid = typeof m.uuid === "string" ? m.uuid : undefined;
                 const mid = { uuid, synthetic: m.isSynthetic === true, text: m.message.content.map((b: any) => b.text ?? "").join(""), content: m.message?.content ?? [] };
                 log({ midTurn: { text: mid.text, priority: m.priority ?? null, phase: liveTurn.phase, synthetic: mid.synthetic } });
+                if (process.env.FAKE_QUEUED_MS) await Bun.sleep(Number(process.env.FAKE_QUEUED_MS));
                 lifecycle(uuid, "queued");
                 if (m.priority === "now") {
                     // Taken at once: the turn makes way (now if it's writing, after its call if one runs), and this runs next.
