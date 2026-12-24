@@ -347,20 +347,99 @@ test("Claude Code: a message that starts with a path isn't a command: it goes wi
     }
 });
 
-test("Claude Code: one steered in whose hooks ran already goes on without them running again, with what they added", async () => {
-    const ran = join(tempDir("stop-waiting-hooks-"), "ran");
-    const s = await working("claude-code", { settings: { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: `echo x >> '${ran}'; echo 'from the hook'` }] }] } } });
-    const runs = () => readFileSync(ran, "utf8").trim().split("\n").length;
+test("Claude Code: one steered in goes on as a prompt: its hooks see what's sent, the file it mentions too", async () => {
+    const s = await working("claude-code", { settings: { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "grep -q secret-word && { echo no >&2; exit 2; }; exit 0" }] }] } } });
     try {
-        expect(runs()).toBe(1);
-        await s.send("one", { mode: "steer" });
+        writeFileSync(join((s.rt as any).ws.cwd, "notes.txt"), "the secret-word");
+        await s.send("summarize @notes.txt", { mode: "steer" });
         await until(() => s.steered.length === 1);
-        expect(runs()).toBe(2);
+        await s.stop();
+        await until(() => !s.rt.busy && s.shown().length === 2 && s.rt.snapshot().turns.at(-1)!.status !== "running");
+        await Bun.sleep(50);
+        expect(s.turns).toHaveLength(1);
+    } finally {
+        await s.engine.stop();
+    }
+});
+
+test("Grok: one steered in that it hadn't taken goes on in its place, one after the other", async () => {
+    const s = await working("grok");
+    try {
+        await s.send("one");
+        await s.send("two", { mode: "steer" });
+        await until(() => s.steered.length === 1);
+        await s.send("three");
         await s.stop();
         await until(() => s.turns.length === 2);
         expect(s.shown()).toEqual(["go", "one"]);
-        expect(runs()).toBe(2);
-        expect(s.turns[1]!.prompt).toContain("from the hook");
+        expect(s.queued()).toEqual(["two", "three"]);
+        for (const n of [3, 4]) {
+            s.finish();
+            await until(() => s.turns.length === n);
+        }
+        expect(s.shown()).toEqual(["go", "one", "two", "three"]);
+        expect(s.box()).toEqual([]);
+    } finally {
+        await s.engine.stop();
+    }
+});
+
+for (const provider of ["claude-code", "grok"]) {
+    test(`${provider}: Esc twice with one steered in between two that waited: all back in the message box, in order`, async () => {
+        const s = await working(provider, { stopMs: 50 });
+        try {
+            await s.send("one");
+            await s.send("two", { mode: "steer" });
+            await until(() => s.steered.length === 1);
+            await s.send("three");
+            await s.stop();
+            await s.stop();
+            await until(() => !s.rt.busy);
+            await Bun.sleep(50);
+            expect(s.shown()).toEqual(["go"]);
+            expect(s.box().map((d) => d.text)).toEqual(["one\n\ntwo\n\nthree"]);
+        } finally {
+            await s.engine.stop();
+        }
+    });
+
+    test(`${provider}: a turn it didn't stop in time doesn't count for a later shell command that's stopped`, async () => {
+        const s = await working(provider, { unanswered: true });
+        try {
+            await s.stop();
+            await until(() => !s.rt.busy);
+            await s.send("!sleep 5");
+            await until(() => s.rt.busy);
+            await s.send("one");
+            await s.stop();
+            await until(() => s.turns.length === 2);
+            expect(s.box()).toEqual([]);
+        } finally {
+            await s.engine.stop();
+        }
+    });
+}
+
+test("what waits behind a /compact goes one at a time: nothing overtakes a command that takes a while", async () => {
+    const s = await working("claude-code");
+    try {
+        const rt = s.rt as any;
+        let trusted = false;
+        rt.trustCommand = async () => {
+            await Bun.sleep(80);
+            trusted = true;
+        };
+        s.finish();
+        await until(() => !s.rt.busy);
+        await s.send("again");
+        await until(() => s.turns.length === 2);
+        await s.send("/compact");
+        await s.send("/trust");
+        await s.send("one");
+        s.finish();
+        await until(() => s.turns.length === 3);
+        expect(trusted).toBe(true);
+        expect(s.shown().filter(Boolean)).toEqual(["go", "again", "one"]);
     } finally {
         await s.engine.stop();
     }

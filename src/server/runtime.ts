@@ -4706,10 +4706,7 @@ export class Runtime {
             const a = await admit(q.text, q.attachments);
             if (a.admission === "stopped") return [];
             if (a.admission === "blocked") blocked.push(q);
-            else {
-                admitted.set(q, a);
-                q.admitted = a.context ? { context: a.context } : {};
-            }
+            else admitted.set(q, a);
         }
         const back = blocked.filter((q) => this.queued.includes(q));
         if (back.length) {
@@ -4822,7 +4819,7 @@ export class Runtime {
         if (this.closed) return [];
         const back = new Set<number>();
         const again: Queued[] = [];
-        const waits = this.afterStopRule(this.abort?.signal) === "together";
+        const waits = this.afterStopRule(this.abort?.signal) !== undefined;
         for (const { id } of [...steers].reverse()) {
             const steered = this.steeredTurns.get(id);
             this.steeredTurns.delete(id);
@@ -4857,6 +4854,8 @@ export class Runtime {
             // They go (or come back) with what else waits, in the order they were sent, once the turn has stopped.
             for (const q of again) {
                 q.steer = true;
+                // A prompt of its own now: its hooks see it as it's sent then, @mentions and all.
+                q.admitted = undefined;
                 const next = this.queued.findIndex((x) => x.id > q.id);
                 this.queued.splice(next < 0 ? this.queued.length : next, 0, q);
             }
@@ -5124,6 +5123,7 @@ export class Runtime {
                 // The user's own prompt, sent now (not an event's, nor a turn its CLI began by itself).
                 if (opts.kind !== "wake" && !opts.adopt) this.tellSuggested();
                 reason = await agent.run(parts, { signal: ac.signal, display, kind: opts.kind, ...(opts.adopt ? { adopt: opts.adopt } : {}), admitted: opts.admitted, ...(opts.from ? { from: opts.from } : {}), ...(opts.admission ? { admission: opts.admission } : {}) });
+                this.notStopped(agent);
                 withdraw = opts.ran?.(reason, this.session.messageCount > before) === true;
             }
         } catch (e) {
@@ -5244,6 +5244,11 @@ export class Runtime {
         return signal !== undefined && signal === this.userStop?.signal ? agentCli(this.agent?.model.provider ?? "")?.caps.afterStop : undefined;
     }
 
+    /** Its CLI didn't answer the user's stop in time: it may still be at it, so nothing that waits goes to it. */
+    private notStopped(agent: Agent) {
+        if (agent.stopUnanswered && this.userStop) this.userStop.back = true;
+    }
+
     /** The messages next in the queue that go to the model, up to a command, as one message. */
     private joinQueued() {
         const first = this.queued.filter((q) => !q.held);
@@ -5251,10 +5256,7 @@ export class Runtime {
         const join = end < 0 ? first : first.slice(0, end);
         if (join.length < 2) return;
         const attachments = join.flatMap((q) => q.attachments ?? []);
-        // Their hooks went for all of them already (steered in before the stop): not again. Else they go for the message as it's sent.
-        const context = join.flatMap((q) => q.admitted?.context ?? []).join("\n\n");
-        const admitted = join.every((q) => q.admitted) ? { admitted: context ? { context } : {} } : {};
-        const one: Queued = { id: join[0]!.id, text: join.map((q) => q.text).filter((t) => t.trim()).join("\n\n"), attachments: attachments.length ? attachments : undefined, literal: true, mode: "queue", ...admitted };
+        const one: Queued = { id: join[0]!.id, text: join.map((q) => q.text).filter((t) => t.trim()).join("\n\n"), attachments: attachments.length ? attachments : undefined, literal: true, mode: "queue" };
         this.queued = this.queued.flatMap((q) => (q === join[0] ? [one] : join.includes(q) ? [] : [q]));
         this.queueUpdated();
     }
@@ -5263,8 +5265,7 @@ export class Runtime {
     private async runQueued(aborted: boolean, signal?: AbortSignal): Promise<void> {
         if (this.closed) return;
         if (aborted) {
-            // Nothing goes to a CLI that didn't answer the stop: it may still be at it.
-            const rule = this.userStop?.back || this.agent?.stopUnanswered ? undefined : this.afterStopRule(signal);
+            const rule = this.userStop?.back ? undefined : this.afterStopRule(signal);
             this.userStop = undefined;
             for (const turnId of this.leaving.splice(0)) this.op({ op: "turn.remove", turnId });
             if (!rule) this.returnQueued();
@@ -5305,9 +5306,13 @@ export class Runtime {
         }
         this.queued = this.queued.filter((q) => q !== next);
         this.queueUpdated();
-        await this.dispatch(next.text, next.attachments, next.literal, next.admitted).catch((e) => this.notice(redact((e as Error).message), "error"));
-        // A command that started no turn (/schedules, a /compact that couldn't run): what's behind it goes on.
-        if (isCommand(next) && !this.busy && this.nextQueued()) return this.runQueued(false);
+        let failed = false;
+        await this.dispatch(next.text, next.attachments, next.literal, next.admitted).catch((e) => {
+            failed = true;
+            this.notice(redact((e as Error).message), "error");
+        });
+        // A command that started no turn (/schedules): what's behind it goes on. A /compact sees to that itself, unless it couldn't run.
+        if (isCommand(next) && (failed || slashCommand(next.text)?.name !== "compact") && !this.busy && this.nextQueued()) return this.runQueued(false);
         // Something that failed before it could hand on to the queue.
         await this.settleGoal(false);
     }
@@ -5678,6 +5683,7 @@ export class Runtime {
                 else this.notice(`Compaction failed: ${redact((e as Error).message)}`, "error");
             }
         } finally {
+            this.notStopped(this.agent);
             this.busy = false;
             this.idleCompacting = false;
             this.abort = undefined;

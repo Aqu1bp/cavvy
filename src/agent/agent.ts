@@ -1648,6 +1648,7 @@ export class Agent {
     async compact(opts: { auto: boolean; signal: AbortSignal; instructions?: string; continuing?: boolean; idle?: boolean; keepLast?: boolean }): Promise<boolean> {
         // Until a request of the conversation's own: usage a cancelled backend compaction reports doesn't count.
         if (opts.idle) this.idleTried = true;
+        this.stopUnanswered = false;
         if (isAgentBackend(this.client)) return this.compactBackend(this.client, opts);
         let history = this.session.messages;
         const last = history.at(-1);
