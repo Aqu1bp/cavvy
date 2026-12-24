@@ -8,7 +8,6 @@ import { CommentBox, CommentCard } from "../src/components/blocks/DiffComments";
 import { DiffView, type DiffComments } from "../src/components/blocks/DiffView";
 import { buildComment, type ReviewComment } from "../src/lib/review-comments";
 import { textRanges } from "../src/lib/find";
-import { diffHold } from "../src/lib/diff-hold";
 import "../src/styles/tokens.css";
 import "../src/styles/base.css";
 import "../src/styles/kit.css";
@@ -477,8 +476,14 @@ export async function checkDiffComments(root: HTMLElement) {
     }
 }
 
-/** Several diffs in one scroller, as a file's pieces are in the review pane: a new width keeps the row being read where it was. */
+/**
+ * Several diffs in one scroller, as a file's pieces are in the review pane: a new width keeps the row being read where it was,
+ * whether the browser anchors the scroll itself (the Pull requests screen, but not in WebKit) or not.
+ */
 export async function checkDiffHold(root: HTMLElement) {
+    for (const anchor of ["none", "auto"]) await holds(root, anchor);
+}
+async function holds(root: HTMLElement, anchor: string) {
     const words = (n: number) => ` // ${"note ".repeat(n)}`;
     const long = (from: number, n: number, text: (i: number) => string) => diffOf(Array.from({ length: n }, (_, i): DiffLine => ({ t: "add", b: from + i, text: text(i) })), `src/${from}.ts`);
     // Wrapped lines, but for the last screen's: their rows are what shrinks above a view at the end.
@@ -487,10 +492,10 @@ export async function checkDiffHold(root: HTMLElement) {
     const scroller = document.createElement("div");
     // The review pane's own look (review.css): the page scrolls the diffs, not boxes of their own.
     scroller.className = "rv";
-    scroller.style.cssText = "display: block; height: 600px; width: 500px; overflow: auto; overflow-anchor: none";
+    scroller.style.cssText = "display: block; height: 600px; width: 500px; overflow: auto";
+    scroller.style.setProperty("overflow-anchor", anchor);
     root.append(scroller);
-    const hold = diffHold(() => scroller, () => 0);
-    const dispose = render(() => <><DiffView diff={first} windowed oneSide hold={hold} /><p>Then</p><DiffView diff={second} windowed oneSide hold={location.search ? undefined : hold} /></>, scroller);
+    const dispose = render(() => <><DiffView diff={first} windowed oneSide /><p>Then</p><DiffView diff={second} windowed oneSide /></>, scroller);
     const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(undefined))));
     const rows = () => [...scroller.querySelectorAll<HTMLElement>(".diff:last-child .dl[data-i]")];
     const row = (i: string) => scroller.querySelector<HTMLElement>(`.diff:last-child .dl[data-i="${i}"]`);
@@ -507,19 +512,21 @@ export async function checkDiffHold(root: HTMLElement) {
         scroller.scrollTop += y(e);
         await frames();
     };
-    const widths = async (what: string, list: number[], allowed = 2) => {
+    const widths = async (what: string, list: number[], scrolls = false) => {
         const at = reading().dataset.i!;
         const was = y(reading());
         for (const w of list) {
             scroller.style.width = `${w}px`;
+            if (scrolls) scroller.dispatchEvent(new Event("scroll"));
             await frames();
             const e = row(at);
-            check(e && Math.abs(y(e) - was) <= allowed, `${what}: at ${w}px row ${at} was at ${was.toFixed(1)}, now ${e ? y(e).toFixed(1) : `gone (${reading()?.dataset.i} is there)`}`);
+            check(e && Math.abs(y(e) - was) <= 2, `${what} (overflow-anchor: ${anchor}): at ${w}px row ${at} was at ${was.toFixed(1)}, now ${e ? y(e).toFixed(1) : `gone (${reading()?.dataset.i} is there)`}`);
         }
     };
     try {
         await bring(300);
         await widths("a piece above", [420, 700, 900, 640, 500]);
+        await widths("a scroll seen before the new width", [420, 700, 900, 640, 500], true);
 
         // At the end: the browser moves the scroll back by itself as the page gets shorter.
         scroller.scrollTop = 1e9;

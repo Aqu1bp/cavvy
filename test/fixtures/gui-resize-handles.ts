@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import { all, component, node, renderer } from "../helpers/gui-render";
 import { frameDrag } from "../../gui/src/lib/drag";
-import { clampInspectorWidth, conversationLeast, INSPECTOR_DEFAULT } from "../../gui/src/lib/layout";
+import { clampInspectorWidth, conversationLeast, inspectorMode, INSPECTOR_DEFAULT } from "../../gui/src/lib/layout";
 import { fakeFrames } from "../helpers/frames";
 
 const between = (path: string, from: string, to: string) => {
@@ -86,10 +86,11 @@ test("the inspector's edge: shown once a frame within its bounds, saved on relea
     const saved: (number | undefined)[] = [];
     const shown: (number | undefined)[] = [];
     let sheet = 1200;
+    let beside: object | undefined;
     const Resizer = component(between("../../gui/src/App.tsx", "function InspectorResizer(", "const INSPECTOR_KEY"), "InspectorResizer", {
         // A 1200px sheet: the conversation keeps 480, so it can widen to 720.
         shellLayout: () => ({ sheet: { w: sheet }, inspector: { width: 360 } }),
-        INSPECTOR_DEFAULT, clampInspectorWidth, conversationLeast, split: () => undefined,
+        INSPECTOR_DEFAULT, inspectorMode, clampInspectorWidth, conversationLeast, split: () => beside,
         setInspectorWidth: (w?: number) => saved.push(w),
         setInspectorDrag: (w: number | undefined) => shown.push(w),
         frameDrag: (o: Parameters<typeof frameDrag>[0]) => frameDrag({ ...o, frames }),
@@ -128,7 +129,11 @@ test("the inspector's edge: shown once a frame within its bounds, saved on relea
         sheet = 800;
         handle.props.onDblClick();
         expect(saved.at(-1)).toBe(320);
-        sheet = 1200;
+        // Two sessions side by side dock the panel as one does: the automatic width still fits.
+        [sheet, beside] = [1000, {}];
+        handle.props.onDblClick();
+        expect(saved.at(-1)).toBeUndefined();
+        [sheet, beside] = [1200, undefined];
         // The handle going away mid-drag (the panel closing) ends the drag, keeping the width so far.
         handle.props.onPointerDown({ button: 0, clientX: 800, pointerId: 1, preventDefault() {}, currentTarget: target });
         world.listeners.pointermove!({ clientX: 790 });

@@ -1,47 +1,48 @@
-// Diffs in one scroller whose lines wrap (the diff reader's): at a new width the row being read stays where it was,
-// however much the files, the pieces and the lines above it grow or shrink. One hold for all of them, by where the
-// row is on the page: each diff making up for its own rows alone would miss the diffs above it, and the scroll that
-// the browser itself moves back as the page gets shorter.
+// Diffs in one scroller whose lines wrap: at a new width the row being read stays where it was, however much the files,
+// the pieces and the lines above it grow or shrink. One hold for all of them, by where the row is on the page: each
+// diff making up for its own rows alone would miss the diffs above it, and the scroll that the browser itself moves
+// back as the page gets shorter.
 
-/** The first row to be read in a diff: how far below the scroller's top, and how tall. */
+/** Something to hold in place: a row, a file's card. How far below the scroller's top it was, and how tall. */
 export interface Spot {
     e: HTMLElement;
     top: number;
     height: number;
 }
 
-/** A diff's rows, as the hold needs them (blocks/DiffView). */
-export interface DiffRows {
-    /** At another width than they were measured at. */
-    stale(): boolean;
-    /** The row to be read, as it was before the width changed. */
+/** What a diff's rows (blocks/DiffView), or the files' cards (ReviewPane), give the hold. */
+export interface Held {
+    /** At another width than it was measured at. */
+    stale?(): boolean;
+    /** The first thing in view, as it was before the width changed. */
     spot(): Spot | undefined;
-    /** Finds that row again: something moved it without a scroll. */
+    /** Finds that again: something moved it without a scroll. */
     look(): void;
-    measure(): void;
-    /** Draws the rows near the view. */
-    draw(): void;
+    measure?(): void;
+    /** Draws what's near the view. */
+    draw?(): void;
 }
 
-/** `cover`: how much of the scroller's top a stuck header hides. `held`: called once everything is in place. */
-export function diffHold(scroller: () => HTMLElement | undefined, cover: () => number, held?: () => void) {
-    const views = new Set<DiffRows>();
-    return {
-        add(v: DiffRows): () => void {
+function diffHold(sc: HTMLElement) {
+    const views = new Set<Held>();
+    const hold = {
+        /** How much of the scroller's top a stuck header hides. */
+        cover: () => 0,
+        /** Called once everything is in place. */
+        done: () => {},
+        add(v: Held): () => void {
             views.add(v);
             return () => void views.delete(v);
         },
         /** Where on the page reading begins, and the scroller's own top. */
         edge() {
-            const top = scroller()?.getBoundingClientRect().top ?? 0;
-            return { top, read: top + cover() };
+            const top = sc.getBoundingClientRect().top;
+            return { top, read: top + hold.cover() };
         },
-        stale: () => [...views].some((v) => v.stale()),
+        stale: () => [...views].some((v) => v.stale?.()),
         look: () => views.forEach((v) => v.look()),
         refit() {
-            const sc = scroller();
-            if (!sc) return;
-            const under = cover();
+            const under = hold.cover();
             const spots = [...views].flatMap((v) => v.spot() ?? []).sort((a, b) => a.top - b.top);
             const at = spots.find((s) => s.top + s.height > under + 1) ?? spots.at(-1);
             // Partly scrolled past, a row keeps the share of it that was: a long line can get shorter than that.
@@ -51,13 +52,22 @@ export function diffHold(scroller: () => HTMLElement | undefined, cover: () => n
                 const r = at.e.getBoundingClientRect();
                 sc.scrollTop += r.top - sc.getBoundingClientRect().top - (past ? under - past * r.height : at.top);
             };
-            views.forEach((v) => v.measure());
+            views.forEach((v) => v.measure?.());
             put();
-            views.forEach((v) => v.draw());
+            views.forEach((v) => v.draw?.());
             put();
             views.forEach((v) => v.look());
-            held?.();
+            hold.done();
         },
     };
+    return hold;
 }
 export type DiffHold = ReturnType<typeof diffHold>;
+
+const holds = new WeakMap<HTMLElement, DiffHold>();
+/** A scroller's hold: one for everything in it. */
+export function holdOf(scroller: HTMLElement): DiffHold {
+    let hold = holds.get(scroller);
+    if (!hold) holds.set(scroller, (hold = diffHold(scroller)));
+    return hold;
+}

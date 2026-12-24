@@ -6,7 +6,7 @@ import { highlightLineStream } from "../../lib/highlight";
 import { langOf, plural } from "../../lib/format";
 import { escapeHtml } from "../../lib/markdown";
 import { AROUND, buildComment, linesPhrase, lineRef, locate, type ReviewComment } from "../../lib/review-comments";
-import type { DiffHold, Spot } from "../../lib/diff-hold";
+import { holdOf, type DiffHold, type Spot } from "../../lib/diff-hold";
 import { Heights, joinRanges, rowsIn, wrappedLines } from "../../lib/diff-window";
 import type { CommentBox, CommentCard, CommentEdits } from "./DiffComments";
 import { oneSided } from "../../lib/review-stack";
@@ -103,10 +103,9 @@ export interface DiffComments {
 
 /**
  * `gap`: what goes in the header of hunk `h` (the number of hunks: after the last), before its numbers: the review
- * pane's button for the lines left out there. `tail`: a header after the last hunk too. `hold`: its scroller's (fixed
- * for the view's life), where the browser doesn't anchor the scroll.
+ * pane's button for the lines left out there. `tail`: a header after the last hunk too.
  */
-type DiffProps = { diff: FileDiff; maxLines?: number; header?: boolean; headerAction?: JSX.Element; split?: boolean; oneSide?: boolean; windowed?: boolean; class?: string; comments?: DiffComments; gap?: (h: number) => JSX.Element; tail?: boolean; hold?: DiffHold };
+type DiffProps = { diff: FileDiff; maxLines?: number; header?: boolean; headerAction?: JSX.Element; split?: boolean; oneSide?: boolean; windowed?: boolean; class?: string; comments?: DiffComments; gap?: (h: number) => JSX.Element; tail?: boolean };
 
 /**
  * `headerAction`: a control at the end of the header (e.g. "Open in editor"). `oneSide`: a new or deleted
@@ -488,7 +487,6 @@ function DiffViewContent(p: DiffProps) {
     // selection, a comment being written or changed, or the focus is in stay drawn wherever they are.
     /** Fixed for the view's life, like `commentable`: the review pane's diffs (another worktree's too, which take no comments); the transcript's are short. */
     const windowed = commentable || untrack(() => Boolean(p.windowed));
-    const hold = untrack(() => p.hold);
     type Unit = Row | Pair;
     type Gap = { gap: true; from: number; to: number };
     /** What's drawn one after another: rows, or pairs side by side, each with the comments under it. */
@@ -584,12 +582,19 @@ function DiffViewContent(p: DiffProps) {
 
     /** The boxes that clip the rows (the scroller among them), outermost last. */
     let clips: HTMLElement[] = [];
+    /** What scrolls the rows holds them, with the other diffs in it: the diff's own box where that has a height of its own. */
+    let hold: DiffHold | undefined;
     const findClips = () => {
         clips = [];
         for (let e = rowsEl?.parentElement; e && e !== document.body; e = e.parentElement) {
             const cs = getComputedStyle(e);
             if (cs.overflowY !== "visible" || cs.overflowX !== "visible") clips.push(e);
         }
+        const box = clips.find((c) => {
+            const cs = getComputedStyle(c);
+            return /auto|scroll/.test(cs.overflowY) && !(c.classList.contains("diff-scroll") && cs.maxHeight === "none");
+        });
+        hold = box && holdOf(box);
     };
     /** The part of the rows in view: px from their top. */
     const viewport = (): [number, number] | undefined => {
@@ -715,18 +720,24 @@ function DiffViewContent(p: DiffProps) {
     };
     let updating = false;
     let guessed = true;
+    /** At another width than the rows were measured at. */
+    const stale = () => Boolean(rowsEl?.clientWidth && width && rowsEl.clientWidth !== width);
     /** The row being read, for the scroller's hold: where it was before a new width. */
     let spot: Spot | undefined;
     const look = () => {
         if (!hold || !rowsEl?.clientWidth) return;
         const edge = hold.edge();
-        const row = anchorRow(edge.read);
+        // None of it in view (scrolled past, or its file folded): another diff's row is the one being read.
+        const v = viewport();
+        const row = v && v[1] > v[0] ? anchorRow(edge.read) : undefined;
         spot = row && { ...row, top: row.top - edge.top };
     };
     /** Measures what's drawn, keeps the row in view where it was, and draws the rows near the view. */
     const update = () => {
         // Shut away (no width), nothing is known about its rows: they keep what they had.
         if (!windowed || !rowsEl?.isConnected || !rowsEl.clientWidth || updating) return;
+        // A new width, seen first by a scroll or a frame: held all the same.
+        if (hold && stale()) return hold.refit();
         updating = true;
         try {
             // At a new width every line wraps anew: like rows drawn for the first time.
@@ -811,9 +822,8 @@ function DiffViewContent(p: DiffProps) {
             document.addEventListener("scroll", onScroll, { capture: true, passive: true });
             document.addEventListener("selectionchange", onSelection);
             // A new width at once, before it's drawn: a frame later, dragging the panel's edge would shake the rows.
-            const stale = () => Boolean(rowsEl?.clientWidth && width && rowsEl.clientWidth !== width);
-            const ro = new ResizeObserver(() => (stale() ? (hold ? hold.refit() : update()) : later()));
-            const leave = hold?.add({
+            const ro = new ResizeObserver(() => (stale() ? update() : later()));
+            const rows = {
                 stale,
                 spot: () => spot,
                 look,
@@ -824,7 +834,8 @@ function DiffViewContent(p: DiffProps) {
                     guessed = false;
                 },
                 draw: update,
-            });
+            };
+            let leave: (() => void) | undefined;
             onCleanup(() => {
                 leave?.();
                 document.removeEventListener("scroll", onScroll, { capture: true });
@@ -836,7 +847,9 @@ function DiffViewContent(p: DiffProps) {
             createEffect(on(() => p.split, () => {
                 spot = undefined;
                 ro.disconnect();
+                leave?.();
                 findClips();
+                leave = hold?.add(rows);
                 if (rowsEl) ro.observe(rowsEl);
                 for (const c of clips) ro.observe(c);
                 width = 0;
