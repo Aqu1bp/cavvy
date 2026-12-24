@@ -605,6 +605,8 @@ export class Runtime {
     private abort?: AbortController;
     private queued: Queued[] = [];
     private queueSeq = 0;
+    /** How many messages the queue has sent on (runQueued): whether another took one meanwhile. */
+    private queueTaken = 0;
     /** Compacts a long conversation left idle before its prompt cache expires (src/agent/idle-compact.ts). */
     readonly idleCompact = new IdleCompactTimer({
         plan: (now) => this.agent?.idleCompactPlan(now) ?? null,
@@ -4854,8 +4856,6 @@ export class Runtime {
             // They go (or come back) with what else waits, in the order they were sent, once the turn has stopped.
             for (const q of again) {
                 q.steer = true;
-                // A prompt of its own now: its hooks see it as it's sent then, @mentions and all.
-                q.admitted = undefined;
                 const next = this.queued.findIndex((x) => x.id > q.id);
                 this.queued.splice(next < 0 ? this.queued.length : next, 0, q);
             }
@@ -5270,9 +5270,9 @@ export class Runtime {
             for (const turnId of this.leaving.splice(0)) this.op({ op: "turn.remove", turnId });
             if (!rule) this.returnQueued();
             // The run is over: nothing is on its way into it any more, nor still shown in it.
-            // What was to join it waits its turn like the rest.
+            // What was to join it waits its turn like the rest, a prompt of its own: its hooks see it as it's sent then, @mentions and all.
             for (const q of this.queued) {
-                q.sending = q.steer = undefined;
+                q.sending = q.steer = q.admitted = undefined;
                 q.mode = "queue";
             }
             if (rule === "together") this.joinQueued();
@@ -5306,13 +5306,11 @@ export class Runtime {
         }
         this.queued = this.queued.filter((q) => q !== next);
         this.queueUpdated();
-        let failed = false;
-        await this.dispatch(next.text, next.attachments, next.literal, next.admitted).catch((e) => {
-            failed = true;
-            this.notice(redact((e as Error).message), "error");
-        });
-        // A command that started no turn (/schedules): what's behind it goes on. A /compact sees to that itself, unless it couldn't run.
-        if (isCommand(next) && (failed || slashCommand(next.text)?.name !== "compact") && !this.busy && this.nextQueued()) return this.runQueued(false);
+        const taken = ++this.queueTaken;
+        await this.dispatch(next.text, next.attachments, next.literal, next.admitted).catch((e) => this.notice(redact((e as Error).message), "error"));
+        // A command that started no turn (/schedules, a /compact that couldn't run): what's behind it goes on, unless
+        // something has taken one since (a turn's or a compaction's end): that goes on itself.
+        if (isCommand(next) && taken === this.queueTaken && !this.busy && this.nextQueued()) return this.runQueued(false);
         // Something that failed before it could hand on to the queue.
         await this.settleGoal(false);
     }
@@ -5660,7 +5658,8 @@ export class Runtime {
         // A /compact of the user's own takes over from an idle one.
         if (!idle) await this.yieldIdleCompaction();
         if (this.busy) throw new Error("Wait for the current response to finish, or interrupt it first.");
-        if (!this.agent) throw new Error("No model is selected.");
+        const agent = this.agent;
+        if (!agent) throw new Error("No model is selected.");
         if (this.session.messageCount < 2) throw new Error("Nothing to compact yet.");
         this.idleCompact.disarm();
         this.busy = true;
@@ -5675,7 +5674,7 @@ export class Runtime {
         if (!idle) this.worked(Date.now());
         this.engine.sessionChanged(this);
         try {
-            await this.agent.compact({ auto: idle, signal: ac.signal, instructions, idle });
+            await agent.compact({ auto: idle, signal: ac.signal, instructions, idle });
         } catch (e) {
             if (!ac.signal.aborted) {
                 // An idle one leaves the conversation as it was: worth a word, not an alarm.
@@ -5683,7 +5682,7 @@ export class Runtime {
                 else this.notice(`Compaction failed: ${redact((e as Error).message)}`, "error");
             }
         } finally {
-            this.notStopped(this.agent);
+            this.notStopped(agent);
             this.busy = false;
             this.idleCompacting = false;
             this.abort = undefined;

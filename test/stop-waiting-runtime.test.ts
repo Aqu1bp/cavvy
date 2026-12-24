@@ -32,7 +32,7 @@ async function until(pred: () => boolean, ms = 5_000) {
  * A session on `provider`, its first turn ("go") running. Every turn runs until `finish()`, or until `stopMs` after it's
  * stopped (`unanswered`: the CLI never said it stopped). What's steered in is taken at once, and handed back at a stop.
  */
-async function working(provider: string, o: { settings?: Record<string, unknown>; stopMs?: number; unanswered?: boolean } = {}) {
+async function working(provider: string, o: { settings?: Record<string, unknown>; stopMs?: number; unanswered?: boolean; compacting?: () => Promise<void> } = {}) {
     writeFileSync(join(iso.home, "settings.json"), JSON.stringify({ model: "mock:mock-opus", smallModel: "mock:mock-haiku", followUpBehavior: "queue", ...o.settings }));
     const engine = new Engine();
     const events: ServerEvent[] = [];
@@ -52,13 +52,19 @@ async function working(provider: string, o: { settings?: Record<string, unknown>
         stream: async () => {
             throw new Error("not used");
         },
-        compact: async () => ({ reason: "done" as const, text: "", actions: [] }),
+        compact: async () => {
+            await o.compacting?.();
+            return { reason: "done" as const, text: "", actions: [] };
+        },
         runTurn: async (t: BackendTurn) => {
             turns.push({ prompt: t.prompt, images: t.images?.length ?? 0 });
+            t.session.sessionId("cli-session");
             const taken: SteerMessage[] = [];
+            const onTheirWay: SteerMessage[] = [];
             const off = t.sink.onQueued?.(async () => {
                 for (const m of await t.sink.drainQueued(() => ({ reason: "done", text: "", actions: [] }), () => !t.signal.aborted)) {
-                    taken.push(m);
+                    // With an image or a file it's on its way till the CLI has it, which it never says here.
+                    (m.settle ? onTheirWay : taken).push(m);
                     steered.push(m.text);
                 }
             });
@@ -67,6 +73,7 @@ async function working(provider: string, o: { settings?: Record<string, unknown>
                 t.signal.addEventListener("abort", () => setTimeout(r, o.stopMs ?? 0), { once: true });
             });
             off?.();
+            for (const m of onTheirWay) await m.settle!(false);
             if (!t.signal.aborted) return { reason: "done" as const, text: "ok", actions: [] };
             if (taken.length) t.sink.undelivered?.(taken);
             return { reason: "aborted" as const, text: "ok", actions: [], ...(o.unanswered ? { unanswered: true } : {}) };
@@ -347,11 +354,11 @@ test("Claude Code: a message that starts with a path isn't a command: it goes wi
     }
 });
 
-test("Claude Code: one steered in goes on as a prompt: its hooks see what's sent, the file it mentions too", async () => {
+for (const image of [false, true]) test(`Claude Code: one steered in${image ? " with an image, on its way," : ""} goes on as a prompt: its hooks see what's sent, the file it mentions too`, async () => {
     const s = await working("claude-code", { settings: { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "grep -q secret-word && { echo no >&2; exit 2; }; exit 0" }] }] } } });
     try {
         writeFileSync(join((s.rt as any).ws.cwd, "notes.txt"), "the secret-word");
-        await s.send("summarize @notes.txt", { mode: "steer" });
+        await s.send("summarize @notes.txt", { mode: "steer", ...(image ? { images: [{ mediaType: "image/png", data: png }] } : {}) });
         await until(() => s.steered.length === 1);
         await s.stop();
         await until(() => !s.rt.busy && s.shown().length === 2 && s.rt.snapshot().turns.at(-1)!.status !== "running");
@@ -420,7 +427,7 @@ for (const provider of ["claude-code", "grok"]) {
     });
 }
 
-test("what waits behind a /compact goes one at a time: nothing overtakes a command that takes a while", async () => {
+for (const first of [[], ["!echo hi"]]) test(`what waits behind ${first.length ? "a shell command and " : ""}a /compact goes one at a time: nothing overtakes a command that takes a while`, async () => {
     const s = await working("claude-code");
     try {
         const rt = s.rt as any;
@@ -433,13 +440,36 @@ test("what waits behind a /compact goes one at a time: nothing overtakes a comma
         await until(() => !s.rt.busy);
         await s.send("again");
         await until(() => s.turns.length === 2);
+        for (const t of first) await s.send(t);
         await s.send("/compact");
         await s.send("/trust");
         await s.send("one");
         s.finish();
         await until(() => s.turns.length === 3);
         expect(trusted).toBe(true);
-        expect(s.shown().filter(Boolean)).toEqual(["go", "again", "one"]);
+        expect(s.shown().filter(Boolean)).toEqual(["go", "again", ...first, "one"]);
+    } finally {
+        await s.engine.stop();
+    }
+});
+
+test("the model goes away while it compacts (its key removed): the session isn't left busy", async () => {
+    let compacted!: () => void;
+    const s = await working("claude-code", { compacting: () => new Promise<void>((r) => (compacted = r)) });
+    try {
+        s.finish();
+        await until(() => !s.rt.busy);
+        await s.send("again");
+        await until(() => s.turns.length === 2);
+        s.finish();
+        await until(() => !s.rt.busy);
+        await s.send("/compact");
+        await until(() => Boolean(compacted));
+        const agent = s.rt.agent;
+        (s.rt as any).agent = undefined;
+        compacted();
+        await until(() => !s.rt.busy);
+        (s.rt as any).agent = agent;
     } finally {
         await s.engine.stop();
     }
