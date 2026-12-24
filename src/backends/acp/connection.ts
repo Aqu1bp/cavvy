@@ -1222,8 +1222,11 @@ export class AcpConnection implements CliConnection {
                 const r = await Promise.race([asked, stopped]);
                 return !r || turn.ended || turn.cancelling ? { action: "cancel" } : r;
             }
+            const t = str(p?.toolCallId) ? turn.tools.get(p.toolCallId) : undefined;
+            // Its own question, by the call it comes from: an MCP server's form can have the same fields, and is between the user and that server.
+            const own = Boolean(t) && cavvyTool(t!, this.cwd, undefined, this.agent).name === "AskUserQuestion";
             let answered: AnsweredQuestion[] | undefined;
-            const answers = await Promise.race([this.host.askQuestions(form.map((f) => ({ question: f.question, options: f.options.map((o) => ({ label: o.label })), multiSelect: f.multi, attach: true })), (a) => (answered = a)), stopped]);
+            const answers = await Promise.race([this.host.askQuestions(form.map((f) => ({ question: f.question, options: f.options.map((o) => ({ label: o.label })), multiSelect: f.multi, ...(own ? { attach: true } : {}) })), (a) => (answered = a)), stopped]);
             if (turn.ended || turn.cancelling) return { action: "cancel" };
             if (!answers) return { action: "decline" };
             const content: Record<string, unknown> = {};
@@ -1236,7 +1239,6 @@ export class AcpConnection implements CliConnection {
                 if (typed.length && f.other) content[f.other] = typed.join("\n");
                 else if (typed.length && !values.length) content[f.key] = f.multi ? typed : typed.join("\n");
             }
-            const t = str(p?.toolCallId) ? turn.tools.get(p.toolCallId) : undefined;
             if (t) t.answered = answered;
             return { action: "accept", content };
         } finally {

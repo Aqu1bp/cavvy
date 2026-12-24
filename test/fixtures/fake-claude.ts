@@ -24,7 +24,7 @@
 //                   (agent-resume: SendMessage resumes the sub-agent an earlier turn ran, as 2.1.304 does; see agentResume)
 // FAKE_SECOND_SCENARIO  the scenario for its prompts after the first (default: the same)
 // FAKE_BACKGROUND_MS  how long a background sub-agent goes on after the turn's result (default 300)
-// FAKE_BACKGROUND_ASK=1  the background sub-agent asks to run a command (can_use_tool) before it ends
+// FAKE_BACKGROUND_ASK=1  the background sub-agent asks to run a command (can_use_tool) before it ends; =question: it asks the user a question
 // FAKE_STALE_TASK=1   resumed, it reports a background sub-agent of the earlier run as stopped (before initialize is answered),
 //                    then takes a turn of its own for it at once, with no model call, ahead of any prompt (what 2.1.304 does for
 //                    one killed with its process, #429); =2: a background shell command of the earlier run too (its notification
@@ -596,6 +596,14 @@ async function backgroundAgentEnds(id: string) {
         const r: any = await new Promise((resolve) => pending.set(request_id, resolve));
         log({ backgroundAsk: r.behavior });
         sub(id, "user", [{ type: "tool_result", tool_use_id: "toolu_sub_bash", content: r.behavior === "allow" ? "ok" : String(r.message), is_error: r.behavior !== "allow" }]);
+        if (stoppedTasks.has("agent-1")) return;
+    }
+    if (process.env.FAKE_BACKGROUND_ASK === "question") {
+        const input = { questions: [{ question: "Which database?", header: "Database", options: [{ label: "Postgres" }, { label: "SQLite" }], multiSelect: false }] };
+        const request_id = `req-${++seq}`;
+        out({ type: "control_request", request_id, request: { subtype: "can_use_tool", tool_name: "AskUserQuestion", display_name: "AskUserQuestion", input, tool_use_id: "toolu_sub_ask", agent_id: "agent-1", permission_suggestions: [] } });
+        const r: any = await new Promise((resolve) => pending.set(request_id, resolve));
+        log({ backgroundAnswer: r.behavior === "allow" ? r.updatedInput.answers : r.message });
         if (stoppedTasks.has("agent-1")) return;
     }
     if (process.env.FAKE_SUB_COMMANDS === "1") {

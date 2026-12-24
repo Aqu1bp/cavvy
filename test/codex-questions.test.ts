@@ -1,11 +1,17 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fakeLog } from "./helpers/fake-env";
 import { isolate } from "./helpers/isolate";
-import { mode, switchKit, until } from "./helpers/switch-app";
+import { mode, switchKit, until, type SwitchApp } from "./helpers/switch-app";
 
 const kit = await switchKit(isolate());
+const { askedText } = await import("../src/agent/asked");
+const { uiLogFile } = await import("../src/server/history");
+const { listSessions } = await import("../src/agent/session");
+/** What the session has of what Codex asked (src/agent/asked.ts), and its question answered with Blue. */
+const asked = (h: SwitchApp) => h.rt.session.messages.flatMap((m) => askedText(m) ?? []);
+const BLUE = "Codex asked the user: Which color?\nOptions: Red; Blue\nThe user answered: Blue";
 
 for (const live of [true, false]) {
     test(`Codex (${mode(live)}): an async answer joins the work once, without another chat turn, even after reload`, async () => {
@@ -31,14 +37,55 @@ for (const live of [true, false]) {
                 expect(blocks.filter((b) => b.t === "text").map((b) => b.text).join(" ")).not.toContain("- Red");
             };
             check();
-            // Another model picking the session up knows what was asked, and the answer.
-            expect(h.lastAnswer()).toContain("Which color?");
-            expect(h.lastAnswer()).toContain("Blue");
+            // Another model picking the session up knows what was asked, and the answer: beside the reply, not as its words.
+            expect(asked(h)).toEqual([BLUE]);
+            expect(h.lastAnswer()).not.toContain("the user answered");
             await h.reopen();
             check();
+            // Opened again from the messages alone (no log of what was shown): not the reply's words either.
+            const log = uiLogFile(rt.session.path, rt.id);
+            await h.reopen(() => rmSync(log));
+            expect(h.turns()).toHaveLength(1);
+            expect(JSON.stringify(h.turns())).not.toMatch(/the user answered/i);
+            await h.handle("session.setModel", { id: h.rt.id, ref: "claude-code:default", persist: false });
+            await h.send("go on");
+            expect(h.prompts("claude-code").at(-1)).toContain(BLUE);
         }, { env: { FAKE_PHASES: "1", FAKE_CODEX_SCENARIO: "async-question", FAKE_STEER_WAKES: "1" } });
     }, 20000);
 }
+
+for (const live of [true, false]) {
+    test(`Codex (${mode(live)}): a turn that says nothing after the answer has ended, not stopped`, async () => {
+        await kit.withApp("codex", live, async (h) => {
+            await h.rt.send("Choose a color");
+            await until(() => h.rt.asks.length > 0);
+            h.rt.respond(h.rt.asks[0]!.id, { kind: "question", answers: ["Blue"] });
+            await until(() => h.ended(0));
+            const { id, session } = h.rt;
+            expect(asked(h)).toEqual([BLUE]);
+            await h.reopen();
+            expect(listSessions(session.meta.cwd).filter((s) => s.id === id).map((s) => s.stopped)).toEqual([undefined]);
+            expect(h.turns()[0]!.status).toBe("done");
+            expect(JSON.stringify(h.turns())).not.toContain("Codex used");
+        }, { env: { FAKE_PHASES: "1", FAKE_CODEX_SCENARIO: "async-question", FAKE_CODEX_SILENT: "1", FAKE_SLOW_MS: "800" } });
+    }, 20000);
+}
+
+test("a message that joins the turn before the answer doesn't leave a turn that says nothing after it as stopped", async () => {
+    await kit.withApp("codex", true, async (h) => {
+        await h.rt.send("Choose a color");
+        await until(() => h.rt.asks.length > 0);
+        await h.rt.send("Be quick", undefined, false, "steer");
+        await until(() => h.received().some((m) => m.method === "turn/steer"));
+        h.rt.respond(h.rt.asks[0]!.id, { kind: "question", answers: ["Blue"] });
+        await until(() => h.received().filter((m) => m.method === "turn/steer").length === 2 && !h.rt.busy);
+        const { id, session } = h.rt;
+        expect(asked(h)).toEqual([BLUE]);
+        await h.reopen();
+        expect(listSessions(session.meta.cwd).filter((s) => s.id === id).map((s) => s.stopped)).toEqual([undefined]);
+        expect(h.turns().at(-1)!.status).toBe("done");
+    }, { env: { FAKE_PHASES: "1", FAKE_CODEX_SCENARIO: "async-question", FAKE_CODEX_SILENT: "1", FAKE_SLOW_MS: "1500" } });
+}, 20000);
 
 for (const skip of [true, false]) {
     test(`the work ends before the question is ${skip ? "skipped" : "answered"}`, async () => {
@@ -49,8 +96,9 @@ for (const skip of [true, false]) {
             await until(() => h.ended(0));
             expect(h.prompts().slice(1)).toEqual(skip ? [] : ['Answer to "Which color?": Green']);
             expect(h.notices().includes("You answered: Green")).toBe(!skip);
-            // Skipped, it left the chat: it doesn't come back as the reply's words.
-            if (skip) expect(h.lastAnswer()).not.toContain("Which color?");
+            // Skipped, it left the chat: it doesn't come back as the reply's words, but the next model is told.
+            expect(h.lastAnswer()).not.toContain("Which color?");
+            expect(asked(h)).toEqual([BLUE.replace("The user answered: Blue", skip ? "The user didn't answer." : "The user answered: Green")]);
         }, { env: { FAKE_PHASES: "1", FAKE_CODEX_SCENARIOS: "async-finished,cmd" } });
     }, 20000);
 }
@@ -120,7 +168,7 @@ for (const live of [true, false]) {
                 const said = JSON.parse(readFileSync(heard, "utf8")).last_assistant_message;
                 expect(said).toStartWith("Running it.");
                 expect(said).not.toContain("the user answered");
-                expect(h.lastAnswer()).toContain('[Codex asked "Which color?", and the user answered: Blue]');
+                expect(asked(h)).toEqual([BLUE]);
             }, { env: { FAKE_PHASES: "1", ...env }, settings: { hooks: { [event]: [{ command: `cat > '${heard}'` }] } } });
         }, 20000);
     }
@@ -137,7 +185,7 @@ for (const live of [true, false]) {
             await until(() => steers() === 1);
             await h.rt.send("And hurry", undefined, false, "steer");
             await until(() => steers() === 2 && h.rt.session.messages.at(-1)!.role === "user");
-            expect(h.lastAnswer()).toContain("the user answered: Blue");
+            expect(asked(h)).toEqual([BLUE]);
             process.kill(h.lastProc().pid, "SIGKILL");
             await until(() => h.ended(0) && existsSync(heard) && readFileSync(heard, "utf8").endsWith("}"));
             expect(JSON.parse(readFileSync(heard, "utf8")).last_assistant_message).toBe("");

@@ -1,6 +1,7 @@
-import type { Message, UserMessage } from "../providers/types";
+import type { Message, ToolResultPart, UserContent, UserMessage } from "../providers/types";
 import { truncateMiddle } from "../util/files";
 import { framedText } from "../providers/files";
+import { askedText } from "./asked";
 import { redactedJson } from "../util/redact";
 
 export const COMPACT_PROMPT = `Your task is to write a detailed summary of the conversation so far. The summary replaces the conversation history, so it must preserve everything needed to continue the work without losing context.
@@ -61,9 +62,11 @@ export function handoffTranscript(messages: Message[], maxChars: number): { text
     // Queued user instructions can share a message with a batch of tool results.
     const blocks = messages.flatMap((m): (Rendered & { user: boolean; words?: Message })[] => {
         if (m.role !== "user") return [{ ...renderForTranscript(m, maxChars), user: false }];
-        const results = m.content.filter((p) => p.type === "tool_result");
-        const words = { ...m, content: m.content.filter((p) => p.type !== "tool_result") };
-        return [{ ...renderForTranscript({ ...m, content: results }, maxChars), user: false }, { ...renderForTranscript(words, maxChars, true), user: true, words }];
+        // The answer to a question of Cavvy's own is what the user said, though it comes as a result.
+        const answer = (p: UserContent) => p.type === "tool_result" && usersAnswer(p);
+        const results = m.content.filter((p) => p.type === "tool_result" && !usersAnswer(p));
+        const said = [m.content.filter(answer), m.content.filter((p) => p.type !== "tool_result")].map((content) => ({ ...m, content }));
+        return [{ ...renderForTranscript({ ...m, content: results }, maxChars), user: false }, ...said.map((words) => ({ ...renderForTranscript(words, maxChars, true), user: true, words }))];
     });
     const first = blocks.findIndex((b) => b.user && b.text);
     const recent = blocks.map((_, i) => i).reverse();
@@ -85,6 +88,12 @@ export function handoffTranscript(messages: Message[], maxChars: number): { text
     return { text: [...selected].sort(([a], [b]) => a - b).map(([, text]) => text).join("\n\n"), shortenedChars };
 }
 
+/** A result that is the user's own words: their answer to a question, what they said of a plan. */
+const usersAnswer = (p: ToolResultPart) => p.toolName === "AskUserQuestion" || p.toolName === "ExitPlanMode";
+
+/** The most of a plan, or of an answer with the files sent with it, a transcript entry gives. */
+const PLAN_CHARS = 20_000;
+
 /** One part of a transcript entry: its text, shown cut to `max` and wrapped (a frame, a tool's brackets). */
 interface EntryPart {
     source: string;
@@ -92,7 +101,7 @@ interface EntryPart {
     wrap: (text: string) => string;
     /** An attached file's name: past the cap it goes whole. */
     file?: string;
-    /** The user's own words (their text, or a paste): past the cap a handoff cuts it, inside its frame. */
+    /** The user's own words (their text, a paste, or their answer): past the cap a handoff cuts it, inside its frame. */
     words?: boolean;
     gone?: boolean;
 }
@@ -119,10 +128,16 @@ function renderForTranscript(m: Message, cap: number, fit = false): Rendered {
     const parts: EntryPart[] = [];
     const add = (source: string, max: number, wrap = (t: string) => t, more: Partial<EntryPart> = {}) => parts.push({ source, max, wrap, ...more });
     const ownWords = fit && m.role === "user";
+    // What a CLI asked the user, and what they said: neither the user's message nor the assistant's.
+    const asked = askedText(m);
     for (const p of m.content) {
-        if (p.type === "text") add(p.text, ownWords ? Infinity : 4000, undefined, { words: ownWords });
-        else if (p.type === "tool_call") add(JSON.stringify(p.input), 600, (t) => `[called ${p.name}: ${t}]`);
-        else if (p.type === "tool_result") add(p.content, 1500, (t) => `[${p.isError ? "error from" : "result of"} ${p.toolName}: ${t}]`);
+        if (p.type === "text") add(asked ?? p.text, ownWords ? Infinity : 4000, undefined, { words: ownWords });
+        else if (p.type === "tool_call" && p.name === "ExitPlanMode" && typeof p.input?.plan === "string") add(p.input.plan, PLAN_CHARS, (t) => `[presented this plan:\n${t}\n]`);
+        else if (p.type === "tool_call") add(JSON.stringify(p.input), p.name === "AskUserQuestion" ? 4000 : 600, (t) => `[called ${p.name}: ${t}]`);
+        else if (p.type === "tool_result") {
+            const words = ownWords && usersAnswer(p);
+            add(p.content, words ? PLAN_CHARS : 1500, (t) => `[${p.isError ? "error from" : "result of"} ${p.toolName}: ${t}]`, { words });
+        }
         else if (p.type === "image") add("[image]", Infinity);
         else if (p.type === "file") {
             if (p.kind === "pdf") add(`[the user attached ${p.name} earlier; its contents aren't included here]`, Infinity);
@@ -138,7 +153,7 @@ function renderForTranscript(m: Message, cap: number, fit = false): Rendered {
     const note = () => (left.length ? `[${left.length === 1 ? "an attached file" : `${left.length} attached files`} left out here, too long to include: ${left.join(", ")}]` : "");
     const render = () => {
         const shown = [...parts.map(shownPart), note()].filter(Boolean);
-        return results ? shown.join("\n") : `${m.role === "user" ? "User" : "Assistant"}: ${shown.join("\n")}`;
+        return results || asked !== undefined ? shown.join("\n") : `${m.role === "user" ? "User" : "Assistant"}: ${shown.join("\n")}`;
     };
     let text = render();
     for (let i = parts.length - 1; i >= 0 && text.length > cap; i--) {

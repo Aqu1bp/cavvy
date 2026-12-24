@@ -53,6 +53,7 @@ import { liveDebug } from "../backends/live/debug";
 import { hookApplies, isAsync, matcherFn, runHandler, runHooks, runInBackground, type HookEvent, type HookOutcome, type HookServices } from "./hooks";
 import { FileWatchHooks, type FileEvent } from "./file-watch-hooks";
 import { instructionsLoadedHooks, sessionStartHooks } from "./session-hooks";
+import { askedCall, askedPlan, askedQuestions, type AskedQuestion } from "./asked";
 import { compactRequestMessage, estimateTokens, summaryMessage, transcriptCompactRequest, compactTranscriptText, handoffTranscript } from "./compact";
 import { withContext } from "./side-chat";
 import { cacheTtl, idleCompactPlan, type CacheWindow, type IdleCompactPlan } from "./idle-compact";
@@ -201,6 +202,8 @@ export interface PermissionResponse {
     feedback?: string;
     /** "Yes, and allow this for the session": the request's decision.grant takes effect. */
     grant?: boolean;
+    /** Nobody said no: the prompt closed by itself (its turn was stopped or ended). */
+    unanswered?: boolean;
 }
 
 export interface AgentHost {
@@ -255,6 +258,11 @@ export interface AgentHost {
      * prompt, in a note.
      */
     unsteered?(steers: { id: number; texts: string[]; attachments: AttachedPart[] }[]): number[];
+    /**
+     * A turn is starting or ending here, whose prompt's place in the history the host counts on: what a CLI's background
+     * work asked meanwhile isn't written yet (Agent.placeAsked, which the host calls once it's over).
+     */
+    placingTurn?(): boolean;
     /** A backend's CLI started a turn by itself: start a wake turn that adopts it (run's `adopt`). */
     wake?(w: BackendWake): void;
     /** The session's background work changed (a delegated task started or settled, a CLI reported a task). */
@@ -846,6 +854,7 @@ export class Agent {
             opts.signal.removeEventListener("abort", onAbort);
             this.running = false;
             this.prompted = false;
+            this.placeAsked();
             if (!this.o.isSubagent) {
                 this.session.worked(Date.now(), true);
                 this.state.computer?.letGo();
@@ -1332,6 +1341,12 @@ export class Agent {
      * recorded after this.
      */
     noteStopped(): Promise<void> {
+        const stopping = this.noteInterrupt();
+        this.placeAsked(true);
+        return stopping;
+    }
+
+    private noteInterrupt(): Promise<void> {
         this.cutOff = true;
         const stopping = this.turnSnapshots?.stop() ?? Promise.resolve();
         // Not running, or its prompt isn't in yet (then nothing of the turn is).
@@ -1650,7 +1665,12 @@ export class Agent {
      * `keepLast`: a user message still waiting for its answer (a turn's prompt, with its
      * attachments) isn't summarized: it stays after the summary as it is.
      */
-    async compact(opts: { auto: boolean; signal: AbortSignal; instructions?: string; continuing?: boolean; idle?: boolean; keepLast?: boolean }): Promise<boolean> {
+    compact(opts: { auto: boolean; signal: AbortSignal; instructions?: string; continuing?: boolean; idle?: boolean; keepLast?: boolean }): Promise<boolean> {
+        // It replaces the history it started from: what's asked meanwhile is written after it.
+        return this.holdingAsked(() => this.compactNow(opts));
+    }
+
+    private async compactNow(opts: Parameters<Agent["compact"]>[0]): Promise<boolean> {
         // Until a request of the conversation's own: usage a cancelled backend compaction reports doesn't count.
         if (opts.idle) this.idleTried = true;
         this.stopUnanswered = false;
@@ -2339,7 +2359,7 @@ export class Agent {
      * conversation so far (it may have started on another model); a resumed
      * one gets what other models said since its last turn.
      */
-    private backendPrompt(text: string, promptIndex: number, resume?: { synced: number; unsent?: string }): string {
+    private backendPrompt(text: string, promptIndex: number, resume?: { id: string; synced: number; unsent?: string }): string {
         // What it wasn't sent before its place (an adopted turn moved it past that): first, as it happened first.
         const body = this.missedPrompt(text, promptIndex, resume);
         return resume?.unsent ? `${resume.unsent}\n\n${body}` : body;
@@ -2348,32 +2368,35 @@ export class Agent {
     /**
      * What a backend session missed, from its place to the prompt. A note sending again what a turn ended before taking
      * (#438) isn't for a catch-up that has those messages (a new thread's whole conversation, a place from before them):
-     * they'd go twice.
+     * they'd go twice. Nor is what this very session asked the user, written after its place (askedLater): it was told
+     * the answer.
      */
-    private missedMessages(promptIndex: number, resume?: { synced: number }): Message[] {
+    private missedMessages(promptIndex: number, resume?: { id: string; synced: number }): Message[] {
         const from = resume ? resume.synced : 0;
         // A side chat's CLI joins with the other session's conversation before its own.
         const all = withContext(resume ? undefined : this.o.context?.(), this.session.messagesSince(from).slice(0, Math.max(0, promptIndex - from)));
         const has = (t: string) => all.some((x) => x.role === "user" && !x.meta?.resends && ((x.content[0]?.type === "text" && x.content[0].text === t) || textOf(x) === t));
-        return all.filter((m) => !(m.role === "user" && m.meta?.resends?.length && m.meta.resends.every(has)));
+        const own = (m: Message) => resume !== undefined && m.role === "user" && m.meta?.asked?.provider === this.model.provider && m.meta.asked.thread === resume.id;
+        return all.filter((m) => !own(m) && !(m.role === "user" && m.meta?.resends?.length && m.meta.resends.every(has)));
     }
 
     /**
      * A prompt's images and PDFs, after those of the notes a catch-up sends again (missedMessages): they go with it, as
      * the messages they were in would have.
      */
-    private withResentMedia(images: ImagePart[], documents: PdfPart[], promptIndex: number, resume?: { synced: number }): { images: ImagePart[]; documents: PdfPart[] } {
+    private withResentMedia(images: ImagePart[], documents: PdfPart[], promptIndex: number, resume?: { id: string; synced: number }): { images: ImagePart[]; documents: PdfPart[] } {
         const resent = forBackend(this.missedMessages(promptIndex, resume).flatMap((m) => (m.role === "user" && m.meta?.resends ? m.content.filter((p) => p.type === "image" || (p.type === "file" && p.kind === "pdf")) : [])), readsPdf(this.model));
         return { images: [...resent.images, ...images], documents: [...resent.documents, ...documents] };
     }
 
-    private missedPrompt(text: string, promptIndex: number, resume?: { synced: number }): string {
+    private missedPrompt(text: string, promptIndex: number, resume?: { id: string; synced: number }): string {
         const missed = this.missedMessages(promptIndex, resume).map(withoutStateNotes);
         // Only that its last turn was stopped, which it never heard (Cavvy stopped or died part way), and
         // Cavvy's notes to it since (a message that missed that turn): said plainly, not as another model's turn.
         if (resume && missed.length && missed.every((m) => m.role === "user" && (m.meta?.kind === "interrupt" || m.meta?.kind === "reminder"))) {
             const kinds = missed.map((m) => (m.role === "user" ? m.meta?.kind : undefined));
-            const notes = missed.filter((_, i) => kinds[i] === "reminder").map(textOf);
+            // What a CLI asked the user can have files with it; the images of the rest go beside the prompt (withResentMedia).
+            const notes = missed.filter((_, i) => kinds[i] === "reminder").map((m) => (m.role === "user" && m.meta?.asked ? forBackend(m.content, false).text : textOf(m)));
             return [...(kinds.includes("interrupt") ? [reminder(BACKEND_CUT_OFF).text] : []), ...notes, text].join("\n\n");
         }
         const { text: transcript, shortenedChars } = handoffTranscript(missed, 60_000);
@@ -2446,6 +2469,43 @@ export class Agent {
         return out;
     }
 
+    /** What CLIs asked the user, not in the history yet, in order. `inTurn`: whether the turn it was asked in still runs. */
+    private askedLater: { message: UserMessage; inTurn: () => boolean }[] = [];
+    /** What needs the history left as it is meanwhile (holdingAsked), counted. */
+    private askedHolds = 0;
+
+    /**
+     * What a CLI asked the user and what they said, in the history (src/agent/asked.ts): at once in the turn it was
+     * asked in, ahead of the reply. From its background work after that, once nothing else is being written: between
+     * an API model's calls and their results it would break the request, and in another CLI's turn it would count as
+     * heard by that CLI (syncBackend).
+     */
+    private noteAsked(message: UserMessage, inTurn: () => boolean) {
+        this.askedLater.push({ message, inTurn });
+        this.placeAsked();
+    }
+
+    /** Write what waited (noteAsked). Called when what it waited on is over, or (`last`) as the session's file is let go. */
+    placeAsked(last = false) {
+        if (!last && (this.cutOff || this.askedHolds)) return;
+        const waits = !last && (this.running || Boolean(this.o.host.placingTurn?.()));
+        for (const a of this.askedLater.splice(0)) {
+            if (waits && !a.inTurn()) this.askedLater.push(a);
+            else this.session.push(a.message);
+        }
+    }
+
+    /** `work` changes the history over an await, or puts the next message in the place the host was told. */
+    private async holdingAsked<T>(work: () => T | Promise<T>): Promise<T> {
+        this.askedHolds++;
+        try {
+            return await work();
+        } finally {
+            this.askedHolds--;
+            this.placeAsked();
+        }
+    }
+
     /** The last SteerMessage.id given. */
     private steerIds = 0;
     /** The run under way (or the last): over once its run() ends, for good (what its callbacks capture). */
@@ -2512,11 +2572,15 @@ export class Agent {
         // run is over (or another started), what's asked is the session's (a background sub-agent's prompt or
         // hook), not this turn's, which may have been stopped.
         const seq = ++this.backendTurns;
-        const over = () => !this.running || this.backendTurns !== seq;
-        /** This turn's run, over for good once it ends (whatever runs after it). */
+        /** This turn's run, over for good once it ends (whatever runs after it: an API model's turn isn't counted in `backendTurns`). */
         const run = this.thisRun;
+        const over = () => run.over || this.backendTurns !== seq;
         const hostAccount = this.session.accountId(provider);
         const sessionSignal = () => (over() ? this.lifetime.signal : signal);
+        /** The CLI's own session, for what it asks (noteAsked): this one's, whichever model or account the session is on by then. */
+        let thread: string | undefined;
+        const asker = () => ({ provider, name, ...(thread ? { thread } : {}) });
+        const inTurn = () => !over();
         const session: SessionHost = {
             ...this.backendHooks(sessionSignal),
             mode: () => this.o.mode.get(),
@@ -2527,7 +2591,7 @@ export class Agent {
                 // saying it no longer matters (req.signal: its sub-agent's turn ended), withdraws it.
                 // A request the backend withdraws (req.signal) withdraws its prompt too.
                 const own = req.background ? this.lifetime.signal : sessionSignal();
-                const a = await this.backendPermission(req, req.signal ? AbortSignal.any([own, req.signal]) : own);
+                const a = await this.backendPermission(req, req.signal ? AbortSignal.any([own, req.signal]) : own, (...said) => this.noteAsked(askedCall(asker(), ...said), inTurn));
                 // A no to one of the backend's own sub-agents stops that one (the backend says so to it), not this turn;
                 // nor does one the backend withdrew (it no longer waits for it). Nor is it a no at all when the turn
                 // was stopped while it waited (Stop, or the app quitting): nobody answered, and the turn ends as
@@ -2541,26 +2605,38 @@ export class Agent {
                 const out: string[][] = [];
                 const answered: AnsweredQuestion[] = [];
                 const ui = this.o.host.ui;
-                for (const q of qs) {
-                    // The CLI's answer is text: what's attached goes in it, framed in or where it's saved.
-                    if (q.attach && ui.askQuestionAttaching) {
-                        const r = await ui.askQuestionAttaching(q.question, q.options, Boolean(q.multiSelect), "paths");
-                        if (!r || (!r.answers.length && !r.attached.length)) return undefined;
-                        out.push([...r.answers.map(redact), ...attachedAsText(r.attached)]);
-                        answered.push(answeredQuestion(q.question, r.answers, r.attached));
-                        continue;
+                /** The agent's own questions, with what was answered: an MCP server's form is between the user and that server. */
+                const told: AskedQuestion[] = [];
+                try {
+                    for (const q of qs) {
+                        const kept: AskedQuestion = { question: q.question, options: q.options };
+                        if (q.attach) told.push(kept);
+                        // The CLI's answer is text: what's attached goes in it, framed in or where it's saved.
+                        if (q.attach && ui.askQuestionAttaching) {
+                            const r = await ui.askQuestionAttaching(q.question, q.options, Boolean(q.multiSelect), "paths");
+                            if (!r || (!r.answers.length && !r.attached.length)) return undefined;
+                            kept.answers = r.answers.map(redact);
+                            kept.files = r.attached.filter((p) => p.type === "file");
+                            out.push([...kept.answers, ...attachedAsText(r.attached)]);
+                            answered.push(answeredQuestion(q.question, r.answers, r.attached));
+                            continue;
+                        }
+                        const a = await ask(q.question, q.options, Boolean(q.multiSelect));
+                        if (!a) return undefined;
+                        kept.answers = a.map(redact);
+                        out.push(a.map(redact));
+                        answered.push(answeredQuestion(q.question, a));
                     }
-                    const a = await ask(q.question, q.options, Boolean(q.multiSelect));
-                    if (!a) return undefined;
-                    out.push(a.map(redact));
-                    answered.push(answeredQuestion(q.question, a));
+                    shown?.(answered);
+                    return out;
+                } finally {
+                    if (told.length) this.noteAsked(askedQuestions(asker(), told), inTurn);
                 }
-                shown?.(answered);
-                return out;
             },
             approvePlan: async (plan) => {
                 if (!this.o.host.ui.approvePlan) return { approved: false, feedback: "This is a non-interactive run, so the plan can't be approved here. Give the complete plan as your final answer." };
                 const r = await this.o.host.ui.approvePlan(plan);
+                if (!r.unattended) this.noteAsked(askedPlan(asker(), plan, r), inTurn);
                 return r.feedback ? { ...r, feedback: redact(r.feedback) } : r;
             },
             setMode: (m) => {
@@ -2571,7 +2647,10 @@ export class Agent {
             usage: (u, o) => this.recordBackendUsage(u, o),
             context: (tokens, window) => this.recordBackendContext(tokens, window),
             // An adopted turn's move of its place carries what it wasn't sent, in the same line (adoptedUnsent).
-            sessionId: (id, canFork) => this.session.setBackendSession(provider, id, this.session.messageCount, place, this.adoptedUnsent?.provider === provider ? this.adoptedUnsent.text : undefined, canFork),
+            sessionId: (id, canFork) => {
+                thread = id;
+                this.session.setBackendSession(provider, id, this.session.messageCount, place, this.adoptedUnsent?.provider === provider ? this.adoptedUnsent.text : undefined, canFork);
+            },
             limits: (limits, partial, full) => this.emitFromBackend({ type: "limits", limits, partial, ...(full ? { full } : {}) }),
             emitSession: (e) => this.sessionEvent(e, hostAccount),
             // Not once disposed: a wake its backend reports late (its label was still being read) isn't the session's
@@ -2582,7 +2661,13 @@ export class Agent {
         };
         const ask = this.o.host.ui.askWhileWorking;
         const sink: TurnSink = {
-            askWhileWorking: ask && ((q, work) => ask(q.question, q.options, work)),
+            askWhileWorking:
+                ask &&
+                (async (q, work) => {
+                    const answers = await ask(q.question, q.options, work);
+                    this.noteAsked(askedQuestions(asker(), [{ question: q.question, options: q.options, answers: answers?.map(redact) }]), inTurn);
+                    return answers;
+                }),
             emit: (e) => this.emitFromBackend(e),
             onQueued: (listener) => {
                 this.queueListeners.add(listener);
@@ -2672,9 +2757,11 @@ export class Agent {
                             if (settled) return;
                             settled = true;
                             if (!sentIt || this.cutOff) return t.refused();
-                            if (!t.accepted()) return;
-                            record();
-                            await store(id);
+                            await this.holdingAsked(async () => {
+                                if (!t.accepted()) return;
+                                record();
+                                await store(id);
+                            });
                         };
                         out.push({ id, text, images, documents, settle });
                     } else {
@@ -2744,8 +2831,18 @@ export class Agent {
                 return { ...prompt, ...(first !== undefined ? { request: first, requestAfter: prompt.text.slice(first.length) } : {}) };
             },
         };
+        // A message taken here goes where the host was told, or is about to be: nothing asked is written in between.
+        const { drainQueued, drainWaiting } = sink;
+        sink.drainQueued = (progress, live) => this.holdingAsked(() => drainQueued(progress, live));
+        sink.drainWaiting = drainWaiting && ((progress, live) => this.holdingAsked(() => drainWaiting(progress, live)));
         // A stop from Cavvy's checks of a tool it serves the backend (a hook, a PermissionRequest interrupt) ends the backend's turn, as a stop on its own call does.
         const stopper = new AbortController();
+        this.servedDeclined = (...said) => {
+            // Stopped, the prompt closed without an answer. And the CLIs of a session share its server: with another's
+            // work still running, the call may be that one's.
+            if (sessionSignal().aborted || this.runningCliTasks().some((t) => t.provider !== provider)) return;
+            this.noteAsked(askedCall(asker(), ...said), inTurn);
+        };
         this.stopServedTurn = () => {
             declined = true;
             stopper.abort();
@@ -2763,7 +2860,7 @@ export class Agent {
         let prompt = text;
         // The conversation so far goes beside a /goal (goalContext), so the command stays the whole prompt.
         const goalCommand = GOAL_COMMAND.test(text);
-        const toSend = (r?: { synced: number; unsent?: string }) =>
+        const toSend = (r?: { id: string; synced: number; unsent?: string }) =>
             goalCommand && prompt === text ? { prompt, goalContext: this.backendPrompt("", promptIndex, r).trim() || undefined } : { prompt: this.backendPrompt(prompt, promptIndex, r) };
         let promptImages = images;
         let promptDocuments = documents;
@@ -2771,6 +2868,8 @@ export class Agent {
         let adoptedRound = false;
         while (true) {
             const resume = this.backendResume(provider, place);
+            // Until it says its id: the one resumed (a fork gets its own).
+            thread = resume?.fork ? undefined : resume?.id;
             this.emit({ type: "request_start" });
             let result: BackendResult;
             try {
@@ -2866,7 +2965,7 @@ export class Agent {
             const stopEvent = this.o.isSubagent ? "SubagentStop" : "Stop";
             if (settings.hooks?.[stopEvent]?.length && stopRounds < 3) {
                 const sub = this.o.subagent;
-                const h = await this.hooks(stopEvent, { ...(sub ? { description: sub.description } : {}), stop_hook_active: stopRounds > 0, last_assistant_message: result.said ?? result.text, last_message: result.said ?? result.text }, signal);
+                const h = await this.hooks(stopEvent, { ...(sub ? { description: sub.description } : {}), stop_hook_active: stopRounds > 0, last_assistant_message: result.text, last_message: result.text }, signal);
                 if (this.hookStop) {
                     this.endNotice("warn", `Stopped by a hook: ${this.hookStop}`);
                     this.hookStop = undefined;
@@ -2901,7 +3000,7 @@ export class Agent {
         if (r.text.trim()) content.push({ type: "text", text: r.text });
         if (r.actions.length) content.push({ type: "text", text: backendActionsNote(name, r.actions) });
         if (!content.length) return;
-        this.backendSaid = r.said;
+        this.backendSaid = redact(r.text);
         this.session.push({ role: "assistant", content, provider, model: this.model.id, stopReason: r.reason === "done" ? "end_turn" : "other" });
         // As a sub-agent it reports its answer (not what it said on the way), then, shorter, what it did.
         const answer = (r.answer ?? r.text).trim();
@@ -2909,7 +3008,7 @@ export class Agent {
         this.backendReport = redact([answer, r.actions.length ? backendActionsNote(name, r.actions, REPORT_ACTIONS_CHARS) : ""].filter(Boolean).join("\n\n"));
     }
 
-    /** The last backend turn's own words, when its message in the history has more (BackendResult.said). */
+    /** The last backend turn's own words: its message in the history also lists what it did. */
     private backendSaid?: string;
 
     /** The last backend turn as its report, when this agent is a sub-agent on a backend. */
@@ -3197,7 +3296,10 @@ export class Agent {
         if (!this.o.host.askPermission) return refuse(`Permission to use ${tool.name} was not granted (non-interactive session).`);
         const answer = await this.o.host.askPermission({ tool, input, title: tool.title(input), decision: { ...decision, suggestions: [] }, signal });
         if (signal.aborted) return refuse("Interrupted by user");
-        if (!answer.allow) return refuse("The user declined this tool call. Don't retry it; wait for the user to say how to proceed.");
+        if (!answer.allow) {
+            if (!answer.unanswered) this.servedDeclined?.(declinedCall(name, tool.title(input), input), answer.feedback);
+            return refuse("The user declined this tool call. Don't retry it; wait for the user to say how to proceed.");
+        }
         return undefined;
     }
 
@@ -3296,6 +3398,8 @@ export class Agent {
     }
     /** Ends the backend's running turn: a served call's checks said stop. */
     private stopServedTurn?: () => void;
+    /** The user said no to a call of a tool Cavvy serves the backend: noted as its own calls are (noteAsked). */
+    private servedDeclined?: Declined;
 
     /** Why a call's input can't run (its schema, then the tool's own check), before anything asks about it. */
     private async inputRefusal(tool: Tool<any>, input: any, ctx: ToolContext): Promise<string | undefined> {
@@ -3401,6 +3505,7 @@ export class Agent {
             if (signal.aborted) return refuse("Interrupted by user");
             if (!answer.allow) {
                 const fb = answer.feedback?.trim();
+                if (!answer.unanswered) this.servedDeclined?.(declinedCall("RunWithSecrets", `RunWithSecrets(${names})`, input), fb);
                 return refuse(fb ? `The user declined this command and said:\n${redact(fb)}` : "The user declined this command. Don't retry it; wait for the user to say how to proceed.");
             }
         }
@@ -3419,7 +3524,7 @@ export class Agent {
      * A CLI's own ask (BackendPermission.native: Antigravity's): the user answers it, with Allow and Deny, and Cavvy's
      * rules, mode and hooks decide none of it. Only a read-only agent of Cavvy's stays read-only, as it was asked to.
      */
-    private async nativePermission(req: BackendPermission, signal: AbortSignal): Promise<PermissionAnswer> {
+    private async nativePermission(req: BackendPermission, signal: AbortSignal, declined?: Declined): Promise<PermissionAnswer> {
         const tool = this.findTool(req.toolName) ?? backendTool(req.toolName, req.title, req.readOnly);
         const input = req.input;
         if (this.o.readOnly) {
@@ -3454,6 +3559,7 @@ export class Agent {
         if (signal.aborted) return { allow: false, message: "Interrupted by user", stop: true };
         if (answer.allow) return { allow: true };
         const fb = answer.feedback?.trim();
+        if (!answer.unanswered) declined?.(declinedCall(tool.name, title, input), fb, req.reason);
         if (fb) return { allow: false, message: `The user declined this tool call and said:\n${redact(fb)}`, stop: false, fromUser: true };
         return { allow: false, message: "The user declined this tool call. Stop and wait for the user to tell you how to proceed; don't retry it.", stop: true };
     }
@@ -3487,8 +3593,8 @@ export class Agent {
      * read-only command Cavvy would run for its own models runs. A CLI's own
      * ask (native) goes to the user as it is (nativePermission).
      */
-    private async backendPermission(req: BackendPermission, signal: AbortSignal): Promise<PermissionAnswer> {
-        if (req.native) return this.nativePermission(req, signal);
+    private async backendPermission(req: BackendPermission, signal: AbortSignal, declined?: Declined): Promise<PermissionAnswer> {
+        if (req.native) return this.nativePermission(req, signal, declined);
         const tool = this.findTool(req.toolName) ?? backendTool(req.toolName, req.title, req.readOnly);
         // One of Cavvy's agents Claude Code runs: its own permissionMode, as when Cavvy runs it.
         const own = req.agentType ? this.nativeDefs.get(req.agentType) : undefined;
@@ -3625,6 +3731,8 @@ export class Agent {
             return { allow: true, mode: answer.setMode };
         }
         const fb = answer.feedback?.trim();
+        // With what it said it's for: the access Codex asks for is named there alone.
+        if (!answer.unanswered) declined?.(declinedCall(tool.name, title, input), fb, req.reason);
         if (fb) return { allow: false, message: `The user declined this tool call and said:\n${redact(fb)}`, stop: false, fromUser: true };
         return { allow: false, message: "The user declined this tool call. Stop and wait for the user to tell you how to proceed; don't retry it.", stop: true };
     }
@@ -3758,12 +3866,14 @@ export class Agent {
             return { result: this.errorResult(call, `No such tool: ${call.name}. Available tools: ${this.tools.map((t) => t.name).join(", ")}`, undefined, quiet) };
         }
         let input: any = coerceInput(tool, call.input ?? {});
-        let title = call.name;
-        try {
-            title = tool.title(input);
-        } catch {
-            // keep the bare name
-        }
+        const titled = () => {
+            try {
+                return tool.title(input);
+            } catch {
+                return call.name;
+            }
+        };
+        let title = titled();
         if (!quiet) this.emit({ type: "tool_start", call, title, tool });
 
         const ctx = this.toolContext(call.id, signal);
@@ -3785,6 +3895,7 @@ export class Agent {
             if (h?.updatedInput) {
                 // The hook's input replaces the model's, and is checked like it.
                 input = coerceInput(tool, h.updatedInput);
+                title = titled();
                 // An app's rules go by what its name is found to be (the tool's own check), so it's looked up again.
                 const err = isComputerTool(tool.name) ? await this.inputRefusal(tool, input, ctx) : validateInput(tool, input);
                 if (err) return { result: this.errorResult(call, `A PreToolUse hook changed the input to something invalid: ${err}`, undefined, quiet) };
@@ -3900,6 +4011,8 @@ export class Agent {
             return { tool, input, sandbox };
         }
         const fb = answer.feedback?.trim();
+        // One of the session's own model is in the history with its result.
+        if (served && !answer.unanswered) this.servedDeclined?.(declinedCall(tool.name, title, input), fb);
         if (fb) {
             return { result: this.errorResult(call, `The user declined this tool call and said:\n${fb}`, undefined, quiet) };
         }
@@ -4345,6 +4458,15 @@ export class Agent {
                 return result("done", report);
         }
     }
+}
+
+/** The user said no to a call an agent CLI asked about, with what they said, if anything, and what was shown with it. */
+type Declined = (call: string, words?: string, reason?: string) => void;
+
+/** The call they declined, with its command whole: a title can leave it out, or cut it. */
+function declinedCall(name: string, title: string, input: Record<string, unknown>): string {
+    const command = typeof input.command === "string" ? input.command : "";
+    return !command ? title : name === "Bash" ? `Bash(${command})` : `${title}: ${command}`;
 }
 
 /** How much of what a backend did its turn's note keeps in the history, and in a sub-agent's report. */

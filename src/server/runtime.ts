@@ -68,6 +68,7 @@ import { isAgentBackend, type BackendWake, type BackgroundStop } from "../backen
 import { WholeTurnsOnly } from "../backends/one-off";
 import { DECLINED } from "../backends/claude-code";
 import { SessionBackground } from "../agent/background";
+import { askedHeading, askedText } from "../agent/asked";
 import { getProvider, providerLabel, resolveBaseUrl } from "../providers/registry";
 import { agentCli, baseCli, steersMidTurn, type AttachmentKind } from "../backends/defs";
 import { IMAGE_KEY, imageKey, keepImages, readKept, toolImagesDir } from "./tool-images";
@@ -1612,10 +1613,15 @@ export class Runtime {
         return this.contextAt.get(count) ?? (s.messages === count && s.contextTokens ? s.contextTokens : undefined) ?? this.agent?.estimatedContext() ?? 0;
     }
 
-    /** How full the context was when the session was left, if nothing has happened to it since (in a terminal, say). */
+    /** How full the context was when the session was left, if nothing has happened to it since (in a terminal, say) but a note written after its last turn. */
     private lastContext(): number {
         const s = this.ui.state;
-        return s.contextTokens !== undefined && s.messages === this.session.messageCount ? s.contextTokens : 0;
+        if (s.contextTokens === undefined || s.messages === undefined) return 0;
+        for (let i = this.session.messageCount - 1; i >= s.messages; i--) {
+            const m = this.session.messageAt(i);
+            if (m?.role !== "user" || !m.meta?.ended) return 0;
+        }
+        return s.messages <= this.session.messageCount ? s.contextTokens : 0;
     }
 
     /** The log's note of the mode, effort and context, for opening the session again. Not before the session is on disk: a new one may never be. */
@@ -2864,6 +2870,7 @@ export class Runtime {
                 drainQueued: (record, admit, id) => this.drainQueued(record, admit, id),
                 drainWaiting: (record) => this.drainWaiting(record),
                 unsteered: (steers) => this.unsteered(steers),
+                placingTurn: () => this.pendingPrompt !== undefined,
                 wake: (w) => this.adoptWake(w),
                 backgroundChanged: () => this.syncBackground(),
                 // A task's end is a notice of the window's (notifyBackground), not a line in the transcript too.
@@ -4302,7 +4309,7 @@ export class Runtime {
                 return { allow: true, setMode: "acceptEdits" };
             default: {
                 const feedback = answer?.kind === "permission" ? answer.feedback?.trim() : undefined;
-                return { allow: false, feedback: feedback || undefined };
+                return { allow: false, feedback: feedback || undefined, ...(answer ? {} : { unanswered: true }) };
             }
         }
     }
@@ -4464,7 +4471,7 @@ export class Runtime {
         if (!this.toolState.secrets?.forget(name)) throw new RpcError("This session doesn't hold a secret by that name.", "not_found");
     }
 
-    private async approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; handoff?: boolean }> {
+    private async approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; handoff?: boolean; unanswered?: boolean }> {
         const toolId = this.runningTool("ExitPlanMode");
         if (toolId) this.patchBlock(toolId, { status: "awaiting" });
         const id = this.newId();
@@ -4479,7 +4486,7 @@ export class Runtime {
             this.abort?.abort();
             return { approved: false, feedback: r?.kind === "plan" ? r.feedback : undefined, handoff: true };
         }
-        if (r?.kind !== "plan") return { approved: false };
+        if (r?.kind !== "plan") return { approved: false, unanswered: true };
         return { approved: r.approved, mode: r.mode, feedback: r.feedback };
     }
 
@@ -5170,6 +5177,7 @@ export class Runtime {
             this.abort = undefined;
             this.runStart = undefined;
             this.pendingPrompt = undefined;
+            agent.placeAsked();
             this.cancelInteractions({ keepDelegated: true, keepBackground: true });
             this.closeOpen();
             this.turnId = undefined;
@@ -6451,9 +6459,10 @@ export class Runtime {
                     if (steered.length) out.push("## User", "", ...steered, ...(note ? ["", `*${note}*`] : []), "");
                     continue;
                 }
-                const t = promptText(msg);
+                const asked = askedText(msg);
+                const t = asked ?? promptText(msg);
                 const note = attachmentsNote(msg.content);
-                if (t || note) out.push(kind === "summary" ? "## Summary of earlier conversation" : "## User", "", ...(t ? [t] : []), ...(note ? [`*${note}*`] : []), "");
+                if (t || note) out.push(asked !== undefined ? `## ${askedHeading(msg)}` : kind === "summary" ? "## Summary of earlier conversation" : "## User", "", ...(t ? [t] : []), ...(note ? [`*${note}*`] : []), "");
             } else {
                 const t = group.map(textOf).join("").trim();
                 if (t) out.push("## Assistant", "", t, "");
@@ -6760,6 +6769,7 @@ export class Runtime {
             await TurnSnapshots.existing(this.session)?.stop();
             await commit;
             this.ui.close();
+            this.agent?.placeAsked(true);
             this.session.release();
             // Nothing more of it is saved: whatever still reaches the session for a while doesn't keep this with it.
             this.session.onSaving = undefined;
