@@ -195,5 +195,6 @@ describe("a file or a folder read again", () => {
         expect(["/srv/app/src/a.ts", "src/a.ts", "./src/a.ts", "lib/../src/a.ts"].map(at)).toEqual(Array(4).fill("src/a.ts"));
         expect(["/srv/app/~/a.md", "~a.md"].map(at)).toEqual(["~/a.md", "~a.md"]);
         expect(["/srv/app-two/a.ts", "../shared/a.ts", "/srv/app/../b.ts", "~/a.ts", "~", "/srv/app", "."].map(at)).toEqual(Array(7).fill(undefined));
+        expect(["/etc/hosts", "etc/hosts", "/"].map((path) => pathInProject("/", path))).toEqual(["etc/hosts", "etc/hosts", undefined]);
     });
 });

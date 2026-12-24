@@ -57,7 +57,8 @@ export function pathInProject(cwd: string, path: string): string | undefined {
         else if (s && s !== ".") parts.push(s);
     }
     const full = `/${parts.join("/")}`;
-    return full.startsWith(`${cwd}/`) ? full.slice(cwd.length + 1) : undefined;
+    const root = cwd.endsWith("/") ? cwd : `${cwd}/`;
+    return full.startsWith(root) ? full.slice(root.length) || undefined : undefined;
 }
 
 export type OpenOptions = { col?: number; folder?: boolean; sessionId?: string; cwd?: string; gitToken?: string; editor?: string; via?: (params: Methods["fs.open"]["params"]) => Promise<unknown> };
