@@ -2169,7 +2169,10 @@ class ClaudeTurn {
         if (this.aborted) return;
         // How a turn of Claude Code's own went counts only when it went wrong.
         if (!ours && m.subtype === "success" && !m.is_error) return;
-        if (m.subtype === "error_max_turns") this.reason = "max_turns";
+        const turnedDown = this.turnedDown && m.terminal_reason === "aborted_tools";
+        this.turnedDown = false;
+        if (turnedDown) this.reason = "aborted";
+        else if (m.subtype === "error_max_turns") this.reason = "max_turns";
         else if (m.subtype !== "success" || m.is_error) {
             this.reason = "error";
             const errs = Array.isArray(m.errors) ? m.errors.filter((x: unknown) => typeof x === "string") : [];
@@ -2210,6 +2213,9 @@ class ClaudeTurn {
         return claudeCodeHookOutput(cb.event, r);
     }
 
+    /** The user turned down its question or plan: Claude Code ends the turn there, which isn't an error. */
+    private turnedDown = false;
+
     private async onControlRequest(m: Record<string, any>) {
         const req = m.request ?? {};
         const reply = (response: Record<string, unknown>) => this.proc.send({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response } }, { required: true });
@@ -2223,7 +2229,9 @@ class ClaudeTurn {
             return;
         }
         try {
-            reply({ ...(await this.permission(req)), toolUseID: req.tool_use_id });
+            const answer = await this.permission(req);
+            if (answer.interrupt && (req.tool_name === "AskUserQuestion" || req.tool_name === "ExitPlanMode")) this.turnedDown = true;
+            reply({ ...answer, toolUseID: req.tool_use_id });
         } catch (e) {
             reply({ behavior: "deny", message: `The permission check failed: ${redact((e as Error).message)}`, interrupt: true, toolUseID: req.tool_use_id });
         }

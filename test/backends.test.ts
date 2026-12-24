@@ -564,6 +564,21 @@ describe("Claude Code backend", () => {
         expect(permissionReplies()[0].message).toContain("It went to a new worktree.");
     });
 
+    for (const live of [true, false]) {
+        test(`a question dismissed or a plan turned down stops the turn, with no error (${live ? "a live session" : "a process per turn"})`, async () => {
+            const settings = live ? {} : { agentCli: { liveSessions: false } };
+            process.env.FAKE_SCENARIO = "ask";
+            const q = await makeAgent({ provider: "claude-code", settings, ui: { askQuestion: async () => undefined } });
+            expect(await q.run("pick")).toBe("aborted");
+            expect(notices(q.events).filter((n) => n.startsWith("error"))).toEqual([]);
+            process.env.FAKE_SCENARIO = "plan";
+            const p = await makeAgent({ provider: "claude-code", settings, mode: "plan", ui: { approvePlan: async () => ({ approved: false }) } });
+            expect(await p.run("plan it")).toBe("aborted");
+            expect(notices(p.events).filter((n) => n.startsWith("error"))).toEqual([]);
+            expect(p.mode()).toBe("plan");
+        });
+    }
+
     test("a compaction Claude Code starts itself shows while it lasts, then the turn goes on", async () => {
         process.env.FAKE_SCENARIO = "compact-midway";
         const a = await makeAgent({ provider: "claude-code", ask: () => ({ allow: true }) });
