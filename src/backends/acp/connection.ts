@@ -85,6 +85,8 @@ interface ToolState {
 
 interface Turn {
     ref: string;
+    /** The step its last words or thinking were of (AcpAgent.stepIds). */
+    stepId?: unknown;
     /** The response it was on has ended (it ran a tool, or said so): what it says next is another. */
     responded?: boolean;
     /** Times its agent said it's waiting to try again (AcpAgent.stalled). */
@@ -595,8 +597,9 @@ export class AcpConnection implements CliConnection {
             try {
                 do {
                     turn.again = false;
-                    // What it said so far goes before them, unless it broke off there: it says that again (startsOver).
-                    const taken = await source.drain(() => this.steerable(turn), () => !turn.stalled && this.flushText(turn));
+                    // What it said so far goes before them, unless it broke off there: it says that again (startsOver). Not
+                    // where the message replaces the prompt: it may never say it again.
+                    const taken = await source.drain(() => this.steerable(turn), () => (!turn.stalled || this.agent.steerReplaces) && this.flushText(turn));
                     for (const m of taken) {
                         // One whose attachment couldn't be written didn't go: handed back as one that didn't.
                         const sent = await this.deliver(turn, m).catch((e) => {
@@ -841,9 +844,12 @@ export class AcpConnection implements CliConnection {
         for (const x of has) x.from.steersRead([x.message]);
     }
 
-    /** It writes an answer (its id, "" without one), or thinks. After an answer, a thought or another answer is a new response's. */
+    /**
+     * It writes an answer (its id, "" without one), or thinks. Where it doesn't say when a response ends (AcpAgent.responded),
+     * a thought or another answer after an answer is a new response's.
+     */
     private speaks(turn: Turn, answer: string | undefined) {
-        if (turn.answering !== undefined && answer !== turn.answering) this.responseOver(turn);
+        if (!this.agent.responded && turn.answering !== undefined && answer !== turn.answering) this.responseOver(turn);
         turn.answering = answer;
         this.responseBegun(turn);
     }
@@ -886,8 +892,16 @@ export class AcpConnection implements CliConnection {
         // so, are left out: no answer to the next request comes this soon (OpenCode waits seconds).
         const waits = this.turn && !this.turn.ended ? this.turn.stalled : undefined;
         if (waits && /^(agent_message_chunk|agent_thought_chunk|tool_call)$/.test(String(u.sessionUpdate))) {
-            if (Date.now() >= waits.leftover) this.startsOver(this.turn!);
-            else if (u.sessionUpdate !== "tool_call") return;
+            const turn = this.turn!;
+            if (Date.now() < waits.leftover) {
+                // Where it can't be told from a sub-agent's going wrong, it may be the reply going on.
+                if (u.sessionUpdate !== "tool_call" && !this.agent.stepIds) return;
+            } else if (!this.agent.stepIds || (u.sessionUpdate !== "tool_call" && u.messageId !== turn.stepId)) this.startsOver(turn);
+            else {
+                // The same step going on (said again, it has another number): a sub-agent's request was the one that failed.
+                turn.stalled = undefined;
+                this.emit({ type: "activity", ...(u.sessionUpdate === "tool_call" ? {} : { text: u.sessionUpdate === "agent_message_chunk" ? "Writing" : "Thinking" }) });
+            }
         }
         switch (u.sessionUpdate) {
             case "config_option_update":
@@ -919,12 +933,13 @@ export class AcpConnection implements CliConnection {
                 if (u.content?.type !== "text" || typeof u.content.text !== "string" || !u.content.text) return;
                 if (u.messageId !== turn.messageId) this.flushText(turn);
                 this.nextResponse(turn);
-                turn.messageId = u.messageId;
+                turn.stepId = turn.messageId = u.messageId;
                 turn.text += u.content.text;
                 return this.emit({ type: "text", text: u.content.text });
             case "agent_thought_chunk":
                 if (u.content?.type !== "text" || typeof u.content.text !== "string" || !u.content.text) return;
                 this.nextResponse(turn);
+                turn.stepId = u.messageId;
                 return this.emit({ type: "thinking", text: u.content.text });
             case "tool_call":
             case "tool_call_update":

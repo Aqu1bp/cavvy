@@ -548,6 +548,57 @@ describe("Antigravity 1.5.21's own tools over ACP, recorded", () => {
     });
 });
 
+describe("Antigravity 1.6.4, its connection lost in the middle of a reply, recorded with its log", () => {
+    const run = async (edit?: (frames: any[]) => any[], after = 220) => {
+        const r = await replay("retry", { version: "1.6.4" });
+        r.rec.afterStderrMs = after;
+        if (edit) r.rec.frames = edit(r.rec.frames);
+        expect((await r.turn("First run the command `echo kiwi`.")).reason).toBe("done");
+        const es = r.agentEvents();
+        return { es, said: es.flatMap((e) => (e.type === "assistant" ? e.message.content.flatMap((c) => (c.type === "text" ? [c.text] : [])) : [])) };
+    };
+    const retries = (es: AgentEvent[]) => es.flatMap((e) => (e.type === "retry" ? [[e.attempt, e.keep, e.reason]] : e.type === "starts_over" ? ["again"] : e.type === "activity" ? [e.text ?? "goes on"] : []));
+
+    test("it's said while it waits, and the reply it gives again takes the cut one's place", async () => {
+        const { es, said } = await run();
+        expect(retries(es)).toEqual([[1, true, "stream reading error: unexpected EOF"], [2, true, expect.stringContaining("request failed")], "again"]);
+        expect(said).toHaveLength(1);
+        expect(said[0]!.trim()).toStartWith("The command printed `kiwi`.");
+        expect(said[0]!.match(/kiwi/g)).toHaveLength(1);
+    });
+
+    test("a sub-agent's request failing while the reply is written takes nothing out of it", async () => {
+        const isText = (f: any) => f.frame?.params?.update?.sessionUpdate === "agent_message_chunk";
+        const { es, said } = await run((frames) => {
+            const errs = frames.filter((f) => f.dir === "err");
+            // Said after the first words of step-3, which goes on; step-6 left out.
+            const rest = frames.filter((f) => f.dir !== "err" && !(isText(f) && f.frame.params.update.messageId === "step-6"));
+            const i = rest.findIndex(isText);
+            return [...rest.slice(0, i + 1), ...errs, ...rest.slice(i + 1)];
+        });
+        expect(retries(es)).toHaveLength(3);
+        expect(retries(es).at(-1)).toBe("Writing");
+        expect(said).toHaveLength(1);
+        expect(said[0]).toStartWith("The command printed `kiwi`.\n\nn1\nn2");
+        expect(said[0]).toEndWith("n26");
+    });
+
+    test("the cut reply's first words read just after the line that says it was cut: they go all the same", async () => {
+        const isText = (f: any, step: string) => f.frame?.params?.update?.sessionUpdate === "agent_message_chunk" && f.frame.params.update.messageId === step;
+        const { es, said } = await run((frames) => {
+            const [err] = frames.filter((f) => f.dir === "err");
+            const rest = frames.filter((f) => f.dir !== "err");
+            const i = rest.findIndex((f) => isText(f, "step-3"));
+            const j = rest.findIndex((f) => isText(f, "step-6"));
+            // The second line comes much later: what's read by then is of the reply given again.
+            return [...rest.slice(0, i), err, ...rest.slice(i, j), { dir: "in", frame: undefined, ms: 220 }, ...rest.slice(j)];
+        }, 0);
+        expect(retries(es)).toEqual([[1, true, expect.any(String)], "again"]);
+        expect(said).toHaveLength(1);
+        expect(said[0]!.match(/kiwi/g)).toHaveLength(1);
+    });
+});
+
 describe("Antigravity's hooks", () => {
     test("its own tools by name: schedules, tasks and subagents by action; one it doesn't know as its name", () => {
         const { agyTool } = require("../src/backends/acp/agents") as typeof import("../src/backends/acp/agents");

@@ -255,6 +255,7 @@ class Hand {
     readonly pid = 0;
     readonly sent: any[] = [];
     private queue: any[] = [];
+    onStderrLine?: (line: string) => void;
     private answered = new Set<number>();
     private wake?: () => void;
     async send(m: any): Promise<boolean> {
@@ -342,10 +343,11 @@ describe("when its model has read a message: with the first response begun after
                 if (cli === "antigravity") rec.update({ sessionUpdate: "usage_update", used: 100, size: 1000 });
                 await Bun.sleep(5);
             },
-            /** As Grok says it asks for the response again (grok-1.0.112-retry.jsonl). */
+            /** It asks for the response again: as Grok says it (grok-1.0.112-retry.jsonl), or as OpenCode's log does. */
             breaksOff: async () => {
-                rec.update({ sessionUpdate: "retry_state", type: "retrying", attempt: 1, reason: "connection lost" }, "_x.ai/session_notification");
-                await Bun.sleep(5);
+                if (cli === "grok") rec.update({ sessionUpdate: "retry_state", type: "retrying", attempt: 1, reason: "connection lost" }, "_x.ai/session_notification");
+                else rec.onStderrLine?.(`timestamp=2026-12-24T00:12:19.614Z level=ERROR run=e01524ae message="stream error" providerID=opencode modelID=big-pickle session.id=s1 small=false agent=build mode=primary error.error="AI_APICallError: Connection lost"`);
+                await Bun.sleep(cli === "grok" ? 5 : 250);
             },
             call: async (id: string, status: "in_progress" | "completed") => {
                 rec.update({ sessionUpdate: status === "completed" ? "tool_call_update" : "tool_call", toolCallId: id, title: "wait", kind: "other", status, rawInput: {} });
@@ -384,6 +386,18 @@ describe("when its model has read a message: with the first response begun after
         await t.call("a", "in_progress");
         await t.call("a", "completed");
         expect(t.read).toEqual([]);
+        await t.thinks();
+        expect(t.read).toEqual(["banana"]);
+    });
+
+    test.each(["grok", "antigravity"] as const)("%s: thinking again within a response isn't another one", async (cli) => {
+        const t = await turn(cli);
+        await t.thinks();
+        await t.says();
+        await t.send("banana");
+        await t.thinks();
+        expect(t.read).toEqual([]);
+        await t.whole();
         await t.thinks();
         expect(t.read).toEqual(["banana"]);
     });
@@ -450,8 +464,8 @@ describe("when its model has read a message: with the first response begun after
         expect(t.read).toEqual(["banana"]);
     });
 
-    test("grok: one that comes as a response breaks off isn't read by that response asked for again", async () => {
-        const t = await turn("grok");
+    test.each(["grok", "opencode"] as const)("%s: one that comes as a response breaks off isn't read by that response asked for again", async (cli) => {
+        const t = await turn(cli);
         await t.thinks();
         await t.says();
         await t.send("banana");
