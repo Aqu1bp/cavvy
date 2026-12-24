@@ -4,7 +4,8 @@ import { createEffect, createMemo, createRoot, createSignal } from "solid-js";
 import type { ServerEvent, SuggestionCard, SuggestionRow, SuggestionSort, SuggestionState } from "@shared/protocol";
 import { tagText } from "../../../src/agent/suggestion-tags";
 import { newSession } from "./actions";
-import { app, linkFor, machinesInside, reportError, rpc, toast } from "./app";
+import { app, linkFor, machinesInside, reportError, requestTrust, rpc, toast } from "./app";
+import { RpcError } from "../lib/rpc";
 import { setComposerAdd } from "./ui";
 import { machine } from "../lib/platform";
 import { knownMachineOf, linkOn, START_LIMITS, type StartCalls } from "./suggestions";
@@ -160,11 +161,20 @@ export function follow(): () => void {
     };
 }
 
-/** A session a project, each on its own machine, to go over the tasks waiting there. */
+/** A session a project, each on its own machine, to go over the tasks waiting there. Folders not trusted yet are asked about one at a time: there's one trust dialog. */
 export async function sortTasks(rows: readonly SuggestionRow[], model: string, effort?: string): Promise<void> {
-    const projects = [...new Map(rows.map((r) => [projectKey(r), r])).values()];
-    const done = await Promise.allSettled(projects.map(async (r) => (await linkOn(r.machine)).call("suggestions.sort", { project: r.project, model, ...(effort ? { effort } : {}) })));
+    const untrusted: (() => void)[] = [];
+    const askNext = () => untrusted.shift()?.();
+    const sort = async (r: SuggestionRow): Promise<void> => {
+        const link = await linkOn(r.machine);
+        await link.call("suggestions.sort", { project: r.project, model, ...(effort ? { effort } : {}) }).catch((e) => {
+            if (!(e instanceof RpcError) || e.code !== "needs_trust") throw e;
+            untrusted.push(() => requestTrust(e.folder ?? r.project, () => void sort(r).catch(reportError).then(askNext), undefined, undefined, link, r.machine));
+        });
+    };
+    const done = await Promise.allSettled([...new Map(rows.map((r) => [projectKey(r), r])).values()].map(sort));
     void loadSuggested();
+    askNext();
     const bad = done.find((d) => d.status === "rejected");
     if (bad) throw bad.reason;
 }
