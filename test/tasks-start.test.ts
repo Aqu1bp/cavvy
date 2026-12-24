@@ -748,6 +748,16 @@ describe("tasks.start", () => {
         await engine.unload(by);
         const theirs = await call<StartTaskResult>("tasks.start", { title: "Trim the footer", prompt: "Fix it.", model: "mock:mock-opus", worktree: true, cwd: w, origin: { key: `${by.id}#c`, session: by.id, title: "x" } });
         expect(engine.summaryOf(engine.runtimes.get(theirs.sessionId!)!)).toMatchObject({ cwd: theirs.worktree!.path, from: repo });
+        // By one of a comparison's sessions, which keep their project with the run.
+        const model = await engine.createSession(w);
+        await model.send("hello");
+        await until(() => model.idle && turns(model).length > 0 && turns(model).at(-1)!.status !== "running");
+        const file = join(iso.home, "gui.json");
+        const store = JSON.parse(readFileSync(file, "utf-8"));
+        const run = { id: "run1", label: "x", cwd: repo, createdAt: Date.now(), sessions: [{ id: model.id, model: "mock:mock-opus", modelName: "Mock" }] };
+        writeFileSync(file, JSON.stringify({ ...store, runs: [run] }));
+        const compared = await call<StartTaskResult>("tasks.start", { cwd: w, title: "Trim the header", prompt: "Fix it.", model: "mock:mock-opus", worktree: true, origin: { key: `${model.id}#c`, session: model.id, title: "x" } });
+        expect(engine.summaryOf(engine.runtimes.get(compared.sessionId!)!).from).toBe(repo);
     }, 30_000);
 
     test("in a new worktree, on fix/<slug>, -2 when that's taken", async () => {
