@@ -286,6 +286,8 @@ export interface LiveTurnConfig {
     steer?: (o: { live: () => boolean; recording: () => void }) => Promise<LiveSteer[]>;
     /** Drained messages Claude Code dropped before it took them (Esc): the next turn is told of them (TurnSink.undelivered). */
     undelivered?: (messages: SteerMessage[]) => void;
+    /** Claude Code queued these drained messages: its next request has them (TurnSink.steered). */
+    steered?: (messages: SteerMessage[]) => void;
     /** A message to steer with was sent before Claude Code began the turn (or its process was up): it goes once the turn starts. */
     steerWanted?: boolean;
     /** A context block to go before the prompt's text (the conversation so far, beside a /goal). */
@@ -877,7 +879,8 @@ export class ClaudeConnection implements CliConnection {
             const pending = this.outstanding.get(ref)!;
             const writes = taken.map((m) => {
                 const uuid = randomUUID();
-                this.prompts.set(uuid, { ref, kind: "steer", state: "sent", ...(m.parts ? { parts: m.parts } : {}) });
+                const parts = m.parts;
+                this.prompts.set(uuid, { ref, kind: "steer", state: "sent", ...(parts ? { parts, onQueued: () => cfg.steered?.(parts) } : {}) });
                 pending.add(uuid);
                 const priority = now && !m.synthetic ? "now" : undefined;
                 liveDebug("claude", "steer", { ref, uuid, priority, media: (m.images?.length ?? 0) + (m.documents?.length ?? 0) });
@@ -2293,6 +2296,7 @@ export class ClaudeLive {
                 ];
             },
             undelivered: (messages) => rec.sink.undelivered?.(messages),
+            steered: (messages) => rec.sink.steered?.(messages),
             // What was sent to steer with before this subscribed (below) goes once the turn starts.
             steerWanted: true,
         };

@@ -315,6 +315,31 @@ describe("one app-server per session", () => {
         }
     });
 
+    for (const refused of [false, true]) test(`a call that waits on a task returns once Codex has the message, not before${refused ? "; refused, it waits on" : ""}`, async () => {
+        process.env.FAKE_SCENARIO = "hang";
+        process.env.FAKE_STEER_MS = "500";
+        if (refused) process.env.FAKE_STEER_FAIL = "1";
+        const a = await makeAgent();
+        const tasks = (a.agent as any).tasks();
+        let ended = 0;
+        tasks.endWaits = () => void ended++;
+        const stop = new AbortController();
+        const running = a.run("first", stop.signal);
+        try {
+            await until(() => JSON.stringify(a.events).includes("sleep 60"), "the command");
+            a.queue.push("use the other file");
+            a.agent.queueChanged();
+            await until(() => calls("turn/steer").length === 1, "the steer");
+            expect(ended).toBe(0);
+            if (refused) await Bun.sleep(900);
+            else await until(() => ended > 0, "the waits' end", 2000);
+            expect(ended).toBe(refused ? 0 : 1);
+        } finally {
+            stop.abort();
+        }
+        expect(await running).toBe("aborted");
+    });
+
     test("Codex confirms delivery with the user item but loses the steer acknowledgement: the next input goes at once", async () => {
         process.env.FAKE_SCENARIO = "hang";
         process.env.FAKE_STEER_NO_ACK = "1";

@@ -2612,7 +2612,7 @@ export class CodexTurn {
                 return;
             }
             // With what's attached to them: turn/steer takes the same input items as turn/start (an image alone too).
-            await this.steerTurn(turnId, this.input(joined(messages), imagesOf(messages)), joined(messages), {
+            const accepted = await this.steerTurn(turnId, this.input(joined(messages), imagesOf(messages)), joined(messages), {
                 aside: messages.every((m) => this.sink.fromWake?.(m.text)),
                 // Codex has it: one with attachments is the host's to record now.
                 taken: async () => {
@@ -2621,6 +2621,7 @@ export class CodexTurn {
                 // Refused, or dropped with its turn: each as it was queued, so the user's words and a watch's events stay told apart.
                 dropped: async () => void this.unsteered.push(...(await this.holdOver(messages))),
             });
+            if (accepted) this.sink.steered?.(messages);
         }).catch(() => {});
     }
 

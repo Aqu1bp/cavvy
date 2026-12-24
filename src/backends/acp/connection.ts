@@ -186,6 +186,8 @@ export interface SteerSource {
     drain(live: () => boolean, flush: () => void): Promise<SteerMessage[]>;
     /** Ones taken that never went (the turn was stopped first): saved for the next turn. */
     undelivered(messages: SteerMessage[]): void;
+    /** The agent has them (TurnSink.steered). */
+    steered(messages: SteerMessage[]): void;
 }
 
 const CANCELLED = { outcome: { outcome: "cancelled" } };
@@ -582,6 +584,7 @@ export class AcpConnection implements CliConnection {
                         });
                         if (m.settle) await m.settle(ok);
                         else if (!ok) unsent.push(m);
+                        if (ok) source.steered([m]);
                     }
                 } while (turn.again && this.steerable(turn));
             } catch (e) {

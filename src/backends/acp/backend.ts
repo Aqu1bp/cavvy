@@ -247,6 +247,7 @@ export class AcpBackend implements AgentBackendClient {
             const steering: SteerSource = {
                 drain: async (live, flush) => rec.sink.drainQueued(() => (flush(), rec.take()), live),
                 undelivered: (messages) => rec.sink.undelivered?.(messages),
+                steered: (messages) => rec.sink.steered?.(messages),
             };
             adapter.steering = steering;
             stopSteering = t.sink.onQueued?.(() => (adapter.steering === steering ? adapter.conn?.steerQueued() : undefined));

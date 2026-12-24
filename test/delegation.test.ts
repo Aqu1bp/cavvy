@@ -977,11 +977,11 @@ describe("Claude Code as the main agent", () => {
         expect(Session.load(session.path).heldReports.size).toBe(0);
     });
 
-    test("a message a CLI read before it calls doesn't end that call's wait", async () => {
+    test("a message queued for a CLI doesn't end a call's wait: the CLI having it does (TurnSink.steered)", async () => {
         const { agent, run, g } = await leftReview();
         calls([{ tool: "task_status", args: { task_id: "task-1", wait_seconds: 1 } }]);
         const running = run("anything yet?");
-        // Claude Code takes one sent while no call runs at once: what it calls next is its answer to it.
+        await until(() => (agent as any).tasks().waits.size === 1);
         agent.queueChanged();
         expect(await running).toBe("done");
         expect(mcpResults().at(-1).text).toContain("is still running");

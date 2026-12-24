@@ -437,7 +437,7 @@ export async function taskStatusText(tasks: Delegations, id: string | undefined,
 }
 
 /** Why a wait came back with the task still running. */
-const WAIT_ENDED = "The wait ended early because the user sent a message: read that first. The task goes on.";
+const WAIT_ENDED = "The wait ended early because the user sent a message, which comes with this result or right after it: answer that first. The task goes on.";
 
 // ---------------------------------------------------------------------------
 // The MCP tools for Claude Code and Codex

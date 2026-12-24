@@ -275,6 +275,7 @@ export class CodexLiveConnection extends CodexTurn {
             emit: (e) => this.route(e),
             drainQueued: (progress, live) => this.liveRun?.t.sink.drainQueued(progress, live) ?? [],
             undelivered: (texts) => this.liveRun?.t.sink.undelivered?.(texts),
+            steered: (messages) => this.liveRun?.t.sink.steered?.(messages),
             fromWake: (text) => this.liveRun?.t.sink.fromWake?.(text) ?? false,
             requestOf: (text) => this.liveRun?.t.sink.requestOf?.(text),
             diagnose: (paths) => this.liveRun?.t.sink.diagnose?.(paths) ?? Promise.resolve(undefined),

@@ -154,6 +154,7 @@ describe("recorded: OpenCode 1.19.4", () => {
                 return [{ text: "late", images: [], documents: [] }];
             },
             undelivered: () => {},
+            steered: () => {},
         };
         const conn = new AcpConnection(rec as any, (e) => events.push(e), h, agentCli("opencode")!, acpAgent("opencode"), "/tmp/acp-opencode", () => source);
         await conn.initialize();
@@ -250,6 +251,7 @@ function queueSink(events: AgentEvent[], o: { holdMs?: number; liveAfterHold?: b
     const listeners = new Set<() => void>();
     const taken: string[] = [];
     const undelivered: SteerMessage[] = [];
+    const steered: string[] = [];
     const sink: TurnSink = {
         emit: (e) => events.push(e),
         onQueued: (l) => {
@@ -273,12 +275,13 @@ function queueSink(events: AgentEvent[], o: { holdMs?: number; liveAfterHold?: b
             return out;
         },
         undelivered: (m) => undelivered.push(...m),
+        steered: (m) => steered.push(...m.map((x) => x.text)),
     };
     const send = (m: Partial<SteerMessage> & { text: string }) => {
         queue.push({ images: [], documents: [], ...m });
         for (const l of [...listeners]) l();
     };
-    return { sink, queue, taken, undelivered, send, listening: () => listeners.size > 0 };
+    return { sink, queue, taken, undelivered, steered, send, listening: () => listeners.size > 0 };
 }
 
 for (const cli of ["opencode", "grok"] as const) {
@@ -337,6 +340,7 @@ for (const cli of ["opencode", "grok"] as const) {
             expect(r).toMatchObject({ reason: "done" });
             expect(r.text).toContain("(also: banana)");
             expect(steersSent()).toEqual(["banana"]);
+            expect(a.steered).toEqual(["banana"]);
             expect(sentPrompts()).toHaveLength(cli === "grok" ? 1 : 2);
             if (cli === "opencode") expect(logLines().filter((l) => l.folded !== undefined)).toHaveLength(1);
             expect(a.usage).toHaveLength(1);

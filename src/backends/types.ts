@@ -265,6 +265,11 @@ export interface TurnSink {
      */
     undelivered?(messages: SteerMessage[]): void;
     /**
+     * The CLI has these drained messages now, so its next request carries them: it said so (Claude Code's
+     * command_lifecycle, Codex's and Grok's answer), or they're written to one that doesn't say (OpenCode, Antigravity).
+     */
+    steered?(messages: SteerMessage[]): void;
+    /**
      * Files the backend changed (absolute paths): the language servers' new
      * problems in them, as a note for the model, or undefined when there's
      * nothing new. The user is told either way (a notice). For a backend

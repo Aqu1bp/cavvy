@@ -668,12 +668,9 @@ export class Agent {
     /** The host has a message to steer the running turn with. API models take it at their next step; a backend that can, now. */
     queueChanged() {
         this.tellQueued();
-        // It's read once the call running now returns: one that only waits on a task returns for it.
-        if (!this.running || this.o.isSubagent) return;
-        this.tasks().endWaits();
-        // When a CLI reads it is the CLI's own matter (Claude Code does at once while no call runs, cutting its reply): it
-        // ends the waits under way, not those still to come. A turn of Cavvy's own hands it over itself (drainSteering).
-        if (isAgentBackend(this.client)) this.tasks().messagesRead();
+        // It's read once the call running now returns: one that only waits on a task returns for it. A CLI has to have it
+        // first (TurnSink.steered); a turn of Cavvy's own hands it over with the call's result (drainSteering).
+        if (this.running && !this.o.isSubagent && !isAgentBackend(this.client)) this.tasks().endWaits();
     }
 
     private tellQueued() {
@@ -2680,6 +2677,14 @@ export class Agent {
             },
             // Saved past the sync cursor (see runBackend), so the next turn is sent them, after a restart too.
             diagnose: (paths) => this.diagnoseBackendEdits(paths, signal),
+            // The user's end the calls that wait on a task, so the CLI goes on to its next request, which has them. Not before
+            // the CLI has them: Claude Code, given the call's result 15 ms ahead of the message, answered without it. When it
+            // reads them is its own matter, so they end the waits under way, not those still to come.
+            steered: (messages) => {
+                if (this.o.isSubagent || messages.every((m) => wakeTexts.has(m.text))) return;
+                this.delegations?.endWaits();
+                this.delegations?.messagesRead();
+            },
             // Messages with attachments never get here: they go only once the backend has them (SteerMessage.settle).
             undelivered: (messages) => {
                 // The user's that were stored go back to them (AgentHost.unsteered), out of the history: never said.
