@@ -2,7 +2,7 @@
 // (scripts/mock-llm.ts) streaming through the real provider client, and real
 // tools working in a temp project.
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { tmpdir } from "os";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
@@ -2581,6 +2581,19 @@ describe("using a plan through an installed CLI", () => {
         expect([s.model ?? null, s.smallModel ?? null]).toEqual([null, null]);
         // As the other tests expect them.
         await c.call("settings.update", { patch: { model: was.model, smallModel: was.smallModel } });
+        c.close();
+    });
+
+    test("a request that fails as the disk is full says so, not the file it was writing", async () => {
+        const c = await client();
+        const handle = spyOn(srv.engine, "handle").mockImplementation(async () => {
+            throw Object.assign(new Error("ENOSPC: no space left on device, open '/Users/me/.cavvy/.settings.json.1.tmp'"), { code: "ENOSPC" });
+        });
+        try {
+            await expect(c.call("settings.update", { patch: { effort: "high" } })).rejects.toThrow("The disk is full. Free some space, then try again.");
+        } finally {
+            handle.mockRestore();
+        }
         c.close();
     });
 
