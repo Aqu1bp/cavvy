@@ -76,14 +76,16 @@ export function createComposerDraft(key: () => string, wasDeleted: (key: string)
         disposed = true;
     });
 
-    const capture = () => ({ key: key(), draft: draft() });
+    /** The text last captured, while every edit since has kept it at the start: what follows it was typed on (moveTyped). */
+    let whole: string | undefined;
+    const capture = () => (whole = draft().text, { key: key(), draft: draft() });
     /** What was sent is still what's in the box: nothing typed or attached since, and no other draft shown. */
     const holds = (submitted: ReturnType<typeof capture>) => !disposed && key() === submitted.key && draft() === submitted.draft;
     /** Typed or attached after sending, while the message was still in the box: only that stays, under `to` (Home's: the chat it made). */
     const moveTyped = ({ key: k, draft: sent }: ReturnType<typeof capture>, to: string) => {
         const { text } = draft();
         const attachments = draft().attachments.filter((a) => !sent.attachments.includes(a));
-        if (!shows(k) || !text.startsWith(sent.text) || (text === sent.text && !attachments.length)) return;
+        if (!shows(k) || whole !== sent.text || !text.startsWith(whole) || (text === sent.text && !attachments.length)) return;
         if (to !== k) putDraft(k, empty());
         putDraft(to, { text: text.slice(sent.text.length), attachments });
     };
@@ -118,6 +120,7 @@ export function createComposerDraft(key: () => string, wasDeleted: (key: string)
     const setText = (value: string | ((text: string) => string)) => {
         if (disposed) return;
         setDraft((d) => ({ ...d, text: typeof value === "function" ? value(d.text) : value }));
+        if (whole && !draft().text.startsWith(whole)) whole = undefined;
         keep(key());
         composerStorage.setDraft(key(), wasDeleted(key()) ? "" : draft().text);
     };

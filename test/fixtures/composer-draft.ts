@@ -91,6 +91,13 @@ steer.setText("twothree");
 steer.moveTyped(sentTwo, "steer");
 steer.clearSent(sentTwo);
 assert.equal(steer.text(), "three");
+// Cleared first, and another written that begins the same: whole.
+steer.setText("go");
+const sentGoOn = steer.capture();
+steer.setText("");
+steer.setText("good morning");
+steer.moveTyped(sentGoOn, "steer");
+assert.equal(steer.text(), "good morning");
 steer.setText("");
 steer.dispose();
 
