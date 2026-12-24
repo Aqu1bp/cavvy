@@ -2887,7 +2887,11 @@ export class Runtime {
                 unsteered: (steers) => this.unsteered(steers),
                 placingTurn: () => this.pendingPrompt !== undefined,
                 wake: (w) => this.adoptWake(w),
-                backgroundChanged: () => this.syncBackground(),
+                backgroundChanged: () => {
+                    // Named at once: one that's asking the user sends nothing more until it's answered, and its card outlives the turn.
+                    for (const a of this.view.agents) if (a.status === "running" || a.status === "waiting") this.nameTask(a);
+                    this.syncBackground();
+                },
                 // A task's end is a notice of the window's (notifyBackground), not a line in the transcript too.
                 announcesBackgroundEnds: true,
             },
@@ -3580,6 +3584,13 @@ export class Runtime {
         return this.view.agents.find((x) => x.id === id);
     }
 
+    /** Which delegated task a sub-agent's row is, once it's one: a Task its call waited on is only when a message ends that wait. */
+    private nameTask(a: AgentRun) {
+        if (a.taskId) return;
+        const task = this.agent?.delegatedTasks.find((t) => t.callId === a.id);
+        if (task) this.agentPatch(a.id, { taskId: task.id, effort: task.effort, ...(a.model || !this.model || task.model === modelRef(this.model) ? {} : { model: task.model }) });
+    }
+
     private trackAgent(id: string, label: string, e: AgentEvent, parent?: string) {
         let a = this.view.agents.find((x) => x.id === id);
         if (!a || a.replayed) {
@@ -3587,10 +3598,7 @@ export class Runtime {
             if (!a) return;
         }
         this.agentLabels.set(id, label);
-        if (!a.taskId) {
-            const task = this.agent?.delegatedTasks.find((t) => t.callId === id);
-            if (task) this.agentPatch(id, { taskId: task.id, effort: task.effort, ...(a.model || !this.model || task.model === modelRef(this.model) ? {} : { model: task.model }) });
-        }
+        this.nameTask(a);
         // A new turn of one that had ended (Codex's, messaged after it answered): it's running again, and its next answer is its report.
         if (e.type === "request_start" && a.endedAt !== undefined && a.status !== "running" && a.status !== "waiting") {
             this.agentText.delete(id);

@@ -105,6 +105,29 @@ function holdTasks(rt: { agent?: unknown }) {
     return open;
 }
 
+test("a message ends the wait on a Task that's asking for permission: its card outlives the turn, and its report comes after the answer", async () => {
+    const { engine, c, id, rt } = await session();
+    try {
+        await rt.ready;
+        await engine.handle(c, "session.send", { id, text: "have a sub-agent leave a note" });
+        const card = () => rt.snapshot().state.interactions.find((i) => i.kind === "permission");
+        await until(() => Boolean(card()));
+        const asked = card()!.id;
+        await engine.handle(c, "session.send", { id, text: "Thanks, carry on.", mode: "steer" });
+        await until(() => !rt.busy);
+        expect(card()?.id).toBe(asked);
+        expect(rt.session.messages.some((m) => JSON.stringify(m).includes("The wait ended early because the user sent a message"))).toBe(true);
+        rt.respond(asked, { kind: "permission", choice: "yes" });
+        await until(() => rt.session.messages.some((m) => m.meta?.kind === "wake") && rt.idle);
+        const wake = rt.session.messages.filter((m) => m.meta?.kind === "wake");
+        expect(wake).toHaveLength(1);
+        expect(JSON.stringify(wake)).toContain('\\"Write the release note\\" (general-purpose on mock:mock-haiku) finished');
+        expect(rt.snapshot().agents.map((a) => a.status)).toEqual(["done"]);
+    } finally {
+        await engine.stop();
+    }
+});
+
 test("a task left in the background starts a turn with its report when it ends, with no window on the session", async () => {
     const { engine, c, id, rt } = await session({ unloadAfterMs: 50 });
     try {

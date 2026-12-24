@@ -4360,8 +4360,12 @@ export class Agent {
         const req: ChildRequest = { description: opts.description, prompt: opts.prompt, agent, model: opts.model, callId, def };
         // A one-shot run (-p) ends with this turn: nothing would be there to take a background result.
         if (def && (opts.background || def.background) && !this.oneShot) return this.startBackground(req, def, signal);
-        const r = def && !this.oneShot ? await this.runWaited(req, def, signal) : await this.runChild(callId, req, signal);
-        if ("id" in r) return { report: `${taskReport(r)}\n\n${WAIT_ENDED} ${TASK_REPORTS}`, model: r.model, background: true };
+        // Only where a report can come by itself: else its result would have to wait for a next prompt that may not come.
+        const ran = def && this.reportsBack ? await this.runWaited(req, def, signal) : await this.runChild(callId, req, signal);
+        if ("id" in ran && ran.status === "running") return { report: `${taskReport(ran)}\n\n${WAIT_ENDED} ${TASK_REPORTS}`, model: ran.model, background: true };
+        // It ended as the message came: this is its result, and nothing else brings it.
+        if ("id" in ran) this.tasks().deliver(ran);
+        const r = "id" in ran ? ran.result! : ran;
         if (r.status === "cancelled") return { report: "The sub-agent was interrupted by the user.", model: r.model };
         if (r.status === "failed") return { report: r.report, isError: true, model: r.model };
         return { report: r.report || "(The sub-agent finished without a report.)", model: r.model };
@@ -4371,13 +4375,13 @@ export class Agent {
     private async runWaited(req: ChildRequest, def: AgentDef, signal: AbortSignal): Promise<ChildResult | DelegatedTask> {
         // Taken before anything is awaited: a message that comes while it's being set up counts.
         const mark = this.tasks().mark();
-        return this.tasks().runHeld({ ...req, model: await this.taskModel(req, def), writes: !def.readOnly && def.isolation !== "worktree" }, signal, mark);
+        return this.tasks().runHeld({ ...req, model: req.model ?? (await this.typeModel(def)), writes: !def.readOnly && def.isolation !== "worktree" }, signal, mark);
     }
 
-    /** The model a task runs on, for its row and report: one asked for must be set up; the agent type's falls back to this one. */
-    private async taskModel(req: ChildRequest, def: AgentDef): Promise<string> {
-        const own = !req.model && def.model !== modelRef(this.model) ? def.model : undefined;
-        return req.model ?? (own && (await this.o.helpers?.resolveModel?.(own)) ? own : modelRef(this.model));
+    /** The model an agent type's task runs on, for its row and report: the type's own where that's set up, else this one. */
+    private async typeModel(def: AgentDef): Promise<string> {
+        const own = def.model !== modelRef(this.model) ? def.model : undefined;
+        return own && (await this.o.helpers?.resolveModel?.(own)) ? own : modelRef(this.model);
     }
 
     /** Times every background task was stopped (stopBackground): a Task being set up meanwhile doesn't start. */
@@ -4388,7 +4392,8 @@ export class Agent {
         // Taken before anything is awaited: a Stop (Esc, /tasks stop) while it's being set up means it doesn't start (#259).
         const generation = this.tasks().generation;
         const stops = this.backgroundStops;
-        const model = await this.taskModel(req, def);
+        // (Nothing is awaited where it needn't be: a TaskStatus in the same response finds it.)
+        const model = req.model ?? (def.model ? await this.typeModel(def) : modelRef(this.model));
         if (signal.aborted) return { report: "The user stopped this turn while the background task was being set up, so it wasn't started.", isError: true, model };
         if (stops !== this.backgroundStops) return { report: "The user stopped the background tasks while this one was being set up, so it wasn't started.", isError: true, model };
         const t = this.tasks().start({ ...req, model, generation, writes: !def.readOnly && def.isolation !== "worktree" }, { status: "TaskStatus", cancel: "/tasks stop (the user's)" });
