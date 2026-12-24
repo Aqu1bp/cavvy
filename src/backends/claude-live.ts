@@ -774,6 +774,8 @@ export class ClaudeConnection implements CliConnection {
     private cliMode: string = MODES.default;
     /** It says why it asks (saysWhyItAsks). */
     private saysWhy = false;
+    /** Its permission requests not answered yet, by request id: aborted when it stops waiting for one, or ends. */
+    private asks = new Map<string, AbortController>();
 
     async close(): Promise<void> {
         this.hookAbort.abort();
@@ -800,6 +802,7 @@ export class ClaudeConnection implements CliConnection {
         } finally {
             this.ended = true;
             this.hookAbort.abort();
+            for (const ask of this.asks.values()) ask.abort();
             clearTimeout(this.goalTimer);
             for (const d of this.dues) clearTimeout(d.timer);
             for (const t of this.unlisted.values()) clearTimeout(t);
@@ -813,6 +816,10 @@ export class ClaudeConnection implements CliConnection {
         switch (m.type) {
             case "control_request":
                 void this.onControlRequest(m);
+                return;
+            case "control_cancel_request":
+                // It no longer waits for this answer (the sub-agent that asked was stopped): the card goes.
+                this.asks.get(String(m.request_id))?.abort();
                 return;
             case "control_response": {
                 const r = m.response ?? {};
@@ -2064,14 +2071,20 @@ export class ClaudeConnection implements CliConnection {
             this.proc.send({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: `${String(req.subtype)} isn't supported by this host` } }, { required: true });
             return;
         }
+        const ask = new AbortController();
+        const id = String(m.request_id);
+        this.asks.set(id, ask);
         try {
-            reply({ ...(await this.permission(req)), toolUseID: req.tool_use_id });
+            const answer = await this.permission(req, ask.signal);
+            if (!ask.signal.aborted) reply({ ...answer, toolUseID: req.tool_use_id });
         } catch (e) {
-            reply({ behavior: "deny", message: `The permission check failed: ${redact((e as Error).message)}`, interrupt: true, toolUseID: req.tool_use_id });
+            if (!ask.signal.aborted) reply({ behavior: "deny", message: `The permission check failed: ${redact((e as Error).message)}`, interrupt: true, toolUseID: req.tool_use_id });
+        } finally {
+            this.asks.delete(id);
         }
     }
 
-    private async permission(req: Record<string, any>): Promise<Record<string, unknown>> {
+    private async permission(req: Record<string, any>, signal: AbortSignal): Promise<Record<string, unknown>> {
         const raw: Record<string, unknown> = req.input && typeof req.input === "object" ? req.input : {};
         if (req.tool_name === "AskUserQuestion") {
             const qs: any[] = Array.isArray(raw.questions) ? raw.questions : [];
@@ -2114,7 +2127,7 @@ export class ClaudeConnection implements CliConnection {
         // Asked while it runs in its own bypass mode because the user said to: not Cavvy's to wave through.
         const ownBypassAsk = this.cliMode === "bypassPermissions" && usersOwnAsk(name, req, this.saysWhy);
         // Asked in its own mode, which decided this needs the user (BackendPermission.ownMode).
-        const a = await this.host.permission({ toolName: name, input, title: titleFor(name, input), reason, callId: typeof req.tool_use_id === "string" ? req.tool_use_id : undefined, ownMode: true, ...(agentType ? { agentType } : {}), ...(asker ? { asker } : {}), ...(background ? { background: true } : {}), ...(ownBypassAsk ? { ownBypassAsk } : {}) });
+        const a = await this.host.permission({ signal, toolName: name, input, title: titleFor(name, input), reason, callId: typeof req.tool_use_id === "string" ? req.tool_use_id : undefined, ownMode: true, ...(agentType ? { agentType } : {}), ...(asker ? { asker } : {}), ...(background ? { background: true } : {}), ...(ownBypassAsk ? { ownBypassAsk } : {}) });
         if (a.allow && a.mode) this.cliMode = MODES[a.mode];
         if (a.allow) return { behavior: "allow", updatedInput: a.updatedInput ?? raw, ...(a.mode ? { updatedPermissions: [{ type: "setMode", mode: MODES[a.mode], destination: "session" }] } : {}) };
         return { behavior: "deny", message: a.message, interrupt: a.stop };
