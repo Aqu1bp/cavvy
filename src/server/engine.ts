@@ -53,7 +53,7 @@ import { McpManager, SignInReplaced } from "../mcp/manager";
 import { deliverCallback } from "../mcp/oauth";
 import { APP_NAME } from "../config/name";
 import { approvalMeaning, McpApprovalError, visible } from "../mcp/approval";
-import { defaultMode, lendingMode, modeAllowed, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
+import { defaultMode, lendingMode, MODE_INFO, modeAllowed, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
 import { cachedListings, clientFor, defaultModelFrom, forgetClient, listAllModels, resolveModelInfo, smallModelFor, type ProviderListing } from "../providers/models";
 import { clearModelSettings, type ModelSetting } from "../providers/model-refs";
@@ -81,7 +81,7 @@ import { holderOf } from "../agent/turn-places";
 import { madeWorktrees, type MadeWorktree } from "../agent/worktree-owners";
 import { checkPathInput, confinePath, defaultDetectEnv, opensAsProject, opensInside, detectEditor, editorArgv, editorById, EDITOR_IDS, EDITORS, MAX_COL, MAX_LINE, position, takesLines, type DetectEnv } from "./editors";
 import { childEnv, pathSettling } from "../util/env";
-import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage } from "../util/files";
+import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage, tildePath } from "../util/files";
 import { maskKey, redact, redactPrefix } from "../util/redact";
 import { errorProblem, type Problem } from "../util/problems";
 import { whole } from "../util/scrub";
@@ -462,6 +462,11 @@ const SETTLE_CHECK_MS = 6 * 3600_000;
 
 const MAX_MCP_STATUS = 100;
 
+/** Why nothing of a session can run: the folder it works in isn't there. */
+function folderGone(cwd: string): RpcError {
+    return new RpcError(`This session's folder is gone. Put ${tildePath(cwd)} back to go on.`, "folder_missing");
+}
+
 /** A refusal from the MCP core, or a local settings file that can't be updated, is the client's to show. */
 function mcpError(e: unknown): unknown {
     if (e instanceof McpApprovalError) return new RpcError(e.message, e.code);
@@ -481,8 +486,8 @@ export class Workspace {
         private engine: Engine,
         readonly cwd: string,
         public trusted: boolean,
-        /** Its folder isn't there: opened to read a session of it (Engine.openSession). Its servers start once it is (arrived). */
-        public absent = false,
+        /** Its folder is gone: one session's own, to be read (Engine.openSession). Nothing of it runs. */
+        readonly absent = false,
     ) {
         this.settings = loadSettings(cwd, { trusted });
         this.mcp = this.startMcp();
@@ -535,21 +540,11 @@ export class Workspace {
             this.engine.workspaceChanged(this);
             return;
         }
-        await this.readAgain(true);
-    }
-
-    /** Its folder is there again: set up as one opened now. */
-    arrived(trusted: boolean): Promise<void> {
-        this.absent = false;
-        return this.readAgain(trusted);
-    }
-
-    private async readAgain(trusted: boolean) {
-        this.trusted = trusted;
+        this.trusted = true;
         const old = this.mcp;
-        this.settings = loadSettings(this.cwd, { trusted });
-        this.commands = loadCustomCommands(this.cwd, trusted);
-        this.skills = loadSkills(this.cwd, trusted);
+        this.settings = loadSettings(this.cwd, { trusted: true });
+        this.commands = loadCustomCommands(this.cwd, true);
+        this.skills = loadSkills(this.cwd, true);
         this.mcp = this.startMcp();
         await old.closeAll().catch(() => undefined);
         this.engine.workspaceChanged(this);
@@ -1539,7 +1534,7 @@ export class Engine {
     private checkTrust(p: string): string[] {
         const found = projectConfigSummary(p);
         if (!isTrusted(p) && found.length && !this.declined.has(p)) {
-            throw new RpcError(`${p} has configuration (${found.join(", ")}) that can run commands. Trust the folder, or open it without its configuration.`, "needs_trust");
+            throw new RpcError(`${p} has configuration (${found.join(", ")}) that can run commands. Trust the folder, or open it without its configuration.`, "needs_trust", p);
         }
         return found;
     }
@@ -1548,24 +1543,15 @@ export class Engine {
         const p = resolve(cwd);
         if ([...this.removing].some((dir) => within(dir)(p))) throw new RpcError(`${p} is being removed.`, "busy");
         const existing = this.workspaces.get(p);
-        const absent = (!existing || existing.absent) && !isDir(p);
-        if (existing && (absent || !existing.absent)) return existing;
+        if (existing) return existing;
+        // Nor trusted for having nothing in it: what comes back there is asked about then.
+        if (!isDir(p)) throw new RpcError(`${tildePath(p)} no longer exists.`, "folder_missing");
         let trusted = isTrusted(p);
-        // Not trusted for having nothing in it: what comes back there is asked about then.
-        if (absent) {
-            const ws = new Workspace(this, p, trusted, true);
-            this.workspaces.set(p, ws);
-            return ws;
-        }
         const found = this.checkTrust(p);
         if (!trusted && !found.length) {
             // Nothing to protect yet; rules the user adds later this run come from them.
             trustForSession(p);
             trusted = true;
-        }
-        if (existing) {
-            void existing.arrived(trusted);
-            return existing;
         }
         const ws = new Workspace(this, p, trusted);
         this.workspaces.set(p, ws);
@@ -1898,12 +1884,10 @@ export class Engine {
             open: async (id) => {
                 if (this.stopping) throw new RpcError("Cavvy server is stopping.", "stopping");
                 while (this.closing.has(id)) await this.afterClosing(id);
+                await this.folderBack(id);
                 const loaded = this.runtimes.has(id);
                 const rt = this.openSession(id);
                 if (!loaded) await rt.ready.catch(() => undefined);
-                // Nothing sent to it would run.
-                const gone = rt.folderGone();
-                if (gone) throw gone;
                 return rt;
             },
             create: (cwd, o) => {
@@ -2245,17 +2229,18 @@ export class Engine {
         }
     }
 
-    openSession(id: string): Runtime {
+    /** `toRead`: also with its folder gone (its worktree removed, say), when nothing of it can run (Workspace.absent). */
+    openSession(id: string, toRead = false): Runtime {
         const live = this.runtimes.get(id);
-        if (live) return live;
+        if (live) return toRead ? live : this.runtime(id);
         if (this.forking.has(id)) throw new RpcError("This fork is still being made. Try again in a moment.", "in_use");
         const session = this.loadSession(id);
         let rt: Runtime;
         try {
-            const ws = this.workspaceFor(session.meta.cwd);
+            const gone = isDir(session.meta.cwd) ? undefined : folderGone(session.meta.cwd);
+            if (gone && !toRead) throw gone;
+            const ws = gone ? new Workspace(this, resolve(session.meta.cwd), false, true) : this.workspaceFor(session.meta.cwd);
             rt = new Runtime(this, ws, session, { mode: this.defaultMode(ws), resumed: true });
-            // Its worktree removed, say: there to be read, and it goes on once the folder is back.
-            const gone = rt.folderGone();
             if (gone) rt.notice(gone.message, "warn");
         } catch (e) {
             // A folder still to be trusted, say: the terminal may open it meanwhile.
@@ -2275,6 +2260,31 @@ export class Engine {
             rt.sideChatChanged(kept.rt.id, kept.rt.status);
         }
         return rt;
+    }
+
+    /** Sessions being opened again as their folder is back (folderBack). */
+    private arriving = new Map<string, Promise<void>>();
+
+    /**
+     * Session `id` was opened to be read, and its folder is back: closed and opened again, as any other, and its
+     * windows ask for it anew. The trust it may need is asked for first (thrown).
+     */
+    private async folderBack(id: string): Promise<void> {
+        const rt = this.runtimes.get(id);
+        if (!rt?.ws.absent || !isDir(rt.ws.cwd)) return;
+        this.workspaceFor(rt.ws.cwd);
+        const windows = [...this.clients].filter((c) => c.subs.delete(id));
+        const going = (async () => {
+            try {
+                await this.unload(rt);
+                await this.openSession(id).ready.catch(() => undefined);
+            } finally {
+                this.arriving.delete(id);
+                for (const c of windows) c.send({ type: "session.reload", sessionId: id });
+            }
+        })();
+        this.arriving.set(id, going.catch(() => undefined));
+        await going;
     }
 
     /**
@@ -2342,6 +2352,10 @@ export class Engine {
             });
         this.closing.set(id, done);
         this.closingIn.set(id, rt.folders);
+        if (rt.ws.absent) {
+            rt.ws.files.dispose();
+            void rt.ws.mcp.closeAll().catch(() => undefined);
+        }
         return done;
     }
 
@@ -2620,10 +2634,12 @@ export class Engine {
         return trashed;
     }
 
-    private runtime(id: unknown): Runtime {
+    /** `toRead`: for what only shows it, which a session whose folder is gone can still do. */
+    private runtime(id: unknown, toRead = false): Runtime {
         if (typeof id !== "string") throw new RpcError("Missing session id");
         const rt = this.runtimes.get(id);
         if (!rt) throw new RpcError("That session isn't open", "not_open");
+        if (rt.ws.absent && !toRead) throw folderGone(rt.ws.cwd);
         return rt;
     }
 
@@ -4921,8 +4937,22 @@ export class Engine {
         // A fork shown before it's made (session.fork's `soon`): what's asked of it, once it is.
         const making = typeof p.id === "string" ? this.forking.get(p.id) : undefined;
         if (making) await making;
-        const r = await this.dispatch(client, method, p);
-        return r as Methods[M]["result"];
+        const id = p.id ?? p.sessionId;
+        await this.arriving.get(id);
+        const shown = this.runtimes.get(id)?.mode;
+        try {
+            return (await this.dispatch(client, method, p)) as Methods[M]["result"];
+        } catch (e) {
+            // Refused before anything was done (runtime): its folder back, it's done in the session opened again.
+            if (!(e instanceof RpcError) || e.code !== "folder_missing") throw e;
+            const rt = this.runtimes.get(id), arriving = this.arriving.get(id);
+            if (!arriving && (!rt?.ws.absent || !isDir(rt.ws.cwd))) throw e;
+            await (arriving ?? this.folderBack(id));
+            // Not in a mode the window didn't show: the folder's own settings can name one.
+            const mode = this.runtimes.get(id)?.mode;
+            if (method === "session.send" && mode && mode !== shown) throw new RpcError(`The folder is back, and this session is now in ${MODE_INFO[mode].label}. Send again to go on.`, "busy");
+            return (await this.dispatch(client, method, p)) as Methods[M]["result"];
+        }
     }
 
     private async dispatch(client: EngineClient, method: Method, p: Record<string, any>): Promise<unknown> {
@@ -5234,12 +5264,11 @@ export class Engine {
             case "session.open": {
                 const id = str(p.id, "id");
                 while (this.closing.has(id)) await this.afterClosing(id);
+                await this.folderBack(id);
                 const loaded = this.runtimes.has(id);
                 const putting = loaded ? undefined : this.putBackWorktree(id);
                 const back = putting && (await putting);
-                const rt = this.openSession(id);
-                // Its folder back since it was opened without it: the trust that can need is asked for as it's opened.
-                rt.folderGone();
+                const rt = this.openSession(id, true);
                 if (back) {
                     // Its own again (#395's records): the worktree made again is a new entry of Git's.
                     if (back.at !== undefined && rt.session.made.some((m) => m.path === back.path)) {
@@ -5284,7 +5313,7 @@ export class Engine {
                     client.subs.delete(id);
                     await this.unload(rt);
                     if (this.stopping) throw e;
-                    const again = this.openSession(id);
+                    const again = this.openSession(id, true);
                     this.watch(client, again.id);
                     let timer: ReturnType<typeof setTimeout> | undefined;
                     await Promise.race([again.ready.catch(() => undefined), new Promise((r) => (timer = setTimeout(r, OPEN_MODEL_WAIT_MS)))]);
@@ -5586,13 +5615,13 @@ export class Engine {
                 return rt.blockWhole(str(p.turnId, "turnId"), str(p.blockId, "blockId"));
             }
             case "session.toolOutput":
-                return { output: this.runtime(p.id).toolOutput(str(p.toolId, "toolId")) };
+                return { output: this.runtime(p.id, true).toolOutput(str(p.toolId, "toolId")) };
             case "session.promptImages": {
-                const images = this.runtime(p.id).promptImages(num(p.seg, -1), num(p.index, -1));
+                const images = this.runtime(p.id, true).promptImages(num(p.seg, -1), num(p.index, -1));
                 return { images: p.thumb === true ? await Promise.all(images.map(thumbOf)) : images };
             }
             case "session.toolImage": {
-                const image = this.runtime(p.id).toolImage(text(p.key, "key", 40));
+                const image = this.runtime(p.id, true).toolImage(text(p.key, "key", 40));
                 return p.thumb === true ? await thumbOf(image) : image;
             }
             case "session.schedule": {
@@ -5641,7 +5670,7 @@ export class Engine {
             case "session.archiveOffer":
                 return await this.archiveOffer(client, text(p.id, "id", 200));
             case "session.planInfo":
-                return this.planInfo(this.runtime(text(p.id, "id", 200)), optText(p.toolId, "toolId", 200));
+                return this.planInfo(this.runtime(text(p.id, "id", 200), true), optText(p.toolId, "toolId", 200));
             case "session.suggestion": {
                 const id = str(p.id, "id");
                 const sid = text(p.suggestionId, "suggestionId", 300);
@@ -5727,7 +5756,7 @@ export class Engine {
                     throw new RpcError((e as Error).message);
                 }
             case "session.export":
-                return { markdown: this.runtime(p.id).exportMarkdown() };
+                return { markdown: this.runtime(p.id, true).exportMarkdown() };
             case "models.list":
                 if (p.refresh) await this.refreshListings(true);
                 else if (!this.listed) await this.firstListings();
