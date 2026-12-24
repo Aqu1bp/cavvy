@@ -45,7 +45,7 @@ import { signInAdvice } from "./account-login";
 import { accountProtectionFolders } from "./account-permissions";
 import { claudeMemoryDirectory } from "./claude-memory";
 import type { PermissionMode } from "../permissions/modes";
-import type { ToolDisplay } from "../tools/types";
+import { isShellTool, type ToolDisplay } from "../tools/types";
 import { diffLines, diffStats } from "../util/diff";
 import { parseRule, pathPattern } from "../permissions/rules";
 import { APP_NAME, APP_TITLE, cavvyHome, paths } from "../config/paths";
@@ -57,7 +57,7 @@ import { CLAUDE_PREFIX, claudeNames, claudePrompt, forClaudeCode, skillFolder } 
 import { CLAUDE_CLI, JsonLinesProcess, cliMessage, cliStatusString, commandTitle, extraArgs, requireCli, runCli, stopTiming } from "./cli";
 import { claudeMcpPolicy } from "./claude-mcp-policy";
 import { writeAgentsFile } from "./claude-agents";
-import { backendModel, type AgentBackendClient, type BackgroundStop, type SessionHost, type TurnSink, type BackendResult, type BackendTurn, type SteerMessage, type BackendWake } from "./types";
+import { backendModel, type AgentBackendClient, type BackgroundStop, type SessionHost, type TurnSink, type BackendResult, type BackendTurn, type SteerMessage, type BackendWake, type OrchestratorServer } from "./types";
 import type { BackgroundTaskInfo } from "./live/info";
 import type { TurnEndReason } from "../agent/agent";
 import type { NativeGoal } from "../agent/goal";
@@ -339,6 +339,28 @@ export function claudeThinkingSummaryVersion(version: unknown): boolean {
     return claudeVersionAtLeast(version, 94);
 }
 
+/** Whether this Claude Code says what kind of reason it asks for (decision_reason_type): seen on 2.1.311, 2.1.332, 2.1.354 and 2.1.358, for a hook's, a rule's and a blocked outside read's. */
+export function saysWhyItAsks(version: unknown): boolean {
+    return claudeVersionAtLeast(version, 311);
+}
+
+/**
+ * Whether what Claude Code asks about from its own bypass mode is something the user told it to ask about: a hook or
+ * a rule that says ask, or commands kept from reading outside the working folders. Anything else it asks about a
+ * command there is its own caution (an `rm` whose target is a variable), which Bypass answers as it does any CLI's
+ * ask: it runs, unless it's catastrophic (Agent.backendPermission). `saysWhy`: saysWhyItAsks; an older one's asks
+ * can't be told apart, and stay the user's.
+ */
+export function usersOwnAsk(name: string, req: Record<string, any>, saysWhy: boolean): boolean {
+    if (!saysWhy || !isShellTool(name)) return true;
+    return req.decision_reason_type === "hook" || req.decision_reason_type === "rule" || req.decision_reason_code === "outside_reads_blocked";
+}
+
+/** Claude Code's policy for Cavvy's tools: approved ahead, but for those its own mode decides on. Left out, they're asked about, reviewed or run as the mode says (seen on 2.1.311 to 2.1.358). */
+export function servedToolPolicies(o: OrchestratorServer): { name: string; permission_policy: "always_allow" }[] {
+    return o.tools.filter((name) => !o.cliDecides?.includes(name)).map((name) => ({ name, permission_policy: "always_allow" }));
+}
+
 export function claudeVersionAtLeast(version: unknown, minPatch: number): boolean {
     if (typeof version !== "string") return false;
     const m = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
@@ -602,6 +624,8 @@ class ClaudeTurn {
     private prompted = false;
     /** Verified UUID aggregation for mid-turn input (older CLIs keep between-turn delivery). */
     private midTurnInput = false;
+    /** It says why it asks (saysWhyItAsks). */
+    private saysWhy = false;
     /** Prompts sent and not answered yet, by the uuid they were sent with (a result names the ones it answers). */
     private unanswered = new Set<string>();
     /**
@@ -1408,7 +1432,7 @@ class ClaudeTurn {
                 // Loaded when a task needs them (Claude Code's ToolSearch; their names are listed to the model): always loaded, their
                 // definitions were ~13 KB, ~3,300 tokens, on every request of every step, for tools most turns never use.
                 alwaysLoad: false,
-                tools: o.tools.map((name) => ({ name, permission_policy: "always_allow" })),
+                tools: servedToolPolicies(o),
             },
         };
         const id = requestId();
@@ -1639,6 +1663,7 @@ class ClaudeTurn {
                 // 2.1.301's results acknowledge all folded input UUIDs, capped at 64.
                 // Do not exceed that window or assume older producers aggregate them.
                 if (Array.isArray(r.response?.models)) {
+                    this.saysWhy = saysWhyItAsks(r.response.claude_code_version);
                     this.midTurnInput = claudeVersionAtLeast(r.response.claude_code_version, 301);
                     if (!this.midTurnInput) this.sink.emit({ type: "notice", level: "info", message: "This Claude Code version has no verified mid-turn input acknowledgements. Queued messages will be delivered when its current turn ends." });
                 }
@@ -2203,15 +2228,15 @@ class ClaudeTurn {
         }
         // Cavvy's own tools: what a delegated agent does is checked when it does it, and run_with_secrets checks its command itself.
         const own = this.t.orchestrator;
-        if (own && own.tools.some((t) => req.tool_name === `mcp__${own.name}__${t}`)) return { behavior: "allow", updatedInput: raw };
+        if (own && own.tools.some((t) => !own.cliDecides?.includes(t) && req.tool_name === `mcp__${own.name}__${t}`)) return { behavior: "allow", updatedInput: raw };
         const { name, input } = toCavvy(String(req.tool_name ?? ""), raw);
         const reason = typeof req.decision_reason === "string" && req.decision_reason.trim() ? req.decision_reason : undefined;
         const agentType = typeof req.agent_id === "string" ? this.agentTypes.get(req.agent_id) : undefined;
         // Its sub-agent asks (agent_id, its task's id): by its task, as the sub-agent's card names it.
         const call = typeof req.agent_id === "string" ? [...this.agentTasks].find(([, task]) => task === req.agent_id)?.[0] : undefined;
         const asker = typeof req.agent_id === "string" ? ((call && this.agentLabels.get(call)) || agentType) : undefined;
-        // Asked while it runs in its own bypass mode: not Cavvy's to wave through (a hook of the user's said to ask).
-        const ownBypassAsk = MODES[this.cliSession.mode()] === "bypassPermissions";
+        // Asked while it runs in its own bypass mode because the user said to: not Cavvy's to wave through.
+        const ownBypassAsk = MODES[this.cliSession.mode()] === "bypassPermissions" && usersOwnAsk(name, req, this.saysWhy);
         // Asked in its own mode, which decided this needs the user (BackendPermission.ownMode).
         const a = await this.cliSession.permission({ toolName: name, input, title: titleFor(name, input), reason, callId: typeof req.tool_use_id === "string" ? req.tool_use_id : undefined, ownMode: true, ...(agentType ? { agentType } : {}), ...(asker ? { asker } : {}), ...(ownBypassAsk ? { ownBypassAsk } : {}) });
         if (a.allow) return { behavior: "allow", updatedInput: a.updatedInput ?? raw, ...(a.mode ? { updatedPermissions: [{ type: "setMode", mode: MODES[a.mode], destination: "session" }] } : {}) };

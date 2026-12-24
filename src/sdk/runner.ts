@@ -304,7 +304,7 @@ export function startQuery(params: QueryParams, sink: Sink): RunControl {
                     askPermission: ask ? (req) => askVia(ask, req, turn?.signal ?? closed.signal, emit, (name) => tally?.denials.push(name)) : undefined,
                     ui: {
                         askQuestion: async () => undefined,
-                        approvePlan: async () => ({ approved: false, feedback: "This run can't approve plans. Give the complete plan as your final answer." }),
+                        approvePlan: async () => ({ approved: false, unattended: true, feedback: "This run can't approve plans. Give the complete plan as your final answer." }),
                     },
                     // Their UserPromptSubmit hooks run while they're still here: stopped meanwhile, they start the next turn.
                     drainQueued: (_record, admit) => (admit ? admitSteering(admit) : steering.splice(0)),
@@ -436,7 +436,7 @@ async function askVia(ask: CanUseTool, req: PermissionRequest, turnSignal: Abort
         denied(req.tool.name);
         const message = (e as Error)?.message ?? String(e);
         emit({ type: "notice", level: "warn", message: `canUseTool failed for ${req.title}, so the call was denied: ${message}` });
-        return { allow: false, feedback: `The permission check failed (${message}), so this call was denied.` };
+        return { allow: false, feedback: `The permission check failed (${message}), so this call was denied.`, unanswered: true };
     } finally {
         signal.removeEventListener("abort", onAbort!);
     }

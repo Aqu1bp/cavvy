@@ -59,6 +59,7 @@ for (const provider of ["test", "claude-code"]) {
             Object.assign(rt, {
                 model: { provider, id: "test" },
                 agent: {
+                    placeAsked() {},
                     model: { provider, id: "test" },
                     // As the real Agent: told when a message to steer with is queued (the image message is one).
                     queueChanged() {},

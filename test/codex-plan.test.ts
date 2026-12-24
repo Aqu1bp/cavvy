@@ -152,7 +152,7 @@ for (const live of [true, false]) {
             expect(turns().map((t) => [t.mode, t.text.split("\n").at(-1)])).toEqual([["plan", "add a greeting"], ["plan", "Make it French."], ["default", expect.stringContaining("Implement the plan.")]]);
             expect(a.rows().map((r) => r.said)).toEqual(["The user wants changes to the plan:\nMake it French.", "The user approved the plan (permission mode: Manual)."]);
             // Another model the session goes on with knows what they said to the first one.
-            expect(a.session.messages.map(textOf).join("\n")).toContain("[The user answered the plan: Make it French.]");
+            expect(a.session.messages.map(textOf).join("\n")).toContain("The user didn't approve this plan, and said: Make it French.");
         });
 
         test("the user keeps planning: the turn is over, still in plan mode", async () => {

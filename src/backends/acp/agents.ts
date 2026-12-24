@@ -95,9 +95,9 @@ export interface AcpAgent {
     mcpHttp?: boolean;
     /**
      * The tool of MCP server `server` a call (its toolCall) is of, if it's one of that server's, named its own way
-     * (Antigravity's "Run mcp_cavvy_models"). Its arguments are the call's rawInput, less what isn't the tool's.
+     * (Antigravity's "Run mcp_cavvy_models"), with its arguments, which can hold what isn't the tool's.
      */
-    mcpTool?(toolCall: any, server: string): string | undefined;
+    mcpTool?(toolCall: any, server: string): { tool: string; input: Record<string, unknown> } | undefined;
     /** Its model ids name their effort (gemini-4-neon-medium): Cavvy's effort isn't sent. */
     effortInModel?: boolean;
     /** Its available_commands_update lists its own commands and skills: Cavvy offers them, and sends them as typed. */
@@ -131,6 +131,20 @@ export interface AcpAgent {
      * (Antigravity 1.5.21): a message steering the turn waits until it has the answer.
      */
     holdsPromptsWhileAsking?: boolean;
+    /**
+     * The plan that waits for the user's review once its turn is over (Antigravity's, agy-1.5.17-acp-plan.jsonl), as a
+     * finished call of its leaves it: `plan` is what the calls before it left.
+     */
+    planForReview?(t: { kind?: string; rawInput?: Record<string, any> }, plan: PlanFile | undefined): PlanFile | undefined;
+}
+
+/** Tool kinds that change something: the agent must have asked about them first (the tripwire). */
+export const CHANGES = new Set(["edit", "delete", "move", "execute"]);
+
+/** A plan an agent left for the user to review (AcpAgent.planForReview): the file it's in, and its words where the call that wrote it has them all. */
+export interface PlanFile {
+    path?: string;
+    text?: string;
 }
 
 /** One of an agent's own tools as Cavvy shows it (AcpAgent.ownTool): `title` as Cavvy's are, `Name(what)`. */
@@ -749,7 +763,8 @@ export async function agyUsage(bin: string, signal?: AbortSignal, env?: Record<s
  *   --dangerously-skip-permissions, which it starts with (-mode-bypass.jsonl).
  * - It asks about edits and commands in default, commands in accept-edits and plan, and what its reviewer won't clear
  *   in auto, each with Allow (allow_once) and Deny (reject_once) only (-always.jsonl). Before each call of an MCP
- *   server's tool too, naming it "Run mcp_<server>_<tool>" (-mcp-http.jsonl).
+ *   server's tool too, naming it "Run mcp_<server>_<tool>" (-mcp-http.jsonl), and since 1.6.4 as its call_mcp_tool,
+ *   with the server, the tool and its arguments in its input (agy-1.6.4-acp-mcp-http.jsonl).
  * - Its tool calls name their input its own way: CommandLine, Path, Content (-mode-default.jsonl).
  * - Each model id names its effort, and session/set_config_option model takes one so, setting both (-controls.jsonl).
  * - It lists its own skills (~/.agents/skills, its own folders) with its commands (-handshake.jsonl).
@@ -775,10 +790,17 @@ const ANTIGRAVITY: AcpAgent = {
     tripwire: () => undefined,
     mcpHttp: true,
     mcpTool(t, server) {
+        const raw = t?.rawInput ?? {};
+        if (t?.name === "call_mcp_tool") {
+            const tool = str(raw.ToolName);
+            const args = raw.Arguments;
+            return tool && raw.ServerName === server ? { tool, input: args && typeof args === "object" && !Array.isArray(args) ? args : {} } : undefined;
+        }
         const title = str(t?.title);
         const prefix = `Run mcp_${server}_`;
         if (!title?.startsWith(prefix) || (t.kind !== undefined && t.kind !== "other")) return undefined;
-        return title.slice(prefix.length) || undefined;
+        const tool = title.slice(prefix.length);
+        return tool ? { tool, input: raw } : undefined;
     },
     effortInModel: true,
     listsCommands: true,
@@ -789,6 +811,14 @@ const ANTIGRAVITY: AcpAgent = {
     ownTool: agyTool,
     elicits: true,
     holdsPromptsWhileAsking: true,
+    // A file of its own it asks for feedback on; a change to the plan is an edit of that file. Once it changes anything
+    // else, it isn't waiting any more (told to go ahead by a message steering the turn, say).
+    planForReview(t, plan) {
+        const i = t.rawInput ?? {};
+        if (t.kind === "edit" && i.ArtifactMetadata?.RequestFeedback === true) return { path: str(i.Path), text: str(i.Content) };
+        const changed = t.kind === "execute" ? !isReadOnlyCommand(str(i.CommandLine) ?? "") : CHANGES.has(t.kind ?? "") && !i.ArtifactMetadata;
+        return changed ? undefined : plan;
+    },
 };
 
 /**

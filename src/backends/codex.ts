@@ -388,6 +388,8 @@ export function modeNote(mode: PermissionMode, readOnly: boolean): string | unde
 
 /** What Codex's own app sends once the user approves a plan. */
 const IMPLEMENT_PLAN = "Implement the plan.";
+/** Its question tools among the turn's actions, as Claude Code's is: a turn that only asks, and says nothing after the answer, still has a reply. */
+const ASKED = "AskUserQuestion";
 
 /** A hook rewrote a call Codex asked about: Codex can only run what it asked, so the call is refused. */
 const CANT_REWRITE = "A hook rewrote this call, and Codex can only run the call as it asked, so neither the rewrite nor the original ran.";
@@ -645,13 +647,9 @@ function noteMessage(a: Answer, turn: string | undefined, phase: unknown, text: 
 /** What a turn said and did: its messages, its answer, its actions. */
 export interface TurnOutput {
     texts: string[];
-    /** `texts` without what the user answered: Codex's own words. */
-    said: string[];
     actions: string[];
     answer: Answer;
 }
-
-export const wordsOf = (o: TurnOutput): Pick<BackendResult, "text" | "said"> => ({ text: o.texts.join("\n\n"), ...(o.said.length < o.texts.length ? { said: o.said.join("\n\n") } : {}) });
 
 export const answerOf = (a: Answer): string => (a.parts.length ? a.parts.join("\n\n") : a.last);
 
@@ -708,12 +706,11 @@ export class CodexTurn {
     private asyncMessages = new Set<string>();
     protected questions = new Map<AbortController, Promise<void>>();
     protected texts: string[] = [];
-    protected said: string[] = [];
     /** The main thread's answer: what a sub-agent on Codex reports. */
     protected answer: Answer = { parts: [], last: "" };
     /** Where what the main thread says and does goes: this turn's (a live connection's: the Codex turn's it's in). */
     protected output(): TurnOutput {
-        return { texts: this.texts, said: this.said, actions: this.actions, answer: this.answer };
+        return { texts: this.texts, actions: this.actions, answer: this.answer };
     }
     protected actions: string[] = [];
     /** Codex's own sub-agents, by thread. */
@@ -1265,12 +1262,12 @@ export class CodexTurn {
         for (const [id, it] of this.items) this.endItem(id, it, this.aborted ? "Interrupted by user" : it.sub ? "Stopped with the sub-agent." : "Codex stopped before this finished.", true);
         // Sub-agents still working stopped with Codex.
         for (const sub of new Set(this.subs.values())) if (sub.turnId) this.endSubTurn(sub, "aborted");
-        const words = wordsOf(this.output());
+        const text = this.texts.join("\n\n");
         const answer = answerOf(this.answer) || undefined;
         const notSent = this.promptDelivery === "unsent" || this.promptDelivery === "refused";
-        if (this.aborted) return { reason: "aborted", ...words, answer, actions: this.actions, ...(notSent ? { refused: true } : {}) };
-        if (this.failure) return { reason: "error", ...words, answer, actions: this.actions, error: this.limitHit ? `${limitAccountLabel(this.def.id, this.t.accountId)}: usage limit reached. ${resetSentence(this.limits?.resetsAt, "Codex")} Choose another account with /account or the plan meter, then send again.` : this.failure, ...(this.limitHit ? { limit: limitStopOf(this.limits, this.limits?.resetsAt) } : {}), ...(notSent ? { refused: true } : {}) };
-        return { reason: "done", ...words, answer, actions: this.actions };
+        if (this.aborted) return { reason: "aborted", text, answer, actions: this.actions, ...(notSent ? { refused: true } : {}) };
+        if (this.failure) return { reason: "error", text, answer, actions: this.actions, error: this.limitHit ? `${limitAccountLabel(this.def.id, this.t.accountId)}: usage limit reached. ${resetSentence(this.limits?.resetsAt, "Codex")} Choose another account with /account or the plan meter, then send again.` : this.failure, ...(this.limitHit ? { limit: limitStopOf(this.limits, this.limits?.resetsAt) } : {}), ...(notSent ? { refused: true } : {}) };
+        return { reason: "done", text, answer, actions: this.actions };
     }
 
     /** What thread/start (`fresh`), thread/resume or thread/fork says of the thread it opened (threadId). */
@@ -1330,7 +1327,6 @@ export class CodexTurn {
         const out = this.output();
         noteMessage(out.answer, String(turn), "final_answer", text);
         out.texts.push(text);
-        out.said.push(text);
     }
 
     private planCall(p: PresentedPlan) {
@@ -1393,8 +1389,6 @@ export class CodexTurn {
             return { text: IMPLEMENT_PLAN };
         }
         this.endPlan(p, { content: feedback ? `The user wants changes to the plan:\n${feedback}` : "The user rejected the plan.", isError: true });
-        // For the session's history, which another model may go on from (the chat has it on the card).
-        if (feedback) this.output().texts.push(`[The user answered the plan: ${feedback}]`);
         return feedback ? { text: feedback, request: feedback } : undefined;
     }
 
@@ -2013,8 +2007,15 @@ export class CodexTurn {
     /** What the user answered: Codex has no call for its questions, so the chat's row is a notice. */
     private showAnswer(a: AnsweredQuestion, sub?: SubAgent) {
         const row: AgentEvent = { type: "notice", level: "info", message: `You answered: ${answeredDisplay([a]).summary}`, data: { answered: a } };
-        if (sub) this.subEmit(sub, row);
-        else this.sink.emit(row);
+        if (sub) return this.subEmit(sub, row);
+        this.sink.emit(row);
+        this.noteAsking();
+    }
+
+    /** Lists its question among the turn's actions: when it asks, and when it's answered, as what joined the turn between them took the first (progress). */
+    private noteAsking() {
+        const { actions } = this.output();
+        if (!actions.includes(ASKED)) actions.push(ASKED);
     }
 
     /** An async question is already acknowledged by Codex. Its answer is new user input, not an RPC response. */
@@ -2041,8 +2042,6 @@ export class CodexTurn {
                 const answer = redact(picked.join("\n"));
                 // Other questions may be open, or skipped: it says which one it's for.
                 answers.push(`Answer to "${q.question}": ${answer}`);
-                // The chat shows the notice, not this: it's for the session's history, which another model may go on from.
-                this.output().texts.push(`[Codex asked "${q.question}", and the user answered: ${answer}]`);
                 this.showAnswer(answeredQuestion(q.question, picked));
             }
             if (!answers.length) return;
@@ -2064,6 +2063,7 @@ export class CodexTurn {
             if (!signal.aborted) sink.emit({ type: "notice", level: "warn", message: "Couldn’t send your answer." });
         }).finally(() => this.questions.delete(work));
         this.questions.set(work, pending);
+        this.noteAsking();
         return true;
     }
 
@@ -2090,7 +2090,6 @@ export class CodexTurn {
             if (sub) return;
             if (!this.streamed.has(id)) this.sink.emit({ type: "text", text });
             this.output().texts.push(text);
-            this.output().said.push(text);
             this.sink.emit({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }], provider: this.def.id, model: this.t.model.id } });
             return;
         }
@@ -2477,6 +2476,7 @@ export class CodexTurn {
             }
             case "item/tool/requestUserInput": {
                 const qs: any[] = Array.isArray(p.questions) ? p.questions : [];
+                if (!from?.sub) this.noteAsking();
                 const answers = await this.cliSession.askQuestions(
                     qs.map((q) => ({ question: String(q?.question ?? ""), header: typeof q?.header === "string" ? q.header : undefined, options: (Array.isArray(q?.options) ? q.options : []).map((o: any) => ({ label: String(o?.label ?? ""), description: typeof o?.description === "string" ? o.description : undefined })), attach: true })),
                     (all) => all.forEach((a) => this.showAnswer(a, from?.sub)),
@@ -2587,9 +2587,7 @@ export class CodexTurn {
     /** What the turn has said and done so far, taken out: recorded before a message the user sent meanwhile. */
     protected progress(): BackendResult {
         const out = this.output();
-        const words = wordsOf(out);
-        out.texts.length = out.said.length = 0;
-        return { reason: "done", ...words, actions: out.actions.splice(0) };
+        return { reason: "done", text: out.texts.splice(0).join("\n\n"), actions: out.actions.splice(0) };
     }
 
     /**
@@ -2780,7 +2778,8 @@ export function toolsRejected(e: unknown, name: string): boolean {
 /**
  * Cavvy's MCP server as Codex config for the thread (sent over the
  * app-server's stdin, never in arguments). Its tools run without Codex's
- * approval prompt: what a delegated agent does is checked when it does it, and run_with_secrets checks its command itself.
+ * approval prompt: what a delegated agent does is checked when it does it. But for those its own mode decides on
+ * (cliDecides): "auto" has its reviewer judge them in Auto, asks in Manual and runs them in Bypass (seen on 0.177).
  */
 export function orchestratorConfig(o: OrchestratorServer): Record<string, unknown> {
     return {
@@ -2791,6 +2790,7 @@ export function orchestratorConfig(o: OrchestratorServer): Record<string, unknow
                 tool_timeout_sec: o.toolTimeoutSec,
                 startup_timeout_sec: 30,
                 default_tools_approval_mode: "approve",
+                ...(o.cliDecides?.length ? { tools: Object.fromEntries(o.cliDecides.map((t) => [t, { approval_mode: "auto" }])) } : {}),
                 supports_parallel_tool_calls: true,
             },
         },

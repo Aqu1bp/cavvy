@@ -24,7 +24,7 @@
 //                   (agent-resume: SendMessage resumes the sub-agent an earlier turn ran, as 2.1.304 does; see agentResume)
 // FAKE_SECOND_SCENARIO  the scenario for its prompts after the first (default: the same)
 // FAKE_BACKGROUND_MS  how long a background sub-agent goes on after the turn's result (default 300)
-// FAKE_BACKGROUND_ASK=1  the background sub-agent asks to run a command (can_use_tool) before it ends
+// FAKE_BACKGROUND_ASK=1  the background sub-agent asks to run a command (can_use_tool) before it ends; =question: it asks the user a question
 // FAKE_STALE_TASK=1   resumed, it reports a background sub-agent of the earlier run as stopped (before initialize is answered),
 //                    then takes a turn of its own for it at once, with no model call, ahead of any prompt (what 2.1.304 does for
 //                    one killed with its process, #429); =2: a background shell command of the earlier run too (its notification
@@ -68,6 +68,9 @@
 // FAKE_IGNORE_STOP=1   ignores interrupt requests and SIGTERM
 // FAKE_CRASH_ON_SECOND=1  exits without a result on its second prompt
 // FAKE_MCP_CALLS     the "mcp" scenario's tool calls to servers from mcp_set_servers: [{ server?, tool, args }]
+//                    A tool not always_allow goes by the mode, as 2.1.354 does it: bypass runs it, auto has its reviewer
+//                    judge it (allowed; FAKE_REVIEW_DENY=1: denied; FAKE_REVIEW_ASK=1: the user is asked), the rest ask.
+// FAKE_ASK_REASON    fields added to a permission request, as 2.1.354 says why it asks (JSON: decision_reason_type, …)
 // FAKE_MCP_AS_AGENT=1  the "mcp" scenario's calls are made by a sub-agent (under an Agent call)
 // FAKE_MCP_BATCH=1   the "mcp" scenario's calls are all said first (one response with several), then run one by one
 // FAKE_MCP_REFUSE=1  answers mcp_set_servers with an error; hang leaves it unanswered, exit stops the CLI
@@ -109,6 +112,7 @@
 // FAKE_SCENARIO=enter-worktree / exit-worktree  the session moves into .claude/worktrees/wt (EnterWorktree) or back
 //                    (ExitWorktree), with the structured results 2.1.311 gives; each turn's system/init has its cwd
 // FAKE_SCENARIO=compact-midway  Claude Code compacts its context partway through the turn: a Read, the boundary, a Read, the answer
+// FAKE_PLAN          the plan the "plan" scenario presents
 // FAKE_SCENARIO=chat  (or any name not listed) the turn says something and answers, with nothing done
 // Reliability cases: steering / steering-many fold stdin input between tool rounds (dropping its document blocks,
 // as Claude Code 2.1.304 does: images reach the model mid-turn, PDFs don't);
@@ -468,7 +472,7 @@ function followUp(textOut: string): void | Promise<void> {
 
 function ask(toolName: string, input: Record<string, unknown>, id: string): Promise<any> {
     const request_id = `req-${++seq}`;
-    out({ type: "control_request", request_id, request: { subtype: "can_use_tool", tool_name: toolName, display_name: toolName, input, tool_use_id: id, permission_suggestions: [] } });
+    out({ type: "control_request", request_id, request: { subtype: "can_use_tool", tool_name: toolName, display_name: toolName, input, tool_use_id: id, permission_suggestions: [], ...JSON.parse(process.env.FAKE_ASK_REASON ?? "{}") } });
     return new Promise((resolve) => pending.set(request_id, resolve));
 }
 
@@ -597,6 +601,14 @@ async function backgroundAgentEnds(id: string) {
         const r: any = await new Promise((resolve) => pending.set(request_id, resolve));
         log({ backgroundAsk: r.behavior });
         sub(id, "user", [{ type: "tool_result", tool_use_id: "toolu_sub_bash", content: r.behavior === "allow" ? "ok" : String(r.message), is_error: r.behavior !== "allow" }]);
+        if (stoppedTasks.has("agent-1")) return;
+    }
+    if (process.env.FAKE_BACKGROUND_ASK === "question") {
+        const input = { questions: [{ question: "Which database?", header: "Database", options: [{ label: "Postgres" }, { label: "SQLite" }], multiSelect: false }] };
+        const request_id = `req-${++seq}`;
+        out({ type: "control_request", request_id, request: { subtype: "can_use_tool", tool_name: "AskUserQuestion", display_name: "AskUserQuestion", input, tool_use_id: "toolu_sub_ask", agent_id: "agent-1", permission_suggestions: [] } });
+        const r: any = await new Promise((resolve) => pending.set(request_id, resolve));
+        log({ backgroundAnswer: r.behavior === "allow" ? r.updatedInput.answers : r.message });
         if (stoppedTasks.has("agent-1")) return;
     }
     if (process.env.FAKE_SUB_COMMANDS === "1") {
@@ -1306,7 +1318,13 @@ async function turn(content: any[], uuid?: string) {
                 continue;
             }
             // Its policy for the server's tools: always_allow runs without asking.
-            if (!s.allowed.has(c.tool)) {
+            const reviewing = !s.allowed.has(c.tool) && mode === "auto" && process.env.FAKE_REVIEW_ASK !== "1";
+            if (reviewing && process.env.FAKE_REVIEW_DENY === "1") {
+                toolResult(id, "Permission for this action was denied by the Claude Code auto mode classifier.", true);
+                results.push(`(blocked ${tool})`);
+                continue;
+            }
+            if (!s.allowed.has(c.tool) && !reviewing && mode !== "bypassPermissions") {
                 const r = await ask(tool, c.args, id);
                 if (r.behavior !== "allow") {
                     toolResult(id, String(r.message), true);
@@ -1345,7 +1363,7 @@ async function turn(content: any[], uuid?: string) {
         const r = await ask("AskUserQuestion", input, "toolu_q");
         toolResult("toolu_q", JSON.stringify(r), r.behavior !== "allow");
     } else if (scenario === "plan") {
-        const input = { plan: "1. Do the thing" };
+        const input = { plan: process.env.FAKE_PLAN ?? "1. Do the thing" };
         toolUse("toolu_p", "ExitPlanMode", input);
         const r = await ask("ExitPlanMode", input, "toolu_p");
         toolResult("toolu_p", JSON.stringify(r), r.behavior !== "allow");

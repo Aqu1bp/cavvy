@@ -13,6 +13,7 @@ import { SUGGEST_TOOLS } from "../tools/suggest-tools";
 import { applyAction, knownNote, knownRefusal, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestionInput } from "../agent/suggestions";
 import type { SuggestionAction, SuggestionState } from "./protocol";
 import { appPeers } from "./session-peers";
+import type { LiveTurn, PeerStep } from "../agent/peers";
 import type { ScheduledJob } from "../agent/schedule";
 import { GIT_TOOL_HEADINGS } from "../tools/git-tools";
 import { GITHUB_TOOL_HEADINGS } from "../tools/github-tools";
@@ -68,6 +69,7 @@ import { isAgentBackend, type BackendWake, type BackgroundStop } from "../backen
 import { WholeTurnsOnly } from "../backends/one-off";
 import { DECLINED } from "../backends/claude-code";
 import { SessionBackground } from "../agent/background";
+import { answersPlan, askedHeading, askedText } from "../agent/asked";
 import { getProvider, providerLabel, resolveBaseUrl } from "../providers/registry";
 import { agentCli, baseCli, steersMidTurn, type AttachmentKind } from "../backends/defs";
 import { IMAGE_KEY, imageKey, keepImages, readKept, toolImagesDir } from "./tool-images";
@@ -148,7 +150,7 @@ import type {
 } from "./protocol";
 import type { PeerBlock, SessionFindMatch } from "./protocol";
 import { applyOp, coalesce, findBlock, findTurn, lastProgress, type SessionView } from "./timeline";
-import { planTitle } from "./plans";
+import { planName } from "./plans";
 import type { Engine, Workspace } from "./engine";
 import { MCP_SERVER_NAME } from "../agent/delegation";
 import { numberedTitles, titlesByNumber } from "./title-queue";
@@ -1613,10 +1615,15 @@ export class Runtime {
         return this.contextAt.get(count) ?? (s.messages === count && s.contextTokens ? s.contextTokens : undefined) ?? this.agent?.estimatedContext() ?? 0;
     }
 
-    /** How full the context was when the session was left, if nothing has happened to it since (in a terminal, say). */
+    /** How full the context was when the session was left, if nothing has happened to it since (in a terminal, say) but a note written after its last turn. */
     private lastContext(): number {
         const s = this.ui.state;
-        return s.contextTokens !== undefined && s.messages === this.session.messageCount ? s.contextTokens : 0;
+        if (s.contextTokens === undefined || s.messages === undefined) return 0;
+        for (let i = this.session.messageCount - 1; i >= s.messages; i--) {
+            const m = this.session.messageAt(i);
+            if (m?.role !== "user" || !m.meta?.ended) return 0;
+        }
+        return s.messages <= this.session.messageCount ? s.contextTokens : 0;
     }
 
     /** The log's note of the mode, effort and context, for opening the session again. Not before the session is on disk: a new one may never be. */
@@ -2865,6 +2872,7 @@ export class Runtime {
                 drainQueued: (record, admit, id) => this.drainQueued(record, admit, id),
                 drainWaiting: (record) => this.drainWaiting(record),
                 unsteered: (steers) => this.unsteered(steers),
+                placingTurn: () => this.pendingPrompt !== undefined,
                 wake: (w) => this.adoptWake(w),
                 backgroundChanged: () => this.syncBackground(),
                 // A task's end is a notice of the window's (notifyBackground), not a line in the transcript too.
@@ -3002,6 +3010,59 @@ export class Runtime {
                 const b = t.blocks[j]!;
                 if (b.t === "notice" && b.account?.provider === provider) return { turnId: t.id, blockId: b.id };
             }
+        }
+        return undefined;
+    }
+
+    /**
+     * The turn it's in, for another session's agent to read: a CLI's reply isn't in the history until the turn ends or
+     * a message joins it. A command the user runs themselves (`!command`) isn't a turn of the agent's.
+     */
+    liveTurn(): LiveTurn | undefined {
+        const turn = this.busy && this.turnId ? findTurn(this.view, this.turnId) : undefined;
+        if (!turn?.pos || turn.status !== "running") return undefined;
+        // Compacted since it began: its messages, from the summary on, are all there is.
+        if (turn.pos.seg !== this.segment) return { at: this.session.messageCount, steps: [], waitsFor: this.waitsFor() };
+        // Not in the history yet: its hooks may still refuse it, and it was never said.
+        if (!this.session.messageAt(turn.pos.index)) return undefined;
+        const since = this.session.messages.slice(turn.pos.index);
+        const steps = turn.blocks.flatMap((b): PeerStep[] => {
+            if (b.t === "text") return [{ text: b.text }];
+            if (b.t === "peer") return [{ from: b.from, message: b.text }];
+            // A call still being written hasn't been made.
+            if (b.t !== "tool" || b.status === "streaming") return [];
+            // A plan is something said. Whole once it's kept (its call's input is cut), and not again after a CLI that
+            // wrote it as its reply (Grok), or once it's in the history with the user's answer (asked.ts).
+            const plan = b.name === "ExitPlanMode" ? String(this.session.plans.find((p) => p.id === b.id)?.text ?? b.input?.plan ?? "").trim() : "";
+            return [...(plan && !turn.blocks.some((x) => x.t === "text" && x.text.trim() === plan) && (b.status === "awaiting" || !since.some((m) => answersPlan(m, plan))) ? [{ text: plan }] : []), { tool: b.name }];
+        });
+        const p = turn.prompt;
+        const kind = p?.from || p?.wake ? "wake" : p?.command ? "command" : "prompt";
+        return { at: turn.pos.index, prompt: { role: "user", content: [{ type: "text", text: p?.text ?? "" }], meta: { kind, ...(p?.from ? { from: p.from } : {}) } }, steps, waitsFor: this.waitsFor() };
+    }
+
+    /**
+     * What the card that's up wants of the user (LiveTurn.waitsFor). Not a call's title: one cut short can hold part of a
+     * secret the redactor no longer knows. Nor an MCP server's question, which is between the user and that server
+     * (Agent's askQuestions): it can have a link that signs in whoever opens it.
+     */
+    private waitsFor(): string | undefined {
+        const i = this.asks[0];
+        switch (i?.kind) {
+            case "permission": {
+                const what = isShellTool(i.toolName) ? i.command : i.path;
+                return `to allow ${i.toolName}${what ? `(${redact(what)})` : ""}`;
+            }
+            case "question":
+                return i.attach ? `to answer “${i.question}”` : "to answer a question";
+            case "plan":
+                return "to approve its plan";
+            case "secret":
+                return `to enter ${i.name}`;
+            case "signin":
+                return `to sign in${i.name ? ` to ${i.name}` : ""}`;
+            case "confirm":
+                return `to answer “${i.title}”`;
         }
         return undefined;
     }
@@ -4303,7 +4364,7 @@ export class Runtime {
                 return { allow: true, setMode: "acceptEdits" };
             default: {
                 const feedback = answer?.kind === "permission" ? answer.feedback?.trim() : undefined;
-                return { allow: false, feedback: feedback || undefined };
+                return { allow: false, feedback: feedback || undefined, ...(answer ? {} : { unanswered: true }) };
             }
         }
     }
@@ -4465,7 +4526,7 @@ export class Runtime {
         if (!this.toolState.secrets?.forget(name)) throw new RpcError("This session doesn't hold a secret by that name.", "not_found");
     }
 
-    private async approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; handoff?: boolean }> {
+    private async approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; handoff?: boolean; unanswered?: boolean }> {
         const toolId = this.runningTool("ExitPlanMode");
         if (toolId) this.patchBlock(toolId, { status: "awaiting" });
         const id = this.newId();
@@ -4480,7 +4541,7 @@ export class Runtime {
             this.abort?.abort();
             return { approved: false, feedback: r?.kind === "plan" ? r.feedback : undefined, handoff: true };
         }
-        if (r?.kind !== "plan") return { approved: false };
+        if (r?.kind !== "plan") return { approved: false, unanswered: true };
         return { approved: r.approved, mode: r.mode, feedback: r.feedback };
     }
 
@@ -4492,7 +4553,7 @@ export class Runtime {
     }
 
     private planRef(p: { id: string; text: string; at: number } | undefined): PlanRef | undefined {
-        return p && { id: p.id, title: planTitle(p.text) || "Plan", at: p.at };
+        return p && { id: p.id, title: planName(p.text) || "Plan", at: p.at };
     }
 
     /** The plan presented last: one waiting on the card, else the last one recorded, else (older sessions) the last ExitPlanMode call. */
@@ -5175,6 +5236,7 @@ export class Runtime {
             this.abort = undefined;
             this.runStart = undefined;
             this.pendingPrompt = undefined;
+            agent.placeAsked();
             this.cancelInteractions({ keepDelegated: true, keepBackground: true });
             this.closeOpen();
             this.turnId = undefined;
@@ -6458,9 +6520,10 @@ export class Runtime {
                     if (steered.length) out.push("## User", "", ...steered, ...(note ? ["", `*${note}*`] : []), "");
                     continue;
                 }
-                const t = promptText(msg);
+                const asked = askedText(msg);
+                const t = asked ?? promptText(msg);
                 const note = attachmentsNote(msg.content);
-                if (t || note) out.push(kind === "summary" ? "## Summary of earlier conversation" : "## User", "", ...(t ? [t] : []), ...(note ? [`*${note}*`] : []), "");
+                if (t || note) out.push(asked !== undefined ? `## ${askedHeading(msg)}` : kind === "summary" ? "## Summary of earlier conversation" : "## User", "", ...(t ? [t] : []), ...(note ? [`*${note}*`] : []), "");
             } else {
                 const t = group.map(textOf).join("").trim();
                 if (t) out.push("## Assistant", "", t, "");
@@ -6781,6 +6844,7 @@ export class Runtime {
             await TurnSnapshots.existing(this.session)?.stop();
             await commit;
             this.ui.close();
+            this.agent?.placeAsked(true);
             this.session.release();
             // Nothing more of it is saved: whatever still reaches the session for a while doesn't keep this with it.
             this.session.onSaving = undefined;

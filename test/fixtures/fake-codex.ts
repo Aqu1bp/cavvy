@@ -103,12 +103,15 @@
 // FAKE_STEER_WAKES=1  turn/steer is refused unless its expectedTurnId is the turn running now; in the "slow"
 //                     scenario a steer ends the first turn's wait, and its answer repeats what was steered
 // FAKE_MCP_CALLS      the "mcp" scenario's calls to servers from the thread's config: [{ server?, tool, args }]
+//                     A tool whose approval_mode is "auto" goes by the policy, as 0.177 does it: "never" runs it, its
+//                     reviewer (auto_review) approves it or, with FAKE_REVIEW_DENY=1, denies it, and otherwise it asks.
 // FAKE_RATE_LIMITS    a JSON file: account/rateLimits/read's result (without it, the method is unknown, as to an
 //                     older Codex); FAKE_LIMIT_UPDATE a JSON file: an account/rateLimits/updated's params, sent as a
 //                     turn starts (shapes from Codex 0.163.0's schema and a capture, test/fixtures/limits)
 //                     (FAKE_LIMIT_REPEAT=n: n times)
 // FAKE_RATE_LIMITS_RELEASE  hold the read's snapshot and turn until this file exists (cross-session races)
 // FAKE_CODEX_REROUTED_FIRST=1  FAKE_CODEX_REROUTED applies only to the first turn
+// FAKE_CODEX_SILENT=1  a turn doesn't start with "Running it."
 // FAKE_SCENARIO=usage-limit  the turn fails on the plan's limit (codexErrorInfo usageLimitExceeded)
 // FAKE_GOAL_ACTIVATE_FAIL=1  thread/goal/set making a goal active (status only) fails
 // FAKE_GOAL_TURNS     thread goals (thread/goal/get, set, clear): while one is active, each turn that ends (and
@@ -380,12 +383,13 @@ function repeatUsage(threadId: string, turnId?: string) {
 }
 const phase = (p: string) => (process.env.FAKE_PHASES === "1" ? { phase: p } : {});
 /** MCP servers from the thread's config, connected at thread start. */
-const mcpServers = new Map<string, McpServerRef>();
+const mcpServers = new Map<string, McpServerRef & { decides?: Set<string> }>();
 
 async function startMcp(config: any) {
     for (const [name, cfg] of Object.entries<any>(config?.mcp_servers ?? {})) {
         if (!cfg?.url) continue;
-        const s = { url: cfg.url, headers: cfg.http_headers ?? {} };
+        const decides = new Set(Object.entries<any>(cfg.tools ?? {}).flatMap(([tool, t]) => (t.approval_mode === "auto" ? [tool] : [])));
+        const s = { url: cfg.url, headers: cfg.http_headers ?? {}, decides };
         try {
             const c = await connect(s);
             mcpServers.set(name, s);
@@ -478,9 +482,11 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
         }
         return notify("turn/completed", { threadId, turn: { id: turnId, status: "failed", error } });
     }
-    notify("item/started", { threadId, turnId, item: { type: "agentMessage", id: `msg-${turnId}`, text: "", ...phase("commentary") } });
-    notify("item/agentMessage/delta", { threadId, turnId, itemId: `msg-${turnId}`, delta: "Running it." });
-    notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg-${turnId}`, text: "Running it.", ...phase("commentary") } });
+    if (process.env.FAKE_CODEX_SILENT !== "1") {
+        notify("item/started", { threadId, turnId, item: { type: "agentMessage", id: `msg-${turnId}`, text: "", ...phase("commentary") } });
+        notify("item/agentMessage/delta", { threadId, turnId, itemId: `msg-${turnId}`, delta: "Running it." });
+        notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg-${turnId}`, text: "Running it.", ...phase("commentary") } });
+    }
     if (process.env.FAKE_CODEX_LIMIT_UPDATE) notify("account/rateLimits/updated", JSON.parse(process.env.FAKE_CODEX_LIMIT_UPDATE));
     if (process.env.FAKE_LIMIT_ERROR === "1") {
         notify("turn/completed", { threadId, turn: { id: turnId, status: "failed", error: { message: "Usage cap", codexErrorInfo: "usageLimitExceeded" } } });
@@ -687,6 +693,29 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
                 notify("item/completed", { threadId, turnId, item: { ...item, status: "failed", error: { message: hooked.deny } } });
                 results.push(`(denied: ${hooked.deny})`);
                 continue;
+            }
+            if (s.decides?.has(c.tool) && policy.approvalPolicy !== "never") {
+                const refused = (message: string) => {
+                    notify("item/completed", { threadId, turnId, item: { ...item, status: "failed", error: { message } } });
+                    results.push(`(${message})`);
+                };
+                if (policy.approvalsReviewer === "auto_review") {
+                    const review = { threadId, turnId, reviewId: `rev-${item.id}`, targetItemId: item.id, action: { type: "mcpToolCall", server, toolName: c.tool, connectorId: null, connectorName: null, toolTitle: null } };
+                    const denied = process.env.FAKE_REVIEW_DENY === "1";
+                    notify("item/autoApprovalReview/started", { ...review, review: { status: "inProgress" } });
+                    notify("item/autoApprovalReview/completed", { ...review, decisionSource: "agent", review: { status: denied ? "denied" : "approved", riskLevel: denied ? "high" : "low", userAuthorization: "high", rationale: "Judged." } });
+                    if (denied) {
+                        refused("rejected by the reviewer");
+                        continue;
+                    }
+                } else {
+                    const e = await serverRequest("mcpServer/elicitation/request", { threadId, turnId, serverName: server, mode: "form", _meta: { codex_approval_kind: "mcp_tool_call", persist: ["session", "always"], tool_name: c.tool, tool_params: c.args }, message: `Allow the ${server} MCP server to run tool "${c.tool}"?`, requestedSchema: { type: "object", properties: {} } });
+                    log({ elicitation: e });
+                    if (e?.action !== "accept") {
+                        refused("user rejected MCP tool call");
+                        continue;
+                    }
+                }
             }
             // Codex sends the call's id in the request's _meta.
             const r = await callTool(s, c.tool, c.args, { callId: item.id });

@@ -43,7 +43,7 @@ import { ControlStopped, ControlTimeout, requestTiming } from "../live/requests"
 import type { CliConnection, CliEventSink, LiveSettings, TurnInput } from "../live/types";
 import type { BackendPermission, OrchestratorServer, PermissionAnswer, SessionHost, SteerMessage } from "../types";
 import { askForm } from "../../mcp/elicitation";
-import { gateDeadlineMs, type AcpAgent, type GateCall, type GateTool, type OwnTool } from "./agents";
+import { CHANGES, gateDeadlineMs, type AcpAgent, type GateCall, type GateTool, type OwnTool, type PlanFile } from "./agents";
 import { AcpError, AcpGone, AcpNotSent, AcpRpc, METHOD_NOT_FOUND } from "./rpc";
 
 /** Antigravity and OpenCode name the missing session. Grok reports its missing session folder. */
@@ -52,9 +52,6 @@ function missingSession(e: unknown, provider: string, id: string): boolean {
     if (e.code === -32603) return provider === "grok" && (e.data as any)?.code === "FS_NOT_FOUND";
     return (e.code === -32002 || e.code === -32602) && /\bsession not found:\s*([^\s;)]+)/i.exec(errorText(e))?.[1] === id;
 }
-
-/** Tool kinds that change something: the agent must have asked about them first (the tripwire). */
-const CHANGES = new Set(["edit", "delete", "move", "execute"]);
 
 interface ConfigOption {
     id: string;
@@ -163,6 +160,8 @@ interface Turn {
     own: Set<string>;
     /** Until then it waits for one to start, after its own prompt answered. */
     watchUntil?: number;
+    /** The plan it left for the user to review (AcpAgent.planForReview). */
+    plan?: PlanFile;
 }
 
 /**
@@ -188,6 +187,13 @@ export interface SteerSource {
     undelivered(messages: SteerMessage[]): void;
     /** The agent has them (TurnSink.steered). */
     steered(messages: SteerMessage[]): void;
+}
+
+/** How a plan's row ends, by the user's answer to it. */
+export function planAnswered(a: Awaited<ReturnType<SessionHost["approvePlan"]>>): { isError: boolean; content: string } {
+    if (a.approved) return { isError: false, content: `The user approved the plan (permission mode: ${MODE_INFO[a.mode ?? "default"].label}).` };
+    const feedback = a.feedback?.trim();
+    return { isError: true, content: a.handoff ? "The user is carrying out this plan in another session instead." : feedback ? `The user wants changes to the plan:\n${feedback}` : "The user rejected the plan." };
 }
 
 const CANCELLED = { outcome: { outcome: "cancelled" } };
@@ -235,6 +241,8 @@ export class AcpConnection implements CliConnection {
     private modesListed?: string[];
     /** What to tell the user with the next turn (a mode its session doesn't have), once. */
     private noticeNext?: string;
+    /** The plan the last turn left for the user to review (takePlan). */
+    private planLeft?: PlanFile & { ref: string };
     /** Its own commands and skills (AcpAgent.listsCommands), as it last listed them, and as last reported. */
     private commands?: string[];
     private commandsReported?: string;
@@ -893,6 +901,7 @@ export class AcpConnection implements CliConnection {
             this.emit({ type: "notice", level: "info", message: `${this.def.name} ran \`${what}\` without asking ${APP_TITLE}, as its own settings allow.` });
         }
         if (t.status === "completed" || t.status === "failed") {
+            if (t.status === "completed") turn.plan = this.agent.planForReview?.(t, turn.plan);
             turn.gated.delete(gateKey(this.sessionId!, id));
             this.endTool(turn, t, t.ends?.isError ?? t.status === "failed", t.ends?.content);
             for (const x of turn.untaken) if (!x.pending) x.after = true;
@@ -1068,8 +1077,16 @@ export class AcpConnection implements CliConnection {
         this.flushText(turn);
         // What never ended (the turn was stopped, or it said nothing more of them).
         for (const t of [...turn.tools.values()]) if (t.call) this.endTool(turn, t, true, "Cancelled: the turn ended before it finished.");
+        this.planLeft = reason === "done" && turn.plan ? { ...turn.plan, ref: turn.ref } : undefined;
         this.events({ t: "turn_ended", ref: turn.ref, reason, ...(error ? { error } : {}) });
         if (this.turn === turn) this.turn = undefined;
+    }
+
+    /** The plan the turn `ref` left for the user to review, once. */
+    takePlan(ref: string | undefined): PlanFile | undefined {
+        const p = this.planLeft;
+        this.planLeft = undefined;
+        return p?.ref === ref ? p : undefined;
     }
 
     /** Tokens as it reports them; its cost only as it reports it, in USD (the session's running total, so this turn's is the difference). */
@@ -1225,8 +1242,11 @@ export class AcpConnection implements CliConnection {
                 const r = await Promise.race([asked, stopped]);
                 return !r || turn.ended || turn.cancelling ? { action: "cancel" } : r;
             }
+            const t = str(p?.toolCallId) ? turn.tools.get(p.toolCallId) : undefined;
+            // Its own question, by the call it comes from: an MCP server's form can have the same fields, and is between the user and that server.
+            const own = Boolean(t) && cavvyTool(t!, this.cwd, undefined, this.agent).name === "AskUserQuestion";
             let answered: AnsweredQuestion[] | undefined;
-            const answers = await Promise.race([this.host.askQuestions(form.map((f) => ({ question: f.question, options: f.options.map((o) => ({ label: o.label })), multiSelect: f.multi, attach: true })), (a) => (answered = a)), stopped]);
+            const answers = await Promise.race([this.host.askQuestions(form.map((f) => ({ question: f.question, options: f.options.map((o) => ({ label: o.label })), multiSelect: f.multi, ...(own ? { attach: true } : {}) })), (a) => (answered = a)), stopped]);
             if (turn.ended || turn.cancelling) return { action: "cancel" };
             if (!answers) return { action: "decline" };
             const content: Record<string, unknown> = {};
@@ -1239,7 +1259,6 @@ export class AcpConnection implements CliConnection {
                 if (typed.length && f.other) content[f.other] = typed.join("\n");
                 else if (typed.length && !values.length) content[f.key] = f.multi ? typed : typed.join("\n");
             }
-            const t = str(p?.toolCallId) ? turn.tools.get(p.toolCallId) : undefined;
             if (t) t.answered = answered;
             return { action: "accept", content };
         } finally {
@@ -1276,11 +1295,11 @@ export class AcpConnection implements CliConnection {
             if (a.approved) {
                 const mode = a.mode ?? "default";
                 this.host.setMode(mode);
-                if (t) t.ends = { isError: false, content: `The user approved the plan (permission mode: ${MODE_INFO[mode].label}).` };
+                if (t) t.ends = planAnswered(a);
                 return asks.answer({ approved: true });
             }
             const feedback = a.feedback?.trim();
-            if (t) t.ends = { isError: true, content: a.handoff ? "The user is carrying out this plan in another session instead." : feedback ? `The user wants changes to the plan:\n${feedback}` : "The user rejected the plan." };
+            if (t) t.ends = planAnswered(a);
             if (!feedback) this.stopAtNo(turn, settle);
             return asks.answer({ approved: false, feedback });
         } finally {
@@ -1331,7 +1350,7 @@ export class AcpConnection implements CliConnection {
         if (this.host.mode() === "bypassPermissions") return yes();
         const known = id ? turn.tools.get(id) : undefined;
         const o = this.orchestrator();
-        const mine = servedCall({ kind: toolCall?.kind ?? known?.kind, title: toolCall?.title ?? known?.title, rawInput: toolCall?.rawInput ?? known?.rawInput }, o, this.agent);
+        const mine = servedCall({ name: str(toolCall?.name) ?? known?.name, kind: toolCall?.kind ?? known?.kind, title: toolCall?.title ?? known?.title, rawInput: toolCall?.rawInput ?? known?.rawInput }, o, this.agent);
         // One of Cavvy's tools that checks the call itself, as it runs (asking the user if it must): asked about once.
         if (mine && o?.checksItself?.includes(mine.tool)) {
             liveDebug("acp", "ask about Cavvy's own tool: yes", { id });
@@ -1582,15 +1601,15 @@ function pathsOf(raw: Record<string, any> | undefined, locations: { path: string
  * use_tool (the tool's name and arguments in its input), OpenCode's is named for the tool, Antigravity's its own way
  * (AcpAgent.mcpTool). Cavvy checks it as it runs, as its own call.
  */
-function servedCall(t: Pick<ToolState, "kind" | "title" | "rawInput">, o: OrchestratorServer | undefined, agent?: Pick<AcpAgent, "mcpTool">): { tool: string; name: string; input: Record<string, unknown> } | undefined {
+function servedCall(t: Pick<ToolState, "name" | "kind" | "title" | "rawInput">, o: OrchestratorServer | undefined, agent?: Pick<AcpAgent, "mcpTool">): { tool: string; name: string; input: Record<string, unknown> } | undefined {
     const raw = t.rawInput ?? {};
     // Named its own way, it's that or none. Its arguments as the server gets them: what else its input has is the
     // agent's own (Antigravity's toolSummary).
     if (agent?.mcpTool) {
         const own = o && agent.mcpTool(t, o.name);
-        if (!own || !o.tools.includes(own)) return undefined;
-        const keys = o.inputKeys?.[own] ?? [];
-        return { tool: own, name: `mcp__${o.name}__${own}`, input: Object.fromEntries(Object.entries(raw).filter(([k]) => keys.includes(k))) };
+        if (!own || !o.tools.includes(own.tool)) return undefined;
+        const keys = o.inputKeys?.[own.tool] ?? [];
+        return { tool: own.tool, name: `mcp__${o.name}__${own.tool}`, input: Object.fromEntries(Object.entries(own.input).filter(([k]) => keys.includes(k))) };
     }
     const viaUse = servedToolName(raw.tool_name, o);
     if (viaUse) {

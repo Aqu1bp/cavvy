@@ -260,6 +260,31 @@ describe("connecting", () => {
         }
     }, 20_000);
 
+    test("a settings file that's broken as it starts is said in the first window, once", async () => {
+        const home = tempDir("cavvy-broken-settings-");
+        const file = join(home, "settings.json");
+        writeFileSync(file, '{ "model": "mock:mock-opus"');
+        const p = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "..", "src", "index.ts"), "serve", "--handshake"], { env: { ...process.env, CAVVY_HOME: home } as Record<string, string>, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+        try {
+            const reader = p.stdout.getReader();
+            let out = "";
+            while (!out.includes("\n")) out += new TextDecoder().decode((await reader.read()).value);
+            const { port, token } = JSON.parse(out.split("\n")[0]!);
+            const said: ServerEvent[][] = [];
+            for (let i = 0; i < 2; i++) {
+                const c = new Client(token, {}, port);
+                await c.opened();
+                await c.call("hello");
+                said.push(c.events.filter((e) => e.type === "toast"));
+                c.ws.close();
+            }
+            expect(said).toEqual([[{ type: "toast", level: "error", message: `${file} isn't valid JSON, so it's being ignored` }], []]);
+            expect(readFileSync(file, "utf8")).toBe('{ "model": "mock:mock-opus"');
+        } finally {
+            p.kill();
+        }
+    }, 20_000);
+
     test("once it's stopping, it takes on no new work (it would outlive the server)", async () => {
         const { Engine } = await import("../src/server/engine");
         const engine = new Engine();

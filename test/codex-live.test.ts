@@ -1355,8 +1355,8 @@ describe("#305: a wake the session can't take over (it's on another model)", () 
         expect(w.report).toContain("bg 1 done");
         // Another provider's model now: the wake can't be adopted.
         a.agent.setModel({ provider: "openai", id: "gpt-x", name: "GPT X" } as any, {} as any);
-        expect(await a.adopt(w)).toBe("error");
-        const notice = a.notices().find((n) => n.includes("can't take it over now"));
+        expect(await a.adopt(w)).toBe("done");
+        const notice = a.notices().find((n) => n.includes("The model gets this with your next message"));
         expect(notice).toContain("bg 1 done");
         const reminders: string[] = ((a.agent as any).pendingReminders as { text: string }[]).map((r) => r.text);
         expect(reminders.some((r) => r.includes("bg 1 done") && r.includes("Codex"))).toBe(true);
@@ -1372,8 +1372,8 @@ describe("#305: a wake the session can't take over (it's on another model)", () 
         const w = await a.nextWake();
         expect(w.report).toMatch(/^The background command `.+` you started earlier \(process \d+\) has finished with exit code 0\. The end of its output:\ncompiling\nfinished-c13\n$/);
         a.agent.setModel({ provider: "openai", id: "gpt-x", name: "GPT X" } as any, {} as any);
-        expect(await a.adopt(w)).toBe("error");
-        expect(a.notices().find((n) => n.includes("can't take it over now"))).toContain("compiling\nfinished-c13");
+        expect(await a.adopt(w)).toBe("done");
+        expect(a.notices().find((n) => n.includes("The model gets this with your next message"))).toContain("compiling\nfinished-c13");
         const reminders: string[] = ((a.agent as any).pendingReminders as { text: string }[]).map((r) => r.text);
         expect(reminders.some((r) => r.startsWith("Codex, which this session ran on earlier") && r.includes("compiling\nfinished-c13"))).toBe(true);
     });

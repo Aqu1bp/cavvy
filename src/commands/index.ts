@@ -6,6 +6,7 @@ import { spawnSync } from "bun";
 import type { App, QueuedDraft } from "../ui/app";
 import type { Draft } from "../ui/editor";
 import { describeTask } from "../agent/background";
+import { askedHeading, askedText } from "../agent/asked";
 import { renderTodos } from "../ui/app";
 import { InputDialog, MessageDialog, SelectDialog } from "../ui/dialogs";
 import { bold, padEnd, termCols, theme, truncate, width } from "../ui/ansi";
@@ -1253,9 +1254,10 @@ async function exportCommand(app: App, args: string) {
                 for (const p of msg.content) if (p.type === "tool_result") out.push(`<details><summary>Result: ${p.toolName}${p.isError ? " (error)" : ""}</summary>`, "", "```", truncate(typeof p.content === "string" ? p.content : "", 4000), "```", "</details>", "");
                 continue;
             }
-            const t = (msg.meta?.display ?? textOf(msg)).replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
+            const asked = askedText(msg);
+            const t = asked ?? (msg.meta?.display ?? textOf(msg)).replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
             const note = attachmentsNote(msg.content);
-            if (t || note) out.push(kind === "summary" ? "## Summary of earlier conversation" : "## User", "", ...(t ? [t] : []), ...(note ? [`*${note}*`] : []), "");
+            if (t || note) out.push(asked !== undefined ? `## ${askedHeading(msg)}` : kind === "summary" ? "## Summary of earlier conversation" : "## User", "", ...(t ? [t] : []), ...(note ? [`*${note}*`] : []), "");
         } else {
             const t = group.map(textOf).join("").trim();
             if (t) out.push("## Assistant", "", t, "");

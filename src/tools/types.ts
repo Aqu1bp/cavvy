@@ -172,7 +172,7 @@ export interface UiBridge {
      * Present a plan for approval (ExitPlanMode). Returns the chosen next mode or undefined if rejected.
      * `handoff`: not approved here because the user is carrying it out in another session; `feedback` says where.
      */
-    approvePlan?(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; handoff?: boolean }>;
+    approvePlan?(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; handoff?: boolean; /** Nobody was there to ask: the feedback is Cavvy's. */ unattended?: boolean; /** It closed without an answer (the turn stopped, Cavvy quit). */ unanswered?: boolean }>;
     /** Ask the user to type in a secret (RequestSecret): the value, or undefined if they declined. `purpose` is already safe to show. */
     requestSecret?(name: string, purpose: string, signal: AbortSignal): Promise<string | undefined>;
     /** Ask the user to sign in to something (RequestSignIn): Cavvy runs the sign-in, and this answers with what the model is told. */

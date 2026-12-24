@@ -481,6 +481,8 @@ export class App {
             for (const line of await finishWorktree().catch((e: Error) => [theme.error(`Couldn't remove the worktree: ${redact(e.message)}`)])) this.screen.print(line);
             this.screen.flushNow();
         }
+        // A turn that hasn't stopped by now: how it ended, and what an agent CLI was answered meanwhile.
+        await this.agent?.noteStopped();
         this.screen.stop();
         this.exitResolve?.();
         process.exit(code);
@@ -1907,8 +1909,10 @@ export class App {
         // Withdrawn when its sub-agent is stopped.
         const withdraw = () => d.cancel();
         req.signal?.addEventListener("abort", withdraw, { once: true });
-        const choice = ((await this.showDialog(d).finally(() => req.signal?.removeEventListener("abort", withdraw))) as Choice | undefined) ?? "no";
+        const choice = (await this.showDialog(d).finally(() => req.signal?.removeEventListener("abort", withdraw))) as Choice | undefined;
         if (req.signal?.aborted) return { allow: false };
+        // Ctrl+C on the turn closes every prompt, a background sub-agent's too: that's no answer to it.
+        if (choice === undefined && this.abort?.signal.aborted) return { allow: false, unanswered: true };
         switch (choice) {
             case "yes":
                 return { allow: true };
@@ -2091,7 +2095,7 @@ export class App {
     /** The plan was asked about (and so shown), until its call ends. */
     private planAsked = false;
 
-    private async approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string }> {
+    private async approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; unanswered?: boolean }> {
         this.planAsked = true;
         this.screen.print((cols) => ["", `${theme.planMode(BULLET)} ${bold("Plan ready for review")}`, ...renderMarkdown(plan, cols - 4).map((l) => "  " + l)]);
         type C = "accept" | "manual" | "auto" | "no";
@@ -2109,7 +2113,8 @@ export class App {
         });
         void this.notifier.notify("plan");
         const c = (await this.showDialog(d)) as C | undefined;
-        if (!c) return { approved: false };
+        // Esc keeps planning; Ctrl+C on the turn, or quitting, only closes it.
+        if (!c) return { approved: false, ...(this.exiting || this.abort?.signal.aborted ? { unanswered: true } : {}) };
         if (c === "no") {
             const fb = await this.showDialog(new InputDialog({ title: "What should change in the plan?", placeholder: "Feedback for the next revision", color: theme.planMode, multiline: true }));
             return { approved: false, feedback: fb };

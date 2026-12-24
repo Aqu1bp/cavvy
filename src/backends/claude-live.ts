@@ -80,9 +80,12 @@ import {
     resultDisplay,
     resultImages,
     resultText,
+    saysWhyItAsks,
+    servedToolPolicies,
     splitPreamble,
     titleFor,
     toCavvy,
+    usersOwnAsk,
     type PendingTool,
 } from "./claude-code";
 
@@ -455,6 +458,7 @@ export class ClaudeConnection implements CliConnection {
             const res = r.response ?? {};
             this.midTurnInput = claudeVersionAtLeast(res.claude_code_version, 301);
             this.namesPrompts = claudeVersionAtLeast(res.claude_code_version, 304);
+            this.saysWhy = saysWhyItAsks(res.claude_code_version);
             this.noteCapabilities(res.capabilities);
             liveDebug("claude", "initialized", { version: res.claude_code_version, sendNow: this.sendNowCap, pid: this.proc.pid });
             if (!this.midTurnInput) this.emit({ type: "notice", level: "info", message: "This Claude Code version has no verified mid-turn input acknowledgements. Queued messages will be delivered when its current turn ends." });
@@ -748,6 +752,8 @@ export class ClaudeConnection implements CliConnection {
      * be ahead of it between turns, when a background sub-agent may still ask under the earlier one.
      */
     private cliMode: string = MODES.default;
+    /** It says why it asks (saysWhyItAsks). */
+    private saysWhy = false;
 
     async close(): Promise<void> {
         this.hookAbort.abort();
@@ -1951,7 +1957,7 @@ export class ClaudeConnection implements CliConnection {
                       // Loaded when a task needs them (Claude Code's ToolSearch; their names are listed to the model): always loaded, their
                       // definitions were ~13 KB, ~3,300 tokens, on every request of every step, for tools most turns never use.
                       alwaysLoad: false,
-                      tools: o.tools.map((name) => ({ name, permission_policy: "always_allow" })),
+                      tools: servedToolPolicies(o),
                   },
               }
             : {};
@@ -2043,7 +2049,7 @@ export class ClaudeConnection implements CliConnection {
             return fb ? { behavior: "deny", message: `The user wants changes to the plan:\n${fb}` } : { behavior: "deny", message: "The user rejected the plan. Wait for them to say how to proceed.", interrupt: true };
         }
         const own = this.cfg.orchestrator;
-        if (own && own.tools.some((t) => req.tool_name === `mcp__${own.name}__${t}`)) return { behavior: "allow", updatedInput: raw };
+        if (own && own.tools.some((t) => !own.cliDecides?.includes(t) && req.tool_name === `mcp__${own.name}__${t}`)) return { behavior: "allow", updatedInput: raw };
         const { name, input } = toCavvy(String(req.tool_name ?? ""), raw);
         const reason = typeof req.decision_reason === "string" && req.decision_reason.trim() ? req.decision_reason : undefined;
         const agentType = typeof req.agent_id === "string" ? this.agentTypes.get(req.agent_id) : undefined;
@@ -2052,8 +2058,8 @@ export class ClaudeConnection implements CliConnection {
         // One of a background sub-agent's (its task is running in the background): not the turn's to withdraw.
         const background = typeof req.agent_id === "string" && this.tasks.get(req.agent_id)?.status === "running";
         liveDebug("claude", "permission", { tool: name, between: !this.cur, agent: req.agent_id });
-        // Asked while it runs in its own bypass mode: not Cavvy's to wave through (a hook of the user's said to ask).
-        const ownBypassAsk = this.cliMode === "bypassPermissions";
+        // Asked while it runs in its own bypass mode because the user said to: not Cavvy's to wave through.
+        const ownBypassAsk = this.cliMode === "bypassPermissions" && usersOwnAsk(name, req, this.saysWhy);
         // Asked in its own mode, which decided this needs the user (BackendPermission.ownMode).
         const a = await this.host.permission({ toolName: name, input, title: titleFor(name, input), reason, callId: typeof req.tool_use_id === "string" ? req.tool_use_id : undefined, ownMode: true, ...(agentType ? { agentType } : {}), ...(asker ? { asker } : {}), ...(background ? { background: true } : {}), ...(ownBypassAsk ? { ownBypassAsk } : {}) });
         if (a.allow && a.mode) this.cliMode = MODES[a.mode];
@@ -2174,6 +2180,11 @@ export class TurnRecord {
                 inner.emit(e);
             },
         };
+    }
+
+    /** Words of its shown elsewhere than in the reply (a plan, on its card), for the history another model may go on from. */
+    keep(text: string) {
+        this.texts.push(text);
     }
 
     /**

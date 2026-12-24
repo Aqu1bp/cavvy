@@ -377,8 +377,12 @@ test("a turn an agent CLI started by itself becomes a wake turn that adopts it: 
             { text: "Background task finished: Map auth", wake: true, background: true },
             { text: "Background task finished: Write docs", wake: true, background: true },
         ]);
-        // The one on a model that can't take it says so; the adopted one has the CLI's answer.
-        expect(rt.session.notices.some((n) => n.text.includes("fake-cli started a turn of its own, but this session can't take it over now"))).toBe(true);
+        // The one on a model that can't take it says where it stands, and isn't a failure; the adopted one has the CLI's answer.
+        expect(rt.session.notices.map((n) => `${n.level}: ${n.text}`)).toContain("info: fake-cli is following up on it.");
+        expect(rt.snapshot().turns.filter((t) => t.prompt?.wake).map((t) => t.status)).toEqual(["done", "done"]);
+        expect(rt.status).toBe("idle");
+        // Nothing answers it, so its message says the turn ended there: a reopened app doesn't list the session as stopped.
+        expect(wakes.map((m) => m.meta?.ended)).toEqual([true, undefined]);
         expect(JSON.stringify(rt.session.messages.at(-1))).toContain("Auth is mapped.");
     } finally {
         await engine.stop();

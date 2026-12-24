@@ -429,8 +429,8 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     // undo, and change its counts for the rest. A turn with no snapshot (ids start at 1), or an error for answer: the edits.
     const files = (): (Changed & { at?: number })[] => (snapshotDiff() ? ok()!.files : recorded() || !p.turn.snapshotId ? edits() : []);
     const openFile = (f: Changed & { at?: number }) => void openInEditor(f.path, f.line ?? f.at, { sessionId: p.sessionId, gitToken: f.pathToken });
+    // Of a turn cut off before its end there's no view: what's uncommitted is what there is to see.
     const reviewChanges = (path?: string, token?: string) => openReview(path, snapshotDiff() ? "turn" : "uncommitted", snapshotDiff() ? p.turn.snapshotId : undefined, token);
-    const reviewTurn = () => (ok() ? openReview(undefined, "turn", p.turn.snapshotId) : reviewChanges(files()[0]?.path, files()[0]?.pathToken));
     const total = () => files().reduce((a, f) => ({ added: a.added + f.added, removed: a.removed + f.removed }), { added: 0, removed: 0 });
     const [all, setAll] = createSignal(false);
     // The other worktrees the turn worked in (sub-agents' own, one it entered): with its own folder, the card's places.
@@ -450,6 +450,8 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
         const r = ok();
         return r && (r.incomplete || r.notes?.length) ? incompleteLine(r.notes, !!r.incomplete) : undefined;
     };
+    /** What it changed isn't known, and it ran something that may have: a reply alone has no card. */
+    const cut = () => ok() && !snapshotDiff() && p.turn.blocks.some((b) => b.t === "tool" && b.status !== "denied");
     const one = () => places()[0]!;
     // Where others in this app worked too while the turn ran a command there: some of the files may be theirs.
     const shared = () => sharedLine(places(), (id) => app.sessions.find((s) => s.id === id)?.title ?? app.archived.find((s) => s.id === id)?.title, snapshotDiff() ? ok()?.others : undefined);
@@ -458,20 +460,20 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     // Only a place summed up has something to review: one whose summary failed would open its whole branch.
     const reviewable = (place: TurnPlace) => Boolean(place.from || place.base);
     return (
-        <Show when={files().length || places().length || incomplete() || setAside()}>
+        <Show when={own() || places().length || cut() || setAside()}>
             <div class="chg" data-find-skip>
                 <Switch>
                     {/* Its own folder: the files, as before. */}
-                    <Match when={shape() === "files" && (files().length || ok()?.incomplete)}>
+                    <Match when={shape() === "files" && (own() || cut())}>
                         <header class="chg-head">
-                            <span class="chg-title">{!snapshotDiff() && !files().length ? "Turn snapshot incomplete" : plural(own()?.files ?? 0, "changed file")}</span>
+                            <span class="chg-title">{own() ? plural(own()!.files, "changed file") : "Changes not recorded"}</span>
                             <Show when={files().length}>
                                 <Stat {...total()} />
                             </Show>
                             <span class="grow" />
                             {/* Keep recorded changes tied to this turn, even after later edits. */}
                             <Show when={!editsOnly()}>
-                                <button class="btn btn-sm" onClick={reviewTurn}>
+                                <button class="btn btn-sm" onClick={() => reviewChanges()}>
                                     Review changes
                                 </button>
                             </Show>
@@ -605,7 +607,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                                             </Show>
                                             {/* Edits only where Git doesn't look: no view of them to review. */}
                                             <Show when={r.own ? !editsOnly() : reviewable(r.place as TurnPlace)} fallback={<span />}>
-                                                <button class="btn btn-sm" onClick={() => (r.own ? reviewTurn() : reviewPlace(r.place as TurnPlace))}>
+                                                <button class="btn btn-sm" onClick={() => (r.own ? reviewChanges() : reviewPlace(r.place as TurnPlace))}>
                                                     Review
                                                 </button>
                                             </Show>
@@ -722,7 +724,7 @@ function TurnViewContent(p: TurnViewProps) {
     const segs = createMemo(() => workSegments(items()));
     // Nothing of it to show (its CLI was stopped by a limit before it did anything): no gap for it either.
     const empty = () => quiet && !running() && !items().length;
-    // Only cards (a limit's): close under the reply before it, as one in that reply's own turn is.
+    // Only what woke it and a line or a card (a limit's): close under the reply before it, as one in that reply's own turn is.
     const attached = () => quiet && !running() && !empty() && !items().some((it) => isWorkRow(it) || (it.kind === "block" && it.block.t === "text"));
     const live = () => running() && p.last && p.state.busy;
     const writing = () => live() && p.state.activity?.label === "Writing";

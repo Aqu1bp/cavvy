@@ -184,7 +184,7 @@
 
 /* The CLI's own turn with only a card: under the reply before it, not a turn's gap away. */
 .turn.attached:not(:first-child) {
-    margin-top: calc(-26 * var(--sp));
+    margin-top: calc(-12 * var(--sp));
 }
 
 /* A screen or more from the view (Transcript.tsx): no layout or paint until it comes near, so a long
