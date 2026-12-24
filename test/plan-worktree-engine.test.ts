@@ -408,6 +408,22 @@ for (const sub of ["src", "..app", "nested/..app"]) test(`implementing from ${su
     } finally { await engine.stop(); }
 });
 
+test("a plan that ended without its card (the user's message went first) can still be read and carried out", async () => {
+    const engine = new Engine({ listModels: async () => [] });
+    try {
+        const rt = (await engine.createSession(repo("kept-plan", false), { mode: "plan" })) as any;
+        const call = { type: "tool_call", id: "turn-1-plan", name: "ExitPlanMode", input: { plan: "# Greet\n\n1. Write hello.txt" } };
+        rt.toolEnded(call, { content: "The user went on without answering this plan: keep planning.", isError: true }, 5);
+        expect(rt.planText("turn-1-plan")).toMatchObject({ text: call.input.plan });
+        expect(rt.view.state.plan).toMatchObject({ id: "turn-1-plan", title: "Greet" });
+        // One the card showed is kept once.
+        rt.toolEnded(call, { content: "The user rejected the plan.", isError: true }, 5);
+        expect(rt.session.plans).toHaveLength(1);
+    } finally {
+        await engine.stop();
+    }
+});
+
 test("a trust retry retains the selected base in both session links and the implementation prompt", async () => {
     const main = repo("retry-base");
     const source = join(main, "src");

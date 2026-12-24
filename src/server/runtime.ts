@@ -3367,6 +3367,7 @@ export class Runtime {
             const b = toolBlockFromCall(call, this.toolMeta(call));
             this.toolTurn.set(call.id, this.addBlock(b));
         }
+        this.keepPlan(call);
         const d = result.display;
         const shown = d?.body !== undefined ? d.body : result.content;
         const patch: Partial<ToolBlock> = { ...resultPatch(redact(shown || (result.isError ? result.content : "")), result.isError, runsAgent(call.name)), durationMs, progress: undefined };
@@ -4480,6 +4481,13 @@ export class Runtime {
         }
         if (r?.kind !== "plan") return { approved: false };
         return { approved: r.approved, mode: r.mode, feedback: r.feedback };
+    }
+
+    /** A plan that ended without its card (the user went on, or plan mode had ended) can be read, saved and carried out all the same. */
+    private keepPlan(call: ToolCallPart) {
+        const plan = call.name === "ExitPlanMode" ? (call.input as { plan?: unknown } | undefined)?.plan : undefined;
+        if (typeof plan !== "string" || !plan.trim() || this.session.plans.some((p) => p.id === call.id)) return;
+        this.setState({ plan: this.planRef(this.session.addPlan(call.id, plan)) });
     }
 
     private planRef(p: { id: string; text: string; at: number } | undefined): PlanRef | undefined {
