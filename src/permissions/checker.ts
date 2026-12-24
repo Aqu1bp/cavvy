@@ -244,9 +244,12 @@ export class PermissionChecker {
         this.approvals = [];
     }
 
-    /** `own.memoryDir`: a sub-agent's memory folder (src/agent/agents.ts), which isn't configuration for that agent. */
-    check(tool: Tool<any>, input: any, mode: PermissionMode, cwd: string, own?: { memoryDir?: string }): Decision {
-        const d = this.decide(tool, input, mode, cwd, own?.memoryDir);
+    /**
+     * `own.memoryDir`: a sub-agent's memory folder (src/agent/agents.ts), which isn't configuration for that agent.
+     * `own.cli`: an agent CLI runs it, never in Cavvy's sandbox, so nothing is allowed, refused or remembered for that.
+     */
+    check(tool: Tool<any>, input: any, mode: PermissionMode, cwd: string, own?: { memoryDir?: string; cli?: boolean }): Decision {
+        const d = this.decide(tool, input, mode, cwd, own);
         if (d.behavior !== "ask") return d;
         // Rules that ask every time keep asking; an action the user allowed for the session runs.
         if (!d.rule && this.grantedActions.has(this.actionKey(tool, input, cwd, d.sandbox))) return { behavior: "allow", remembered: true, reason: "allowed for the session", ...(d.sandbox ? { sandbox: true } : {}), ...(d.hosts ? { hosts: d.hosts } : {}) };
@@ -459,7 +462,7 @@ export class PermissionChecker {
         return rules.length > 0 && findMatch(rules, { toolName: "Bash", command: cmd }, this.root, "allow") !== undefined;
     }
 
-    private decide(tool: Tool<any>, input: any, mode: PermissionMode, cwd: string, memoryDir?: string): Decision {
+    private decide(tool: Tool<any>, input: any, mode: PermissionMode, cwd: string, { memoryDir, cli }: { memoryDir?: string; cli?: boolean } = {}): Decision {
         const s = this.settings();
         const allow = [...(s.permissions?.allow ?? []), ...this.sessionAllow, ...this.grants(cwd).rules];
         const deny = s.permissions?.deny ?? [];
@@ -590,7 +593,7 @@ export class PermissionChecker {
                     const suggestions = workingBashRules(cmd);
                     const access = accessNeeded(judged, cwd);
                     const listed = allowedHostsOf(input);
-                    const kind = mode === "auto" && input?.dangerouslyDisableSandbox !== true && !this.excluded(cmd) ? this.sandbox() : undefined;
+                    const kind = mode === "auto" && !cli && input?.dangerouslyDisableSandbox !== true && !this.excluded(cmd) ? this.sandbox() : undefined;
                     // Seatbelt can open hosts for a command (through its proxy); bubblewrap can't, so
                     // there a command that wants the network runs outside, after review.
                     const sandbox = kind !== undefined && !access.host && (kind === "seatbelt" || (!access.network && !listed.length));
@@ -630,7 +633,8 @@ export class PermissionChecker {
                         if (opensHosts) return { behavior: "ask", needsClassifier: true, sandbox, ...open, listedHosts: needReview, reason: `This command opens network access to ${needReview.join(", ")}.`, suggestions };
                         return { behavior: "allow", sandbox, ...open, reason: "sandboxed" };
                     }
-                    return { behavior: "ask", needsClassifier: true, suggestions };
+                    const discards = cli && !isReadOnlyCommand(cmd) ? looksDestructive(judged, cwd) : undefined;
+                    return { behavior: "ask", needsClassifier: true, ...(discards ? { reason: `This command deletes or discards work (${discards}).` } : {}), suggestions };
                 }
                 // What a page does is the page's: clicking and typing run its scripts and can submit its forms. Hovering,
                 // scrolling and waiting change nothing, so they go unasked; the rest asks once, then "don't ask again" allows the tool.

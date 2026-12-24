@@ -3770,7 +3770,7 @@ export class Agent {
             const reads = tool.category === "read" || tool.category === "network" || (tool.name === "Bash" && isReadOnlyCommand(String(input.command ?? "")));
             if (!reads) return { allow: false, message: readOnlyRefusal(tool.name, String(input.command ?? "")), stop: false };
         }
-        const d = this.o.checker.check(tool, input, mode, cwd);
+        const d = this.o.checker.check(tool, input, mode, cwd, { cli: true });
         if (d.behavior === "deny") return { allow: false, message: d.reason ?? "Denied by a permission rule.", stop: false };
         return { allow: true, updatedInput: input };
     }
@@ -3819,12 +3819,12 @@ export class Agent {
         // Approved without asking: by an allow rule, an action the user allowed for the session, or an edit Cavvy's mode
         // approves (accept edits: inside the workspace), unless the CLI's own mode decided it needs the user.
         const approves = (d: Decision) => d.behavior === "allow" && (Boolean(d.rule) || d.remembered === true || (tool.category === "edit" && !ownMode));
-        const memory = { memoryDir: this.o.memoryDir };
-        let decision = this.o.checker.check(tool, input, mode, cwd, memory);
+        const asCli = { memoryDir: this.o.memoryDir, cli: true };
+        let decision = this.o.checker.check(tool, input, mode, cwd, asCli);
         let ruled = approves(decision);
         for (const p of req.otherPaths ?? []) {
             if (decision.behavior === "deny") break;
-            const d = this.o.checker.check(tool, { ...input, file_path: p }, mode, cwd, memory);
+            const d = this.o.checker.check(tool, { ...input, file_path: p }, mode, cwd, asCli);
             if (d.behavior === "deny") decision = d;
             else if (!approves(d)) ruled = false;
         }
