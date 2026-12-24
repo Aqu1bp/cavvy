@@ -111,6 +111,15 @@
     opacity: 1;
 }
 
+/* Suggested since last looked at. */
+.nav-row-new {
+    flex: none;
+    color: var(--accent-text);
+    font-size: calc(12 * var(--sp));
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+}
+
 /* A narrow rail at a large text size: the shortcut gives way rather than run into the words (it's in the tooltip). */
 @container (width < 9em) {
     .nav-row-key {
@@ -408,13 +417,6 @@
 
 .srow-meta[data-tone="needs"] {
     color: var(--amber);
-}
-
-/* Tasks its agent suggested, waiting for you: "1 suggested", where the row's time is. (Only .srow-meta has this tone:
-   the short selector keeps the startup styles within their budget.) */
-[data-tone="suggest"] {
-    color: var(--text-2);
-    font-weight: 500;
 }
 
 .srow-pin {

@@ -209,6 +209,8 @@ function scenario(prompt: string, toolRounds: number, lastResult: string): Step 
         const saved = /put !\[[^\]]*\]\((<(?:\\.|[^\\<>\n])*>|[^\s()<>]+)\) in your last message/.exec(lastResult)?.[1];
         return { text: `Settings opens and scrolls.${saved ? `\n\n![Settings in the simulator](${saved})` : ""}` };
     }
+    // The report of a task it left in the background woke it.
+    if (/<event source="task"/.test(prompt)) return { text: "The test review is back: password reset and the lockout after failed sign-ins have no tests. Want me to add them?" };
     // A monitor's lines woke the agent: say what they were.
     if (/<event source="monitor"/.test(prompt)) {
         const lines = [...prompt.matchAll(/<monitor-output[^>]*>\n([\s\S]*?)<\/monitor-output>/g)].flatMap((m) => m[1]!.trim().split("\n"));
@@ -287,7 +289,7 @@ function scenario(prompt: string, toolRounds: number, lastResult: string): Step 
                 calls: [{ name: "Task", args: { description: "Find gaps in sign-in tests", prompt: "Subtask: check which tests cover sign-in and list what's missing.", subagent_type: "general-purpose", model: "mock:mock-haiku", run_in_background: true } }],
             };
         if (toolRounds === 1) return { text: "While it works, the auth module:", calls: [{ name: "Read", args: { file_path: "src/auth/index.ts" } }] };
-        return { text: "Strategies are registered in `src/auth/index.ts`. The test review is still running in the background; its findings come with your next message." };
+        return { text: "Strategies are registered in `src/auth/index.ts`. The test review is still running in the background; I'll go through its findings when it's done." };
     }
     if (/\bwritenote\b/.test(p)) {
         if (toolRounds === 0) return { text: "Writing it.", calls: [{ name: "Write", args: { file_path: "SIDE-NOTE.md", content: "# Side note\n" } }] };

@@ -368,6 +368,15 @@ export function servedToolPolicies(o: OrchestratorServer): { name: string; permi
     return o.tools.filter((name) => !o.cliDecides?.includes(name)).map((name) => ({ name, permission_policy: "always_allow" }));
 }
 
+/**
+ * Cavvy's server as Claude Code is given it: its address says which tools it has. Claude Code reads a server's tools
+ * again only when its address changes, not when `tools` does (2.1.354): one offered in the middle of a session never
+ * reached the model.
+ */
+export function servedUrl(o: OrchestratorServer): string {
+    return `${o.url}${o.url.includes("?") ? "&" : "?"}tools=${Bun.hash(o.tools.join()).toString(36)}`;
+}
+
 export function claudeVersionAtLeast(version: unknown, minPatch: number): boolean {
     if (typeof version !== "string") return false;
     const m = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
@@ -1433,7 +1442,7 @@ class ClaudeTurn {
         const servers = {
             [o.name]: {
                 type: "http",
-                url: o.url,
+                url: servedUrl(o),
                 headers: { Authorization: o.authorization },
                 timeout: o.toolTimeoutSec * 1000,
                 // Loaded when a task needs them (Claude Code's ToolSearch; their names are listed to the model): always loaded, their
@@ -1657,7 +1666,11 @@ class ClaudeTurn {
                 break;
             case "command_lifecycle": {
                 const parts = this.untaken.get(String(m.command_uuid));
-                if (m.state === "started" || m.state === "cancelled") this.untaken.delete(String(m.command_uuid));
+                if (m.state === "queued" && parts) this.sink.steered?.(parts);
+                if (m.state === "started" || m.state === "cancelled") {
+                    this.untaken.delete(String(m.command_uuid));
+                    if (parts) this.sink.steersRead?.(parts);
+                }
                 // Dropped (withdrawn on Esc): never in its session.
                 if (m.state === "cancelled" && parts) this.withdrawnSteers.push(...parts);
                 if (m.state === "completed" && this.sentMidTurn.delete(String(m.command_uuid))) this.unanswered.delete(String(m.command_uuid));

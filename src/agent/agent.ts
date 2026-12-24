@@ -49,7 +49,7 @@ import { isReadOnlyCommand, notReadOnly } from "../permissions/bash-safety";
 import { mcpToolMatches, workingBashRules } from "../permissions/rules";
 import { toolNameFor } from "../mcp/manager";
 import { costOf, promptTokens, type CostEstimate } from "../providers/pricing";
-import { redactMessage, Session } from "./session";
+import { redactMessage, reportKey, Session } from "./session";
 import { liveDebug } from "../backends/live/debug";
 import { hookApplies, isAsync, matcherFn, runHandler, runHooks, runInBackground, type HookEvent, type HookOutcome, type HookServices } from "./hooks";
 import { FileWatchHooks, type FileEvent } from "./file-watch-hooks";
@@ -95,9 +95,10 @@ import { githubServerTools, nativeGithubCall, servedGithubName } from "../tools/
 import { nativeWorktreeCall, servedWorktreeFor, WORKTREE_INSTRUCTIONS, worktreeServerTools } from "../tools/worktree-tools";
 import { onServer } from "../servers/role";
 import { nativeSessionCall, servedSessionName, servedSessionTool, SESSION_TOOL_NAMES, sessionInstructions, sessionServerTools } from "../tools/session-tools";
+import { nativeNoteCall, NOTE_TOOL_NAMES, noteServerTools, servedNoteName } from "../tools/suggestion-note-tools";
 import { nativeSuggestCall, SERVED_SUGGEST_NAME, servedSuggestName, servedSuggestTool, SUGGEST_INSTRUCTIONS, SUGGEST_TOOL_NAMES, suggestServerTools, SuggestTaskTool } from "../tools/suggest-tools";
 import { offered } from "../tools/index";
-import { lostNote, SessionBackground, type BackgroundTaskInfo } from "./background";
+import { delegatedInfo, endedText, lostNote, SessionBackground, type BackgroundTaskInfo } from "./background";
 import { SECRET_INSTRUCTIONS, secretCallError, secretTools, secretToolTitle } from "./secret-tools";
 import { readFile } from "fs/promises";
 import { basename, isAbsolute, join, relative, resolve } from "path";
@@ -118,11 +119,14 @@ import {
     orchestrationInstructions,
     orchestratorTitle,
     orchestratorTools,
+    WAIT_ENDED,
     taskReport,
     taskStatusText,
+    wasStopped,
     type ChildRequest,
     type ChildResult,
     type DelegatedTask,
+    type TaskDoing,
 } from "./delegation";
 import { isTrusted, trustedByUser } from "../config/trust";
 import { deniedWithin } from "../permissions/rules";
@@ -396,6 +400,8 @@ const MAX_RETRIES = 10;
 const MAX_RETRY_AFTER_MS = 5 * 60_000;
 /** Requests that got nothing back for minutes (sse.ts) are tried this many more times. */
 const MAX_STALL_RETRIES = 2;
+/** How a Task's result reaches the model once it's in the background. */
+const TASK_REPORTS = "Its result comes to you automatically when it finishes; TaskStatus shows how it's going, or waits for it.";
 /** After the results of tools a turn was stopped in. */
 const TOOL_INTERRUPT = "[Request interrupted by user for tool use]";
 
@@ -602,6 +608,8 @@ export class Agent {
     private fileWatch?: FileWatchHooks;
     /** A backend turn that takes steering at once (Codex), told when a message to steer with arrives. */
     private queueListeners = new Set<() => void>();
+    /** Something was queued for this run before its backend listened: told as it does. */
+    private queuedEarly = false;
     private running = false;
     /** The session is being let go; awaited checkpoints must not append another prompt or tool result. */
     private cutOff = false;
@@ -681,6 +689,14 @@ export class Agent {
 
     /** The host has a message to steer the running turn with. API models take it at their next step; a backend that can, now. */
     queueChanged() {
+        this.tellQueued();
+        // It's read once the call running now returns: one that only waits on a task returns for it. A CLI has to have it
+        // first (TurnSink.steered); a turn of Cavvy's own hands it over with the call's result (drainSteering).
+        if (this.running && !this.o.isSubagent && !isAgentBackend(this.client)) this.tasks().endWaits();
+    }
+
+    private tellQueued() {
+        this.queuedEarly ||= !this.queueListeners.size;
         for (const l of [...this.queueListeners]) l();
     }
 
@@ -817,8 +833,11 @@ export class Agent {
     async run(content: UserContent[], opts: RunOptions): Promise<TurnEndReason> {
         if (this.running) throw new Error("Agent is already running");
         this.running = true;
+        // A wake's own are the turn's to store.
+        if (opts.kind !== "wake") this.session.takenReports.clear();
         const thisRun: { over: boolean } = (this.thisRun = { over: false });
         this.prompted = false;
+        this.queuedEarly = false;
         this.limitStop = undefined;
         this.stopUnanswered = false;
         this.signedOutStop = undefined;
@@ -862,6 +881,9 @@ export class Agent {
             opts.signal.removeEventListener("abort", onAbort);
             this.running = false;
             this.prompted = false;
+            // Reports a turn took and never stored (the session closed first) are still the session's to give.
+            this.session.takenReports.clear();
+            this.delegations?.messagesRead();
             this.placeAsked();
             if (!this.o.isSubagent) {
                 this.session.worked(Date.now(), true);
@@ -896,13 +918,16 @@ export class Agent {
         // SessionStart hooks' context goes with the first prompt after them.
         for (const c of this.o.isSubagent || adopting ? [] : this.session.hookContext.splice(0)) this.addReminder(c);
 
-        // Delegated tasks that ended during a turn on another model (not a backend's) go with this prompt.
-        if (!adopting) this.deliverTasks(false);
         // Its images fitted to what providers take, before they're stored (and resent every turn). Claude Code and Codex take them as they came.
         const parts: UserContent[] = [...(isAgentBackend(this.client) ? content : await fitContent(content))];
         // A /goal to Claude Code or Codex is their own command, sent as typed: Cavvy's notes wait for the next prompt.
         const goalCommand = isAgentBackend(this.client) && GOAL_COMMAND.test(promptText);
         const keepNotes = goalCommand || adopting;
+        // Reports of delegated tasks the agent hasn't been given go with this prompt.
+        if (!keepNotes) {
+            this.deliverTasks(false);
+            this.deliverHeld();
+        }
         // Background tasks that stopped when Cavvy quit (the session was open with them running): said once, with
         // a prompt that takes the reminders now (it's stored just below). Taking them writes them stopped in the
         // log, so not for a /goal, which leaves its reminders for the next prompt (kept in memory only).
@@ -916,6 +941,7 @@ export class Agent {
         // A CLI's own turn that this model can't take over: nothing answers its row, which isn't a turn cut off (`ended`).
         const unadopted = opts.adopt && !(isAgentBackend(this.client) && this.client.adoptsTurns && opts.adopt.provider === this.model.provider) ? opts.adopt : undefined;
         const prompt = this.session.push({ role: "user", content: parts, meta: { kind: opts.kind ?? "prompt", display: opts.display, checkpoint, ...(opts.from ? { from: opts.from } : {}), ...(opts.kind === "wake" && opts.adopt ? { background: true as const } : {}), ...(unadopted ? { ended: true as const } : {}) } });
+        this.session.reportsStored();
         this.prompted = true;
         if (unadopted) return this.cannotAdopt(unadopted);
 
@@ -1090,6 +1116,7 @@ export class Agent {
                 else if (!answered && !textOf(msg).trim()) this.endNotice("warn", `${this.model.name ?? this.model.id} sent back an empty response${msg.stopReason === "end_turn" ? "" : ` (stop reason: ${msg.stopReason})`}. Try again, or another model.`);
 
                 // Messages typed while the model was answering: deliver them now.
+                this.delegations?.messagesRead();
                 const steer = await this.drainSteering(signal);
                 const queued = steer.texts;
                 // Stopped while their hooks ran: they stay queued.
@@ -1105,6 +1132,7 @@ export class Agent {
                 const woke = this.takeWakes(true);
                 if (woke) {
                     this.session.push({ role: "user", content: [reminder(woke.text)], meta: { kind: "reminder", ...(woke.peers ? { peers: woke.peers } : {}) } });
+                    this.session.reportsStored();
                     continue;
                 }
 
@@ -1145,6 +1173,7 @@ export class Agent {
             let joined: PeerNote[] | undefined;
             const record = (checkpoint?: number) => {
                 this.session.push({ role: "user", content: [...results, ...extra], meta: { kind: "tool_results", ...(checkpoint !== undefined ? { checkpoint } : {}), ...(joined ? { peers: joined } : {}) } });
+                this.session.reportsStored();
                 recorded = true;
             };
             if (!signal.aborted) {
@@ -1152,6 +1181,7 @@ export class Agent {
                 // would go unanswered, shown as taken. It waits for the next turn instead. Taken before the steer: its line
                 // goes with these results, in the turn before the steer's (where a reopened session puts it).
                 const woke = denied || this.hookStop || batchBlocked ? undefined : this.takeWakes(true);
+                this.delegations?.messagesRead();
                 const steer = await this.drainSteering(signal);
                 const queued = steer.texts;
                 if (queued.length) extra.push({ type: "text", text: `${STEERING}${joinSteered(queued, "\n\n")}` }, ...steer.attachments, ...steer.context.map(reminder));
@@ -1854,6 +1884,11 @@ export class Agent {
     // Delegation (src/agent/delegation.ts): a backend main agent hands tasks
     // to other providers' models through Cavvy's MCP tools.
 
+    /** Whether the turn's CLI was given one of Cavvy's tools, by its served name. */
+    serves(tool: string): boolean {
+        return this.serverTools.some((t) => t.name === tool);
+    }
+
     /**
      * The MCP server for this turn; none for sub-agents. Delegation tools when it's on and there's another provider to
      * delegate to; secret tools when there's someone to ask.
@@ -1889,7 +1924,9 @@ export class Agent {
         const theming = Boolean(this.o.host.ui.showTheme);
         // Suggested tasks: where there's a card to show them on (the app's sessions; not a -p run's).
         const suggesting = !this.oneShot && Boolean(this.state.suggest) && offered(SuggestTaskTool, this.o.settings());
-        if (!delegating && !(store && ask) && !signIn && !scheduling && !watching && !browsing && !simulating && !computing && !worktrees && !peers && !servers && !theming && !suggesting) return undefined;
+        // What the list says of them: where the user tagged one, or this session sorts them (no other pays for the tools).
+        const noting = Boolean(this.state.notes?.scope());
+        if (!delegating && !(store && ask) && !signIn && !scheduling && !watching && !browsing && !simulating && !computing && !worktrees && !peers && !servers && !theming && !suggesting && !noting) return undefined;
         const tools: ServerTool[] = [];
         const instructions: string[] = [];
         /** Tools whose calls run Cavvy's checks themselves (runServed, authorizeServedTool). */
@@ -1905,9 +1942,10 @@ export class Agent {
                     checkModel: (ref) => this.checkModel(ref),
                     claimCall: (args, meta) => this.claimDelegateCall(args, meta),
                     tasks: this.tasks(),
+                    reportsBack: this.reportsBack,
                 }),
             );
-            instructions.push(orchestrationInstructions(caller, this.oneShot));
+            instructions.push(orchestrationInstructions(caller, this.oneShot, this.reportsBack));
         }
         if (store && ask) {
             tools.push(...selfChecked(secretTools({ store, ask, authorize: (name, input, signal) => this.authorizeServedTool(name, secretToolTitle(name, input), input, signal), run: (o, signal) => this.runWithSecrets(o, signal) })));
@@ -1968,6 +2006,7 @@ export class Agent {
             // sections above fill: it gets these in its system prompt instead (suggestNote, claude-code.ts).
             if (caller !== "claude-code") instructions.push(SUGGEST_INSTRUCTIONS);
         }
+        if (noting) tools.push(...selfChecked(noteServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId))));
         this.serverTools = tools;
         this.serverInstructions = instructions.join("\n\n");
         // Codex gets them as developer instructions, and Claude Code in its appended system prompt: it keeps only about
@@ -2025,16 +2064,62 @@ export class Agent {
 
     private tasks(): Delegations {
         return (this.delegations ??= new Delegations(
-            (req, signal) => this.runChild(req.callId ?? "", req, signal),
+            (req, signal, doing) => this.runChild(req.callId ?? "", req, signal, doing),
             (t) => this.taskSettled(t),
             () => this.o.host.backgroundChanged?.(),
+            (t) => this.taskTold(t),
         ));
     }
 
-    /** A task finished while nothing was running: its result goes with the next prompt. */
+    /**
+     * A finished task's report comes to the agent by itself: into the turn running, or in one of its own. Not where
+     * nothing can start a turn (-p), nor with the kill switch off: it goes with the next prompt then.
+     */
+    private get reportsBack(): boolean {
+        return Boolean(this.state.wakes) && !this.o.isSubagent && !this.oneShot && this.liveSessions;
+    }
+
     private taskSettled(t: DelegatedTask) {
-        if (this.running || t.delivered || this.disposed) return;
-        this.deliverTasks();
+        if (t.delivered || this.disposed) return;
+        if (this.reportsBack) {
+            // Kept with the session at once, until the agent has it: whatever closes meanwhile, it isn't lost.
+            const text = taskEndedNote(t, isAgentBackend(this.client));
+            this.session.holdReport(t, text);
+            // A call waiting on it gives its result, a moment from now: only what none gave comes by itself.
+            setTimeout(() => this.reportTask(t, text), 0);
+        }
+        // Finished while nothing was running: its result goes with the next prompt.
+        else if (!this.running) this.deliverTasks();
+    }
+
+    /** A task ended and no call has its report: the agent is woken for it. */
+    private reportTask(t: DelegatedTask, text: string) {
+        if (t.delivered || this.disposed) return;
+        const key = reportKey(t);
+        // Stopped, by the user or by the agent: no news worth a turn. It's told with the next prompt.
+        if (wasStopped(t)) return;
+        this.state.wakes?.push({
+            source: "task",
+            key,
+            label: redact(endedText(delegatedInfo(t))),
+            text,
+            unlimited: true,
+            saved: true,
+            taken: (yes) => {
+                t.delivered = yes;
+                if (yes) return void this.session.takenReports.add(key);
+                this.session.takenReports.delete(key);
+                if (!this.session.heldReports.has(key)) this.session.holdReport(t, text);
+            },
+        });
+    }
+
+    /** The agent has a task's report (a call gave it, or it goes with a prompt): nothing else brings it. */
+    private taskTold(t: DelegatedTask) {
+        this.state.wakes?.drop(reportKey(t));
+        // A CLI has its call's answer now; Cavvy's own turn stores it with the round's other results.
+        if (isAgentBackend(this.client)) this.session.reportTold(reportKey(t));
+        else this.session.takenReports.add(reportKey(t));
     }
 
     /** Results the backend hasn't been given go with the next prompt (at turn end, or when they come in later). */
@@ -2042,18 +2127,30 @@ export class Agent {
         const backend = isAgentBackend(this.client);
         const name = backend ? (getProvider(this.model.provider)?.name ?? this.model.provider) : (this.model.name ?? this.model.id);
         for (const t of this.delegations?.undelivered() ?? []) {
-            t.delivered = true;
+            this.delegations!.deliver(t);
             this.addReminder(taskEndedNote(t, backend));
             // The window announces it (notifyBackground), unless the kill switch is off (liveSessions): then a line, as before.
             if (notify && (!this.o.host.announcesBackgroundEnds || !this.liveSessions)) this.emit({ type: "notice", level: "info", message: `${backend ? "Delegated" : "Background"} task ${t.id} "${t.description}" (${t.model}) ${t.status === "done" ? "finished" : t.status}. Its result goes to ${name} with your next message.` });
         }
     }
 
-    /** Background tasks that ended while this turn's tools ran: their results go with the tool results. */
+    /** Reports kept with the session that no agent was given (it was closed, or Cavvy quit, before they were): they go with this prompt. */
+    private deliverHeld() {
+        if (this.o.isSubagent) return;
+        for (const [key, text] of this.session.heldReports) {
+            // The turn's own, or among what goes with it already.
+            if (this.session.takenReports.has(key)) continue;
+            this.addReminder(text);
+            this.state.wakes?.drop(key);
+            this.session.takenReports.add(key);
+        }
+    }
+
+    /** Background tasks that ended while this turn's tools ran: their results go with the tool results (one that wakes the agent comes as its wake, takeWakes). */
     private takeTaskResults(): UserContent[] {
         if (isAgentBackend(this.client)) return [];
-        return (this.delegations?.undelivered() ?? []).map((t) => {
-            t.delivered = true;
+        return (this.delegations?.undelivered() ?? []).filter((t) => !this.reportsBack || wasStopped(t)).map((t) => {
+            this.delegations!.deliver(t);
             return reminder(taskEndedNote(t, false));
         });
     }
@@ -2062,10 +2159,16 @@ export class Agent {
     private noteRunningTasks() {
         if (this.o.isSubagent) return;
         // One that finished while the model was answering: said now, and its result goes with the next prompt.
-        this.deliverTasks();
+        if (!this.reportsBack) this.deliverTasks();
         const running = this.delegations?.running().length ?? 0;
         if (!running) return;
-        this.emit({ type: "notice", level: "info", message: `${running} background task${running === 1 ? " is" : "s are"} still running. ${running === 1 ? "Its result goes" : "Their results go"} to ${this.model.name ?? this.model.id} with your next message (/tasks shows them, /tasks stop stops them).` });
+        this.emit({ type: "notice", level: "info", message: `${running} background task${running === 1 ? " is" : "s are"} still running. ${this.whenTasksEnd(running, this.model.name ?? this.model.id)}` });
+    }
+
+    /** What follows once the tasks still running at a turn's end finish. */
+    private whenTasksEnd(running: number, name: string): string {
+        if (this.reportsBack) return `${name} goes on when ${running === 1 ? "it finishes" : "they finish"}.`;
+        return `${running === 1 ? "Its result goes" : "Their results go"} to ${name} with your next message (/tasks shows them, /tasks stop stops them).`;
     }
 
     /**
@@ -2198,7 +2301,7 @@ export class Agent {
                 // outcome: the stop counts as theirs only when it's what ended the task.
                 const task = this.delegations?.get(id);
                 if (task) {
-                    if (task.status === "running") this.delegations!.cancel(id);
+                    if (task.status === "running") this.delegations!.cancel(id, true);
                     out[id] = task.status === "running" ? "stopped" : "ended";
                     return;
                 }
@@ -2273,10 +2376,10 @@ export class Agent {
             || [...this.children].some((child) => child.session.accountId(provider) === id || child.childUsesAccount(provider, id));
     }
 
-    /** Stop one delegated task, or all of them; how many were running. */
+    /** The user stops one delegated task, or all of them; how many were running. */
     stopDelegated(id?: string): number {
         if (!this.delegations) return 0;
-        return id ? Number(this.delegations.cancel(id)) : this.delegations.cancelAll();
+        return id ? Number(this.delegations.cancel(id, true)) : this.delegations.cancelAll(true);
     }
 
     /** Aborted when the agent is disposed: what a backend asks between turns, and a background sub-agent's prompt (BackendPermission.background), waits until then. */
@@ -2443,7 +2546,7 @@ export class Agent {
     /** `woken`: the turn is for wakes, so its prompt carries others' words (see BackendTurn.synthetic). */
     private async runBackend(backend: AgentBackendClient, parts: UserContent[], signal: AbortSignal, woken = false, adopt?: BackendWake): Promise<TurnEndReason> {
         // A wake while the backend works is offered to it as a message the user queued is (Codex steers with it at once).
-        const stopWaking = this.o.isSubagent ? undefined : this.state.wakes?.onReady(() => this.queueChanged());
+        const stopWaking = this.o.isSubagent ? undefined : this.state.wakes?.onReady(() => this.tellQueued());
         // A message of the user's own: what it runs into is pointed out afresh, whatever was pointed out or put off before.
         if (!woken) this.signInPointed.clear();
         try {
@@ -2583,6 +2686,8 @@ export class Agent {
         const wakeTexts = new Set<string>();
         /** The wakes in each (by its SteerMessage id), and the reminder stored for them: a batch with messages from other sessions the backend never read is taken back. */
         const wokeBy = new Map<number, { wakes: Wake[]; message: Message }>();
+        /** The user's messages the CLI has and its model hasn't read yet (TurnSink.steered). */
+        const unread = new Set<SteerMessage>();
         /** What drainQueued handed over from the user, to the words they typed (what hooks added follows). */
         const typed = new Map<string, string>();
         /** The user's messages as stored, by their SteerMessage.id (two with the same words are two), with what the host handed over for each. */
@@ -2691,10 +2796,26 @@ export class Agent {
             emit: (e) => this.emitFromBackend(e),
             onQueued: (listener) => {
                 this.queueListeners.add(listener);
+                if (this.queuedEarly) listener();
+                this.queuedEarly = false;
                 return () => this.queueListeners.delete(listener);
             },
             // Saved past the sync cursor (see runBackend), so the next turn is sent them, after a restart too.
             diagnose: (paths) => this.diagnoseBackendEdits(paths, signal),
+            // The user's end the calls that wait on a task, so the CLI goes on to its next request, which has them. Not before
+            // the CLI has them: Claude Code, given the call's result 15 ms ahead of the message, answered without it. Nor does a
+            // call wait that comes before its model has read them (asked for in the response being written as they came).
+            steered: (messages) => {
+                const mine = messages.filter((m) => m.id === undefined || !wokeBy.has(m.id));
+                // Not once its turn is over: a late answer isn't about what waits by then.
+                if (this.o.isSubagent || !mine.length || over()) return;
+                this.tasks().endWaits();
+                for (const m of mine) unread.add(m);
+            },
+            steersRead: (messages) => {
+                for (const m of messages) unread.delete(m);
+                if (!unread.size && !over()) this.delegations?.messagesRead();
+            },
             // Messages with attachments never get here: they go only once the backend has them (SteerMessage.settle).
             undelivered: (messages) => {
                 // The user's that were stored go back to them (AgentHost.unsteered), out of the history: never said.
@@ -2708,7 +2829,7 @@ export class Agent {
                 const back = mine.length ? this.unsteer(mine.map((m) => stored.get(m.id!)!)) : new Set<number>();
                 for (const id of back) stored.delete(id);
                 messages = messages.filter((m) => m.id === undefined || !back.has(m.id));
-                // A batch with messages from other sessions it never read: taken out of the history (when nothing was said after
+                // A batch with messages from other sessions, or a task's report, it never read: taken out of the history (when nothing was said after
                 // it), shown as joined no longer, and back first in line, events and all, for the turn that comes next or one
                 // of their own. One that can't be taken out stays, and goes in the note with the next prompt, as events do.
                 const withdrawn = new Set<SteerMessage>();
@@ -2716,7 +2837,7 @@ export class Agent {
                     // By its id; by its words where a backend handed it back without one.
                     const key = m.id !== undefined && wokeBy.has(m.id) ? m.id : [...wokeBy].find(([, b]) => textOf(b.message) === m.text)?.[0];
                     const batch = key === undefined ? undefined : wokeBy.get(key);
-                    if (!batch?.wakes.some((w) => w.from)) continue;
+                    if (!batch?.wakes.some((w) => w.from || w.saved)) continue;
                     const i = this.session.messages.indexOf(batch.message);
                     const said = (x: Message) => x.role === "user" && ["prompt", "command", "wake"].includes(x.meta?.kind ?? "prompt");
                     if (i < 0 || this.session.messages.some((x, j) => j > i && said(x))) continue;
@@ -2794,6 +2915,7 @@ export class Agent {
                     // Not a prompt: no checkpoint, and the auto-mode reviewer doesn't read it as the user's request.
                     if (t) record();
                     const m = this.session.push({ role: "user", content: [reminder(woke.text)], meta: { kind: "reminder", ...(woke.peers ? { peers: woke.peers } : {}) } });
+                    this.session.reportsStored();
                     const text = textOf(m);
                     wakeTexts.add(text);
                     const wid = ++this.steerIds;
@@ -3087,11 +3209,11 @@ export class Agent {
     /** `delivered`: the CLI had the turn's prompt, so its place moves past it (not one it refused: refusedBackendTurn). */
     private endBackendTurn(provider: string, reason: TurnEndReason, delivered = true): TurnEndReason {
         if (delivered) this.syncBackend(provider);
-        this.deliverTasks();
+        if (!this.reportsBack) this.deliverTasks();
         const running = this.delegations?.running().length ?? 0;
         if (running) {
             const name = getProvider(provider)?.name ?? provider;
-            const then = this.oneShot ? `${running === 1 ? "It stops" : "They stop"} with this run.` : `${running === 1 ? "Its result goes" : "Their results go"} to ${name} with your next message (/tasks shows them, /tasks stop stops them).`;
+            const then = this.oneShot ? `${running === 1 ? "It stops" : "They stop"} with this run.` : this.whenTasksEnd(running, name);
             this.emit({ type: "notice", level: "info", message: `${running} delegated task${running === 1 ? " is" : "s are"} still running. ${then}` });
         }
         this.emit({ type: "turn_end", reason });
@@ -3227,7 +3349,7 @@ export class Agent {
         if ((e.type === "tool_start" || e.type === "tool_end") && e.call.name.startsWith(`mcp__${MCP_SERVER_NAME}__`)) {
             const served = e.call.name.slice(`mcp__${MCP_SERVER_NAME}__`.length);
             const input = (e.call.input ?? {}) as Record<string, unknown>;
-            const native = nativeMonitorCall(served, input) ?? nativeBrowserCall(served, input) ?? nativeSimulatorCall(served, input) ?? nativeComputerCall(served, input) ?? nativeWorktreeCall(served, input) ?? nativeSessionCall(served, input) ?? nativeSuggestCall(served, input) ?? nativeServerCall(served, input) ?? nativeGithubCall(served, input);
+            const native = nativeMonitorCall(served, input) ?? nativeBrowserCall(served, input) ?? nativeSimulatorCall(served, input) ?? nativeComputerCall(served, input) ?? nativeWorktreeCall(served, input) ?? nativeSessionCall(served, input) ?? nativeSuggestCall(served, input) ?? nativeNoteCall(served, input) ?? nativeServerCall(served, input) ?? nativeGithubCall(served, input);
             const tool = native && this.findTool(native.name);
             if (native && tool) {
                 const call = { ...e.call, ...native };
@@ -3464,7 +3586,7 @@ export class Agent {
             callId = c.id ?? `suggest-${randomUUID()}`;
         }
         // The CLI approves Cavvy's tools without asking: a rule naming the tool as served is enforced here, before the checks its own name gets.
-        const served = servedBrowserName(tool.name) ?? servedSimulatorName(tool.name) ?? servedComputerName(tool.name) ?? servedWorktreeFor(tool.name) ?? servedSessionName(tool.name) ?? servedSuggestName(tool.name) ?? servedServerName(tool.name) ?? servedGithubName(tool.name) ?? servedThemeName(tool.name);
+        const served = servedBrowserName(tool.name) ?? servedSimulatorName(tool.name) ?? servedComputerName(tool.name) ?? servedWorktreeFor(tool.name) ?? servedSessionName(tool.name) ?? servedSuggestName(tool.name) ?? servedNoteName(tool.name) ?? servedServerName(tool.name) ?? servedGithubName(tool.name) ?? servedThemeName(tool.name);
         if (served) {
             // A rule's deny first; then a call that can't run is refused before a rule asks the user about it (prepare
             // checks it again, cheaply).
@@ -4247,10 +4369,27 @@ export class Agent {
         const req: ChildRequest = { description: opts.description, prompt: opts.prompt, agent, model: opts.model, callId, def };
         // A one-shot run (-p) ends with this turn: nothing would be there to take a background result.
         if (def && (opts.background || def.background) && !this.oneShot) return this.startBackground(req, def, signal);
-        const r = await this.runChild(callId, req, signal);
+        // Only where a report can come by itself: else its result would have to wait for a next prompt that may not come.
+        const ran = def && this.reportsBack ? await this.runWaited(req, def, signal) : await this.runChild(callId, req, signal);
+        if ("id" in ran && ran.status === "running") return { report: `${taskReport(ran)}\n\n${WAIT_ENDED} ${TASK_REPORTS}`, model: ran.model, background: true };
+        // It ended as the message came: this is its result, and nothing else brings it.
+        if ("id" in ran) this.tasks().deliver(ran);
+        const r = "id" in ran ? ran.result! : ran;
         if (r.status === "cancelled") return { report: "The sub-agent was interrupted by the user.", model: r.model };
         if (r.status === "failed") return { report: r.report, isError: true, model: r.model };
         return { report: r.report || "(The sub-agent finished without a report.)", model: r.model };
+    }
+
+    /** A Task the model waits on: its result, or the task it became when the user sent a message meanwhile (the model reads that first). */
+    private async runWaited(req: ChildRequest, def: AgentDef, signal: AbortSignal): Promise<ChildResult | DelegatedTask> {
+        // Taken before anything is awaited: a message that comes while it's being set up counts.
+        const mark = this.tasks().mark();
+        return this.tasks().runHeld({ ...req, model: req.model ?? (def.model && def.model !== modelRef(this.model) ? await this.typeModel(def.model) : modelRef(this.model)), writes: !def.readOnly && def.isolation !== "worktree" }, signal, mark);
+    }
+
+    /** The model an agent type's task runs on, for its row and report: the type's own where that's set up, else this one. */
+    private async typeModel(own: string): Promise<string> {
+        return (await this.o.helpers?.resolveModel?.(own)) ? own : modelRef(this.model);
     }
 
     /** Times every background task was stopped (stopBackground): a Task being set up meanwhile doesn't start. */
@@ -4261,22 +4400,20 @@ export class Agent {
         // Taken before anything is awaited: a Stop (Esc, /tasks stop) while it's being set up means it doesn't start (#259).
         const generation = this.tasks().generation;
         const stops = this.backgroundStops;
-        // The model it runs on, for its row and report: one asked for must be set up; the agent type's falls back to this one.
-        let model = req.model;
-        if (!model && def.model && def.model !== modelRef(this.model)) model = (await this.o.helpers?.resolveModel?.(def.model)) ? def.model : undefined;
-        model ??= modelRef(this.model);
+        // (Nothing is awaited where it needn't be: a TaskStatus in the same response finds it.)
+        const model = req.model ?? (def.model && def.model !== modelRef(this.model) ? await this.typeModel(def.model) : modelRef(this.model));
         if (signal.aborted) return { report: "The user stopped this turn while the background task was being set up, so it wasn't started.", isError: true, model };
         if (stops !== this.backgroundStops) return { report: "The user stopped the background tasks while this one was being set up, so it wasn't started.", isError: true, model };
         const t = this.tasks().start({ ...req, model, generation, writes: !def.readOnly && def.isolation !== "worktree" }, { status: "TaskStatus", cancel: "/tasks stop (the user's)" });
         if (typeof t === "string") return { report: t, isError: true, model };
-        return { report: `Started background task ${t.id} "${t.description}" (${t.agent} on ${t.model}). Its result comes to you automatically when it finishes; TaskStatus shows how it's going, or waits for it.`, model, background: true };
+        return { report: `Started background task ${t.id} "${t.description}" (${t.agent} on ${t.model}). ${TASK_REPORTS}`, model, background: true };
     }
 
     /** The TaskStatus tool: a background task's result or state, or all of them. */
     private async taskStatus(id: string | undefined, waitMs: number, signal: AbortSignal): Promise<{ text: string; isError?: boolean }> {
         const none = "No background tasks were started in this session.";
         if (!this.delegations) return { text: none, isError: Boolean(id) };
-        return taskStatusText(this.delegations, id, waitMs, signal, none);
+        return taskStatusText(this.delegations, id, waitMs, signal, this.delegations.mark(), none);
     }
 
     /**
@@ -4287,7 +4424,7 @@ export class Agent {
      * adds (src/agent/agents.ts) is set up here: a worktree, its own MCP
      * servers, hooks, skills and memory.
      */
-    private async runChild(callId: string, req: ChildRequest, signal: AbortSignal): Promise<ChildResult> {
+    private async runChild(callId: string, req: ChildRequest, signal: AbortSignal, doing?: (d: TaskDoing) => void): Promise<ChildResult> {
         const started = Date.now();
         const fail = (report: string, model = req.model ?? modelRef(this.model)): ChildResult => ({ status: "failed", report, model, tokens: 0, durationMs: Date.now() - started });
         const type = req.agent || "general-purpose";
@@ -4337,7 +4474,7 @@ export class Agent {
             notes.push(...(servers?.notes ?? []));
         }
 
-        const exclude = new Set(["Task", "TaskStatus", "Monitor", "ListModels", "TodoWrite", "AskUserQuestion", "RequestSecret", "RequestSignIn", "ExitPlanMode", ...SERVER_TOOL_NAMES, ...CRON_TOOL_NAMES, ...SESSION_TOOL_NAMES, ...SUGGEST_TOOL_NAMES, ...THEME_TOOL_NAMES]);
+        const exclude = new Set(["Task", "TaskStatus", "Monitor", "ListModels", "TodoWrite", "AskUserQuestion", "RequestSecret", "RequestSignIn", "ExitPlanMode", ...SERVER_TOOL_NAMES, ...CRON_TOOL_NAMES, ...SESSION_TOOL_NAMES, ...SUGGEST_TOOL_NAMES, ...NOTE_TOOL_NAMES, ...THEME_TOOL_NAMES]);
         let tools = this.tools.filter((t) => !exclude.has(t.name));
         // Its own servers' tools (their names never match a configured server's: startAgentServers refuses those).
         if (servers?.tools.length) tools = [...tools, ...servers.tools];
@@ -4394,6 +4531,28 @@ export class Agent {
         /** Background shells it starts (in the shared list): stopped with it if it's stopped. */
         const shellsStarted = new Set<string>();
         const computer = (this.state.computer ??= new ComputerSession()).fork();
+        /** Its last step, and what it waits for the user to approve (the first, where several wait). */
+        let lastStep: TaskDoing["step"];
+        const asks = new Set<{ title: string }>();
+        const oneLine = (title: string) => {
+            const s = redact(title).replace(/\s+/g, " ").trim();
+            return s.length > DOING_CHARS ? `${s.slice(0, DOING_CHARS - 1)}…` : s;
+        };
+        const tellDoing = () => {
+            const [first] = asks;
+            doing?.({ ...(lastStep ? { step: lastStep } : {}), ...(first ? { asking: first.title } : {}) });
+        };
+        const askUser = parentHost.askPermission && (async (p: PermissionRequest): Promise<PermissionResponse> => {
+            const waiting = { title: oneLine(p.title) };
+            asks.add(waiting);
+            tellDoing();
+            try {
+                return await untilAborted(parentHost.askPermission!({ ...p, agentLabel: backend && p.agentLabel ? nestedAgentLabel(label, p.agentLabel) : label, signal }), signal, { allow: false });
+            } finally {
+                asks.delete(waiting);
+                tellDoing();
+            }
+        });
         const child = new Agent({
             ...this.o,
             session,
@@ -4453,6 +4612,11 @@ export class Agent {
             host: {
                 emit: (e) => {
                     if (e.type === "notice" && e.level === "error") lastError = e.message;
+                    const did = e.type === "subagent" ? e.event : e;
+                    if (doing && did.type === "tool_start") {
+                        lastStep = { title: oneLine(did.title), at: Date.now() };
+                        tellDoing();
+                    }
                     // What its own sub-agents do (Codex's, say) is named as theirs, under this one, as they ask.
                     const step: AgentEvent = { type: "subagent", parentId: callId, label, event: e.type === "subagent" ? { ...e, label: nestedAgentLabel(label, e.label) } : e };
                     // Where it writes is the turn's work as much as the parent's own calls.
@@ -4461,7 +4625,7 @@ export class Agent {
                 },
                 // A stopped sub-agent's prompt is withdrawn (declined), so it can stop rather than wait for an answer.
                 // A backend's own sub-agent (one of Codex's) asks as itself, under this one.
-                askPermission: parentHost.askPermission ? (p) => untilAborted(parentHost.askPermission!({ ...p, agentLabel: backend && p.agentLabel ? nestedAgentLabel(label, p.agentLabel) : label, signal }), signal, { allow: false }) : undefined,
+                askPermission: askUser,
                 saveRules: parentHost.saveRules,
                 ui: {},
             },
@@ -4524,6 +4688,9 @@ export class Agent {
         }
     }
 }
+
+/** How much of a running task's step is told to whoever asks how it's going. */
+const DOING_CHARS = 160;
 
 /** The user said no to a call an agent CLI asked about, with what they said, if anything, and what was shown with it. */
 type Declined = (call: string, words?: string, reason?: string) => void;

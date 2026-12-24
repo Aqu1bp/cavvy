@@ -8,7 +8,7 @@ import { tabMachines } from "./lib/terminal";
 import type { Rpc } from "./lib/rpc";
 import { collapsePanel, cycleSession, far, interrupt, newSession, openReview, togglePanel, toggleSidebar } from "./state/actions";
 import { prefs, setPrefs } from "./state/prefs";
-import { onGithub, agentFocus, inspectorPane, setInspectorPane, dockHeight, inspectorDrag, inspectorWidth, paletteOpen, railDrag, railOpen, requestComposerFocus, review, panelFull, setPanelFull, setAgentFocus, setInspectorDrag, setInspectorWidth, setModelPickerOpen, setPaletteOpen, setRailOpen, setReview, setSettingsTab, setShellLayout, settingsTab, shellLayout, panelHold, setPanelHold, inspectorDocking, setInspectorDocking, tracksSliding, setTracksSliding, railYields, welcome } from "./state/ui";
+import { github, onGithub, agentFocus, inspectorPane, setInspectorPane, dockHeight, inspectorDrag, inspectorWidth, paletteOpen, railDrag, railOpen, requestComposerFocus, review, panelFull, setPanelFull, setAgentFocus, setInspectorDrag, setInspectorWidth, setModelPickerOpen, setPaletteOpen, setRailOpen, setReview, setSettingsTab, setShellLayout, settingsTab, shellLayout, panelHold, setPanelHold, inspectorDocking, setInspectorDocking, tracksSliding, setTracksSliding, railYields, welcome } from "./state/ui";
 import { electron, isDesktop, isElectron, isTauri, machine, os, windowCommand, type QuitAsk } from "./lib/platform";
 import { installWindowDrag } from "./lib/window-drag";
 
@@ -328,6 +328,7 @@ const SettingsNav = lazy(() => settingsModule().then((m) => ({ default: m.Settin
 const SettingsPage = lazy(() => settingsModule().then((m) => ({ default: m.SettingsPage })));
 /** Pull requests and issues: fetched when first opened. */
 const GithubPage = lazy(() => import("./components/github/GithubPage"));
+const SuggestedPage = lazy(() => import("./components/SuggestedPage"));
 /** The diff reader: shown when a diff is opened, not with the window. */
 const reviewModule = () => import("./components/ReviewPane");
 const ReviewPane = lazy(() => reviewModule().then((m) => ({ default: m.ReviewPane })));
@@ -727,7 +728,7 @@ export function App() {
                             <div class="settings-host">
                                 <Show when={settingsTab()}>
                                     <RenderBoundary>
-                                        <Show when={onGithub()} fallback={<SettingsPage />}><GithubPage /></Show>
+                                        <Show when={onGithub()} fallback={<SettingsPage />}><Show when={github().page === "suggested"} fallback={<GithubPage />}><SuggestedPage /></Show></Show>
                                     </RenderBoundary>
                                     <ErrorCards place="settings" />
                                 </Show>

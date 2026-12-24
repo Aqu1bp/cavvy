@@ -199,7 +199,7 @@ function modelLabel(ref: string, models: ModelSummary[]): string {
 const noAnswer = (e: unknown) => !(e instanceof RpcError) || e.code === "disconnected" || e.code === "unavailable";
 
 /** What tasks.start takes (src/server/engine.ts startTaskOnce): a title is cut at this, a longer prompt is refused. */
-export const START_LIMITS = { title: 80, prompt: 20_000 };
+export const START_LIMITS = { title: 80, prompt: 100_000 };
 
 /** What a failed tasks.start says on the card (its codes: StartTaskCode). */
 export function startProblem(e: unknown, pick: Pick<StartPick, "on" | "cwd" | "model" | "effort">, models: ModelSummary[] = []): { message: string; retry?: boolean } {

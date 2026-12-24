@@ -69,8 +69,8 @@ export function argsHint(text: string, commands: readonly { name: string; args?:
     return args ? `${m![1] ? "" : " "}${args}` : undefined;
 }
 
-/** A run of the composer's text: plain, or a command or skill that will run. */
-export type TextPiece = { text: string; kind?: "command" | "skill" };
+/** A run of the composer's text: plain, a command or skill that will run, or something tagged (lib/tags.tsx). */
+export type TextPiece = { text: string; kind?: "command" | "skill" | "tag" };
 
 /**
  * The text cut where it names what will run: the /command it starts with and each $skill it mentions, when there's

@@ -153,6 +153,7 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
             { id: "branch", section: "Actions", label: "Switch branch…", keywords: "git checkout pull", kbd: shortcut("app:switchBranch"), run: () => openGit("openBranches") },
             { id: "pulls", section: "Actions", label: "Pull requests", keywords: "github pr review merge", run: () => openGithub({ page: "pulls" }) },
             { id: "issues", section: "Actions", label: "Issues", keywords: "github bugs", run: () => openGithub({ page: "issues" }) },
+            { id: "suggested", section: "Actions", label: "Suggested tasks", keywords: "agents bugs todo", run: () => openGithub({ page: "suggested" }) },
             { id: "pr", section: "Actions", label: "Work on a pull request…", keywords: "github pr checkout", run: () => openGit("openPullRequests") },
             { id: "model", section: "Actions", label: "Switch model…", kbd: shortcut("chat:modelPicker"), run: () => setModelPickerOpen(true) },
             { id: "sidebar", section: "Actions", label: "Toggle sidebar", kbd: shortcut("app:toggleSidebar"), run: toggleSidebar },

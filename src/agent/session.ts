@@ -42,6 +42,8 @@ export interface SessionMeta {
     startedOn?: string;
     /** Started by the user from another session's suggested task (tasks.start). */
     suggestedBy?: SuggestedBy;
+    /** Made to sort its project's suggested tasks (suggestions.sort): its agent may update the notes of them all. */
+    sorts?: true;
 }
 
 export interface ForkOrigin {
@@ -138,6 +140,8 @@ export type Line =
     | { t: "planLink"; link: PlanLink }
     /** A task the agent suggested, as it is now (the last line for its id wins). Older versions skip these lines. */
     | { t: "suggestion"; s: SuggestionRecord }
+    /** Suggested tasks the user tagged in a message here ("session#id"), which its agent may update the notes of. Older versions skip these lines. */
+    | { t: "tagged"; keys: string[] }
     /** This session was brought in from a Claude Code or Codex session (the first messages). */
     | ({ t: "import" } & ImportRecord)
     /** A backend session or thread one of this session's sub-agents (Task, delegate) ran on. */
@@ -150,6 +154,8 @@ export type Line =
     | { t: "worked"; at: number }
     /** A background task as it is now (the last line for its id wins): started, or ended. Older versions skip these lines. */
     | { t: "bgtask"; task: BackgroundTaskInfo }
+    /** A background task's report the agent hasn't been given yet (its id and start), or that it now has. Older versions skip these lines. */
+    | { t: "report"; id: string; at: number; text?: string; told?: true }
     /** `model` refused a request for the images of the messages at `indexes` (see refuseImages). Older versions skip these lines. */
     | { t: "imagesRefused"; model: string; indexes: number[] }
     /** The other worktree of its repository the agent works in now (it entered one); null when it's back in the session's folder. Older versions skip these lines. */
@@ -413,6 +419,8 @@ export class Session {
     planLinks: PlanLink[] = [];
     /** Tasks its agent suggested, by id, oldest first (src/agent/suggestions.ts). */
     suggestions = new Map<string, SuggestionRecord>();
+    /** Suggested tasks the user tagged here, as "session#id". */
+    tagged = new Set<string>();
     /** The other worktree of its repository the agent works in now (setWorkdir), as last written; unset in the session's own folder. */
     workdir?: string;
     /** The worktrees its calls made (addMade), in the order it made them. */
@@ -434,6 +442,10 @@ export class Session {
     private savedSchedules = "[]";
     /** Its background tasks as the log has them, by id (src/agent/background.ts). A fork doesn't take them. */
     readonly backgroundTasks = new Map<string, BackgroundTaskInfo>();
+    /** Background tasks' reports the agent hasn't been given, by reportKey. A fork doesn't take them. */
+    readonly heldReports = new Map<string, string>();
+    /** Those of them on their way into a message of the history: told once it's stored (reportsStored). */
+    readonly takenReports = new Set<string>();
     /** The /goal still set when the session was last written (src/agent/goal.ts). */
     goal?: GoalRecord;
     /**
@@ -654,6 +666,26 @@ export class Session {
     recordBackgroundTask(task: BackgroundTaskInfo) {
         this.backgroundTasks.set(task.id, { ...task });
         this.write({ t: "bgtask", task });
+    }
+
+    /** Keep a background task's report until the agent has it: it outlives the agent, the session's closing and Cavvy's. */
+    holdReport(task: { id: string; startedAt: number }, text: string) {
+        text = redact(text);
+        this.heldReports.set(reportKey(task), text);
+        this.write({ t: "report", id: task.id, at: task.startedAt, text });
+    }
+
+    /** The message with the reports taken for it is in the history: they're told. */
+    reportsStored() {
+        for (const key of this.takenReports) this.reportTold(key);
+        this.takenReports.clear();
+    }
+
+    /** The agent has the report (reportKey). */
+    reportTold(key: string) {
+        if (!this.heldReports.delete(key)) return;
+        const i = key.lastIndexOf("@");
+        this.write({ t: "report", id: key.slice(0, i), at: Number(key.slice(i + 1)), told: true });
     }
 
     setSystem(system: string) {
@@ -1007,6 +1039,14 @@ export class Session {
         this.write({ t: "suggestion", s: r });
     }
 
+    /** The user tagged these suggested tasks ("session#id") in a message here. */
+    addTagged(keys: readonly string[]) {
+        const fresh = keys.filter((k) => !this.tagged.has(k));
+        if (!fresh.length) return;
+        for (const k of fresh) this.tagged.add(k);
+        this.write({ t: "tagged", keys: fresh });
+    }
+
     /** A sub-agent's backend session (passed up to the session that's saved). */
     recordSubagentRun(provider: string, id: string) {
         const k = `${provider}:${id}`;
@@ -1142,11 +1182,13 @@ export class Session {
             plans: this.plans,
             planLinks: this.planLinks,
             suggestions: [...this.suggestions.values()],
+            tagged: [...this.tagged],
             imported: this.imported,
             cost: this.cost,
             costUnknown: this.costUnknown,
             usageByModel: [...this.usageByModel],
             backgroundTasks: [...this.backgroundTasks],
+            heldReports: [...this.heldReports],
             schedules: this.savedSchedules,
             accounts: this.accounts,
             workedAt: this.workedAt,
@@ -1177,11 +1219,14 @@ export class Session {
         this.planLinks = st.planLinks;
         // Missing from checkpoints written before suggestions were kept.
         this.suggestions = new Map((st.suggestions ?? []).map((r) => [r.id, r]));
+        this.tagged = new Set(st.tagged ?? []);
         this.imported = st.imported;
         this.cost = st.cost;
         this.costUnknown = st.costUnknown;
         this.usageByModel = new Map(st.usageByModel);
         for (const [k, v] of st.backgroundTasks) this.backgroundTasks.set(k, v);
+        // Missing from checkpoints written before reports were kept.
+        for (const [k, v] of st.heldReports ?? []) this.heldReports.set(k, v);
         this.savedSchedules = st.schedules;
         this.schedules = JSON.parse(st.schedules) as ScheduledJob[];
         this.accounts = st.accounts;
@@ -1242,7 +1287,7 @@ export class Session {
             }
             try {
                 const l = JSON.parse(raw) as Line;
-                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}), ...(typeof l.from === "string" ? { from: l.from } : {}), ...(typeof l.startedOn === "string" ? { startedOn: l.startedOn } : {}), ...(validSuggestedBy(l.suggestedBy) ? { suggestedBy: l.suggestedBy } : {}) };
+                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}), ...(typeof l.from === "string" ? { from: l.from } : {}), ...(typeof l.startedOn === "string" ? { startedOn: l.startedOn } : {}), ...(validSuggestedBy(l.suggestedBy) ? { suggestedBy: l.suggestedBy } : {}), ...(l.sorts === true ? { sorts: true as const } : {}) };
                 else lines.push(l);
             } catch {
                 // a torn final line from a crash; ignore it
@@ -1364,11 +1409,19 @@ export class Session {
                 const r = validRecord(l.s);
                 if (r) keepSuggestion(s.suggestions, r);
             }
+            else if (l.t === "tagged" && Array.isArray(l.keys)) {
+                for (const k of l.keys) if (typeof k === "string") s.tagged.add(k);
+            }
             else if (l.t === "import" && typeof l.source === "string" && typeof l.id === "string") s.imported = { source: l.source, id: l.id, startedAt: l.startedAt, importedAt: l.importedAt, messages: l.messages, omitted: l.omitted };
             else if (l.t === "usage") s.accumulate(l.model, l.usage, l.cost, l.unknown === true);
             else if (l.t === "bgtask") {
                 const task = validTask(l.task);
                 if (task) s.backgroundTasks.set(task.id, task);
+            }
+            else if (l.t === "report" && typeof l.id === "string" && typeof l.at === "number") {
+                const key = reportKey({ id: l.id, startedAt: l.at });
+                if (typeof l.text === "string") s.heldReports.set(key, l.text);
+                else s.heldReports.delete(key);
             }
             else if (l.t === "schedules" && Array.isArray(l.jobs)) {
                 s.schedules = l.jobs.map(validJob).filter((j): j is ScheduledJob => Boolean(j));
@@ -1397,6 +1450,11 @@ const TASK_KINDS = ["agent", "shell", "monitor", "workflow", "other"];
 const TASK_STATUSES = ["running", "done", "failed", "stopped"];
 
 /** A background task as read from disk, or undefined if it isn't one. */
+/** A background task's report, by the task's id and start: ids start again with each Agent. */
+export function reportKey(t: { id: string; startedAt: number }): string {
+    return `${t.id}@${t.startedAt}`;
+}
+
 function validTask(t: unknown): BackgroundTaskInfo | undefined {
     const v = t as Partial<BackgroundTaskInfo> | undefined;
     if (!v || typeof v.id !== "string" || !v.id || typeof v.provider !== "string" || typeof v.label !== "string" || typeof v.startedAt !== "number") return undefined;
@@ -1458,11 +1516,13 @@ interface SessionState {
     plans: PresentedPlan[];
     planLinks: PlanLink[];
     suggestions?: SuggestionRecord[];
+    tagged?: string[];
     imported?: ImportRecord;
     cost: number;
     costUnknown: boolean;
     usageByModel: [string, { usage: Usage; cost: number; unknown?: boolean }][];
     backgroundTasks: [string, BackgroundTaskInfo][];
+    heldReports?: [string, string][];
     /** As saved (JSON). */
     schedules: string;
     accounts: Record<string, string>;

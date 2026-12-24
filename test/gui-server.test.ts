@@ -2838,6 +2838,8 @@ describe("sub-agents", () => {
         process.env.FAKE_SCENARIO = "mcp";
         process.env.FAKE_CODEX_SCENARIO = "subagent";
         // In the background, then a while waiting on it: the sub-agent asks during Claude Code's turn, which ends while it goes on.
+        // The turn its report starts delegates nothing more.
+        process.env.FAKE_SECOND_SCENARIO = "silent";
         process.env.FAKE_MCP_CALLS = JSON.stringify([
             { tool: "delegate", args: { task: "Count the files in src.", description: "Count", model: "codex:gpt-test", wait: false } },
             { tool: "task_status", args: { task_id: "task-1", wait_seconds: 2 } },
@@ -2861,9 +2863,12 @@ describe("sub-agents", () => {
                 ["Count", "Finished."],
                 ["Count the files", "CHILD_REPORT: 2 files."],
             ]);
+            // Its report starts a turn.
+            await c.until(id, (x) => done(x) && x.turns.length === 2, 20_000);
             c.close();
         } finally {
             delete process.env.FAKE_SCENARIO;
+            delete process.env.FAKE_SECOND_SCENARIO;
             delete process.env.FAKE_CODEX_SCENARIO;
             delete process.env.FAKE_MCP_CALLS;
             removeAgentConfig("claude-code");
@@ -3458,6 +3463,8 @@ describe("reopening a Claude Code session", () => {
         saveAgentConfig("claude-code", { path: fakeClaude() });
         process.env.FAKE_SCENARIO = "mcp";
         // In the background: its Write asks (Manual mode) after Claude Code's turn is over.
+        // The turn its report starts delegates nothing more.
+        process.env.FAKE_SECOND_SCENARIO = "silent";
         process.env.FAKE_MCP_CALLS = JSON.stringify([{ tool: "delegate", args: { task: "Subtask: write a note in NOTES.md.", description: "Write a note", model: "mock:mock-haiku", wait: false } }]);
         const run = (a: AgentRun) => [a.id, a.description, a.status, a.blocks.map((b) => (b.t === "tool" ? `${b.name}:${b.status}` : b.t))];
         try {
@@ -3467,8 +3474,8 @@ describe("reopening a Claude Code session", () => {
             await c.call("session.send", { id, text: "get a note written" });
             await c.until(id, (v) => done(v) && v.agents[0]?.status === "waiting", 20_000);
             await c.answer(id, { kind: "permission", choice: "yes" });
-            await c.until(id, (v) => v.agents[0]?.status === "done", 20_000);
-            await Bun.sleep(200);
+            // Its report starts a turn.
+            await c.until(id, (v) => v.agents[0]?.status === "done" && done(v) && v.turns.length === 2, 20_000);
             const live = structuredClone(c.view(id));
             expect(live.agents.map(run)).toEqual([[live.agents[0]!.id, "Write a note", "done", ["text", "Write:ok", "text"]]]);
             const snap = await reopened(id);

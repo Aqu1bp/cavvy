@@ -11,7 +11,8 @@ import type { ThemeEntry } from "../themes/format";
 import type { ThemeReplaced } from "./protocol";
 import { SESSION_TOOLS } from "../tools/session-tools";
 import { SUGGEST_TOOLS } from "../tools/suggest-tools";
-import { applyAction, knownNote, knownRefusal, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestionInput } from "../agent/suggestions";
+import { NOTE_TOOLS } from "../tools/suggestion-note-tools";
+import { applyAction, knownNote, knownRefusal, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestionInput, type SuggestionRecord } from "../agent/suggestions";
 import type { SuggestionAction, SuggestionState } from "./protocol";
 import { appPeers } from "./session-peers";
 import type { LiveTurn, PeerStep } from "../agent/peers";
@@ -528,14 +529,28 @@ export function promptTitle(prompt: string): string | undefined {
     const line = prompt
         .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "")
         .split("\n")
-        // A link reads as where it goes: no scheme or www (and no "Https" once capitalized below).
-        .map((l) => l.replace(/^[\s#>*-]+/, "").replace(/\bhttps?:\/\/(www\.)?/gi, "").replace(/\s+/g, " ").trim())
+        // A link reads as where it goes: no scheme or www (and no "Https" once capitalized below); a quoted tag, as its name.
+        .map((l) => l.replace(/^[\s#>*-]+/, "").replace(/\bhttps?:\/\/(www\.)?/gi, "").replace(/(^|\s)@"([^"]+)"/g, "$1$2").replace(/\s+/g, " ").trim())
         .find((l) => /[\p{L}\p{N}]/u.test(l));
     if (!line) return undefined;
     const t = line.length > 60 ? cutTitle(line) : line.replace(/[\s./]+$/, "");
     // A plain first word starts it in capitals, as a model's title would; not a path or a name like `src/x`.
     return /^\p{Ll}[\p{L}']*(?=[\s,:;!?]|$)/u.test(t) ? t[0]!.toUpperCase() + t.slice(1) : t;
 }
+
+/** A suggestion after a window's action on it, or why it can't be. */
+export function suggestionAfter(r: SuggestionRecord | undefined, a: SuggestionAction): SuggestionRecord {
+    if (!r || r.state === "withdrawn") throw new RpcError("That suggestion is gone.", "not_found");
+    try {
+        return applyAction(r, a);
+    } catch (e) {
+        if (e instanceof SuggestionError) throw new RpcError(e.message, e.code);
+        throw e;
+    }
+}
+
+/** What goes beside a message, from several places. */
+const joined = (...parts: (string | undefined)[]) => parts.filter(Boolean).join("\n\n") || undefined;
 
 /** How long closing waits for a turn to stop on its own before noting the interrupt for it (changeable for tests). */
 export const closeTiming = { turnMs: 3000 };
@@ -880,6 +895,7 @@ export class Runtime {
             run: (prompt, job, label) => this.runScheduled(prompt, job, label),
             notice: (text, level) => this.notice(text, level),
             resumeShown: true,
+            limitLeft: () => this.toolState.wakes?.poke(),
             changed: () => {
                 if (this.view) this.setState({ schedules: this.schedules.scheduler.info() });
                 this.engine.sessionChanged(this);
@@ -895,6 +911,7 @@ export class Runtime {
         // Tasks its agent comes across, as cards the user starts or dismisses. Not a side chat's: it's a question beside
         // its session, closed with its tab, and has no row to count them on.
         if (!this.side) this.toolState.suggest = { suggest: (s, id) => this.suggestTask(s, id) };
+        this.toolState.notes = engine.notesHost(this);
         this.checker = new PermissionChecker(() => this.settings(), ws.cwd);
         this.classifier = new AutoClassifier(undefined);
         this.reviewer = ws.settings.reviewModel;
@@ -2815,11 +2832,11 @@ export class Runtime {
         const native = this.nativeSearch();
         const off = this.settings().webSearch === "off";
         const skill = skillTool(this.ws.skills);
-        return [...BUILTIN_TOOLS.filter((t) => !(t.name === "WebSearch" && (native || off)) && offered(t, this.settings())), ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_TOOLS, ...(this.toolState.suggest && this.guestOf === undefined ? SUGGEST_TOOLS.filter((t) => offered(t, this.settings())) : []), ...(this.toolState.servers ? SERVER_TOOLS : []), ...(onServer() ? [] : THEME_TOOLS), ...this.ws.mcp.tools()];
+        return [...BUILTIN_TOOLS.filter((t) => !(t.name === "WebSearch" && (native || off)) && offered(t, this.settings())), ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_TOOLS, ...(this.toolState.suggest && this.guestOf === undefined ? SUGGEST_TOOLS.filter((t) => offered(t, this.settings())) : []), ...(this.toolState.notes?.scope() ? NOTE_TOOLS : []), ...(this.toolState.servers ? SERVER_TOOLS : []), ...(onServer() ? [] : THEME_TOOLS), ...this.ws.mcp.tools()];
     }
 
     private toolMeta(call: ToolCallPart): ToolMeta {
-        const tool = BUILTIN_TOOLS.find((t) => t.name === call.name) ?? CRON_TOOLS.find((t) => t.name === call.name) ?? SESSION_TOOLS.find((t) => t.name === call.name) ?? SUGGEST_TOOLS.find((t) => t.name === call.name) ?? SERVER_TOOLS.find((t) => t.name === call.name) ?? (onServer() ? undefined : THEME_TOOLS.find((t) => t.name === call.name)) ?? (call.name === "Skill" ? (skillTool(this.ws.skills) as Tool<any> | undefined) : undefined) ?? this.ws.mcp.tools().find((t) => t.name === call.name);
+        const tool = BUILTIN_TOOLS.find((t) => t.name === call.name) ?? CRON_TOOLS.find((t) => t.name === call.name) ?? SESSION_TOOLS.find((t) => t.name === call.name) ?? SUGGEST_TOOLS.find((t) => t.name === call.name) ?? NOTE_TOOLS.find((t) => t.name === call.name) ?? SERVER_TOOLS.find((t) => t.name === call.name) ?? (onServer() ? undefined : THEME_TOOLS.find((t) => t.name === call.name)) ?? (call.name === "Skill" ? (skillTool(this.ws.skills) as Tool<any> | undefined) : undefined) ?? this.ws.mcp.tools().find((t) => t.name === call.name);
         let title = call.name;
         try {
             if (tool) title = tool.title(call.input ?? {});
@@ -2895,7 +2912,11 @@ export class Runtime {
                 unsteered: (steers) => this.unsteered(steers),
                 placingTurn: () => this.pendingPrompt !== undefined,
                 wake: (w) => this.adoptWake(w),
-                backgroundChanged: () => this.syncBackground(),
+                backgroundChanged: () => {
+                    // Named at once: one that's asking the user sends nothing more until it's answered, and its card outlives the turn.
+                    for (const a of this.view.agents) if (a.status === "running" || a.status === "waiting") this.nameTask(a);
+                    this.syncBackground();
+                },
                 // A task's end is a notice of the window's (notifyBackground), not a line in the transcript too.
                 announcesBackgroundEnds: true,
             },
@@ -3588,6 +3609,13 @@ export class Runtime {
         return this.view.agents.find((x) => x.id === id);
     }
 
+    /** Which delegated task a sub-agent's row is, once it's one: a Task its call waited on is only when a message ends that wait. */
+    private nameTask(a: AgentRun) {
+        if (a.taskId) return;
+        const task = this.agent?.delegatedTasks.find((t) => t.callId === a.id);
+        if (task) this.agentPatch(a.id, { taskId: task.id, effort: task.effort, ...(a.model || !this.model || task.model === modelRef(this.model) ? {} : { model: task.model }) });
+    }
+
     private trackAgent(id: string, label: string, e: AgentEvent, parent?: string) {
         let a = this.view.agents.find((x) => x.id === id);
         if (!a || a.replayed) {
@@ -3595,10 +3623,7 @@ export class Runtime {
             if (!a) return;
         }
         this.agentLabels.set(id, label);
-        if (!a.taskId) {
-            const task = this.agent?.delegatedTasks.find((t) => t.callId === id);
-            if (task) this.agentPatch(id, { taskId: task.id, effort: task.effort, ...(a.model || !this.model || task.model === modelRef(this.model) ? {} : { model: task.model }) });
-        }
+        this.nameTask(a);
         // A new turn of one that had ended (Codex's, messaged after it answered): it's running again, and its next answer is its report.
         if (e.type === "request_start" && a.endedAt !== undefined && a.status !== "running" && a.status !== "waiting") {
             this.agentText.delete(id);
@@ -4701,6 +4726,8 @@ export class Runtime {
      * own. Nothing to tell, nothing sent.
      */
     private tellSuggested() {
+        // One that sorts them reads them all.
+        if (this.session.meta.sorts) return;
         if (!this.agent || !this.toolState.suggest || this.guestOf !== undefined || this.settings().suggestTasks === false) return;
         // Its own are kept as they change; a session opened from its file says them again here (a compare, no write).
         this.engine.suggestionsKept(this);
@@ -4721,14 +4748,7 @@ export class Runtime {
     /** A window's action on a suggestion's card (session.suggestion): the suggestion as it is after it. */
     suggestionAction(suggestionId: string, a: SuggestionAction): SuggestionState {
         const r = this.session.suggestions.get(suggestionId);
-        if (!r || r.state === "withdrawn") throw new RpcError("That suggestion is gone.", "not_found");
-        let next;
-        try {
-            next = applyAction(r, a);
-        } catch (e) {
-            if (e instanceof SuggestionError) throw new RpcError(e.message, e.code);
-            throw e;
-        }
+        const next = suggestionAfter(r, a);
         if (next !== r) {
             this.session.setSuggestion(next);
             this.suggestionsChanged();
@@ -4808,6 +4828,7 @@ export class Runtime {
             }
             return [];
         }
+        const tasks = this.engine.taggedTasks(this, q.text, true).map((t) => t.text);
         let open = true;
         const transaction = {
             accepted: () => {
@@ -4826,7 +4847,7 @@ export class Runtime {
                 q.sending = undefined;
             },
         };
-        return [{ ...a, attachments: q.attachments, transaction }];
+        return [{ ...a, context: joined(a.context, ...tasks), attachments: q.attachments, transaction }];
     }
 
     /**
@@ -4853,9 +4874,11 @@ export class Runtime {
         // One the user took out or held meanwhile doesn't go.
         const still = steering();
         const go = take.filter((q) => admitted.has(q) && still.includes(q));
-        this.steerWith(go, record, id);
         // Each with what its own hooks added (two alike are still two), and what's attached to it.
-        return go.map((q) => ({ ...admitted.get(q)!, ...(q.attachments?.length ? { attachments: q.attachments } : {}) }));
+        return this.steerWith(go, record, id).map((d, i) => {
+            const a = admitted.get(go[i]!)!;
+            return typeof d === "string" ? a : { ...a, ...d, context: joined(a.context, d.context) };
+        });
     }
 
     /** Taken out of the queue to steer with: each one's text, or with what's attached, the text and that (its hooks ran already, or there are none). */
@@ -4873,9 +4896,14 @@ export class Runtime {
         if (id !== undefined) this.steeredTurns.set(id, { turnId: turn.id, messages: take });
         // Prepared as a sent prompt's are: the user hears what the model may not take (said in their turn).
         this.attachmentWarnings(attachments, (text, level) => this.notice(text, level));
+        const tagged = take.map((q) => this.engine.taggedTasks(this, q.text, true));
+        if (tagged.some((t) => t.length)) this.notice(`Attached ${tagged.flat().map((t) => `“${t.title}”`).join(", ")}`, "info");
         // An agent CLI's turn: one with attachments that waited for these (it goes alone, after them) can go next.
         if (getProvider(this.agent?.model.provider ?? this.model?.provider ?? "")?.kind === "agent" && this.queued.some((q) => q.attachments?.length && q.mode === "steer" && !q.held && !q.sending && !this.waits(q))) queueMicrotask(() => this.agent?.queueChanged());
-        return take.map((q) => (q.attachments?.length ? { text: q.text, admission: "go" as const, attachments: q.attachments } : q.text));
+        return take.map((q, i) => {
+            const context = tagged[i]!.map((t) => t.text).join("\n\n");
+            return q.attachments?.length || context ? { text: q.text, admission: "go" as const, ...(q.attachments?.length ? { attachments: q.attachments } : {}), ...(context ? { context } : {}) } : q.text;
+        });
     }
 
     /**
@@ -5011,7 +5039,6 @@ export class Runtime {
         this.checkPdfs(attachments);
         const trimmed = text.trim();
         if (!trimmed && !attachments?.length) return { queued: false };
-        this.toolState.wakes?.resume();
         // These answer here and send nothing to the model, so what's attached would be lost: the message stays in the box.
         const bare = literal || !attachments?.length ? undefined : trimmed.match(/^\/(compact|loop|schedules|trust|btw)(?=\s|$)/i)?.[1]?.toLowerCase();
         if (bare) throw new RpcError(`/${bare} doesn't take attachments. Send them in a message of their own.`, "no_attachments");
@@ -5038,7 +5065,10 @@ export class Runtime {
             const q: Queued = { id: ++this.queueSeq, text, attachments, literal: literal || undefined, mode: mode ?? followUpDefault(this.settings().followUpBehavior) };
             this.queued.push(q);
             this.queueUpdated();
-            if (q.mode === "steer" && !this.waits(q)) this.agent?.queueChanged();
+            if (q.mode === "steer" && !this.waits(q)) {
+                this.toolState.wakes?.resume();
+                this.agent?.queueChanged();
+            }
             // Back before an idle compaction is done: it stops, and this runs on the cache that's still warm.
             if (this.idleCompacting) this.abort?.abort();
             return { queued: true };
@@ -5191,6 +5221,8 @@ export class Runtime {
         this.scheduledLabel = undefined;
         // The user's own turn: a resume waiting for the usage limit isn't needed.
         if (!scheduled) this.schedules.userSent();
+        // What a stop held back may start turns again: this one is the user's.
+        if (!scheduled && opts.kind !== "wake") this.toolState.wakes?.resume();
         let settled!: () => void;
         this.turnDone = new Promise<void>((r) => (settled = r));
         const ac = (this.abort = new AbortController());
@@ -5335,6 +5367,8 @@ export class Runtime {
         // Claude Code and Codex are sent the $name, and load the skill themselves.
         parts[0] = { type: "text", text: skills.length && !cliRunsSkills(this.agent?.model.provider) ? withSkills(text, skills) : text };
         if (skills.length) say(`Using ${skills.length === 1 ? "skill" : "skills"} ${skills.map((s) => s.name).join(", ")}`, "info");
+        const tagged = this.engine.taggedTasks(this, scan);
+        for (const t of tagged) parts.push({ type: "text", text: t.text }), attached.push(`“${t.title}”`);
         const res = await expandMcpMentions(scan, this.ws.mcp, this.mcpAsker(), signal);
         parts.push(...res.parts);
         attached.push(...res.attached);
@@ -5584,6 +5618,8 @@ export class Runtime {
             void this.startTurn(label, { display: label, kind: "wake", adopt }).catch((e) => this.notice(redact((e as Error).message), "error"));
             return;
         }
+        // Stopped at the usage limit until it resets: they go with the resume, or with the user's message if that's first.
+        if (this.schedules.resuming) return;
         const wakes = this.toolState.wakes!.takeForTurn();
         if (!wakes.length) return;
         // Messages from one other session: shown as it wrote them, as from it.
@@ -5624,7 +5660,7 @@ export class Runtime {
     /** Esc, or the stop button. `queueBack`: another stop (the session closes, /goal clear), after which nothing that waits goes on. */
     interrupt(o: { queueBack?: boolean } = {}) {
         // Stopped by the user: what watches wake it again only once they send something.
-        if (this.abort) this.toolState.wakes?.pause();
+        if (this.abort || this.goal.pending()) this.toolState.wakes?.pause();
         // Esc stops the answer: a background sub-agent's prompt isn't the answer's.
         this.cancelInteractions({ keepBackground: true });
         if (this.abort) {
@@ -6610,6 +6646,7 @@ export class Runtime {
     private syncBackground() {
         const bg = this.toolState.background;
         if (!bg || this.closed) return;
+        this.engine.workChanged(this);
         const src = { delegated: this.agent?.delegatedTasks, shells: this.toolState.shells };
         // One that ended on its own is news, in this window or as a notification (the GUI decides which). Not with
         // the agentCli.liveSessions kill switch off: a delegated task's end is a transcript line then, as before.
@@ -6688,7 +6725,7 @@ export class Runtime {
     /** Watching something (a pull request): kept loaded so the watch goes on with no window open. */
     get watching(): boolean {
         // Or news from one is still to be told: closing would drop it.
-        return Boolean(this.toolState.watchers?.size || this.toolState.wakes?.size);
+        return Boolean(this.toolState.watchers?.size || this.toolState.wakes?.holding);
     }
 
     async killShell(shellId: string) {
@@ -6735,7 +6772,25 @@ export class Runtime {
         if ([...this.toolState.shells.values()].some((s) => s.exitCode === null && (monitors || !s.monitor))) return false;
         // What an agent CLI runs in the background (Claude Code's sub-agents, shells, monitors): closing the session would stop it.
         if ((this.agent?.backgroundTasks() ?? []).some((t) => t.status === "running" && (monitors || t.kind !== "monitor"))) return false;
-        return !(this.agent?.delegatedTasks ?? []).some((t) => t.status === "running" || !t.delivered);
+        // One that ended with its report still to be told doesn't count: the session's log keeps that (Session.heldReports).
+        return !this.delegating;
+    }
+
+    /** Tasks it delegated are running, whether or not a turn is. */
+    get delegating(): boolean {
+        return (this.agent?.delegatedTasks ?? []).some((t) => t.status === "running");
+    }
+
+    /** A turn runs, or sub-agents one left in the background, whose reports start the next. */
+    get checking(): boolean {
+        return this.busy || this.delegating || (this.agent?.backgroundTasks() ?? []).some((t) => t.kind === "agent" && t.status === "running");
+    }
+
+    /** Something of it works now, and doesn't wait for the user. */
+    get working(): boolean {
+        if (this.status !== "waiting") return this.status === "running" || this.delegating;
+        // One of its tasks may wait for the user while another goes on.
+        return (this.agent?.delegatedTasks ?? []).some((t) => t.status === "running" && !t.doing?.asking);
     }
 
     /** Schedules run only while it's loaded: one that will run keeps it open with no window on it (it isn't busy, though). */

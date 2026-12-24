@@ -1664,6 +1664,31 @@ describe("steering: a message sent while Claude Code works goes to it at once", 
         expect(starts()).toHaveLength(1);
     });
 
+    for (const liveSessions of [true, false]) test(`a call that waits on a task returns once Claude Code has queued the message, and none waits until its model reads it (live ${liveSessions})`, async () => {
+        process.env.FAKE_SCENARIO = "steer-live";
+        process.env.FAKE_TOOL_MS = "2500";
+        process.env.FAKE_QUEUED_MS = "600";
+        const { run, events, agent, queued } = await makeAgent({ settings: { agentCli: { liveSessions } } });
+        const tasks = (agent as any).tasks();
+        let ended = 0;
+        const endWaits = tasks.endWaits.bind(tasks);
+        tasks.endWaits = () => (ended++, endWaits());
+        let over = false;
+        const done = run("start").finally(() => (over = true));
+        await until(() => events.some((e) => e.type === "tool_start" && e.call.id === "toolu_live"), 5000, "the call");
+        steer(agent, queued, "use the other file");
+        await until(() => Boolean(userSent("use the other file")), 2000, "the steer written");
+        // Given the wait's result now, it would answer without the message.
+        expect(ended).toBe(0);
+        await until(() => ended === 1, 2000, "the waits' end");
+        // Another call of the same step comes after this: it's in no request yet.
+        expect(tasks.mark()).toBe(-1);
+        await until(() => tasks.mark() >= 0, 4000, "the message read");
+        expect(over).toBe(false);
+        expect(await done).toBe("done");
+        expect(ended).toBe(1);
+    });
+
     test("two in a row go in the order sent", async () => {
         process.env.FAKE_SCENARIO = "steer-live";
         process.env.FAKE_TOOL_MS = "1500";
