@@ -167,6 +167,20 @@ function resolveBase(cwd: string, base: string | undefined): string {
     return commit;
 }
 
+/** A branch by its full name, so a local one and a remote's are never taken for each other: what a worktree is asked to start from. */
+export function checkStart(v: unknown): string | undefined {
+    if (v === undefined || v === null) return undefined;
+    // Nor what a name can't hold and rev-parse reads as something else (main~1, main@{1}).
+    if (typeof v !== "string" || v.length > 500 || !/^refs\/(heads|remotes)\/./.test(v) || CONTROL.test(v) || /[ ~^:?*[\\]|\.\.|@\{/.test(v)) throw new RpcError("from must be a branch's full name", "invalid");
+    return v;
+}
+
+/** Such a name as people say it: "feature", "origin/feature". */
+export const shortBranch = (ref: string) => ref.replace(/^refs\/(heads|remotes)\//, "");
+
+/** Such a branch isn't there (any more). */
+export const noBranch = (ref: string) => new RpcError(`There's no branch named ${redact(shortBranch(ref))} any more.`, "bad_base");
+
 /** A single path segment: no separators, no "..", no leading "-". */
 export function checkFolder(folder: string): string {
     const bad = (why: string) => new RpcError(`Not a valid folder name: ${why}`, "bad_folder");
@@ -876,7 +890,7 @@ export interface SessionWorktree {
 }
 
 /** The base commit and how to name it: HEAD, or `origin/HEAD` as last fetched (nothing is fetched). */
-function pickBase(cwd: string, baseRef: BaseRef): { ref?: string; label?: string; note?: string } {
+export function pickBase(cwd: string, baseRef: BaseRef): { ref?: string; label?: string; note?: string } {
     if (baseRef === "fresh") {
         const commit = runGit(cwd, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD^{commit}"])?.trim();
         if (commit && /^[0-9a-f]{40,64}$/.test(commit)) {
@@ -914,9 +928,9 @@ function sameSubfolder(cwd: string, worktree: string): { cwd: string; matched: b
 /**
  * `like`: without a name, a new one made from it (like, like-2, …) rather than a random one. `detached` (a new chat's
  * own, made with `like`): on no branch, for its agent to make one named for the work. `reserved`: folders a made-up
- * name doesn't take.
+ * name doesn't take. `from`: the branch a new one starts from (checkStart), instead of `baseRef`.
  */
-export async function enterSessionWorktree(o: { cwd: string; name?: string; like?: string; branchPrefix?: string; baseRef?: BaseRef; detached?: boolean; reserved?: string[] }, log?: Log): Promise<SessionWorktree> {
+export async function enterSessionWorktree(o: { cwd: string; name?: string; like?: string; branchPrefix?: string; baseRef?: BaseRef; from?: string; detached?: boolean; reserved?: string[] }, log?: Log): Promise<SessionWorktree> {
     const started = performance.now();
     const cwd = resolve(o.cwd);
     // Only where things are, for now: creating (or reopening) checks the rest, once.
@@ -958,12 +972,13 @@ export async function enterSessionWorktree(o: { cwd: string; name?: string; like
     // A worktree removed earlier with its branch kept comes back on that branch.
     const branch = `${prefix}${name}`;
     const kept = !detached && o.name !== undefined && runGit(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]) !== undefined;
-    const base = kept ? { label: branch } : pickBase(cwd, o.baseRef ?? "head");
+    const base: ReturnType<typeof pickBase> = kept ? { label: branch } : o.from ? { ref: o.from, label: shortBranch(o.from) } : pickBase(cwd, o.baseRef ?? "head");
     let made: { path: string; branch?: string; commit: string };
     try {
         made = detached ? await createWorktree({ path: cwd, folder: defaultFolder(name), base: base.ref }, log, { detached: true }) : await createWorktree({ path: cwd, branch, folder: defaultFolder(name), base: base.ref }, log, { existingBranch: kept });
     } catch (e) {
         if (e instanceof RpcError && e.code === "branch_in_use") throw new RpcError(`${branch} is checked out in another worktree. Pick another name, or work there.`, "branch_in_use");
+        if (e instanceof RpcError && e.code === "bad_base" && o.from && !kept) throw noBranch(o.from);
         if (e instanceof RpcError && e.code === "bad_base" && !base.ref && !kept) throw new RpcError(withoutCommits(cwd) ? "This repository has no commits yet, so there's nothing to check out. Make a first commit, then try again." : "Git found no commit on the current branch to start from.", "bad_base");
         throw e;
     }

@@ -15,6 +15,9 @@ let failure: unknown = new RpcError("Unknown command /oops", "unknown_command");
 let created = 0;
 /** Where the last session made from Home was asked for, and in which mode (actions.ts send). */
 let createdAt: { mode?: string } | undefined;
+/** What the session's own worktree was asked to start from, and Home's pick of it. */
+let createdFrom: string | undefined;
+let picked: string | undefined;
 let commandFailure: unknown;
 let pendingSend: Promise<void> | undefined;
 const rpc = { call: async (method: string, params: any) => {
@@ -43,9 +46,9 @@ function submit() {
     }).then((ok) => { if (ok) draft.clearSent(submitted, ok === "command"); return ok; });
 }
 mock.module("../../gui/src/state/app", () => ({
-    app, rpc, rpcFor: () => rpc, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: noop, connFor: () => app.conn, awayMachine: () => undefined, overLink: () => false, machineFor: () => undefined, homeCwdAfter: () => app.homeCwd, awayUnopened: () => false, homeHere: () => {}, homeOnMachine: () => false, homeModeOf: () => app.homeMode, homeShownMode: () => "plan", homeAt: () => ({}), homeDraftKey: () => "home", homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, asksOwnWorktree: () => true, homeDirect: () => undefined, unmadeWorktree: noop, setHomeDirect: () => {}, setHomeMaking: () => {}, setHomeAwayMode: () => false, updateHomeSettings: () => undefined, homeOn: () => undefined, homeSettings: () => app.settings, reportError: (e: unknown) => errors.push(e),
+    app, rpc, rpcFor: () => rpc, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: noop, connFor: () => app.conn, awayMachine: () => undefined, overLink: () => false, machineFor: () => undefined, homeCwdAfter: () => app.homeCwd, awayUnopened: () => false, homeHere: () => {}, homeOnMachine: () => false, homeModeOf: () => app.homeMode, homeShownMode: () => "plan", homeAt: () => ({}), homeDraftKey: () => "home", homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, asksOwnWorktree: () => true, unmadeWorktree: noop, startPicked: () => picked, clearHomeChoice: (_cwd: string, _on: unknown, sent: { start?: string }) => { assert.equal(app.activeId, "created"); if (sent.start === picked) picked = undefined; }, startGone: noop, setHomeDirect: () => {}, setHomeMaking: () => {}, setHomeAwayMode: () => false, updateHomeSettings: () => undefined, homeOn: () => undefined, homeSettings: () => app.settings, reportError: (e: unknown) => errors.push(e),
     toast: (text: string, _level: string, action: any) => notices.push({ text, action }),
-    createSession: async (_cwd: string, at: { mode?: string }) => { created++; createdAt = at; return { id: "created" }; }, setApp: (key: string, value: any) => {
+    createSession: async (_cwd: string, at: { mode?: string }, own?: { from?: string }) => { created++; createdAt = at; createdFrom = own?.from; return { id: "created" }; }, setApp: (key: string, value: any) => {
         Object.assign(app, { [key]: value });
         if (key === "activeId" && composer) {
             composer.dispose();
@@ -171,6 +174,7 @@ composer.setText("/oops");
 composer.setAttachments(attachments);
 commandFailure = undefined;
 failure = new RpcError("Unknown command /oops", "unknown_command");
+picked = "refs/heads/release";
 const before = created;
 carried.length = 0;
 assert.equal(await submit(), false);
@@ -179,6 +183,9 @@ assert.equal(created, before + 1);
 assert.deepEqual(carried, []);
 // Asked for in the mode Home shows (homeShownMode), not left to the server: it starts in it.
 assert.equal(createdAt?.mode, "plan");
+// And from the branch picked there, which stays picked until its message is taken: then the next one is the usual.
+assert.equal(createdFrom, "refs/heads/release");
+assert.equal(picked, "refs/heads/release");
 assert.equal(app.activeId, undefined);
 assert.equal(composer.text(), "/oops");
 assert.equal(composer.attachments(), attachments);
@@ -187,6 +194,7 @@ notices.at(-1)!.action!.run();
 await Bun.sleep(0);
 assert.equal(created, before + 1);
 assert.equal(app.activeId, "created");
+assert.equal(picked, undefined);
 // Accepted: the pages go with it, from the folder it was sent from.
 assert.deepEqual(carried, [["created", "/project", undefined]]);
 composer.dispose();

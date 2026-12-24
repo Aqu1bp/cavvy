@@ -240,12 +240,6 @@
     flex: none;
 }
 
-.dialog .wt-path {
-    font-size: calc(11.5 * var(--sp));
-    color: var(--fg-3);
-    overflow-wrap: anywhere;
-}
-
 /* ---- Pieces the session dialogs share (the mock's dialogs.css): a foot's left side, a section over rows, a list of
    facts (MCP, plans), the trust dialog's path and body. */
 

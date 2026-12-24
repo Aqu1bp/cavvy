@@ -10,6 +10,8 @@ export interface RunRequest {
     text: string;
     attachments: Attachment[];
     mode: PermissionModeId;
+    /** The branch they start from (its full name); none: the folder's last commit. */
+    from?: string;
 }
 
 type Phase =

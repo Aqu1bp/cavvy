@@ -20,7 +20,7 @@ import { isInside } from "../util/files";
 import type { Billing, PermissionModeId, RunOutcome, RunResult } from "./protocol";
 import { RpcError } from "./rpc-error";
 import { checkFiles, checkMedia, fileSaver } from "./attachments";
-import { checkCreate, createWorktreeWithHooks, listWorktrees, runGitAsync, WORKTREES_DIR, type Log } from "./worktrees";
+import { checkCreate, checkStart, createWorktreeWithHooks, listWorktrees, noBranch, runGitAsync, WORKTREES_DIR, type Log } from "./worktrees";
 
 export const MIN_MODELS = 2;
 export const MAX_MODELS = 4;
@@ -162,6 +162,8 @@ export interface RunRequest {
     images: ImagePart[];
     files?: FilePart[];
     mode?: PermissionModeId;
+    /** The branch every worktree starts from (checkStart); none: the folder's commit. */
+    from?: string;
     confirmPaid: boolean;
 }
 
@@ -190,7 +192,7 @@ export function parseRunRequest(p: Record<string, unknown>, o: { validImage: (i:
     if (!p.text.trim() && !images.length && !files.length) throw bad("Write the task first: every model gets the same prompt.");
     if (p.mode !== undefined && p.mode !== null && !PERMISSION_MODES.includes(p.mode as PermissionModeId)) throw bad("Unknown mode");
     if (p.confirmPaid !== undefined && typeof p.confirmPaid !== "boolean") throw bad("confirmPaid must be a boolean");
-    return { path: o.resolvePath(p.path), models, text: p.text, images, files, mode: (p.mode ?? undefined) as PermissionModeId | undefined, confirmPaid: p.confirmPaid === true };
+    return { path: o.resolvePath(p.path), models, text: p.text, images, files, mode: (p.mode ?? undefined) as PermissionModeId | undefined, from: checkStart(p.from), confirmPaid: p.confirmPaid === true };
 }
 
 type Checked = { ref: string; name: string; ok: true; billing: Billing; info: ModelInfo } | { ref: string; name: string; ok: false; error: string };
@@ -220,11 +222,11 @@ async function checkModel(ref: string, listings: ProviderListing[], withImages: 
     return { ref, name: shown, ok: true, billing: await billingOf(def), info };
 }
 
-/** The commit every worktree starts from, read once so they all start from the same one. */
-async function headCommit(path: string): Promise<string> {
-    const r = await runGitAsync(path, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], GIT_READ_MS);
+/** The commit every worktree starts from (`from`'s, else the folder's), read once so they all start from the same one. */
+async function startCommit(path: string, from?: string): Promise<string> {
+    const r = await runGitAsync(path, ["rev-parse", "--verify", "--quiet", `${from ?? "HEAD"}^{commit}`], GIT_READ_MS);
     const commit = r.stdout.trim();
-    if (r.code !== 0 || !/^[0-9a-f]{40,64}$/.test(commit)) throw new RpcError("This folder's HEAD has no commit yet: make a first commit, then start the run.", "bad_base");
+    if (r.code !== 0 || !/^[0-9a-f]{40,64}$/.test(commit)) throw from ? noBranch(from) : new RpcError("This folder's HEAD has no commit yet: make a first commit, then start the run.", "bad_base");
     return commit;
 }
 
@@ -469,7 +471,7 @@ async function run(host: RunHost, req: RunRequest, main: string): Promise<{ runI
         throw new RpcError(`This starts ${paid.length} models billed per token through an API key: ${list}. Confirm to go ahead.`, "confirm_paid");
     }
     const ready = checked.filter((c) => c.ok);
-    const commit = ready.length ? await headCommit(req.path) : "";
+    const commit = ready.length ? await startCommit(req.path, req.from) : "";
     const trust = ready.length ? await configTrust(host, req.path, main, () => committedConfig(main, commit)) : "none";
     const branches = ready.length ? await branchNames(main) : new Set<string>();
 
