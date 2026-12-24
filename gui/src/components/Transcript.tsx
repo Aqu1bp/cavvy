@@ -8,7 +8,7 @@ import { GROW_EASE, GROW_MS } from "../lib/composer-size";
 import { prefs } from "../state/prefs";
 import { AGAIN, anchoredTop, atBottom, FAR, STAGED, onBuildAgain, firstBelow, firstWindow, keyed, lazyHeights, MORE_TURNS, placedAgain, restoredShown, transcriptPositions, TURN_PAGE as PAGE, type ScrollAnchor, type TranscriptPosition } from "../lib/transcript-scroll";
 import { turnAt } from "../lib/find";
-import { FOLLOW_ROOM, ROOM_KEPT, ROOM_WRITTEN_MS, roomFor } from "../lib/follow";
+import { FOLLOW_ROOM, ROOM_KEPT, ROOM_WRITTEN_MS, roomFor, roomLeft } from "../lib/follow";
 import { GLIDE_MAX, glideFrom, heldTurns, liveLine, specialActivity } from "../lib/live-line";
 import { isLive } from "../lib/tool-words";
 import { BuiltFromEnd, DrawnAgain, revealing, wordsFlowing } from "../lib/reveal";
@@ -492,7 +492,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         else {
             // What's left of the room stays, and what went from the column is given to it: none taken away while the
             // words come (the conversation would move down).
-            const left = roomBase === undefined ? 0 : Math.max(0, roomMade - used);
+            const left = roomBase === undefined ? 0 : roomLeft(roomMade - used, scroller.clientHeight);
             roomBase = h;
             roomMade = Math.max(left, roomFor(scroller.clientHeight, GLIDE_MAX, wordsPx - written[0]!.px));
             setRoom(roomMade);
@@ -533,9 +533,10 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         }
         const left = roomMade - (h - roomBase);
         roomBase = roomLast = h;
-        roomMade = Math.min(Math.max(0, left), scroller.clientHeight);
+        roomMade = roomLeft(left, scroller.clientHeight);
         setRoom(roomMade);
         if (left < 0) live ? pin(before) : toBottom();
+        else if (left > roomMade) toBottom();
     };
     /** Read elsewhere, the room goes where nothing on screen moves for it: wholly below the view. */
     const dropRoomUnseen = () => {

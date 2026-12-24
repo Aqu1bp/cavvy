@@ -978,14 +978,16 @@ function DiffReader(p: { handle: SessionHandle }) {
     };
     const moreLabel = () => (more() ? `${more().toLocaleString()}${git()?.moreAtLeast ? "+" : ""} more not shown` : undefined);
     const branchLabel = () => git()?.head?.branch ?? (git()?.head?.sha ? `HEAD ${git()!.head!.sha!.slice(0, 7)}` : "HEAD");
+    /** Of a turn or the session: nothing listed, and not all of it was recorded. The empty view says so, with no note above it. */
+    const unrecorded = () => !!git()?.incomplete && !files().length && !asked()?.file && ["turn", "last-turn", "session"].includes(shownScope());
     const empty = () => {
         const v = view();
         if (!v) return undefined;
         if (shownScope() === "cavvy") return v.tracked === false ? "Not saved yet" : "No changes yet";
         if (shownScope() === "branch") return `No changes vs ${git()?.base?.ref ?? "its base"}`;
         if (shownScope() === "commit") return git()?.repo === false ? undefined : "No changes in this commit";
-        if (shownScope() === "turn" || shownScope() === "last-turn") return git()?.incomplete ? "Snapshot incomplete" : "No changes in this turn";
-        if (shownScope() === "session") return git()?.incomplete ? "Snapshot incomplete" : "No changes in this session";
+        if (shownScope() === "turn" || shownScope() === "last-turn") return unrecorded() ? "Changes not recorded" : "No changes in this turn";
+        if (shownScope() === "session") return unrecorded() ? "Changes not recorded" : "No changes in this session";
         return "Nothing to commit";
     };
     // The Branch view's base as last read: another view's answer (a commit's) doesn't carry one, and the menu keeps saying it.
@@ -1223,7 +1225,7 @@ function DiffReader(p: { handle: SessionHandle }) {
                         )}
                     </Show>
                     {/* A problem with the turn's snapshot, in one line; what Git or the snapshot said, on hover. */}
-                    <Show when={shownScope() !== "cavvy" && (git()?.incomplete || git()?.notes?.length) ? incompleteLine(git()?.notes) : undefined}>
+                    <Show when={shownScope() !== "cavvy" && !unrecorded() && (git()?.incomplete || git()?.notes?.length) ? incompleteLine(git()?.notes) : undefined}>
                         {(line) => (
                             <div class="note selectable" data-tone="amber" role="status" title={line().detail}>
                                 <span class="note-body">{git()?.incomplete ? line().text : (git()?.notes?.[0] ?? line().text)}</span>
@@ -1268,7 +1270,7 @@ function DiffReader(p: { handle: SessionHandle }) {
                     <Show when={!error()} fallback={<ErrorNote error={error()!} base={base()} onReset={() => setBase(undefined)} />}>
                         <div class="blank selectable">
                             <Show when={view()} fallback={<p class="blank-title">Loading…</p>}>
-                                <p class="blank-title">{empty()}</p>
+                                <p class="blank-title" title={unrecorded() ? git()?.notes?.join("\n") : undefined}>{empty()}</p>
                             </Show>
                         </div>
                     </Show>

@@ -92,7 +92,10 @@ export interface UserMessage {
         peers?: { from: { id: string; title: string }; text: string }[];
         /** A reminder of what an agent CLI asked the user and what they said (src/agent/asked.ts): which CLI, and its own session, which has it already. */
         asked?: { what: "question" | "plan" | "permission"; provider: string; thread?: string };
-        /** A reminder written as its turn ended, after the reply: the turn is as the reply left it. Kept last, where a session's list reads it (session.ts). */
+        /**
+         * Nothing comes after it in its turn: a reminder written as the turn ended (the turn is as the reply left it), or
+         * the row of a CLI's own turn the model couldn't take over. Kept last, where a session's list reads it (session.ts).
+         */
         ended?: true;
     };
 }

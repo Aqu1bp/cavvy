@@ -1907,8 +1907,8 @@ const ENDED_NOTE_END = /,"ended":true\}\}\}$/;
 /** How a message leaves its turn (SessionHead.last); `before`, the one before's. */
 function lastOf(m: Message, before?: SessionHead["last"]): SessionHead["last"] {
     // Written after the reply, as the turn ends: the turn is as the reply left it. (A reminder that continues the
-    // turn, a hook's "keep going" or a wake, leaves it open.)
-    if (m.role === "user" && m.meta?.kind === "reminder" && m.meta.ended) return before;
+    // turn, a hook's "keep going" or a wake, leaves it open.) So is a CLI's own turn this session's model couldn't take over.
+    if (m.role === "user" && m.meta?.ended) return before;
     if (m.role === "assistant") return m.content.some((p) => p.type === "tool_call") ? "open" : "done";
     if (m.meta?.kind === "interrupt" || m.content.some((p) => p.type === "text" && p.text.startsWith("[Request interrupted by user"))) return "stopped";
     return "open";

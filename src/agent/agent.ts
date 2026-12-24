@@ -87,6 +87,7 @@ import { MONITOR_INSTRUCTIONS, monitorServerTools, nativeMonitorCall, stoppedMon
 import { BROWSER_INSTRUCTIONS, BrowserNavigateTool, browserServerTools, nativeBrowserCall, servedBrowserName } from "../tools/browser-tools";
 import { lentAs, lentMode } from "../tools/lent";
 import { narrowerMode } from "./peers";
+import { STEERING } from "./history-digest";
 import { COMPUTER_INSTRUCTIONS, ComputerActTool, computerServerTools, nativeComputerCall, servedComputerName } from "../tools/computer-tools";
 import { SIMULATOR_INSTRUCTIONS, SimulatorControlTool, nativeSimulatorCall, servedSimulatorName, simulatorServerTools } from "../tools/simulator-tools";
 import { githubServerTools, nativeGithubCall, servedGithubName } from "../tools/github-tools";
@@ -96,7 +97,7 @@ import { nativeSessionCall, servedSessionName, servedSessionTool, SESSION_TOOL_N
 import { nativeSuggestCall, SERVED_SUGGEST_NAME, servedSuggestName, servedSuggestTool, SUGGEST_INSTRUCTIONS, SUGGEST_TOOL_NAMES, suggestServerTools, SuggestTaskTool } from "../tools/suggest-tools";
 import { offered } from "../tools/index";
 import { lostNote, SessionBackground, type BackgroundTaskInfo } from "./background";
-import { SECRET_INSTRUCTIONS, secretTools, secretToolTitle } from "./secret-tools";
+import { SECRET_INSTRUCTIONS, secretCallError, secretTools, secretToolTitle } from "./secret-tools";
 import { readFile } from "fs/promises";
 import { basename, isAbsolute, join, relative, resolve } from "path";
 import { homedir } from "os";
@@ -394,8 +395,6 @@ const MAX_RETRY_AFTER_MS = 5 * 60_000;
 const MAX_STALL_RETRIES = 2;
 /** After the results of tools a turn was stopped in. */
 const TOOL_INTERRUPT = "[Request interrupted by user for tool use]";
-/** Starts the text of a message the user sent while tools were running. */
-const STEERING = "The user sent this message while you were working:\n";
 
 /** Messages steered with, as one text: one with only images or files adds none. */
 function joinSteered(texts: readonly string[], sep: string): string {
@@ -473,6 +472,9 @@ export function isImageRejection(e: unknown): boolean {
     return /many-image|(?<![\w-])images?(?![\w-])[^.\n]{0,80}\b(exceeds?|too (large|big|many)|dimensions?|invalid|could not|couldn't|unable to|not supported|unsupported|does not match|not (a )?valid)|\b(invalid|unsupported|could not process|cannot process|can't process)\b[^.\n]{0,30}(?<![\w-])images?(?![\w-])|image_url|image input|image_parse_error/i.test(msg);
 }
 
+/** Whether this CLI's own mode decides on a run_with_secrets call before it comes (OrchestratorServer.cliDecides): seen on Claude Code 2.1.311 to 2.1.358 and Codex 0.177. */
+const decidesOnSecrets = (cli: string | undefined) => cli === "claude-code" || cli === "codex";
+
 /**
  * What a read-only agent hears when it tries to change something. For a
  * command: what in it isn't read-only (so it doesn't send the same command
@@ -486,6 +488,9 @@ function readOnlyRefusal(toolName: string, command?: string, why?: string): stri
 
 /** How much of a wake's report is shown and told when the session can't take the wake over (#305). */
 const WAKE_REPORT_CHARS = 4000;
+
+/** What a wake is about, in brackets, for the line that says what it reported. */
+const aboutWake = (w: BackendWake) => (w.label?.trim() ? ` (${w.label.trim()})` : "");
 
 /** For a backend whose last turn was stopped without its knowing (Cavvy was closed or died while it worked). */
 const BACKEND_CUT_OFF = "Your last turn in this session was cut off: Cavvy stopped while you were working (it was closed, or it crashed), so that turn may not have finished what it set out to do.";
@@ -905,12 +910,14 @@ export class Agent {
         // Codex's edits are checked too: what came after their wait goes with this prompt (after a /goal, with the next).
         const late = keepNotes ? undefined : this.lateDiagnostics();
         if (late) parts.push(late);
-        const prompt = this.session.push({ role: "user", content: parts, meta: { kind: opts.kind ?? "prompt", display: opts.display, checkpoint, ...(opts.from ? { from: opts.from } : {}), ...(opts.kind === "wake" && opts.adopt ? { background: true as const } : {}) } });
+        // A CLI's own turn that this model can't take over: nothing answers its row, which isn't a turn cut off (`ended`).
+        const unadopted = opts.adopt && !(isAgentBackend(this.client) && this.client.adoptsTurns && opts.adopt.provider === this.model.provider) ? opts.adopt : undefined;
+        const prompt = this.session.push({ role: "user", content: parts, meta: { kind: opts.kind ?? "prompt", display: opts.display, checkpoint, ...(opts.from ? { from: opts.from } : {}), ...(opts.kind === "wake" && opts.adopt ? { background: true as const } : {}), ...(unadopted ? { ended: true as const } : {}) } });
         this.prompted = true;
+        if (unadopted) return this.cannotAdopt(unadopted);
 
         // Claude Code, Codex: the backend runs the whole turn with its own tools (the prompt as stored: redacted).
         if (isAgentBackend(this.client)) return this.runBackend(this.client, prompt.content, signal, opts.kind === "wake", opts.adopt);
-        if (opts.adopt) return this.cannotAdopt(opts.adopt);
 
         let turns = 0;
         let maxTokenStrikes = 0;
@@ -1968,12 +1975,14 @@ export class Agent {
         );
         return {
             name: MCP_SERVER_NAME,
-            url: this.registration.url,
+            // Which CLI calls, for what that one decides (runWithSecrets): its background work can go on after a switch to another.
+            url: decidesOnSecrets(baseCli(caller)) ? `${this.registration.url}?cli=${baseCli(caller)}` : this.registration.url,
             authorization: this.registration.authorization,
             tools: tools.map((t) => t.name),
             inputKeys: Object.fromEntries(tools.map((t) => [t.name, inputKeysOf(t.inputSchema)])),
             checksItself: [...checksItself],
             readOnly: tools.filter((t) => t.annotations?.readOnlyHint === true).map((t) => t.name),
+            cliDecides: decidesOnSecrets(baseCli(caller)) ? tools.filter((t) => t.name === "run_with_secrets").map((t) => t.name) : [],
             instructions: this.serverInstructions,
             // Above the longest wait, so Cavvy's own timeout is what ends a long call.
             toolTimeoutSec: DELEGATION_LIMITS.maxWaitMs / 1000 + 5 * 60,
@@ -2081,13 +2090,16 @@ export class Agent {
         if (left) this.emit({ type: "notice", level: "info", message: `${left} background task${left === 1 ? " keeps" : "s keep"} running (/tasks stop stops ${left === 1 ? "it" : "them"}).` });
     }
 
-    /** A wake turn to adopt, on a model that can't take one (another provider's now, or one that runs no CLI). Its report is shown, and told to the model. */
+    /**
+     * A wake turn to adopt, on a model that can't take one (another provider's now, or one that runs no CLI). Nothing
+     * went wrong: the background work ended, as the turn's own row says, and the model hears of it with the next prompt.
+     */
     private cannotAdopt(w: BackendWake): TurnEndReason {
         const name = getProvider(w.provider)?.name ?? w.provider;
-        const on = this.model.provider === w.provider ? "" : ` (it's on ${this.model.name ?? this.model.id})`;
-        this.reportUnadopted(w, name, `this session can't take it over now${on}`, "which this session ran on earlier");
-        this.emit({ type: "turn_end", reason: "error" });
-        return "error";
+        const report = this.tellUnadopted(w, name, "which this session ran on earlier");
+        this.keptNotice(report ? `The model gets this with your next message:\n${report}` : `${name} is following up on it.`);
+        this.emit({ type: "turn_end", reason: "done" });
+        return "done";
     }
 
     /**
@@ -2097,24 +2109,30 @@ export class Agent {
      */
     dropAdopt(w: BackendWake) {
         const name = getProvider(w.provider)?.name ?? w.provider;
-        this.reportUnadopted(w, name, "it ran on the account this session used before, whose process stops for the account change", "on the account this session used before");
+        const report = this.tellUnadopted(w, name, "on the account this session used before");
+        this.endNotice("warn", `${name} started a turn of its own, but it ran on the account this session used before, whose process stops for the account change.${report ? ` What it reported${aboutWake(w)}:\n${report}` : ""}`);
     }
 
-    /** A wake turn not taken over: what its background work reported isn't lost with it (#305). Shown, and told to the model with the next prompt. */
-    private reportUnadopted(w: BackendWake, name: string, why: string, whose: string) {
+    /** A wake turn not taken over: what its background work reported isn't lost with it (#305). Told to the model with the next prompt, and returned to be shown. */
+    private tellUnadopted(w: BackendWake, name: string, whose: string): string | undefined {
         const said = w.report?.trim() ? redact(w.report.trim()) : undefined;
         const report = said && said.length > WAKE_REPORT_CHARS ? `${said.slice(0, WAKE_REPORT_CHARS)}…` : said;
-        const about = w.label?.trim() ? ` (${w.label.trim()})` : "";
-        this.endNotice("warn", `${name} started a turn of its own, but ${why}.${report ? ` What it reported${about}:\n${report}` : ""}`);
-        if (report) this.addReminder(`${name}, ${whose}, reported on background work it was doing${about}:\n${report}`);
-        else void this.laterReport(w, name, about, whose);
+        if (report) this.addReminder(`${name}, ${whose}, reported on background work it was doing${aboutWake(w)}:\n${report}`);
+        else void this.laterReport(w, name, whose);
+        return report;
+    }
+
+    /** An info line that's kept with the session, for a reopened one to show too. */
+    private keptNotice(message: string) {
+        this.session.recordNotice("info", message);
+        this.emit({ type: "notice", level: "info", message });
     }
 
     /**
      * A wake not taken over that carried no report (a Claude Code monitor's event: only the turn it started saw its
      * output): what that turn said, once it ends, is shown and told to the model, as a report is (#305).
      */
-    private async laterReport(w: BackendWake, name: string, about: string, whose: string) {
+    private async laterReport(w: BackendWake, name: string, whose: string) {
         // Every backend is asked now, not once the one before has answered: a process about to be let go of (an
         // account change) still has the turn now, and gives what it says until the turn ends with the process.
         const asks = [...this.backendsUsed].map((b) => b.wakeReport?.(w).catch(() => undefined));
@@ -2124,8 +2142,8 @@ export class Agent {
             const text = redact(said.trim());
             if (!text || this.disposed) return;
             const report = text.length > WAKE_REPORT_CHARS ? `${text.slice(0, WAKE_REPORT_CHARS)}…` : text;
-            this.emit({ type: "notice", level: "info", message: `What ${name}'s turn said${about}:\n${report}` });
-            this.addReminder(`${name}, ${whose}, took a turn of its own on background work it was doing${about}, and said:\n${report}`);
+            this.keptNotice(`What ${name}'s turn said${aboutWake(w)}:\n${report}`);
+            this.addReminder(`${name}, ${whose}, took a turn of its own on background work it was doing${aboutWake(w)}, and said:\n${report}`);
             return;
         }
     }
@@ -2421,7 +2439,6 @@ export class Agent {
 
     /** `woken`: the turn is for wakes, so its prompt carries others' words (see BackendTurn.synthetic). */
     private async runBackend(backend: AgentBackendClient, parts: UserContent[], signal: AbortSignal, woken = false, adopt?: BackendWake): Promise<TurnEndReason> {
-        if (adopt && (!backend.adoptsTurns || adopt.provider !== this.model.provider)) return this.cannotAdopt(adopt);
         // A wake while the backend works is offered to it as a message the user queued is (Codex steers with it at once).
         const stopWaking = this.o.isSubagent ? undefined : this.state.wakes?.onReady(() => this.queueChanged());
         // A message of the user's own: what it runs into is pointed out afresh, whatever was pointed out or put off before.
@@ -3026,8 +3043,7 @@ export class Agent {
         if (hadSession && !resume) {
             const name = getProvider(provider)?.name ?? provider;
             const message = `${name}'s account folder changed. Starting a new ${name} thread with this conversation as context.`;
-            this.session.recordNotice("info", message);
-            this.emit({ type: "notice", level: "info", message });
+            this.keptNotice(message);
         }
         return resume;
     }
@@ -3471,53 +3487,97 @@ export class Agent {
     }
 
     /**
-     * run_with_secrets (Claude Code, Codex): one command with Cavvy's Bash and those secrets. The CLI approves
-     * Cavvy's tools without asking, so the check is here, at least as strict as backendPermission's for a
-     * command: deny rules, plan mode and read-only agents refuse it, and only an allow rule or Bypass runs it without
-     * asking (no other mode or reviewer does: it holds secrets). The prompt shows the command as written, and the secrets' names.
+     * What becomes of a run_with_secrets call, before its CLI's mode comes in: refused (why), run (an allow rule, or
+     * Bypass), or asked about (an ask rule of the user's). None of them: the mode decides. A rule can name the command
+     * (Bash) or the tool as it's served.
      */
-    private async runWithSecrets(o: { command: string; names: string[]; description?: string; timeoutMs?: number }, signal: AbortSignal): Promise<ServerToolResult> {
+    private secretsRule(input: Record<string, unknown>): { decision: Decision; refused?: string; runs?: boolean; asks?: boolean } {
+        const mode = this.o.mode.get();
+        // As in the default mode: it runs outside any sandbox (so auto mode's sandbox rules don't fit it), and modes don't approve it.
+        const decision = this.o.checker.check(BashTool, { command: String(input.command ?? "") }, "default", this.state.cwd);
+        const named = this.o.checker.check(backendTool(`mcp__${MCP_SERVER_NAME}__run_with_secrets`), input, "default", this.state.cwd);
+        if (this.o.readOnly) return { decision, refused: readOnlyRefusal("run_with_secrets") };
+        if (mode === "plan") return { decision, refused: "Plan mode is active: run_with_secrets runs nothing until the user approves a plan." };
+        for (const d of [named, decision]) if (d.behavior === "deny") return { decision, refused: d.reason ?? "Denied by a permission rule." };
+        if (mode === "bypassPermissions") return { decision, runs: true };
+        if ([named, decision].some((d) => d.behavior === "ask" && d.rule)) return { decision, asks: true };
+        return { decision, runs: decision.behavior === "allow" && Boolean(decision.rule) };
+    }
+
+    /** The user's answer to a run_with_secrets command: undefined for yes, else what the model hears (and whether it's their own words). The card shows the command as written, and the secrets' names. */
+    private async askSecrets(input: { command: string; description?: string; timeout?: number }, names: string[], decision: Decision, signal: AbortSignal, declined: Declined | undefined, more: Partial<PermissionRequest>): Promise<{ message: string; fromUser?: boolean } | undefined> {
+        if (!this.o.host.askPermission) return { message: "Permission to run a command with secrets was not granted (non-interactive session)." };
+        const list = names.join(", ");
+        const ask = {
+            ...decision,
+            behavior: "ask" as const,
+            reason: `Runs with ${names.length === 1 ? "the secret" : "the secrets"} ${list} in its environment.${decision.behavior === "ask" && decision.reason ? ` ${decision.reason}` : ""}`,
+            // Once at a time: an "always" here would also let the agent's own shell run such commands unasked.
+            suggestions: [],
+            sandbox: undefined,
+            needsClassifier: undefined,
+        };
+        const title = `RunWithSecrets(${list})`;
+        const answer = await this.o.host.askPermission({ tool: BashTool, input, title, decision: ask, secrets: names, ...more });
+        if (signal.aborted) return { message: "Interrupted by user" };
+        if (answer.allow) return undefined;
+        const fb = answer.feedback?.trim();
+        if (!answer.unanswered) declined?.(declinedCall("RunWithSecrets", title, input), fb);
+        if (fb) return { message: `The user declined this command and said:\n${redact(fb)}`, fromUser: true };
+        return { message: "The user declined this command. Don't retry it; wait for the user to say how to proceed." };
+    }
+
+    /**
+     * Claude Code or Codex asks about its run_with_secrets call: its mode wants the user for it, who gets the command to
+     * answer. What the call is refused, run or asked about for whatever the mode, the tool sees to when it comes (runWithSecrets).
+     */
+    private async secretsPermission(req: BackendPermission, signal: AbortSignal, declined?: Declined): Promise<PermissionAnswer> {
+        const { command, secrets, description, timeout } = req.input as { command: string; secrets: string[]; description?: string; timeout?: number };
+        if (!this.state.secrets || secretCallError(req.input, this.state.secrets)) return { allow: true };
+        const r = this.secretsRule(req.input);
+        if (r.refused || r.asks) return { allow: true };
+        // A hook of the user's that says ask is theirs to answer, in Bypass too, as is a rule there (usersOwnAsk).
+        if ((r.runs && !req.ownBypassAsk && req.hookDecision !== "ask") || req.hookDecision === "allow") return { allow: true };
+        const no = await this.askSecrets({ command, description, timeout }, [...new Set(secrets)], r.decision, signal, declined, {
+            ...(req.agentLabel || req.asker ? { agentLabel: req.agentLabel ?? req.asker } : {}),
+            ...(req.callId ? { callId: req.callId } : {}),
+            ...(req.background ? { background: true } : {}),
+            signal,
+        });
+        return no ? { allow: false, ...no, stop: false } : { allow: true };
+    }
+
+    /**
+     * run_with_secrets: one command with Cavvy's Bash and those secrets. The user typed them in for this, so they're no
+     * reason to ask: it goes by the permission mode, as a command of the CLI's own does. Claude Code's and Codex's mode
+     * decided on the call before it came (cliDecides, secretsPermission), so past the user's rules it runs. For any other
+     * CLI Cavvy asks here where the mode asks about commands: not in Auto or Bypass.
+     */
+    private async runWithSecrets(o: { command: string; names: string[]; description?: string; timeoutMs?: number; cli?: string }, signal: AbortSignal): Promise<ServerToolResult> {
         const refuse = (text: string): ServerToolResult => ({ text, isError: true });
         const store = this.state.secrets;
         if (!store) return refuse("This session holds no secrets.");
         const input = { command: o.command, description: o.description, timeout: o.timeoutMs };
-        const mode = this.o.mode.get();
-        if (this.o.readOnly) return refuse(readOnlyRefusal("run_with_secrets"));
-        if (mode === "plan") return refuse("Plan mode is active: run_with_secrets runs nothing until the user approves a plan.");
-        const cwd = this.state.cwd;
-        // As in the default mode: it runs outside any sandbox (so auto mode's sandbox rules don't fit it), and modes don't approve it.
-        const decision = this.o.checker.check(BashTool, input, "default", cwd);
-        if (decision.behavior === "deny") return refuse(decision.reason ?? "Denied by a permission rule.");
-        const names = o.names.join(", ");
-        if (!(decision.behavior === "allow" && decision.rule) && mode !== "bypassPermissions") {
-            if (!this.o.host.askPermission) return refuse("Permission to run a command with secrets was not granted (non-interactive session).");
-            const ask = {
-                ...decision,
-                behavior: "ask" as const,
-                reason: `Runs with ${o.names.length === 1 ? "the secret" : "the secrets"} ${names} in its environment.${decision.behavior === "ask" && decision.reason ? ` ${decision.reason}` : ""}`,
-                // Once at a time: an "always" here would also let the agent's own shell run such commands unasked.
-                suggestions: [],
-                sandbox: undefined,
-                needsClassifier: undefined,
-            };
+        const rule = () => this.secretsRule({ ...input, secrets: o.names });
+        const r = rule();
+        if (r.refused) return refuse(r.refused);
+        if (r.asks || (!r.runs && !decidesOnSecrets(o.cli) && this.o.mode.get() !== "auto")) {
             // The signal withdraws the prompt if the CLI cancels the call.
-            const answer = await this.o.host.askPermission({ tool: BashTool, input, title: `RunWithSecrets(${names})`, decision: ask, secrets: o.names, signal });
-            if (signal.aborted) return refuse("Interrupted by user");
-            if (!answer.allow) {
-                const fb = answer.feedback?.trim();
-                if (!answer.unanswered) this.servedDeclined?.(declinedCall("RunWithSecrets", `RunWithSecrets(${names})`, input), fb);
-                return refuse(fb ? `The user declined this command and said:\n${redact(fb)}` : "The user declined this command. Don't retry it; wait for the user to say how to proceed.");
-            }
+            const no = await this.askSecrets(input, o.names, r.decision, signal, this.servedDeclined, { signal });
+            if (no) return refuse(no.message);
+            // The mode or the rules may have changed while it was asked: to Plan, where nothing runs.
+            const now = rule().refused;
+            if (now) return refuse(now);
         }
         // Its own copy of the state: these secrets only, and a cd in it doesn't move the session.
         const state: ToolState = { ...this.state, secrets: store.only(o.names) };
-        let r: ToolResult;
+        let ran: ToolResult;
         try {
-            r = await BashTool.run(input, { ...this.toolContext("", signal), state, onProgress: undefined, signInTool: this.o.host.ui.requestSignIn ? "request_sign_in" : undefined });
+            ran = await BashTool.run(input, { ...this.toolContext("", signal), state, onProgress: undefined, signInTool: this.o.host.ui.requestSignIn ? "request_sign_in" : undefined });
         } catch (e) {
-            r = { content: signal.aborted ? "Interrupted by user" : `Tool error: ${redact((e as Error).message ?? String(e))}`, isError: true };
+            ran = { content: signal.aborted ? "Interrupted by user" : `Tool error: ${redact((e as Error).message ?? String(e))}`, isError: true };
         }
-        return { text: redact(r.content), isError: r.isError };
+        return { text: redact(ran.content), isError: ran.isError };
     }
 
     /**
@@ -3595,6 +3655,8 @@ export class Agent {
      */
     private async backendPermission(req: BackendPermission, signal: AbortSignal, declined?: Declined): Promise<PermissionAnswer> {
         if (req.native) return this.nativePermission(req, signal, declined);
+        // Cavvy's, not a server of the user's by that name (a sub-agent gets none of Cavvy's).
+        if (req.toolName === `mcp__${MCP_SERVER_NAME}__run_with_secrets` && this.serverTools.some((t) => t.name === "run_with_secrets")) return this.secretsPermission(req, signal, declined);
         const tool = this.findTool(req.toolName) ?? backendTool(req.toolName, req.title, req.readOnly);
         // One of Cavvy's agents Claude Code runs: its own permissionMode, as when Cavvy runs it.
         const own = req.agentType ? this.nativeDefs.get(req.agentType) : undefined;
@@ -3635,7 +3697,7 @@ export class Agent {
         }
         // In Bypass nothing is asked about, whatever the backend wanted confirmed: past the deny rules (and, for a read-only
         // agent, the read-only check above), it runs.
-        // Not what Claude Code asks about from its own bypass mode: that's a hook of the user's own saying ask.
+        // Not what Claude Code asks about there because a hook or a rule of the user's says to.
         if (mode === "bypassPermissions" && decision.behavior === "allow" && !req.ownBypassAsk) ruled = true;
         const command = tool.name === "Bash" ? String(input.command ?? "") : "";
         // Allowed as read-only by the checker: no ask rule, nothing with credentials, not left to a sandbox.
@@ -4477,6 +4539,7 @@ const REPORT_ACTIONS_CHARS = 2_000;
  * The note after a backend's turn in the history, "[Codex used: Bash(…),
  * Edit(…)]": every action, each on one line and clipped, up to a length.
  * It's how other models, /export and a reopened session know what it did.
+ * Another session's agent reads it as counts (peers.ts notedTools).
  */
 export function backendActionsNote(name: string, actions: string[], maxChars = ACTIONS_CHARS): string {
     const shown: string[] = [];

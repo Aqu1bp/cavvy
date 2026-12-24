@@ -270,11 +270,17 @@ describe("per-turn snapshots", () => {
             expect([file.added, file.removed]).toEqual([1, 1]);
         }
         for (const name of names) write(cwd, name, Buffer.alloc(MAX_SNAPSHOT_BYTES + 1));
-        await reopened.begin(3, "unchanged omissions");
+        await reopened.begin(3, "changed omissions");
+        for (const name of names) write(cwd, name, Buffer.alloc(MAX_SNAPSHOT_BYTES + 2));
+        await reopened.end();
+        await reopened.begin(4, "unchanged omissions");
         await reopened.end();
         const omitted = new TurnSnapshots(dir, cwd);
-        const result = await omitted.changes({ scope: "last-turn" });
-        expect(result).toMatchObject({ incomplete: true, files: [] });
+        // Left out, and as they were when the turn began: nothing to say of them.
+        expect(await omitted.changes({ scope: "last-turn" })).toMatchObject({ incomplete: false, files: [], notes: [] });
+        const result = await omitted.changes({ scope: "turn", turnId: 3 });
+        expect(result).toMatchObject({ incomplete: true });
+        expect(result.files.map((f) => f.path).sort()).toEqual([...names].sort());
         for (const name of names) {
             expect(Object.hasOwn(omitted.list().at(-1)!.start.skipped, name)).toBe(true);
             expect(result.notes?.some((note) => note.includes(`Not captured: ${name}:`))).toBe(true);
@@ -899,7 +905,8 @@ describe("per-turn snapshots", () => {
         expect(result.files.some((f) => f.path === "private.txt")).toBe(false);
         expect(result.files.some((f) => f.path === "large.bin")).toBe(false);
         expect(snapshots.changedPaths()).toEqual([join(cwd, "small.txt")]);
-        expect(JSON.stringify(result)).toMatch(/large|10 MB|10 MiB/i);
+        // The turn never touched it: the card doesn't warn of it.
+        expect(result).toMatchObject({ incomplete: false, notes: [] });
         const tree = turn.start.tree!;
         const contents = git(cwd, ["ls-tree", "-r", "--name-only", tree], { GIT_OBJECT_DIRECTORY: objectsDir(dir) }).toString();
         expect(contents).not.toContain("private.txt");

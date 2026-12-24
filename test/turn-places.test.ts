@@ -121,7 +121,8 @@ test("a worktree inside the folder that was committed with it (git add -A) is st
     write(cwd, "vendor/inner.txt", "changed\n");
     await snapshots.begin(3, "next");
     await snapshots.end();
-    expect((await snapshots.changes({ scope: "turn", turnId: 3 })).notes).toEqual(["Not captured: vendor: Submodule or nested repository contents are not captured."]);
+    // What's done in it doesn't show from outside: said, but not as something the turn's answer lacks.
+    expect(await snapshots.changes({ scope: "turn", turnId: 3 })).toMatchObject({ incomplete: false, notes: ["Not captured: vendor: Submodule or nested repository contents are not captured."] });
 });
 
 test("a turn starts in a worktree from what the session's earlier turns left there: committing it later changes nothing", async () => {

@@ -8,7 +8,7 @@ import { applyStateFrom, forgetSyncedState, syncedStateFor } from "../servers/sy
 import type { ApplyStateResult } from "../servers/sync-state";
 import { installState, startInstall } from "../servers/sync-install";
 import { FAR_GRACE_MS, searchServers, suggestionsOnServers, withServers, trashOnServers } from "./far-search";
-import { answerPeers, homeFarPeers, peersDenied, PEERS_WAIT_MS, serverFarPeers } from "./far-peers";
+import { answerPeers, choiceOf, homeFarPeers, peersDenied, PEERS_WAIT_MS, serverFarPeers } from "./far-peers";
 import { noteScheduleIndex, readScheduleIndex } from "../agent/schedule-host";
 import type { ServerSetup } from "../tools/server-tools";
 import { findRecipe, signInRecipes } from "../agent/sign-in-recipes";
@@ -73,7 +73,7 @@ import { detectKeyProvider, validateKey } from "../auth/detect";
 import { FileIndex } from "../ui/mentions";
 import { gitRoot, gitBranch, withoutCommits } from "../util/git";
 import { createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
-import { defaultPlanPath, implementPrompt, planTitle, slugify, writePlanFile } from "./plans";
+import { defaultPlanPath, implementPrompt, planName, slugify, writePlanFile } from "./plans";
 import { billingOf, parseRunRequest, sessionWorktreeName, startRun, type RunHost, type RunRecord } from "./runs";
 import { gitChanges, readRegular, replyLines } from "./git-changes";
 import { agentsByWorktree } from "./worktree-agents";
@@ -953,6 +953,15 @@ export class Engine {
         if (ev.type === "sessions.remove") this.summarySent.delete(ev.id);
         const out = this.numbered(ev);
         for (const c of this.clients) c.send(out);
+    }
+
+    /** Config warnings no window was there to show (the server reads its settings before one connects): for the first to say hello. */
+    private unshown: string[] = [];
+
+    /** A config file that's being ignored. */
+    configWarning(message: string) {
+        if (this.clients.size) this.broadcast({ type: "toast", level: "error", message });
+        else this.unshown.push(message);
     }
 
     /**
@@ -2786,7 +2795,7 @@ export class Engine {
 
     private planInfo(rt: Runtime, toolId?: string): PlanInfo {
         const plan = this.planOf(rt, toolId);
-        const title = planTitle(plan.text);
+        const title = planName(plan.text);
         const cwd = rt.ws.cwd;
         let git: PlanInfo["git"];
         let notGit: string | undefined;
@@ -5120,6 +5129,7 @@ export class Engine {
                 return { main, ...(script ? { script } : {}), trusted: setupTrusted(main, main) };
             }
             case "hello": {
+                for (const message of this.unshown.splice(0)) client.send({ type: "toast", level: "error", message });
                 const startCwd = this.o.startCwd && this.o.startCwd !== homedir() ? this.o.startCwd : undefined;
                 let user = "";
                 try {
@@ -5637,7 +5647,7 @@ export class Engine {
             case "session.savePlan": {
                 const rt = this.runtime(text(p.id, "id", 200));
                 const plan = this.planOf(rt, optText(p.toolId, "toolId", 200));
-                const input = optText(p.path, "path", 4096) ?? defaultPlanPath({ home: cavvyHome(), cwd: rt.ws.cwd, title: planTitle(plan.text) });
+                const input = optText(p.path, "path", 4096) ?? defaultPlanPath({ home: cavvyHome(), cwd: rt.ws.cwd, title: planName(plan.text) });
                 return { path: writePlanFile({ cwd: rt.ws.cwd, home: cavvyHome(), input, text: plan.text, replace: p.replace === true }) };
             }
             case "session.delete":
@@ -5978,7 +5988,7 @@ export class Engine {
                 const ops = peerOps(this.peerHost(), true);
                 try {
                     if (method === "peers.list") return ops.list({ query: optStr(p.query), limit: num(p.limit, 20) });
-                    if (method === "peers.read") return ops.read(str(p.id, "id"), typeof p.turns === "number" ? p.turns : undefined) ?? null;
+                    if (method === "peers.read") return ops.read(str(p.id, "id"), choiceOf(p)) ?? null;
                     const f = (p.from && typeof p.from === "object" ? p.from : {}) as Record<string, unknown>;
                     const mode = PERMISSION_MODES.find((m) => m === f.mode) ?? "bypassPermissions";
                     // Named as this server names another machine's session (`mac/<id>`, `box/<id>`): shown in the message.
