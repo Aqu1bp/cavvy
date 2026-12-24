@@ -39,6 +39,79 @@ assert.equal(reopened.text(), "");
 assert.deepEqual(reopened.attachments(), []);
 reopened.dispose();
 
+// Typed on after Enter, before the chat is there: that goes to its box, and Home is left empty.
+const early = mount("home");
+early.setText("send this");
+early.setAttachments([image]);
+const sentEarly = early.capture();
+early.setText("send this and more");
+early.setAttachments([image, textFile]);
+early.moveTyped(sentEarly, "made");
+early.dispose();
+early.clearSent(sentEarly);
+const homeAfter = mount("home"), made = mount("made");
+assert.deepEqual([homeAfter.text(), homeAfter.attachments(), made.text(), made.attachments()], ["", [], " and more", [textFile]]);
+homeAfter.dispose();
+made.dispose();
+
+// Only something attached, or typed after sending only an image.
+const more = mount("home");
+more.setText("look");
+more.setAttachments([image]);
+const sentLook = more.capture();
+more.setAttachments([image, textFile]);
+more.moveTyped(sentLook, "made2");
+more.setAttachments([image]);
+const sentImage = more.capture();
+more.setText("next");
+more.moveTyped(sentImage, "made3");
+assert.deepEqual([more.text(), more.attachments()], ["", []]);
+// Changed some other way, it stays whole.
+more.setText("first");
+const sentFirst = more.capture();
+more.setText("another");
+more.moveTyped(sentFirst, "made4");
+assert.equal(more.text(), "another");
+// The same written again too.
+const sentAnother = more.capture();
+more.setText("");
+more.setText("another");
+more.moveTyped(sentAnother, "made4");
+assert.equal(more.text(), "another");
+more.setText("");
+more.dispose();
+const got = ["made2", "made3", "made4"].map((k) => { const m = mount(k); const r = [m.text(), m.attachments()]; m.dispose(); return r; });
+assert.deepEqual(got, [["", [textFile]], ["next", []], ["", []]]);
+
+// A message sent while a reply runs stays in the box until it's taken: what was typed on is the next one.
+const steer = mount("steer");
+steer.setText("two");
+const sentTwo = steer.capture();
+steer.setText("twothree");
+steer.moveTyped(sentTwo, "steer");
+steer.clearSent(sentTwo);
+assert.equal(steer.text(), "three");
+// Cleared first, and another written that begins the same: whole.
+steer.setText("go");
+const sentGoOn = steer.capture();
+steer.setText("");
+steer.setText("good morning");
+steer.moveTyped(sentGoOn, "steer");
+assert.equal(steer.text(), "good morning");
+steer.setText("");
+steer.dispose();
+
+// In an idle chat the box is cleared as it's sent: a new message starting with the same letters keeps them.
+const chat = mount("chat");
+chat.setText("go");
+const sentGo = chat.capture();
+chat.clearSent(sentGo);
+chat.setText("good morning");
+chat.clearSent(sentGo);
+assert.equal(chat.text(), "good morning");
+chat.setText("");
+chat.dispose();
+
 // An unsuccessful send preserves the text and attachments saved at unmount.
 const failed = mount("failed");
 failed.setText("retry this");

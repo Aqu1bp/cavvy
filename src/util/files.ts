@@ -87,6 +87,20 @@ export function displayPath(p: string, cwd: string): string {
     return p;
 }
 
+/** ~/code/x rather than /Users/me/code/x, also when HOME is reached through a symlink (macOS's /var is /private/var). */
+export function tildePath(path: string): string {
+    const home = homedir();
+    if (!home || home === "/") return path;
+    let real = home;
+    try {
+        real = realpathSync(home);
+    } catch {
+        // A HOME that doesn't exist is compared as it's written.
+    }
+    for (const h of new Set([home, real])) if (isInside(path, h) && path !== h) return `~${sep}${relative(h, path)}`;
+    return path;
+}
+
 const IMAGE_TYPES: Record<string, string> = {
     png: "image/png",
     jpg: "image/jpeg",
