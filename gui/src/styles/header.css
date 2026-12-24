@@ -123,8 +123,11 @@
 }
 
 .main-project {
-    flex: 0 10000 auto;
-    min-width: 0;
+    /* Never cut to a letter or two: a short name stays whole, a long one gives way down to this width. (An automatic
+       least width is the smaller of the name's and `width`; `clip`, as `hidden` has none.) */
+    flex: 0 10000 max-content;
+    width: calc(72 * var(--sp));
+    min-width: auto;
     max-width: calc(220 * var(--sp));
     padding: calc(3 * var(--sp)) calc(5 * var(--sp));
     margin-left: calc(-5 * var(--sp));
@@ -132,7 +135,7 @@
     color: var(--text-3);
     font-size: 0.929rem;
     white-space: nowrap;
-    overflow: hidden;
+    overflow: clip;
     text-overflow: ellipsis;
 }
 
@@ -153,6 +156,7 @@ button.main-project:hover {
     align-items: center;
     gap: calc(6 * var(--sp));
     flex: 0 1 auto;
+    width: auto;
     min-width: 0;
 }
 
