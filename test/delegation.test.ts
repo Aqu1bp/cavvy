@@ -1011,11 +1011,11 @@ describe("Claude Code as the main agent", () => {
         const first = run("start");
         await until(() => drained.length === 1);
         const before = tasks.mark();
-        sinks[0]!.steered!(drained, true);
+        sinks[0]!.steered!(drained);
         expect(tasks.mark()).toBe(before);
         // The same words from the user are theirs, whatever a wake said.
         const same = { id: 999, text: drained[0]!.text, images: [], documents: [] };
-        sinks[0]!.steered!([same], true);
+        sinks[0]!.steered!([same]);
         expect(tasks.mark()).toBe(-1);
         sinks[0]!.steersRead!([same]);
         expect(tasks.mark()).toBe(before + 1);

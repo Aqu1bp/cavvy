@@ -2788,15 +2788,14 @@ export class Agent {
             // Saved past the sync cursor (see runBackend), so the next turn is sent them, after a restart too.
             diagnose: (paths) => this.diagnoseBackendEdits(paths, signal),
             // The user's end the calls that wait on a task, so the CLI goes on to its next request, which has them. Not before
-            // the CLI has them: Claude Code, given the call's result 15 ms ahead of the message, answered without it. Until it
-            // reads them, where it says when, a call it had already asked for doesn't wait either; elsewhere only those under way end.
-            steered: (messages, waiting) => {
+            // the CLI has them: Claude Code, given the call's result 15 ms ahead of the message, answered without it. Nor does a
+            // call wait that comes before its model has read them (asked for in the response being written as they came).
+            steered: (messages) => {
                 const mine = messages.filter((m) => m.id === undefined || !wokeBy.has(m.id));
                 // Not once its turn is over: a late answer isn't about what waits by then.
                 if (this.o.isSubagent || !mine.length || over()) return;
                 this.tasks().endWaits();
-                if (waiting) for (const m of mine) unread.add(m);
-                if (!unread.size) this.delegations?.messagesRead();
+                for (const m of mine) unread.add(m);
             },
             steersRead: (messages) => {
                 for (const m of messages) unread.delete(m);

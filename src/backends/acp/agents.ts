@@ -63,6 +63,8 @@ export interface AcpAgent {
      * folds that into the running one at its next step, answering both together; Grok would queue it to run after.
      */
     interject?: Interject;
+    /** A notification of its that says a response of its model's is whole; that response's calls come after it. */
+    responded?(method: string, params: any): boolean;
     /**
      * A second session/prompt ends the running one, and the work goes on under the new one (Antigravity 1.5.17:
      * agy-1.5.17-acp-steer.jsonl): the turn's own prompt is the last one sent, so it can be steered again.
@@ -674,6 +676,7 @@ const GROK: AcpAgent = {
         graceMs: 500,
         record: GROK_RECORD,
     },
+    responded: (method, p) => method === "_x.ai/session_notification" && p?.update?.sessionUpdate === "response_completed",
 };
 
 /** How long `agy models` may take. */
@@ -805,6 +808,8 @@ const ANTIGRAVITY: AcpAgent = {
     effortInModel: true,
     listsCommands: true,
     pdfAsLink: true,
+    // As each response ends, before its calls (agy-1.5.17-acp-steer.jsonl).
+    responded: (method, p) => method === "session/update" && p?.update?.sessionUpdate === "usage_update",
     steerReplaces: true,
     // Its read_file shows a PDF to its Gemini models only: another refuses it ("not supported by the current model").
     readsPdf: (id) => id.startsWith("gemini-"),

@@ -1650,7 +1650,7 @@ class ClaudeTurn {
                 break;
             case "command_lifecycle": {
                 const parts = this.untaken.get(String(m.command_uuid));
-                if (m.state === "queued" && parts) this.sink.steered?.(parts, true);
+                if (m.state === "queued" && parts) this.sink.steered?.(parts);
                 if (m.state === "started" || m.state === "cancelled") {
                     this.untaken.delete(String(m.command_uuid));
                     if (parts) this.sink.steersRead?.(parts);

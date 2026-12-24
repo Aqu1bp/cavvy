@@ -1585,6 +1585,20 @@ describe("#438: a steer Codex accepted but hadn't taken when Esc came", () => {
             expect(inRollout(TOKEN)).toBe(1);
         }, 30_000);
 
+        test(`${how}: a call that comes between Codex's answer and its taking the steer doesn't wait; one after it does`, async () => {
+            const { a, stop, running } = await steered(live, "papaya", { FAKE_STEER_TAKE_MS: "600" });
+            const tasks = (a.agent as any).tasks();
+            try {
+                await until(() => tasks.mark() === -1, "its answer");
+                expect(logLines().some((l) => l.steerTaken)).toBe(false);
+                await until(() => logLines().some((l) => l.steerTaken), "Codex to take it");
+                await until(() => tasks.mark() > 0, "the message read");
+            } finally {
+                stop.abort();
+                await running;
+            }
+        }, 15_000);
+
         // As live Codex 0.163 did: it took the steer a moment after answering, the command still running.
         test(`${how}: accepted and taken while a command runs, then Esc: Codex's thread has it, so the next prompt doesn't carry it`, async () => {
             const word = `cherimoya-${live ? "live" : "run"}`;

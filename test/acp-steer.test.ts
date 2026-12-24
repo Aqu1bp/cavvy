@@ -155,6 +155,7 @@ describe("recorded: OpenCode 1.19.4", () => {
             },
             undelivered: () => {},
             steered: () => {},
+            steersRead: () => {},
         };
         const conn = new AcpConnection(rec as any, (e) => events.push(e), h, agentCli("opencode")!, acpAgent("opencode"), "/tmp/acp-opencode", () => source);
         await conn.initialize();
@@ -245,6 +246,155 @@ describe("recorded: Grok 1.0.70", () => {
     });
 });
 
+/** An agent whose frames the test plays, each request but a prompt answered as it comes. */
+class Hand {
+    readonly pid = 0;
+    readonly sent: any[] = [];
+    private queue: any[] = [];
+    private wake?: () => void;
+    async send(m: any): Promise<boolean> {
+        this.sent.push(m);
+        if (m.id === undefined || m.method === undefined || m.method === "session/prompt") return true;
+        this.play({ jsonrpc: "2.0", id: m.id, result: m.method === "initialize" ? { protocolVersion: 1, agentCapabilities: {} } : m.method === "session/new" ? { sessionId: "s1" } : {} });
+        return true;
+    }
+    play(m: any) {
+        this.queue.push(m);
+        this.wake?.();
+    }
+    update(update: any, method = "session/update") {
+        this.play({ jsonrpc: "2.0", method, params: { sessionId: "s1", update } });
+    }
+    async *messages(): AsyncGenerator<any> {
+        for (;;) {
+            while (this.queue.length) yield this.queue.shift();
+            await new Promise<void>((r) => (this.wake = r));
+        }
+    }
+}
+
+describe("when its model has read a message: with the first response begun after the one it came in", () => {
+    const clis = ["opencode", "grok", "antigravity"] as const;
+    /** A turn running, to steer with `send`; `says`, `call` and `ended` play what the agent sends, as recorded. */
+    async function turn(cli: (typeof clis)[number]) {
+        const rec = new Hand();
+        const waiting: SteerMessage[] = [];
+        const steered: string[] = [];
+        const read: string[] = [];
+        const source: SteerSource = {
+            drain: async () => waiting.splice(0),
+            undelivered: () => {},
+            steered: (m) => steered.push(...m.map((x) => x.text)),
+            steersRead: (m) => read.push(...m.map((x) => x.text)),
+        };
+        const conn = new AcpConnection(rec as any, () => {}, host().h, agentCli(cli)!, acpAgent(cli), `/tmp/acp-${cli}`, () => source);
+        await conn.initialize();
+        await conn.open({ settings: { mode: "default" } });
+        await conn.prompt({ text: "Go", images: [] });
+        let answers = 0;
+        return {
+            read,
+            send: async (text: string) => {
+                const n = steered.length;
+                waiting.push({ text, images: [], documents: [] });
+                conn.steerQueued();
+                await until(() => steered.length > n);
+            },
+            /** Words of a response, whose id only OpenCode gives. */
+            says: async (o: { more?: boolean } = {}) => {
+                if (!o.more) answers++;
+                rec.update({ sessionUpdate: "agent_message_chunk", ...(cli === "opencode" ? { messageId: `m${answers}` } : {}), content: { type: "text", text: "words " } });
+                await Bun.sleep(5);
+            },
+            thinks: async () => {
+                rec.update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "hm" } });
+                await Bun.sleep(5);
+            },
+            /** The response is whole, as Grok and Antigravity say before its calls. */
+            whole: async () => {
+                if (cli === "grok") rec.update({ sessionUpdate: "response_completed" }, "_x.ai/session_notification");
+                if (cli === "antigravity") rec.update({ sessionUpdate: "usage_update", used: 100, size: 1000 });
+                await Bun.sleep(5);
+            },
+            call: async (id: string, status: "in_progress" | "completed") => {
+                rec.update({ sessionUpdate: status === "completed" ? "tool_call_update" : "tool_call", toolCallId: id, title: "wait", kind: "other", status, rawInput: {} });
+                await Bun.sleep(5);
+            },
+        };
+    }
+
+    test.each(clis)("%s: one that comes while it writes is unread as that response's calls run, each in turn", async (cli) => {
+        const t = await turn(cli);
+        await t.says();
+        await t.send("banana");
+        await t.says({ more: true });
+        await t.whole();
+        for (const id of ["a", "b"]) {
+            await t.call(id, "in_progress");
+            expect(t.read).toEqual([]);
+            await t.call(id, "completed");
+            expect(t.read).toEqual([]);
+        }
+        await t.says();
+        expect(t.read).toEqual(["banana"]);
+        // Once.
+        await t.whole();
+        await t.says();
+        expect(t.read).toEqual(["banana"]);
+    });
+
+    test.each(clis)("%s: one that comes while it thinks isn't read by the answer to those thoughts", async (cli) => {
+        const t = await turn(cli);
+        await t.thinks();
+        await t.send("banana");
+        await t.thinks();
+        await t.says();
+        await t.whole();
+        await t.call("a", "in_progress");
+        await t.call("a", "completed");
+        expect(t.read).toEqual([]);
+        await t.thinks();
+        expect(t.read).toEqual(["banana"]);
+    });
+
+    test.each(clis)("%s: one that comes as it answers with no call after: it goes on with a response that has it", async (cli) => {
+        const t = await turn(cli);
+        await t.says();
+        await t.send("banana");
+        await t.whole();
+        expect(t.read).toEqual([]);
+        await t.says();
+        expect(t.read).toEqual(["banana"]);
+    });
+
+    test.each(clis)("%s: one that comes as a call runs is read though the responses after it only call", async (cli) => {
+        const t = await turn(cli);
+        await t.whole();
+        await t.call("a", "in_progress");
+        await t.send("banana");
+        await t.call("a", "completed");
+        expect(t.read).toEqual([]);
+        await t.whole();
+        await t.call("b", "in_progress");
+        // OpenCode doesn't say whose call this is: it may be the last response's, so the next one tells.
+        expect(t.read).toEqual(cli === "opencode" ? [] : ["banana"]);
+        await t.call("b", "completed");
+        await t.whole();
+        await t.call("c", "in_progress");
+        expect(t.read).toEqual(["banana"]);
+    });
+
+    test("opencode: calls that run at once are one response's", async () => {
+        const t = await turn("opencode");
+        await t.says();
+        await t.send("banana");
+        await t.call("a", "in_progress");
+        await t.call("a", "completed");
+        for (const id of ["b", "c", "d"]) await t.call(id, "in_progress");
+        expect(t.read).toEqual([]);
+    });
+});
+
 /** A turn sink with a queue of messages to steer with, as the Agent's: taken (and recorded) when drained. */
 function queueSink(events: AgentEvent[], o: { holdMs?: number; liveAfterHold?: boolean } = {}) {
     const queue: SteerMessage[] = [];
@@ -252,6 +402,7 @@ function queueSink(events: AgentEvent[], o: { holdMs?: number; liveAfterHold?: b
     const taken: string[] = [];
     const undelivered: SteerMessage[] = [];
     const steered: string[] = [];
+    const read: string[] = [];
     const sink: TurnSink = {
         emit: (e) => events.push(e),
         onQueued: (l) => {
@@ -276,12 +427,13 @@ function queueSink(events: AgentEvent[], o: { holdMs?: number; liveAfterHold?: b
         },
         undelivered: (m) => undelivered.push(...m),
         steered: (m) => steered.push(...m.map((x) => x.text)),
+        steersRead: (m) => read.push(...m.map((x) => x.text)),
     };
     const send = (m: Partial<SteerMessage> & { text: string }) => {
         queue.push({ images: [], documents: [], ...m });
         for (const l of [...listeners]) l();
     };
-    return { sink, queue, taken, undelivered, steered, send, listening: () => listeners.size > 0 };
+    return { sink, queue, taken, undelivered, steered, read, send, listening: () => listeners.size > 0 };
 }
 
 for (const cli of ["opencode", "grok"] as const) {
@@ -341,6 +493,7 @@ for (const cli of ["opencode", "grok"] as const) {
             expect(r.text).toContain("(also: banana)");
             expect(steersSent()).toEqual(["banana"]);
             expect(a.steered).toEqual(["banana"]);
+            expect(a.read).toEqual(["banana"]);
             expect(sentPrompts()).toHaveLength(cli === "grok" ? 1 : 2);
             if (cli === "opencode") expect(logLines().filter((l) => l.folded !== undefined)).toHaveLength(1);
             expect(a.usage).toHaveLength(1);

@@ -141,6 +141,14 @@ interface Turn {
      * back (handBack).
      */
     untaken: { text: string; pending?: boolean; unconfirmed?: boolean; after?: boolean; taken?: boolean; back?: boolean; message?: SteerMessage }[];
+    /**
+     * Messages it has that its model may not have read (SteerSource.steersRead): the first response it begins after the
+     * one they came in has them. `over`: that one is written, though calls of it may still come. `called`: one has
+     * begun since, with none running (callBegins).
+     */
+    unread: { message: SteerMessage; from: SteerSource; over?: boolean; called?: boolean }[];
+    /** The answer it's writing in this response, by its id ("": it gives none). */
+    answering?: string;
     /** Where its record ended as the turn began, and its prompt's id (its answer's): what it took is read from there. */
     since?: number;
     promptId?: string;
@@ -187,6 +195,7 @@ export interface SteerSource {
     undelivered(messages: SteerMessage[]): void;
     /** The agent has them (TurnSink.steered). */
     steered(messages: SteerMessage[]): void;
+    steersRead(messages: SteerMessage[]): void;
 }
 
 /** How a plan's row ends, by the user's answer to it. */
@@ -426,7 +435,7 @@ export class AcpConnection implements CliConnection {
     async prompt(input: TurnInput): Promise<{ ref: string }> {
         if (!this.sessionId) throw new PromptRefused(`${this.def.name} has no session open`);
         if (this.turn && !this.turn.ended) throw new PromptRefused(`${this.def.name} is still finishing its last turn. Try again in a moment.`);
-        const turn: Turn = { ref: randomUUID(), tools: new Map(), asked: new Set(), gated: new Map(), waiting: new Set(), text: "", open: 0, answers: [], group: 0, interjected: [], untaken: [], acking: 0, replies: 0, sent: 0, own: new Set() };
+        const turn: Turn = { ref: randomUUID(), tools: new Map(), asked: new Set(), gated: new Map(), waiting: new Set(), text: "", open: 0, answers: [], group: 0, interjected: [], untaken: [], unread: [], acking: 0, replies: 0, sent: 0, own: new Set() };
         this.turn = turn;
         try {
             turn.since = this.agent.interject?.record?.size(this.sessionId);
@@ -592,7 +601,10 @@ export class AcpConnection implements CliConnection {
                         });
                         if (m.settle) await m.settle(ok);
                         else if (!ok) unsent.push(m);
-                        if (ok && !turn.untaken.some((x) => x.message === m && x.unconfirmed)) source.steered([m]);
+                        if (ok && !turn.untaken.some((x) => x.message === m && x.unconfirmed)) {
+                            turn.unread.push({ message: m, from: source });
+                            source.steered([m]);
+                        }
                     }
                 } while (turn.again && this.steerable(turn));
             } catch (e) {
@@ -808,6 +820,38 @@ export class AcpConnection implements CliConnection {
         this.events({ t: "turn_event", ...(this.turn ? { ref: this.turn.ref } : {}), event });
     }
 
+    /** The response its model was writing is whole (what it says next is another's), but maybe for its calls. */
+    private responseOver(turn: Turn) {
+        turn.answering = undefined;
+        for (const x of turn.unread) x.over = true;
+    }
+
+    /** Its model writes a response begun after the one a message came in: it has read that message. */
+    private responseBegun(turn: Turn, read: (x: Turn["unread"][number]) => unknown = (x) => x.over) {
+        const has = turn.unread.filter(read);
+        if (!has.length) return;
+        turn.unread = turn.unread.filter((x) => !has.includes(x));
+        for (const x of has) x.from.steersRead([x.message]);
+    }
+
+    /** It writes an answer (its id, "" without one), or thinks. After an answer, a thought or another answer is a new response's. */
+    private speaks(turn: Turn, answer: string | undefined) {
+        if (turn.answering !== undefined && answer !== turn.answering) this.responseOver(turn);
+        turn.answering = answer;
+        this.responseBegun(turn);
+    }
+
+    /**
+     * A call begins. An agent that doesn't say when a response is whole (AcpAgent.responded) may call without a word
+     * first: the second such call with none running is a new response's, the first may be the last one's.
+     */
+    private callBegins(turn: Turn) {
+        if (this.agent.responded || !turn.unread.length) return;
+        if ([...turn.tools.values()].some((t) => t.status !== "completed" && t.status !== "failed")) return;
+        this.responseBegun(turn, (x) => x.called);
+        for (const x of turn.unread) if (x.over) x.called = true;
+    }
+
     private onNotification(method: string, p: any) {
         // A subagent starting, said in whichever session started it (a subagent's own, for one it starts).
         const sub = this.replaying ? undefined : this.agent.gate?.subagent?.(method, p);
@@ -815,6 +859,11 @@ export class AcpConnection implements CliConnection {
         // Its own commands and skills: said just after session/new's answer, maybe before its id is noted here.
         if (method === "session/update" && p?.update?.sessionUpdate === "available_commands_update" && (this.sessionId === undefined || p.sessionId === this.sessionId)) return this.noteCommands(p.update.availableCommands);
         if (this.replaying || !p || p.sessionId !== this.sessionId) return;
+        if (this.turn && this.agent.responded?.(method, p)) {
+            // Over already: this one was begun after it.
+            this.responseBegun(this.turn);
+            this.responseOver(this.turn);
+        }
         if (method !== "session/update") {
             if (this.turn && !this.turn.ended && this.agent.interject) this.ownPrompt(this.turn, method, p);
             // Its own (Grok's _x.ai/...): mostly for its own UI, so quietly dropped, but for what it says the user should hear.
@@ -852,6 +901,7 @@ export class AcpConnection implements CliConnection {
         if (typeof promptId === "string") turn.promptId ??= promptId;
         // It speaks in a step begun after one of its tools ended: that step took what was queued before (Interject).
         if (u.sessionUpdate === "agent_message_chunk" || u.sessionUpdate === "agent_thought_chunk") for (const x of turn.untaken) x.taken ||= x.after;
+        if (u.sessionUpdate === "agent_message_chunk" || u.sessionUpdate === "agent_thought_chunk") this.speaks(turn, u.sessionUpdate === "agent_message_chunk" ? String(u.messageId ?? "") : undefined);
         switch (u.sessionUpdate) {
             case "agent_message_chunk":
                 if (u.content?.type !== "text" || typeof u.content.text !== "string" || !u.content.text) return;
@@ -879,7 +929,10 @@ export class AcpConnection implements CliConnection {
         const id = typeof u.toolCallId === "string" ? u.toolCallId : "";
         if (!id) return;
         let t = turn.tools.get(id);
-        if (!t) turn.tools.set(id, (t = { id }));
+        if (!t) {
+            this.callBegins(turn);
+            turn.tools.set(id, (t = { id }));
+        }
         const wasAsking = this.asking(turn);
         merge(t, u);
         // A command that failed ran too (it may have done something first), unless it says it never ran. Not an edit
@@ -905,6 +958,7 @@ export class AcpConnection implements CliConnection {
             turn.gated.delete(gateKey(this.sessionId!, id));
             this.endTool(turn, t, t.ends?.isError ?? t.status === "failed", t.ends?.content);
             for (const x of turn.untaken) if (!x.pending) x.after = true;
+            this.responseOver(turn);
         }
         if (wasAsking) this.askingEnded(turn);
     }

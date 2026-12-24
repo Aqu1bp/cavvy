@@ -270,10 +270,13 @@ export interface TurnSink {
     /**
      * The CLI has these drained messages now, so its next request carries them: it said so (Claude Code's
      * command_lifecycle, Codex's and Grok's answer), or they're written to one that doesn't say (OpenCode, Antigravity).
-     * `unread`: it says when its model reads them too (steersRead).
+     * Its model hasn't read them: until steersRead.
      */
-    steered?(messages: SteerMessage[], unread?: boolean): void;
-    /** What it had unread (steered) goes with its model's next request (Claude Code's "started"), or never will ("cancelled"). */
+    steered?(messages: SteerMessage[]): void;
+    /**
+     * Its model has them now, or never will: Claude Code said "started" or "cancelled", Codex gave their item, one over
+     * ACP began a response after the one they came in.
+     */
     steersRead?(messages: SteerMessage[]): void;
     /**
      * Files the backend changed (absolute paths): the language servers' new

@@ -2312,7 +2312,7 @@ export class ClaudeLive {
                 ];
             },
             undelivered: (messages) => rec.sink.undelivered?.(messages),
-            steered: (messages) => rec.sink.steered?.(messages, true),
+            steered: (messages) => rec.sink.steered?.(messages),
             steersRead: (messages) => rec.sink.steersRead?.(messages),
             // What was sent to steer with before this subscribed (below) goes once the turn starts.
             steerWanted: true,
