@@ -320,6 +320,8 @@ function createStack() {
     const heights = new WeakMap<Element, number>();
     let stuck: Element | undefined;
     let frame = 0;
+    /** The scroll as this last saw it: a diff rewrapping at a new width moves it too, for its own rows (DiffView). */
+    let seen = 0;
     const observe = (el: Element) => {
         near?.observe(el);
         far?.observe(el);
@@ -341,6 +343,7 @@ function createStack() {
         stuck = next;
     };
     const onScroll = () => {
+        seen = root?.scrollTop ?? 0;
         if (!frame) frame = requestAnimationFrame(markStuck);
     };
     return {
@@ -361,7 +364,7 @@ function createStack() {
                     if (before !== undefined && before !== after) changes.push({ top: el.offsetTop, before, after });
                 }
                 if (changes.length && root) {
-                    const shift = anchorShift(changes.sort((a, b) => a.top - b.top), root.scrollTop);
+                    const shift = anchorShift(changes.sort((a, b) => a.top - b.top), Math.min(root.scrollTop, seen));
                     if (Math.abs(shift) >= 0.5) root.scrollTop += shift;
                 }
                 onScroll();

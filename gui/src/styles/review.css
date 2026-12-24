@@ -365,6 +365,7 @@
 
 .rv .diff-scroll {
     max-height: none;
+    container: diff / inline-size;
 }
 
 .rv-toolong,
@@ -426,10 +427,6 @@
     min-height: calc(20 * var(--sp));
 }
 
-.rv .dl.dv-sizer {
-    min-height: 0;
-}
-
 .rv .dl.one {
     grid-template-columns: calc(42 * var(--sp)) minmax(0, 1fr);
 }
@@ -444,7 +441,6 @@
 }
 
 .rv .dl .ln + .ln {
-    left: calc(42 * var(--sp));
     border-right: 0;
 }
 
@@ -506,7 +502,6 @@
     background: var(--accent-soft);
     color: var(--accent-text);
     font-size: calc(11.5 * var(--sp));
-    white-space: nowrap;
 }
 
 .rv .dl.sep .ln {
@@ -514,8 +509,6 @@
 }
 
 .rv .dl.sep .txt {
-    position: sticky;
-    left: calc(14 * var(--sp));
     padding: 0;
     background: none;
     color: color-mix(in srgb, var(--accent-text) 80%, transparent);
@@ -539,7 +532,19 @@
     background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
-/* Side by side: the same cells, both halves wrapped. */
+/* A narrow panel has room for one column of numbers: the old one on a removed line, the new one on the others. */
+@container diff (max-width: 640px) {
+    .rv .dl:not(.one, .sep) {
+        grid-template-columns: calc(42 * var(--sp)) minmax(0, 1fr);
+    }
+
+    .rv .dl.del .ln + .ln,
+    .rv .dl:not(.one, .del) .ln:first-child {
+        display: none;
+    }
+}
+
+/* Side by side: the same cells. */
 .rv .sl {
     grid-template-columns: calc(42 * var(--sp)) minmax(0, 1fr) calc(42 * var(--sp)) minmax(0, 1fr);
     min-height: calc(20 * var(--sp));
@@ -607,18 +612,13 @@
     box-shadow: inset 0 0 0 2px var(--focus);
 }
 
-.commentable .dl:not(.sep) .ln:first-child,
+.commentable .dl:not(.sep) .ln,
 .commentable .sl .ln:not(.none) {
-    position: sticky;
     cursor: pointer;
     transition: color 0.1s;
 }
 
-.commentable .sl .ln:not(.none) {
-    position: relative;
-}
-
-.commentable .dl:not(.sep) .ln:first-child:hover,
+.commentable .dl:not(.sep) .ln:hover,
 .commentable .sl .ln:not(.none):hover {
     color: var(--text);
     text-decoration: underline;
@@ -652,29 +652,16 @@
 
 /* ---------- comments ---------- */
 
-/* Under the line, at the width in view rather than the longest line's (cqi: the scroller's own width). */
-.diff-scroll.has-comments {
-    container-type: inline-size;
-}
-
 .rv-after {
-    position: sticky;
-    left: 0;
     display: flex;
     flex-direction: column;
     gap: calc(6 * var(--sp));
-    box-sizing: border-box;
-    width: 100cqi;
     padding: calc(6 * var(--sp)) calc(12 * var(--sp)) calc(8 * var(--sp));
     border-top: 1px solid var(--line);
     border-bottom: 1px solid var(--line);
     background: var(--code-head);
     font-family: var(--font-ui);
     white-space: normal;
-}
-
-.diff-rows.split .rv-after {
-    width: auto;
 }
 
 .rv-orphans {
