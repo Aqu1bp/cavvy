@@ -71,8 +71,8 @@ export interface BackendPermission {
      */
     elsewhere?: string;
     /**
-     * The CLI asked while running in its own bypass mode (Claude Code): it asks nothing there but what a hook of the
-     * user's says to ask about, so this one is the user's to answer, in Bypass too.
+     * The CLI asked while running in its own bypass mode (Claude Code) because the user said to: a hook or a rule of
+     * theirs (usersOwnAsk, claude-code.ts). So this one is theirs to answer, in Bypass too.
      */
     ownBypassAsk?: boolean;
     /** The backend asked only because PreToolUse hooks needed to see it: approve what the mode allows. */
@@ -398,6 +398,11 @@ export interface OrchestratorServer {
     checksItself?: string[];
     /** The tools that only read (their readOnlyHint): checked as read-only (BackendPermission.readOnly). */
     readOnly?: string[];
+    /**
+     * The tools the CLI's own mode decides on, as it does its own commands, where the others are approved ahead: it
+     * asks (SessionHost.permission), has its reviewer judge the call, or lets it through. A call that comes was let through.
+     */
+    cliDecides?: string[];
     /** For the backend's system prompt, where its MCP server instructions don't reach the model. */
     instructions: string;
     /** How long a call may take, in seconds (a delegate call can wait an hour). */

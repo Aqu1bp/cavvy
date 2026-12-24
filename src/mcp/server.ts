@@ -26,8 +26,8 @@ export interface ServerTool {
     annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
     /** Listed as the tool's _meta (`{ ui: { visibility: ["app"] } }` keeps it from the model). */
     meta?: Record<string, unknown>;
-    /** The signal ends when the client goes away or cancels the call. `meta` is the request's _meta. */
-    call(args: Record<string, unknown>, ctx: { signal: AbortSignal; meta: Record<string, unknown> }): Promise<ServerToolResult>;
+    /** The signal ends when the client goes away or cancels the call. `meta` is the request's _meta; `cli`, whose call it is, where the URL it was given says so (?cli=). */
+    call(args: Record<string, unknown>, ctx: { signal: AbortSignal; meta: Record<string, unknown>; cli?: string }): Promise<ServerToolResult>;
 }
 
 export interface Registration {
@@ -166,7 +166,7 @@ function callTool(req: Request, srv: Server<undefined>, entry: Entry, id: unknow
     entry.calls.set(key, ac);
     req.signal.addEventListener("abort", () => ac.abort(), { once: true });
     const result = tool
-        .call(args, { signal: ac.signal, meta })
+        .call(args, { signal: ac.signal, meta, cli: new URL(req.url).searchParams.get("cli") ?? undefined })
         .then(
             (r) => ({ content: [{ type: "text", text: r.text }, ...(r.images ?? []).map((i) => ({ type: "image", data: i.data, mimeType: i.mediaType }))], isError: Boolean(r.isError) }),
             (e) => ({ content: [{ type: "text", text: `${name} failed: ${redact((e as Error).message ?? String(e))}` }], isError: true }),
