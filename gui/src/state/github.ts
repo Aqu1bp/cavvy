@@ -152,21 +152,27 @@ function entry<T extends object>(key: string, id: string | undefined, read: () =
 }
 
 const at = (p: Place, what: string) => `${p.key}\n${what}`;
-const rowsIn = (d: GhList | undefined) => (d?.pulls ?? d?.issues)?.length ?? 0;
+/** `pages`: how many of the server's are joined in it, when more than one. */
+type Paged = GhList & { pages?: number };
 /** A page's rows after the ones there are. */
-function withNext(d: GhList, next: GhList): GhList {
+function withNext(d: Paged, next: GhList): Paged {
     const join = <R extends { number: number }>(a: readonly R[] | undefined, b: readonly R[] | undefined) => a && [...a, ...(b ?? []).filter((r) => !a.some((x) => x.number === r.number))];
-    return { ...d, pulls: join(d.pulls, next.pulls), issues: join(d.issues, next.issues), next: next.next } as GhList;
+    return { ...d, pulls: join(d.pulls, next.pulls), issues: join(d.issues, next.issues), next: next.next, pages: (d.pages ?? 1) + 1 } as Paged;
 }
 /** Read again, a list keeps the pages shown so far: the one just looked at can be on the second. */
-async function readList(p: Place, kind: "pr" | "issue", query: string): Promise<GhList> {
-    const had = rowsIn(entries.get(at(p, `list:${kind}:${query}`))?.data);
-    const page = (after?: string) => linkOf(p).call("github.list", { cwd: p.cwd, kind, query, ...(after ? { after } : {}) });
+async function readList(p: Place, kind: "pr" | "issue", query: string): Promise<Paged> {
+    const pages = (entries.get(at(p, `list:${kind}:${query}`))?.data as Paged | undefined)?.pages ?? 1;
+    const page = (after?: string): Promise<Paged> => linkOf(p).call("github.list", { cwd: p.cwd, kind, query, ...(after ? { after } : {}) });
     let d = await page();
-    while (d.next && rowsIn(d) < had) d = withNext(d, await page(d.next));
+    for (let i = 1; i < pages && d.next; i++) {
+        const next = await page(d.next);
+        // The folder is another repository's by now: that one's, from its start.
+        if (next.repo !== d.repo) return page();
+        d = withNext(d, next);
+    }
     return d;
 }
-export const listEntry = (p: Place, kind: "pr" | "issue", query: string) => entry<GhList>(at(p, `list:${kind}:${query}`), "number", () => readList(p, kind, query), query.trim() === OPEN ? () => linkOf(p).call("github.kept", { cwd: p.cwd, kind }).then((r) => r.list) : undefined);
+export const listEntry = (p: Place, kind: "pr" | "issue", query: string) => entry<Paged>(at(p, `list:${kind}:${query}`), "number", () => readList(p, kind, query), query.trim() === OPEN ? () => linkOf(p).call("github.kept", { cwd: p.cwd, kind }).then((r) => r.list) : undefined);
 export const pullEntry = (p: Place, number: number) => entry<GhPull>(at(p, `pull:${number}`), "id", () => linkOf(p).call("github.pull", { cwd: p.cwd, number }));
 export const issueEntry = (p: Place, number: number) => entry<GhIssue>(at(p, `issue:${number}`), "id", () => linkOf(p).call("github.issue", { cwd: p.cwd, number }));
 const readFiles = (p: Place, number: number) => linkOf(p).call("github.files", { cwd: p.cwd, number, count: (pullEntry(p, number).data ?? rowOf(p, "pr", number))?.files });
@@ -221,7 +227,7 @@ export async function moreOf(p: Place, kind: "pr" | "issue", query: string): Pro
     if (!was?.next) return;
     const next = await linkOf(p).call("github.list", { cwd: p.cwd, kind, query, after: was.next });
     if (e.data?.next !== was.next) return;
-    e.put(withNext(unwrap(e.data) as GhList, next));
+    e.put(withNext(unwrap(e.data) as Paged, next));
 }
 /** Kept, or without a name forgotten. */
 export async function saveView(p: Place, view: Partial<GhView> & { id: string }): Promise<void> {

@@ -122,4 +122,39 @@ describe("a list in the app", () => {
         expect(numbers().length).toBe(40);
         expect(e.data!.next).toBeUndefined();
     });
+
+    test("read again, it's as many pages, however many rows the first one has", async () => {
+        // Yours come with the first page, wherever they are: it can have more than the rest.
+        let mine: { number: number; title: string }[] = [];
+        const all = Array.from({ length: 120 }, (_, i) => ({ number: 200 - i, title: "x" }));
+        const { place, of } = setup({ "github.list": (p) => { const from = Number(p.after ?? 0); return { repo: "me/one", total: 120, pulls: [...(from ? [] : mine), ...all.slice(from, from + 50)], ...(from + 50 < 120 ? { next: String(from + 50) } : {}) }; } });
+        const e = listEntry(place, "pr", "is:open");
+        await e.load();
+        await moreOf(place, "pr", "is:open");
+        mine = Array.from({ length: 60 }, (_, i) => ({ number: 60 - i, title: "mine" }));
+        await e.load();
+        expect(e.data!.pulls!.some((x) => x.number === 101)).toBe(true);
+        expect(e.data!.next).toBe("100");
+        const asked = of("github.list").length;
+        mine = [];
+        all.splice(0, 3);
+        await e.load();
+        await e.load();
+        expect(of("github.list").length).toBe(asked + 4);
+    });
+
+    test("another repository's rows aren't put under the first one's", async () => {
+        let repo = "me/one";
+        const rows = (from: number) => Array.from({ length: 50 }, (_, i) => ({ number: from - i, title: repo }));
+        const { place } = setup({ "github.list": (p) => { const got = { repo, total: 200, issues: rows(p.after ? 150 : 200), next: "50" }; if (moving) repo = "me/two"; return got; } });
+        let moving = false;
+        const e = listEntry(place, "issue", "is:open");
+        await e.load();
+        await moreOf(place, "issue", "is:open");
+        moving = true;
+        await e.load();
+        expect(e.data!.repo).toBe("me/two");
+        expect(e.data!.issues!.every((x) => x.title === "me/two")).toBe(true);
+        expect(e.data!.issues!.length).toBe(50);
+    });
 });
