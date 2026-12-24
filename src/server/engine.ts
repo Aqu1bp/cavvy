@@ -599,6 +599,7 @@ export class Engine {
         // The user's own only: a project's settings can't add or change a sign-in.
         recipes: () => signInRecipes(loadSettings(homedir(), { trusted: false }).signIns),
         host: () => localSignInHost({ away: Boolean(this.o.away) }),
+        far: (client) => Boolean(client.far),
         send: (client, ev) => this.clients.has(client) && client.send({ type: "providers.signIn", ...ev }),
         signedIn: async (provider) => {
             await this.connectCli(provider);
@@ -4974,7 +4975,7 @@ export class Engine {
                     if (!managed && (!agentCli(provider) || accountId !== "default")) throw new RpcError("Invalid login selector", "invalid");
                     const release = managed ? holdLogin(provider, accountId) : () => {};
                     try {
-                        const command = loginCommand(provider, accountId, { away: this.o.away });
+                        const command = loginCommand(provider, accountId, { away: this.o.away || client.far });
                         const name = managed ? account(provider, accountId).name : agentCli(provider)!.name;
                         return this.terminals.open(client, str(p.id, "id"), homedir(), p.cols, p.rows, { command, login: { provider, accountId, name }, onExit: () => {
                                 release();
@@ -4998,9 +4999,10 @@ export class Engine {
                 if (p.signIn !== undefined) {
                     if (!p.signIn || typeof p.signIn !== "object") throw new RpcError("Invalid sign-in", "invalid");
                     const input = this.runtimes.get(str(p.signIn.session, "session"))?.signInTyped(str(p.signIn.interaction, "interaction"));
-                    return this.terminals.open(client, str(p.id, "id"), str(p.cwd, "cwd"), p.cols, p.rows, input ? { input } : {});
+                    return this.terminals.open(client, str(p.id, "id"), str(p.cwd, "cwd"), p.cols, p.rows, { ...(input ? { input } : {}), far: client.far });
                 }
-                return this.terminals.open(client, str(p.id, "id"), str(p.cwd, "cwd"), p.cols, p.rows);
+                // Typed at a phone: what a command would open in the browser here, it prints.
+                return this.terminals.open(client, str(p.id, "id"), str(p.cwd, "cwd"), p.cols, p.rows, { far: client.far });
             case "terminal.write":
                 this.terminals.write(client, str(p.id, "id"), str(p.data, "data"));
                 return null;
@@ -5415,7 +5417,7 @@ export class Engine {
                 return null;
             case "session.respond":
                 if (this.implementing.has(p.id)) throw new RpcError("This plan is being taken to a worktree. Wait for that to finish before answering it.", "busy");
-                this.runtime(p.id).respond(str(p.interactionId, "interactionId"), p.response);
+                this.runtime(p.id).respond(str(p.interactionId, "interactionId"), p.response, Boolean(client.far));
                 if (this.runtime(p.id).guestOf !== undefined) this.guestAnswered(this.runtime(p.id).guestOf!);
                 return null;
             case "session.setModel": {
@@ -5727,7 +5729,7 @@ export class Engine {
                 if (!findRecipe(str(p.target, "target"), signInRecipes(this.runtime(p.id).settings().signIns))) throw new RpcError("Cavvy has no sign-in for that.", "invalid");
                 return await this.runtime(p.id).askSignIn({ targets: [{ target: p.target }] });
             case "session.signIn":
-                this.runtime(p.id).reopenSignIn(str(p.watchId, "watchId"));
+                this.runtime(p.id).reopenSignIn(str(p.watchId, "watchId"), Boolean(client.far));
                 return null;
             case "session.stopWatch":
                 this.runtime(p.id).stopWatch(str(p.watchId, "watchId"));

@@ -29,6 +29,8 @@ struct Composer: View {
     @State private var choosing = false
     @State private var files = false
     @State private var camera = false
+    /// Where the text is, once there's more of it than shows.
+    @State private var long = CGRect.zero
     private var store: Store { .shared }
     private var at: [String: Any] { id.map { ["id": $0] } ?? [:] }
     private var full: Bool { typing || open || !text.isEmpty || !box.attachments.list.isEmpty }
@@ -47,6 +49,7 @@ struct Composer: View {
                 if !full { plus }
                 TextField(hint, text: $text, selection: $spot, prompt: Text(hint).foregroundStyle(p.fg3), axis: .vertical).font(.ui(17)).foregroundStyle(p.fg).lineLimit(1...7).focused($typing).tint(p.accent)
                     .padding(.leading, full ? 18 : 2).padding(.vertical, 14).tapsToType { typing = true }
+                    .onGeometryChange(for: CGRect.self) { $0.size.height > 172 ? $0.frame(in: .named("box")) : .zero } action: { long = $0 }
                 if !full { send }
             }.padding(.trailing, full ? 16 : 7).padding(.leading, full ? 0 : 5)
             if full {
@@ -63,7 +66,7 @@ struct Composer: View {
         }
         .buttonStyle(.plain)
         // Never .interactive(), here or on anything else a menu opens over: that glass takes the menu's touches.
-        .pane(27)
+        .pane(27).coordinateSpace(.named("box")).swipesAway($typing, but: long)
         .animation(.smooth(duration: 0.28), value: full).animation(.smooth(duration: 0.22), value: picks.count).animation(.smooth(duration: 0.22), value: box.attachments)
         .photosPicker(isPresented: $choosing, selection: $photos, maxSelectionCount: 8, matching: .images)
         .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true) { r in let to = box.draft.str; Task { for u in (try? r.get()) ?? [] { attach(await Picked.file(u), u.lastPathComponent, to) } } }

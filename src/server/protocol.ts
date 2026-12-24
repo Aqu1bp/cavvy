@@ -2491,6 +2491,8 @@ export interface MachineOverview {
 /** Why something on a server didn't happen, in words for the user: what, ssh's own line, and what to do. */
 export interface ServerProblem {
     message: string;
+    /** It let nobody in with the keys this computer has. */
+    refused?: true;
     detail?: string;
     fix?: string;
 }

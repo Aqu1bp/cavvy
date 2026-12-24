@@ -70,6 +70,8 @@ export interface SignInFlowOptions {
     windowForwards?: boolean;
     /** The user already said to sign in (they came back to one they'd put off): the card starts past its question. */
     asked?: boolean;
+    /** Whoever said to is at another machine than this one (a phone): as `act`'s. */
+    far?: boolean;
     /** How often the status is checked while the card is up and the user is at it. */
     pollMs?: number;
     /** How often once nothing has been done in the card for `quickForMs`. */
@@ -215,6 +217,8 @@ export class SignInFlow {
     private proc: SignInProcess | undefined;
     /** Counts runs of a sign-in command: what an older one reports is ignored. */
     private run_ = 0;
+    /** Sign in was pressed on another machine than the host's (a phone): the page is opened there, not here. */
+    private elsewhere: boolean;
     private output = "";
     /** How much of the output the card has already shown or answered (the link, the code, what was pasted): what comes after is why it failed. */
     private heardTo = 0;
@@ -244,6 +248,7 @@ export class SignInFlow {
         this.idlePollMs = o.idlePollMs ?? Math.max(this.pollMs, o.host.far || o.host.away ? 60_000 : 30_000);
         this.quickForMs = o.quickForMs ?? 2 * 60_000;
         this.now = o.now ?? Date.now;
+        this.elsewhere = o.far ?? false;
         this.done = new Promise((resolve) => { this.finish = resolve; });
     }
 
@@ -287,9 +292,16 @@ export class SignInFlow {
         signal.removeEventListener("abort", stopped);
     }
 
-    /** A step the user took in the card. Throws what the card should say when it can't be taken. */
-    act(a: SignInAction) {
+    /** The browser it's done in is on another machine than the command. */
+    private get away(): boolean {
+        return this.o.host.away || this.elsewhere;
+    }
+
+    /** A step the user took in the card. Throws what the card should say when it can't be taken. `far`: from another machine than this Cavvy's. */
+    act(a: SignInAction, far = false) {
         if (this.over) return;
+        // The machine they start it at is where they go on.
+        if (a.action === "start" || a.action === "retry" || a.action === "pick") this.elsewhere = far;
         this.touched = this.now();
         const e = this.current;
         switch (a.action) {
@@ -371,10 +383,11 @@ export class SignInFlow {
     private way(e: Entry): SignInWay | undefined {
         const r = e.recipe;
         if (!r) return undefined;
-        if (!this.o.host.away) return r.here.flow === "callback" ? { ...r.here, flow: "browser" } : r.here;
+        if (!this.away) return r.here.flow === "callback" ? { ...r.here, flow: "browser" } : r.here;
         if (r.away) return r.away;
-        // Its command for a browser on the same machine can't reach one from here.
-        if (r.here.flow === "browser") return undefined;
+        // Its command for a browser on the same machine can't reach one from here. One of the user's own on their own
+        // computer still opens there, where they can finish it.
+        if (r.here.flow === "browser") return this.o.host.away ? undefined : r.here;
         return r.here;
     }
 
@@ -443,8 +456,8 @@ export class SignInFlow {
         if (way.flow === "callback") {
             try {
                 if (!way.port) throw new Error("This sign-in doesn't say which port its page calls.");
-                if (this.o.host.forward) this.forwarded = await this.o.host.forward(way.port);
-                else if (this.o.windowForwards) this.forwarded = await this.byWindow(way.port);
+                if (this.o.host.forward) this.forwarded = await this.forwardOn(way.port);
+                else if (this.o.windowForwards || this.elsewhere) this.forwarded = await this.byWindow(way.port);
                 else throw new Error("This sign-in needs its page to reach the server, which can't be set up from here.");
             } catch (err) {
                 if (run === this.run_) this.set({ busy: undefined, ended: true, error: err instanceof Error ? err.message : String(err) });
@@ -456,7 +469,7 @@ export class SignInFlow {
         let proc: SignInProcess;
         try {
             // Only a sign-in for a browser on this machine opens it itself (one typed at prompts may too): the card opens the others.
-            proc = this.o.host.start(r, words(way.run), { opens: way.flow === "browser" || (way.flow === "typed" && !this.o.host.away), onData: (text) => run === this.run_ && this.heard(e, way, text) });
+            proc = this.o.host.start(r, words(way.run), { opens: way.flow === "browser" || (way.flow === "typed" && !this.away), onData: (text) => run === this.run_ && this.heard(e, way, text) });
         } catch (err) {
             this.set({ busy: undefined, ended: true, error: err instanceof Error ? err.message : String(err) });
             return;
@@ -505,7 +518,7 @@ export class SignInFlow {
             if (this.view.step !== "paste" && (url ?? this.view.url) && (!r.reads?.prompt || first(r.reads.prompt, out))) Object.assign(patch, { step: "paste", busy: undefined });
         } else if (url && this.view.busy) {
             // The browser is on another machine: nothing opened the page, so the card offers to.
-            Object.assign(patch, { busy: undefined, open: way.flow === "callback" || this.o.host.away ? true : undefined });
+            Object.assign(patch, { busy: undefined, open: way.flow === "callback" || this.away ? true : undefined });
         }
         if (Object.keys(patch).length) {
             // Everything up to here is what the card now shows.
@@ -624,6 +637,19 @@ export class SignInFlow {
     }
 
     private ported: ((error?: string) => void) | undefined;
+
+    /** From the server to this machine, and on to the one it's done at. */
+    private async forwardOn(port: number): Promise<{ close(): void }> {
+        const here = await this.o.host.forward!(port);
+        if (!this.elsewhere) return here;
+        try {
+            const there = await this.byWindow(port);
+            return { close: () => (there.close(), here.close()) };
+        } catch (e) {
+            here.close();
+            throw e;
+        }
+    }
 
     /** Asks the window to bring the port over, and waits for its word. The window lets go of it when the card stops asking. */
     private byWindow(port: number): Promise<{ close(): void }> {

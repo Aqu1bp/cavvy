@@ -92,7 +92,7 @@ struct Trouble: View {
                 else { Text("Run `gh auth login` there.".ticks).font(.ui(15)).foregroundStyle(p.fg3); Button("Open a terminal") { nav.go(.terminal(jsonText(["on": at["on"] ?? "", "cwd": at["cwd"] ?? ""]))) }.buttonStyle(Press(kind: .ink, height: 44, wide: false)) }
             }
             if t.code.str == "needs_trust" { Button("Trust folder…") { var q = at; q["folder"] = t.folder.string; store.act("gh.trust", q) }.buttonStyle(Press(kind: .ink, height: 44, wide: false)) }
-            else { if t.code.str == "gh_missing" { Button("Get GitHub CLI") { store.act("open", ["url": "https://cli.github.com"]) }.buttonStyle(Press(kind: .ink, height: 44, wide: false)) }; Button("Try again", action: again).buttonStyle(Press(kind: .quiet, height: 44, wide: false)) }
+            else { if t.code.str == "gh_missing" { Button("Get GitHub CLI") { store.act("open", ["url": "https://cli.github.com"]) }.buttonStyle(Press(kind: .ink, height: 44, wide: false)); Button("Open a terminal") { nav.go(.terminal(jsonText(["on": at["on"] ?? "", "cwd": at["cwd"] ?? ""]))) }.buttonStyle(Press(kind: .quiet, height: 44, wide: false)) }; Button("Try again", action: again).buttonStyle(Press(kind: .quiet, height: 44, wide: false)) }
         }.padding(.horizontal, 36).padding(.vertical, 70).frame(maxWidth: .infinity)
     }
 }

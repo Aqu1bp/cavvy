@@ -46,7 +46,7 @@ import SwiftUI
         func setTerminalTitle(source _: TerminalView, title _: String) {}
         func hostCurrentDirectoryUpdate(source _: TerminalView, directory _: String?) {}
         func scrolled(source _: TerminalView, position _: Double) {}
-        func requestOpenLink(source _: TerminalView, request r: TerminalLinkRequest) { if let u = URL(string: r.link), u.scheme == "http" || u.scheme == "https" { Store.shared.act("open", ["url": r.link]) } }
+        func requestOpenLink(source _: TerminalView, request r: TerminalLinkRequest) { if let u = URL(string: r.link), u.scheme == "http" || u.scheme == "https" { Store.shared.act("term.link", ["tab": tab, "url": r.link]) } }
         func bell(source _: TerminalView) { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
         func clipboardCopy(source _: TerminalView, content: Data) { UIPasteboard.general.string = String(decoding: content, as: UTF8.self) }
         func clipboardRead(source _: TerminalView) -> Data? { nil }

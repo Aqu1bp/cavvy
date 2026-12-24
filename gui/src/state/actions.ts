@@ -917,6 +917,7 @@ export async function openInEditor(path: string, line?: number, o: { col?: numbe
     if (!sessionId && !o.cwd) return;
     try {
         await (o.via ?? ((params) => rpc.call("fs.open", params)))({ ...(o.cwd ? { cwd: o.cwd } : { sessionId }), ...(o.gitToken !== undefined ? { gitToken: o.gitToken } : { path }), line, col: o.col, folder: o.folder, ...(o.editor ? { editor: o.editor } : {}) });
+        return true;
     } catch (e) {
         const code = e instanceof RpcError ? e.code : undefined;
         if (code === "no_editor" || code === "not_installed")

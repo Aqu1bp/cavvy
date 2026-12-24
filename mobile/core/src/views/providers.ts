@@ -68,7 +68,7 @@ page<{ key: string }>("providers", ({ key }) => {
         const models = all.filter((p) => !p.search);
         const where = nameOn(key) ?? "that machine";
         return {
-            title: "Accounts and keys", sub: where, loading: !list.get() && !list.error(), error: list.error(), refresh: undefined,
+            title: "Providers", sub: where, loading: !list.get() && !list.error(), error: list.error(), refresh: undefined,
             sections: !list.get() ? [] : [
                 { title: "Subscriptions", rows: models.filter((p) => p.agentCli).map(line) },
                 { title: "API keys", foot: `Kept on ${where}.`, rows: [...models.filter((p) => !p.agentCli && !p.local && p.configured).map(line), { k: "field", id: "paste", value: paste(), placeholder: "Paste a key from any provider", secret: true, draft: true, do: ["keys.paste"] }, Boolean(paste().trim()) && { k: "button", id: "add", label: "Add", busy: adding(), off: adding(), do: ["keys.add"] }] },

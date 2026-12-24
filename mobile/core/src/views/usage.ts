@@ -10,14 +10,22 @@ import { meterOf, planTitle, resetsBrief, windowTone } from "../../../../gui/src
 import { scopedSummary, windowRow } from "../../../../gui/src/lib/rail-plans";
 import { axisTicks, byAccount, pct, periodName, processed, share, SOURCES, sourceOf } from "../../../../gui/src/lib/usage";
 import { emptyText, liftsAt, rangeLabel, usd } from "../../../../gui/src/lib/usage-limits";
-import { connOn, linkFor, rpc } from "../../../../gui/src/state/app";
+import { linkFor, rpc } from "../../../../gui/src/state/app";
 import type { ProviderInfo } from "@shared/protocol";
 import { act } from "../act";
 import { machineList } from "../hub";
-import { asked } from "../page";
 import { view } from "../view";
 
-const kept = new Map<UsageDays, UsageSummary>();
+/** What was shown last, for the next time the app is opened. */
+function stored<T>(key: string): T | undefined {
+    try {
+        return JSON.parse(localStorage.getItem(key) ?? "null") ?? undefined;
+    } catch {
+        return undefined;
+    }
+}
+const KEPT = "cavvy.usage";
+const kept = new Map<UsageDays, UsageSummary>(stored<[UsageDays, UsageSummary][]>(KEPT) ?? []);
 view("usage", () => {
     const [days, setDays] = createSignal<UsageDays>(7);
     const [metric, setMetric] = createSignal<"cost" | "tokens">("cost");
@@ -35,6 +43,7 @@ view("usage", () => {
             const r = await rpc.call("usage.summary", { days: d, brief: true });
             if (mine !== n) return;
             kept.set(d, r);
+            localStorage.setItem(KEPT, JSON.stringify([...kept]));
             setData(r);
         } catch (e) {
             if (mine === n) setError((e as Error).message);
@@ -74,27 +83,45 @@ view("usage", () => {
     };
 });
 
+/** What each machine last said of its plans: shown at once the next time, and while it's asked again. */
+interface Said { limits: PlanLimits[]; providers: ProviderInfo[] }
+const SAID = "cavvy.limits";
+const [said, setSaid] = createSignal<Record<string, Said>>(stored(SAID) ?? {});
+
 /** Each plan on each machine: how much of each window is used, and when it resets. One a machine shares with another is said once. */
 view("limits", () => {
-    const got = asked(async () => {
-        const up = machineList().filter((m) => connOn(m.key) === "open" || !m.removed);
-        const all = await Promise.all(up.map(async (m) => {
-            try {
-                const link = await linkFor(m.key);
-                await link.call("limits.refresh", {}).catch(() => undefined);
+    const [busy, setBusy] = createSignal(0);
+    /** Those that have answered, or can't. Each on its own: one that's slow or away holds up none of the rest. */
+    const [heard, setHeard] = createSignal<Record<string, true>>({});
+    /** Its figures as it has them, then again once its CLIs were asked: that starts each, and takes seconds. */
+    const read = async (key: string, force = false) => {
+        setBusy((n) => n + 1);
+        try {
+            const link = await linkFor(key);
+            const get = async () => {
                 const [limits, providers] = await Promise.all([link.call("limits.get", {}), link.call("providers.list", {})]);
-                return limits.map((l) => ({ l, providers, on: m.name }));
-            } catch {
-                return [];
-            }
-        }));
-        return all.flat();
-    });
-    act({ "limits.refresh": got.again });
+                setSaid((v) => ({ ...v, [key]: { limits, providers } }));
+                localStorage.setItem(SAID, JSON.stringify(said()));
+            };
+            await get();
+            setHeard((v) => ({ ...v, [key]: true }));
+            await link.call("limits.refresh", force ? { force } : {}).catch(() => undefined);
+            await get();
+        } catch {
+            // Away: what it said last stays.
+        } finally {
+            setHeard((v) => ({ ...v, [key]: true }));
+            setBusy((n) => n - 1);
+        }
+    };
+    const all = (force?: boolean) => Promise.all(machineList().filter((m) => !m.removed).map((m) => read(m.key, force)));
+    void all();
+    act({ "limits.refresh": () => all(true) });
     const who = (l: PlanLimits, ps: ProviderInfo[]) => ps.find((p) => p.id === l.provider)?.agentCli?.accounts?.find((a) => a.id === l.accountId)?.email;
     return () => {
         const seen = new Map<string, { on: string[]; row: object }>();
-        for (const { l, providers, on } of got.get() ?? []) {
+        const has = machineList().filter((m) => !m.removed);
+        for (const { l, providers, on } of has.flatMap((m) => (said()[m.key]?.limits ?? []).map((l) => ({ l, providers: said()[m.key]!.providers, on: m.name })))) {
             const m = meterOf(l, now());
             if (!m) continue;
             const key = who(l, providers) ? `${l.provider}:${who(l, providers)}` : `${on}:${planLimitKey(l.provider, l.accountId)}`;
@@ -116,6 +143,6 @@ view("limits", () => {
                 },
             });
         }
-        return { busy: got.busy() || undefined, loaded: got.get() !== undefined, plans: [...seen].map(([id, p]) => ({ id, on: machineList().length > 1 ? p.on.join(", ") : undefined, ...p.row })) };
+        return { busy: busy() > 0 || undefined, loaded: seen.size > 0 || has.every((m) => heard()[m.key]), plans: [...seen].map(([id, p]) => ({ id, on: machineList().length > 1 ? p.on.join(", ") : undefined, ...p.row })) };
     };
 });

@@ -9,12 +9,15 @@ import { linkFor, reportError, toast } from "../../../../gui/src/state/app";
 import { act } from "../act";
 import { askAgain, machineOfKey } from "../hub";
 import { asked, page, type PageRow } from "../page";
-import { nameOn } from "./sessions";
+import { machineRows, nameOn } from "./sessions";
+import { learnHome, typeOn } from "./terminal";
 
 const introduced = (key: string) => {
     const m = machineOfKey(key);
     if (m) void askAgain(m).catch(() => undefined);
 };
+/** As a shell takes it: whole, whatever is in it. A home folder's ~ still means that. */
+const quoted = (s: string) => (/^[\w@%+=:,./~-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
 const words = (p: ServerProblem) => [p.message, p.detail, p.fix].filter(Boolean).join(" ");
 
 page<{ key: string }>("servers", ({ key }) => {
@@ -32,13 +35,13 @@ page<{ key: string }>("servers", ({ key }) => {
     let gone = false;
     void linkFor(key).then((l) => { if (!gone) off = l.onEvent((e) => (e.type === "servers.changed" || e.type === "servers.link") && void got.again()); }, () => undefined);
     onCleanup(() => ((gone = true), off?.()));
-    const update = (name: string, stop = false): Promise<unknown> =>
+    const update = (name: string, o: { stop?: boolean; trust?: string[] } = {}): Promise<unknown> =>
         call(async (l) => {
             toast(`Updating ${name}…`, "info");
-            const r: UpdateResult = await l.call("servers.update", { name, stop });
+            const r: UpdateResult = await l.call("servers.update", { name, ...o });
             if (r.status === "updated") introduced(key), toast(r.note ?? `Updated ${name}`, "success");
-            else if (r.status === "busy") toast(`${r.working + r.waiting} ${r.working + r.waiting === 1 ? "session" : "sessions"} on ${name} would stop`, "warn", { label: "Update anyway", run: () => void update(name, true) }, 30_000);
-            else if (r.status === "unknown-host") toast(`${nameOn(key)} hasn't seen ${name}'s key. Check it there first.`, "error");
+            else if (r.status === "busy") toast(`${r.working + r.waiting} ${r.working + r.waiting === 1 ? "session" : "sessions"} on ${name} would stop`, "warn", { label: "Update anyway", run: () => void update(name, { ...o, stop: true }) }, 30_000);
+            else if (r.status === "unknown-host") toast(`${nameOn(key)} hasn't seen ${name}'s key before: ${r.unknown.fingerprints.join(", ")}`, "warn", { label: "Trust", run: () => void update(name, { ...o, trust: r.unknown.fingerprints }) }, 60_000);
             else toast(words(r.problem), "error");
         });
     act({
@@ -73,6 +76,18 @@ page<{ key: string }>("servers", ({ key }) => {
     };
 });
 
+/** The ways to add one. A server is set up by a computer: it has the SSH keys, and the Cavvy that's put there. */
+page("add-machine", () => () => {
+    const from = machineRows().filter((m) => !m.via);
+    return {
+        title: "Add a machine",
+        sections: [
+            { title: "Computer", rows: [{ k: "row", id: "scan", icon: "qrcode.viewfinder", label: "Scan its code", do: ["go", { page: "pair" }] }] },
+            { title: "Server", foot: from.length ? undefined : "Add a Mac first: it sets servers up.", rows: from.map((m): PageRow => ({ k: "row", id: m.key, icon: "server.rack", label: from.length > 1 ? `Through ${m.name}` : "Connect over SSH", detail: from.length > 1 ? undefined : `Through ${m.name}`, value: m.note, off: !m.up, go: ["add-server", { key: m.key }] })) },
+        ],
+    };
+});
+
 type Step =
     | { at: "form" }
     | { at: "working"; text: string; pct?: number }
@@ -86,6 +101,7 @@ page<{ key: string }>("add-server", ({ key }) => {
     const [to, setTo] = createSignal("");
     const [file, setFile] = createSignal("");
     const [step, setStep] = createSignal<Step>({ at: "form" });
+    void learnHome(key).catch(() => undefined);
     let off: (() => void) | undefined;
     let gone = false;
     void linkFor(key).then((l) => { if (!gone) off = l.onEvent((e) => { if (e.type === "servers.progress" && e.name === name().trim() && step().at === "working") setStep({ at: "working", text: e.text, pct: e.percent }); }); }, () => undefined);
@@ -109,6 +125,13 @@ page<{ key: string }>("add-server", ({ key }) => {
             } catch (e) {
                 failed(e);
             }
+        },
+        /** Its password is asked for once, by ssh itself, in a terminal there: the key goes on the server. */
+        "add-server.key": () => {
+            const at = /^(?:ssh:\/\/)?(.*?)(?::(\d+))?$/.exec(to().trim())!;
+            const line = `ssh-copy-id ${file().trim() ? `-i ${quoted(file().trim())} ` : ""}${at[2] ? `-p ${at[2]} ` : ""}${quoted(at[1]!)}`;
+            setStep({ at: "form" });
+            return typeOn(key, line);
         },
         async "add-server.sync"(p) {
             const s = step();
@@ -156,7 +179,10 @@ page<{ key: string }>("add-server", ({ key }) => {
                 return {
                     title: `Couldn't add ${name().trim() || "the server"}`, sub: here,
                     sections: [{ rows: [{ k: "note", id: "m", label: s.problem.message, tone: "danger" }, Boolean(s.problem.detail) && { k: "code", id: "d", label: "Details", value: s.problem.detail }, Boolean(s.problem.fix) && { k: "code", id: "f", label: "Run this", value: s.problem.fix }] }],
-                    buttons: [{ k: "button", id: "back", label: "Back", tone: "accent", do: ["add-server.back"] }],
+                    buttons: [
+                        s.problem.refused && { k: "button", id: "key", label: "Use its password", do: ["add-server.key"] },
+                        { k: "button", id: "back", label: "Back", tone: "accent", do: ["add-server.back"] },
+                    ],
                 };
         }
     };

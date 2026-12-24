@@ -35,7 +35,7 @@ page<{ tab?: string }>("settings", () => {
                             // Its servers this phone can't use yet: why is worked out in its list of them.
                             ...m.waiting.map((w): PageRow => ({ k: "row", id: `${m.key}/${w.name}`, icon: "server.rack", label: w.name, detail: several ? `Through ${m.name}` : undefined, value: w.why === "old" ? "Needs an update" : "Offline", tone: "dim", go: ["servers", { key: m.key }] })),
                         ]),
-                        { k: "row", id: "add", icon: "plus", label: "Add a machine", do: ["go", { page: "pair" }] },
+                        { k: "row", id: "add", icon: "plus", label: "Add a machine", go: ["add-machine"] },
                     ],
                 },
                 { rows: [{ k: "row", id: "usage", icon: "chart.bar", label: "Usage", go: ["usage"] }, { k: "row", id: "archived", icon: "archivebox", label: "Archived", do: ["go", { page: "archived" }] }, { k: "row", id: "deleted", icon: "trash", label: "Recently deleted", go: ["deleted"] }] },
@@ -80,8 +80,8 @@ page<{ key: string }>("machine", ({ key }) => {
                 {
                     rows: [
                         { k: "row", id: "defaults", icon: "slider.horizontal.3", label: "New sessions", off: !up, go: ["defaults", { key }] },
-                        { k: "row", id: "conversation", icon: "bubble.left.and.bubble.right", label: "Conversation", off: !up, go: ["conversation", { key }] },
-                        { k: "row", id: "providers", icon: "person.crop.circle", label: "Accounts and keys", off: !up, go: ["providers", { key }] },
+                        { k: "row", id: "conversation", icon: "bubble.left.and.bubble.right", label: "General", off: !up, go: ["conversation", { key }] },
+                        { k: "row", id: "providers", icon: "person.crop.circle", label: "Providers", off: !up, go: ["providers", { key }] },
                         { k: "row", id: "plugins", icon: "puzzlepiece.extension", label: "Plugins", off: !up, go: ["plugins", { key }] },
                         !m.via && { k: "row", id: "servers", icon: "server.rack", label: "Servers", off: !up, go: ["servers", { key }] },
                         { k: "row", id: "terminal", icon: "terminal", label: "Terminal", off: !up || !got.get(), do: ["go", { page: "terminal", on: key, cwd: got.get()?.hello.homeDir }] },
@@ -178,10 +178,10 @@ page<{ key: string }>("conversation", ({ key }) => {
     const on = (id: string, label: string, name: keyof GuiSettings, value: boolean, more: Partial<PageRow> = {}): PageRow => ({ k: "toggle", id, label, on: value, do: ["talk.on", { name }], ...more });
     return () => {
         const v = s.get();
-        if (!v) return { title: "Conversation", sub: nameOn(key), loading: !s.error(), error: s.error(), sections: [] };
+        if (!v) return { title: "General", sub: nameOn(key), loading: !s.error(), error: s.error(), sections: [] };
         const found = (editors.get()?.editors ?? []).filter((e) => e.installed || e.id === v.editor);
         return {
-            title: "Conversation", sub: nameOn(key),
+            title: "General", sub: nameOn(key),
             sections: [
                 {
                     rows: [
@@ -201,7 +201,7 @@ page<{ key: string }>("conversation", ({ key }) => {
                         { k: "pick", id: "web", label: "Web search", value: v.webSearch ?? "auto", options: [["auto", "Automatic"], ["anthropic", "Anthropic (built in)"], ["brave", "Brave"], ["tavily", "Tavily"], ["duckduckgo", "DuckDuckGo"], ["off", "Off"]].map(([id, label]) => ({ id: id!, label: label! })), do: ["talk.set", { name: "webSearch" }] },
                         on("browser", "Browser", "browser", v.browser !== false, { detail: "Agents can open and use web pages" }),
                         hello.get()?.platform === "darwin" && on("simulator", "Simulator", "simulator", v.simulator !== false, { detail: "Agents can use iOS simulators" }),
-                        access.get()?.available && on("computer", "Computer use", "computerUse", v.computerUse === true, { detail: "Agents can use apps on this Mac" }),
+                        access.get()?.available && on("computer", "Computer use", "computerUse", v.computerUse === true, { detail: "Agents can use apps on the Mac" }),
                         ...(([["control", "Allow using apps"], ["screen", "Allow screenshots"]] as const).map(([what, label]) => v.computerUse === true && access.get()?.[what] === false && ({ k: "row", id: `allow:${what}`, label, detail: "Turn on “Cavvy Computer Use” in System Settings on the Mac", value: "Open", do: ["talk.allow", { what }] } as PageRow))),
                     ],
                 },

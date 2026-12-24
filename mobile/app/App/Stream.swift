@@ -53,20 +53,39 @@ import UIKit.UIGestureRecognizerSubclass
     private func ping(_ t: URLSessionWebSocketTask) {
         guard on, t === socket else { return }
         let at = Date()
-        t.sendPing { [weak self] e in guard e == nil else { return }; let s = Date().timeIntervalSince(at); DispatchQueue.main.async { guard let self else { return }; self.trips = (self.trips + [s]).suffix(3); DispatchQueue.main.asyncAfter(deadline: .now() + (self.trips.count < 3 ? 0.4 : 5)) { [weak self] in self?.ping(t) } } }
+        t.sendPing { [weak self] e in guard e == nil else { return }; let s = Date().timeIntervalSince(at); DispatchQueue.main.async { guard let self else { return }; self.trips = (self.trips + [s]).suffix(3); self.trip.ms = Int((self.trips.min() ?? 0) * 1000); DispatchQueue.main.asyncAfter(deadline: .now() + (self.trips.count < 3 ? 0.4 : 5)) { [weak self] in self?.ping(t) } } }
     }
     private func again() { Task { try? await Task.sleep(for: .seconds(1)); await open() } }
+    /// Read away from the main thread: a picture is said to have come as it does, whatever the screen is busy with, so
+    /// a busy moment here isn't taken for a slow connection.
     private func listen(_ t: URLSessionWebSocketTask) {
-        Task {
-            while on, t === socket {
-                guard let m = try? await t.receive() else { if t === socket { socket = nil; again() }; return }
-                switch m {
-                case .data(let d): frame(d)
-                case .string(let s): if let r = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any], let n = r["id"] as? Int, let f = asked.removeValue(forKey: n), let v = r["result"] as? [String: Any] { f(v) }
-                @unknown default: break
-                }
+        let session = session, trip = trip
+        Task.detached(priority: .userInitiated) { [weak self] in
+            while true {
+                guard let m = try? await t.receive() else { await self?.ended(t); return }
+                if case .data(let d) = m, let p = Self.read(d) {
+                    let page = p.head["simulator"] as? Bool != true
+                    t.send(.string(jsonText(["method": page ? "browser.ack" : "simulator.ack", "params": ["id": session, "frameId": p.id].merging(page ? ["trip": trip.ms] : [:]) { a, _ in a }]))) { _ in }
+                    await self?.frame(p, t)
+                } else { await self?.said(m, t) }
             }
         }
+    }
+    /// The latest trip's time, for the thread that answers.
+    private final class Trip: @unchecked Sendable { private let lock = NSLock(); private var n = 0; var ms: Int { get { lock.withLock { n } } set { lock.withLock { n = newValue } } } }
+    private let trip = Trip()
+    private struct Came: @unchecked Sendable { let id: String, head: [String: Any], body: Data }
+    /// Its header's length, its header, its picture.
+    private nonisolated static func read(_ d: Data) -> Came? {
+        guard d.count > 4 else { return nil }
+        let n = d.prefix(4).reduce(0) { $0 << 8 | Int($1) }
+        guard n > 0, n < 65_536, d.count > 4 + n, let h = try? JSONSerialization.jsonObject(with: d.subdata(in: 4..<(4 + n))) as? [String: Any], let f = h["frameId"] as? String else { return nil }
+        return Came(id: f, head: h, body: d.subdata(in: (4 + n)..<d.count))
+    }
+    private func ended(_ t: URLSessionWebSocketTask) { if t === socket { socket = nil; again() } }
+    private func said(_ m: URLSessionWebSocketTask.Message, _ t: URLSessionWebSocketTask) {
+        guard on, t === socket, case .string(let s) = m else { return }
+        if let r = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any], let n = r["id"] as? Int, let f = asked.removeValue(forKey: n), let v = r["result"] as? [String: Any] { f(v) }
     }
     func say(_ method: String, _ p: [String: Any]) { send(["method": method, "params": p.merging(["id": session]) { a, _ in a }]) }
     func call(_ method: String, _ p: [String: Any] = [:]) { n += 1; send(["id": n, "method": method, "params": p.merging(["id": session]) { a, _ in a }]) }
@@ -75,14 +94,12 @@ import UIKit.UIGestureRecognizerSubclass
     private var asked: [Int: ([String: Any]) -> Void] = [:]
     private func send(_ m: [String: Any]) { socket?.send(.string(jsonText(m))) { _ in } }
 
-    /// Its header's length, its header, its picture. Each is said to have come; only the latest is drawn.
-    private func frame(_ d: Data) {
-        guard d.count > 4 else { return }
-        let n = d.prefix(4).reduce(0) { $0 << 8 | Int($1) }
-        guard n > 0, n < 65_536, d.count > 4 + n, let h = try? JSONSerialization.jsonObject(with: d.subdata(in: 4..<(4 + n))) as? [String: Any], let f = h["frameId"] as? String else { return }
-        if (h["simulator"] as? Bool) == true { say("simulator.ack", ["frameId": f]) } else { say("browser.ack", ["frameId": f, "trip": Int((trips.min() ?? 0) * 1000)]) }
-        if let v = h["video"] as? [String: Any] { return play(v, d.subdata(in: (4 + n)..<d.count), CGSize(width: (h["width"] as? Double) ?? 0, height: (h["height"] as? Double) ?? 0)) }
-        let shot = Shot(tab: h["tab"] as? Int, data: d.subdata(in: (4 + n)..<d.count), size: CGSize(width: (h["width"] as? Double) ?? 0, height: (h["height"] as? Double) ?? 0))
+    /// Of what came, only the latest is drawn; of a video, all of it.
+    private func frame(_ c: Came, _ t: URLSessionWebSocketTask) {
+        guard on, t === socket else { return }
+        let h = c.head, size = CGSize(width: (h["width"] as? Double) ?? 0, height: (h["height"] as? Double) ?? 0)
+        if let v = h["video"] as? [String: Any] { return play(v, c.body, size) }
+        let shot = Shot(tab: h["tab"] as? Int, data: c.body, size: size)
         // Another tab's: drawn if that's the one shown next, as one that stands still may send no more.
         if let tab, let of = shot.tab, of != tab { other = shot; return }
         waiting = shot
@@ -406,6 +423,7 @@ struct BrowserScreen: View {
                     if v.away.exists { EmptyView() } else if !v.ready.bool && !v.status.exists { Late { Waiting() } }
                     else { VStack(spacing: 8) {
                         Text(v.onMac.bool ? "This page is open on your Mac." : s == "unavailable" ? "No browser to run" : s == "starting" ? "Starting the browser…" : s == "crashed" ? "The browser stopped" : "No page open").font(.ui(18, .medium)).foregroundStyle(p.fg2)
+                        if v.onMac.bool, t.url.str.hasPrefix("http") { Button("Open on this iPhone") { store.act("browser.outside", ["id": id, "url": t.url.str]) }.buttonStyle(Press(kind: .ink, height: 44, wide: false)) }
                         if s == "unavailable" || s == "crashed", let e = v.error.string { Text(e).font(.ui(15)).foregroundStyle(p.fg3) }
                     }.multilineTextAlignment(.center).padding(40) }
                 }

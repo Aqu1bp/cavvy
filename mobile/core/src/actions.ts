@@ -12,7 +12,7 @@ import { archive, archiveSessions, chooseProject, clearBackground, continueCliSe
 import { activate, app, awayMachine, connOn, homeHere, machineOf, machineReady, dismissToast, fillGap, handleFor, homeKey, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, reportError, rpc, runToastChoice, setApp, setHomeDirect, toast } from "../../../gui/src/state/app";
 import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../gui/src/state/images";
 import { setPrefs } from "../../../gui/src/state/prefs";
-import { comparePicks, rewindTarget, setComparePicks, setReview, setRewindOpen } from "../../../gui/src/state/ui";
+import { comparePicks, inspectorPane, rewindTarget, setComparePicks, setInspectorPane, setReview, setRewindOpen } from "../../../gui/src/state/ui";
 import { act } from "./act";
 import { attach, attachedText, boxFor, complete, detach, forgetCommands, going, history, pasted, pastedBack, setGoing, stash, submit, typed, unstash } from "./composer";
 import { sendToSeveral } from "./compare";
@@ -305,7 +305,11 @@ act({
     // ---- said to the user
     async "toast.do"(p) {
         const was = app.activeId, then = homing;
+        setInspectorPane("tasks");
         await runToastChoice(p.id, p.i ?? 0);
+        // "Show", of a page or the simulator: the window opens its panel on it, the phone its screen.
+        const now = inspectorPane();
+        if (was !== undefined && app.activeId === was && (now === "browser" || now === "simulator")) return { live: now, id: was };
         // It went to a session ("Send as message", on the list): the screen does too.
         return was === undefined && app.activeId !== undefined && then === homing ? { open: app.activeId } : undefined;
     },

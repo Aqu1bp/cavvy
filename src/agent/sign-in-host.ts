@@ -7,6 +7,7 @@ import { accountEnv } from "../providers/accounts";
 import { extraArgs, findCli } from "../backends/cli";
 import { agentCli } from "../backends/defs";
 import { childEnv } from "../util/env";
+import { noBrowser } from "../util/no-browser";
 import { runBounded } from "../util/run-bounded";
 import type { SignInHost, SignInProcess } from "./sign-in";
 import type { SignInRecipe } from "./sign-in-recipes";
@@ -19,11 +20,6 @@ export const SIGN_IN_COLS = 400;
 /** What a program that checks its terminal before prompting is told: where the cursor is, and what kind of terminal this is. */
 export function terminalAnswers(text: string): string {
     return (text.includes("\x1b[6n") ? "\x1b[1;1R" : "") + (/\x1b\[0?c/.test(text) ? "\x1b[?1;2c" : "");
-}
-
-/** A program that does nothing, for BROWSER: the card opens the page, not the CLI. */
-export function noBrowser(): string {
-    return Bun.which("true", { PATH: process.env.PATH ?? "" }) ?? "/usr/bin/true";
 }
 
 /** The command as it runs here: an agent CLI by the path and options Cavvy uses for it, anything else from PATH. */

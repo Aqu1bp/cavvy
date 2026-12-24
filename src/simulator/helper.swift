@@ -18,6 +18,7 @@ import CoreImage
 import CoreMedia
 import Foundation
 import IOSurface
+import Metal
 import ObjectiveC
 import VideoToolbox
 import Vision
@@ -400,15 +401,22 @@ func sharpen(_ shown: Int) {
 // stopped is sent a few times more: what's left to say is only its detail.
 var video: VTCompressionSession?
 var videoScaler: VTPixelTransferSession?
+var videoShrink = Shrink()
 var videoOn = false
 /// How many more may be made, and whether the next has to stand on its own (someone new is watching).
 var videoWanted = 0
 var videoKey = false
 var videoDirty = false
-var videoBusy = false
+/// Being shrunk or encoded: the next is shrunk while one's encoded. One that stands on its own goes alone.
+var videoFlying = 0
+let videoAtOnce = 2
+var videoKeyFlying = false
+/// Looked at again in a moment.
+var videoWaiting = false
 var videoSide = 1400
 var videoKbps = 2000
-let videoFps = 30.0
+/// At most this many a second: twice as many where the connection has the room, as the screen itself draws.
+var videoFps = 30.0
 /// Times a still screen has been sent since it stopped: until `videoPasses`.
 var videoPassed = 0
 let videoPasses = 5
@@ -421,6 +429,10 @@ var videoDropped = 0
 func endVideo() {
     if let v = video { VTCompressionSessionInvalidate(v) }
     video = nil
+    // Those on their way won't come from it: made again, by the next.
+    if videoOn { videoWanted += videoFlying }
+    videoFlying = 0
+    videoKeyFlying = false
     videoMade = (0, 0, 0, 0)
 }
 
@@ -454,64 +466,152 @@ func encoder(_ s: IOSurface) -> VTCompressionSession? {
     return v
 }
 
+/// Shrinks the screen's picture and turns it into the encoder's colours, on the graphics chip, without waiting for it:
+/// VTPixelTransferSession holds its caller until the simulator has finished drawing (25 ms while a page scrolls).
+final class Shrink {
+    let device: MTLDevice, queue: MTLCommandQueue, luma: MTLComputePipelineState, chroma: MTLComputePipelineState
+    init?() {
+        // Four looks at each dot's place, so small text isn't lost between them. Rec. 709, full range.
+        let source = """
+        #include <metal_stdlib>
+        using namespace metal;
+        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        static float3 at(texture2d<float> i, float2 p, float2 size) {
+            float2 d = 0.25 / size, c = (p + 0.5) / size;
+            return (i.sample(s, c - d).rgb + i.sample(s, c + d).rgb + i.sample(s, c + float2(d.x, -d.y)).rgb + i.sample(s, c + float2(-d.x, d.y)).rgb) / 4;
+        }
+        static float light(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+        kernel void luma(texture2d<float> i [[texture(0)]], texture2d<float, access::write> o [[texture(1)]], uint2 p [[thread_position_in_grid]]) {
+            o.write(float4(light(at(i, float2(p), float2(o.get_width(), o.get_height())))), p);
+        }
+        kernel void chroma(texture2d<float> i [[texture(0)]], texture2d<float, access::write> o [[texture(1)]], uint2 p [[thread_position_in_grid]]) {
+            float3 c = at(i, float2(p), float2(o.get_width(), o.get_height()));
+            float y = light(c);
+            o.write(float4((c.b - y) / 1.8556 + 0.5, (c.r - y) / 1.5748 + 0.5, 0, 0), p);
+        }
+        """
+        guard let d = MTLCreateSystemDefaultDevice(), let q = d.makeCommandQueue(), let l = try? d.makeLibrary(source: source, options: nil), let y = l.makeFunction(name: "luma"), let c = l.makeFunction(name: "chroma"), let yp = try? d.makeComputePipelineState(function: y), let cp = try? d.makeComputePipelineState(function: c) else { return nil }
+        // Ahead of the simulator's own drawing, which keeps the chip busy while a page scrolls: behind it, each waits 30 ms
+        // and more. Metal has no public way to say so.
+        let first = NSSelectorFromString("setGPUPriority:")
+        if let o = q as? NSObject, o.responds(to: first) {
+            typealias Set = @convention(c) (AnyObject, Selector, UInt) -> Void
+            unsafeBitCast(o.method(for: first), to: Set.self)(o, first, 0)
+        }
+        (device, queue, luma, chroma) = (d, q, yp, cp)
+    }
+    private func texture(_ s: IOSurface, _ plane: Int, _ format: MTLPixelFormat, _ w: Int, _ h: Int, _ use: MTLTextureUsage) -> MTLTexture? {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: w, height: h, mipmapped: false)
+        d.usage = use
+        return device.makeTexture(descriptor: d, iosurface: s, plane: plane)
+    }
+    /// False when it can't be done this way. `then`, in the order asked, says whether it was.
+    func callAsFunction(_ from: IOSurface, to: CVPixelBuffer, then: @escaping (Bool) -> Void) -> Bool {
+        let w = CVPixelBufferGetWidth(to), h = CVPixelBufferGetHeight(to)
+        guard IOSurfaceGetPixelFormat(from) == kCVPixelFormatType_32BGRA, let out = CVPixelBufferGetIOSurface(to)?.takeUnretainedValue(),
+              let i = texture(from, 0, .bgra8Unorm, from.width, from.height, .shaderRead), let y = texture(out, 0, .r8Unorm, w, h, .shaderWrite), let c = texture(out, 1, .rg8Unorm, w / 2, h / 2, .shaderWrite),
+              let b = queue.makeCommandBuffer(), let e = b.makeComputeCommandEncoder() else { return false }
+        for (way, o) in [(luma, y), (chroma, c)] {
+            e.setComputePipelineState(way)
+            e.setTexture(i, index: 0)
+            e.setTexture(o, index: 1)
+            e.dispatchThreads(.init(width: o.width, height: o.height, depth: 1), threadsPerThreadgroup: .init(width: 16, height: 16, depth: 1))
+        }
+        e.endEncoding()
+        // The simulator draws its next pictures elsewhere while this one is read.
+        IOSurfaceIncrementUseCount(from)
+        b.addCompletedHandler { b in
+            IOSurfaceDecrementUseCount(from)
+            withExtendedLifetime(to) { then(b.status == .completed) }
+        }
+        b.commit()
+        return true
+    }
+}
+
+/// On screenQueue: `pumpVideo` again in `s` seconds.
+func pumpVideo(in s: Double) {
+    videoWaiting = true
+    screenQueue.asyncAfter(deadline: .now() + s) { videoWaiting = false; pumpVideo() }
+}
+
+/// On screenQueue: a picture couldn't be made. It breaks the chain: the next stands on its own.
+func videoBroke() {
+    videoFailed += 1
+    videoKey = true
+    endVideo()
+    pumpVideo(in: 0.5)
+}
+
 /// On screenQueue: the next picture of the video, if one's wanted and the screen has something to say.
 func pumpVideo() {
-    guard videoOn, videoWanted > 0, !videoBusy, videoDirty || videoKey || videoPassed < videoPasses else { return }
+    guard videoOn, videoWanted > 0, !videoWaiting, videoFlying < videoAtOnce, !videoKeyFlying, videoDirty || videoKey || videoPassed < videoPasses else { return }
     let still = !videoDirty && !videoKey
-    let wait = still ? max(0.12 - Date().timeIntervalSince(lastVideo), sharpAfter - Date().timeIntervalSince(lastDamage)) : 1 / videoFps - Date().timeIntervalSince(lastVideo)
-    if wait > 0 {
-        videoBusy = true
-        // A change doesn't wait out a still screen's pause.
-        screenQueue.asyncAfter(deadline: .now() + (still ? min(wait, 1 / videoFps) : wait)) { videoBusy = false; pumpVideo() }
-        return
-    }
+    // Called again as the last one's done.
+    if still || videoKey, videoFlying > 0 { return }
+    let wait = still ? max(0.12 - Date().timeIntervalSince(lastVideo), sharpAfter - Date().timeIntervalSince(lastDamage)) : 0.9 / videoFps - Date().timeIntervalSince(lastVideo)
+    // A change doesn't wait out a still screen's pause.
+    if wait > 0 { return pumpVideo(in: still ? min(wait, 1 / videoFps) : wait) }
     guard let s = surface(), let v = encoder(s) else { return }
     noteSize(s)
-    // It breaks the chain: the next stands on its own.
-    func failed() {
-        videoFailed += 1
-        videoKey = true
-        videoBusy = true
-        endVideo()
-        screenQueue.asyncAfter(deadline: .now() + 0.5) { videoBusy = false; pumpVideo() }
+    guard let pool = VTCompressionSessionGetPixelBufferPool(v) else { return videoBroke() }
+    var scaled: CVPixelBuffer?
+    guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &scaled) == kCVReturnSuccess, let to = scaled else { return videoBroke() }
+    let key = videoKey, passed = still ? videoPassed + 1 : 0, at = CMClockGetTime(CMClockGetHostTimeClock())
+    let next = { (ok: Bool) in
+        guard video === v else { return }
+        guard ok else { return videoBroke() }
+        encodeVideo(v, to, at: at, key: key, still: still, passed: passed)
     }
-    guard let pool = VTCompressionSessionGetPixelBufferPool(v) else { return failed() }
-    var screenBuffer: Unmanaged<CVPixelBuffer>?, scaled: CVPixelBuffer?
-    guard CVPixelBufferCreateWithIOSurface(nil, s, nil, &screenBuffer) == kCVReturnSuccess, let from = screenBuffer?.takeRetainedValue(), CVPixelBufferPoolCreatePixelBuffer(nil, pool, &scaled) == kCVReturnSuccess, let to = scaled else { return failed() }
-    if videoScaler == nil { VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &videoScaler) }
-    guard let scaler = videoScaler, VTPixelTransferSessionTransferImage(scaler, from: from, to: to) == noErr else { return failed() }
-    videoPassed = still ? videoPassed + 1 : 0
+    if videoShrink?(s, to: to, then: { ok in screenQueue.async { next(ok) } }) != true {
+        var screenBuffer: Unmanaged<CVPixelBuffer>?
+        guard CVPixelBufferCreateWithIOSurface(nil, s, nil, &screenBuffer) == kCVReturnSuccess, let from = screenBuffer?.takeRetainedValue() else { return videoBroke() }
+        if videoScaler == nil { VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &videoScaler) }
+        guard let scaler = videoScaler, VTPixelTransferSessionTransferImage(scaler, from: from, to: to) == noErr else { return videoBroke() }
+        screenQueue.async { next(true) }
+    }
+    videoFlying += 1
+    videoKeyFlying = key
+    videoPassed = passed
     videoDirty = false
-    videoBusy = true
     videoWanted -= 1
     lastVideo = Date()
-    let key = videoKey, size = videoMade
     videoKey = false
+}
+
+/// On screenQueue: hands a shrunk picture to the encoder, in the order they were taken.
+func encodeVideo(_ v: VTCompressionSession, _ to: CVPixelBuffer, at: CMTime, key: Bool, still: Bool, passed: Int) {
+    let size = videoMade
     // A page that changes all at once would cost a slow connection a second. It comes coarser, the slower the coarser,
     // and its detail in steps once it stops.
     let coarsest = 38 - 5 * log2(Double(max(videoKbps, 100)) / 300)
-    VTSessionSetProperty(v, key: kVTCompressionPropertyKey_MinAllowedFrameQP, value: Int(min(40, max(16, coarsest - 3 * Double(videoPassed)))) as CFNumber)
+    VTSessionSetProperty(v, key: kVTCompressionPropertyKey_MinAllowedFrameQP, value: Int(min(40, max(16, coarsest - 3 * Double(passed)))) as CFNumber)
     let done = { (d: Data?) in
-        if let d { emit(UInt8(ascii: "V"), d) }
         screenQueue.async {
-            if d == nil { videoWanted += 1; return failed() }
+            guard video === v else { return }
+            guard let d else { return videoBroke() }
+            emit(UInt8(ascii: "V"), d)
             videoFailed = 0
             videoDropped = 0
-            videoBusy = false
+            videoFlying -= 1
+            videoKeyFlying = false
             pumpVideo()
         }
     }
-    let r = VTCompressionSessionEncodeFrame(v, imageBuffer: to, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), duration: .invalid, frameProperties: key ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil, infoFlagsOut: nil) { status, flags, sample in
+    let r = VTCompressionSessionEncodeFrame(v, imageBuffer: to, presentationTimeStamp: at, duration: .invalid, frameProperties: key ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil, infoFlagsOut: nil) { status, flags, sample in
         // Left out to keep to the rate: the screen as it is a little later instead.
         if status == noErr, flags.contains(.frameDropped) {
             screenQueue.async {
-                videoWanted += 1
+                guard video === v else { return }
                 videoDropped += 1
                 // For several seconds: it isn't the rate.
-                if videoDropped >= 150 { videoDropped = 0; return failed() }
+                if videoDropped >= 150 { videoDropped = 0; return videoBroke() }
+                videoWanted += 1
+                videoFlying -= 1
+                videoKeyFlying = false
                 videoKey = videoKey || key
                 if still { videoPassed -= 1 } else { videoDirty = true }
-                screenQueue.asyncAfter(deadline: .now() + 1 / videoFps) { videoBusy = false; pumpVideo() }
+                pumpVideo(in: 1 / videoFps)
             }
             return
         }
@@ -834,9 +934,13 @@ func handle(_ c: [String: Any]) throws -> [String: Any] {
                 videoKbps = min(max(n.intValue, 100), 20_000)
                 if let v = video { VTSessionSetProperty(v, key: kVTCompressionPropertyKey_AverageBitRate, value: (videoKbps * 1000) as CFTypeRef) }
             }
+            if let n = c["fps"] as? NSNumber, n.doubleValue != videoFps {
+                videoFps = min(max(n.doubleValue, 10), 60)
+                if let v = video { VTSessionSetProperty(v, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: videoFps as CFTypeRef) }
+            }
             // From the start again: what was on its way no longer counts.
             if c["fresh"] as? Bool == true { videoKey = true; videoWanted = 0 }
-            if let n = c["more"] as? NSNumber { videoWanted = min(videoWanted + n.intValue, 16) }
+            if let n = c["more"] as? NSNumber { videoWanted = min(videoWanted + n.intValue, 32) }
             if let on = c["on"] as? Bool { videoOn = on; if !on { videoWanted = 0; endVideo() } }
             pumpVideo()
         }

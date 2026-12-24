@@ -24,7 +24,9 @@ export interface VideoViewer {
 /** kbit/s. */
 const RATE = { start: 1000, min: 120, max: 8000 };
 /** Pictures on their way at once, at most. */
-const AT_ONCE = 12;
+const AT_ONCE = 20;
+/** Pictures a second: every one the screen draws from this rate up (kbit/s), half of them below it, where each would be too coarse. */
+const FPS = { most: 60, few: 30, from: 2200 };
 /** Longer than usual on the way by this much: more is being sent than the connection takes. */
 const LATE_MS = 180;
 /** Fewer bytes than this say little of how fast it goes. */
@@ -59,7 +61,7 @@ interface Link {
     rate: number;
     /** What it carries, in kbit/s, as measured; and what's been measured since. */
     carried: number;
-    tally: { bytes: number; ms: number };
+    tally: { bytes: number; ms: number; at: number };
     /** When it was last measured, with as much to carry as it could. */
     fullAt: number;
     /** Bytes it took since the rate was last set. */
@@ -76,12 +78,13 @@ export class VideoFeed {
     private granted = 0;
     private rate = 0;
     private side = 0;
+    private fps = 0;
     private on = false;
     private ids = 0;
     private check?: () => void;
 
     /** `tell`: a "video" command for the helper. */
-    constructor(private tell: (command: { on?: boolean; side?: number; kbps?: number; fresh?: boolean; more?: number }) => void, private now: () => number = () => performance.now(), private later = after) {}
+    constructor(private tell: (command: { on?: boolean; side?: number; kbps?: number; fps?: number; fresh?: boolean; more?: number }) => void, private now: () => number = () => performance.now(), private later = after) {}
 
     get size(): number {
         return this.links.size;
@@ -92,7 +95,7 @@ export class VideoFeed {
         for (const v of [...this.links.keys()]) if (!viewers.includes(v)) this.links.delete(v);
         for (const v of viewers) {
             if (this.links.has(v)) continue;
-            this.links.set(v, { viewer: v, sent: new Map(), flying: 0, rate: RATE.start, carried: 0, tally: { bytes: 0, ms: 0 }, fullAt: -Infinity, got: 0, changedAt: this.now(), heardAt: this.now(), lost: true });
+            this.links.set(v, { viewer: v, sent: new Map(), flying: 0, rate: RATE.start, carried: 0, tally: { bytes: 0, ms: 0, at: this.now() }, fullAt: -Infinity, got: 0, changedAt: this.now(), heardAt: this.now(), lost: true });
             fresh = true;
         }
         if (!this.links.size) {
@@ -108,7 +111,7 @@ export class VideoFeed {
     stop() {
         this.on = false;
         this.granted = 0;
-        this.rate = this.side = this.kept = 0;
+        this.rate = this.side = this.kept = this.fps = 0;
         this.check?.();
         this.check = undefined;
     }
@@ -118,10 +121,11 @@ export class VideoFeed {
         this.on = true;
         this.granted = 0;
         for (const l of this.links.values()) l.lost = true;
-        const { rate, side } = this.wanted();
+        const { rate, side, fps } = this.wanted();
         this.rate = rate;
         this.side = side;
-        this.tell({ ...(first ? { on: true } : {}), kbps: aim(rate), side, fresh: true });
+        this.fps = fps;
+        this.tell({ ...(first ? { on: true } : {}), kbps: aim(rate), side, fps, fresh: true });
         this.room();
     }
 
@@ -163,8 +167,11 @@ export class VideoFeed {
         // It waited behind the one before, so since that one came the connection was at this one alone: how fast it goes,
         // exactly. Small ones are told together, as are those held up and then heard of at once.
         if (l.base !== undefined && heard >= s.at + l.base) {
+            // What's left from a while ago was another connection's, perhaps.
+            if (now - l.tally.at > FULL_MS) l.tally = { bytes: 0, ms: 0, at: now };
             l.tally.bytes += s.bytes;
             l.tally.ms += now - heard;
+            l.tally.at = now;
         }
         this.learn(l, took, s.bytes, now);
         if (l.lost && !l.sent.size) return this.begin(), true;
@@ -182,10 +189,10 @@ export class VideoFeed {
         const late = took - (bytes * 8) / (l.carried || l.rate) - l.base;
         if (l.tally.bytes >= TELLING) {
             const kbps = Math.min(RATE.max * 1.5, (l.tally.bytes * 8) / Math.max(5, l.tally.ms));
-            l.tally = { bytes: 0, ms: 0 };
+            l.tally = { bytes: 0, ms: 0, at: now };
+            // One that got worse is believed at once, and so is the first in a while.
+            l.carried = !l.carried || now - l.fullAt > FULL_MS || (late > LATE_MS && kbps < l.carried) ? kbps : (l.carried + kbps) / 2;
             l.fullAt = now;
-            // One that got worse is believed at once.
-            l.carried = !l.carried || (late > LATE_MS && kbps < l.carried) ? kbps : (l.carried + kbps) / 2;
         }
         const since = now - l.changedAt;
         // It may carry more than when it was last full, a while ago.
@@ -208,7 +215,7 @@ export class VideoFeed {
     }
 
     /** The rate and size for everyone: what the slowest of those still there takes, no larger than any draws it. */
-    private wanted(): { rate: number; side: number } {
+    private wanted(): { rate: number; side: number; fps: number } {
         const now = this.now();
         const here = [...this.links.values()].filter((l) => !this.gone(l, now));
         const rate = Math.round(Math.min(...(here.length ? here : [...this.links.values()]).map((l) => l.rate)));
@@ -220,18 +227,21 @@ export class VideoFeed {
             this.kept = kept;
             this.keptAt = now;
         }
-        return { rate, side: Math.min(asked, this.kept) };
+        // Kept until it's well below: one that wavers would show.
+        const fps = rate >= FPS.from * (this.fps === FPS.most ? 0.7 : 1) ? FPS.most : FPS.few;
+        return { rate, side: Math.min(asked, this.kept), fps };
     }
     private kept = 0;
     private keptAt = 0;
 
     private settle() {
         if (!this.on) return;
-        const { rate, side } = this.wanted();
-        if (side !== this.side || Math.abs(rate - this.rate) > this.rate * 0.1) {
-            this.tell({ kbps: aim(rate), ...(side !== this.side ? { side } : {}) });
+        const { rate, side, fps } = this.wanted();
+        if (side !== this.side || fps !== this.fps || Math.abs(rate - this.rate) > this.rate * 0.1) {
+            this.tell({ kbps: aim(rate), ...(side !== this.side ? { side } : {}), ...(fps !== this.fps ? { fps } : {}) });
             this.rate = rate;
             this.side = side;
+            this.fps = fps;
         }
         this.room();
     }
@@ -248,7 +258,7 @@ export class VideoFeed {
             here++;
             if (l.sent.size) waiting = true;
             const trip = l.base ?? 100;
-            const count = Math.min(AT_ONCE, Math.max(2, Math.ceil(((trip + 60) / 1000) * 30)));
+            const count = Math.min(AT_ONCE, Math.max(2, Math.ceil(((trip + 60) / 1000) * this.fps)));
             // As much as the way there holds, and a little in line so it's never empty.
             const bytes = Math.max(6000, (l.rate * (trip + 120)) / 8);
             more = Math.min(more, l.flying >= bytes ? 0 : count - l.sent.size - this.granted);

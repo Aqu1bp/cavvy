@@ -10,7 +10,8 @@ import { adoptBrowserState, browserState, browserUnseen, loadBrowserState, setBr
 import { adoptSimulatorState, loadSimulatorState, setSimulatorShown, simulatorOffered, simulatorState, simulatorUnseen } from "../../../../gui/src/state/simulator";
 import { act } from "../act";
 import { machineOfKey } from "../hub";
-import { openExternal, windowKey } from "../platform";
+import { openAt } from "../links";
+import { windowKey } from "../platform";
 import { ask } from "../shims";
 import { view } from "../view";
 import { awayLine } from "./sessions";
@@ -118,13 +119,7 @@ act({
     "browser.find": (p) => at(p.id).call("browser.find", { id: p.id, query: p.query, step: p.step, tab: p.tab }),
     /** On the phone itself: a page only that machine reaches comes over the connection, on a port here. */
     async "browser.outside"(p) {
-        const u = new URL(p.url);
-        const m = machineAt(p.id);
-        if (m && /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0|.+\.localhost)$/.test(u.hostname) && u.protocol === "http:") {
-            const port = await ask<number>("forward", { id: m.id, relay: m.relay, port: Number(u.port) || 80 });
-            return openExternal(`http://localhost:${port}${u.pathname}${u.search}${u.hash}`);
-        }
-        return openExternal(p.url);
+        await openAt(machineAt(p.id), p.url).catch(reportError);
     },
     async "simulator.do"(p) {
         try {

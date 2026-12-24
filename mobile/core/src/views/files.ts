@@ -6,12 +6,13 @@ import type { FileContent, ProjectSearchResult } from "@shared/protocol";
 import { mentionOf } from "../../../../gui/src/lib/file-view";
 import { dirOf, nameOf } from "../../../../gui/src/lib/inspector";
 import { linePath } from "../../../../gui/src/lib/live-line";
-import { app, connFor, handleFor, rpcFor, toast } from "../../../../gui/src/state/app";
+import { app, connFor, handleFor, homeOn, rpcFor, toast } from "../../../../gui/src/state/app";
 import { changedOutside, refreshGitChanges, sessionReadReady } from "../../../../gui/src/state/changes";
 import { afterFailure, filePanel, inProject, openOutside, projectKey, sameList, unsaved } from "../../../../gui/src/state/file-panel";
 import { act } from "../act";
 import { boxFor, typed } from "../composer";
 import { copyText } from "../platform";
+import { machineOfKey } from "../hub";
 import { view } from "../view";
 import { foundLine } from "../../../../gui/src/components/FileFinder";
 import { words } from "../rows";
@@ -125,6 +126,9 @@ view<At & { path: string; line?: number }>("file", ({ id, path: given, line }) =
     // One the model or a call names is whole: in the project, it's the file its list has; elsewhere, it's only read.
     const path = linePath(given, { cwd });
     const away = path.startsWith("/");
+    // "Open on <Mac>": a server has no screen to open it on.
+    const box = machineOfKey(id === undefined ? homeOn() : (app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id))?.machine);
+    const mac = box && !box.via && /^(darwin|macos)$/.test(box.platform) ? box.name : undefined;
     const panel = filePanel(projectKey(cwd, id));
     const link = rpcFor(id);
     const scope = { cwd, sessionId: id };
@@ -194,7 +198,10 @@ view<At & { path: string; line?: number }>("file", ({ id, path: given, line }) =
             toast("File saved", "success");
             return true;
         },
-        [`file.editor:${given}`]: () => openOutside(cwd, id, path, line),
+        /** In the editor of the Mac it's on. */
+        [`file.editor:${given}`]: async () => {
+            if (await openOutside(cwd, id, path, line)) toast(`Opened on ${mac}`, "success");
+        },
         async [`file.copyPath:${given}`]() {
             if (await copyText(read()?.content?.path ?? path)) toast("Path copied", "success");
         },
@@ -203,7 +210,7 @@ view<At & { path: string; line?: number }>("file", ({ id, path: given, line }) =
         const r = read();
         const f = r?.content;
         const d = draft();
-        const base = { path, name: nameOf(path), dir: dirOf(path).replace(/\/$/, ""), md: isMd || undefined, raw: raw() || undefined, loading: !r || undefined, error: r?.error, editable: (f?.kind === "text" && Boolean(f.version)) || undefined };
+        const base = { path, name: nameOf(path), dir: dirOf(path).replace(/\/$/, ""), md: isMd || undefined, raw: raw() || undefined, loading: !r || undefined, error: r?.error, mac, editable: (f?.kind === "text" && Boolean(f.version)) || undefined };
         // An edit's text is Swift's once it has begun: what's typed there isn't sent back.
         if (d) return { ...base, editing: { original: untrack(() => draft()!.text), saving: d.saving || undefined, error: d.error, unsaved: unsaved(d) || undefined } };
         if (!f) return base;

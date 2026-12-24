@@ -69,7 +69,7 @@ struct FileScreen: View {
                                 Button("Mention in message", systemImage: "at") { store.act("mention", ["path": path].merging(id.map { ["id": $0] } ?? [:]) { a, _ in a }); nav.back() }
                                 Button("Copy path", systemImage: "square.on.square") { act("copyPath") }
                                 if let t = v.text.string { Button("Copy all", systemImage: "doc.on.doc") { UIPasteboard.general.string = t }; ShareLink(item: t) }
-                                Button("Open in its editor", systemImage: "arrow.up.forward.app") { act("editor") }
+                                if let m = v.mac.string { Button("Open on \(m)", systemImage: "arrow.up.forward.app") { act("editor") } }
                                 Button("Refresh", systemImage: "arrow.clockwise") { act("refresh") }
                             } label: { Image(systemName: "ellipsis") }.accessibilityLabel("File actions")
                         }

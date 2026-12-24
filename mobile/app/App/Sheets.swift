@@ -44,7 +44,7 @@ struct SheetScreen: View {
             }
         }.presentationBackground(p.card).tint(p.fg).onAppear { nav.dismiss = { store.away(a) } }
     }
-    private let small: Set = ["trust", "archive", "snooze", "context", "changes-view", "modes", "scripts", "gh-projects", "gh-pick", "gh-edit", "gh-review"]
+    private let small: Set = ["trust", "archive", "snooze", "context", "changes-view", "modes", "scripts", "gh-projects", "gh-pick", "gh-edit", "gh-review", "add-machine"]
     /// `own`: what's in it says what happened itself, over its buttons.
     private func stack<C: View>(_ d: PresentationDetent, own: Bool = false, @ViewBuilder _ c: () -> C) -> some View {
         NavigationStack(path: $nav.path) {

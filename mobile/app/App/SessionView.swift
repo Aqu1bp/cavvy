@@ -270,6 +270,7 @@ struct Links: ViewModifier {
     func body(content: Content) -> some View {
         content.environment(\.openURL, OpenURLAction { u in
             if u.scheme == "cavvy-file", let q = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems { nav.go(.file(session, q.first { $0.name == "p" }?.value ?? "", q.first { $0.name == "l" }?.value.flatMap(Int.init))) }
+            else if u.scheme?.hasPrefix("http") == true { Store.shared.act("browser.outside", ["id": session, "url": u.absoluteString]) }
             else { Store.shared.act("open", ["url": u.absoluteString]) }
             return .handled
         })
@@ -391,7 +392,7 @@ struct StartScreen: View {
                     if v.trust.exists { VStack(alignment: .leading, spacing: 10) { Text(v.trust.files.exists ? "\(v.project.str) has settings (\(v.trust.files.strings.joined(separator: ", "))) that can run commands on \(v["name"].string ?? "this computer")." : "Trust \(v.project.str)? Edits get checked for errors only in folders you trust.").font(.ui(15)).foregroundStyle(p.fg2).fixedSize(horizontal: false, vertical: true); HStack(spacing: 8) { Button(v.trust.files.exists ? "Trust this folder" : "Trust") { store.act("home.trust", ["yes": true]) }.buttonStyle(Press(kind: .ink, height: 42, wide: false)); Button(v.trust.files.exists ? "Open without them" : "Not now") { store.act("home.trust", ["yes": false]) }.buttonStyle(Press(kind: .quiet, height: 42, wide: false)) } } }
                     if !v.connect.list.isEmpty { VStack(alignment: .leading, spacing: 8) { Text("Sign in to a plan to start.").font(.ui(15)).foregroundStyle(p.fg2); ForEach(v.connect.list, id: \.id.str) { c in Button { store.sheet("provider", ["key": v.on.str, "id": c.id.str]) } label: { HStack { AgentMark(agent: c.id.str, size: 17); Text(c.plan.string ?? c.name.str) } }.buttonStyle(Press(kind: .quiet, height: 44, wide: false)) } } }
                 }
-            }.padding(.horizontal, 24).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8).frame(minHeight: room, alignment: .leading).contentShape(.rect).onTapGesture { typing = false }
+            }.padding(.horizontal, 24).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8).frame(minHeight: room, alignment: .leading).contentShape(.rect).onTapGesture { typing = false }.swipesAway($typing)
         }.scrollBounceBehavior(.basedOnSize).scrollIndicators(.hidden).onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height - $0.contentInsets.top - $0.contentInsets.bottom } action: { room = max(0, $1) }
             .background { Ground(veil: .open) }
             .safeAreaBar(edge: .bottom) { VStack(spacing: 10) { ToastView(); Composer(v: v, box: box?.v ?? J(), typing: $typing, open: true) }.padding(.horizontal, 12).padding(.bottom, 4) }

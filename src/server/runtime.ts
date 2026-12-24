@@ -4141,7 +4141,8 @@ export class Runtime {
         return [...this.pending.values()].map((p) => p.interaction).sort((a, b) => later(a) - later(b));
     }
 
-    respond(interactionId: string, r: InteractionResponse) {
+    /** `far`: from a window on another machine than this one. */
+    respond(interactionId: string, r: InteractionResponse, far = false) {
         if (!r || typeof r !== "object") throw new RpcError("response must be an object");
         const p = this.pending.get(interactionId);
         if (!p) throw new RpcError("That request was already answered or has expired.", "expired");
@@ -4153,7 +4154,7 @@ export class Runtime {
         // A step in a sign-in's card: the card stays until the sign-in itself is over.
         if (r.kind === "signin") {
             try {
-                this.signIns.act(interactionId, signInAction(r));
+                this.signIns.act(interactionId, signInAction(r), far);
             } catch (e) {
                 throw new RpcError(e instanceof Error ? e.message : String(e), "invalid");
             }
@@ -4490,8 +4491,8 @@ export class Runtime {
     }
 
     /** The user came back to a sign-in they'd put off. */
-    reopenSignIn(watchId: string) {
-        if (!this.signIns.reopen(watchId)) throw new RpcError("That sign-in is no longer waiting.", "not_found");
+    reopenSignIn(watchId: string, far = false) {
+        if (!this.signIns.reopen(watchId, far)) throw new RpcError("That sign-in is no longer waiting.", "not_found");
     }
 
     private readonly signIns: SessionSignIns = new SessionSignIns({

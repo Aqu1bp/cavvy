@@ -117,7 +117,7 @@ struct ToastView: View {
     private func said(_ t: J) -> some View { Text(ticked(t.text.str)).foregroundStyle(p.fg) }
     @ViewBuilder private func buttons(_ t: J, _ acts: [String], _ bad: Bool) -> some View {
         if let n = t.count.int { Text("\(n)×").foregroundStyle(p.fg3) }
-        ForEach(Array(acts.enumerated()), id: \.offset) { i, a in Button { Task { if let id = await store.run("toast.do", ["id": t.id.v as Any, "i": i]).open.string { store.show(id) } } } label: { Text(a).padding(12).contentShape(.rect).padding(-12) }.foregroundStyle(p.accentText).disabled(t.busy.bool) }
+        ForEach(Array(acts.enumerated()), id: \.offset) { i, a in Button { Task { store.said(await store.run("toast.do", ["id": t.id.v as Any, "i": i])) } } label: { Text(a).padding(12).contentShape(.rect).padding(-12) }.foregroundStyle(p.accentText).disabled(t.busy.bool) }
         if bad { Button { store.act("toast.dismiss", ["id": t.id.v as Any]) } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).foregroundStyle(p.fg3).frame(width: 28, height: 28) }.accessibilityLabel("Dismiss") }
     }
 }
@@ -174,6 +174,13 @@ extension View {
     func roomToType(_ tight: Binding<Bool>) -> some View { modifier(RoomToType(tight: tight)) }
     /// A field answers only on its line of text: this has the room around it answer too.
     func tapsToType(_ go: @escaping () -> Void) -> some View { background { Color.clear.contentShape(.rect).onTapGesture(perform: go) } }
+    /// Swiped down, it puts the keyboard away. `but`: where a swipe is the text's own, as it's long enough to scroll.
+    func swipesAway(_ typing: FocusState<Bool>.Binding, but text: CGRect = .zero) -> some View {
+        simultaneousGesture(DragGesture(minimumDistance: 16, coordinateSpace: .local).onChanged { g in
+            let d = g.translation
+            if typing.wrappedValue, d.height > 26, d.height > abs(d.width) * 1.4, !text.contains(g.startLocation) { typing.wrappedValue = false }
+        })
+    }
     /// Takes no room, and is still there: taken out, a field just tapped would lose the keyboard.
     func putAway(_ away: Bool) -> some View { frame(height: away ? 0 : nil).padding(.top, away ? -10 : 0).opacity(away ? 0 : 1).allowsHitTesting(!away).accessibilityHidden(away) }
 }

@@ -176,6 +176,11 @@ struct Asked: Identifiable, Equatable {
     var scanned: String?
 
     /// To a session, from anywhere: nothing's over it.
+    /// What a line's button said to show.
+    func said(_ r: J) {
+        if let id = r["open"].string { show(id) }
+        else if let id = r["id"].string, let r: Route = ["browser": .browser(id), "simulator": .simulator(id)][r["live"].str] { clear(); nav.go(r) }
+    }
     func show(_ id: String) { clear(); if nav.path != [.session(id)] { nav.path = [.session(id)] } }
     /// The core shows the fork as it's made. Back on the list by then, it's opened from there, as one asked for there is.
     func fork(_ id: String, _ turn: String? = nil) { Task { if let made = await run("fork", turn.map { ["id": id, "turn": $0] } ?? ["id": id]).open.string, !nav.path.contains(.session(made)) { show(made) } } }

@@ -11,7 +11,9 @@ import { EarlyInput, loadTabs, restoreTabs, saveTabs, TerminalClosures, terminal
 import { app, connOn, handleFor, homeOn, linkFor, reportError, toast } from "../../../../gui/src/state/app";
 import { setSettingsTab, terminalActions, type SetupRun } from "../../../../gui/src/state/ui";
 import { act } from "../act";
+import { machineOfKey } from "../hub";
 import { toJson } from "../json";
+import { openAt } from "../links";
 import { asked, page, type PageRow } from "../page";
 import { short } from "../paths";
 import { view } from "../view";
@@ -126,6 +128,8 @@ class Shell {
             const typed = this.early.take();
             if (this.gone) return;
             if (typed) this.send(typed);
+            const line = lines.get(tab.id);
+            if (line) lines.delete(tab.id), this.send(line);
             if (script || signIn) void this.link.call("terminal.arm", { id: terminal }).catch(() => {});
             this.fit();
         } catch (e) {
@@ -310,12 +314,13 @@ const placeOf = (id?: string) => (id ? { on: app.sessions.find((s) => s.id === i
 
 /** What was asked to be shown in a terminal from elsewhere (a script, a sign-in): its tab, over whatever's on screen. */
 export const [terminalUp, setTerminalUp] = createSignal<{ on: string; cwd: string; tab: string }>();
-async function up(on: string | undefined, tab: Pick<Tab, "cwd"> & Partial<Tab>): Promise<boolean> {
+async function up(on: string | undefined, tab: Pick<Tab, "cwd"> & Partial<Tab>, line?: string): Promise<boolean> {
     if (on === undefined) return false;
     const m = machineAt(on);
     // Its tabs are on their way: a moment, or it's said that it can't.
     for (let i = 0; i < 50 && !m.ready(); i++) await new Promise((r) => setTimeout(r, 100));
     const id = m.add(tab);
+    if (id && line) lines.set(id, line);
     if (id) batch(() => (setSettingsTab(undefined), setTerminalUp({ on, cwd: tab.cwd, tab: id })));
     return id !== undefined;
 }
@@ -327,6 +332,10 @@ export async function signInAt(session: string, interaction: string): Promise<bo
     if (at.on === undefined || !at.cwd) return toast("Couldn't open a terminal there.", "warn"), false;
     return up(at.on, { cwd: at.cwd, signIn: { session, interaction } });
 }
+/** What's typed into a shell once it's open, for the user to run: by its tab. */
+const lines = new Map<string, string>();
+/** A shell on machine `on` with `line` typed in it, not run. */
+export const typeOn = (on: string, line: string) => up(on, { cwd: machineHome(on) }, line);
 /** An account's sign-in, or a CLI's install, on machine `on`. */
 export const loginOn = (on: string, login: TerminalLogin) => void up(on, { cwd: machineHome(on), login });
 const homes = new Map<string, string>();
@@ -362,6 +371,8 @@ act({
     "term.input": (p) => shellOf(p.tab)?.input(p.data, Boolean(p.replaying)),
     "term.drew": (p) => shellOf(p.tab)?.drew(p.n, p.epoch),
     "term.restart": (p) => shellOf(p.tab)?.restart(),
+    /** A link in what it prints: a page only its machine reaches comes over the connection. */
+    "term.link": (p) => void openAt(machineOfKey(shellOf(p.tab)?.at.on), p.url).catch(reportError),
     "term.close": (p) => { for (const m of machines.values()) m.remove(p.tab); },
 });
 

@@ -81,7 +81,7 @@ struct Home: View {
                 Label("All machines", systemImage: "square.stack.3d.up").tag(String?.none)
                 ForEach(store.machines, id: \.key.str) { m in Label([m.name.str, m.note.string].compactMap { $0 }.joined(separator: " · "), systemImage: machineIcon(m)).tag(String?.some(m["key"].str)) }
             }
-            Button("Add a machine", systemImage: "plus") { store.sheet("pair") }
+            Button("Add a machine", systemImage: "plus") { store.sheet("add-machine") }
         } label: {
             // Their rows are as they were left: said once, here, not on each.
             VStack(spacing: 1) {

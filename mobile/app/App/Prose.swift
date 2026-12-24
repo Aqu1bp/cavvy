@@ -151,16 +151,33 @@ struct CodeWell: View {
 }
 struct ViewerScreen: View {
     @Bindable var v = Viewer.shared
+    /// How far it's been pulled down to put it away.
+    @State private var pull: CGFloat = 0
+    @State private var sharing = false
+    private func close() { v.images = [] }
     var body: some View {
-        TabView(selection: $v.at) { ForEach(Array(v.images.enumerated()), id: \.offset) { i, im in Zoom(image: im).ignoresSafeArea().tag(i) } }
-            .tabViewStyle(.page(indexDisplayMode: v.images.count > 1 ? .automatic : .never)).background(.black).ignoresSafeArea()
-            .overlay(alignment: .topLeading) { Button { v.images = [] } label: { Image(systemName: "xmark").font(.system(size: 16, weight: .semibold)).frame(width: 44, height: 44) }.buttonStyle(.plain).pane().padding(16).accessibilityLabel("Close") }
-            .overlay(alignment: .topTrailing) { if v.images.indices.contains(v.at) { ShareLink(item: Image(uiImage: v.images[v.at]), preview: .init("Image", image: Image(uiImage: v.images[v.at]))) { Image(systemName: "square.and.arrow.up").font(.system(size: 16, weight: .semibold)).frame(width: 44, height: 44) }.buttonStyle(.plain).pane().padding(16) } }
-            .environment(\.colorScheme, .dark)
+        TabView(selection: $v.at) { ForEach(Array(v.images.enumerated()), id: \.offset) { i, im in Zoom(image: im, pulled: { pull = $0 }, done: { if $0 { close() } else { withAnimation(.smooth(duration: 0.25)) { pull = 0 } } }).ignoresSafeArea().tag(i) } }
+            .tabViewStyle(.page(indexDisplayMode: v.images.count > 1 ? .automatic : .never)).ignoresSafeArea()
+            .offset(y: pull).scaleEffect(1 - min(pull, 400) / 2400)
+            .background { Color.black.opacity(1 - Double(min(pull, 400)) / 600).ignoresSafeArea() }
+            .overlay(alignment: .top) {
+                HStack { button("xmark", "Close", close); Spacer(); button("square.and.arrow.up", "Share") { sharing = true } }.padding(.horizontal, 16).padding(.top, 8).opacity(pull > 0 ? 0 : 1).animation(.smooth(duration: 0.2), value: pull > 0)
+            }
+            .sheet(isPresented: $sharing) { if v.images.indices.contains(v.at) { Share(items: [v.images[v.at]]).presentationDetents([.medium, .large]).ignoresSafeArea() } }
+            .presentationBackground(.clear).environment(\.colorScheme, .dark)
     }
+    /// All of its round is the button, not only what's drawn in it.
+    private func button(_ i: String, _ l: String, _ f: @escaping () -> Void) -> some View { Button(action: f) { Image(systemName: i).font(.system(size: 16, weight: .semibold)).frame(width: 48, height: 48).contentShape(.circle) }.buttonStyle(.plain).pane().accessibilityLabel(l) }
+}
+struct Share: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context _: Context) -> UIActivityViewController { UIActivityViewController(activityItems: items, applicationActivities: nil) }
+    func updateUIViewController(_: UIActivityViewController, context _: Context) {}
 }
 private struct Zoom: UIViewRepresentable {
     let image: UIImage
+    /// Pulled down by so much; and let go of, far enough to put it away or not.
+    var pulled: (CGFloat) -> Void, done: (Bool) -> Void
     func makeCoordinator() -> C { C() }
     func makeUIView(context: Context) -> UIScrollView {
         let s = UIScrollView(), v = UIImageView(image: image)
@@ -168,11 +185,28 @@ private struct Zoom: UIViewRepresentable {
         s.addSubview(v); s.delegate = context.coordinator; s.maximumZoomScale = 6; s.showsVerticalScrollIndicator = false; s.showsHorizontalScrollIndicator = false; s.contentInsetAdjustmentBehavior = .never
         context.coordinator.v = v
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(C.twice(_:))); tap.numberOfTapsRequired = 2; s.addGestureRecognizer(tap)
+        let down = UIPanGestureRecognizer(target: context.coordinator, action: #selector(C.down(_:))); down.maximumNumberOfTouches = 1; down.delegate = context.coordinator; s.addGestureRecognizer(down)
         return s
     }
-    func updateUIView(_: UIScrollView, context _: Context) {}
-    final class C: NSObject, UIScrollViewDelegate {
+    func updateUIView(_: UIScrollView, context: Context) { context.coordinator.pulled = pulled; context.coordinator.done = done }
+    final class C: NSObject, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         weak var v: UIImageView?
+        var pulled: (CGFloat) -> Void = { _ in }, done: (Bool) -> Void = { _ in }
+        /// Down, and not while it's looked at closely: then a finger moves the picture.
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            guard let g = g as? UIPanGestureRecognizer, let s = g.view as? UIScrollView else { return true }
+            let d = g.velocity(in: nil); return s.zoomScale <= 1.01 && d.y > abs(d.x) * 1.2
+        }
+        @objc func down(_ g: UIPanGestureRecognizer) {
+            // In the window's space: the picture itself moves with the finger.
+            let y = max(0, g.translation(in: nil).y)
+            switch g.state {
+            case .began, .changed: pulled(y)
+            case .ended: done(y > 110 || g.velocity(in: nil).y > 900)
+            case .cancelled, .failed: done(false)
+            default: break
+            }
+        }
         func viewForZooming(in _: UIScrollView) -> UIView? { v }
         @objc func twice(_ g: UITapGestureRecognizer) { guard let s = g.view as? UIScrollView else { return }; if s.zoomScale > 1 { s.setZoomScale(1, animated: true) } else { let p = g.location(in: v); s.zoom(to: .init(x: p.x - 60, y: p.y - 100, width: 120, height: 200), animated: true) } }
     }
