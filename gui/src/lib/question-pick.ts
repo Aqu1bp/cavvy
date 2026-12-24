@@ -11,15 +11,17 @@ export function pickOption(label: string, o: { multi?: boolean; reviewing: boole
     return { picked: o.multi ? [...o.picked, label] : [label] };
 }
 
-/** What was picked but not sent when a session's question card went: one question's, the last. */
-const held = new Map<string, { id: string; picked: string[] }>();
+/** Picks not sent yet, of questions whose card another one took the place of: by session and question. */
+const held = new Map<string, string[]>();
 
 export function holdPicks(session: string, id: string, picked: string[]) {
-    if (picked.length) held.set(session, { id, picked });
-    else held.delete(session);
+    if (picked.length) held.set(`${session} ${id}`, picked);
 }
 
+/** The question's picks, for its card to hold again. */
 export function heldPicks(session: string, id: string): string[] {
-    const h = held.get(session);
-    return h?.id === id ? h.picked : [];
+    const key = `${session} ${id}`;
+    const picked = held.get(key) ?? [];
+    held.delete(key);
+    return picked;
 }

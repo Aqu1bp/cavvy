@@ -24,12 +24,13 @@ test("several may be picked: a click adds or removes one, never sends", () => {
     expect(pickOption("a", { multi: true, reviewing: true, picked: ["a", "b"] })).toEqual({ picked: ["b"] });
 });
 
-test("a pick not sent yet is there again when the question comes back from behind an approval", () => {
+test("a pick not sent yet is there again when the question comes back from behind another card", () => {
     holdPicks("s1", "q1", ["Blue"]);
-    expect(heldPicks("s1", "q1")).toEqual(["Blue"]);
-    // Not for the session's next question, nor another session's.
+    // The card in front, a question of its own: answered, or with nothing picked.
     expect(heldPicks("s1", "q2")).toEqual([]);
-    expect(heldPicks("s2", "q1")).toEqual([]);
     holdPicks("s1", "q2", []);
+    expect(heldPicks("s2", "q1")).toEqual([]);
+    expect(heldPicks("s1", "q1")).toEqual(["Blue"]);
+    // Taken back by its card, which holds it again when it goes.
     expect(heldPicks("s1", "q1")).toEqual([]);
 });

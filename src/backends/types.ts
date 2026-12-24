@@ -168,6 +168,8 @@ export interface SteerMessage {
      * it queued, attachments and all, to go as a prompt of its own. Never given to undelivered().
      */
     settle?(sent: boolean): Promise<void>;
+    /** An answer to Codex's own question, which it quotes: the skills it names aren't the user's to run. */
+    answer?: true;
 }
 
 /** Something a backend reports about the session rather than a turn: its background work, a notice when no turn runs. */

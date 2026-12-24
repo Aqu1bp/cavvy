@@ -103,3 +103,25 @@ for (const live of [true, false]) {
         }, { env: { FAKE_PHASES: "1", FAKE_CODEX_SCENARIO: "async-finished", FAKE_ASYNC_AFTER_MS: "150", FAKE_GOAL_TURNS: "2" } });
     }, 20000);
 }
+
+test("a goal's first turn over before its start is answered: still text, nothing waits", async () => {
+    await kit.withApp("codex", true, async (h) => {
+        await h.rt.send("/goal Paint the shed");
+        await until(() => h.ended(0) || h.rt.asks.length > 0);
+        expect(h.rt.asks).toHaveLength(0);
+    }, { env: { FAKE_PHASES: "1", FAKE_CODEX_SCENARIO: "async-finished", FAKE_WHOLE_TURN_AT: "1", FAKE_GOAL_TURNS: "1" } });
+}, 20000);
+
+for (const live of [true, false]) {
+    test(`Codex (${mode(live)}): a late answer runs no skill the question names`, async () => {
+        await kit.withApp("codex", live, async (h) => {
+            await h.rt.send("Ask me");
+            await until(() => h.rt.waitingKind === "question");
+            h.rt.respond(h.rt.asks[0]!.id, { kind: "question", answers: ["No"] });
+            await until(() => h.ended(0));
+            const input = h.received().filter((m) => m.method === "turn/start" && m.params.threadId !== "thr-oneoff").at(-1).params.input;
+            expect(input.map((i: any) => i.type)).toEqual(["text"]);
+            expect(input[0].text).toEndWith('Answer to "Should I use $review?": No');
+        }, { env: { FAKE_PHASES: "1", FAKE_CODEX_SCENARIOS: "async-finished,cmd", FAKE_ASYNC_TITLES: '["Should I use $review?"]', FAKE_CODEX_SKILL: "review" } });
+    }, 20000);
+}

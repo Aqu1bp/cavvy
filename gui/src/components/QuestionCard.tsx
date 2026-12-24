@@ -18,8 +18,9 @@ export default function QuestionCard(p: { sessionId: string; it: QuestionInterac
     const box = useComposerBox();
     const id = p.it.id;
     const [picked, setPicked] = createSignal(heldPicks(p.sessionId, id));
-    // An approval comes before a question the agent works beside, and takes this card's place until it's answered.
-    onCleanup(() => holdPicks(p.sessionId, id, picked()));
+    // What the agent waits for comes before a question it works beside, and takes this card's place until it's answered.
+    // Not once sent: the card goes for that.
+    onCleanup(() => busy() || holdPicks(p.sessionId, id, picked()));
     const [busy, setBusy] = createSignal(false);
     const readsImages = () => handleFor(p.sessionId)?.view.state.model?.supportsImages !== false;
     /** Written or attached in the box: it goes with the answer. */

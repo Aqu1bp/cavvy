@@ -1163,8 +1163,8 @@ export class CodexTurn {
                         break;
                     }
                     // The user's words name skills; a watch's events (others' words, such as a PR comment) come after and don't.
-                    const typed = next.filter((x) => !this.sink.fromWake?.(x.text));
-                    const woke = next.filter((x) => this.sink.fromWake?.(x.text));
+                    const typed = next.filter((x) => !x.answer && !this.sink.fromWake?.(x.text));
+                    const woke = next.filter((x) => !typed.includes(x));
                     queued = [...typed, ...woke];
                     text = joined(queued);
                     // What was attached to the user's messages goes with them.
@@ -1834,7 +1834,8 @@ export class CodexTurn {
         const ask = sink.askWhileWorking;
         if (!ask || signal.aborted || !Array.isArray(item.questions) || !item.questions.length) return false;
         // Codex's own turns (a goal's) go on without the user: what they ask is text, not a card the next one waits for.
-        if (this.adopted || this.goal?.status === "active") return false;
+        // A goal's first turn runs with it still paused.
+        if (this.adopted || this.goal?.status === "active" || this.goal?.status === "paused") return false;
         const questions: BackendQuestion[] = [];
         for (const q of item.questions) {
             if (typeof q?.title !== "string" || !q.title.trim()) return false;
@@ -1863,7 +1864,7 @@ export class CodexTurn {
                     sink.emit({ type: "notice", level: "warn", message: "Codex didn’t receive your answer." });
                     return;
                 }
-                this.unsteered.push({ text, images: [], documents: [] });
+                this.unsteered.push({ text, images: [], documents: [], answer: true });
             };
             if (!this.turnId || this.status !== undefined) return dropped();
             const sent = this.steerTurn(this.turnId, this.input(text, []), text, { dropped });
