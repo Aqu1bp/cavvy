@@ -700,6 +700,13 @@ export class Agent {
         this.pendingReminders.push({ text });
     }
 
+    /** Say which mode it's in with the next prompt, where what the model last heard isn't known. */
+    noteModeNow() {
+        const mode = this.o.mode.get();
+        this.pendingReminders = this.pendingReminders.filter((r) => r.kind !== "mode");
+        this.pendingReminders.push({ kind: "mode", from: "", text: mode === "plan" ? modeNote("", "plan") : `The permission mode is "${MODE_INFO[mode].label}"${modeMeaning(mode, isAgentBackend(this.client))}` });
+    }
+
     /**
      * A note of where the mode or model is now, replacing one of the same kind
      * not sent yet: the model hears the current state once, not each step on
@@ -1288,9 +1295,7 @@ export class Agent {
         const notes = prompt?.role === "user" ? promptNotes(prompt) : [];
         this.pendingReminders.unshift(...notes.filter((n) => !stateKind(n)).map((text) => ({ text })));
         // The mode may have changed in the dropped turns: say what it is now.
-        const mode = this.o.mode.get();
-        this.pendingReminders = this.pendingReminders.filter((r) => r.kind !== "mode");
-        this.pendingReminders.push({ kind: "mode", from: "", text: mode === "plan" ? modeNote("", "plan") : `The permission mode is "${MODE_INFO[mode].label}"${modeMeaning(mode, isAgentBackend(this.client))}` });
+        this.noteModeNow();
         // So may the model, if a dropped prompt told it of a switch (a switch since is still queued).
         const switched = dropped.some((m) => m.role === "user" && promptNotes(m).some((n) => stateKind(n) === "model"));
         if (switched && !this.pendingReminders.some((r) => r.kind === "model")) {
