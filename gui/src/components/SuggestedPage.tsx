@@ -187,8 +187,13 @@ export default function SuggestedPage() {
     const none = () => setPicked(new Set<string>());
     /** The one the list is on: the last pressed or walked to, else the first. */
     const current = createMemo(() => (rows().some((r) => keyOf(r) === opened()) ? opened() : inSight()[0] && keyOf(inSight()[0]!)));
-    // It stays on it as a sort moves the rest around it.
-    createEffect(() => opened() === undefined && sorting().length && setOpened(current()));
+    // It stays on it as a sort moves the rest around it. One nobody pressed is let go once the sort has folded it away.
+    let held: string | undefined;
+    createEffect(() => {
+        if (sorting().length) return void (opened() === undefined && setOpened((held = current())));
+        if (held && opened() === held && !inSight().some((r) => keyOf(r) === held)) setOpened(undefined);
+        held = undefined;
+    });
     /** Being sorted now, of what's shown. */
     const atWork = createMemo(() => {
         const here = sorting().filter((s) => !at() || projectKey(s) === at()!.key);
@@ -259,7 +264,7 @@ export default function SuggestedPage() {
         return (
             <div class="sgd-row" data-key={key} data-current={(!chosen().length && current() === key) || undefined} data-picked={on() || undefined}>
                 <span class="sgd-lead"><span class="sgd-n">{places().get(key) ?? <Show when={q.r.note?.level !== "done"} fallback={<Check size={13} />}><Show when={isNew(q.r, seen)}><i class="sgd-new" title="New" /></Show></Show>}</span><Tick on={on()} label={`Select ${plainTitle(q.r)}`} onPick={(e) => pick(q.r, e)} /></span>
-                <button class="sgd-hit" aria-current={current() === key || undefined} onClick={(e) => (e.shiftKey || e.metaKey || e.ctrlKey ? pick(q.r, e) : (none(), setOpened(key), setReading(true)))}>{plainTitle(q.r)}</button>
+                <button class="sgd-hit" aria-current={current() === key || undefined} onClick={(e) => (e.shiftKey || e.metaKey || e.ctrlKey ? pick(q.r, e) : (none(), (held = undefined), setOpened(key), setReading(true)))}>{plainTitle(q.r)}</button>
                 <span class="sgd-end">
                     <Show when={kind()}>{(k) => <span class="sgd-kind" data-tone={k().tone} title={k().label}>{k().icon({ size: 14 })}</span>}</Show>
                     <button class="icon-btn icon-btn-sm sgd-x" title="Dismiss" aria-label={`Dismiss ${plainTitle(q.r)}`} onClick={() => (current() === key && onward(key), void dismiss([q.r]))}><X size={14} /></button>

@@ -82,6 +82,7 @@ import {
     resultText,
     saysWhyItAsks,
     servedToolPolicies,
+    servedUrl,
     splitPreamble,
     titleFor,
     toCavvy,
@@ -1948,7 +1949,7 @@ export class ClaudeConnection implements CliConnection {
             ? {
                   [o.name]: {
                       type: "http",
-                      url: o.url,
+                      url: servedUrl(o),
                       headers: { Authorization: o.authorization },
                       timeout: o.toolTimeoutSec * 1000,
                       // Loaded when a task needs them (Claude Code's ToolSearch; their names are listed to the model): always loaded, their

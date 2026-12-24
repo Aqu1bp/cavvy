@@ -30,7 +30,7 @@ const NOTE_SCHEMA = {
                     title: { type: "string", description: `What goes wrong, as a user would say it (at most ${NOTE_LIMITS.title} characters).` },
                     text: { type: "string", description: `What happens, in one to three sentences (at most ${NOTE_LIMITS.text} characters).` },
                     when: { type: "string", description: `When the user would notice it (at most ${NOTE_LIMITS.more} characters).` },
-                    sure: { type: "string", description: `How sure it is: seen happening, or only read in the code, and what you checked (at most ${NOTE_LIMITS.more} characters).` },
+                    sure: { type: "string", description: `How sure it is: seen happening, or only read in the code, and what you checked, in plain words without code names (at most ${NOTE_LIMITS.more} characters).` },
                     done: { type: "string", description: `With level done: why nothing is left to do, a few words without a full stop, such as “Fixed already” or “Same as “Search misses new files”” (at most ${NOTE_LIMITS.done} characters).` },
                 },
                 required: ["ref"],
@@ -44,7 +44,7 @@ const NONE = "There are no suggested tasks to read here.";
 
 /** What sorting them takes: with the list, so it's read again after a compaction. */
 const HOW_TO_SORT = `Go through the tasks below that have no note yet; if all have one, check them all again. Take them in tens: read them in full by ref, check each against the code, save its note, then go on, so nothing is lost if you're cut short.
-- Check each one: is it real, and is it still there? Look at the project's main branch as its remote has it (fetch it first if you can), not only at the files here, which can be behind.
+- Check each one: is it real, and is it still there? Look at the project's main branch as its remote has it (fetch it first if you can), not only at the files here, which can be behind. What fixed it can be in other files than it names: read what was committed there since the day it was suggested.
 - Fixed since, a repeat of another, or not a problem: level done, and say which.
 - Several about one cause: note the clearest one, and the others as done, repeats of it.
 - When all have a note, call the note tool once with only order: every ref that isn't done, most important first, by how much it costs the user and how often.

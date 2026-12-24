@@ -15,6 +15,7 @@ const { createDemoProject } = await import("../scripts/demo-project");
 const { ReadSuggestionsTool, NoteSuggestionsTool, NOTE_TOOL_NAMES } = await import("../src/tools/suggestion-note-tools");
 const { changedNote, noteRef } = await import("../src/agent/suggestion-notes");
 const { quotedTags, tagKey, tagText } = await import("../src/agent/suggestion-tags");
+const { servedUrl } = await import("../src/backends/claude-code");
 const { Session } = await import("../src/agent/session");
 
 const mock = startMockLlm({ delayMs: 0 });
@@ -115,6 +116,30 @@ test("a tagged task comes with the message in full, and only it can be noted fro
     // Nothing was dismissed or started.
     expect((await listed()).length).toBe(3);
 }, 30_000);
+
+test("a tag in a message that steers a turn: its details go with it, and its turn says so", async () => {
+    const rt = await session();
+    void rt.send("suggestbug while you read the auth module");
+    await until(() => rt.busy);
+    const row = (await listed()).find((r) => r.title === TIMEOUT)!;
+    await rt.send(`and @"${TIMEOUT}"?`, undefined, false, "steer");
+    await until(() => rt.idle);
+    const steered = rt.session.messages.flatMap((m) => (m.role === "user" ? m.content : [])).flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n");
+    expect(steered.split(`## ${noteRef(`${row.session}#${row.id}`)} · `).length).toBe(2);
+    // An API model reads its tools with each request: it has them already.
+    expect(steered).toContain("save that with NoteSuggestions");
+    const turn = rt.snapshot().turns.find((t) => t.prompt?.text.startsWith("and @"))!;
+    expect(turn.prompt!.steered).toBe(true);
+    expect(JSON.stringify(turn.blocks)).toContain("Attached “");
+    expect(toolNames(rt)).toEqual(["ReadSuggestions", "NoteSuggestions"]);
+}, 30_000);
+
+test("Claude Code is told of a tool offered in the middle of a session: Cavvy's server has another address then", () => {
+    const at = (url: string, ...tools: string[]) => servedUrl({ url, tools } as never);
+    expect(at("http://127.0.0.1:1/mcp?cli=claude-code", "a")).toStartWith("http://127.0.0.1:1/mcp?cli=claude-code&tools=");
+    expect(at("http://127.0.0.1:1/mcp", "a")).toBe(at("http://127.0.0.1:1/mcp", "a"));
+    expect(at("http://127.0.0.1:1/mcp", "a", "b")).not.toBe(at("http://127.0.0.1:1/mcp", "a"));
+});
 
 test("a quoted path stays a path, and a name nothing has brings nothing", async () => {
     mkdirSync(join(project, "my notes"));

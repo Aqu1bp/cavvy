@@ -537,6 +537,9 @@ export function promptTitle(prompt: string): string | undefined {
     return /^\p{Ll}[\p{L}']*(?=[\s,:;!?]|$)/u.test(t) ? t[0]!.toUpperCase() + t.slice(1) : t;
 }
 
+/** What goes beside a message, from several places. */
+const joined = (...parts: (string | undefined)[]) => parts.filter(Boolean).join("\n\n") || undefined;
+
 /** How long closing waits for a turn to stop on its own before noting the interrupt for it (changeable for tests). */
 export const closeTiming = { turnMs: 3000 };
 
@@ -4799,6 +4802,7 @@ export class Runtime {
             }
             return [];
         }
+        const tasks = this.engine.taggedTasks(this, q.text, true).map((t) => t.text);
         let open = true;
         const transaction = {
             accepted: () => {
@@ -4817,7 +4821,7 @@ export class Runtime {
                 q.sending = undefined;
             },
         };
-        return [{ ...a, attachments: q.attachments, transaction }];
+        return [{ ...a, context: joined(a.context, ...tasks), attachments: q.attachments, transaction }];
     }
 
     /**
@@ -4844,9 +4848,11 @@ export class Runtime {
         // One the user took out or held meanwhile doesn't go.
         const still = steering();
         const go = take.filter((q) => admitted.has(q) && still.includes(q));
-        this.steerWith(go, record, id);
         // Each with what its own hooks added (two alike are still two), and what's attached to it.
-        return go.map((q) => ({ ...admitted.get(q)!, ...(q.attachments?.length ? { attachments: q.attachments } : {}) }));
+        return this.steerWith(go, record, id).map((d, i) => {
+            const a = admitted.get(go[i]!)!;
+            return typeof d === "string" ? a : { ...a, ...d, context: joined(a.context, d.context) };
+        });
     }
 
     /** Taken out of the queue to steer with: each one's text, or with what's attached, the text and that (its hooks ran already, or there are none). */
@@ -4864,9 +4870,14 @@ export class Runtime {
         if (id !== undefined) this.steeredTurns.set(id, { turnId: turn.id, messages: take });
         // Prepared as a sent prompt's are: the user hears what the model may not take (said in their turn).
         this.attachmentWarnings(attachments, (text, level) => this.notice(text, level));
+        const tagged = take.map((q) => this.engine.taggedTasks(this, q.text, true));
+        if (tagged.some((t) => t.length)) this.notice(`Attached ${tagged.flat().map((t) => `“${t.title}”`).join(", ")}`, "info");
         // An agent CLI's turn: one with attachments that waited for these (it goes alone, after them) can go next.
         if (getProvider(this.agent?.model.provider ?? this.model?.provider ?? "")?.kind === "agent" && this.queued.some((q) => q.attachments?.length && q.mode === "steer" && !q.held && !q.sending && !this.waits(q))) queueMicrotask(() => this.agent?.queueChanged());
-        return take.map((q) => (q.attachments?.length ? { text: q.text, admission: "go" as const, attachments: q.attachments } : q.text));
+        return take.map((q, i) => {
+            const context = tagged[i]!.map((t) => t.text).join("\n\n");
+            return q.attachments?.length || context ? { text: q.text, admission: "go" as const, ...(q.attachments?.length ? { attachments: q.attachments } : {}), ...(context ? { context } : {}) } : q.text;
+        });
     }
 
     /**
@@ -5326,7 +5337,7 @@ export class Runtime {
         // Claude Code and Codex are sent the $name, and load the skill themselves.
         parts[0] = { type: "text", text: skills.length && !cliRunsSkills(this.agent?.model.provider) ? withSkills(text, skills) : text };
         if (skills.length) say(`Using ${skills.length === 1 ? "skill" : "skills"} ${skills.map((s) => s.name).join(", ")}`, "info");
-        const tagged = scan.includes('@"') ? await this.engine.taggedTasks(this, scan) : [];
+        const tagged = this.engine.taggedTasks(this, scan);
         for (const t of tagged) parts.push({ type: "text", text: t.text }), attached.push(`“${t.title}”`);
         const res = await expandMcpMentions(scan, this.ws.mcp, this.mcpAsker(), signal);
         parts.push(...res.parts);

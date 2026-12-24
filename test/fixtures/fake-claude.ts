@@ -1578,12 +1578,19 @@ for await (const chunk of Bun.stdin.stream()) {
                     out({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: "Unsupported control request subtype: mcp_set_servers" } });
                     continue;
                 }
-                // Like the CLI: replace the dynamic delegation set, connect, then answer.
+                // Like the CLI: replace the dynamic delegation set, connect, then answer. One whose address and headers
+                // are the same stays as it was, its tools too, whatever `tools` says now.
+                const before = new Map(mcpServers);
                 mcpServers.clear();
                 const errors: Record<string, string> = {};
                 for (const [name, cfg] of Object.entries<any>(m.request.servers ?? {})) {
                     if (cfg.type !== "http") continue;
                     const s = { url: cfg.url, headers: cfg.headers ?? {}, allowed: new Set<string>((cfg.tools ?? []).filter((t: any) => t.permission_policy === "always_allow").map((t: any) => t.name)) };
+                    const same = before.get(name);
+                    if (same && same.url === s.url && JSON.stringify(same.headers) === JSON.stringify(s.headers)) {
+                        mcpServers.set(name, same);
+                        continue;
+                    }
                     try {
                         const c = await connect(s);
                         mcpServers.set(name, s);

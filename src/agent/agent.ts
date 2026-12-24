@@ -1854,6 +1854,11 @@ export class Agent {
     // Delegation (src/agent/delegation.ts): a backend main agent hands tasks
     // to other providers' models through Cavvy's MCP tools.
 
+    /** Whether the turn's CLI was given one of Cavvy's tools, by its served name. */
+    serves(tool: string): boolean {
+        return this.serverTools.some((t) => t.name === tool);
+    }
+
     /**
      * The MCP server for this turn; none for sub-agents. Delegation tools when it's on and there's another provider to
      * delegate to; secret tools when there's someone to ask.
