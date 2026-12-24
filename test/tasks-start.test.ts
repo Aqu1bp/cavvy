@@ -733,6 +733,23 @@ describe("tasks.start", () => {
         expect(JSON.stringify(nextAlone.session.messages.find((m) => m.role === "user")!.content)).not.toContain("has also suggested");
     });
 
+    test("suggested in a worktree of its own by a session closed since: under that session's project", async () => {
+        const repo = realpathSync(tempDir("tasks-own-"));
+        dirs.push(repo);
+        git(repo, "init", "-q", "-b", "main");
+        writeFileSync(join(repo, "readme.md"), "hello\n");
+        git(repo, "add", ".");
+        git(repo, "commit", "-qm", "initial");
+        const w = join(repo, ".claude", "worktrees", "own");
+        git(repo, "worktree", "add", "-q", "--detach", w);
+        const by = await engine.createSession(w, { from: repo });
+        await by.send("hello");
+        await until(() => by.idle && turns(by).length > 0 && turns(by).at(-1)!.status !== "running");
+        await engine.unload(by);
+        const theirs = await call<StartTaskResult>("tasks.start", { title: "Trim the footer", prompt: "Fix it.", model: "mock:mock-opus", worktree: true, cwd: w, origin: { key: `${by.id}#c`, session: by.id, title: "x" } });
+        expect(engine.summaryOf(engine.runtimes.get(theirs.sessionId!)!)).toMatchObject({ cwd: theirs.worktree!.path, from: repo });
+    }, 30_000);
+
     test("in a new worktree, on fix/<slug>, -2 when that's taken", async () => {
         const repo = realpathSync(tempDir("tasks-repo-"));
         dirs.push(repo);

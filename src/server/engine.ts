@@ -2911,6 +2911,12 @@ export class Engine {
         return { id: plan.id, plan: plan.text, title, pending: Boolean(plan.interactionId), cwd, git, notGit, mode, modeWhy: why, savePath: defaultPlanPath({ home: cavvyHome(), cwd, title }), home: cavvyHome() };
     }
 
+    /** The project session `id` is listed under (the windows' projectOf), when it works in `cwd`; else `cwd`. */
+    private projectIn(id: string, cwd: string): string {
+        const s = this.listSessions(1000).find((x) => x.id === id) ?? this.listSessions(1000, true).find((x) => x.id === id);
+        return s && resolve(s.cwd) === resolve(cwd) ? (s.run?.cwd ?? s.from ?? cwd) : cwd;
+    }
+
     /** A managed worktree an earlier attempt made for the plan, checked again from Git's own records. */
     private madeWorktree(from: string, path: string, branch: string): { path: string; branch: string; commit?: string } {
         let all: WorktreeInfo[];
@@ -2966,7 +2972,7 @@ export class Engine {
             try {
                 const accounts = Object.fromEntries(ACCOUNT_PROVIDERS.map((provider) => [provider, rt.session.accountId(provider)]));
                 // Listed under the planning session's project; its worktree is on the plan's branch.
-                next = await this.createSession(there, { mode, accounts, from: rt.session.meta.from ?? from, onBranch: true });
+                next = await this.createSession(there, { mode, accounts, from: this.projectIn(rt.id, from), onBranch: true });
             } catch (e) {
                 return failed(e);
             }
@@ -3473,7 +3479,7 @@ export class Engine {
             const accounts = suggester ? Object.fromEntries(ACCOUNT_PROVIDERS.map((provider) => [provider, suggester.session.accountId(provider)])) : undefined;
             // No mode: the folder's default, as a session the user makes there gets (session.create).
             // In a worktree made for it: listed under the project, its suggester's when it worked in one of its own.
-            const project = made && ((suggester && resolve(suggester.ws.cwd) === cwd ? suggester.session.meta.from : undefined) ?? cwd);
+            const project = made && (origin.machine ? cwd : this.projectIn(origin.session, cwd));
             next = await this.createSession(there, { accounts, suggestedBy: origin, ...(project ? { from: project, onBranch: true } : {}) });
         } catch (e) {
             if (!made) throw e;
