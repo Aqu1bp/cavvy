@@ -184,6 +184,9 @@ const shortUrl = (u: unknown) => (typeof u === "string" && u ? u.replace(/^https
 /** What it acted on, from what the browser said it did ('Clicked button "Save" [e12]'): a ref (e12) means nothing to a reader. */
 function actedOn(output: string | undefined): string | undefined {
     const first = output?.split("\n", 1)[0] ?? "";
+    // The simulator's: 'Tapped "Save" [e12].' (a place on the screen, "Tapped 100,200.", says nothing), 'Typed "Rice".'
+    const sim = /^(?:Tapped|Double-tapped|Long-pressed) (".*") \[e\d+\]\./.exec(first) ?? /^(?:Typed|Pasted) (".*")(?: and pressed Enter)?\./.exec(first);
+    if (sim) return sim[1];
     const m = /^(?:Clicked|Double-clicked|Right-clicked|Hovered|Typed (?:".*" )?into|Replaced the text of) (.+?)(?: \[e\d+\]| and pressed \w+)*$/.exec(first);
     return m?.[1];
 }
@@ -285,9 +288,11 @@ function ownWords(t: ToolBlock): Words | undefined {
         case "BrowserAct":
         case "SimulatorAct": {
             const a = s("action") ?? "";
-            const [verb, running] = ACTS[a] ?? (kind === "SimulatorAct" ? ["Act on the screen", "Acting on the screen"] : ["Act on the page", "Acting on the page"]);
+            let [verb, running] = ACTS[a] ?? (kind === "SimulatorAct" ? ["Act on the screen", "Acting on the screen"] : ["Act on the page", "Acting on the page"]);
             // What it pressed or waited for; else what it clicked or typed into, once it says.
-            const arg = a === "press" ? s("key") : a === "button" ? s("button") : a === "wait" ? (s("text") ?? s("selector")) : a === "select" ? (s("value") ?? s("text")) : (s("menu") ?? actedOn(t.output));
+            const arg = a === "press" ? s("key") : a === "button" ? s("button") : a === "wait" ? (s("text") ?? s("selector")) : a === "select" ? (s("value") ?? s("text")) : a === "swipe" ? s("direction") : (s("menu") ?? actedOn(t.output));
+            // On the simulator it's what was typed that's said, and elsewhere where, once that's known: not "Type into" and nothing.
+            if (a === "type" && (kind === "SimulatorAct" || !arg)) [verb, running] = ["Type", "Typing"];
             return { verb, running, arg: app && arg ? `${arg} in ${app}` : (arg ?? app) };
         }
     }
