@@ -129,8 +129,10 @@ export class Rpc {
         if (signal?.aborted) return Promise.reject(new CodexNotSent(`Stopped before ${method} could be sent.`));
         if (this.closedWith || this.proc.hasExited) return Promise.reject(new CodexNotSent(this.closedWith?.message ?? `Codex stopped before ${method} could be sent.`));
         const id = ++this.seq;
-        // Even turn/start only acknowledges starting a turn. Its streamed reply has no deadline.
-        const result = this.pending.wait(id, `Codex ${method}`, undefined, signal);
+        // No deadline where the answer (or the turn's own events) says which turn started: Esc needs it to stop that
+        // turn, however late it comes.
+        const starts = method === "turn/start" || method === "thread/compact/start";
+        const result = this.pending.wait(id, `Codex ${method}`, starts ? 0 : undefined, signal);
         if (method === "turn/start") {
             const { clientUserMessageId: client, threadId } = params as { clientUserMessageId?: string; threadId?: string };
             if (client && threadId) {
@@ -2495,10 +2497,10 @@ export interface Origin {
     sub?: SubAgent;
 }
 
-/** Only a missing or unreadable rollout for this thread can retire its saved id. */
+/** Only a missing or unreadable rollout for this thread can retire its saved id, or a Codex from before thread/fork, which can never copy it. */
 export function threadGone(e: unknown, id: string | undefined): boolean {
     if (!id || !(e instanceof CodexAnswerError)) return false;
-    return e.unreadableThread === id || /^Codex: (?:no rollout found for thread id|thread not found:)\s*(\S+)/i.exec(e.message)?.[1] === id;
+    return e.unreadableThread === id || /unknown variant `thread\/fork`/.test(e.message) || /^Codex: (?:no rollout found for thread id|thread not found:)\s*(\S+)/i.exec(e.message)?.[1] === id;
 }
 
 /** Retry without our server only on a rejection of its config. Other errors may have come after the thread opened. */

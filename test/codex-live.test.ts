@@ -217,18 +217,87 @@ describe("one app-server per session", () => {
         expect(turnTexts().at(-1)).toContain("two");
     });
 
-    test("a lost turn/start acknowledgement after turn/started never steers a duplicate copy", async () => {
-        requestTiming.controlMs = 350;
-        process.env.FAKE_STARTED_FIRST_AT = "1:700";
+    test("a turn/start answered later than other requests may be is still our turn, sent once", async () => {
+        process.env.FAKE_STARTED_FIRST_AT = "2:700";
         const a = await makeAgent();
-        expect(await a.run("only once")).toBe("error");
-        expect(a.notices().join(" ")).toContain("turn/start");
+        expect(await a.run("hello")).toBe("done");
+        requestTiming.controlMs = 350;
+        expect(await a.run("only once")).toBe("done");
         expect(calls("turn/steer")).toHaveLength(0);
-        expect(calls("turn/start")).toHaveLength(1);
-        await until(() => a.wakes.length > 0, "the turn that did start");
-        expect(await a.adopt(a.wakes.shift()!)).toBe("done");
+        expect(calls("turn/start")).toHaveLength(2);
+        expect(a.wakes).toHaveLength(0);
         expect(await a.run("go on")).toBe("done");
         expect(turnTexts().at(-1)).not.toContain("only once");
+    });
+
+    test("Esc before a late turn/start answer still stops the turn", async () => {
+        process.env.FAKE_CODEX_SCENARIOS = "cmd,hang";
+        process.env.FAKE_STARTED_FIRST_AT = "2:700";
+        const a = await makeAgent();
+        expect(await a.run("hello")).toBe("done");
+        requestTiming.controlMs = 350;
+        const stop = new AbortController();
+        const running = a.run("go", stop.signal);
+        await until(() => calls("turn/start").length === 2, "turn/start");
+        stop.abort();
+        expect(await running).toBe("aborted");
+        expect(calls("turn/interrupt")).toHaveLength(1);
+        expect(a.wakes).toHaveLength(0);
+    });
+
+    test("a finished command's report whose steer goes unanswered isn't sent again", async () => {
+        process.env.FAKE_CODEX_SCENARIOS = "bg,hang";
+        process.env.FAKE_BG_MS = "400";
+        process.env.FAKE_CODEX_SILENT = "turn/steer";
+        const a = await makeAgent();
+        expect(await a.run("start it")).toBe("done");
+        requestTiming.controlMs = 250;
+        const stop = new AbortController();
+        const running = a.run("something long", stop.signal);
+        try {
+            await until(() => calls("turn/steer").length === 1, "the report");
+            await Bun.sleep(1200);
+            expect(calls("turn/steer")).toHaveLength(1);
+        } finally {
+            stop.abort();
+            await running;
+        }
+    });
+
+    test("a thread that can't be opened for now doesn't keep the turn's prompt in memory", async () => {
+        const a = await makeAgent();
+        expect(await a.run("one")).toBe("done");
+        await stopLiveCodex();
+        process.env.FAKE_THREAD_ERROR = "session temporarily busy";
+        expect(await a.run("a very long pasted log")).toBe("error");
+        const live = (await clientFor("codex") as any).live;
+        const adapter = [...live.pool.sessions.values()].at(-1)?.get("codex")?.adapter;
+        expect(adapter).toBeDefined();
+        expect(adapter.t.prompt).toBe("");
+        expect(adapter.conn.t.prompt).toBe("");
+        expect(adapter.conn.accountReadFor).toBeUndefined();
+    });
+
+    for (const liveSessions of [true, false]) test(`a Codex without thread/fork: both sides go on in threads of their own, with the conversation (live ${liveSessions})`, async () => {
+        process.env.FAKE_UNIQUE_THREADS = "1";
+        process.env.FAKE_NO_FORK = "1";
+        const session = Session.create(cwd, {});
+        const a = await makeAgent({ session, settings: { agentCli: { liveSessions } } });
+        expect(await a.run("before the fork")).toBe("done");
+        const shared = session.backends.get("codex")!.id;
+        const fork = forkSession(session, { cut: session.messages.length });
+        const b = await makeAgent({ session: fork, settings: { agentCli: { liveSessions } } });
+        try {
+            for (const [side, words] of [[a, "on the original"], [b, "on the fork"]] as const) {
+                expect(await side.run(words)).toBe("done");
+                expect(side.session.backends.get("codex")!.id).not.toBe(shared);
+                expect(turnTexts().at(-1)).toContain("before the fork");
+                expect(turnTexts().at(-1)).toContain(words);
+            }
+        } finally {
+            fork.release();
+            session.release();
+        }
     });
 
     test("Codex confirms delivery with the user item but loses the steer acknowledgement: the next input goes at once", async () => {

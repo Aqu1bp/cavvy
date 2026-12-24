@@ -882,6 +882,8 @@ async function handle(m: any) {
     const fail = (message: string) => out({ id: m.id, error: { code: -32600, message } });
     const p = m.params ?? {};
     if (process.env.FAKE_CODEX_SILENT === m.method && m.method) return;
+    // A Codex from before thread/fork: its answer to a method it doesn't know (0.177.4's words).
+    if (process.env.FAKE_NO_FORK === "1" && m.method === "thread/fork") return fail("Invalid request: unknown variant `thread/fork`, expected one of `initialize`, `thread/start`, `thread/resume`");
     if (process.env.FAKE_THREAD_ERROR && ["thread/start", "thread/resume", "thread/fork"].includes(m.method)) return fail(process.env.FAKE_THREAD_ERROR);
     if ((m.method === "thread/start" || m.method === "thread/resume") && p.config?.mcp_servers?.cavvy?.url && process.env.FAKE_REJECT_CONFIG === "1") return fail("invalid config: unknown field `default_tools_approval_mode`");
     switch (m.method) {

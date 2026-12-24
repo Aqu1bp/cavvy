@@ -37,6 +37,7 @@ import { PromptRefused, SessionUnavailable, spawnFingerprint, type LiveCliSessio
 import type { AgentCliAdapter, CliConnection, CliEvent, CliEventSink, LiveSettings, SpawnConfig, SpawnSpec } from "./live/types";
 import type { BackgroundTaskInfo } from "./live/info";
 import { liveDebug, liveDebugOn } from "./live/debug";
+import { ControlTimeout } from "./live/requests";
 import type { BackendPermission, BackendResult, BackendTurn, BackgroundStop, SessionHost, SteerMessage, TurnSink } from "./types";
 import { settledTurn } from "./types";
 import type { AgentCliStatus } from "./index";
@@ -570,6 +571,8 @@ export class CodexLiveConnection extends CodexTurn {
     /** Its turn ended, with no other run on here since: what's kept of it (CodexLive.settle). */
     settle(t: BackendTurn, kept: BackendTurn) {
         if (this.t === t && !this.liveRun) this.t = kept;
+        // Its thread couldn't be opened: the run never got to detach.
+        if (this.accountReadFor?.t === t) this.accountReadFor = undefined;
     }
 
     /** A run starts on this connection: what a new CodexTurn starts with. */
@@ -1350,7 +1353,9 @@ export class CodexLiveConnection extends CodexTurn {
             try {
                 await this.rpc.request("turn/steer", { threadId: this.threadId, expectedTurnId: turn, input: this.input(text, []) });
                 liveDebug("codex", "notes steered into the running turn", { thread: this.threadId, turn, notes: notes.length });
-            } catch {
+            } catch (e) {
+                // Unanswered, Codex may have it: never sent twice.
+                if (e instanceof ControlTimeout) return;
                 this.keepNotes(notes);
                 this.flushNotesSoon();
             }
