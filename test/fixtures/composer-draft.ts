@@ -46,7 +46,7 @@ early.setAttachments([image]);
 const sentEarly = early.capture();
 early.setText("send this and more");
 early.setAttachments([image, textFile]);
-early.keepTyped(sentEarly, "made");
+early.moveTyped(sentEarly, "made");
 early.dispose();
 early.clearSent(sentEarly);
 const homeAfter = mount("home"), made = mount("made");
@@ -54,17 +54,38 @@ assert.deepEqual([homeAfter.text(), homeAfter.attachments(), made.text(), made.a
 homeAfter.dispose();
 made.dispose();
 
-// In a chat, what was typed on stays in its box; a prompt that was changed instead stays whole.
+// Only something attached, or typed after sending only an image.
+const more = mount("home");
+more.setText("look");
+more.setAttachments([image]);
+const sentLook = more.capture();
+more.setAttachments([image, textFile]);
+more.moveTyped(sentLook, "made2");
+more.setAttachments([image]);
+const sentImage = more.capture();
+more.setText("next");
+more.moveTyped(sentImage, "made3");
+assert.deepEqual([more.text(), more.attachments()], ["", []]);
+// Changed some other way, it stays whole.
+more.setText("first");
+const sentFirst = more.capture();
+more.setText("another");
+more.moveTyped(sentFirst, "made4");
+assert.equal(more.text(), "another");
+more.setText("");
+more.dispose();
+const got = ["made2", "made3", "made4"].map((k) => { const m = mount(k); const r = [m.text(), m.attachments()]; m.dispose(); return r; });
+assert.deepEqual(got, [["", [textFile]], ["next", []], ["", []]]);
+
+// In an open chat the box is cleared as it's sent: a new message starting with the same letters keeps them.
 const chat = mount("chat");
-chat.setText("first");
-const sentFirst = chat.capture();
-chat.setText("first, then");
-chat.clearSent(sentFirst);
-assert.equal(chat.text(), ", then");
-const sentThen = chat.capture();
-chat.setText("another");
-chat.clearSent(sentThen);
-assert.equal(chat.text(), "another");
+chat.setText("go");
+const sentGo = chat.capture();
+chat.clearSent(sentGo);
+chat.setText("good morning");
+chat.clearSent(sentGo);
+assert.equal(chat.text(), "good morning");
+chat.setText("");
 chat.dispose();
 
 // An unsuccessful send preserves the text and attachments saved at unmount.
