@@ -27,9 +27,10 @@ export async function openPrinted(m: At, url: string): Promise<void> {
     const to = back && URL.canParse(back) ? new URL(back) : undefined;
     const port = to?.protocol === "http:" && own(to) ? Number(to.port) : 0;
     if (m && port) {
+        const key = `${m.id}:${port}`;
+        clearTimeout(calls.get(key));
         // Its page can still be read, and a code pasted, without it.
         await ask("forward", { id: m.id, relay: m.relay, port, local: port }).catch(() => undefined);
-        const key = `${m.id}:${port}`;
         clearTimeout(calls.get(key));
         calls.set(key, setTimeout(() => (calls.delete(key), void ask("unforward", { id: m.id, port }).catch(() => undefined)), CALLS_BACK_MS));
     }

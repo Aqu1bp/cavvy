@@ -31,7 +31,8 @@ const kept = new Map<UsageDays, UsageSummary>(stored<[UsageDays, UsageSummary][]
 const [removed, setRemoved] = createSignal(0);
 forgets.add((key) => {
     kept.clear();
-    setRemoved((n) => n + 1);
+    // Once it's off the list.
+    queueMicrotask(() => setRemoved((n) => n + 1));
     localStorage.removeItem(KEPT);
     setSaid(({ [key]: _, ...v }) => v);
     localStorage.setItem(SAID, JSON.stringify(said()));
@@ -77,7 +78,7 @@ view("usage", () => {
     return () => {
         const d = data();
         const m = metric();
-        const base = { days: days(), metric: m, busy: busy() || undefined, error: early() ? undefined : error(), stale: (d && d.days !== days()) || undefined };
+        const base = { days: days(), metric: m, busy: busy() || (!d && early()) || undefined, error: early() ? undefined : error(), stale: (d && d.days !== days()) || undefined };
         if (!d) return base;
         if (!d.rows.length) return { ...base, empty: emptyText(d) };
         const total = amount(d.totals, m);
@@ -140,7 +141,7 @@ view("limits", () => {
     const asked = new Set<string>();
     createEffect(() => {
         early();
-        for (const k of asked) if (!machineList().some((m) => m.key === k)) asked.delete(k);
+        for (const k of asked) if (!machineList().some((m) => m.key === k && !m.removed)) asked.delete(k);
         for (const m of machineList()) if (!m.removed && !asked.has(m.key)) asked.add(m.key), void read(m.key);
     });
     act({ "limits.refresh": () => all(true) });

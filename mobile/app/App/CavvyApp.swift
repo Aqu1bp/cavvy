@@ -24,6 +24,9 @@ import SwiftUI
     }
 }
 
+/// The one being written in.
+extension UITextView { static weak var written: UITextView? }
+
 /// The grey word iOS guesses comes next is part of a field's text: it would be sent, and kept, as if typed. Off in every field, as it starts being edited.
 @MainActor private enum Guesses {
     static func off() {
@@ -31,6 +34,7 @@ import SwiftUI
             NotificationCenter.default.addObserver(forName: n, object: nil, queue: nil) { note in
                 nonisolated(unsafe) let field = note.object
                 MainActor.assumeIsolated {
+                    UITextView.written = field as? UITextView
                     if let f = field as? UITextView, f.inlinePredictionType != .no { f.inlinePredictionType = .no; f.reloadInputViews() }
                     if let f = field as? UITextField, f.inlinePredictionType != .no { f.inlinePredictionType = .no; f.reloadInputViews() }
                 }

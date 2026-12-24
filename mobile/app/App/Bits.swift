@@ -174,15 +174,24 @@ extension View {
     func roomToType(_ tight: Binding<Bool>) -> some View { modifier(RoomToType(tight: tight)) }
     /// A field answers only on its line of text: this has the room around it answer too.
     func tapsToType(_ go: @escaping () -> Void) -> some View { background { Color.clear.contentShape(.rect).onTapGesture(perform: go) } }
-    /// Swiped down, it puts the keyboard away. `but`: where a swipe is the text's own, as it's long enough to scroll.
-    func swipesAway(_ typing: FocusState<Bool>.Binding, but text: CGRect = .zero) -> some View {
-        simultaneousGesture(DragGesture(minimumDistance: 16, coordinateSpace: .local).onChanged { g in
-            let d = g.translation
-            if typing.wrappedValue, d.height > 26, d.height > abs(d.width) * 1.4, !text.contains(g.startLocation) { typing.wrappedValue = false }
-        })
-    }
+    /// Swiped down, it puts the keyboard away. `but`: where the text is, when it's long enough to scroll.
+    func swipesAway(_ typing: FocusState<Bool>.Binding, but text: CGRect = .zero) -> some View { modifier(SwipesAway(typing: typing, text: text)) }
     /// Takes no room, and is still there: taken out, a field just tapped would lose the keyboard.
     func putAway(_ away: Bool) -> some View { frame(height: away ? 0 : nil).padding(.top, away ? -10 : 0).opacity(away ? 0 : 1).allowsHitTesting(!away).accessibilityHidden(away) }
+}
+private struct SwipesAway: ViewModifier {
+    @FocusState.Binding var typing: Bool
+    let text: CGRect
+    /// Whether this swipe scrolls the text: it has some above what shows.
+    @State private var scrolls: Bool?
+    @GestureState private var on = false
+    func body(content: Content) -> some View {
+        content.simultaneousGesture(DragGesture(minimumDistance: 16, coordinateSpace: .local).updating($on) { _, on, _ in on = true }.onChanged { g in
+            if scrolls == nil { scrolls = text.contains(g.startLocation) && (UITextView.written?.contentOffset.y ?? 0) > 1 }
+            let d = g.translation
+            if typing, scrolls == false, d.height > 26, d.height > abs(d.width) * 1.4 { typing = false }
+        }).onChange(of: on) { _, on in if !on { scrolls = nil } }
+    }
 }
 private struct RoomToType: ViewModifier {
     @Binding var tight: Bool

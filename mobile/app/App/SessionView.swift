@@ -412,6 +412,6 @@ struct StartScreen: View {
         var q: [String: Any] = ["keep": keep]; q["on"] = store.machine
         if await store.run("start.on", q).on.bool { begun = true }
     }
-    private func line(_ w: String, _ v: String) -> some View { HStack(spacing: 7) { Text(w).foregroundStyle(p.fg3).fixedSize().frame(minWidth: 26, alignment: .leading); Text(v).foregroundStyle(p.fg).lineLimit(1).truncationMode(.middle).contentTransition(.opacity); Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(p.fg3) }.font(.ui(19)).frame(height: 40).contentShape(.rect) }
+    private func line(_ w: String, _ v: String) -> some View { HStack(spacing: 7) { Text(w).foregroundStyle(p.fg3).fixedSize().frame(minWidth: 42, alignment: .leading); Text(v).foregroundStyle(p.fg).lineLimit(1).truncationMode(.middle).contentTransition(.opacity); Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(p.fg3) }.font(.ui(19)).frame(height: 40).contentShape(.rect) }
     private func pick<C: View>(_ w: String, _ v: String, @ViewBuilder _ c: () -> C) -> some View { Menu(content: c) { line(w, v) } }
 }

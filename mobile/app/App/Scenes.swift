@@ -277,6 +277,12 @@ struct Ground: View {
     @State private var wide: CGFloat?
     private var tall: CGFloat { let b = UIScreen.main.bounds, short = min(b.width, b.height), long = max(b.width, b.height); return wide.map { $0 > short + 1 ? short : long } ?? b.height }
     var body: some View {
+        // The whole screen's, whatever the keyboard leaves: a scene doesn't squash when it comes up, nor move.
+        p.ground.overlay(alignment: .top) { drawn.frame(height: tall + 60) }
+            .ignoresSafeArea()
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { wide = $0 }
+    }
+    private var drawn: some View {
         ZStack {
             p.ground
             if p.scene != .none, !solid {
@@ -289,9 +295,5 @@ struct Ground: View {
                 }
             }
         }
-        // The whole screen's, whatever the keyboard leaves: a scene doesn't squash when it comes up.
-        .frame(height: tall + 60).frame(maxHeight: .infinity, alignment: .top)
-        .ignoresSafeArea()
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { wide = $0 }
     }
 }
