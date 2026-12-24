@@ -139,7 +139,7 @@ private struct PageRow: View, Equatable {
         return HStack(spacing: 0) {
             Act(r: r) { busy in
                 HStack(spacing: 13) {
-                    if r.face.exists { Face(who: r.face, on: r.face.on.str, size: 25) } else if let c = r.dot.string { Circle().fill(Color(hex: UInt32(c, radix: 16) ?? 0x888888)).frame(width: 13, height: 13).frame(width: 25) } else if let i = r.provider.string { AgentMark(agent: i, size: 19).frame(width: 25) } else if let i = r.icon.string { Image(systemName: i).font(.system(size: 16)).foregroundStyle(r.tone.exists ? ink : p.fg2).frame(width: 25) }
+                    if r.face.exists { Face(who: r.face, on: r.face.on.str, size: 25) } else if let c = r.dot.string { Circle().fill(Color(hex: UInt32(c, radix: 16) ?? 0x888888)).frame(width: 13, height: 13).frame(width: 25) } else if let i = r.provider.string { AgentMark(agent: i, size: 19).frame(width: 25) } else if let i = r.icon.string { Image(icon: i).font(.system(size: 16)).foregroundStyle(r.tone.exists ? ink : p.fg2).frame(width: 25) }
                     words.shine(busy)
                     Spacer(minLength: 8)
                     if r.add.exists || r.del.exists { Counts(add: r.add.int ?? 0, del: r.del.int ?? 0) }

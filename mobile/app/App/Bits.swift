@@ -124,7 +124,7 @@ struct ToastView: View {
 struct MenuLine: View {
     var name: String, detail: String?, icon: String?
     init(_ name: String, _ detail: String?, _ icon: String?) { self.name = name; self.detail = detail; self.icon = icon }
-    var body: some View { Text(name); if let detail, !detail.isEmpty { Text(detail) }; if let icon { Image(systemName: icon) } }
+    var body: some View { Text(name); if let detail, !detail.isEmpty { Text(detail) }; if let icon { Image(icon: icon) } }
 }
 
 /// Words with `code` among them.
@@ -189,3 +189,8 @@ private struct RoomToType: ViewModifier {
             .onChange(of: keys && height == .compact) { _, t in withAnimation(.smooth(duration: 0.25)) { tight = t } }
     }
 }
+
+/// The git icons are Cavvy's own symbols (symbols.swift); every other one is Apple's.
+extension Image { init(icon: String) { self = icon.hasPrefix("git.") ? Image(decorative: icon) : Image(systemName: icon) } }
+extension Label where Title == Text, Icon == Image { init(_ t: String, icon: String) { self.init { Text(t) } icon: { Image(icon: icon) } } }
+extension Button where Label == SwiftUI.Label<Text, Image> { init(_ t: String, icon: String, role: ButtonRole? = nil, action: @escaping () -> Void) { self.init(role: role, action: action) { SwiftUI.Label(t, icon: icon) } } }

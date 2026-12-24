@@ -270,16 +270,16 @@ page<{ kind?: "branch" | "pr"; cwd?: string; id?: string; query?: string }>("git
         const n = prRef(query);
         const pr = !query ? mine.get() : undefined;
         const from = `From ${l.current ?? "HEAD"}`;
-        if (pr) out.push({ k: "row", id: "openpr", icon: "arrow.triangle.pull", label: `Pull request #${pr.number}`, detail: pr.title, do: ["open", { url: pr.url }] });
+        if (pr) out.push({ k: "row", id: "openpr", icon: "git.request", label: `Pull request #${pr.number}`, detail: pr.title, do: ["open", { url: pr.url }] });
         if (!query && l.suggested) out.push({ k: "row", id: "suggest", icon: "plus", label: `Create branch ${l.suggested}`, detail: from, do: ["git.create", { name: l.suggested }] });
-        if (n) out.push({ k: "row", id: "pr", icon: "arrow.triangle.pull", label: `Work on pull request #${n}`, detail: "In a new worktree", do: ["git.pr", { ref: query }] });
+        if (n) out.push({ k: "row", id: "pr", icon: "git.request", label: `Work on pull request #${n}`, detail: "In a new worktree", do: ["git.pr", { ref: query }] });
         const elsewhere: PageRow[] = [];
         for (const b of l.local.filter(match)) {
             const wt = b.worktree && !b.worktreeGone ? b.worktree : undefined;
             const current = b.name === l.current;
             const there = wt && sessionIn(wt);
             if (wt && !current) elsewhere.push({ k: "row", id: `w:${b.name}`, icon: "folder", mono: true, label: b.name, detail: short(wt), value: there ? "Open" : "New session", do: ["git.worktree", { path: wt, session: there ? there.id : undefined }] });
-            else out.push({ k: "row", id: `l:${b.name}`, icon: "arrow.triangle.branch", mono: true, label: b.name, on: current, detail: current ? undefined : b.worktree ? `Folder missing · ${short(b.worktree)}` : b.upstream, value: b.at ? ago(b.at) : undefined, do: current ? undefined : ["git.switch", { branch: b.name }] });
+            else out.push({ k: "row", id: `l:${b.name}`, icon: "git.branch", mono: true, label: b.name, on: current, detail: current ? undefined : b.worktree ? `Folder missing · ${short(b.worktree)}` : b.upstream, value: b.at ? ago(b.at) : undefined, do: current ? undefined : ["git.switch", { branch: b.name }] });
         }
         const tracked = new Set(l.local.map((b) => b.upstream).filter(Boolean));
         out.push(...elsewhere, ...l.remote.filter((b) => match(b) && !tracked.has(b.name)).map((b): PageRow => ({ k: "row", id: `r:${b.name}`, icon: "cloud", mono: true, label: b.name, value: b.at ? ago(b.at) : undefined, do: ["git.switch", { branch: b.name, remote: true }] })));

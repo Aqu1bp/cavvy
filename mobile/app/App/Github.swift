@@ -17,7 +17,7 @@ extension Nav {
     /// To one of them; back to it when it's among the screens already open.
     func item(_ at: [String: Any]) { let r = Route.item(jsonText(at)); if let i = path.firstIndex(of: r) { path.removeLast(path.count - 1 - i) } else { go(r) } }
 }
-func stateIcon(_ s: String, pull: Bool) -> String { switch s { case "merged": "arrow.triangle.merge"; case "done": "checkmark.circle"; case "dropped": "slash.circle"; case "closed": "xmark"; case "draft": "circle.dashed"; default: pull ? "arrow.triangle.pull" : "smallcircle.filled.circle" } }
+func stateIcon(_ s: String, pull: Bool) -> String { switch s { case "merged": "git.merge"; case "done": "checkmark.circle"; case "dropped": "slash.circle"; case "closed": pull ? "git.closed" : "xmark"; case "draft": "git.draft"; default: pull ? "git.request" : "smallcircle.filled.circle" } }
 
 /// Someone's picture, asked for once by whichever machine the project is on.
 struct Face: View {
@@ -177,13 +177,13 @@ private struct GithubRow: View, Equatable {
     var body: some View {
         HStack(alignment: .top, spacing: 13) {
             Face(who: r.who, on: on, size: 34).padding(5).overlay { if r.checks.exists { CheckRing(counts: r.checks, size: 44, line: 1.75, mark: false).accessibilityHidden(true) } }
-                .overlay(alignment: .bottomTrailing) { if r.state.str != "open" { Image(systemName: stateIcon(r.state.str, pull: pull)).font(.system(size: 9, weight: .bold)).foregroundStyle(p.state(r.state.str)).frame(width: 18, height: 18).background(p.card, in: .circle).overlay { Circle().strokeBorder(p.cardStroke) } } }
+                .overlay(alignment: .bottomTrailing) { if r.state.str != "open" { Image(icon: stateIcon(r.state.str, pull: pull)).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(p.state(r.state.str)).frame(width: 20, height: 20).background(p.card, in: .circle).overlay { Circle().strokeBorder(p.cardStroke) } } }
             VStack(alignment: .leading, spacing: 5) {
                 Text(r.title.str).font(.ui(16.5, .medium)).foregroundStyle(r.state.str == "draft" ? p.fg2 : p.fg).lineLimit(2).multilineTextAlignment(.leading)
                 HStack(spacing: 8) {
                     Text("#\(String(r.n.int ?? 0)) · \(r.at.date.map { ago($0) } ?? "")").monospacedDigit().fixedSize()
                     ForEach(Array(r.flags.list.enumerated()), id: \.offset) { _, f in Text(f[0].str).foregroundStyle(p.tone(f[1].str)).lineLimit(1) }
-                    ForEach(r.pulls.list, id: \.n.int) { x in HStack(spacing: 3) { Image(systemName: stateIcon(x.state.str, pull: true)).font(.system(size: 11)).foregroundStyle(p.state(x.state.str)); Text("#\(String(x.n.int ?? 0))") }.fixedSize() }
+                    ForEach(r.pulls.list, id: \.n.int) { x in HStack(spacing: 3) { Image(icon: stateIcon(x.state.str, pull: true)).font(.system(size: 11)).foregroundStyle(p.state(x.state.str)); Text("#\(String(x.n.int ?? 0))") }.fixedSize() }
                     Spacer(minLength: 0)
                     if let n = r.stack.int { HStack(spacing: 3) { Image(systemName: "square.3.layers.3d").font(.system(size: 11)); Text("\(n)") }.fixedSize().accessibilityElement(children: .ignore).accessibilityLabel("Stack of \(n)") }
                     if let n = r.comments.int { HStack(spacing: 3) { Image(systemName: "bubble").font(.system(size: 11)); Text("\(n)") }.fixedSize().accessibilityElement(children: .ignore).accessibilityLabel("\(n) comments") }

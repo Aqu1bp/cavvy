@@ -62,7 +62,7 @@ struct SessionView: View {
     private var title: some View {
         Menu {
             Section([v.project.string, v.on.string].compactMap { $0 }.joined(separator: " · ")) {
-                if let b = v.worksIn.string ?? v.branch.string { Button { store.act("copy", ["text": b, "said": "Branch copied"]) } label: { Label(b, systemImage: "arrow.triangle.branch") } }
+                if let b = v.worksIn.string ?? v.branch.string { Button { store.act("copy", ["text": b, "said": "Branch copied"]) } label: { Label(b, icon: "git.branch") } }
                 if v.context.pct.exists { Button { store.sheet("context", ["id": t.id]) } label: { Label("\(v.context.pct.int ?? 0)% context", systemImage: "circle.dashed") } }
             }
             // One row for the three quick ones: with a line each, the menu ran past what iOS shows of it.
@@ -75,7 +75,7 @@ struct SessionView: View {
             if row.snoozed.exists { Button("Wake now", systemImage: "sun.max") { store.act("wake", ["id": t.id]) } }
             else if row.status.str != "needs" && !v.archived.bool { Button("Snooze…", systemImage: "moon") { store.sheet("snooze", ["id": t.id]) } }
             Section {
-                Button("Fork", systemImage: "arrow.triangle.branch") { store.fork(t.id) }
+                Button("Fork", icon: "git.fork") { store.fork(t.id) }
                 Button("Rewind…", systemImage: "arrow.uturn.backward") { store.sheet("rewind", ["id": t.id]) }
                 Button("Compact", systemImage: "arrow.down.right.and.arrow.up.left") { store.act("compact", ["id": t.id]) }
                 Button("Copy as Markdown", systemImage: "square.and.arrow.up") { store.act("export", ["id": t.id]) }
@@ -108,9 +108,9 @@ struct SessionView: View {
                 Button("Side chat", systemImage: "bubble.left.and.bubble.right") { nav.go(.aside(t.id)) }
                 if v.hasWork.bool { Button("Background work", systemImage: "square.stack.3d.up") { nav.go(.work(t.id)) } }
                 Button { store.sheet("mcp", ["id": t.id]) } label: { Label("MCP servers", systemImage: "powerplug"); if let n = v.mcp.on.int { Text(v.mcp.bad.int.map { $0 == 1 ? "1 needs attention" : "\($0) need attention" } ?? "\(n) connected") } }
-                Button("Git", systemImage: "arrow.triangle.branch") { store.sheet("git", ["id": t.id]) }
+                Button("Git", icon: "git.branch") { store.sheet("git", ["id": t.id]) }
                 // Its pull requests, with the issues beside them.
-                Button("GitHub", systemImage: "arrow.triangle.pull") { store.github("pr", session: t.id, in: nav) }
+                Button("GitHub", icon: "git.request") { store.github("pr", session: t.id, in: nav) }
             }
         } label: {
             Image(systemName: "square.grid.2x2").overlay(alignment: .topTrailing) { if x.browser.unseen.bool || x.simulator.unseen.bool { Circle().fill(p.accent).frame(width: 8, height: 8).offset(x: 4, y: -3) } }
@@ -337,7 +337,7 @@ private struct Strip: View {
                 if let n = v.schedules.int { pill { store.sheet("schedules", ["id": id]) } label: { Image(systemName: "clock"); Text(n == 1 ? "1 scheduled" : "\(n) scheduled") } }
                 ForEach(v.watches.list, id: \.id.str) { w in
                     Menu { if let u = w.url.string { Button("Open", systemImage: "arrow.up.right") { store.act("open", ["url": u]) } }; if w.kind.str == "sign-in" { Button("Sign in", systemImage: "person.badge.key") { store.act("askSignIn", ["id": id, "watch": w.id.str]) } }; Button("Stop watching", systemImage: "xmark", role: .destructive) { store.act("stopWatch", ["id": id, "watch": w.id.str]) } }
-                        label: { face { Image(systemName: w.kind.str == "sign-in" ? "person.badge.key" : "arrow.triangle.pull"); Text(w.label.str).lineLimit(1); if let d = w.detail.string { Text(d).foregroundStyle(p.fg3).lineLimit(1) } } }.pane()
+                        label: { face { Image(icon: w.kind.str == "sign-in" ? "person.badge.key" : "git.request"); Text(w.label.str).lineLimit(1); if let d = w.detail.string { Text(d).foregroundStyle(p.fg3).lineLimit(1) } } }.pane()
                 }
                 if let t = v.context.tone.string { pill { store.sheet("context", ["id": id]) } label: { Image(systemName: "circle.dashed").foregroundStyle(t == "danger" ? p.danger : p.warn); Text("\(v.context.pct.int ?? 0)% context") } }
                 ForEach(v.secrets.strings, id: \.self) { n in Menu { Button("Forget it", systemImage: "trash", role: .destructive) { store.act("forgetSecret", ["id": id, "name": n]) } } label: { face { Image(systemName: "key"); Text(n).font(.code(13)) } }.pane() }
@@ -396,7 +396,7 @@ struct StartScreen: View {
             .background { Ground(veil: .open) }
             .safeAreaBar(edge: .bottom) { VStack(spacing: 10) { ToastView(); Composer(v: v, box: box?.v ?? J(), typing: $typing, open: true) }.padding(.horizontal, 12).padding(.bottom, 4) }
             .navigationBarTitleDisplayMode(.inline).roomToType($tight)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Menu { Button("Continue from a terminal…", systemImage: "arrow.turn.down.right") { store.sheet("cli-sessions") }; Button("Terminal", systemImage: "terminal") { go(.terminal(jsonText(["on": v.on.str, "cwd": v.cwd.str]))) }; Button("Changes", systemImage: "plus.forwardslash.minus") { go(.changes("")) }; Button("Files", systemImage: "folder") { go(.files(nil)) }; Button("Search in folder", systemImage: "text.magnifyingglass") { go(.search(nil)) }; Button("Browser", systemImage: "globe") { Task { if let b = await store.run("browser.folder").id.string { go(.browser(b)) } } }; Button("Scripts", systemImage: "play") { store.sheet("scripts") }; Button("Git", systemImage: "arrow.triangle.pull") { store.sheet("git", ["cwd": v.cwd.str]) } } label: { Image(systemName: "ellipsis") }.disabled(!v.cwd.exists || v.going.bool).accessibilityLabel("This folder") } }
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Menu { Button("Continue from a terminal…", systemImage: "arrow.turn.down.right") { store.sheet("cli-sessions") }; Button("Terminal", systemImage: "terminal") { go(.terminal(jsonText(["on": v.on.str, "cwd": v.cwd.str]))) }; Button("Changes", systemImage: "plus.forwardslash.minus") { go(.changes("")) }; Button("Files", systemImage: "folder") { go(.files(nil)) }; Button("Search in folder", systemImage: "text.magnifyingglass") { go(.search(nil)) }; Button("Browser", systemImage: "globe") { Task { if let b = await store.run("browser.folder").id.string { go(.browser(b)) } } }; Button("Scripts", systemImage: "play") { store.sheet("scripts") }; Button("Git", icon: "git.branch") { store.sheet("git", ["cwd": v.cwd.str]) } } label: { Image(systemName: "ellipsis") }.disabled(!v.cwd.exists || v.going.bool).accessibilityLabel("This folder") } }
             .onAppear { if home == nil { home = Live("home"); box = Live("box"); typing = true; store.writingOn += 1 } }
             .task { await begin() }
             .onDisappear { if !begun { store.act("start.leave") } }

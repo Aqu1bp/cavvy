@@ -183,7 +183,7 @@ struct WholeSheet: View {
             .scrollEdgeEffectStyle(.soft, for: .all)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() } }
-                if c.kind.str == "plan" { ToolbarItem(placement: .topBarTrailing) { Menu { Button("Implement in a new worktree…", systemImage: "arrow.triangle.branch") { other("worktree") }; Button("Save plan…", systemImage: "square.and.arrow.down") { other("save") } } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Plan actions") } }
+                if c.kind.str == "plan" { ToolbarItem(placement: .topBarTrailing) { Menu { Button("Implement in a new worktree…", icon: "git.branch") { other("worktree") }; Button("Save plan…", systemImage: "square.and.arrow.down") { other("save") } } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Plan actions") } }
                 ToolbarItem(placement: .principal) { if c.diff.exists { Text(c.diff.path.str).font(.code(14, .medium)).foregroundStyle(p.fg).lineLimit(1).truncationMode(.head) } } }
         }.presentationDragIndicator(.hidden).tint(p.fg)
     }

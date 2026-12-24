@@ -166,7 +166,7 @@ struct RowView: View, Equatable {
         if !turn.isEmpty { Button("Copy reply", systemImage: "square.on.square") { store.act("copyReply", ["session": session, "turn": turn]) } }
         Button("Select text", systemImage: "text.cursor") { store.sheet("select", ["text": plain(r.md)]) }
         if !aside {
-            if !turn.isEmpty { Button("Fork from here", systemImage: "arrow.triangle.branch") { store.fork(session, turn) } }
+            if !turn.isEmpty { Button("Fork from here", icon: "git.fork") { store.fork(session, turn) } }
             Button("Ask in a side chat", systemImage: "bubble.left.and.bubble.right") { nav.go(.aside(session)) }
         }
     }
@@ -252,7 +252,7 @@ struct RowView: View, Equatable {
     private var foot: some View {
         HStack(spacing: 2) {
             if r.copy.bool { CopyMark { store.act("copyReply", ["session": session, "turn": turn]) } }
-            if r.fork.bool { Button { store.fork(session, turn) } label: { Image(systemName: "arrow.triangle.branch").font(.system(size: 14)).foregroundStyle(p.fg3).frame(width: 40, height: 36) }.accessibilityLabel("Fork from here") }
+            if r.fork.bool { Button { store.fork(session, turn) } label: { Image(icon: "git.fork").font(.system(size: 14)).foregroundStyle(p.fg3).frame(width: 40, height: 36) }.accessibilityLabel("Fork from here") }
             if let t = r.time.string { Text(t).font(.ui(13)).foregroundStyle(p.fg4).padding(.leading, 6) }
         }.buttonStyle(.plain).padding(.leading, -12)
     }
@@ -409,11 +409,11 @@ struct PlanRow: View {
     var body: some View {
         Card { VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 8) { Text("Plan").font(.ui(13.5)).foregroundStyle(p.fg3); if let s = r.state.string { Text(s).font(.ui(13.5)).foregroundStyle(r.tone.str == "ok" || r.tone.str == "good" ? p.ok : r.tone.str == "warn" ? p.warn : p.fg3) }; Spacer()
-                Menu { Button("Implement in a new worktree…", systemImage: "arrow.triangle.branch") { open("worktree") }; Button("Save plan…", systemImage: "square.and.arrow.down") { open("save") } } label: { Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold)).foregroundStyle(p.fg3).frame(width: 36, height: 24) }.accessibilityLabel("Plan actions") }
+                Menu { Button("Implement in a new worktree…", icon: "git.branch") { open("worktree") }; Button("Save plan…", systemImage: "square.and.arrow.down") { open("save") } } label: { Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold)).foregroundStyle(p.fg3).frame(width: 36, height: 24) }.accessibilityLabel("Plan actions") }
             Text(r.title.str).font(.ui(18, .semibold)).foregroundStyle(p.fg)
             Prose(md: r.md, size: 15).equatable().frame(maxHeight: 150, alignment: .top).clipped().mask { LinearGradient(stops: [.init(color: .black, location: 0.6), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom) }.allowsHitTesting(false)
             Button("Read the plan") { open("view") }.buttonStyle(Press(kind: .quiet, height: 42))
-            ForEach(Array(r.links.list.enumerated()), id: \.offset) { _, l in Button { Store.shared.show(l.session.str) } label: { HStack(spacing: 7) { Image(systemName: "arrow.triangle.branch").font(.system(size: 12)); Text(l.branch.str).font(.code(13)) }.foregroundStyle(p.accentText) }.buttonStyle(.plain) }
+            ForEach(Array(r.links.list.enumerated()), id: \.offset) { _, l in Button { Store.shared.show(l.session.str) } label: { HStack(spacing: 7) { Image(icon: "git.branch").font(.system(size: 12)); Text(l.branch.str).font(.code(13)) }.foregroundStyle(p.accentText) }.buttonStyle(.plain) }
         }.padding(16) }
     }
 }

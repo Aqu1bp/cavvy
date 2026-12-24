@@ -116,7 +116,7 @@ page("worktrees", () => {
         return {
             title: "Work in", loading: !list.get() && !list.error(), error: list.error(),
             sections: [
-                homeOwnOffered() && { rows: [{ k: "row", id: "own", icon: "arrow.triangle.branch", label: "Own worktree", detail: `A new one, from ${now?.branch || "HEAD"}`, on: own, do: ["ownWorktree", { on: true }], closes: true }] },
+                homeOwnOffered() && { rows: [{ k: "row", id: "own", icon: "git.branch", label: "Own worktree", detail: `A new one, from ${now?.branch || "HEAD"}`, on: own, do: ["ownWorktree", { on: true }], closes: true }] },
                 {
                     title: "Worktrees",
                     rows: all.map((w) => {
