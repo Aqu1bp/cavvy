@@ -50,8 +50,3 @@
     color: var(--text-3);
     font-size: calc(12 * var(--sp));
 }
-
-/* The row that holds the diff's widest lines takes no height (as in the diff reader: review.css). */
-.pc-diff .dl.dv-sizer {
-    min-height: 0;
-}

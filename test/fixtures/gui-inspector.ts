@@ -102,8 +102,8 @@ test("panel tabs follow external selections, reuse tools, and close to a neighbo
     });
     const Tabs = component(between(panel, "const TITLES:", "const TasksPane =") + between(panel, "const [openTabs,", "export function ReviewTabs"), "PanelTabs", {
         inspectorPane: pane, setInspectorPane: select, simulatorOffered: available, browserUnseen: () => false, simulatorUnseen: () => false,
-        setReview() {}, setPrefs() {}, panelFull: () => false, setPanelFull() {}, collapsePanel: () => { hidden = true; }, withShortcut: (s: string) => s,
-        Menu: (p: any) => () => p.open && p.children, PanelPicker, BrowserPane: icon, FilesPane: () => node("files"), PanelRight: icon, PanelActions: icon,
+        setReview() {}, setPrefs() {}, panelFull: () => false, setPanelFull() {}, collapsePanel: () => { hidden = true; }, prefs: { fontSize: 16 },
+        Menu: (p: any) => () => p.open && p.children, PanelPicker, BrowserPane: icon, FilesPane: () => node("files"), PanelActions: icon,
         FileDiff: icon, GalleryVerticalEnd: icon, Folder: icon, SquareTerminal: icon, MessageSquareText: icon, Globe: icon, Smartphone: icon, Plus: icon, Check: icon, X: icon, Maximize2: icon,
         rowLive: () => true, neighborTab, tabName,
         onMount() {}, queueMicrotask() {},
@@ -141,10 +141,6 @@ test("panel tabs follow external selections, reuse tools, and close to a neighbo
         click("Close Browser tab");
         expect(pane()).toBe("tasks");
         expect(hidden).toBe(false);
-        click("Collapse side panel");
-        expect(hidden).toBe(true);
-        expect(names("tab")).toEqual(["Background tasks, 1 running"]);
-        hidden = false;
         click("Close Background tasks tab");
         expect(hidden).toBe(true);
     } finally {

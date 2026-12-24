@@ -29,6 +29,7 @@ import { CommentBox, CommentCard } from "./blocks/DiffComments";
 import { expand, gaps, shapeOf } from "../lib/diff-expand";
 import { buildComment } from "../lib/review-comments";
 import { findPick, pickGone, pickHeld, pickKey, pickParams, type ReviewPick } from "../lib/review-pick";
+import { holdOf, type DiffHold, type Spot } from "../lib/diff-hold";
 import { anchorShift, cardAt, foldsSmoothly, oneSided, pieceDiffs, shownFor, SINCE, stackRows } from "../lib/review-stack";
 import { viewLabel, viewMenu, type TurnItem, type ViewItem } from "../lib/review-menu";
 import { newCommentId, reviewComments } from "../state/review-comments";
@@ -320,6 +321,20 @@ function createStack() {
     const heights = new WeakMap<Element, number>();
     let stuck: Element | undefined;
     let frame = 0;
+    /** At a new width every line wraps anew: what's being read is held in place (lib/diff-hold.ts). */
+    let hold: DiffHold | undefined;
+    /** The first file to start in view, held where no diff's row is in view: among folded files. */
+    let spot: Spot | undefined;
+    const look = () => {
+        spot = undefined;
+        if (!root || !list || !root.clientWidth) return;
+        const items = list.children;
+        const y = root.scrollTop;
+        const i = cardAt(items.length, (n) => (items[n] as HTMLElement).offsetTop, y - 0.5);
+        const e = items[i + 1] as HTMLElement | undefined;
+        // By where it starts, however tall it gets. To the fraction of a pixel: rounded, each step of a drag would add to it.
+        if (e && e.offsetTop < y + root.clientHeight) spot = { e, top: e.getBoundingClientRect().top - root.getBoundingClientRect().top, height: 0 };
+    };
     const observe = (el: Element) => {
         near?.observe(el);
         far?.observe(el);
@@ -329,6 +344,7 @@ function createStack() {
     const markStuck = () => {
         frame = 0;
         if (!root || !list) return;
+        if (!hold?.stale()) look();
         const items = list.children;
         const y = root.scrollTop;
         const i = cardAt(items.length, (n) => (items[n] as HTMLElement).offsetTop, y);
@@ -348,10 +364,17 @@ function createStack() {
         attach(scroller: HTMLElement, files: HTMLElement) {
             root = scroller;
             list = files;
+            hold = holdOf(root);
+            // The files' heights are the new width's now: nothing left to make up for.
+            hold.done = () => {
+                for (const el of cards.keys()) heights.set(el, el.getBoundingClientRect().height);
+            };
+            hold.add({ spot: () => spot, look });
             // Drawn a screen ahead, put away three screens behind: a short scroll back finds them still there.
             near = new IntersectionObserver((entries) => entries.forEach((e) => cards.get(e.target)?.near(e.isIntersecting)), { root, rootMargin: "100% 0px" });
             far = new IntersectionObserver((entries) => entries.forEach((e) => !e.isIntersecting && cards.get(e.target)?.far()), { root, rootMargin: "300% 0px" });
             sizes = new ResizeObserver((entries) => {
+                if (hold!.stale()) return hold!.refit(), onScroll();
                 const changes: { top: number; before: number; after: number }[] = [];
                 for (const e of entries) {
                     const el = e.target as HTMLElement;
@@ -363,6 +386,7 @@ function createStack() {
                 if (changes.length && root) {
                     const shift = anchorShift(changes.sort((a, b) => a.top - b.top), root.scrollTop);
                     if (Math.abs(shift) >= 0.5) root.scrollTop += shift;
+                    hold!.look();
                 }
                 onScroll();
             });

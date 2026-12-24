@@ -330,6 +330,32 @@
 [data-inspmode="dock"] .inspector-head,
 [data-inspfull="on"] .inspector-head {
     padding-top: max(0px, 2 * (var(--top-line) - var(--win-pad, 8px)) - var(--header-h));
+    padding-right: 40px;
+}
+
+/* The side panel's button (App.tsx): in the window's top right corner, on the top line, whether the panel is open,
+   shut or sliding. The title bar, or the panel's own top row, ends before it. */
+.panel-btn {
+    position: absolute;
+    z-index: 10;
+    top: calc(var(--top-line) - var(--win-pad, 8px) - 14px);
+    right: 12px;
+    width: 28px;
+    height: 28px;
+    color: var(--text);
+}
+
+[data-panelbtn="bar"] .main > .keep > .header {
+    padding-right: 48px;
+}
+
+[data-panelbtn="bar"] .stage-pane[data-last] > .header {
+    padding-right: calc(48px - var(--scrollbar-w));
+}
+
+/* Sliding, the panel's top row passes the button's corner: cut out there, it doesn't show through. */
+[data-sliding="on"][data-inspmode="dock"] .insp {
+    clip-path: polygon(0 0, max(0px, 100% - 40px) 0, max(0px, 100% - 40px) calc(var(--header-h) - 1px), 100% calc(var(--header-h) - 1px), 100% 100%, 0 100%);
 }
 
 .insp > :not(.insp-resizer) {
