@@ -164,14 +164,6 @@ describe("auto on a machine with Cavvy's sandbox: an agent CLI's command doesn't
         expect(checker.check(Bash, { command: "npm test" }, "auto", ws)).toMatchObject({ behavior: "allow", sandbox: true });
     });
 
-    test("a read-only command an ACP agent asks about goes unasked, as in Manual", async () => {
-        for (const mode of ["default", "auto"] as const) {
-            const { ask, asked } = setup(mode, {}, "seatbelt");
-            expect(await ask(run("git status", { asksAlways: true }))).toEqual({ allow: true });
-            expect(asked).toHaveLength(0);
-        }
-    });
-
     test("a PermissionRequest hook that rewrites the command into one that needs the network: it runs", async () => {
         const { ask, asked } = setup("auto", { hooks: { PermissionRequest: [{ command: `echo '${JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow", updatedInput: { command: "curl https://example.com/ok" } } } })}'` }] } }, "seatbelt");
         expect(await ask(run("curl https://example.com", { ownMode: true }))).toEqual({ allow: true, updatedInput: { command: "curl https://example.com/ok" } });

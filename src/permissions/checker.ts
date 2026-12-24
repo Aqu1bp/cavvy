@@ -622,7 +622,7 @@ export class PermissionChecker {
                         // core.sshCommand), and a sandboxed command can set one up (in /tmp, say).
                         // So in auto mode with a sandbox these run in it, and one that can't (it
                         // needs the network, or the model opted out) takes the reviewer.
-                        const unsandboxed = mode === "auto" && !cli && !sandbox && this.sandboxAvailable();
+                        const unsandboxed = mode === "auto" && !sandbox && this.sandboxAvailable();
                         if (!unsandboxed) return { behavior: "allow", reason: "read-only command", ...(sandbox ? { sandbox } : {}), ...open };
                     }
                     if (mode !== "auto") return { behavior: "ask", suggestions };
