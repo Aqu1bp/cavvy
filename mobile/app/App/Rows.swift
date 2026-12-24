@@ -65,7 +65,7 @@ struct PromptView: View, Equatable {
                                 if let n = v.rewind.int { Button("Rewind to before this", systemImage: "arrow.uturn.backward") { Store.shared.act("rewindTo", ["index": n]) } }
                             }
                     }
-                    if v.steered.bool { Text("Steered in").font(.ui(13)).foregroundStyle(p.steer) }
+                    if v.steered.bool { Text("Steering message").font(.ui(13)).foregroundStyle(p.steer) }
                     if let s = v.scheduled.string { Text(s).font(.ui(13)).foregroundStyle(p.fg3) } else if v.scheduled.bool { Text("Scheduled").font(.ui(13)).foregroundStyle(p.fg3) }
                 }
             }
