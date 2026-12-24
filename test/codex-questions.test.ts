@@ -126,6 +126,25 @@ for (const live of [true, false]) {
     }
 }
 
+for (const live of [true, false]) {
+    test(`Codex (${mode(live)}): when it dies before it says anything to a new message, a StopFailure hook isn't given its words from before that`, async () => {
+        const heard = join(kit.bin, `died-${live}.json`);
+        await kit.withApp("codex", live, async (h) => {
+            await h.rt.send("Choose a color");
+            await until(() => h.rt.asks.length > 0);
+            h.rt.respond(h.rt.asks[0]!.id, { kind: "question", answers: ["Blue"] });
+            const steers = () => h.received().filter((m) => m.method === "turn/steer").length;
+            await until(() => steers() === 1);
+            await h.rt.send("And hurry", undefined, false, "steer");
+            await until(() => steers() === 2 && h.rt.session.messages.at(-1)!.role === "user");
+            expect(h.lastAnswer()).toContain("the user answered: Blue");
+            process.kill(h.lastProc().pid, "SIGKILL");
+            await until(() => h.ended(0) && existsSync(heard) && readFileSync(heard, "utf8").endsWith("}"));
+            expect(JSON.parse(readFileSync(heard, "utf8")).last_assistant_message).toBe("");
+        }, { env: { FAKE_PHASES: "1", FAKE_CODEX_SCENARIO: "async-question" }, settings: { hooks: { StopFailure: [{ command: `cat > '${heard}'` }] } } });
+    }, 20000);
+}
+
 test("a goal's first turn over before its start is answered: still text, nothing waits", async () => {
     await kit.withApp("codex", true, async (h) => {
         await h.rt.send("/goal Paint the shed");

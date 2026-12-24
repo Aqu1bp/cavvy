@@ -828,7 +828,7 @@ export class Agent {
             const reason = (this.lastEnd = await this.runInner(content, opts));
             if (reason === "error" && !this.o.isSubagent) {
                 const message = this.turnError ?? "The turn ended on an error";
-                void this.hooks("StopFailure", { error: errorType(message), error_details: message, last_assistant_message: this.backendSaid ?? this.lastAssistantText() });
+                void this.hooks("StopFailure", { error: errorType(message), error_details: message, last_assistant_message: this.lastAssistantText() });
             }
             return reason;
         } finally {
@@ -1171,7 +1171,9 @@ export class Agent {
 
     /** What the model said last, for Stop and StopFailure hooks. */
     private lastAssistantText(): string {
-        return assistantText(this.session.messages);
+        const last = assistantText(this.session.messages);
+        // Nothing since the user's last message: what a backend said before it isn't an answer to it.
+        return last && (this.backendSaid ?? last);
     }
 
     /**
