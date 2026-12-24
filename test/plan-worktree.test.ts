@@ -419,11 +419,11 @@ describe("archiving a session in a managed worktree", () => {
         expect(git(main, "branch", "--list", branch)).toContain(branch);
         const archived = await c.call<{ id: string }[]>("sessions.list", { archived: true });
         expect(archived.some((s) => s.id === id)).toBe(true);
-        // Undo: the session comes back, the worktree doesn't, and opening it says why.
+        // Undo: the session comes back to be read, the worktree doesn't, and it says so.
         await c.call("session.archive", { id, archived: false });
         expect((await c.call<{ id: string }[]>("sessions.list", {})).some((s) => s.id === id)).toBe(true);
         expect(existsSync(wt)).toBe(false);
-        await expect(c.call("session.open", { id })).rejects.toMatchObject({ code: "folder_missing" });
+        expect(JSON.stringify(await c.call("session.open", { id }))).toContain("This session's folder is gone. Put ");
         c.close();
     });
 

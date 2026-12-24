@@ -1657,7 +1657,11 @@ class ClaudeTurn {
                 break;
             case "command_lifecycle": {
                 const parts = this.untaken.get(String(m.command_uuid));
-                if (m.state === "started" || m.state === "cancelled") this.untaken.delete(String(m.command_uuid));
+                if (m.state === "queued" && parts) this.sink.steered?.(parts);
+                if (m.state === "started" || m.state === "cancelled") {
+                    this.untaken.delete(String(m.command_uuid));
+                    if (parts) this.sink.steersRead?.(parts);
+                }
                 // Dropped (withdrawn on Esc): never in its session.
                 if (m.state === "cancelled" && parts) this.withdrawnSteers.push(...parts);
                 if (m.state === "completed" && this.sentMidTurn.delete(String(m.command_uuid))) this.unanswered.delete(String(m.command_uuid));

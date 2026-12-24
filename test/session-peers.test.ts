@@ -1061,7 +1061,7 @@ describe("in the app", () => {
         const r = await sendToSession(a.toolState.peers, { id: lost.id, message: "hi" });
         expect(r.isError).toBe(true);
         expect(r.text).toContain("couldn't be opened");
-        expect(r.text).toContain("no longer exists");
+        expect(r.text).toContain("This session's folder is gone.");
     });
 
     test("refusals: itself, unknown, a session that asks less, and a stopped one waits", async () => {

@@ -43,7 +43,7 @@ export interface AcpAgent {
     retrying?(method: string, params: any): { reason: string; attempt: number } | undefined;
     /** What it says is numbered by step, words and thinking alike, and a response asked for again is another step. */
     stepIds?: boolean;
-    /** One of its own notifications says a response ended: what it says next is another. */
+    /** One of its notifications says a response ended (its calls come after): what it says next is another. */
     responded?(method: string, params: any): boolean;
     /**
      * Its own plan mode, set to `plan` in Cavvy's plan mode and back to `normal` outside it: a config option
@@ -827,6 +827,8 @@ const ANTIGRAVITY: AcpAgent = {
     effortInModel: true,
     listsCommands: true,
     pdfAsLink: true,
+    // As each response ends, before its calls (agy-1.5.17-acp-steer.jsonl).
+    responded: (method, p) => method === "session/update" && p?.update?.sessionUpdate === "usage_update",
     steerReplaces: true,
     // Its read_file shows a PDF to its Gemini models only: another refuses it ("not supported by the current model").
     readsPdf: (id) => id.startsWith("gemini-"),

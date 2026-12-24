@@ -116,7 +116,13 @@ async function makeAgent(o: { session?: Session; settings?: Record<string, unkno
     const adopt = (w: BackendWake, signal = new AbortController().signal) => agent.run([{ type: "text", text: w.label ?? "" }], { signal, kind: "wake", display: w.label, adopt: w });
     const task = (id: string) => agent.backgroundTasks().find((t) => t.id === id);
     const notices = () => events.flatMap((e) => (e.type === "notice" ? [e.message] : []));
-    return { agent, session, events, run, wakes, nextWake, adopt, task, notices, queue, background, settings };
+    /** As the user switches it: the running turn is told. */
+    const switchMode = (m: typeof mode) => {
+        const from = mode;
+        mode = m;
+        agent.noteModeChange(from, m);
+    };
+    return { agent, session, events, run, wakes, nextWake, adopt, task, notices, queue, background, settings, switchMode };
 }
 
 describe("one app-server per session", () => {
@@ -313,6 +319,50 @@ describe("one app-server per session", () => {
             fork.release();
             session.release();
         }
+    });
+
+    for (const liveSessions of [true, false]) test(`a message sent before Codex has the turn is steered into it once it starts (live ${liveSessions})`, async () => {
+        process.env.FAKE_SCENARIO = "hang";
+        const a = await makeAgent({ settings: { agentCli: { liveSessions } } });
+        const stop = new AbortController();
+        const running = a.run("first", stop.signal);
+        a.queue.push("use the other file");
+        a.agent.queueChanged();
+        try {
+            await until(() => calls("turn/steer").length === 1, "the steer");
+        } finally {
+            stop.abort();
+            await running;
+        }
+    });
+
+    for (const said of ["yes", "no", "nothing", "only that it took it"] as const) test(`a call that waits on a task returns once Codex has the message, and not else (Codex says ${said})`, async () => {
+        const has = said === "yes" || said === "only that it took it";
+        process.env.FAKE_SCENARIO = "hang";
+        process.env.FAKE_STEER_MS = "500";
+        if (said === "no") process.env.FAKE_STEER_FAIL = "1";
+        if (said === "only that it took it") process.env.FAKE_STEER_NO_ACK = "1";
+        if (said === "nothing") process.env.FAKE_CODEX_SILENT = "turn/steer";
+        const a = await makeAgent();
+        const tasks = (a.agent as any).tasks();
+        let ended = 0;
+        tasks.endWaits = () => void ended++;
+        const stop = new AbortController();
+        const running = a.run("first", stop.signal);
+        try {
+            await until(() => JSON.stringify(a.events).includes("sleep 60"), "the command");
+            if (said === "nothing") requestTiming.controlMs = 300;
+            a.queue.push("use the other file");
+            a.agent.queueChanged();
+            await until(() => calls("turn/steer").length === 1, "the steer");
+            expect(ended).toBe(0);
+            if (has) await until(() => ended > 0, "the waits' end", 2000);
+            await Bun.sleep(900);
+            expect(ended).toBe(has ? 1 : 0);
+        } finally {
+            stop.abort();
+        }
+        expect(await running).toBe("aborted");
     });
 
     test("Codex confirms delivery with the user item but loses the steer acknowledgement: the next input goes at once", async () => {
@@ -1540,6 +1590,36 @@ describe("#438: a steer Codex accepted but hadn't taken when Esc came", () => {
             expect(inRollout(word)).toBe(1);
             expect(inRollout(TOKEN)).toBe(1);
         }, 30_000);
+
+        test(`${how}: a call that comes between Codex's answer and its taking the steer doesn't wait; one after it does`, async () => {
+            const { a, stop, running } = await steered(live, "papaya", { FAKE_STEER_TAKE_MS: "600" });
+            const tasks = (a.agent as any).tasks();
+            try {
+                await until(() => tasks.mark() === -1, "its answer");
+                expect(logLines().some((l) => l.steerTaken)).toBe(false);
+                await until(() => logLines().some((l) => l.steerTaken), "Codex to take it");
+                await until(() => tasks.mark() > 0, "the message read");
+            } finally {
+                stop.abort();
+                await running;
+            }
+        }, 15_000);
+
+        test(`${how}: a turn that starts again for a stricter mode, the steer it dropped in its prompt: calls wait again`, async () => {
+            const { a, stop, running } = await steered(live, "guava");
+            const tasks = (a.agent as any).tasks();
+            try {
+                await until(() => tasks.mark() === -1, "its answer");
+                const before = turnTexts().length;
+                a.switchMode("default");
+                await until(() => turnTexts().length > before, "the turn's restart");
+                expect(count(turnTexts().at(-1), "guava")).toBe(1);
+                expect(tasks.mark()).toBeGreaterThan(0);
+            } finally {
+                stop.abort();
+                await running;
+            }
+        }, 15_000);
 
         // As live Codex 0.163 did: it took the steer a moment after answering, the command still running.
         test(`${how}: accepted and taken while a command runs, then Esc: Codex's thread has it, so the next prompt doesn't carry it`, async () => {
