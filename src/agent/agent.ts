@@ -27,6 +27,7 @@ import type {
     UserContent,
     UserMessage,
 } from "../providers/types";
+import { retryWords } from "./retry-words";
 import { ProviderError, modelRef, parseModelRef, textOf, toolCallsOf, assistantText } from "../providers/types";
 import type { Effort, Settings } from "../config/settings";
 import { claudePluginDirs, loadsPluginsNatively, withoutPluginHooks } from "../plugins/native";
@@ -1636,7 +1637,7 @@ export class Agent {
                     const base = Math.min(32_000, 1000 * 2 ** (attempt - 1));
                     const delay = pe.retryAfterMs ?? Math.round(base * (0.75 + Math.random() * 0.5));
                     const reason = redact(pe.message);
-                    this.retrying = `${reason} (attempt ${attempt})`;
+                    this.retrying = `${retryWords(reason)} (attempt ${attempt})`;
                     this.emit({ type: "retry", attempt, delayMs: delay, reason });
                     await sleep(delay, signal);
                 }

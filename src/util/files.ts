@@ -87,6 +87,20 @@ export function displayPath(p: string, cwd: string): string {
     return p;
 }
 
+/** ~/code/x rather than /Users/me/code/x, also when HOME is reached through a symlink (macOS's /var is /private/var). */
+export function tildePath(path: string): string {
+    const home = homedir();
+    if (!home || home === "/") return path;
+    let real = home;
+    try {
+        real = realpathSync(home);
+    } catch {
+        // A HOME that doesn't exist is compared as it's written.
+    }
+    for (const h of new Set([home, real])) if (isInside(path, h) && path !== h) return `~${sep}${relative(h, path)}`;
+    return path;
+}
+
 const IMAGE_TYPES: Record<string, string> = {
     png: "image/png",
     jpg: "image/jpeg",
@@ -162,4 +176,10 @@ export function formatBytes(n: number): string {
     if (n < 1024) return `${n} B`;
     if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
     return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** Why something couldn't be written, when it's for want of room. */
+export function noRoom(e: unknown): string | undefined {
+    const code = (e as NodeJS.ErrnoException | undefined)?.code;
+    return code === "ENOSPC" ? "the disk is full" : code === "EDQUOT" ? "the disk quota is used up" : undefined;
 }

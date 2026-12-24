@@ -145,6 +145,30 @@ test("a session whose folder is gone, or open in a terminal: its card is read, a
     }
 });
 
+test("a session open to be read, its folder gone: a task dismissed there leaves the list, and comes back undone", async () => {
+    const cwd = realpathSync(tempDir("suggested-read-"));
+    const id = closedSession(cwd, "r1", "r2");
+    const before = new Engine({ log: () => undefined } as never);
+    before.suggestionsKept(before.openSession(id));
+    await before.stop?.();
+    const engine = new Engine({ log: () => undefined } as never);
+    const client = { subs: new Set<string>(), send() {} } as never;
+    engine.clients.add(client);
+    const waiting = () => engine.waitingSuggestions().filter((r) => r.session === id).map((r) => [r.id, r.project]);
+    try {
+        rmSync(cwd, { recursive: true });
+        await engine.handle(client, "session.open", { id });
+        expect(engine.runtimes.get(id)!.ws.absent).toBe(true);
+        expect(waiting()).toEqual([["r1", cwd], ["r2", cwd]]);
+        await engine.handle(client, "session.suggestion", { id, suggestionId: "r1", action: "dismissed" });
+        expect(waiting()).toEqual([["r2", cwd]]);
+        await engine.handle(client, "session.suggestion", { id, suggestionId: "r1", action: "pending" });
+        expect(waiting()).toEqual([["r1", cwd], ["r2", cwd]]);
+    } finally {
+        await engine.stop?.();
+    }
+});
+
 test("a server's row can't stand in for a session here, nor for another server's", async () => {
     const id = closedSession(realpathSync(tempDir("suggested-mine-")), "m1");
     const engine = new Engine({ log: () => undefined } as never);

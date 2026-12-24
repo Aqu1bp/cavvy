@@ -786,7 +786,9 @@ export class AcpConnection implements CliConnection {
         else if (this.models) {
             await this.rpc.request("session/set_model", { sessionId: this.sessionId, modelId: id }).catch(said);
             this.models = { ...this.models, currentModelId: id };
-        } else throw new Error(`${this.def.name} can't switch models`);
+        }
+        // A session opened with no connection comes without its models (Antigravity).
+        else throw new Error(`${this.def.name} couldn't get its models. Check your connection, then send again.`);
         this.modelSet = id;
     }
 

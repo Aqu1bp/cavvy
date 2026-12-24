@@ -3,6 +3,7 @@
 // sent to every GUI window that has the session open. The terminal app does
 // the same work in ui/app.ts; this is its counterpart without a terminal.
 
+import { retryWords } from "../agent/retry-words";
 import { NO_SCHEDULES, SessionSchedules, type ScheduleAction } from "../agent/schedule-host";
 import { CRON_TOOLS, jobLine } from "../agent/schedule-tools";
 import { THEME_TOOLS } from "../themes/tools";
@@ -82,7 +83,7 @@ import { expandMentions } from "../ui/mentions";
 import { expandMcpMentions } from "../mcp/mentions";
 import type { McpAsker } from "../mcp/elicitation";
 import { notifyAfterMs } from "../ui/notify";
-import { displayPath, isInside } from "../util/files";
+import { displayPath, isInside, noRoom } from "../util/files";
 import { gitBranch, headBranch } from "../util/git";
 import { pathSettling } from "../util/env";
 import { redact, redactPrefix, lineRedactor } from "../util/redact";
@@ -806,7 +807,7 @@ export class Runtime {
         session.onSaving = (error) => queueMicrotask(() => {
             if (!error) return this.notice("Saved again.", "info");
             const code = (error as NodeJS.ErrnoException).code;
-            const why = code === "ENOSPC" ? "the disk is full" : code === "EDQUOT" ? "the disk quota is used up" : code === "EACCES" || code === "EPERM" ? "its file can't be written" : redact(error.message).slice(0, 200);
+            const why = noRoom(error) ?? (code === "EACCES" || code === "EPERM" ? "its file can't be written" : redact(error.message).slice(0, 200));
             this.notice(`This session can't be saved: ${why}.`, "warn");
         });
         // Opened from disk: last active when it last worked, not now. Opening it isn't work: it keeps its place in the sidebar.
@@ -1023,6 +1024,8 @@ export class Runtime {
         this.goalLive = true;
         // The model's found on PATH, and what waits for this (a first turn, saved schedules) works with what's on it.
         this.ready = this.track(pathSettling ? pathSettling.then(() => (this.closed ? undefined : this.initModel())) : this.initModel());
+        // Its folder is gone: it's only read.
+        if (ws.absent) return;
         // Saved schedules come back once there's a model to run them with.
         void this.ready.then(() => !this.closed && this.schedules.restore(), () => undefined);
         const warn = (msg: string, level: "info" | "warn" = "warn") => this.notice(msg, level);
@@ -1446,7 +1449,7 @@ export class Runtime {
 
     private initialState(): SessionState {
         // Where the session's latest work is: read once the view is up, after the worktrees its old calls made (backfillMade).
-        queueMicrotask(() => void this.backfillMade().finally(() => (void this.claimMade(), this.updateWorkedIn())));
+        if (!this.ws.absent) queueMicrotask(() => void this.backfillMade().finally(() => (void this.claimMade(), this.updateWorkedIn())));
         const branch = gitBranch(this.ws.cwd);
         return {
             id: this.id,
@@ -1455,7 +1458,8 @@ export class Runtime {
             title: this.session.title,
             createdAt: this.session.meta.createdAt,
             persisted: existsSync(this.session.path),
-            trusted: this.ws.trusted,
+            // Not said of a folder that is gone: that is what matters.
+            trusted: this.ws.trusted || this.ws.absent,
             branch,
             ...(this.workingIn ? { workingIn: this.workingIn } : {}),
             mode: this.mode,
@@ -2480,6 +2484,12 @@ export class Runtime {
         let info = this.engine.listings.find((l) => l.provider.id === parsed.provider)?.models.find((m) => m.id === parsed.id) ?? resolveModelInfo(ref);
         if (!info) return false;
         if (!info.contextWindow && def.kind !== "anthropic") info = (await lookupModel(ref).catch(() => undefined)) ?? info;
+        // Its folder is gone: the model is shown, and there's no agent to run anything.
+        if (this.ws.absent) {
+            this.model = info;
+            this.setState({ model: modelSummary(info), effort: this.settings().effort });
+            return true;
+        }
         // The model it was on, if the conversation has begun (none to tell of before the first prompt).
         const prev = this.conversationStarted ? this.model : undefined;
         this.model = info;
@@ -3332,7 +3342,7 @@ export class Runtime {
                     this.openText = this.openThinking = undefined;
                 }
                 if (e.type === "starts_over") this.setState({ activity: undefined });
-                else this.activity(`Retrying${e.delayMs > 0 ? ` in ${Math.ceil(e.delayMs / 1000)}s` : ""} · Stop to cancel`, `${e.reason.slice(0, 160)} (attempt ${e.attempt})`);
+                else this.activity(`Retrying${e.delayMs > 0 ? ` in ${Math.ceil(e.delayMs / 1000)}s` : ""} · Stop to cancel`, `${retryWords(e.reason).slice(0, 160)} (attempt ${e.attempt})`);
                 break;
             }
             case "usage": {
@@ -3685,7 +3695,7 @@ export class Runtime {
             case "retry": {
                 const cut = this.agentText.get(id);
                 if (cut && (e.type === "starts_over" || !e.keep)) this.op({ op: "agent.block.patch", id, blockId: cut, patch: { text: this.agentSaid(a).slice(0, this.agentFrom.get(id) ?? 0) } });
-                this.agentPatch(id, { activity: e.type === "retry" ? `Retrying: ${redact(e.reason)}` : undefined });
+                this.agentPatch(id, { activity: e.type === "retry" ? `Retrying: ${redact(retryWords(e.reason))} (attempt ${e.attempt})` : undefined });
                 break;
             }
             case "usage":
@@ -4139,7 +4149,8 @@ export class Runtime {
 
     /** The worktree the agent works in (none: the session's own folder), kept with the session, and the branches the header shows. */
     private showWorkingIn(w: WorkingIn | undefined) {
-        if (this.closed) return;
+        // Its folder gone, where its agent works can't be read: it stays as it was saved.
+        if (this.closed || this.ws.absent) return;
         this.workingIn = w;
         this.session.setWorkdir(w?.path);
         const patch: Partial<SessionState> = {};
@@ -6845,7 +6856,7 @@ export class Runtime {
         // Wait for that bounded cleanup, including reconciliation if HEAD advanced.
         const commit = this.commitDone?.catch(() => undefined);
         const ending = Promise.all([
-            this.hook("SessionEnd", { reason: "exit" }, AbortSignal.timeout(5000)),
+            this.ws.absent ? undefined : this.hook("SessionEnd", { reason: "exit" }, AbortSignal.timeout(5000)),
             // Its live CLI processes too, and what they run in the background.
             this.agent?.dispose(),
             killAllShells({ state: this.toolState }),
