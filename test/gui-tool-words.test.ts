@@ -141,6 +141,18 @@ test("a tool with no words of its own is said by its name in words, never as the
     expect(runningVerb(call({ name: "Grep", status: "queued" }))).toBe("Then search");
 });
 
+test("the simulator's steps say what was tapped or typed", () => {
+    const act = (input: Record<string, unknown>, output?: string) => toolLabel(call({ name: "SimulatorAct", input, output }));
+    expect(act({ action: "tap", ref: "e46" }, 'Tapped "Hide finished" [e46].\n\niPhone 18 Pro')).toEqual({ verb: "Tap", arg: '"Hide finished"' });
+    expect(act({ action: "type", ref: "e85", text: "Rice", submit: true }, 'Typed "Rice" and pressed Enter.\n\niPhone')).toEqual({ verb: "Type", arg: '"Rice"' });
+    expect(act({ action: "swipe", direction: "up" }, "Swiped from 201,650 to 201,217.")).toEqual({ verb: "Swipe", arg: "up" });
+    // A place on the screen, a password, one that hasn't run: nothing that means nothing to a reader.
+    expect(act({ action: "tap", x: 100, y: 200 }, "Tapped 100,200.")).toEqual({ verb: "Tap", arg: undefined });
+    expect(act({ action: "type", text: "hunter2" }, "Typed 7 characters, not shown as a password field is involved.")).toEqual({ verb: "Type", arg: undefined });
+    expect(runningVerb(call({ name: "SimulatorAct", input: { action: "type", text: "hunter2" }, status: "running" }))).toBe("Typing");
+    expect(runningVerb(call({ name: "BrowserAct", input: { action: "type", ref: "e1", text: "hi" }, status: "running" }))).toBe("Typing");
+});
+
 test("a Mac app's calls say what was done, in which app", () => {
     const act = (input: Record<string, unknown>, output?: string) => toolLabel(call({ name: "ComputerAct", input, output }));
     expect(act({ app: "Notes", action: "click", ref: "e1" }, 'Clicked button "Save" [e1]\n\nNotes, window "x"')).toEqual({ verb: "Click", arg: 'button "Save" in Notes' });
