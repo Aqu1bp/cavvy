@@ -5,7 +5,7 @@ import { createEffect, createSignal, on, onCleanup } from "solid-js";
 import { addressOf, currentTab, paneStatus, tabLabel } from "../../../../gui/src/lib/browser";
 import { AGENT_ACTIVE_MS, deviceDetail, paneNote, takenNote } from "../../../../gui/src/lib/simulator";
 import { handOver } from "../../../../gui/src/state/actions";
-import { app, connFor, connOn, handleFor, homeOn, reportError, rpc, rpcFor } from "../../../../gui/src/state/app";
+import { app, awayMachine, connFor, connOn, handleFor, homeOn, reportError, rpc, rpcFor } from "../../../../gui/src/state/app";
 import { adoptBrowserState, browserState, browserUnseen, loadBrowserState, setBrowserShown } from "../../../../gui/src/state/browser";
 import { adoptSimulatorState, loadSimulatorState, setSimulatorShown, simulatorOffered, simulatorState, simulatorUnseen } from "../../../../gui/src/state/simulator";
 import { act } from "../act";
@@ -21,7 +21,7 @@ let folder: { id: string; cwd: string; on: string; link: ReturnType<typeof rpcFo
 let folderHeard: (() => void) | undefined;
 const [lost, setLost] = createSignal<string>();
 const folderOf = (id: string) => (folder?.id === id ? folder : undefined);
-const machineAt = (id: string) => machineOfKey(folderOf(id)?.on ?? app.sessions.find((s) => s.id === id)?.machine ?? app.archived.find((s) => s.id === id)?.machine);
+const machineAt = (id: string) => machineOfKey(folderOf(id)?.on ?? app.sessions.find((s) => s.id === id)?.machine ?? app.archived.find((s) => s.id === id)?.machine ?? awayMachine(id));
 /** Its machine's connection: a folder's id isn't a session the window knows. */
 const at = (id: string) => folderOf(id)?.link ?? rpc;
 /** Its first message takes the pages along, as the window's do: waited for this long at most. */

@@ -533,11 +533,11 @@ export class PhoneLink {
             case "cavvy":
                 // Pictures give way: an answer or a list isn't to wait in line behind them.
                 if (head.pictures === true) await s.send.setPriority(-1);
-                return splice(s, this.host.port(), rest, this.host.address);
+                return splice(s, this.host.port(), rest, [this.host.address ?? "127.0.0.1"]);
             case "port": {
                 const port = Number(head.port);
                 if (!Number.isInteger(port) || port < 1 || port > 65535) return refuse(s, "That isn't a port.");
-                return splice(s, port, rest);
+                return splice(s, port, rest, ["127.0.0.1", "::1"]);
             }
             default:
                 return refuse(s, "This machine's Cavvy is older than the app. Update it.");
@@ -551,7 +551,7 @@ async function refuse(s: BiStream, why: string) {
 }
 
 /** A stream and a port on this machine's loopback, each the other's bytes until both are done. */
-async function splice(s: BiStream, port: number, first: Uint8Array, address = "127.0.0.1"): Promise<void> {
+async function splice(s: BiStream, port: number, first: Uint8Array, addresses: string[]): Promise<void> {
     let over!: () => void;
     const ended = new Promise<void>((r) => (over = r));
     /** Bytes on their way out to the phone, and what's told once the socket takes more. */
@@ -559,10 +559,9 @@ async function splice(s: BiStream, port: number, first: Uint8Array, address = "1
     let out = new Promise<void>((r) => (open = r));
     let queued = 0;
     let drained: (() => void) | undefined;
-    let sock: Socket;
-    try {
-        sock = await Bun.connect({
-            hostname: address,
+    const connect = (hostname: string) =>
+        Bun.connect({
+            hostname,
             port,
             allowHalfOpen: true,
             socket: {
@@ -587,9 +586,10 @@ async function splice(s: BiStream, port: number, first: Uint8Array, address = "1
                 error: () => undefined,
             },
         });
-    } catch {
-        return refuse(s, `Nothing is listening on port ${port}.`);
-    }
+    let sock: Socket | undefined;
+    // A dev server may be on only one of the two.
+    for (const at of addresses) if ((sock = await connect(at).catch(() => undefined))) break;
+    if (!sock) return refuse(s, `Nothing is listening on port ${port}.`);
     const write = async (d: Uint8Array) => {
         for (let at = 0; at < d.length; ) {
             const n = sock.write(d, at, d.length - at);

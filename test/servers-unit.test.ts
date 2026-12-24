@@ -60,9 +60,10 @@ describe("what an ssh failure means", () => {
 
     test("whether it lets anyone in with a password is said only when it said so", async () => {
         const { problemOf } = await import("../src/servers/manager");
-        const password = (stderr: string) => problemOf(sshFailure(stderr, entry)).password;
-        expect(password("dev@box.example: Permission denied (publickey,password).")).toBe(true);
-        expect(password("dev@box.example: Permission denied (publickey,keyboard-interactive).")).toBe(true);
+        const password = (stderr: string) => problemOf(sshFailure(stderr, entry), { ...entry, identityFile: "/keys/my box", knownHostsFile: "/cavvy/known_hosts" }).password;
+        // With the key that was trusted, wherever it was kept: the password goes to no other server.
+        expect(password("dev@box.example: Permission denied (publickey,password).")).toBe(`ssh-copy-id -i '/keys/my box' -o UserKnownHostsFile=/cavvy/known_hosts -o StrictHostKeyChecking=yes ${entry.destination}`.replace("UserKnownHostsFile=/cavvy/known_hosts", "'UserKnownHostsFile=/cavvy/known_hosts'").replace("StrictHostKeyChecking=yes", "'StrictHostKeyChecking=yes'"));
+        expect(password("dev@box.example: Permission denied (publickey,keyboard-interactive).")).toBeString();
         expect(password("dev@box.example: Permission denied (publickey).")).toBeUndefined();
         expect(password("ssh: connect to host box.example port 22: Connection refused")).toBeUndefined();
     });

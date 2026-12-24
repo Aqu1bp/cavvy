@@ -1,4 +1,3 @@
-import SafariServices
 import SwiftUI
 
 @main struct CavvyApp: App {
@@ -81,14 +80,7 @@ struct Root: View {
         .animation(.smooth(duration: 0.5), value: store.theme)
         .sensoryFeedback(.warning, trigger: store.needs.count) { a, b in b > a }
         .onChange(of: session) { _, id in if let id { store.current = id; store.act("activate", ["id": id]); Alerts.clear(id) } else { store.current = nil; store.act("leave") } }
-        .fullScreenCover(isPresented: .init(get: { store.page != nil }, set: { if !$0 { store.page = nil } })) { if let u = store.page { Safari(url: u).ignoresSafeArea() } }
-        .fullScreenCover(isPresented: .init(get: { !Viewer.shared.images.isEmpty }, set: { if !$0 { Viewer.shared.images = [] } })) { ViewerScreen() }
     }
-}
-private struct Safari: UIViewControllerRepresentable {
-    let url: URL
-    func makeUIViewController(context _: Context) -> SFSafariViewController { SFSafariViewController(url: url) }
-    func updateUIViewController(_: SFSafariViewController, context _: Context) {}
 }
 
 struct Screen: View {

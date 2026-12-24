@@ -401,7 +401,9 @@ func sharpen(_ shown: Int) {
 // stopped is sent a few times more: what's left to say is only its detail.
 var video: VTCompressionSession?
 var videoScaler: VTPixelTransferSession?
-var videoShrink = Shrink()
+/// Made as the first video starts, and not used again once it has failed.
+enum Shrinks { static let one = Shrink() }
+var videoShrinks = true
 var videoOn = false
 /// How many more may be made, and whether the next has to stand on its own (someone new is watching).
 var videoWanted = 0
@@ -563,7 +565,8 @@ func pumpVideo() {
         guard ok else { return videoBroke() }
         encodeVideo(v, to, at: at, key: key, still: still, passed: passed)
     }
-    if videoShrink?(s, to: to, then: { ok in screenQueue.async { next(ok) } }) != true {
+    let shrunk = { (ok: Bool) in screenQueue.async { if !ok { videoShrinks = false }; next(ok) } }
+    if !videoShrinks || Shrinks.one?(s, to: to, then: shrunk) != true {
         var screenBuffer: Unmanaged<CVPixelBuffer>?
         guard CVPixelBufferCreateWithIOSurface(nil, s, nil, &screenBuffer) == kCVReturnSuccess, let from = screenBuffer?.takeRetainedValue() else { return videoBroke() }
         if videoScaler == nil { VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &videoScaler) }

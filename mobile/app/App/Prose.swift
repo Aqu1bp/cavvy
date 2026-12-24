@@ -146,36 +146,42 @@ struct CodeWell: View {
 @MainActor @Observable final class Viewer {
     static let shared = Viewer()
     var images: [UIImage] = []; var at = 0
-    static func show(_ i: UIImage) { shared.images = [i]; shared.at = 0 }
-    static func show(_ i: [UIImage], at n: Int = 0) { shared.images = i; shared.at = n }
+    @ObservationIgnored private weak var screen: UIViewController?
+    static func show(_ i: UIImage) { show([i]) }
+    static func show(_ i: [UIImage], at n: Int = 0) {
+        guard shared.screen == nil else { return }
+        shared.images = i; shared.at = n
+        let c = UIHostingController(rootView: ViewerScreen().environment(\.p, Store.shared.theme.palette(.dark)))
+        c.modalPresentationStyle = .overFullScreen; c.overrideUserInterfaceStyle = .dark; c.view.backgroundColor = .clear
+        shared.screen = c; present(c)
+    }
+    func close() { screen?.dismiss(animated: true) }
 }
 struct ViewerScreen: View {
     @Bindable var v = Viewer.shared
     /// How far it's been pulled down to put it away.
     @State private var pull: CGFloat = 0
-    private func close() { v.images = [] }
     var body: some View {
-        TabView(selection: $v.at) { ForEach(Array(v.images.enumerated()), id: \.offset) { i, im in Zoom(image: im, pulled: { pull = $0 }, done: { if $0 { close() } else { withAnimation(.smooth(duration: 0.25)) { pull = 0 } } }).ignoresSafeArea().tag(i) } }
+        TabView(selection: $v.at) { ForEach(Array(v.images.enumerated()), id: \.offset) { i, im in Zoom(image: im, pulled: { pull = $0 }, done: { if $0 { v.close() } else { withAnimation(.smooth(duration: 0.25)) { pull = 0 } } }).ignoresSafeArea().tag(i) } }
             .tabViewStyle(.page(indexDisplayMode: v.images.count > 1 ? .automatic : .never)).ignoresSafeArea()
             .offset(y: pull).scaleEffect(1 - min(pull, 400) / 2400)
             .background { Color.black.opacity(1 - Double(min(pull, 400)) / 600).ignoresSafeArea() }
             .overlay(alignment: .top) {
-                HStack { button("xmark", "Close", close); Spacer(); button("square.and.arrow.up", "Share") { if v.images.indices.contains(v.at) { share([v.images[v.at]]) } } }.padding(.horizontal, 16).padding(.top, 8).opacity(pull > 0 ? 0 : 1).animation(.smooth(duration: 0.2), value: pull > 0)
+                HStack { button("xmark", "Close") { v.close() }; Spacer(); button("square.and.arrow.up", "Share") { if v.images.indices.contains(v.at) { share([v.images[v.at]]) } } }.padding(.horizontal, 16).padding(.top, 8).opacity(pull > 0 ? 0 : 1).animation(.smooth(duration: 0.2), value: pull > 0)
             }
-            .presentationBackground(.clear).environment(\.colorScheme, .dark)
+            .environment(\.colorScheme, .dark)
     }
     /// All of its round is the button, not only what's drawn in it.
     private func button(_ i: String, _ l: String, _ f: @escaping () -> Void) -> some View { Button(action: f) { Image(systemName: i).font(.system(size: 16, weight: .semibold)).frame(width: 48, height: 48).contentShape(.circle) }.buttonStyle(.plain).pane().accessibilityLabel(l) }
 }
-/// The system's share sheet, over whatever's up. Put in a SwiftUI sheet, it draws at the top of the screen.
-@MainActor func share(_ items: [Any]) {
+/// Over whatever's up, a sheet too. A SwiftUI cover on the root doesn't come while a sheet is.
+@MainActor func present(_ c: UIViewController) {
     var top = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first?.rootViewController
-    while let up = top?.presentedViewController, !up.isBeingDismissed { top = up }
-    guard let top else { return }
-    let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
-    sheet.popoverPresentationController?.sourceView = top.view
-    top.present(sheet, animated: true)
+    while let up = top?.presentedViewController { if up.isBeingDismissed { return DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { present(c) } }; top = up }
+    c.popoverPresentationController?.sourceView = top?.view
+    top?.present(c, animated: true)
 }
+@MainActor func share(_ items: [Any]) { present(UIActivityViewController(activityItems: items, applicationActivities: nil)) }
 private struct Zoom: UIViewRepresentable {
     let image: UIImage
     /// Pulled down by so much; and let go of, far enough to put it away or not.

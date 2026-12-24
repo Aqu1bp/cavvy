@@ -13,7 +13,7 @@ import { setSettingsTab, terminalActions, type SetupRun } from "../../../../gui/
 import { act } from "../act";
 import { machineOfKey } from "../hub";
 import { toJson } from "../json";
-import { openAt } from "../links";
+import { openPrinted } from "../links";
 import { asked, page, type PageRow } from "../page";
 import { short } from "../paths";
 import { view } from "../view";
@@ -129,7 +129,9 @@ class Shell {
             if (this.gone) return;
             if (typed) this.send(typed);
             const line = lines.get(tab.id);
-            if (line) lines.delete(tab.id), this.send(line);
+            // Not after what was typed meanwhile: it would be one line with it.
+            lines.delete(tab.id);
+            if (line && !typed) this.send(line);
             if (script || signIn) void this.link.call("terminal.arm", { id: terminal }).catch(() => {});
             this.fit();
         } catch (e) {
@@ -372,7 +374,7 @@ act({
     "term.drew": (p) => shellOf(p.tab)?.drew(p.n, p.epoch),
     "term.restart": (p) => shellOf(p.tab)?.restart(),
     /** A link in what it prints: a page only its machine reaches comes over the connection. */
-    "term.link": (p) => void openAt(machineOfKey(shellOf(p.tab)?.at.on), p.url).catch(reportError),
+    "term.link": (p) => void openPrinted(machineOfKey(shellOf(p.tab)?.at.on), p.url).catch(reportError),
     "term.close": (p) => { for (const m of machines.values()) m.remove(p.tab); },
 });
 

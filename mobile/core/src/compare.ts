@@ -8,7 +8,7 @@ import { branchName } from "../../../gui/src/lib/home-project";
 import { modelName, runModelName } from "../../../gui/src/lib/model-name";
 import { createRunSheet } from "../../../gui/src/lib/run-sheet";
 import { createEffect, createRoot, createSignal, on } from "solid-js";
-import { activate, app, homeOn, homeShownMode, homeSettings, homeStartsFrom, linkedMachine, modelsFor, pickStart, refreshSessions, rpcFor, toast } from "../../../gui/src/state/app";
+import { activate, app, clearHomeChoice, homeOn, homeShownMode, homeSettings, homeStartsFrom, linkedMachine, modelsFor, refreshSessions, rpcFor, startPicked, toast } from "../../../gui/src/state/app";
 import { comparePicks, setComparePicks } from "../../../gui/src/state/ui";
 import { act } from "./act";
 import { boxFor, misplaced, typed } from "./composer";
@@ -39,9 +39,9 @@ export async function sendToSeveral(text: string | undefined, draft?: string): P
     const blocked = blockedBy(at.draft.attachments, models.every((m) => m.supportsPdf !== false), models.every((m) => m.supportsImages !== false));
     if (blocked) return toast(blocked, "warn"), { how: "kept" };
     link = rpcFor(undefined);
-    const path = app.homeCwd!, where = homeOn();
+    const path = app.homeCwd!, where = homeOn(), start = startPicked(path, where);
     const ok = await run.startRun({ path, from: homeStartsFrom(), models: comparePicks()!, text: at.draft.text, attachments: [...at.draft.attachments], mode: homeShownMode() ?? homeSettings().defaultMode ?? "acceptEdits" });
-    if (ok) b.draft.clearSent(at, false), b.setRev((n) => n + 1), setComparePicks(undefined), pickStart(path, where);
+    if (ok) b.draft.clearSent(at, false), b.setRev((n) => n + 1), setComparePicks(undefined), clearHomeChoice(path, where, { start });
     return { how: ok ? "sent" : "kept" };
 }
 

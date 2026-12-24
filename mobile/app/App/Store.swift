@@ -1,4 +1,5 @@
 import Security
+import SafariServices
 import SwiftUI
 import UserNotifications
 
@@ -162,7 +163,6 @@ struct Asked: Identifiable, Equatable {
     /// The session last on screen.
     var current: String?
     var sheets: [Asked] = []
-    var page: URL?
     /// A side chat's first question, by its session, until it's there; and those on their way. No chat has it as its draft yet.
     var asideText: [String: String] = [:]
     private(set) var asideAsked: Set<String> = []
@@ -249,7 +249,7 @@ struct Asked: Identifiable, Equatable {
         stand()
     }
     /// A page in the app, over what's there: a sign-in that ends on this phone's own port needs the app to stay awake.
-    func open(_ u: URL) { if u.scheme == "http" || u.scheme == "https" { page = u } else { UIApplication.shared.open(u) } }
+    func open(_ u: URL) { if u.scheme == "http" || u.scheme == "https" { present(SFSafariViewController(url: u)) } else { UIApplication.shared.open(u) } }
 
     /// Midnight: Today is Yesterday.
     func dayTurned() { Self.engine.tell("dayTurned", []) }

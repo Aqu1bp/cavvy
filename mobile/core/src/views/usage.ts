@@ -13,7 +13,7 @@ import { emptyText, liftsAt, rangeLabel, usd } from "../../../../gui/src/lib/usa
 import { linkFor, rpc } from "../../../../gui/src/state/app";
 import type { ProviderInfo } from "@shared/protocol";
 import { act } from "../act";
-import { machineList } from "../hub";
+import { forgets, machineList } from "../hub";
 import { view } from "../view";
 import { early, reachable } from "./sessions";
 
@@ -27,6 +27,13 @@ function stored<T>(key: string): T | undefined {
 }
 const KEPT = "cavvy.usage";
 const kept = new Map<UsageDays, UsageSummary>(stored<[UsageDays, UsageSummary][]>(KEPT) ?? []);
+/** Counts every machine's, one that's removed too: counted again. */
+forgets.add((key) => {
+    kept.clear();
+    localStorage.removeItem(KEPT);
+    setSaid(({ [key]: _, ...v }) => v);
+    localStorage.setItem(SAID, JSON.stringify(said()));
+});
 view("usage", () => {
     const [days, setDays] = createSignal<UsageDays>(7);
     const [metric, setMetric] = createSignal<"cost" | "tokens">("cost");
@@ -35,13 +42,16 @@ view("usage", () => {
     const [busy, setBusy] = createSignal(false);
     let n = 0;
     /** The machines there to ask, and whether more are still being reached. */
-    const there = createMemo(() => machineList().filter((m) => !m.removed && reachable(m.key)).map((m) => m.key).join(" "));
+    const there = createMemo(() => machineList().filter((m) => !m.removed && reachable(m.key)).map((m) => m.key).join("\n"));
+    /** Those there couldn't say: the ones still being reached may. */
+    let hoping = false;
     const load = async () => {
         const mine = ++n;
         const d = days();
         if (kept.has(d)) setData(kept.get(d));
         setBusy(true);
         setError(undefined);
+        hoping = false;
         // Asked as the first one is reached.
         if (!untrack(there) && untrack(early)) return;
         try {
@@ -51,14 +61,14 @@ view("usage", () => {
             localStorage.setItem(KEPT, JSON.stringify([...kept]));
             setData(r);
         } catch (e) {
-            if (mine === n) setError((e as Error).message);
+            if (mine === n && !(hoping = untrack(early))) setError((e as Error).message);
         } finally {
-            if (mine === n) setBusy(false);
+            if (mine === n && !hoping) setBusy(false);
         }
     };
     createEffect(on([days, there, early], ([d, up, soon], was) => {
         // One that's gone takes nothing away; one that's come has its share to add.
-        if (!was || d !== was[0] || (up ? up.split(" ").some((k) => !was[1].split(" ").includes(k)) : was[2] && !soon)) void load();
+        if (!was || d !== was[0] || up.split("\n").some((k) => k && !was[1].split("\n").includes(k)) || ((!up || hoping) && was[2] && !soon)) void load();
     }));
     act({ "usage.days": (p) => void setDays(p.days), "usage.metric": (p) => void setMetric(p.metric), "usage.refresh": load });
     return () => {
@@ -123,23 +133,30 @@ view("limits", () => {
         }
     };
     const all = (force?: boolean) => Promise.all(machineList().filter((m) => !m.removed).map((m) => read(m.key, force)));
-    void all();
+    // Each as it's there: a server one brings is known only once that one has answered.
+    const asked = new Set<string>();
+    createEffect(() => {
+        early();
+        for (const m of machineList()) if (!m.removed && !asked.has(m.key)) asked.add(m.key), void read(m.key);
+    });
     act({ "limits.refresh": () => all(true) });
     const who = (l: PlanLimits, ps: ProviderInfo[]) => ps.find((p) => p.id === l.provider)?.agentCli?.accounts?.find((a) => a.id === l.accountId)?.email;
     return () => {
-        const seen = new Map<string, { on: string[]; row: object }>();
+        const seen = new Map<string, { on: string[]; at: number; row: object }>();
         const has = machineList().filter((m) => !m.removed);
         for (const { l, providers, on } of has.flatMap((m) => (said()[m.key]?.limits ?? []).map((l) => ({ l, providers: said()[m.key]!.providers, on: m.name })))) {
             const m = meterOf(l, now());
             if (!m) continue;
             const key = who(l, providers) ? `${l.provider}:${who(l, providers)}` : `${on}:${planLimitKey(l.provider, l.accountId)}`;
-            if (seen.has(key)) {
-                seen.get(key)!.on.push(on);
+            // The latest word on it, whoever has it: one that's away knows only what it was.
+            const had = seen.get(key);
+            if (had && had.at >= l.at) {
+                had.on.push(on);
                 continue;
             }
             let group: string | undefined;
             seen.set(key, {
-                on: [on],
+                on: [...(had?.on ?? []), on], at: l.at,
                 row: {
                     provider: l.provider, title: planTitle(providers.find((p) => p.id === l.provider), l.accountId, l.provider).title, who: who(l, providers), reached: m.reached ? `Limit reached${liftsAt(m) ? ` · resets ${liftsAt(m)}` : ""}` : undefined, credits: m.usingCredits || undefined, partly: m.partly.length ? scopedSummary(m.partly, () => undefined) : undefined, asOf: m.asOf, balance: creditLabel(l),
                     windows: m.windows.map((w) => {

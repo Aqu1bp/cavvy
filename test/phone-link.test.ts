@@ -110,6 +110,19 @@ test("wrong codes end the one on screen, and an old one doesn't work", async () 
     expect(readPhones()).toEqual([]);
 });
 
+test("a dev server that's only on ::1 is reached too", async () => {
+    const srv = Bun.serve({ port: 0, hostname: "::1", fetch: () => new Response("six") });
+    cleanup.push(() => srv.stop(true));
+    const { link } = machine();
+    const p = await phone(link);
+    await link.allow({ id: p.id, name: "Ada's iPhone" });
+    const s = await (await p.connect(LINK_ALPN)).openBi();
+    await s.send.writeAll(enc.encode(JSON.stringify({ open: "port", port: srv.port }) + "\nGET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"));
+    const got = await all(s);
+    expect(got.startsWith('{"ok":true}\nHTTP/1.1 200')).toBe(true);
+    expect(got.endsWith("six")).toBe(true);
+});
+
 test("it carries a port's bytes both ways, big ones whole, and says when nothing listens", async () => {
     const big = "x".repeat(3_000_000);
     const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", maxRequestBodySize: 1e8, async fetch(r) {

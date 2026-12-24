@@ -182,7 +182,7 @@ act({
     async signInTerminal(p) {
         if (await signInAt(p.id, p.it)) return respond(p.id, p.it, { kind: "signin", action: "ran" });
     },
-    askSignIn: (p) => rpc.call("session.signIn", { id: p.id, watchId: p.watch }),
+    askSignIn: (p) => ((signInPressed.at = Date.now()), rpc.call("session.signIn", { id: p.id, watchId: p.watch })),
     stopWatch: (p) => rpc.call("session.stopWatch", { id: p.id, watchId: p.watch }),
     resumeAfterLimit: (p) => rpc.call("session.resumeAfterLimit", { id: p.id }),
 

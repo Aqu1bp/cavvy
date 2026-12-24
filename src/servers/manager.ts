@@ -20,7 +20,7 @@ import { ServerBusy, setUpServer, type SetupProgress } from "./install";
 import { probeServer } from "./remote";
 import { NotSetUp, remoteCheck, remoteStatus, revokeOverSsh, serviceReport, stopRemote, StoppedThere } from "./service";
 import { relayedCall, type RelayAnswer } from "./relay";
-import { hostOf, offeredHostKey, printable, SshError, trustHostKey, type OfferedHostKey } from "./ssh";
+import { hostOf, keyCopyCommand, offeredHostKey, printable, SshError, trustHostKey, type OfferedHostKey } from "./ssh";
 import { SocksForward, type BrowserProxy } from "./socks";
 import { draftServer, getServer, listServers, removeServer, requireServer, saveServer, ServerError, thisDesktop, type ServerEntry } from "./store";
 import { syncedWatchTargets, syncTo } from "./sync";
@@ -74,9 +74,13 @@ export interface ServerLinkEvent {
     problem?: ServerProblem;
 }
 
-export function problemOf(e: unknown): ServerProblem {
+/** `entry`: the server it's about, for what the user can run about it. */
+export function problemOf(e: unknown, entry?: ServerEntry): ServerProblem {
     // Some of these words are a server's own: nothing in them may draw on a screen.
-    if (e instanceof SshError) return { message: printable(e.message, 2000), ...(e.kind === "auth" && /\((?=[^)]*\b(?:password|keyboard-interactive)\b)/.test(e.detail ?? "") ? { password: true as const } : {}), ...(e.detail ? { detail: printable(e.detail) } : {}), ...(e.fix ? { fix: printable(e.fix) } : {}) };
+    if (e instanceof SshError) {
+        const password = entry && e.kind === "auth" && /\((?=[^)]*\b(?:password|keyboard-interactive)\b)/.test(e.detail ?? "");
+        return { message: printable(e.message, 2000), ...(password ? { password: keyCopyCommand(entry) } : {}), ...(e.detail ? { detail: printable(e.detail) } : {}), ...(e.fix ? { fix: printable(e.fix) } : {}) };
+    }
     if (e instanceof ServerError) return { message: printable(e.message, 2000) };
     return { message: printable(String((e as Error)?.message ?? e), 2000) };
 }
@@ -346,7 +350,7 @@ export class ServerLinks {
             if (unknown) return { status: "unknown-host", unknown };
             // It's there and working, on its own version: added, and updated another time.
             if (e instanceof ServerBusy) note = "It's working, so Cavvy there wasn't updated.";
-            else return { status: "failed", problem: problemOf(e) };
+            else return { status: "failed", problem: problemOf(e, entry) };
         }
         saveServer(entry);
         if (this.watching) this.watchAll();

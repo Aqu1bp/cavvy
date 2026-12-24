@@ -59,7 +59,7 @@ describe("the core on its own", () => {
             },
         };
         const mac = { key: "Mac", name: "Mac", id: "a".repeat(64), platform: "darwin" };
-        ctx = createContext({ ...none, native, boot: { storage: { "phone.machines": JSON.stringify([mac]) }, name: "Phone", locale: "en-US" } });
+        ctx = createContext({ ...none, native, boot: { storage: { "phone.machines": JSON.stringify([mac]), "cavvy.usage": "[]", "cavvy.limits": JSON.stringify({ Mac: { limits: [], providers: [] } }) }, name: "Phone", locale: "en-US" } });
         for (const k of Object.keys(none)) runInContext(`delete globalThis.${k}`, ctx);
         runInContext(script, ctx);
         runInContext("phone.start()", ctx);
@@ -94,6 +94,9 @@ describe("the core on its own", () => {
         expect(views.get("v1").machines[0].waiting.map((w: any) => w.name)).toEqual(["Far"]);
         await call("machine.remove", { key: "Mac" });
         expect(names()).toEqual(["Studio", "Mine"]);
+        // What it used and its accounts aren't shown any more.
+        expect(kept.get("cavvy.usage")).toBeNull();
+        expect(kept.get("cavvy.limits")).toBe("{}");
         answers.machines = (p) => ({ machines: brings[p.id]!.map((n) => of[n]), names: brings[p.id], waiting: [] });
         await call("machine.remove", { key: "Box" });
         await call("machine.ask", { key: "Studio" });

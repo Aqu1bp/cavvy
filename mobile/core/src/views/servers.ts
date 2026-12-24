@@ -17,7 +17,6 @@ const introduced = (key: string) => {
     if (m) void askAgain(m).catch(() => undefined);
 };
 /** As a shell takes it: whole, whatever is in it. A home folder's ~ still means that. */
-const quoted = (s: string) => (/^[\w@%+=:,./~-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
 const words = (p: ServerProblem) => [p.message, p.detail, p.fix].filter(Boolean).join(" ");
 
 page<{ key: string }>("servers", ({ key }) => {
@@ -40,7 +39,7 @@ page<{ key: string }>("servers", ({ key }) => {
             toast(`Updating ${name}…`, "info");
             const r: UpdateResult = await l.call("servers.update", { name, ...o });
             if (r.status === "updated") introduced(key), toast(r.note ?? `Updated ${name}`, "success");
-            else if (r.status === "busy") toast(`${r.working + r.waiting} ${r.working + r.waiting === 1 ? "session" : "sessions"} on ${name} would stop`, "warn", { label: "Update anyway", run: () => void update(name, { ...o, stop: true }) }, 30_000);
+            else if (r.status === "busy") toast(`${r.working + r.waiting} ${r.working + r.waiting === 1 ? "session" : "sessions"} on ${name} would stop`, "warn", { label: "Update anyway", run: () => void update(name, { stop: true }) }, 30_000);
             else if (r.status === "unknown-host") toast(`${nameOn(key)} hasn't seen ${name}'s key before: ${r.unknown.fingerprints.join(", ")}`, "warn", { label: "Trust", run: () => void update(name, { ...o, trust: r.unknown.fingerprints }) }, 60_000);
             else toast(words(r.problem), "error");
         });
@@ -83,7 +82,7 @@ page("add-machine", () => () => {
         title: "Add a machine",
         sections: [
             { title: "Computer", rows: [{ k: "row", id: "scan", icon: "qrcode.viewfinder", label: "Scan its code", do: ["go", { page: "pair" }] }] },
-            { title: "Server", foot: from.length ? undefined : "Add a Mac first: it sets servers up.", rows: from.map((m): PageRow => ({ k: "row", id: m.key, icon: "server.rack", label: from.length > 1 ? `Through ${m.name}` : "Connect over SSH", detail: from.length > 1 ? undefined : `Through ${m.name}`, value: m.note, off: !m.up, go: ["add-server", { key: m.key }] })) },
+            { title: "Server", foot: from.length ? undefined : "Add a Mac first: it sets servers up.", rows: from.map((m): PageRow => ({ k: "row", id: m.key, icon: "server.rack", label: from.length > 1 ? `Through ${m.name}` : "Connect over SSH", detail: from.length > 1 ? undefined : `Through ${m.name}`, value: m.note, off: !m.up, go: ["add-server", { key: m.key, from: "machine" }] })) },
         ],
     };
 });
@@ -96,7 +95,7 @@ type Step =
     | { at: "done"; name: string; said: string; lines: string[] }
     | { at: "failed"; problem: ServerProblem };
 
-page<{ key: string }>("add-server", ({ key }) => {
+page<{ key: string; from?: "machine" }>("add-server", ({ key, from }) => {
     const [name, setName] = createSignal("");
     const [to, setTo] = createSignal("");
     const [file, setFile] = createSignal("");
@@ -115,6 +114,8 @@ page<{ key: string }>("add-server", ({ key }) => {
     const failed = (e: unknown) => setStep({ at: "failed", problem: { message: (e as Error).message } });
     act({
         "add-server.type": (p) => void (p.field === "name" ? setName : p.field === "to" ? setTo : setFile)(p.text),
+        // Added: the page it was picked on is done with too.
+        "add-server.done": () => ({ close: from ? 2 : 1 }),
         "add-server.back": () => void setStep({ at: "form" }),
         async "add-server.go"(p) {
             if (!name().trim() || !to().trim()) return;
@@ -126,12 +127,7 @@ page<{ key: string }>("add-server", ({ key }) => {
                 failed(e);
             }
         },
-        /** Its password is asked for once, by ssh itself, in a terminal there: the key goes on the server. */
-        "add-server.key": () => {
-            const line = `ssh-copy-id ${file().trim() ? `-i ${quoted(file().trim())} ` : ""}${quoted(to().trim())}`;
-            setStep({ at: "form" });
-            return typeOn(key, line);
-        },
+        /** Typed for them there. A password is asked for once, by ssh itself: the key goes on the server. */
         "add-server.fix": (p) => (setStep({ at: "form" }), typeOn(key, p.line)),
         async "add-server.sync"(p) {
             const s = step();
@@ -174,7 +170,7 @@ page<{ key: string }>("add-server", ({ key }) => {
                     buttons: [{ k: "button", id: "no", label: "Not now", do: ["add-server.sync", { yes: false }] }, { k: "button", id: "yes", label: "Sync", tone: "accent", do: ["add-server.sync", { yes: true }] }],
                 };
             case "done":
-                return { title: `${s.name} is ready`, sub: here, sections: [{ rows: [Boolean(s.said) && { k: "note", id: "said", label: s.said }, ...s.lines.map((l): PageRow => ({ k: "note", id: l, label: l }))] }], buttons: [{ k: "button", id: "done", label: "Done", tone: "accent", closes: true }] };
+                return { title: `${s.name} is ready`, sub: here, sections: [{ rows: [Boolean(s.said) && { k: "note", id: "said", label: s.said }, ...s.lines.map((l): PageRow => ({ k: "note", id: l, label: l }))] }], buttons: [{ k: "button", id: "done", label: "Done", tone: "accent", do: ["add-server.done"] }] };
             case "failed":
                 return {
                     title: `Couldn't add ${name().trim() || "the server"}`, sub: here,
@@ -182,7 +178,7 @@ page<{ key: string }>("add-server", ({ key }) => {
                     buttons: [
                         // Typed for them there: it asks for the key's passphrase, or takes an old key away.
                         Boolean(s.problem.fix) && { k: "button", id: "fix", label: `Open a terminal on ${here}`, do: ["add-server.fix", { line: s.problem.fix }] },
-                        s.problem.password && { k: "button", id: "key", label: "Use its password", do: ["add-server.key"] },
+                        Boolean(s.problem.password) && { k: "button", id: "key", label: "Use its password", do: ["add-server.fix", { line: s.problem.password }] },
                         { k: "button", id: "back", label: "Back", tone: "accent", do: ["add-server.back"] },
                     ],
                 };

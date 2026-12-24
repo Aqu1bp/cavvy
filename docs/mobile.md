@@ -33,7 +33,7 @@ A machine listens for phones only while a code is showing or it has a phone, and
 - **The simulator** needs a Mac with Xcode, as on the desktop.
 - On a slow connection the simulator's video and a page's pictures get coarser while they move, and sharp once they stop.
 - **Pull requests and issues** ([github.md](github.md)) are under **…** on the sessions list, and **GitHub** in a session's panels: read and comment, review the files line by line, see checks and their logs, merge, and start a session on one. They use the `gh` sign-in of the machine the project is on.
-- **Signing in** ([sign-in.md](sign-in.md)) happens on the phone: the page opens there, and nothing opens in the Mac's browser. A command you run in a terminal opened from the phone prints its link instead of opening it.
+- **Signing in** ([sign-in.md](sign-in.md)) happens on the phone: the page opens there, and nothing opens in the Mac's browser. In a terminal opened from the phone, a command that goes by `BROWSER` (`gh`, `claude`, `codex`) prints its link instead of opening it; tap it, and a page that ends by calling the command back reaches it.
 - **New sessions** start in a folder on any machine, with the model, mode, branch and start the desktop offers.
 - **Settings** changes the settings of the machine you pick.
 

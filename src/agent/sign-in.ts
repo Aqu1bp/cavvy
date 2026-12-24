@@ -351,7 +351,8 @@ export class SignInFlow {
                 if (this.view.step === "command") this.set({ ran: true });
                 return;
             case "port":
-                this.ported?.(a.error);
+                // Another window's, on this machine, isn't the one it's done at.
+                if (!this.elsewhere || far) this.ported?.(a.error);
                 return;
             case "done":
                 if (this.view.step !== "command" || !e) return;
@@ -640,8 +641,10 @@ export class SignInFlow {
 
     /** From the server to this machine, and on to the one it's done at. */
     private async forwardOn(port: number): Promise<{ close(): void }> {
+        const run = this.run_;
         const here = await this.o.host.forward!(port);
-        if (!this.elsewhere) return here;
+        // Another was started meanwhile: that one's page is what the window is asked for.
+        if (!this.elsewhere || run !== this.run_) return here;
         try {
             const there = await this.byWindow(port);
             return { close: () => (there.close(), here.close()) };
