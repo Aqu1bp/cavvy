@@ -334,19 +334,22 @@ export function codexPolicy(mode: PermissionMode, additionalDirectories: string[
             ? { approvalPolicy: "on-request", sandbox: "read-only", sandboxPolicy: { type: "readOnly", networkAccess: false }, approvalsReviewer: "user" }
             : { approvalPolicy: "never", sandbox: "read-only", sandboxPolicy: { type: "readOnly", networkAccess: true }, approvalsReviewer: "user" };
     const workspaceWrite = { type: "workspaceWrite", writableRoots: additionalDirectories, networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
+    const asksAll: Policy = { approvalPolicy: "untrusted", sandbox: "danger-full-access", sandboxPolicy: { type: "dangerFullAccess" }, approvalsReviewer: "user" };
+    // Manual and accept edits: every command and every edit asks Cavvy (which approves the read-only ones, and in accept
+    // edits the edits inside the workspace), so what's approved has to work. In a sandbox it may not: Codex runs an
+    // approved command inside it first, and again outside only if it failed at once (0.177), so a build or an install
+    // the user allowed failed on its first write or connection.
+    if ((mode === "default" || mode === "acceptEdits") && !readOnly) return asksAll;
     switch (mode) {
-        case "acceptEdits":
-            // Edits inside the workspace; commands other than known read-only ones still ask (Cavvy approves the edits).
-            return { approvalPolicy: "untrusted", sandbox: "workspace-write", sandboxPolicy: workspaceWrite, approvalsReviewer: "user" };
         case "auto":
             // Edits and commands inside the workspace run in Codex's sandbox; going beyond it, Codex's own reviewer decides.
             return { approvalPolicy: "on-request", sandbox: "workspace-write", sandboxPolicy: workspaceWrite, approvalsReviewer: "auto_review" };
         case "bypassPermissions":
             // With PreToolUse hooks Codex can't run itself (an older Codex), it asks about every command so they can see it (and the mode approves what it allows).
-            if (preToolUse) return { approvalPolicy: "untrusted", sandbox: "danger-full-access", sandboxPolicy: { type: "dangerFullAccess" }, approvalsReviewer: "user" };
+            if (preToolUse) return asksAll;
             return { approvalPolicy: "never", sandbox: "danger-full-access", sandboxPolicy: { type: "dangerFullAccess" }, approvalsReviewer: "user" };
         default:
-            // Manual and plan: commands other than known read-only ones, and every edit, ask.
+            // Plan, and a read-only agent: every command and edit asks, and none may change anything.
             return { approvalPolicy: "untrusted", sandbox: "read-only", sandboxPolicy: { type: "readOnly", networkAccess: false }, approvalsReviewer: "user" };
     }
 }
@@ -367,23 +370,16 @@ export const CODEX_CLIENT_NAME = `${APP_NAME}_cli`;
 export const PLAN_NOTE =
     "<system-reminder>\nPlan mode is active: the user wants a plan before anything changes. Research with read-only commands, don't modify files, and reply with your plan. Changes will be refused until the user approves it.\n</system-reminder>";
 
-// Codex tells its model the sandbox "only permits reading files", and it can take that as
-// the end of it. An approved change or command runs outside the sandbox (seen with 0.162).
-const MANUAL_NOTE =
-    "<system-reminder>\nThe sandbox is read-only, but you can still change files and run other commands: each one goes to the user for approval first and runs once they approve. Make the changes the task needs; don't stop because the sandbox is read-only.\n</system-reminder>";
-
 // Said once for the thread, whatever the mode: the mode (and with it the sandbox) can change while the thread lives.
 export const LISTENER_NOTE =
-    "In every permission mode but bypass, the sandbox has no network access, and that blocks local listeners too, including loopback servers that tests start. If a command needs one, ask to run that command outside the sandbox through the approval flow.";
+    "When your sandbox has no network access, that blocks local listeners too, including loopback servers that tests start. If a command needs one, ask to run that command outside the sandbox through the approval flow.";
 // The same for a read-only agent, whose sandbox in auto mode has the network and nothing outside it.
 export const READ_ONLY_LISTENER_NOTE =
     "Nothing you run can change files. In auto mode the sandbox has network access, and nothing runs outside it, so don't ask to. In the other modes it has no network access, which blocks local listeners too; if a read-only command needs one, ask to run it outside the sandbox through the approval flow.";
 
-/** What a turn starts with for the mode: plan mode's rules, or (manual mode, an agent that may change things) that changes are asked about. */
-export function modeNote(mode: PermissionMode, readOnly: boolean): string | undefined {
-    if (mode === "plan") return PLAN_NOTE;
-    if (mode === "default" && !readOnly) return MANUAL_NOTE;
-    return undefined;
+/** What a turn starts with for the mode: plan mode's rules. */
+export function modeNote(mode: PermissionMode): string | undefined {
+    return mode === "plan" ? PLAN_NOTE : undefined;
 }
 
 /** What Codex's own app sends once the user approves a plan. */
@@ -1197,7 +1193,7 @@ export class CodexTurn {
                     const policy = codexPolicy(mode, t.additionalDirectories, Boolean(t.readOnly), this.hooked("PreToolUse") && !this.nativeHooks);
                     const effort = t.effort && (!t.model.effortLevels || t.model.effortLevels.includes(t.effort)) ? t.effort : undefined;
                     const planning = this.planning(t, mode, model, effort, activate);
-                    const note = planning.own ? undefined : modeNote(mode, Boolean(t.readOnly));
+                    const note = planning.own ? undefined : modeNote(mode);
                     const asked = skills ? codexInput(text, request, skills, t.skills, after) : { text: pastedPrompt(text, request, t.skills ?? [], after), items: [] };
                     const input = [...this.input(note ? `${note}\n\n${asked.text}` : asked.text, images), ...asked.items];
                     this.turnMode = mode;

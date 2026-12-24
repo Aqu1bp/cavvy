@@ -1127,6 +1127,25 @@ describe("forks, rewinds and compactions across a wake", () => {
         expect(a.task("exec-turn-1-1")?.status).toBe("stopped");
     });
 
+    test("a compaction that forks the thread first keeps it to the mode of the last turn, not the one it was opened in", async () => {
+        process.env.FAKE_CODEX_SCENARIOS = "bg,cmd";
+        process.env.FAKE_BG_MS = "10000";
+        const session = Session.create(cwd, {});
+        const a = await makeAgent({ session, mode: "default" });
+        expect(await a.run("start it")).toBe("done");
+        expect(calls("thread/start")[0]).toMatchObject({ approvalPolicy: "untrusted", sandbox: "danger-full-access" });
+        a.switchMode("plan");
+        await a.run("plan it");
+        const fork = forkSession(session, { cut: session.messages.length });
+        try {
+            await a.agent.compact({ auto: false, signal: new AbortController().signal });
+            expect(calls("thread/fork")[0]).toMatchObject({ approvalPolicy: "untrusted", sandbox: "read-only" });
+        } finally {
+            fork.release();
+            session.release();
+        }
+    });
+
     test("a temporary fork failure leaves the original app-server and its background command available", async () => {
         process.env.FAKE_CODEX_SCENARIOS = "bg,cmd";
         process.env.FAKE_BG_MS = "10000";

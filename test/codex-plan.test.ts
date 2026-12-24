@@ -133,7 +133,7 @@ for (const live of [true, false]) {
             expect(first).toMatchObject({ mode: "plan", settings: { model: "gpt-test", reasoning_effort: "high", developer_instructions: null }, sandbox: "readOnly" });
             expect(first!.text).toContain("add a greeting");
             expect(first!.text).not.toContain("Plan mode is active");
-            expect(second).toMatchObject({ text: "Implement the plan.", mode: "default", settings: { model: "gpt-test", reasoning_effort: "high" }, sandbox: "workspaceWrite" });
+            expect(second).toMatchObject({ text: "Implement the plan.", mode: "default", settings: { model: "gpt-test", reasoning_effort: "high" }, sandbox: "dangerFullAccess" });
             // The row says it's being written, then shows the plan, and ends with the answer.
             const row = a.events.filter((e) => (e.type === "tool_call_start" && e.name === "ExitPlanMode") || ((e.type === "tool_start" || e.type === "tool_end") && e.call.name === "ExitPlanMode"));
             expect(row.map((e) => e.type)).toEqual(["tool_call_start", "tool_start", "tool_end"]);
