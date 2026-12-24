@@ -3670,7 +3670,7 @@ export class Runtime {
             case "retry": {
                 const cut = this.agentText.get(id);
                 if (cut && (e.type === "starts_over" || !e.keep)) this.op({ op: "agent.block.patch", id, blockId: cut, patch: { text: this.agentSaid(a).slice(0, this.agentFrom.get(id) ?? 0) } });
-                this.agentPatch(id, { activity: e.type === "retry" ? `Retrying: ${redact(retryWords(e.reason))}` : undefined });
+                this.agentPatch(id, { activity: e.type === "retry" ? `Retrying: ${redact(retryWords(e.reason))} (attempt ${e.attempt})` : undefined });
                 break;
             }
             case "usage":

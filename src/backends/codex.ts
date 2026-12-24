@@ -1645,6 +1645,7 @@ export class CodexTurn {
         if (thread && this.threadId && thread !== this.threadId && !ANY_THREAD.has(method)) return this.onSubThread(method, p, thread);
         switch (method) {
             case "turn/started":
+                this.retries = 1;
                 this.sink.emit({ type: "request_start" });
                 // One Codex started itself, for the goal (it may start as the last ends, before that end is taken in).
                 if (typeof p.turn?.id === "string" && p.turn.id !== this.turnId) {

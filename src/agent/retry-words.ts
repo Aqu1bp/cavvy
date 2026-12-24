@@ -10,13 +10,13 @@ const CONNECTION = new RegExp(
         "\\bunexpected (EOF|end of file)\\b",
         "\\b(error sending request|error decoding response body|fetch failed|failed to fetch|unable to connect|cannot connect|no such host|broken pipe|TLS handshake|i/o timeout)\\b",
         "\\bnetwork (is|was) (unreachable|down|changed)\\b",
-        "\\b(stream|websocket) closed\\b",
+        "\\b(stream|websocket) closed\\b|\\bstream ended before\\b",
     ].join("|"),
     "i",
 );
 
 /** The server did answer: its status says more. */
-const ANSWERED = /^\d{3}\b|\bstatus (code )?\d{3}\b|\(\d{3}\)/i;
+const ANSWERED = /^\d{3}\b|\b(status|error) (code )?[1-5]\d\d\b|\([1-5]\d\d\)/i;
 
 export const isConnectionProblem = (reason: string): boolean => !ANSWERED.test(reason) && CONNECTION.test(reason);
 

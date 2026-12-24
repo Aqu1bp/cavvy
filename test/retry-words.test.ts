@@ -18,12 +18,15 @@ describe("why it's retrying, in words", () => {
         "getaddrinfo ENOTFOUND api.example.com",
         "connect ETIMEDOUT 10.0.0.1:443",
         "socket hang up",
+        "Connection error to Gateway: fetch failed",
+        "OpenAI: stream ended before the response completed",
     ])("a lost connection: %s", (reason) => expect(retryWords(reason)).toBe(LOST));
 
     test.each([
         "503 overloaded",
         "529 Overloaded",
         "502 Bad Gateway: upstream connection refused",
+        "Gateway API error 502 Bad Gateway: upstream connection refused",
         "unexpected status 504: connection timed out",
         "Google Gemini: Resource has been exhausted (429)",
         "Rate limit reached for gpt-6 in organization. Please try again in 2s.",
