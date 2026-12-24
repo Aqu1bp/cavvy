@@ -26,3 +26,9 @@ export function roomFor(viewHeight: number, glideMax: number, written = Infinity
 
 /** Room that's always left under a reply as it writes, and the least worth opening. */
 export const ROOM_KEPT = 56;
+
+/**
+ * What's left of the room once what's above it changed by itself (`left`: with what went from the column's end). None
+ * where it would leave little of the conversation in view: a long reply taken back to be written again.
+ */
+export const roomLeft = (left: number, viewHeight: number) => (left > (viewHeight * 2) / 3 ? 0 : Math.max(0, left));
