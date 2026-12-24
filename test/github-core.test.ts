@@ -54,6 +54,8 @@ describe("reaching GitHub", () => {
         expect(at("gh: Not Found (HTTP 404)")[0]).toBe("not_found");
         expect(at("gh: Bad credentials (HTTP 401)")).toEqual(["sign_in", "GitHub isn't signed in."]);
         expect(at("error connecting to api.github.com")).toEqual(["offline", "Can't reach GitHub."]);
+        expect(at('Post "https://api.github.com/graphql": unexpected EOF')).toEqual(["offline", "Can't reach GitHub."]);
+        expect(at('Get "https://api.github.com/repos/o/r": net/http: TLS handshake timeout')).toEqual(["offline", "Can't reach GitHub."]);
         expect(at("gh: API rate limit exceeded (HTTP 403)")[0]).toBe("rate");
         expect(at("gh: HTTP 409", JSON.stringify({ message: "Head branch was modified. Review and try the merge again." }))[0]).toBe("stale");
         expect(at("gh: HTTP 403", JSON.stringify({ message: "Must have admin rights to Repository." }))).toEqual(["forbidden", "Must have admin rights to Repository."]);
