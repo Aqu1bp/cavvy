@@ -254,6 +254,20 @@ describe("slash commands the server doesn't know", () => {
         c.close();
     });
 
+    test("the new-session screen neither offers nor takes a command that needs an open session", async () => {
+        const c = await client();
+        const cwd = project();
+        const before = await c.sessionIds();
+        const names = async (home?: boolean) => (await c.call<{ name: string }[]>("commands.list", { cwd, home })).map((x) => x.name);
+        const [home, all] = [await names(true), await names()];
+        const left = all.filter((n) => !home.includes(n));
+        expect(left.sort()).toEqual(["compact", "export", "fork", "mcp", "rename", "rewind", "schedules", "tasks"]);
+        expect(home).toEqual(expect.arrayContaining(["init", "review", "goal", "loop", "model", "settings", "cost", "hello"]));
+        for (const command of left) await expect(c.call("commands.list", { cwd, command })).rejects.toMatchObject({ code: "unknown_command", message: `/${command} needs an open session` });
+        expect(await c.sessionIds()).toEqual(before);
+        c.close();
+    });
+
     test("custom commands still run, and are listed before a session opens the project", async () => {
         const c = await client();
         const cwd = project();
