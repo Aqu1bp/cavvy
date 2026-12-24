@@ -17,6 +17,7 @@ import { EFFORT_LEVELS, type Effort } from "../config/settings";
 import type { PermissionMode } from "../permissions/modes";
 import { redact } from "../util/redact";
 import { allProviders } from "../providers/registry";
+import { askedHeading, askedText } from "./asked";
 import { STEERING } from "./history-digest";
 import { findSessionAnywhere, listAllSessions, Session, sessionHolder } from "./session";
 import type { WakeInput } from "./wakes";
@@ -44,8 +45,11 @@ export interface PeerSummary {
  */
 export type Delivery = "started" | "joined" | "held" | "waiting" | "limited";
 
-/** What a turn did, in order: something said, a tool used (`times`, once without it), or a message from another session that joined it. */
-export type PeerStep = { text: string } | { tool: string; times?: number } | { from: { id: string; title: string }; message: string };
+/**
+ * What a turn did, in order: something said, a tool used (`times`, once without it), a message from another session that
+ * joined it, or what an agent CLI asked the user and what they said (asked.ts), under its heading.
+ */
+export type PeerStep = { text: string } | { tool: string; times?: number } | { from: { id: string; title: string }; message: string } | { asked: string; said: string };
 
 /** The turn a session is in, as its host shows it: a CLI's is put in the history only once it ends, or a message joins it. */
 export interface LiveTurn {
@@ -384,8 +388,11 @@ export function notedTools(text: string): { tool: string; times?: number }[] | u
 /** What a turn's messages say it did. */
 function stepsOf(msgs: Message[]): PeerStep[] {
     return msgs.flatMap((m): PeerStep[] => {
-        // A message from another session that joined the turn, where it joined.
-        if (m.role === "user") return (m.meta?.peers ?? []).map((p) => ({ from: p.from, message: p.text }));
+        if (m.role === "user") {
+            const said = askedText(m);
+            // A message from another session that joined the turn, where it joined; what a CLI asked the user, and their answer.
+            return [...(m.meta?.peers ?? []).map((p) => ({ from: p.from, message: p.text })), ...(said === undefined ? [] : [{ asked: askedHeading(m), said }])];
+        }
         return m.content.flatMap((p, i): PeerStep[] => {
             if (p.type === "tool_call") return [{ tool: p.name }];
             if (p.type !== "text") return [];
@@ -424,6 +431,9 @@ function turnText({ head, steps, end }: PeerTurn): string {
         else if ("from" in s) {
             flushSaid();
             out.push(`## Message from session ${s.from.id} (“${oneLine(s.from.title, 80)}”)\n${quoted(s.message)}`);
+        } else if ("asked" in s) {
+            flushSaid();
+            out.push(`## ${s.asked}\n${quoted(s.said)}`);
         } else if (s.text.trim()) {
             flushTools();
             said.push(quoted(s.text.trim()));
@@ -446,12 +456,14 @@ function turnsOf({ summary, messages, live }: PeerRead): PeerTurn[] {
     const joined = live && messages[live.at];
     if (joined?.role === "user" && joined.meta?.kind === "tool_results") groups.at(-1)?.msgs.push(joined);
     const turns: PeerTurn[] = groups.map((g) => ({ head: g.head, steps: stepsOf(g.msgs) }));
-    if (live?.prompt) turns.push({ head: live.prompt, steps: [...live.steps] });
+    // What a CLI asked so far is in the history already, ahead of its reply: there it's read, now as once it's done.
+    const asked = live ? messages.slice(live.at).filter((m) => askedText(m) !== undefined) : [];
+    if (live?.prompt) turns.push({ head: live.prompt, steps: [...stepsOf(asked), ...live.steps] });
     else if (live) turns.at(-1)?.steps.push(...live.steps);
     const last = turns.at(-1);
     if (last && live) last.end = summary.status === "waiting" ? "[This turn isn't over: it's waiting for the user.]" : "[This turn isn't over: it's still working.]";
     // Open in another process, which may be in the middle of it: what a CLI does is saved when its turn ends.
-    else if (last && last.steps.every((s) => "from" in s) && summary.status === "elsewhere") last.end = "[No reply is saved yet. If it's working on one, that shows here once it's done.]";
+    else if (last && last.steps.every((s) => "from" in s || "asked" in s) && summary.status === "elsewhere") last.end = "[No reply is saved yet. If it's working on one, that shows here once it's done.]";
     return turns;
 }
 

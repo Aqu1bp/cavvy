@@ -189,7 +189,7 @@ export async function switchKit(iso: { home: string; cleanup: () => void }) {
         }
     }
 
-    return { app, account, withApp, bin };
+    return { app, account, withApp, bin, mock };
 }
 
 type Kit = Awaited<ReturnType<typeof switchKit>>;

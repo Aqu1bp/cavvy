@@ -3264,7 +3264,8 @@ export interface Methods {
     /** A file inside the session's folders, for the file viewer: refused ("outside") past them, links followed included. */
     "fs.read": { params: { sessionId?: string; cwd?: string; path: string }; result: FileContent };
     /** Uses the cwd's default provider unless given; an optional command name is checked before creating a session. */
-    "commands.list": { params: { cwd: string; provider?: string; command?: string }; result: CommandInfo[] };
+    /** `home`: for the new-session screen, without those that need an open session. `command`: refused when a first message can't be it. */
+    "commands.list": { params: { cwd: string; provider?: string; command?: string; home?: boolean }; result: CommandInfo[] };
     /** Plugins and marketplaces, with each plugin's state for `cwd`'s folder (without one: the user's own settings only). */
     "plugins.list": { params: { cwd?: string }; result: PluginsInfo };
     /** Change plugins or marketplaces. Fetching (git, npm) happens before it answers; every open folder reloads after. */

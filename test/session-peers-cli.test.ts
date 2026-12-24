@@ -90,7 +90,7 @@ for (const [what, plan, shown] of [
         );
     }, 40_000);
 
-test("Codex: a plan it has written is read before its card is up", async () => {
+test("Codex: a plan it has written is read before its card is up, and once with the user's answer after", async () => {
     await kit.withApp(
         "codex",
         true,
@@ -101,11 +101,22 @@ test("Codex: a plan it has written is read before its card is up", async () => {
             await h.rt.send("plan it");
             await until(() => h.turns().at(-1)?.blocks.some((b: any) => b.name === "ExitPlanMode" && b.status === "running"));
             expect(h.rt.status).not.toBe("waiting");
-            expect((await readSession(a.toolState.peers, { id: h.rt.id })).text).toContain("1. Write hello.txt\n\n[used ExitPlanMode]");
+            const read = async () => (await readSession(a.toolState.peers, { id: h.rt.id })).text;
+            expect(await read()).toContain("1. Write hello.txt\n\n[used ExitPlanMode]");
+            await until(() => h.rt.status === "waiting");
+            const plans = (text: string) => text.split("1. Write hello.txt").length - 1;
+            expect(plans(await read())).toBe(1);
+            // Approved, and carried out in the same turn: read once, with the answer.
+            h.rt.respond(h.rt.snapshot().state.interactions[0]!.id, { kind: "plan", approved: true });
+            await until(() => h.turns().at(-1)!.blocks.some((b: any) => b.t === "text" && b.text.includes("Built it.")));
+            const after = await read();
+            expect(after).toContain("1. Write hello.txt\n\nThe user approved this plan.");
+            expect(plans(after)).toBe(1);
+            expect(after).toEndWith("Built it.\n\n[This turn isn't over: it's still working.]");
             h.rt.interrupt();
             await until(() => h.rt.idle && !h.rt.busy);
         },
-        { env: { FAKE_CODEX_SCENARIO: "plan", FAKE_PLAN_AFTER_MS: "10000" } },
+        { env: { FAKE_CODEX_SCENARIO: "plan", FAKE_PLAN_AFTER_MS: "2000" } },
     );
 }, 40_000);
 

@@ -13,6 +13,7 @@ const { listSessions, readSession, sendToSession, startSession, sessionServerToo
 const { Engine } = await import("../src/server/engine");
 const { listAllSessions } = await import("../src/agent/session");
 const { backendActionsNote } = await import("../src/agent/agent");
+const { askedQuestions } = await import("../src/agent/asked");
 const { STEERING } = await import("../src/agent/history-digest");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { startMockLlm } = await import("../scripts/mock-llm");
@@ -208,6 +209,12 @@ describe("what the agent reads", () => {
         expect(readText({ summary: summary("s1", "/p", { status: "elsewhere" }), messages: messages.slice(0, 3) }, {}).text).toContain("No reply is saved yet.");
         expect(readText({ summary: summary("s1", "/p", { status: "elsewhere" }), messages: [asked("ship it"), messages[4]!] }, {}).text).toContain("wait for CI\n\n[No reply is saved yet.");
         expect(readText({ summary: summary("s1", "/p"), messages: messages.slice(0, 3) }, {}).text).toEndWith("## User\nship it");
+        // What the CLI asked meanwhile is in the history ahead of its reply: read from there, and no reply of its own.
+        const question = askedQuestions({ provider: "claude-code", name: "Claude Code" }, [{ question: "Which one?", options: [{ label: "A" }, { label: "B" }], answers: ["B"] }]);
+        const answered = "## User\nship it\n\n## Question\nClaude Code asked the user: Which one?\nOptions: A; B\nThe user answered: B\n\n";
+        const during = [...messages.slice(0, 3), question];
+        expect(readText({ summary: summary("s1", "/p", { status: "working" }), messages: during, live: { ...live, steps: live.steps.slice(0, 2) } }, {}).text).toEndWith(`${answered}## Assistant\nBuilding.\n\n[used Bash]\n\n[This turn isn't over: it's still working.]`);
+        expect(readText({ summary: summary("s1", "/p", { status: "elsewhere" }), messages: during }, {}).text).toContain(`${answered}[No reply is saved yet.`);
     });
 
     test("a message arrives marked as another session's agent, not the user", () => {
