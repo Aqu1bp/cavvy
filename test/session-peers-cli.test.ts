@@ -90,6 +90,25 @@ for (const [what, plan, shown] of [
         );
     }, 40_000);
 
+test("Codex: a plan it has written is read before its card is up", async () => {
+    await kit.withApp(
+        "codex",
+        true,
+        async (h) => {
+            const a = await h.engine.createSession(h.cwd, { mode: "bypassPermissions" });
+            await a.ready;
+            h.rt.setMode("plan");
+            await h.rt.send("plan it");
+            await until(() => h.turns().at(-1)?.blocks.some((b: any) => b.name === "ExitPlanMode" && b.status === "running"));
+            expect(h.rt.status).not.toBe("waiting");
+            expect((await readSession(a.toolState.peers, { id: h.rt.id })).text).toContain("1. Write hello.txt\n\n[used ExitPlanMode]");
+            h.rt.interrupt();
+            await until(() => h.rt.idle && !h.rt.busy);
+        },
+        { env: { FAKE_CODEX_SCENARIO: "plan", FAKE_PLAN_AFTER_MS: "10000" } },
+    );
+}, 40_000);
+
 test("Codex: a message steered while it works, even refused, reaches it once and is shown once", async () => {
     await kit.withApp(
         "codex",

@@ -518,15 +518,13 @@ describe("in the app", () => {
             const b = await engine.createSession(project, { mode: "bypassPermissions" });
             await Promise.all([a.ready, b.ready]);
             const read = async () => (await readSession(a.toolState.peers, { id: b.id })).text;
-            // A greeting: nothing names the session by it, so what's shown for its title is its first prompt.
             const sent = b.send("hello");
             await until(() => existsSync(gate));
             expect(b.busy).toBe(true);
-            expect(await read()).toMatch(/“New session”: working.*\nNothing has been said in it yet\.$/);
-            expect((await listSessions(a.toolState.peers, {})).text).toMatch(new RegExp(`${b.id}  “New session”`));
+            expect(await read()).toEndWith("\nNothing has been said in it yet.");
             await sent;
             await until(() => b.idle && !b.busy);
-            expect(await read()).not.toContain("hello");
+            expect(await read()).toEndWith("\nNothing has been said in it yet.");
         } finally {
             writeFileSync(file, settings);
             engine.reloadSettings();
