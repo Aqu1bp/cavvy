@@ -35,7 +35,7 @@ let modal = false;
 let frames: (() => void)[] = [];
 const resolve = (v: any): any => typeof v === "function" ? resolve(v()) : v;
 const renderer = {
-    ...solid, effect: solid.createRenderEffect, memo: solid.createMemo,
+    ...solid, effect: solid.createRenderEffect, memo: solid.createMemo, use: (fn: (el: any) => void, el: any) => fn(el),
     createElement(tag: string) {
         const node: any = { tag, props: {}, style: {}, children: [], selectionStart: 0, selectionEnd: 0, scrollHeight: 30, top: 0, topReads: 0, get scrollTop() { node.topReads++; return node.top; }, set scrollTop(v: number) { node.top = v; },
             focus() { focused = node; }, matches() { return tag === "textarea"; }, setSelectionRange(start: number, end: number) { this.selectionStart = start; this.selectionEnd = end; },
@@ -48,7 +48,9 @@ const renderer = {
     setProp: (n: any, k: string, v: any) => { n.props[k] = v; return v; },
     insert: (_n: any, v: any) => solid.createRenderEffect(() => { const value = resolve(v); if (typeof value === "string") renderedText.push(value); return value; }),
 };
-const source = readFileSync(new URL("../../gui/src/components/Composer.tsx", import.meta.url), "utf8").replace(/^import .*;\n/gm, "");
+const sourceOf = (name: string) => readFileSync(new URL(`../../gui/src/components/${name}.tsx`, import.meta.url), "utf8").replace(/^import .*;\n/gm, "");
+/** With its menu, which the app loads when one first opens. */
+const source = sourceOf("ComposerMenu").replace("export default function", "function").replace(/^export type/gm, "type") + sourceOf("Composer").replace(/^const ComposerMenu = lazy.*\n/m, "");
 const compiled = transformSync(source, { filename: "Composer.tsx", parserOpts: { plugins: ["typescript", "jsx"] }, presets: [[solidPreset, { generate: "universal", moduleName: "test-renderer" }]], configFile: false, babelrc: false })!.code!;
 const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled).replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;").replace("export function Composer", "function Composer");
 const [session, setSession] = solid.createSignal<string | undefined>("a");
@@ -67,7 +69,7 @@ let holdCommands = false;
 let holdSend: Promise<void> | undefined;
 const commentStore = createReviewCommentStore(() => undefined);
 const noop = () => undefined;
-const components = Object.fromEntries(["ArrowUp", "CornerDownRight", "QueueTab", "GoalTab", "FileText", "Folder", "ListEnd", "Paperclip", "Pencil", "Plus", "Slash", "Sparkles", "SquareTerminal", "X", "ModelPicker", "EffortPicker", "ModePicker", "ComposerMeter", "AttachmentChips", "Popover", "Ring", "ReviewCommentChips", "Maximize2", "Minimize2", "Square", "KeyRound", "Database", "ProviderIcon", "ScheduleTab", "StashTray"].map((key) => [key, noop]));
+const components = Object.fromEntries(["ArrowUp", "CornerDownRight", "QueueTab", "GoalTab", "FileText", "Folder", "Lightbulb", "ListEnd", "Paperclip", "Pencil", "Plus", "Slash", "Sparkles", "SquareTerminal", "X", "ModelPicker", "EffortPicker", "ModePicker", "ComposerMeter", "AttachmentChips", "Popover", "Ring", "ReviewCommentChips", "Maximize2", "Minimize2", "Square", "KeyRound", "Database", "ProviderIcon", "ScheduleTab", "StashTray"].map((key) => [key, noop]));
 /** The box as the request card over it sees it (lib/card-answer.ts): the card stands in for the dock. */
 const ComposerBoxContext = solid.createContext<any>();
 let cardBox: any;
@@ -95,7 +97,7 @@ const [homeCwd, setHomeCwd] = solid.createSignal("/workspace");
 const appState = { conn: "open", get homeCwd() { return homeCwd(); }, settings: {} as { followUpBehavior?: string }, models: [] };
 /** The composer opening or closing its large size told the conversation to glide with it. */
 let dockGlides = 0;
-const deps = { ...solid, ...components, ComposerBoxContext, InteractionTab, StepsTray, stepsTrayShown: () => false, expandedDown, expandedHeight, grow, GROW_MS, motionMs: () => 0, glideDock: () => void dockGlides++, shellLayout: () => ({ column: { h: 800 } }), renderer, createComposerDraft, composerStorage, composingKey, revealMenuOption, matchSkills, skillToken, textPieces, argsHint, firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft, canStop, now: () => Date.now(), turnDuration: (ms: number) => `${Math.round(ms / 1000)}s`, keymap, matchKey, withShortcut, shortcut, shortcutHint, eventStrokes,
+const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxContext, InteractionTab, StepsTray, stepsTrayShown: () => false, expandedDown, expandedHeight, grow, GROW_MS, motionMs: () => 0, glideDock: () => void dockGlides++, shellLayout: () => ({ column: { h: 800 } }), renderer, createComposerDraft, composerStorage, composingKey, revealMenuOption, matchSkills, skillToken, textPieces, argsHint, firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft, canStop, now: () => Date.now(), turnDuration: (ms: number) => `${Math.round(ms / 1000)}s`, keymap, matchKey, withShortcut, shortcut, shortcutHint, eventStrokes,
     comparePicks, setComparePicks, startRun: runSheet.startRun,
     splitComments, takesComments, withComments, plural, setReview: noop,
     aroundOf, reviewComments: commentStore, newCommentId: () => crypto.randomUUID(),

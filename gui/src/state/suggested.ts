@@ -55,6 +55,8 @@ export const sawSuggested = () => setPrefs("suggestedSeen", Date.now());
 
 /** The session's title: its row's, or as the list has it. */
 export const sessionTitle = (r: SuggestionRow) => app.sessions.find((s) => s.id === r.session)?.title ?? app.archived.find((s) => s.id === r.session)?.title ?? r.from ?? "";
+/** It has a question or an approval open. */
+export const asks = (session: string) => app.sessions.find((s) => s.id === session)?.status === "waiting";
 export const projectName = (path: string) => path.replace(/\/+$/, "").split("/").pop() || path;
 /** The same project on another machine is another one: its folders are there. */
 export const projectKey = (r: Pick<SuggestionRow, "machine" | "project">) => `${r.machine ?? ""}\n${r.project}`;

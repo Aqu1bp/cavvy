@@ -456,7 +456,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                     const [found, tasks, resources] = await Promise.all([
                         // Of the folder on the session's machine (another machine's, opened here: rpcFor).
                         tok.words ? [] : rpcFor(onId()).call("fs.mentions", { cwd: folder, query: tok.query }),
-                        tok.query ? import("../lib/tags").then((m) => m.findTasks(place, tok.query)) : [],
+                        tok.query ? import("../lib/tags").then((m) => m.findTasks(place, tok.query)).catch(() => []) : [],
                         hasResources && tok.query && !tok.words ? rpc.call("session.mcpResources", { id: sid!, query: tok.query }).catch(() => [] as McpResourceInfo[]) : Promise.resolve([] as McpResourceInfo[]),
                     ]);
                     if (version !== mentionVersion) return;

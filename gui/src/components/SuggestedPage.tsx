@@ -11,7 +11,7 @@ import { isDesktop, os } from "../lib/platform";
 import { since } from "../lib/format";
 import { now } from "../lib/clock";
 import { boxName, openStarted } from "../state/suggestions";
-import { apart, askAbout, cardOf, dismiss, failed, FOLDED, follow, isNew, keyOf, loadSuggested, plainTitle, projectKey, projectName, sawSuggested, sectioned, sessionTitle, silent, sorting, startedFrom, together, togetherCalls, waiting, waitingSignature, type Age, type Section } from "../state/suggested";
+import { apart, askAbout, asks, cardOf, dismiss, failed, FOLDED, follow, isNew, keyOf, loadSuggested, plainTitle, projectKey, projectName, sawSuggested, sectioned, sessionTitle, silent, sorting, startedFrom, together, togetherCalls, waiting, waitingSignature, type Age, type Section } from "../state/suggested";
 import { Pending } from "./blocks/SuggestCard";
 import { SortDialog } from "./SuggestedSort";
 import { Bar } from "./github/Bar";
@@ -190,7 +190,10 @@ export default function SuggestedPage() {
     // It stays on it as a sort moves the rest around it.
     createEffect(() => opened() === undefined && sorting().length && setOpened(current()));
     /** Being sorted now, of what's shown. */
-    const atWork = () => sorting().find((s) => !at() || projectKey(s) === at()!.key);
+    const atWork = createMemo(() => {
+        const here = sorting().filter((s) => !at() || projectKey(s) === at()!.key);
+        return here.find((s) => asks(s.session)) ?? here[0];
+    });
     /** What Sort goes over: those not sorted yet, else all of them again; not a search's few. */
     const sortable = createMemo(() => {
         const all = (waiting() ?? []).filter((r) => !at() || projectKey(r) === at()!.key);
@@ -311,7 +314,7 @@ export default function SuggestedPage() {
                         }} />
                     </label>
                     <Show when={atWork()} fallback={<button class="btn btn-sm" onClick={() => setToSort(sortable())}>Sort</button>}>
-                        {(s) => <button class="btn btn-sm" title="Open session" onClick={() => (setSettingsTab(undefined), void activate(s().session))}><Spinner size={13} />Sorting…</button>}
+                        {(s) => <button class="btn btn-sm" title="Open session" onClick={() => (setSettingsTab(undefined), void activate(s().session))}><Show when={asks(s().session)} fallback={<><Spinner size={13} />Sorting…</>}>Needs you</Show></button>}
                     </Show>
                 </Show>
             </Bar>
