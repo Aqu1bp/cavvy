@@ -127,8 +127,7 @@ for (const live of [true, false]) {
             expect(calls("turn/interrupt").map((p) => p.threadId).sort()).toEqual(["thr-helper", "thr-new"]);
             const note = texts("turn/start")[1]!;
             expect(note).toContain('switched the permission mode to "default"');
-            expect(note).toContain('The sub-agent "helper" was stopped');
-            expect(note).toContain("Message it to go on");
+            expect(note).toContain('your sub-agent "helper" was stopped. If the work is still needed, message it');
             expect(logged("helper").map((h) => h.approvalPolicy)).toEqual(["never", "untrusted"]);
             expect(logged("helperRan")).toEqual([{ turn: "turn-helper-2", asked: true, ran: true }]);
             expect(a.asked).toHaveLength(1);
@@ -185,7 +184,7 @@ describe("one from an earlier turn", () => {
         expect(await a.run("have the same helper do more")).toBe("done");
         expect(logged("helperRan")).toHaveLength(1);
         expect(calls("turn/interrupt").map((p) => p.threadId)).toEqual(["thr-helper"]);
-        expect(texts("turn/steer").join("\n")).toContain("start a new sub-agent for what's left of the work");
+        expect(texts("turn/steer").join("\n")).toContain("If it's stopped again, start a new sub-agent instead");
     });
 });
 
@@ -213,6 +212,25 @@ test("the main turn fails as it restarts for the mode: its sub-agent isn't gone 
     expect(await done).toBe("error");
     await Bun.sleep(400);
     expect(a.wakes).toEqual([]);
+});
+
+test("let go under a stricter mode, then set going in a looser one: a stricter mode stops it before it's named", async () => {
+    const a = await makeAgent("bypassPermissions");
+    expect(await a.run("have a helper do it")).toBe("done");
+    // Loaded no more, and not messaged in this turn.
+    process.env.FAKE_CODEX_SCENARIOS = "helper,cmd,helper,helper";
+    a.setMode("default");
+    expect(await a.run("something else")).toBe("done");
+    expect(calls("thread/archive")).toHaveLength(1);
+    a.setMode("bypassPermissions");
+    process.env.FAKE_HELPER_EARLY = "1";
+    const done = a.run("have the same helper do more");
+    await working(2);
+    a.setMode("default");
+    delete process.env.FAKE_HELPER_EARLY;
+    fakeEnv.write();
+    expect(await done).toBe("done");
+    expect(logged("helperRan").map((r) => r.asked)).toEqual([false, true]);
 });
 
 describe("a Codex that keeps its threads loaded", () => {
@@ -256,7 +274,7 @@ describe("a Codex that keeps its threads loaded", () => {
         await Bun.sleep(30);
         a.setMode("default");
         expect(await done).toBe("done");
-        expect(texts("turn/start").at(-1)).toContain("start a new sub-agent for what's left of the work");
+        expect(texts("turn/start").at(-1)).toContain("If it's stopped again, start a new sub-agent instead");
         expect(logged("helperRan")).toEqual([]);
     });
 });
@@ -265,8 +283,7 @@ describe("one working in the background, its turn over", () => {
     test("a stricter mode stops it, and a turn of its own tells Codex to go on with it, which asks", async () => {
         process.env.FAKE_HELPER = "works";
         process.env.FAKE_AGENT_PARENT = "done";
-        // That setting is about commands: it doesn't leave a stopped sub-agent waiting for the next prompt.
-        const a = await makeAgent("bypassPermissions", true, { wakeOnBackgroundCommand: false });
+        const a = await makeAgent("bypassPermissions");
         expect(await a.run("have a helper do it, don't wait")).toBe("done");
         delete process.env.FAKE_HELPER;
         delete process.env.FAKE_AGENT_PARENT;
@@ -275,9 +292,24 @@ describe("one working in the background, its turn over", () => {
         await until(() => a.wakes.length > 0, "a wake");
         expect(a.wakes[0]!.label).toBe("Codex goes on with its sub-agent under the new mode");
         expect(await a.adopt(a.wakes.shift()!)).toBe("done");
-        expect(texts("turn/start")[1]).toContain('The sub-agent "helper" was stopped');
+        expect(texts("turn/start")[1]).toContain('your sub-agent "helper" was stopped');
         expect(logged("helperRan")).toEqual([{ turn: "turn-helper-2", asked: true, ran: true }]);
         expect(a.asked).toHaveLength(1);
+    });
+
+    test("where background work doesn't wake Codex, it hears of it with the next prompt", async () => {
+        process.env.FAKE_HELPER = "works";
+        process.env.FAKE_AGENT_PARENT = "done";
+        const a = await makeAgent("bypassPermissions", true, { wakeOnBackgroundCommand: false });
+        expect(await a.run("have a helper do it, don't wait")).toBe("done");
+        delete process.env.FAKE_HELPER;
+        delete process.env.FAKE_AGENT_PARENT;
+        a.setMode("default");
+        await until(() => calls("thread/loaded/list").length > 0, "the helper to be let go");
+        await Bun.sleep(300);
+        expect(a.wakes).toEqual([]);
+        expect(await a.run("go on")).toBe("done");
+        expect(texts("turn/start")[1]).toContain('your sub-agent "helper" was stopped');
     });
 
     test("back to the mode it ran under at once: it goes on, and isn't written off", async () => {
@@ -290,7 +322,7 @@ describe("one working in the background, its turn over", () => {
         a.setMode("default");
         a.setMode("bypassPermissions");
         await until(() => a.wakes.length > 0, "a wake");
-        expect(texts("turn/start")[1]).toContain("Message it to go on");
+        expect(texts("turn/start")[1]).toContain("message it to go on");
     });
 
     test("one the user stops, whose stop Codex didn't take, is stopped for the mode all the same, and left at that", async () => {
@@ -328,7 +360,7 @@ describe("one working in the background, its turn over", () => {
         await Bun.sleep(100);
         a.setMode("plan");
         await next;
-        expect(texts("turn/start").join("\n")).not.toContain("The sub-agent");
+        expect(texts("turn/start").join("\n")).not.toContain("your sub-agent");
         expect(a.wakes).toEqual([]);
     });
 

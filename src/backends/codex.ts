@@ -592,14 +592,10 @@ export function modeSwitched(m: PermissionMode): string {
     return `<system-reminder>\nThe user switched the permission mode to ${m === "plan" ? "plan mode" : `"${m}"`} while you were working, so your turn was stopped and resumes under it. Continue from where you were, within the new mode.\n</system-reminder>`;
 }
 
-/** What Codex is told of its sub-agents stopped for the mode: `again`, they go on under it once messaged; otherwise others must. */
-export function subsStoppedNote(labels: readonly string[], again: boolean): string {
+/** What Codex is told of its sub-agents stopped for the mode. What to do about them is its call: it knows what they were for. */
+export function subsStoppedNote(labels: readonly string[]): string {
     const one = labels.length === 1;
-    const which = `The sub-agent${one ? "" : "s"} ${labels.map((l) => `"${l}"`).join(", ")} ${one ? "was" : "were"} stopped, as ${one ? "it" : "they"} ran under the permission mode from before.`;
-    const next = again
-        ? `Message ${one ? "it" : "each of them"} to go on from where ${one ? "it was: it still has" : "they were: they still have"} what ${one ? "it" : "they"} did so far, and ${one ? "goes" : "go"} on under the new mode.`
-        : `${one ? "It" : "They"} can't go on under the new mode: don't message ${one ? "it" : "them"} again, and start a new sub-agent for what's left of the work.`;
-    return `<system-reminder>\n${which} ${next}\n</system-reminder>`;
+    return `The user switched to a stricter permission mode, so your sub-agent${one ? "" : "s"} ${labels.map((l) => `"${l}"`).join(", ")} ${one ? "was" : "were"} stopped. If the work is still needed, message ${one ? "it" : "them"} to go on from there: what was done so far is kept, and the new mode applies. If ${one ? "it's" : "one is"} stopped again, start a new sub-agent instead.`;
 }
 
 /** Drained messages as one text: one with only an image (no words) adds none. */
@@ -679,10 +675,6 @@ export interface SubAgent {
     turnId?: string;
     /** That turn, once it's being stopped for the mode (stopStaleSubs). */
     stopping?: string;
-    /** Stopped for the mode with its work not done: Codex is told to go on with it. Not once the user stopped it, or it finished after all. */
-    resume?: boolean;
-    /** That turn, once the user stopped it. */
-    userStopped?: string;
     answer: Answer;
 }
 
@@ -738,11 +730,12 @@ export class CodexTurn {
     protected subs = new Map<string, SubAgent>();
     /**
      * The mode each sub-agent's thread runs under. Codex keeps it as it was when the thread was loaded, in later turns
-     * too, whatever the main thread's turns ask for since, and takes no change to it from here (0.177).
+     * too, whatever the main thread's turns ask for since, and takes no change to it from here (0.177). Undefined: it
+     * isn't loaded (reloadSubs), and takes the mode of the turn that messages it.
      */
-    protected subModes = new Map<string, PermissionMode>();
-    /** Sub-agents stopped for the mode while they worked, by thread: Codex is told to go on with them (subsNote). */
-    protected subsStopped = new Map<string, SubAgent>();
+    protected subModes = new Map<string, PermissionMode | undefined>();
+    /** The labels of sub-agents stopped for the mode while they worked, by thread, until Codex is told (subsNote). */
+    protected subsStopped = new Map<string, string>();
     /** Turns of sub-agents of earlier turns that Codex hasn't named in this one yet, by thread. */
     private unnamedTurns = new Map<string, string>();
     private reloadingSubs: Promise<void> = Promise.resolve();
@@ -921,18 +914,16 @@ export class CodexTurn {
     /** A sub-agent's thread was started or set going from the main thread: it took that one's policy, unless it was loaded already. */
     private noteSubMode(thread: string) {
         const mode = this.starting ? this.leastStrict(this.threadMode, this.startingMode) : this.threadMode;
-        if (mode !== undefined && !this.subModes.has(thread)) this.subModes.set(thread, mode);
+        if (mode !== undefined && this.subModes.get(thread) === undefined) this.subModes.set(thread, mode);
     }
 
-    /** Stop the sub-agents working under a looser policy than the mode's: they go on under the mode (subsNote). */
+    /** Stop the sub-agents working under a looser policy than the mode's, and tell Codex (subsNote). */
     protected stopStaleSubs() {
         let stopped = false;
         for (const [thread, sub] of this.subs) {
             if (!sub.turnId || sub.stopping === sub.turnId || !this.subStale(thread)) continue;
             sub.stopping = sub.turnId;
-            // One the user is stopping already isn't gone on with, but it's stopped for sure.
-            sub.resume = sub.userStopped !== sub.turnId;
-            if (sub.resume) this.subsStopped.set(thread, sub);
+            this.subsStopped.set(thread, sub.label);
             this.interruptForMode(sub.turnId, thread);
             stopped = true;
         }
@@ -943,35 +934,19 @@ export class CodexTurn {
 
     /** Tell Codex of them outside a turn's restart: in the steering chain, so a turn ending meanwhile waits for it. */
     protected sayStoppedSubs() {
-        const said = this.subsNote().then((note) => note && this.steer(note));
+        const said = this.subsNote().then((note) => note && this.steer(`<system-reminder>\n${note}\n</system-reminder>`));
         this.steering = this.steering.then(() => said).then(() => {});
     }
 
-    /** The user stops a sub-agent's turn: it isn't gone on with, whatever stopped it first. */
-    protected subStopped(thread: string, sub: SubAgent) {
-        sub.userStopped = sub.turnId;
-        sub.resume = false;
-        this.subsStopped.delete(thread);
-    }
-
-    /**
-     * What Codex should do about the sub-agents stopped for the mode, once they can go on under it; undefined with none.
-     * They're taken only then, unless `off` says there's no telling it any more: until it's sent, the user can stop
-     * them, and one can finish after all.
-     */
-    protected async subsNote(off?: () => boolean): Promise<string | undefined> {
+    /** What Codex should hear of the sub-agents stopped for the mode, once they can go on under it; undefined with none. */
+    protected async subsNote(): Promise<string | undefined> {
         // Those stopped while these are loaded again are the next note's.
-        const waiting = [...this.subsStopped];
+        const waiting = [...this.subsStopped.keys()];
         if (!waiting.length) return undefined;
         await this.reloadSubs();
-        if (off?.()) return undefined;
-        const taken = waiting.filter(([thread, sub]) => this.subsStopped.get(thread) === sub && this.subsStopped.delete(thread) && sub.resume);
-        for (const [thread, sub] of taken) if (!sub.turnId) this.forgetSub(thread);
-        // A sub-agent's own has its label, and is that one's to set going: said for it only where that one had finished.
-        const said = taken.filter(([, sub]) => !sub.nested || !taken.some(([, o]) => !o.nested && o.call === sub.call));
-        const kept = new Set(said.filter(([thread]) => this.subStale(thread)).map(([, sub]) => sub.label));
-        const again = new Set(said.map(([, sub]) => sub.label).filter((label) => !kept.has(label)));
-        return [...(again.size ? [subsStoppedNote([...again], true)] : []), ...(kept.size ? [subsStoppedNote([...kept], false)] : [])].join("\n\n") || undefined;
+        const labels = new Set(waiting.flatMap((thread) => this.subsStopped.get(thread) ?? []));
+        for (const thread of waiting) this.subsStopped.delete(thread);
+        return labels.size ? subsStoppedNote([...labels]) : undefined;
     }
 
     /** Messaged again, it shows as one set going again, under a call of its own. */
@@ -987,7 +962,7 @@ export class CodexTurn {
      */
     protected reloadSubs(): Promise<void> {
         const stale = () => [...this.subModes.keys()].filter((thread) => this.subStale(thread));
-        if (!stale().length) return Promise.resolve();
+        if (!stale().length && !this.subsStopped.size) return Promise.resolve();
         const ask = (method: string, params: unknown): Promise<any> => withTimeout(this.rpc.request(method, params), 5000, "Codex didn't answer in time");
         return (this.reloadingSubs = this.reloadingSubs.then(async () => {
             // Each ends, or Codex is stopped for it (interruptForMode).
@@ -1006,7 +981,7 @@ export class CodexTurn {
                     if (typeof r.nextCursor !== "string" || !r.nextCursor || r.nextCursor === cursor) break;
                     cursor = r.nextCursor;
                 }
-                for (const thread of idle) if (!loaded.has(thread) && !this.subs.get(thread)?.turnId) this.subModes.delete(thread);
+                for (const thread of idle) if (!loaded.has(thread) && !this.subs.get(thread)?.turnId) this.subModes.set(thread, undefined);
             } catch {
                 // Not known: they're stopped if they're messaged.
             }
@@ -1314,7 +1289,8 @@ export class CodexTurn {
                         // Stopped for the mode, not by the user: the goal goes on once the restarted turn has started.
                         if (this.goalOnRestart) activate = true;
                         this.goalOnRestart = false;
-                        text = [modeSwitched(restart), await this.subsNote()].filter(Boolean).join("\n\n");
+                        const stopped = await this.subsNote();
+                        text = stopped ? `${modeSwitched(restart)}\n\n<system-reminder>\n${stopped}\n</system-reminder>` : modeSwitched(restart);
                         // A steer the interrupt beat goes in with it, not after the restarted turn.
                         await this.steering;
                         queued = this.unsteered.length ? this.unsteered.splice(0) : undefined;
@@ -1703,8 +1679,6 @@ export class CodexTurn {
     /** Stop the running turn: the main thread's, or one sub-agent's. */
     protected interrupt(sub?: { thread: string; turnId?: string }) {
         const [threadId, turnId] = sub ? [sub.thread, sub.turnId] : [this.threadId, this.turnId];
-        const known = sub && this.subs.get(sub.thread);
-        if (known) this.subStopped(sub.thread, known);
         if (threadId && turnId) void this.sendInterrupt(threadId, turnId);
     }
 
@@ -1989,6 +1963,7 @@ export class CodexTurn {
             // One of an earlier turn's, set going again under a policy from before the mode got stricter: stopped now, not once it's named.
             if (method === "turn/completed") this.unnamedTurns.delete(thread);
             if (method === "turn/started" && typeof p.turn?.id === "string" && this.subModes.has(thread)) {
+                this.noteSubMode(thread);
                 this.unnamedTurns.set(thread, p.turn.id);
                 if (this.subStale(thread)) void this.sendInterrupt(thread, p.turn.id);
             }
@@ -2020,9 +1995,10 @@ export class CodexTurn {
             case "turn/completed": {
                 if (p.turn?.id && sub.turnId && p.turn.id !== sub.turnId) break;
                 const status = p.turn?.status;
-                // It finished before the stop for the mode reached it: there's nothing to go on with.
-                if (status !== "interrupted") sub.resume = false;
+                // It finished before the stop for the mode reached it.
+                if (status !== "interrupted") this.subsStopped.delete(thread);
                 this.endSubTurn(sub, status === "completed" ? "done" : status === "interrupted" ? "aborted" : "error", typeof p.turn?.id === "string" ? p.turn.id : undefined);
+                if (sub.stopping) this.forgetSub(thread);
                 break;
             }
             case "error":
@@ -2733,10 +2709,7 @@ export class CodexTurn {
         if (a.allow && a.updatedInput) a = { allow: false, message: CANT_REWRITE, stop: false };
         if (a.allow) return "accept";
         if (typeof itemId === "string" && itemId) this.refusals.set(itemId, a.message);
-        if (a.stop) {
-            if (from?.sub) this.subStopped(from.thread, from.sub);
-            return "cancel";
-        }
+        if (a.stop) return "cancel";
         if (a.fromUser) this.steer(a.message, true, from, true);
         else this.steer(`<system-reminder>\n${APP_TITLE} refused that: ${a.message}\n</system-reminder>`, false, from);
         return "decline";
