@@ -80,7 +80,8 @@ import { skillTool } from "../tools/skill-tool";
 import { pluginsFor } from "../plugins/loader";
 import { loadsPluginsNatively, onlyPluginHooks, sessionHookSettings, withoutPluginHooks } from "../plugins/native";
 import { displayPath } from "../util/files";
-import { redact } from "../util/redact";
+import { HIDDEN_CHANGE, hidesChange } from "../util/hidden-change";
+import { redact, redactValues } from "../util/redact";
 import { retryWords } from "../agent/retry-words";
 import { SESSION_VAR } from "../util/session-processes";
 import { SecretStore, secretValueError } from "../agent/secrets";
@@ -1588,7 +1589,7 @@ export class App {
             }
             case "tool_start":
                 this.receiving.delete(e.call.id);
-                this.active.set(e.call.id, { call: e.call, title: e.title, tool: e.tool, startedAt: Date.now(), progress: "" });
+                this.active.set(e.call.id, { call: e.call, title: redact(e.title), tool: e.tool, startedAt: Date.now(), progress: "" });
                 break;
             case "tool_progress": {
                 const a = this.active.get(e.id);
@@ -1598,7 +1599,7 @@ export class App {
             case "tool_approved": {
                 const a = this.active.get(e.id);
                 if (a) {
-                    a.autoReason = e.reason;
+                    a.autoReason = e.reason && redact(e.reason);
                     a.sandboxed = e.sandboxed;
                 }
                 break;
@@ -1606,7 +1607,7 @@ export class App {
             case "tool_end": {
                 const a = this.active.get(e.call.id);
                 // Retitled at its end (a backend's web search, whose query comes then).
-                if (a && e.title) a.title = e.title;
+                if (a && e.title) a.title = redact(e.title);
                 this.printSkippedPlan(e.call);
                 this.printToolResult(e.call, e.result, e.durationMs);
                 this.active.delete(e.call.id);
@@ -1713,14 +1714,14 @@ export class App {
         if (!a && (e.type === "request_start" || e.type === "tool_start")) {
             // A background task's time counts from its start, not from when its call returned.
             const startedAt = this.agent?.delegatedTasks.find((t) => t.callId === parentId)?.startedAt ?? Date.now();
-            a = { call: { type: "tool_call", id: parentId, name: "Task", input: { description: label } }, title: `Task(${label})`, startedAt, progress: "" };
+            a = { call: { type: "tool_call", id: parentId, name: "Task", input: { description: label } }, title: redact(`Task(${label})`), startedAt, progress: "" };
             this.detached.set(parentId, a);
         }
         if (!a) return;
         a.sub ??= { label, tools: [], count: 0, tokens: 0, startedAt: a.startedAt };
         if (e.type === "tool_start") {
             a.sub.count++;
-            a.sub.tools.push(e.title);
+            a.sub.tools.push(redact(e.title));
             if (a.sub.tools.length > 3) a.sub.tools.shift();
         } else if (e.type === "usage") a.sub.tokens += e.usage.outputTokens + e.usage.inputTokens + (e.usage.cacheReadTokens ?? 0);
         else if (e.type === "activity") a.progress = e.text ?? "";
@@ -1743,8 +1744,9 @@ export class App {
         const verbose = this.verbose;
         const todos = this.toolState.todos.map((t) => ({ ...t }));
         const denied = /^The user declined/.test(result.content);
+        const content = redact(result.content);
         const state = denied ? "denied" : result.isError ? "error" : "ok";
-        const d = result.display;
+        const d = result.display && shownDisplay(result.display);
         const max = verbose ? 200 : 4;
         // Laid out again for the new width after a resize, from what was known when it finished.
         this.screen.print((cols) => {
@@ -1752,16 +1754,16 @@ export class App {
             if (sandboxed && autoReason === "sandboxed") out.push(theme.subtle("  ⎿  ran in the sandbox"));
             else if (autoReason && autoReason !== "hook") out.push(theme.subtle(`  ⎿  auto-approved${sandboxed ? " (sandboxed)" : ""}: ${truncate(autoReason, cols - 34)}`));
             if (call.name === "Task" && d?.summary === "Started in the background") {
-                const id = /background task (task-\d+)/.exec(result.content)?.[1];
+                const id = /background task (task-\d+)/.exec(content)?.[1];
                 out.push(theme.muted(`  ⎿  Running in the background${id ? ` as ${id}` : ""} · /tasks shows it`));
             } else if ((call.name === "Task" || call.name === DELEGATE_TOOL) && sub) {
                 out.push(theme.muted(`  ⎿  ${result.isError ? "Failed" : "Done"} (${sub.count} tool use${sub.count === 1 ? "" : "s"} · ${formatTokens(sub.tokens)} tokens · ${formatDuration(durationMs)})`));
-                if (verbose) out.push(...resultLines(result.content, cols, 40));
+                if (verbose) out.push(...resultLines(content, cols, 40));
             } else if (denied) {
-                const fb = result.content.match(/said:\n([\s\S]*)$/)?.[1];
+                const fb = content.match(/said:\n([\s\S]*)$/)?.[1];
                 out.push(theme.warning(`  ⎿  ${fb ? `Declined: ${truncate(fb.split("\n")[0]!, cols - 18)}` : "Declined by user"}`));
             } else if (result.isError) {
-                out.push(...resultLines(redact(result.content), cols, verbose ? 40 : 3, theme.error));
+                out.push(...resultLines(content, cols, verbose ? 40 : 3, theme.error));
             } else if (call.name === "TodoWrite") {
                 out.push(...renderTodos(todos, cols));
             } else if (d?.diff) {
@@ -1772,15 +1774,15 @@ export class App {
                 if (d.diagnostics) out.push(...renderDiagnostics(d.diagnostics, cols, verbose ? 40 : 3));
             } else if (d?.body !== undefined || call.name === "Bash" || call.name === "BashOutput") {
                 // With a display, its body is what to show (none: the summary says it all).
-                const body = d ? (d.body ?? "") : result.content;
+                const body = d ? (d.body ?? "") : content;
                 if (d?.summary) out.push(theme.muted(`  ⎿  ${d.summary}`));
                 if (body.trim()) out.push(...resultLines(body, cols, max, (s) => s));
                 else if (!d?.summary) out.push(theme.muted("  ⎿  (no output)"));
             } else if (d?.summary) {
                 out.push(theme.muted(`  ⎿  ${d.summary}`));
-                if (verbose) out.push(...resultLines(result.content, cols, 40).map((l) => l.replace("  ⎿  ", "     ")));
+                if (verbose) out.push(...resultLines(content, cols, 40).map((l) => l.replace("  ⎿  ", "     ")));
             } else {
-                out.push(...resultLines(result.content, cols, max));
+                out.push(...resultLines(content, cols, max));
             }
             return out;
         });
@@ -1833,7 +1835,11 @@ export class App {
     }
 
     private async permissionDialog(req: PermissionRequest): Promise<PermissionResponse> {
-        const { tool, input, decision } = req;
+        const { tool, decision } = req;
+        // What's shown never holds a secret; what the answer is about (the file, the rules) stays as asked.
+        const input = redactValues(req.input ?? {}) as Record<string, any>;
+        const preview = req.preview && shownDisplay(req.preview);
+        const [askedTitle, reason, classifierReason, summary] = [req.title, decision.reason, req.classifierReason, req.summary].map((t) => t && redact(t));
         const cols = termCols();
         const header: string[] = [];
         let title = "Tool use";
@@ -1841,18 +1847,18 @@ export class App {
         const projectName = localFolderOf(this.cwd).split("/").pop() || this.cwd;
         type Choice = "yes" | "session" | "always" | "session-edits" | "no";
         const items: SelectItem<Choice>[] = [{ label: "Yes", value: "yes" }];
-        if (decision.grant) items.push({ label: `Yes, and allow ${bold(decision.grant.label)} for the session`, value: "session" });
+        if (decision.grant) items.push({ label: `Yes, and allow ${bold(redact(decision.grant.label))} for the session`, value: "session" });
         const suggestions = decision.suggestions ?? [];
         // Where a generated summary can't be checked against the command, more of the command shows.
         let hiddenNote = "";
 
-        if (req.agentLabel) header.push(theme.muted(`Requested by sub-agent: ${req.agentLabel}`), "");
+        if (req.agentLabel) header.push(theme.muted(`Requested by sub-agent: ${redact(req.agentLabel)}`), "");
         if (isShellTool(tool.name)) {
             title = tool.name === "Monitor" ? "Monitor command" : req.secrets?.length ? "Bash command with secrets" : "Bash command";
             const cmd = String(input.command ?? "");
             const { highlightCode } = await import("./highlight");
             const lines = highlightCode(cmd, "sh");
-            const shown = req.summary ? 40 : 12;
+            const shown = summary ? 40 : 12;
             header.push(...lines.slice(0, shown).map((l) => "  " + l));
             if (lines.length > shown) {
                 header.push(theme.subtle(`  … +${lines.length - shown} lines`));
@@ -1864,67 +1870,71 @@ export class App {
             if (decision.sandbox && hosts.length) header.push(theme.muted(`  Sandboxed, with network access to ${hosts.join(", ")}`));
             if (!decision.dangerous && suggestions.length) {
                 const label = suggestions.map((s) => s.replace(/^Bash\((.*?)(:\*)?\)$/, "$1")).join(", ");
-                items.push({ label: `Yes, and don't ask again for ${bold(label)} commands in ${bold(projectName)}`, value: "always" });
+                items.push({ label: `Yes, and don't ask again for ${bold(redact(label))} commands in ${bold(projectName)}`, value: "always" });
             }
         } else if (tool.category === "edit") {
             const path = toolPath(tool.name, input) ?? "";
-            const exists = (await import("fs")).existsSync(path.startsWith("/") ? path : join(this.toolState.cwd, path));
+            const asked = toolPath(tool.name, req.input) ?? "";
+            const exists = (await import("fs")).existsSync(asked.startsWith("/") ? asked : join(this.toolState.cwd, asked));
             title = tool.name === "Write" ? (exists ? "Overwrite file" : "Create file") : tool.name === "NotebookEdit" ? "Edit notebook" : "Edit file";
             header.push(bold(displayPath(path.startsWith("/") ? path : join(this.toolState.cwd, path), this.cwd)));
-            if (req.preview?.summary) header.push(theme.muted(req.preview.summary));
-            const diff = req.preview?.diff;
+            if (preview?.summary) header.push(theme.muted(preview.summary));
+            const diff = preview?.diff;
             if (diff) {
                 const room = Math.max(6, termRows() - 16);
                 const body = diff.before ? renderDiff(diff.path, diff.before, diff.after, cols - 8, { maxLines: room }) : renderFilePreview(diff.path, diff.after, cols - 8, room);
-                header.push("", ...body);
+                const hidden = hidesChange(req.preview!.diff!.before, req.preview!.diff!.after);
+                // Not "(no changes)" where all that changes is hidden.
+                if (!hidden || diff.before !== diff.after) header.push("", ...body);
+                if (hidden) header.push("", theme.warning(HIDDEN_CHANGE));
             }
             if (decision.offerAcceptEdits) items.push({ label: `Yes, allow all edits during this session ${theme.muted("(shift+tab)")}`, value: "session-edits" });
-            else if (suggestions.length) items.push({ label: `Yes, and allow edits in ${bold(suggestions[0]!.replace(/^Edit\(\/?(.*?)\/\*\*\)$/, "$1"))} this session`, value: "always" });
+            else if (suggestions.length) items.push({ label: `Yes, and allow edits in ${bold(redact(suggestions[0]!).replace(/^Edit\(\/?(.*?)\/\*\*\)$/, "$1"))} this session`, value: "always" });
         } else if (tool.category === "read") {
             title = "Read outside the workspace";
             header.push(bold(toolPath(tool.name, input) ?? ""));
-            if (suggestions.length) items.push({ label: `Yes, and allow reading from ${bold(suggestions[0]!.replace(/^Read\(\/?(.*?)\/\*\*\)$/, "$1"))} this session`, value: "always" });
+            if (suggestions.length) items.push({ label: `Yes, and allow reading from ${bold(redact(suggestions[0]!).replace(/^Read\(\/?(.*?)\/\*\*\)$/, "$1"))} this session`, value: "always" });
         } else if (tool.name === "WebFetch") {
             title = "Fetch web page";
             header.push(bold(String(input.url ?? "")));
             if (input.prompt) header.push(theme.muted(String(input.prompt).slice(0, 200)));
-            if (suggestions.length) items.push({ label: `Yes, and don't ask again for ${bold(suggestions[0]!.replace(/^WebFetch\(domain:(.*)\)$/, "$1"))}`, value: "always" });
+            if (suggestions.length) items.push({ label: `Yes, and don't ask again for ${bold(redact(suggestions[0]!).replace(/^WebFetch\(domain:(.*)\)$/, "$1"))}`, value: "always" });
         } else if (SIMULATOR_TOOL_HEADINGS[tool.name]) {
             title = SIMULATOR_TOOL_HEADINGS[tool.name]!;
-            header.push(bold(req.preview?.summary ?? req.title));
+            header.push(bold(preview?.summary ?? askedTitle!));
         } else if (COMPUTER_TOOL_HEADINGS[tool.name]) {
             title = COMPUTER_TOOL_HEADINGS[tool.name]!;
-            header.push(bold(req.preview?.summary ?? req.title));
-            if (req.preview?.body) header.push("", ...req.preview.body.split("\n").slice(0, 12).map((l) => "  " + l));
+            header.push(bold(preview?.summary ?? askedTitle!));
+            if (preview?.body) header.push("", ...preview.body.split("\n").slice(0, 12).map((l) => "  " + l));
             if (suggestions.length && decision.grant) items.push({ label: `Yes, and don't ask again for ${bold(decision.grant.label)} in ${bold(projectName)}`, value: "always" });
         } else if (BROWSER_TOOL_HEADINGS[tool.name]) {
             title = BROWSER_TOOL_HEADINGS[tool.name]!;
-            header.push(bold(tool.name === "BrowserNavigate" ? String(input.url ?? "") : req.title));
-            if (req.preview?.summary && tool.name !== "BrowserNavigate") header.push(theme.muted(req.preview.summary));
-            if (req.preview?.body) header.push("", ...req.preview.body.split("\n").slice(0, 12).map((l) => "  " + l));
-            if (suggestions.length) items.push({ label: tool.name === "BrowserNavigate" ? `Yes, and don't ask again for ${bold(suggestions[0]!.replace(/^WebFetch\(domain:(.*)\)$/, "$1"))}` : `Yes, and don't ask again for ${bold(tool.name)} in ${bold(projectName)}`, value: "always" });
+            header.push(bold(tool.name === "BrowserNavigate" ? String(input.url ?? "") : askedTitle!));
+            if (preview?.summary && tool.name !== "BrowserNavigate") header.push(theme.muted(preview.summary));
+            if (preview?.body) header.push("", ...preview.body.split("\n").slice(0, 12).map((l) => "  " + l));
+            if (suggestions.length) items.push({ label: tool.name === "BrowserNavigate" ? `Yes, and don't ask again for ${bold(redact(suggestions[0]!).replace(/^WebFetch\(domain:(.*)\)$/, "$1"))}` : `Yes, and don't ask again for ${bold(tool.name)} in ${bold(projectName)}`, value: "always" });
         } else if (GIT_TOOL_HEADINGS[tool.name] ?? GITHUB_TOOL_HEADINGS[tool.name]) {
             title = (GIT_TOOL_HEADINGS[tool.name] ?? GITHUB_TOOL_HEADINGS[tool.name])!;
-            if (req.preview?.summary) header.push(theme.muted(req.preview.summary));
-            const body = (req.preview?.body ?? "").split("\n");
-            if (req.preview?.body) header.push("", ...body.slice(0, 16).map((l) => "  " + l));
+            if (preview?.summary) header.push(theme.muted(preview.summary));
+            const body = (preview?.body ?? "").split("\n");
+            if (preview?.body) header.push("", ...body.slice(0, 16).map((l) => "  " + l));
             if (body.length > 16) header.push(theme.subtle(`  … +${body.length - 16} lines`));
             if (suggestions.length) items.push({ label: `Yes, and don't ask again for ${bold(tool.name)} in ${bold(projectName)}`, value: "always" });
         } else if (tool.category === "mcp") {
             title = "MCP tool";
-            header.push(bold(req.title));
+            header.push(bold(askedTitle!));
             const args = JSON.stringify(input, null, 2).split("\n");
             header.push(...args.slice(0, 12).map((l) => theme.muted("  " + l)));
             if (args.length > 12) header.push(theme.subtle(`  … +${args.length - 12} lines`));
-            if (suggestions.length) items.push({ label: `Yes, and don't ask again for ${bold(tool.name)} in ${bold(projectName)}`, value: "always" });
+            if (suggestions.length) items.push({ label: `Yes, and don't ask again for ${bold(redact(tool.name))} in ${bold(projectName)}`, value: "always" });
         } else {
-            header.push(bold(req.title));
+            header.push(bold(askedTitle!));
         }
-        if (decision.dangerous) header.unshift(theme.error(`⚠ ${decision.reason ?? "This action is potentially destructive."}`), "");
-        else if (decision.reason && !isShellTool(tool.name)) header.push("", theme.muted(decision.reason));
-        if (req.classifierReason) header.push("", theme.autoMode(`Auto mode asked you because: ${req.classifierReason}`));
+        if (decision.dangerous) header.unshift(theme.error(`⚠ ${reason ?? "This action is potentially destructive."}`), "");
+        else if (reason && !isShellTool(tool.name)) header.push("", theme.muted(reason));
+        if (classifierReason) header.push("", theme.autoMode(`Auto mode asked you because: ${classifierReason}`));
         // What it does in a line, above the command, marked as the model's.
-        if (req.summary) header.unshift(theme.muted("AI summary: ") + bold(req.summary) + (hiddenNote ? theme.warning(hiddenNote) : ""), "");
+        if (summary) header.unshift(theme.muted("AI summary: ") + bold(summary) + (hiddenNote ? theme.warning(hiddenNote) : ""), "");
         header.push("", "Do you want to proceed?");
         items.push({ label: `No, and tell ${APP_TITLE} what to do differently ${theme.muted("(esc)")}`, value: "no" });
         // Its sub-agent was stopped while this was put together.
@@ -1972,7 +1982,7 @@ export class App {
         if (signal.aborted) return undefined;
         const d = new InputDialog({
             title: `The agent asks for a secret: ${name}`,
-            header: [purpose, theme.muted(`Only this session's shell commands see the value, as $${name}; the agent gets its name.`)],
+            header: [redact(purpose), theme.muted(`Only this session's shell commands see the value, as $${name}; the agent gets its name.`)],
             secret: true,
             exact: true,
             placeholder: "Type or paste the value (input is hidden)",
@@ -2009,9 +2019,9 @@ export class App {
     /** Before something that spends money or can't be taken back: asked whatever the mode. Esc, or the turn stopping, is a no. */
     private async confirm(req: ConfirmRequest, signal: AbortSignal): Promise<"yes" | "other" | "no"> {
         if (signal.aborted) return "no";
-        const header = [...(req.facts ?? []).map(([k, v]) => `${theme.muted(k.padEnd(8))} ${v}`), ...(req.commands ?? []).map((c) => theme.muted(`$ ${c}`))];
+        const header = [...(req.facts ?? []).map(([k, v]) => `${theme.muted(k.padEnd(8))} ${redact(v)}`), ...(req.commands ?? []).map((c) => theme.muted(`$ ${redact(c)}`))];
         const items: SelectItem<"yes" | "other" | "no">[] = [{ label: req.yes, value: "yes" }, ...(req.other ? [{ label: req.other, value: "other" as const }] : []), { label: req.no, value: "no" }];
-        const d = new SelectDialog<"yes" | "other" | "no">({ title: `${req.title}?`, header, items, numbers: true, initial: req.danger ? items.length - 1 : 0, color: req.danger ? theme.error : theme.info });
+        const d = new SelectDialog<"yes" | "other" | "no">({ title: `${redact(req.title)}?`, header, items, numbers: true, initial: req.danger ? items.length - 1 : 0, color: req.danger ? theme.error : theme.info });
         void this.notifier.notify("question");
         const withdraw = () => d.cancel();
         signal.addEventListener("abort", withdraw, { once: true });
@@ -2099,7 +2109,7 @@ export class App {
     private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean): Promise<string[] | undefined> {
         const OTHER = "\u0000other";
         // A title is one line: the rest (an MCP server's form puts its message and the field on separate lines) goes under it.
-        const [title = "", ...more] = question.split("\n");
+        const [title = "", ...more] = redact(question).split("\n");
         const header = more.length ? more.map((l) => theme.muted(l)) : undefined;
         void this.notifier.notify("question");
         if (!options.length) {
@@ -2107,7 +2117,7 @@ export class App {
             const text = await this.showDialog(new InputDialog({ title, header, placeholder: "Your answer", color: theme.info }));
             return text === undefined ? undefined : [text];
         }
-        const items: SelectItem<string>[] = options.map((o) => ({ label: o.label, value: o.label, description: o.description }));
+        const items: SelectItem<string>[] = options.map((o) => ({ label: redact(o.label), value: o.label, description: o.description && redact(o.description) }));
         items.push({ label: theme.muted("Type something else…"), value: OTHER });
         const d = new SelectDialog<string>({ title, header, items, multi, numbers: true, color: theme.info });
         const r = await this.showDialog(d);
@@ -2137,7 +2147,8 @@ export class App {
 
     private async approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; unanswered?: boolean }> {
         this.planAsked = true;
-        this.screen.print((cols) => ["", `${theme.planMode(BULLET)} ${bold("Plan ready for review")}`, ...renderMarkdown(plan, cols - 4).map((l) => "  " + l)]);
+        const text = redact(plan);
+        this.screen.print((cols) => ["", `${theme.planMode(BULLET)} ${bold("Plan ready for review")}`, ...renderMarkdown(text, cols - 4).map((l) => "  " + l)]);
         type C = "accept" | "manual" | "auto" | "no";
         const d = new SelectDialog<C>({
             title: "Ready to code?",
@@ -3386,7 +3397,7 @@ export class App {
             block(tl.map((l, i) => (i === 0 ? theme.muted("✻ ") : "  ") + italic(theme.muted(l))));
         }
         for (const [, r] of this.receiving) {
-            block([`${theme.muted(BULLET)} ${bold(r.name)} ${theme.muted(r.chars ? `writing… ${formatTokens(r.chars)} chars` : "preparing…")}`]);
+            block([`${theme.muted(BULLET)} ${bold(redact(r.name))} ${theme.muted(r.chars ? `writing… ${formatTokens(r.chars)} chars` : "preparing…")}`]);
         }
         const progressLines = rows >= 36 ? 8 : 4;
         for (const a of [...this.active.values(), ...this.detached.values()]) {
@@ -3570,6 +3581,16 @@ function shortModel(m: ModelInfo): string {
     return m.name ?? m.id.replace(/^claude-/, "").replace(/^(anthropic|openai|google|meta-llama|mistralai|x-ai|deepseek|qwen)\//, "");
 }
 
+/** A call's display without the secrets in it: a diff's file text, a preview. */
+function shownDisplay(d: ToolDisplay): ToolDisplay {
+    return {
+        ...d,
+        ...(d.summary !== undefined ? { summary: redact(d.summary) } : {}),
+        ...(d.body !== undefined ? { body: redact(d.body) } : {}),
+        ...(d.diff ? { diff: { path: d.diff.path, before: redact(d.diff.before), after: redact(d.diff.after) } } : {}),
+    };
+}
+
 function displayTitle(title: string, tool?: Tool<any>): string {
     if (!tool) return title;
     // "Edit(src/x.ts)" reads better as "Update(src/x.ts)"
@@ -3578,11 +3599,12 @@ function displayTitle(title: string, tool?: Tool<any>): string {
 }
 
 export function renderTodos(todos: TodoItem[], cols: number): string[] {
-    return todos.map((t, i) => {
+    return todos.map((todo, i) => {
+        const t = { status: todo.status, text: redact((todo.status === "in_progress" ? todo.activeForm : undefined) ?? todo.content) };
         const prefix = i === 0 ? "  ⎿  " : "     ";
-        if (t.status === "completed") return theme.muted(prefix) + theme.success("☒ ") + strike(theme.muted(truncate(t.content, cols - 10)));
-        if (t.status === "in_progress") return theme.muted(prefix) + theme.accent("◼ ") + bold(truncate(t.activeForm ?? t.content, cols - 10));
-        return theme.muted(prefix) + "☐ " + truncate(t.content, cols - 10);
+        if (t.status === "completed") return theme.muted(prefix) + theme.success("☒ ") + strike(theme.muted(truncate(t.text, cols - 10)));
+        if (t.status === "in_progress") return theme.muted(prefix) + theme.accent("◼ ") + bold(truncate(t.text, cols - 10));
+        return theme.muted(prefix) + "☐ " + truncate(t.text, cols - 10);
     });
 }
 
