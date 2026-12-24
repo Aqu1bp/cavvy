@@ -43,6 +43,7 @@ import { formatWakes, wakeDisplay, type Wake } from "./wakes";
 import { ComputerSession } from "../computer/session";
 import { isComputerTool, isReadOnly, isShellTool } from "../tools/types";
 import { coerceInput, validateInput, EXPLORE_TOOLS, toSchema } from "../tools/index";
+import { answeredQuestion } from "../tools/meta-tools";
 import { isReadOnlyCommand, notReadOnly } from "../permissions/bash-safety";
 import { mcpToolMatches, workingBashRules } from "../permissions/rules";
 import { toolNameFor } from "../mcp/manager";
@@ -52,7 +53,7 @@ import { liveDebug } from "../backends/live/debug";
 import { hookApplies, isAsync, matcherFn, runHandler, runHooks, runInBackground, type HookEvent, type HookOutcome, type HookServices } from "./hooks";
 import { FileWatchHooks, type FileEvent } from "./file-watch-hooks";
 import { instructionsLoadedHooks, sessionStartHooks } from "./session-hooks";
-import { askedCall, askedPlan, askedQuestions, type AnsweredQuestion } from "./asked";
+import { askedCall, askedPlan, askedQuestions, type AskedQuestion } from "./asked";
 import { compactRequestMessage, estimateTokens, summaryMessage, transcriptCompactRequest, compactTranscriptText, handoffTranscript } from "./compact";
 import { withContext } from "./side-chat";
 import { cacheTtl, idleCompactPlan, type CacheWindow, type IdleCompactPlan } from "./idle-compact";
@@ -124,7 +125,7 @@ import {
 import { isTrusted, trustedByUser } from "../config/trust";
 import { deniedWithin } from "../permissions/rules";
 import { canonical, expandPath, isInside } from "../util/files";
-import type { NoticeData, OthersIn, PlanLimits, StoppedTask } from "../server/protocol";
+import type { AnsweredQuestion, NoticeData, OthersIn, PlanLimits, StoppedTask } from "../server/protocol";
 import type { NativeGoal } from "./goal";
 import { cavvyCompactAt, outputReserve } from "../backends/compact-at";
 import { endLeftRunning, leftNotice } from "../util/session-processes";
@@ -2594,16 +2595,17 @@ export class Agent {
                 if (!a.allow && a.stop && !req.agentLabel && !req.signal?.aborted && !own.aborted) declined = true;
                 return a;
             },
-            askQuestions: async (qs) => {
+            askQuestions: async (qs, shown) => {
                 const ask = this.o.host.ui.askQuestion;
                 if (!ask) return undefined;
                 const out: string[][] = [];
+                const answered: AnsweredQuestion[] = [];
                 const ui = this.o.host.ui;
                 /** The agent's own questions, with what was answered: an MCP server's form is between the user and that server. */
-                const told: AnsweredQuestion[] = [];
+                const told: AskedQuestion[] = [];
                 try {
                     for (const q of qs) {
-                        const kept: AnsweredQuestion = { question: q.question, options: q.options };
+                        const kept: AskedQuestion = { question: q.question, options: q.options };
                         if (q.attach) told.push(kept);
                         // The CLI's answer is text: what's attached goes in it, framed in or where it's saved.
                         if (q.attach && ui.askQuestionAttaching) {
@@ -2612,13 +2614,16 @@ export class Agent {
                             kept.answers = r.answers.map(redact);
                             kept.files = r.attached.filter((p) => p.type === "file");
                             out.push([...kept.answers, ...attachedAsText(r.attached)]);
+                            answered.push(answeredQuestion(q.question, r.answers, r.attached));
                             continue;
                         }
                         const a = await ask(q.question, q.options, Boolean(q.multiSelect));
                         if (!a) return undefined;
                         kept.answers = a.map(redact);
                         out.push(a.map(redact));
+                        answered.push(answeredQuestion(q.question, a));
                     }
+                    shown?.(answered);
                     return out;
                 } finally {
                     if (told.length) this.noteAsked(askedQuestions(asker(), told), inTurn);
@@ -2648,7 +2653,15 @@ export class Agent {
                 if (!this.disposed) this.o.host.wake?.(w);
             },
         };
+        const ask = this.o.host.ui.askWhileWorking;
         const sink: TurnSink = {
+            askWhileWorking:
+                ask &&
+                (async (q, work) => {
+                    const answers = await ask(q.question, q.options, work);
+                    this.noteAsked(askedQuestions(asker(), [{ question: q.question, options: q.options, answers: answers?.map(redact) }]), inTurn);
+                    return answers;
+                }),
             emit: (e) => this.emitFromBackend(e),
             onQueued: (listener) => {
                 this.queueListeners.add(listener);

@@ -60,6 +60,7 @@ import { servedSimulatorTool } from "../tools/simulator-tools";
 import { servedComputerTool } from "../tools/computer-tools";
 import { servedSessionTool } from "../tools/session-tools";
 import { servedSuggestTool, suggestNote } from "../tools/suggest-tools";
+import { answeredDisplay } from "../tools/meta-tools";
 import {
     DECLINED,
     LAUNCH_END,
@@ -1870,6 +1871,7 @@ export class ClaudeConnection implements CliConnection {
 
     private endTool(id: string, p: PendingTool, content: string, isError: boolean, display?: ToolDisplay, images?: ImagePart[]) {
         this.tools.delete(id);
+        if (p.answered && !isError) display = answeredDisplay(p.answered);
         this.emit({ type: "tool_end", call: { type: "tool_call", id, name: p.name, input: p.input }, result: { content, isError, display, ...(images?.length ? { images } : {}) }, durationMs: Date.now() - p.started });
     }
 
@@ -2018,7 +2020,10 @@ export class ClaudeConnection implements CliConnection {
                 multiSelect: Boolean(q?.multiSelect),
                 attach: true,
             }));
-            const answers = await this.host.askQuestions(questions);
+            const answers = await this.host.askQuestions(questions, (answered) => {
+                const call = this.tools.get(req.tool_use_id);
+                if (call) call.answered = answered;
+            });
             if (!answers) return { behavior: "deny", message: "The user dismissed the question without answering.", interrupt: true };
             return { behavior: "allow", updatedInput: { ...raw, answers: Object.fromEntries(questions.map((q, i) => [q.question, (answers[i] ?? []).join(", ")])) } };
         }

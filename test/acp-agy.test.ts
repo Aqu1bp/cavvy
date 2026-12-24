@@ -13,6 +13,7 @@ const { acpAgent, agyModels } = await import("../src/backends/acp/agents");
 const { agentCli } = await import("../src/backends/defs");
 const { backendModel } = await import("../src/backends/types");
 const { cliRunsSkill, cliRunsSkills } = await import("../src/backends/native-skills");
+const { answeredQuestion } = await import("../src/tools/meta-tools");
 type AgentEvent = import("../src/agent/agent").AgentEvent;
 type CliEvent = import("../src/backends/live/types").CliEvent;
 type SessionHost = import("../src/backends/types").SessionHost;
@@ -108,9 +109,11 @@ async function replay(name: string, o: ReplayOptions = {}) {
             asked.push(r);
             return o.answer ? o.answer(r) : { allow: true };
         },
-        askQuestions: async (qs) => {
+        askQuestions: async (qs, shown) => {
             questions.push(qs);
-            return o.ask ? o.ask(qs) : undefined;
+            const answers = await o.ask?.(qs);
+            if (answers) shown?.(qs.map((q, i) => answeredQuestion(q.question, answers[i]!)));
+            return answers;
         },
         approvePlan: async () => ({ approved: false }),
         setMode: () => {},
@@ -449,6 +452,7 @@ describe("Antigravity 1.5.21's own tools over ACP, recorded", () => {
         // Its rows are Cavvy's question, with what was answered.
         const asks = ended(r.agentEvents()).filter((e) => e.call.name === "AskUserQuestion");
         expect(asks.map((e) => e.result.display?.summary)).toEqual(["Blue", "Pick a colour: Red; Pick fruits: Apple, Plum, Fig", "Green", undefined]);
+        expect(asks[1]!.result.display?.answers).toEqual([{ question: "Pick a colour", answer: "Red" }, { question: "Pick fruits", answer: "Apple, Plum, Fig" }]);
         expect(asks[0]!.call.input).toEqual({ question: "Red or blue?", questions: [{ question: "Red or blue?", options: [{ label: "Red" }, { label: "Blue" }], multiSelect: false }] });
         expect(texts(r.agentEvents())).toContain("You answered: Blue.");
     });

@@ -850,13 +850,14 @@ describe("the backend, on the live pool, against a fake grok", () => {
 
     test("its questions are Cavvy's question card; dismissed, it goes on without an answer", async () => {
         const asked: unknown[] = [];
-        const a = turn("[[ask]]", { ask: async (qs) => (asked.push(qs), [["Hot chocolate"], ["Nuts", "Figs"]]) });
+        const a = turn("[[ask]]", { ask: async (qs, shown) => (asked.push(qs), shown?.([{ question: "Tea or coffee?", answer: "Hot chocolate" }]), [["Hot chocolate"], ["Nuts", "Figs"]]) });
         expect(await a.run).toMatchObject({ reason: "done", text: '{"Tea or coffee?":["Hot chocolate"],"Which snacks?":["Nuts","Figs"]}' });
         expect(asked).toEqual([[
             { question: "Tea or coffee?", options: [{ label: "Tea", description: "A cup of tea." }, { label: "Coffee" }], multiSelect: false, attach: true },
             { question: "Which snacks?", options: [{ label: "Nuts" }, { label: "Figs" }], multiSelect: true, attach: true },
         ]]);
         expect(tools(a.events)[0]).toBe("start AskUserQuestion Tea or coffee?");
+        expect(a.events.flatMap((e) => (e.type === "tool_end" ? [e.result.display?.answers] : []))).toContainEqual([{ question: "Tea or coffee?", answer: "Hot chocolate" }]);
         const b = turn("[[ask]]", { key: "s2", ask: async () => undefined });
         expect(await b.run).toMatchObject({ reason: "done", text: "No answer" });
         expect(userAnswers().at(-1)).toEqual({ outcome: "cancelled" });

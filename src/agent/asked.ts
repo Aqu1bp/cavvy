@@ -18,7 +18,7 @@ export interface Asker {
     thread?: string;
 }
 
-export interface AnsweredQuestion {
+export interface AskedQuestion {
     question: string;
     options: readonly { label: string; description?: string }[];
     /** Their picks and what they typed; undefined when they didn't answer. */
@@ -52,7 +52,7 @@ function message(what: Asked["what"], by: Asker, text: string, files: readonly F
 /** What they said, on the line of its label, or under it when it has lines of its own. */
 const said = (label: string, words: string) => `${label}:${words.includes("\n") ? "\n" : " "}${words}`;
 
-export function askedQuestions(by: Asker, questions: readonly AnsweredQuestion[]): UserMessage {
+export function askedQuestions(by: Asker, questions: readonly AskedQuestion[]): UserMessage {
     const text = questions.map((q) => {
         const options = q.options.map((o) => (o.description ? `${o.label} (${o.description})` : o.label)).join("; ");
         const lines = (q.answers ?? []).some((a) => a.includes("\n"));

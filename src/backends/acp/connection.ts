@@ -29,6 +29,8 @@ import { stableStringify } from "../../permissions/classifier";
 import { MODE_INFO, type PermissionMode } from "../../permissions/modes";
 import type { PdfPart, Usage } from "../../providers/types";
 import type { ToolDisplay } from "../../tools/types";
+import type { AnsweredQuestion } from "../../server/protocol";
+import { answeredDisplay } from "../../tools/meta-tools";
 import { titleFor } from "../claude-code";
 import { redact } from "../../util/redact";
 import type { JsonLinesProcess } from "../cli";
@@ -77,8 +79,8 @@ interface ToolState {
     call?: { name: string; input: Record<string, unknown>; title: string; started: number };
     /** The tripwire has noted it already. */
     noted?: boolean;
-    /** What the user answered its question (AcpAgent.elicits, userAsks), one line per question. */
-    answered?: string;
+    /** What the user answered its questions (AcpAgent.elicits, userAsks). */
+    answered?: AnsweredQuestion[];
     /** How its row ends, whatever the agent says of the call: a plan's answer (AcpAgent.userAsks). */
     ends?: { isError: boolean; content: string };
 }
@@ -913,7 +915,7 @@ export class AcpConnection implements CliConnection {
         const c = t.call!;
         const out = toolOutput(t, this.cwd);
         const display = out.display ?? (!isError ? ownSummary(c, t.answered) : undefined);
-        const text = out.text || (!isError && t.answered) || "";
+        const text = out.text || (!isError && t.answered && answeredDisplay(t.answered).summary) || "";
         this.emit({ type: "tool_end", call: { type: "tool_call", id: t.id, name: c.name, input: c.input }, result: { content: content ?? (text || (isError ? "Failed" : "Done")), isError, ...(display ? { display } : {}) }, durationMs: Date.now() - c.started });
     }
 
@@ -1221,7 +1223,8 @@ export class AcpConnection implements CliConnection {
             const t = str(p?.toolCallId) ? turn.tools.get(p.toolCallId) : undefined;
             // Its own question, by the call it comes from: an MCP server's form can have the same fields, and is between the user and that server.
             const own = Boolean(t) && cavvyTool(t!, this.cwd, undefined, this.agent).name === "AskUserQuestion";
-            const answers = await Promise.race([this.host.askQuestions(form.map((f) => ({ question: f.question, options: f.options.map((o) => ({ label: o.label })), multiSelect: f.multi, ...(own ? { attach: true } : {}) }))), stopped]);
+            let answered: AnsweredQuestion[] | undefined;
+            const answers = await Promise.race([this.host.askQuestions(form.map((f) => ({ question: f.question, options: f.options.map((o) => ({ label: o.label })), multiSelect: f.multi, ...(own ? { attach: true } : {}) })), (a) => (answered = a)), stopped]);
             if (turn.ended || turn.cancelling) return { action: "cancel" };
             if (!answers) return { action: "decline" };
             const content: Record<string, unknown> = {};
@@ -1234,7 +1237,7 @@ export class AcpConnection implements CliConnection {
                 if (typed.length && f.other) content[f.other] = typed.join("\n");
                 else if (typed.length && !values.length) content[f.key] = f.multi ? typed : typed.join("\n");
             }
-            if (t) t.answered = form.length === 1 ? (answers[0] ?? []).join(", ") : form.map((f, i) => `${f.question}: ${(answers[i] ?? []).join(", ")}`).join("; ");
+            if (t) t.answered = answered;
             return { action: "accept", content };
         } finally {
             turn.waiting.delete(settle);
@@ -1294,9 +1297,10 @@ export class AcpConnection implements CliConnection {
         const stopped = new Promise<undefined>((r) => (settle = () => r(undefined)));
         turn.waiting.add(settle);
         try {
-            const answers = await Promise.race([this.host.askQuestions(qs), stopped]);
+            let answered: AnsweredQuestion[] | undefined;
+            const answers = await Promise.race([this.host.askQuestions(qs, (a) => (answered = a)), stopped]);
             if (!answers || turn.ended || turn.cancelling) return asks.answer(qs);
-            if (t) t.answered = qs.length === 1 ? (answers[0] ?? []).join(", ") : qs.map((q, i) => `${q.question}: ${(answers[i] ?? []).join(", ")}`).join("; ");
+            if (t) t.answered = answered;
             return asks.answer(qs, answers);
         } finally {
             turn.waiting.delete(settle);
@@ -1684,8 +1688,8 @@ function questionForm(schema: any): FormQuestion[] | undefined {
 }
 
 /** The line a finished call of the agent's own shows: its to-dos' progress, what the user answered its question. */
-function ownSummary(c: { name: string; input: Record<string, unknown> }, answered?: string): ToolDisplay | undefined {
-    if (c.name === "AskUserQuestion" && answered) return { summary: answered };
+function ownSummary(c: { name: string; input: Record<string, unknown> }, answered?: AnsweredQuestion[]): ToolDisplay | undefined {
+    if (c.name === "AskUserQuestion" && answered) return answeredDisplay(answered);
     if (c.name === "TodoWrite" && Array.isArray(c.input.todos)) {
         const todos = c.input.todos as { status?: string }[];
         return { summary: `${todos.filter((x) => x.status === "completed").length}/${todos.length} done` };
