@@ -208,7 +208,7 @@ export const [reviewSplit, setReviewSplit] = createSignal(false);
 /** The side panel (or the diff reader in it) fills the sheet, from the sidebar to the window's edge. Off when it closes. */
 export const [panelFull, setPanelFull] = createSignal(false);
 /** The inspector's width, shared by all tabs. */
-export const [inspectorWidth, setInspectorWidth] = createSignal(INSPECTOR_DEFAULT);
+export const [inspectorWidth, setInspectorWidth] = createSignal<number>();
 
 /**
  * Sizes being dragged (lib/drag.ts), shown until the release saves them to the preferences (or

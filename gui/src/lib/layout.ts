@@ -40,6 +40,8 @@ export const TERMINAL_KEEP = 300;
 export const INSPECTOR_MIN = 280;
 export const INSPECTOR_MAX = 1400;
 export const INSPECTOR_DEFAULT = 424;
+/** Never dragged, it's this share of the window, from INSPECTOR_DEFAULT up to INSPECTOR_KEEP. */
+export const INSPECTOR_SHARE = 0.375;
 /** A wider inspector narrows with the window down to this; from here, a window too narrow for it floats it as before. */
 export const INSPECTOR_KEEP = 620;
 
@@ -184,7 +186,8 @@ export function windowLayout(o: {
     review: boolean;
     /** The panel made full screen: it fills the sheet over the conversation, whatever its width. */
     full: boolean;
-    inspectorWidth: number;
+    /** As it was dragged to; undefined: never dragged, so the window's size decides. */
+    inspectorWidth: number | undefined;
     terminalShown: boolean;
     terminalPreferred: number;
     terminalMax: boolean;
@@ -196,7 +199,11 @@ export function windowLayout(o: {
     const mode = railMode(o.win.w);
     const docked = mode === "dock" && o.rail;
     const sheet = sheetSize(o.win, docked, o.railWidth);
-    const saved = Math.max(INSPECTOR_MIN, Math.min(INSPECTOR_MAX, o.inspectorWidth));
+    const saved = o.inspectorWidth === undefined
+        // The window's share, not the sheet's: hiding the sidebar gives its room to the conversation. It narrows for the
+        // conversation as far as INSPECTOR_DEFAULT, so no window floats a panel that would have docked at that width.
+        ? Math.max(INSPECTOR_DEFAULT, Math.min(INSPECTOR_KEEP, Math.round(o.win.w * INSPECTOR_SHARE), Math.floor(sheet.w - least)))
+        : Math.max(INSPECTOR_MIN, Math.min(INSPECTOR_MAX, o.inspectorWidth));
     const width = saved > INSPECTOR_KEEP ? Math.max(INSPECTOR_KEEP, Math.min(saved, Math.floor(sheet.w - least))) : saved;
     const term = o.terminalShown ? terminalHeight(o.terminalPreferred, sheet.h, o.terminalMax) : 0;
     const short = floatShort(sheet.h, term, o.dock);

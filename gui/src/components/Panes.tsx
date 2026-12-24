@@ -156,6 +156,7 @@ function Pane(p: { id: string; first: boolean; last: boolean; share: number; par
                 data-focused={inSplit() ? (focused() ? "on" : "off") : undefined}
                 data-narrow={narrow()}
                 data-bar={bar()}
+                data-last={p.last ? "" : undefined}
                 data-parked={p.parked ? "" : undefined}
                 aria-label={inSplit() ? titleOf(p.id) : undefined}
                 ref={(el) => {

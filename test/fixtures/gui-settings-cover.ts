@@ -37,11 +37,17 @@ test("opening and leaving Settings keeps the session view, rail and inspector mo
         expect(view).toBeDefined();
         expect(rail).toBeDefined();
         const before = { ...mounts };
+        // The side panel's button is the window's, not the title bar's or the panel's: one, but not over Settings.
+        const toggle = () => all(root).filter((n) => String(n.props.class).includes("panel-btn"));
+        const [button] = toggle();
+        expect(toggle()).toHaveLength(1);
+        expect(button!.props["aria-label"]).toBe("Collapse side panel");
         expect(before.SessionView).toBe(1);
 
         setSettingsTab("general");
         expect(find("SettingsPage")).toBeDefined();
         expect(find("SettingsNav")).toBeDefined();
+        expect(toggle()).toEqual([]);
         // Still there, under Settings, marked covered and hidden from assistive tech.
         expect(find("SessionView")).toBe(view);
         expect(find("Sidebar")).toBe(rail);
@@ -55,6 +61,7 @@ test("opening and leaving Settings keeps the session view, rail and inspector mo
         expect(find("SessionView")).toBe(view);
         expect(find("Sidebar")).toBe(rail);
         expect(covered()?.props["data-covered"]).toBeUndefined();
+        expect(toggle()).toHaveLength(1);
         // Nothing the session shows was built again on the round trip.
         expect(before.RightPanel).toBe(1);
         // (The inspector's column closes under Settings, so only its resizer comes back.)

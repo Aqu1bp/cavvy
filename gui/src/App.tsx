@@ -1,7 +1,7 @@
 import { RenderBoundary } from "./components/ui/ErrorBoundary";
 import { watchCodeMetrics } from "./lib/code-metrics";
 import { batch, createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Switch, untrack, type JSX } from "solid-js";
-import { Unplug } from "lucide-solid";
+import { PanelRight, Unplug } from "lucide-solid";
 import { ErrorCards } from "./components/ErrorCards";
 import { activate, app, attentionCount, awayUnopened, themeEvents, connFor, connNote, handleFor, homeOn, linkedMachine, machineLink, problemFor, reportError, restoreActiveSession, rpc, rpcFor, serversUi, type SessionHandle } from "./state/app";
 import { tabMachines } from "./lib/terminal";
@@ -15,8 +15,8 @@ import { installWindowDrag } from "./lib/window-drag";
 /** Loaded with the first theme chosen: a window with none carries none of it. */
 const ThemeBackdrop = lazy(themeEvents);
 import { canStop } from "./lib/session-status";
-import { actionOf, setEnterSends } from "./state/keybindings";
-import { clampInspectorWidth, closesOnShrink, columnSteps, conversationLeast, docksInPlace, heldSizes, requestCloses, tracks, COLUMN_NARROW, COLUMN_SHORT, INSPECTOR_DEFAULT, INSPECTOR_MOVES, windowLayout } from "./lib/layout";
+import { actionOf, setEnterSends, withShortcut } from "./state/keybindings";
+import { clampInspectorWidth, closesOnShrink, columnSteps, conversationLeast, docksInPlace, heldSizes, requestCloses, tracks, COLUMN_NARROW, COLUMN_SHORT, INSPECTOR_MOVES, windowLayout } from "./lib/layout";
 import { asideFocused, besideReads, focusMoved, prune, restoreSplit, split } from "./state/split";
 import { warmUp } from "./lib/highlight";
 import { warmMarkdown } from "./lib/markdown";
@@ -137,7 +137,7 @@ function InspectorResizer() {
             aria-valuenow={shellLayout().inspector.width}
             tabIndex={0}
             onPointerDown={start}
-            onDblClick={() => set(INSPECTOR_DEFAULT)}
+            onDblClick={() => setInspectorWidth(undefined)}
             onKeyDown={(e) => {
                 if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
                 e.preventDefault();
@@ -185,7 +185,7 @@ function LayoutKeeper(p: { panel: boolean; review: boolean }) {
         onCleanup(() => window.removeEventListener("resize", resized));
     });
     createEffect(on(inspectorWidth, (w) => {
-        try { localStorage.setItem(INSPECTOR_KEY, String(w)); } catch { /* private mode */ }
+        try { w === undefined ? localStorage.removeItem(INSPECTOR_KEY) : localStorage.setItem(INSPECTOR_KEY, String(w)); } catch { /* private mode */ }
     }, { defer: true }));
 
     // A size being dragged shows in place of the saved one until the release saves it.
@@ -635,6 +635,15 @@ export function App() {
         if (open) queueMicrotask(() => document.querySelector<HTMLElement>(".win-rail button:not([disabled])")?.focus());
     }, { defer: true }));
     const inspOpen = () => reviewing() || panelShown();
+    /**
+     * The side panel's button: one, at the window's top right whether the panel is open or shut, so it can be pressed
+     * twice without moving. "bar": it lies on the title bar, which leaves it room (shell.css); "panel": on the panel's
+     * own top row. None where there's no panel to open.
+     */
+    const panelButton = () => {
+        if (settingsTab() || !(inspOpen() || (!(agent() && !split()) && (stage() || app.homeCwd)))) return undefined;
+        return inspOpen() && layout().inspector.mode !== "float" ? "panel" : "bar";
+    };
     // Under Settings the inspector's column closes, but what was in it stays mounted (covered), as the session does.
     const reviewKept = () => Boolean(review() && active());
     // Closing, the panel keeps what's in it until it has slid away: emptied at once, a blank panel slid shut.
@@ -678,6 +687,7 @@ export function App() {
             data-lead={layout().inspector.full && (!railOn() || layout().railMode === "overlay") ? "" : undefined}
             data-inspdocking={inspectorDocking() ? "on" : undefined}
             data-sliding={tracksSliding() ? "on" : undefined}
+            data-panelbtn={panelButton()}
             data-settings={settingsTab() ? "on" : "off"}
         >
             {/* A theme's scene, behind everything: loaded only once a theme is chosen, and kept so the last one fades out when it's turned off. */}
@@ -798,6 +808,11 @@ export function App() {
                                 <div class="blank">Connecting…</div>
                             </Show>
                         </div>
+                        <Show when={panelButton()}>
+                            <button class="icon-btn panel-btn" title={withShortcut(inspOpen() ? "Collapse side panel" : "Open side panel", "app:togglePanel")} aria-label={inspOpen() ? "Collapse side panel" : "Open side panel"} onClick={togglePanel}>
+                                <PanelRight size={16} />
+                            </button>
+                        </Show>
                     </div>
                 </div>
                 <LayoutKeeper panel={panelShown()} review={reviewing() || heldOpen()} />

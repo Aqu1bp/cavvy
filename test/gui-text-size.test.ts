@@ -71,6 +71,7 @@ test("an icon drawn at size={14} is 14px at 14 and 18px at 18, but not on the wi
     for (const axis of ["width", "height"]) {
         expect([14, 18].map((size) => at(decl("base.css", icon, axis), size))).toEqual(["14px", "18px"]);
     }
+    for (const axis of ["width", "height"]) expect(decl("base.css", ".panel-btn > .lucide", axis)).toBe("var(--frame-icon)");
     for (const frame of [".side-top", ".header", ".insp-lead"]) {
         expect(decl("base.css", frame === ".side-top" ? ".side-top svg" : frame + " .icon-btn svg", "--sp")).toBe("1px");
         for (const axis of ["width", "height"]) expect(decl("base.css", frame + " .icon-btn > .lucide", axis)).toBe("var(--frame-icon)");
@@ -78,14 +79,14 @@ test("an icon drawn at size={14} is 14px at 14 and 18px at 18, but not on the wi
     expect(decl("tokens.css", ":root", "--frame-icon")).toBe("18px");
 });
 
-test("navigation, toolbars and tabs share one icon size, with a matched pair of add buttons", () => {
+test("navigation, toolbars and tabs share one icon size, with the add buttons a step larger", () => {
     for (const axis of ["width", "height"]) {
         const standard = decl("base.css", ".nav-row > svg", axis);
         for (const selector of [".settings-tab > .lucide", ".icon-btn > .lucide", ".rail-tab > .lucide", ".panel-tab-icon > .lucide", ".panel-choices button > .lucide", ".select > .lucide:first-child"]) {
             expect(decl("base.css", selector, axis)).toBe(standard);
         }
         expect(decl("base.css", ".icon-btn-sm > .lucide", axis)).toBe("calc(14 * var(--sp))");
-        for (const selector of [".scripts-add > .lucide-plus", ".rail-tab > .lucide-plus", ".bar-attach > .lucide-plus"]) {
+        for (const selector of [".rail-tab > .lucide-plus", ".bar-attach > .lucide-plus"]) {
             expect(decl("base.css", selector, axis)).toBe("calc(18 * var(--sp))");
         }
         expect(decl("panel.css", ".rail-tab", axis)).toBe(decl("panel.css", ".panel-tab", "height"));
@@ -134,13 +135,16 @@ for (const [file, selector, property, value] of FRAME) {
 const SIZING = /^(width|height|min-width|min-height|max-width|max-height|padding(-[a-z-]+)?|margin(-[a-z-]+)?|gap|row-gap|column-gap|top|right|bottom|left|inset(-[a-z-]+)?|border(-[a-z]+)*-radius|line-height|font-size|font|flex|flex-basis|grid-template-columns|grid-template-rows|grid-auto-rows|contain-intrinsic-size)$/;
 /** Selectors whose sizes are the window's frame, or depend on it, by file. */
 const FRAME_RULES: Record<string, RegExp> = {
-    "base.css": /^(html|::-webkit-scrollbar.*)$/,
+    "base.css": /^(html|::-webkit-scrollbar.*|\.inspector-head \.rail-tab > \.lucide-plus)$/,
     // The bar and the controls in it (the rail's, the tools, the changes and scripts buttons) are the frame's fixed size.
     "header.css": /^(\.main-head|\.header|\.header\.rail-off|\.header\.traffic\.rail-off|\[data-rail="overlay"\] \.header(\.traffic)?|\.bar-rail.*|\.header \.icon-btn|\.insp-lead \.icon-btn|(\.head-rail-btn )?\.rail-dot|\.head-tools( \.icon-btn)?|\.head-changes|\.scripts(-run|-more|-add)?)$/,
     // A floating or filling inspector is placed by lib/layout.ts's px (FLOAT_TOP, its gap, floatBottom).
     // Full screen with the sidebar hidden: the title bar's buttons and the rows after them clear the traffic lights.
     // The title bar over a session stops short of its scrollbar (its padding is the bar's, less the scrollbar's width).
-    "shell.css": /^(\[data-inspmode="(float|fill)"\] \.insp|(\.app\.electron )?\.insp-resizer|\[data-lead\] \.(insp-lead|inspector-head|rv-bar)|\.stage-pane > \.header)$/,
+    // The side panel's button is in the window's top corner, and the bars under it end before it.
+    "shell.css": /^(\.panel-btn|\[data-panelbtn="bar"\] .*\.header|\[data-insp(mode="dock"|full="on")\] \.inspector-head|\[data-inspmode="(float|fill)"\] \.insp|(\.app\.electron )?\.insp-resizer|\[data-lead\] \.(insp-lead|inspector-head|rv-bar)|\.stage-pane > \.header)$/,
+    // The side panel's tabs and buttons are on the title bar's line, at its tools' sizes.
+    "panel.css": /^(\.inspector-head|\.panel-tabs(\[data-tight\] \.panel-tab:not\(\.selected\).*|:not\(:empty\))?|\.panel-tab(\.selected)?( \[role="tab"\])?|\.tab-close|\.rail-tab)$/,
     "sidebar.css": /^(\.side-top( \.hb)?|\.resize-handle(\.left)?)$/,
     // Settings' bar with the sidebar hidden: its start clears the traffic lights, as the title bar's does.
     "settings.css": /^\.settings-sheet\.traffic(\.rail-off)? \.settings-top$/,

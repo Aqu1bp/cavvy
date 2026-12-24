@@ -61,6 +61,18 @@ test("opening Changes preserves the panel width and position, including a custom
     }
 });
 
+test("a side panel nobody has resized takes a share of the window, and leaves the conversation its room", () => {
+    const width = (w: number, rail = true) => windowLayout({ ...base, win: { w, h: 900 }, rail, panel: true, inspectorWidth: undefined }).inspector;
+    expect(width(1280)).toMatchObject({ mode: "dock", width: 480 });
+    expect(width(1512)).toMatchObject({ mode: "dock", width: 567 });
+    expect(width(1920).width).toBe(620);
+    expect(width(2560).width).toBe(620);
+    // Never narrower than it was before it followed the window.
+    expect(width(1100).width).toBe(424);
+    // Dragged: the width it was given, whatever the window.
+    expect(windowLayout({ ...base, win: { w: 1920, h: 900 }, panel: true, inspectorWidth: 500 }).inspector.width).toBe(500);
+});
+
 test("full screen: the open panel or reader fills the sheet over the conversation, at any width", () => {
     expect(windowLayout({ ...base, panel: true, full: true }).inspector).toMatchObject({ open: true, mode: "fill" });
     expect(coversConversation(windowLayout({ ...base, panel: true, full: true }))).toBe(true);

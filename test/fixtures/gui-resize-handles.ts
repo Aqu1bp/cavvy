@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import { all, component, node, renderer } from "../helpers/gui-render";
 import { frameDrag } from "../../gui/src/lib/drag";
-import { clampInspectorWidth, conversationLeast, INSPECTOR_DEFAULT } from "../../gui/src/lib/layout";
+import { clampInspectorWidth, conversationLeast } from "../../gui/src/lib/layout";
 import { fakeFrames } from "../helpers/frames";
 
 const between = (path: string, from: string, to: string) => {
@@ -83,13 +83,13 @@ test("the rail's edge: shown once a frame within 220-420, saved on release; a do
 test("the inspector's edge: shown once a frame within its bounds, saved on release or when it goes away; keys and a double-click set it at once", () => {
     const world = dragWorld();
     const frames = fakeFrames();
-    const saved: number[] = [];
+    const saved: (number | undefined)[] = [];
     const shown: (number | undefined)[] = [];
     const Resizer = component(between("../../gui/src/App.tsx", "function InspectorResizer(", "const INSPECTOR_KEY"), "InspectorResizer", {
         // A 1200px sheet: the conversation keeps 480, so it can widen to 720.
         shellLayout: () => ({ sheet: { w: 1200 }, inspector: { width: 360 } }),
-        clampInspectorWidth, conversationLeast, split: () => undefined, INSPECTOR_DEFAULT,
-        setInspectorWidth: (w: number) => saved.push(w),
+        clampInspectorWidth, conversationLeast, split: () => undefined,
+        setInspectorWidth: (w?: number) => saved.push(w),
         setInspectorDrag: (w: number | undefined) => shown.push(w),
         frameDrag: (o: Parameters<typeof frameDrag>[0]) => frameDrag({ ...o, frames }),
         document: world.document,
@@ -121,7 +121,8 @@ test("the inspector's edge: shown once a frame within its bounds, saved on relea
         handle.props.onKeyDown({ key: "ArrowLeft", preventDefault() {} });
         expect(saved.at(-1)).toBe(384);
         handle.props.onDblClick();
-        expect(saved.at(-1)).toBe(INSPECTOR_DEFAULT);
+        // The window decides again (lib/layout.ts).
+        expect(saved.at(-1)).toBeUndefined();
         // The handle going away mid-drag (the panel closing) ends the drag, keeping the width so far.
         handle.props.onPointerDown({ button: 0, clientX: 800, pointerId: 1, preventDefault() {}, currentTarget: target });
         world.listeners.pointermove!({ clientX: 790 });
