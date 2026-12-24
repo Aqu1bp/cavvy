@@ -214,6 +214,9 @@ describe("what the agent reads", () => {
         const answered = "## User\nship it\n\n## Question\nClaude Code asked the user: Which one?\nOptions: A; B\nThe user answered: B\n\n";
         const during = [...messages.slice(0, 3), question];
         expect(readText({ summary: summary("s1", "/p", { status: "working" }), messages: during, live: { ...live, steps: live.steps.slice(0, 2) } }, {}).text).toEndWith(`${answered}## Assistant\nBuilding.\n\n[used Bash]\n\n[This turn isn't over: it's still working.]`);
+        // Asked after another session's message joined: read after it.
+        const joined = { role: "user", content: [{ type: "text", text: "x" }], meta: { kind: "reminder", peers: [{ from, text: "wait for CI" }] } } as Message;
+        expect(readText({ summary: summary("s1", "/p", { status: "working" }), messages: [...messages.slice(0, 3), joined, question], live }, {}).text).toContain("Building.\n\n[used Bash]\n\n## Message from session s2 (“Reviewer”)\nwait for CI\n\n## Question\nClaude Code asked the user: Which one?");
         expect(readText({ summary: summary("s1", "/p", { status: "elsewhere" }), messages: during }, {}).text).toContain(`${answered}[No reply is saved yet.`);
     });
 

@@ -3033,19 +3033,37 @@ export class Runtime {
             // A plan is something said. Whole once it's kept (its call's input is cut), and not again after a CLI that
             // wrote it as its reply (Grok), or once it's in the history with the user's answer (asked.ts).
             const plan = b.name === "ExitPlanMode" ? String(this.session.plans.find((p) => p.id === b.id)?.text ?? b.input?.plan ?? "").trim() : "";
-            return [...(plan && !turn.blocks.some((x) => x.t === "text" && x.text.trim() === plan) && !since.some((m) => answersPlan(m, plan)) ? [{ text: plan }] : []), { tool: b.name }];
+            return [...(plan && !turn.blocks.some((x) => x.t === "text" && x.text.trim() === plan) && (b.status === "awaiting" || !since.some((m) => answersPlan(m, plan))) ? [{ text: plan }] : []), { tool: b.name }];
         });
         const p = turn.prompt;
         const kind = p?.from || p?.wake ? "wake" : p?.command ? "command" : "prompt";
         return { at: turn.pos.index, prompt: { role: "user", content: [{ type: "text", text: p?.text ?? "" }], meta: { kind, ...(p?.from ? { from: p.from } : {}) } }, steps, waitsFor: this.waitsFor() };
     }
 
-    /** What the card that's up wants of the user (LiveTurn.waitsFor). */
+    /**
+     * What the card that's up wants of the user (LiveTurn.waitsFor). Not a call's title: one cut short can hold part of a
+     * secret the redactor no longer knows. Nor an MCP server's question, which is between the user and that server
+     * (Agent's askQuestions): it can have a link that signs in whoever opens it.
+     */
     private waitsFor(): string | undefined {
         const i = this.asks[0];
-        if (i?.kind === "permission") return `to allow ${i.title}`;
-        if (i?.kind === "plan") return "to approve its plan";
-        return i?.kind === "question" ? `to answer “${i.question}”` : i?.kind === "confirm" ? `to answer “${i.title}”` : undefined;
+        switch (i?.kind) {
+            case "permission": {
+                const what = isShellTool(i.toolName) ? i.command : i.path;
+                return `to allow ${i.toolName}${what ? `(${redact(what)})` : ""}`;
+            }
+            case "question":
+                return i.attach ? `to answer “${i.question}”` : "to answer a question";
+            case "plan":
+                return "to approve its plan";
+            case "secret":
+                return `to enter ${i.name}`;
+            case "signin":
+                return `to sign in${i.name ? ` to ${i.name}` : ""}`;
+            case "confirm":
+                return `to answer “${i.title}”`;
+        }
+        return undefined;
     }
 
     /** The turn output goes to: the running one, or a new one without a prompt. */

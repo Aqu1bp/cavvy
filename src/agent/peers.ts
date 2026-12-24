@@ -446,6 +446,22 @@ function turnText({ head, steps, end }: PeerTurn): string {
     return out.join("\n\n");
 }
 
+/**
+ * A running turn's steps with what a CLI asked in it, which is in the history already (`since` the turn began): ahead of
+ * the reply, as once it's done, but after the messages from other sessions that came before it.
+ */
+function withAsked(steps: PeerStep[], since: Message[]): PeerStep[] {
+    const out = [...steps];
+    let at = 0;
+    for (const s of stepsOf(since)) {
+        if ("from" in s) {
+            const next = out.findIndex((x, i) => i >= at && "from" in x);
+            if (next >= 0) at = next + 1;
+        } else if ("asked" in s) out.splice(at++, 0, s);
+    }
+    return out;
+}
+
 /** A session's turns, the one it's in as its host shows it. */
 function turnsOf({ summary, messages, live }: PeerRead): PeerTurn[] {
     const groups: { head: UserMessage; msgs: Message[] }[] = [];
@@ -458,9 +474,7 @@ function turnsOf({ summary, messages, live }: PeerRead): PeerTurn[] {
     const joined = live && messages[live.at];
     if (joined?.role === "user" && joined.meta?.kind === "tool_results") groups.at(-1)?.msgs.push(joined);
     const turns: PeerTurn[] = groups.map((g) => ({ head: g.head, steps: stepsOf(g.msgs) }));
-    // What a CLI asked so far is in the history already, ahead of its reply: there it's read, now as once it's done.
-    const asked = live ? messages.slice(live.at).filter((m) => askedText(m) !== undefined) : [];
-    if (live?.prompt) turns.push({ head: live.prompt, steps: [...stepsOf(asked), ...live.steps] });
+    if (live?.prompt) turns.push({ head: live.prompt, steps: withAsked(live.steps, messages.slice(live.at)) });
     else if (live) turns.at(-1)?.steps.push(...live.steps);
     const last = turns.at(-1);
     if (last && live) last.end = summary.status === "waiting" ? `[This turn isn't over: it's waiting for the user${live.waitsFor ? ` ${oneLine(redact(live.waitsFor), 300)}` : ""}.]` : "[This turn isn't over: it's still working.]";

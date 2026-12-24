@@ -112,6 +112,75 @@ for (const [scenario, asks] of [
         );
     }, 40_000);
 
+test("Codex: an MCP server's sign-in link, asked of the user alone, isn't read by another session", async () => {
+    await kit.withApp(
+        "codex",
+        true,
+        async (h) => {
+            const a = await h.engine.createSession(h.cwd, { mode: "bypassPermissions" });
+            await a.ready;
+            await h.rt.send("go on");
+            await until(() => h.rt.status === "waiting");
+            expect(JSON.stringify(h.rt.asks)).toContain("probe.example/login");
+            const { text } = await readSession(a.toolState.peers, { id: h.rt.id });
+            expect(text).toEndWith("[This turn isn't over: it's waiting for the user to answer a question.]");
+            expect(text).not.toContain("probe.example");
+            h.rt.interrupt();
+            await until(() => h.rt.idle && !h.rt.busy);
+        },
+        { env: { FAKE_CODEX_SCENARIO: "elicit", FAKE_ELICIT: "url" } },
+    );
+}, 40_000);
+
+test("a call waiting for a yes is read without its title, which can hold a secret cut short", async () => {
+    // Its prompt's first 60 characters, the title, end inside the token.
+    const prompt = `Check that the deploy works with ghp${"_"}${"a1B2c3D4e5F6".repeat(3)}`;
+    await kit.withApp(
+        "claude-code",
+        true,
+        async (h) => {
+            const a = await h.engine.createSession(h.cwd, { mode: "bypassPermissions" });
+            await a.ready;
+            h.rt.setMode("default");
+            process.env.FAKE_MCP_CALLS = JSON.stringify([{ server: "cavvy", tool: "start_session", args: { prompt } }]);
+            await h.rt.send("call the tool");
+            await until(() => h.rt.status === "waiting");
+            const { text } = await readSession(a.toolState.peers, { id: h.rt.id });
+            expect(text).toMatch(/waiting for the user to allow \w*[Ss]tart_?[Ss]ession\.\]$/);
+            expect(text).not.toContain("ghp_");
+            h.rt.interrupt();
+            await until(() => h.rt.idle && !h.rt.busy);
+        },
+        { env: { FAKE_SCENARIO: "mcp" } },
+    );
+}, 40_000);
+
+test("a long plan revised in its middle is read while it waits, though its start and end were answered before", async () => {
+    await kit.withApp(
+        "claude-code",
+        true,
+        async (h) => {
+            const a = await h.engine.createSession(h.cwd, { mode: "bypassPermissions" });
+            await a.ready;
+            h.rt.setMode("plan");
+            await h.rt.send("plan it");
+            await until(() => h.rt.status === "waiting");
+            const index = h.turns().at(-1).pos.index;
+            const { askedPlan } = await import("../src/agent/asked");
+            h.rt.session.messages.splice(index + 1, 0, askedPlan({ provider: "claude-code", name: "Claude Code" }, plan("east"), { approved: false, feedback: "the other way" }));
+            const { text } = await readSession(a.toolState.peers, { id: h.rt.id });
+            expect(text).toContain("the other way");
+            expect(text).toContain("Go west.");
+            h.rt.interrupt();
+            await until(() => h.rt.idle && !h.rt.busy);
+        },
+        { env: { FAKE_SCENARIO: "plan", FAKE_PLAN: plan("west") } },
+    );
+    function plan(way: string) {
+        return `${"Start here. ".repeat(800)}Go ${way}. ${"Then finish. ".repeat(1100)}`;
+    }
+}, 40_000);
+
 test("Codex: a plan it has written is read before its card is up, and once with the user's answer after", async () => {
     await kit.withApp(
         "codex",
