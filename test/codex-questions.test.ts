@@ -15,7 +15,7 @@ for (const live of [true, false]) {
             const q = rt.asks[0]!;
             expect(q).toMatchObject({ kind: "question", nonblocking: true, question: "Which color?", options: [{ label: "Red" }, { label: "Blue" }] });
             expect(rt.status).toBe("running");
-            expect(rt.snapshot().state.activity?.label).toBe("Working");
+            await until(() => rt.snapshot().state.activity?.label === "Working");
             rt.respond(q.id, { kind: "question", answers: ["Blue"] });
             await until(() => h.ended(0));
             const steers = h.received().filter((m) => m.method === "turn/steer");
@@ -30,6 +30,9 @@ for (const live of [true, false]) {
                 expect(blocks.filter((b) => b.t === "text").map((b) => b.text).join(" ")).not.toContain("Which color?");
             };
             check();
+            // Another model picking the session up knows what was asked, and the answer.
+            expect(h.lastAnswer()).toContain("Which color?");
+            expect(h.lastAnswer()).toContain("Blue");
             await h.reopen();
             check();
         }, { env: { FAKE_PHASES: "1", FAKE_CODEX_SCENARIO: "async-question", FAKE_STEER_WAKES: "1" } });

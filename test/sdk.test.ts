@@ -959,6 +959,16 @@ describe("found in the Codex review", () => {
         }
     });
 
+    test("a question Codex asks while it works is said as text where nobody can answer it", async () => {
+        const cli = await fakeCli("codex", { FAKE_SCENARIO: "async-finished" });
+        try {
+            const out = await collect(query({ prompt: "start", options: { cwd: project(), model: "codex:default", persistSession: false, permissionMode: "bypassPermissions" } }));
+            expect(results(out)[0]!.result).toContain("Which color?");
+        } finally {
+            cli.restore();
+        }
+    });
+
     test("trusted: true lets Claude Code load the project's settings", async () => {
         const cli = await fakeCli("claude-code", { FAKE_SCENARIO: "silent" });
         try {

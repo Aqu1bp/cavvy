@@ -2831,7 +2831,8 @@ export class Runtime {
                 },
                 ui: {
                     onScreen: () => this.engine.sessionShown(this.id),
-                    askQuestion: (q, options, multi, work) => this.askQuestion(q, options, multi, work),
+                    askQuestion: (q, options, multi) => this.askQuestion(q, options, multi),
+                    askWhileWorking: (q, options, work) => this.askQuestion(q, options, false, work),
                     askQuestionAttaching: (q, options, multi, as) => this.askQuestionAttaching(q, options, multi, as),
                     approvePlan: (plan) => this.approvePlan(plan),
                     requestSecret: (name, purpose, signal) => this.requestSecret(name, purpose, signal),

@@ -1840,6 +1840,9 @@ export class CodexTurn {
             questions.push({ question: q.title, options });
         }
         const work = new AbortController();
+        // The chat shows the card, not these: they're for the session's history, which another model may go on from.
+        const asked = String(item.text ?? "").trim() || questions.map((q) => q.question).join("\n");
+        this.output().texts.push(asked);
         const run = async () => {
             const answers: string[] = [];
             for (const [index, q] of questions.entries()) {
@@ -1848,6 +1851,7 @@ export class CodexTurn {
                 if (!picked?.length) continue;
                 const answer = redact(picked.join("\n"));
                 answers.push(questions.length === 1 ? answer : `${index + 1}. ${answer}`);
+                this.output().texts.push(`[The user answered "${q.question}": ${answer}]`);
                 sink.emit({ type: "notice", level: "info", message: `You chose ${answer}`, data: { answeredQuestion: redact(q.question), text: answer } });
             }
             if (!answers.length) return;
@@ -1895,8 +1899,6 @@ export class CodexTurn {
             if (!this.streamed.has(id)) this.sink.emit({ type: "text", text });
             this.output().texts.push(text);
             this.sink.emit({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }], provider: this.def.id, model: this.t.model.id } });
-            // A progress update can end long before the next tool call starts.
-            if (item.phase === "commentary" || item.delivery === "async") this.sink.emit({ type: "activity", text: "Working" });
             return;
         }
         if (item.type === "contextCompaction") {
