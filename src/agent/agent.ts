@@ -94,6 +94,7 @@ import { githubServerTools, nativeGithubCall, servedGithubName } from "../tools/
 import { nativeWorktreeCall, servedWorktreeFor, WORKTREE_INSTRUCTIONS, worktreeServerTools } from "../tools/worktree-tools";
 import { onServer } from "../servers/role";
 import { nativeSessionCall, servedSessionName, servedSessionTool, SESSION_TOOL_NAMES, sessionInstructions, sessionServerTools } from "../tools/session-tools";
+import { nativeNoteCall, NOTE_TOOL_NAMES, noteServerTools, servedNoteName } from "../tools/suggestion-note-tools";
 import { nativeSuggestCall, SERVED_SUGGEST_NAME, servedSuggestName, servedSuggestTool, SUGGEST_INSTRUCTIONS, SUGGEST_TOOL_NAMES, suggestServerTools, SuggestTaskTool } from "../tools/suggest-tools";
 import { offered } from "../tools/index";
 import { lostNote, SessionBackground, type BackgroundTaskInfo } from "./background";
@@ -1886,7 +1887,9 @@ export class Agent {
         const theming = Boolean(this.o.host.ui.showTheme);
         // Suggested tasks: where there's a card to show them on (the app's sessions; not a -p run's).
         const suggesting = !this.oneShot && Boolean(this.state.suggest) && offered(SuggestTaskTool, this.o.settings());
-        if (!delegating && !(store && ask) && !signIn && !scheduling && !watching && !browsing && !simulating && !computing && !worktrees && !peers && !servers && !theming && !suggesting) return undefined;
+        // What the list says of them: where the user tagged one, or this session sorts them (no other pays for the tools).
+        const noting = Boolean(this.state.notes?.scope());
+        if (!delegating && !(store && ask) && !signIn && !scheduling && !watching && !browsing && !simulating && !computing && !worktrees && !peers && !servers && !theming && !suggesting && !noting) return undefined;
         const tools: ServerTool[] = [];
         const instructions: string[] = [];
         /** Tools whose calls run Cavvy's checks themselves (runServed, authorizeServedTool). */
@@ -1965,6 +1968,7 @@ export class Agent {
             // sections above fill: it gets these in its system prompt instead (suggestNote, claude-code.ts).
             if (caller !== "claude-code") instructions.push(SUGGEST_INSTRUCTIONS);
         }
+        if (noting) tools.push(...selfChecked(noteServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId))));
         this.serverTools = tools;
         this.serverInstructions = instructions.join("\n\n");
         // Codex gets them as developer instructions, and Claude Code in its appended system prompt: it keeps only about
@@ -3224,7 +3228,7 @@ export class Agent {
         if ((e.type === "tool_start" || e.type === "tool_end") && e.call.name.startsWith(`mcp__${MCP_SERVER_NAME}__`)) {
             const served = e.call.name.slice(`mcp__${MCP_SERVER_NAME}__`.length);
             const input = (e.call.input ?? {}) as Record<string, unknown>;
-            const native = nativeMonitorCall(served, input) ?? nativeBrowserCall(served, input) ?? nativeSimulatorCall(served, input) ?? nativeComputerCall(served, input) ?? nativeWorktreeCall(served, input) ?? nativeSessionCall(served, input) ?? nativeSuggestCall(served, input) ?? nativeServerCall(served, input) ?? nativeGithubCall(served, input);
+            const native = nativeMonitorCall(served, input) ?? nativeBrowserCall(served, input) ?? nativeSimulatorCall(served, input) ?? nativeComputerCall(served, input) ?? nativeWorktreeCall(served, input) ?? nativeSessionCall(served, input) ?? nativeSuggestCall(served, input) ?? nativeNoteCall(served, input) ?? nativeServerCall(served, input) ?? nativeGithubCall(served, input);
             const tool = native && this.findTool(native.name);
             if (native && tool) {
                 const call = { ...e.call, ...native };
@@ -3461,7 +3465,7 @@ export class Agent {
             callId = c.id ?? `suggest-${randomUUID()}`;
         }
         // The CLI approves Cavvy's tools without asking: a rule naming the tool as served is enforced here, before the checks its own name gets.
-        const served = servedBrowserName(tool.name) ?? servedSimulatorName(tool.name) ?? servedComputerName(tool.name) ?? servedWorktreeFor(tool.name) ?? servedSessionName(tool.name) ?? servedSuggestName(tool.name) ?? servedServerName(tool.name) ?? servedGithubName(tool.name) ?? servedThemeName(tool.name);
+        const served = servedBrowserName(tool.name) ?? servedSimulatorName(tool.name) ?? servedComputerName(tool.name) ?? servedWorktreeFor(tool.name) ?? servedSessionName(tool.name) ?? servedSuggestName(tool.name) ?? servedNoteName(tool.name) ?? servedServerName(tool.name) ?? servedGithubName(tool.name) ?? servedThemeName(tool.name);
         if (served) {
             // A rule's deny first; then a call that can't run is refused before a rule asks the user about it (prepare
             // checks it again, cheaply).
@@ -4334,7 +4338,7 @@ export class Agent {
             notes.push(...(servers?.notes ?? []));
         }
 
-        const exclude = new Set(["Task", "TaskStatus", "Monitor", "ListModels", "TodoWrite", "AskUserQuestion", "RequestSecret", "RequestSignIn", "ExitPlanMode", ...SERVER_TOOL_NAMES, ...CRON_TOOL_NAMES, ...SESSION_TOOL_NAMES, ...SUGGEST_TOOL_NAMES, ...THEME_TOOL_NAMES]);
+        const exclude = new Set(["Task", "TaskStatus", "Monitor", "ListModels", "TodoWrite", "AskUserQuestion", "RequestSecret", "RequestSignIn", "ExitPlanMode", ...SERVER_TOOL_NAMES, ...CRON_TOOL_NAMES, ...SESSION_TOOL_NAMES, ...SUGGEST_TOOL_NAMES, ...NOTE_TOOL_NAMES, ...THEME_TOOL_NAMES]);
         let tools = this.tools.filter((t) => !exclude.has(t.name));
         // Its own servers' tools (their names never match a configured server's: startAgentServers refuses those).
         if (servers?.tools.length) tools = [...tools, ...servers.tools];

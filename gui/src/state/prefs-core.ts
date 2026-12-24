@@ -66,6 +66,9 @@ export interface Prefs {
     themeId?: string;
     /** When the Suggested page was last looked at, ms: what's come since is new. */
     suggestedSeen?: number;
+    /** What Sort there was last run on. */
+    sortModel?: string;
+    sortEffort?: import("@shared/protocol").EffortLevel;
     /** A theme's scene moves (the system's reduced motion always stops it). */
     themeMotion: boolean;
 }

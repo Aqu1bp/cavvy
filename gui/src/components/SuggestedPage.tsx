@@ -4,15 +4,16 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, Suspense } from "solid-js";
 import { ArrowLeft, Bug, Check, ChevronRight, Eye, FlaskConical, FolderGit2, Gauge, Hand, Lightbulb, MessageCircleWarning, PackageX, Search, ShieldAlert, X } from "lucide-solid";
 import type { SuggestionCard, SuggestionNote, SuggestionRow } from "@shared/protocol";
-import { activate, app, toast } from "../state/app";
+import { activate, app, reportError, toast } from "../state/app";
 import { prefs } from "../state/prefs";
 import { focusComposer, setSettingsTab } from "../state/ui";
 import { isDesktop, os } from "../lib/platform";
 import { since } from "../lib/format";
 import { now } from "../lib/clock";
 import { boxName, openStarted } from "../state/suggestions";
-import { apart, cardOf, dismiss, failed, FOLDED, isNew, keyOf, loadSuggested, plainTitle, projectKey, projectName, sawSuggested, sectioned, sessionTitle, silent, startedFrom, together, togetherCalls, waiting, waitingSignature, type Age, type Section } from "../state/suggested";
+import { apart, askAbout, cardOf, dismiss, failed, FOLDED, follow, isNew, keyOf, loadSuggested, plainTitle, projectKey, projectName, sawSuggested, sectioned, sessionTitle, silent, sorting, startedFrom, together, togetherCalls, waiting, waitingSignature, type Age, type Section } from "../state/suggested";
 import { Pending } from "./blocks/SuggestCard";
+import { SortDialog } from "./SuggestedSort";
 import { Bar } from "./github/Bar";
 import { Caret, Drop, Waiting } from "./github/bits";
 import { Dialog } from "./ui/Dialog";
@@ -25,6 +26,7 @@ const [project, setProject] = createSignal<string>();
 
 const says = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const toSession = (r: SuggestionRow) => (setSettingsTab(undefined), void activate(r.session));
+const ask = (rows: readonly SuggestionRow[]) => void askAbout(rows).catch(reportError);
 const startedToast = (n: number, sessionId: string, started: Parameters<typeof openStarted>[1]) => toast(n > 1 ? `${n} tasks started` : "Task started", "success", { label: "Open", run: () => (setSettingsTab(undefined), openStarted(sessionId, started)) });
 
 function Tick(p: { on: boolean; label: string; onPick: (e: MouseEvent) => void }) {
@@ -53,8 +55,8 @@ const SETTLED_MS = 90;
 function Reading(p: { row: SuggestionRow; onBack: () => void; onGone: () => void }) {
     const [card, setCard] = createSignal<SuggestionCard>();
     const [problem, setProblem] = createSignal<string>();
-    const ask = setTimeout(() => void cardOf(p.row).then(setCard, (e) => setProblem(says(e))), SETTLED_MS);
-    onCleanup(() => clearTimeout(ask));
+    const soon = setTimeout(() => void cardOf(p.row).then(setCard, (e) => setProblem(says(e))), SETTLED_MS);
+    onCleanup(() => clearTimeout(soon));
     const note = () => p.row.note;
     const kind = () => note() && KINDS[note()!.kind];
     const body = () => (
@@ -83,6 +85,7 @@ function Reading(p: { row: SuggestionRow; onBack: () => void; onGone: () => void
                         from: { ...c().from, title: sessionTitle(p.row) },
                         body,
                         started: (s) => (startedToast(1, p.row.session, s), p.onGone(), startedFrom([p.row])),
+                        ask: () => ask([p.row]),
                         dismiss: { label: "Dismiss", run: () => (p.onGone(), void dismiss([p.row])) },
                     }}
                 />
@@ -127,11 +130,13 @@ export default function SuggestedPage() {
     const [query, setQuery] = createSignal("");
     const [opened, setOpened] = createSignal<string>();
     const [picked, setPicked] = createSignal<ReadonlySet<string>>(new Set());
+    const [toSort, setToSort] = createSignal<readonly SuggestionRow[]>();
     const [joining, setJoining] = createSignal<readonly SuggestionRow[]>();
     let el: HTMLDivElement | undefined;
     let find: HTMLInputElement | undefined;
 
     createEffect(on(createMemo(waitingSignature), () => void loadSuggested().then(sawSuggested)));
+    onCleanup(follow());
     // A session picked in the sidebar (the one already open too) or a new one: that's what's wanted now.
     createEffect(on([() => app.activeId, () => app.opening?.id, focusComposer], close, { defer: true }));
 
@@ -181,7 +186,17 @@ export default function SuggestedPage() {
         });
     const none = () => setPicked(new Set<string>());
     /** The one the list is on: the last pressed or walked to, else the first. */
-    const current = createMemo(() => (inSight().some((r) => keyOf(r) === opened()) ? opened() : inSight()[0] && keyOf(inSight()[0]!)));
+    const current = createMemo(() => (rows().some((r) => keyOf(r) === opened()) ? opened() : inSight()[0] && keyOf(inSight()[0]!)));
+    // It stays on it as a sort moves the rest around it.
+    createEffect(() => opened() === undefined && sorting().length && setOpened(current()));
+    /** Being sorted now, of what's shown. */
+    const atWork = () => sorting().find((s) => !at() || projectKey(s) === at()!.key);
+    /** What Sort goes over: those not sorted yet, else all of them again; not a search's few. */
+    const sortable = createMemo(() => {
+        const all = (waiting() ?? []).filter((r) => !at() || projectKey(r) === at()!.key);
+        const fresh = all.filter((r) => !r.note);
+        return fresh.length ? fresh : all;
+    });
     /** Where only one of the two fits: the task, not the list. */
     const [reading, setReading] = createSignal(false);
     const hit = (key: string | undefined) => (key ? el?.querySelector<HTMLElement>(`.sgd-row[data-key="${CSS.escape(key)}"] .sgd-hit`) : undefined);
@@ -262,6 +277,7 @@ export default function SuggestedPage() {
                 <p class="sg-status">{chosen().length > 1 ? apart(chosen()) : ""}</p>
                 <button class="btn btn-sm btn-ghost" onClick={none}>Clear</button>
                 <button class="btn btn-sm" onClick={() => { const r = chosen(); none(); void dismiss(r); }}>Dismiss</button>
+                <button class="btn btn-sm" disabled={Boolean(apart(chosen()))} onClick={() => ask(chosen())}>Ask</button>
                 <Show when={chosen().length > 1}><button class="btn btn-sm btn-primary" disabled={Boolean(apart(chosen()))} onClick={() => setJoining(chosen())}>Start as one session</button></Show>
             </footer>
         </div>
@@ -294,6 +310,9 @@ export default function SuggestedPage() {
                             if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), query() ? setQuery("") : find?.blur());
                         }} />
                     </label>
+                    <Show when={atWork()} fallback={<button class="btn btn-sm" onClick={() => setToSort(sortable())}>Sort</button>}>
+                        {(s) => <button class="btn btn-sm" title="Open session" onClick={() => (setSettingsTab(undefined), void activate(s().session))}><Spinner size={13} />Sorting…</button>}
+                    </Show>
                 </Show>
             </Bar>
             <div class="sgd-panes" data-reading={reading() || undefined} data-picking={chosen().length ? "" : undefined}>
@@ -333,6 +352,7 @@ export default function SuggestedPage() {
                     </div>
                 </Show>
             </div>
+            <Show when={toSort()} keyed>{(r) => <SortDialog rows={r} onClose={() => setToSort(undefined)} />}</Show>
             <Show when={joining()} keyed>{(r) => <Together rows={r} onClose={() => setJoining(undefined)} onStarted={() => (setJoining(undefined), none())} />}</Show>
         </div>
     );

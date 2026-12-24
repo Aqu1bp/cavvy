@@ -1,0 +1,99 @@
+// Tags in a message: @file, @"a path with spaces", @"a suggested task". Which are real, so only those look like tags:
+// in the box, one picked from its menu or found by name; in a sent message, one that was attached. Loaded with the first @.
+import { createSignal, type JSX } from "solid-js";
+import { tagKey } from "../../../src/agent/suggestion-tags";
+import type { SuggestionMatch } from "@shared/protocol";
+import type { TextPiece } from "./commands";
+
+export interface Tag {
+    start: number;
+    end: number;
+    /** What it names: no @, no quotes. */
+    name: string;
+}
+
+export function tagsIn(text: string): Tag[] {
+    return [...text.matchAll(/(^|\s)@(?:"([^"\n]{1,200})"|([^\s"]+))/g)].flatMap((m) => {
+        const start = m.index! + m[1]!.length;
+        const name = m[2] ?? m[3]!.replace(/[.,;:!?)]+$/, "");
+        return name ? [{ start, end: start + 1 + name.length + (m[2] === undefined ? 0 : 2), name }] : [];
+    });
+}
+
+/** Where a message box's names are looked up: a folder on a machine. */
+export interface TagPlace {
+    key: () => string;
+    call: (method: "fs.mentions" | "suggestions.find", params: { query: string; limit?: number }) => Promise<unknown>;
+    timer?: ReturnType<typeof setTimeout>;
+}
+
+/** Suggested tasks by words of their titles; none from a machine whose Cavvy is from before it had them. */
+export const findTasks = (at: TagPlace, query: string) => at.call("suggestions.find", { query }).catch(() => []) as Promise<SuggestionMatch[]>;
+
+const known = new Map<string, boolean>();
+const [found, setFound] = createSignal(0);
+const at = (place: TagPlace, name: string) => `${place.key()}\n${name}`;
+
+/** One picked from the menu: it's there. */
+export const picked = (place: TagPlace, name: string) => (known.set(at(place, name), true), setFound((n) => n + 1));
+
+async function look(place: TagPlace, name: string): Promise<boolean> {
+    const [files, tasks] = await Promise.all([place.call("fs.mentions", { query: name.replace(/^\.\//, ""), limit: 5 }).catch(() => []) as Promise<string[]>, /\s/.test(name) ? findTasks(place, name) : []]);
+    const plain = (s: string) => s.replace(/^\.\//, "").replace(/\/$/, "");
+    return files.some((f) => plain(f) === plain(name)) || tasks.some((t) => tagKey(t.title) === tagKey(name));
+}
+
+/** The tags in what's being written that name something. Those not known yet are looked up once typing rests. */
+export function liveTags(text: string, place: TagPlace): Tag[] {
+    found();
+    const tags = tagsIn(text);
+    const asked = tags.filter((t) => !known.has(at(place, t.name)));
+    clearTimeout(place.timer);
+    if (asked.length)
+        place.timer = setTimeout(() => {
+            for (const t of asked.slice(0, 20)) {
+                const key = at(place, t.name);
+                if (known.has(key)) continue;
+                known.set(key, false);
+                void look(place, t.name).then((yes) => yes && (known.set(key, true), setFound((n) => n + 1)));
+            }
+        }, 150);
+    return tags.filter((t) => known.get(at(place, t.name)));
+}
+
+/** One tag as it's drawn. In the box (`live`) its quotes keep their room, unseen: the layer's letters stay under the field's. */
+export const drawTag = (text: string, live?: boolean): JSX.Element =>
+    text[1] === '"' ? <span class="hl-tag">@{live && <i>"</i>}{text.slice(2, -1)}{live && <i>"</i>}</span> : <span class="hl-tag">{text}</span>;
+
+/** A sent message, its tags drawn as such: those its turn says were attached ("Attached a.ts, “A task”"). */
+export function sentText(text: string, said: readonly string[]): JSX.Element {
+    const attached = said.filter((s) => s.startsWith("Attached ")).join(", ").replace("Attached ", "");
+    if (!attached) return text;
+    const has = (name: string) => `, ${attached}, `.replaceAll("/, ", ", ").includes(`, ${name.replace(/^\.\//, "").replace(/\/$/, "")}, `) || tagKey(attached).includes(tagKey(`“${name}”`));
+    const out: (JSX.Element | string)[] = [];
+    let from = 0;
+    for (const t of tagsIn(text)) {
+        if (!has(t.name)) continue;
+        out.push(text.slice(from, t.start), drawTag(text.slice(t.start, t.end)));
+        from = t.end;
+    }
+    return [...out, text.slice(from)] as unknown as JSX.Element;
+}
+
+/** The composer's pieces (lib/commands textPieces) with its tags cut out of the plain ones. */
+export function withTags(pieces: TextPiece[], tags: readonly Tag[]): TextPiece[] {
+    let start = 0;
+    return pieces.flatMap((p) => {
+        const from = start;
+        start += p.text.length;
+        if (p.kind) return [p];
+        const out: TextPiece[] = [];
+        let done = 0;
+        for (const t of tags) {
+            if (t.start < from + done || t.end > start) continue;
+            out.push({ text: p.text.slice(done, t.start - from) }, { text: p.text.slice(t.start - from, t.end - from), kind: "tag" });
+            done = t.end - from;
+        }
+        return [...out, { text: p.text.slice(done) }].filter((x) => x.text);
+    });
+}

@@ -10,6 +10,7 @@ import type { ThemeEntry } from "../themes/format";
 import type { ThemeReplaced } from "./protocol";
 import { SESSION_TOOLS } from "../tools/session-tools";
 import { SUGGEST_TOOLS } from "../tools/suggest-tools";
+import { NOTE_TOOLS } from "../tools/suggestion-note-tools";
 import { applyAction, knownNote, knownRefusal, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestionInput } from "../agent/suggestions";
 import type { SuggestionAction, SuggestionState } from "./protocol";
 import { appPeers } from "./session-peers";
@@ -527,8 +528,8 @@ export function promptTitle(prompt: string): string | undefined {
     const line = prompt
         .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "")
         .split("\n")
-        // A link reads as where it goes: no scheme or www (and no "Https" once capitalized below).
-        .map((l) => l.replace(/^[\s#>*-]+/, "").replace(/\bhttps?:\/\/(www\.)?/gi, "").replace(/\s+/g, " ").trim())
+        // A link reads as where it goes: no scheme or www (and no "Https" once capitalized below); a quoted tag, as its name.
+        .map((l) => l.replace(/^[\s#>*-]+/, "").replace(/\bhttps?:\/\/(www\.)?/gi, "").replace(/(^|\s)@"([^"]+)"/g, "$1$2").replace(/\s+/g, " ").trim())
         .find((l) => /[\p{L}\p{N}]/u.test(l));
     if (!line) return undefined;
     const t = line.length > 60 ? cutTitle(line) : line.replace(/[\s./]+$/, "");
@@ -892,6 +893,7 @@ export class Runtime {
         // Tasks its agent comes across, as cards the user starts or dismisses. Not a side chat's: it's a question beside
         // its session, closed with its tab, and has no row to count them on.
         if (!this.side) this.toolState.suggest = { suggest: (s, id) => this.suggestTask(s, id) };
+        this.toolState.notes = engine.notesHost(this);
         this.checker = new PermissionChecker(() => this.settings(), ws.cwd);
         this.classifier = new AutoClassifier(undefined);
         this.reviewer = ws.settings.reviewModel;
@@ -2793,11 +2795,11 @@ export class Runtime {
         const native = this.nativeSearch();
         const off = this.settings().webSearch === "off";
         const skill = skillTool(this.ws.skills);
-        return [...BUILTIN_TOOLS.filter((t) => !(t.name === "WebSearch" && (native || off)) && offered(t, this.settings())), ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_TOOLS, ...(this.toolState.suggest && this.guestOf === undefined ? SUGGEST_TOOLS.filter((t) => offered(t, this.settings())) : []), ...(this.toolState.servers ? SERVER_TOOLS : []), ...(onServer() ? [] : THEME_TOOLS), ...this.ws.mcp.tools()];
+        return [...BUILTIN_TOOLS.filter((t) => !(t.name === "WebSearch" && (native || off)) && offered(t, this.settings())), ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_TOOLS, ...(this.toolState.suggest && this.guestOf === undefined ? SUGGEST_TOOLS.filter((t) => offered(t, this.settings())) : []), ...(this.toolState.notes?.scope() ? NOTE_TOOLS : []), ...(this.toolState.servers ? SERVER_TOOLS : []), ...(onServer() ? [] : THEME_TOOLS), ...this.ws.mcp.tools()];
     }
 
     private toolMeta(call: ToolCallPart): ToolMeta {
-        const tool = BUILTIN_TOOLS.find((t) => t.name === call.name) ?? CRON_TOOLS.find((t) => t.name === call.name) ?? SESSION_TOOLS.find((t) => t.name === call.name) ?? SUGGEST_TOOLS.find((t) => t.name === call.name) ?? SERVER_TOOLS.find((t) => t.name === call.name) ?? (onServer() ? undefined : THEME_TOOLS.find((t) => t.name === call.name)) ?? (call.name === "Skill" ? (skillTool(this.ws.skills) as Tool<any> | undefined) : undefined) ?? this.ws.mcp.tools().find((t) => t.name === call.name);
+        const tool = BUILTIN_TOOLS.find((t) => t.name === call.name) ?? CRON_TOOLS.find((t) => t.name === call.name) ?? SESSION_TOOLS.find((t) => t.name === call.name) ?? SUGGEST_TOOLS.find((t) => t.name === call.name) ?? NOTE_TOOLS.find((t) => t.name === call.name) ?? SERVER_TOOLS.find((t) => t.name === call.name) ?? (onServer() ? undefined : THEME_TOOLS.find((t) => t.name === call.name)) ?? (call.name === "Skill" ? (skillTool(this.ws.skills) as Tool<any> | undefined) : undefined) ?? this.ws.mcp.tools().find((t) => t.name === call.name);
         let title = call.name;
         try {
             if (tool) title = tool.title(call.input ?? {});
@@ -4661,6 +4663,8 @@ export class Runtime {
      * own. Nothing to tell, nothing sent.
      */
     private tellSuggested() {
+        // One that sorts them reads them all.
+        if (this.session.meta.sorts) return;
         if (!this.agent || !this.toolState.suggest || this.guestOf !== undefined || this.settings().suggestTasks === false) return;
         // Its own are kept as they change; a session opened from its file says them again here (a compare, no write).
         this.engine.suggestionsKept(this);
@@ -5295,6 +5299,8 @@ export class Runtime {
         // Claude Code and Codex are sent the $name, and load the skill themselves.
         parts[0] = { type: "text", text: skills.length && !cliRunsSkills(this.agent?.model.provider) ? withSkills(text, skills) : text };
         if (skills.length) say(`Using ${skills.length === 1 ? "skill" : "skills"} ${skills.map((s) => s.name).join(", ")}`, "info");
+        const tagged = scan.includes('@"') ? await this.engine.taggedTasks(this, scan) : [];
+        for (const t of tagged) parts.push({ type: "text", text: t.text }), attached.push(`“${t.title}”`);
         const res = await expandMcpMentions(scan, this.ws.mcp, this.mcpAsker(), signal);
         parts.push(...res.parts);
         attached.push(...res.attached);

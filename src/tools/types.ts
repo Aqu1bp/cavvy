@@ -18,6 +18,7 @@ import type { ComputerSession } from "../computer/session";
 import type { Lends } from "./lent";
 import type { SessionPeers } from "../agent/peers";
 import type { SuggestHost } from "../agent/suggestions";
+import type { NotesHost } from "../agent/suggestion-notes";
 import type { ServerSetup } from "./server-tools";
 import type { SignInAnswer, SignInRequest } from "../agent/sign-ins";
 import type { ConfirmInteraction } from "../server/protocol";
@@ -133,6 +134,8 @@ export interface ToolState {
     servers?: ServerSetup;
     /** Where a suggested task goes as a card (SuggestTask): the app's sessions; not given to sub-agents, one-shot runs or the terminal. */
     suggest?: SuggestHost;
+    /** What this session's agent may say of tasks already suggested (ReadSuggestions, NoteSuggestions). */
+    notes?: NotesHost;
 }
 
 /** Something a tool left running that raises wakes (a pull request watch, a monitor). */

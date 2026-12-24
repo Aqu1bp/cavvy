@@ -7,6 +7,7 @@
 // installed program, whose environment (childEnv) has Cavvy's provider keys
 // removed, so it signs in its own way.
 
+import { NOTE_SERVER_TOOL } from "../../tools/suggestion-note-tools";
 import { randomUUID } from "crypto";
 import { realpathSync, rmSync } from "fs";
 import { homedir, tmpdir } from "os";
@@ -74,7 +75,9 @@ class AcpAdapter implements AgentCliAdapter {
         const args = [...extraArgs(this.def.id), ...(this.def.acpArgs ?? []), ...own.args];
         // The user's variables for it (agent-env.ts), then what Cavvy sets for it (its permission config).
         const env = { ...cliEnv(this.def.id), ...own.env };
-        return { bin, args, cwd: cfg.cwd, env, fingerprint: spawnFingerprint({ bin, args, cwd: cfg.cwd, env }) };
+        // It lists Cavvy's tools once, as it opens the session: a task tagged later brings two more, so it opens it again.
+        const noting = cfg.orchestrator?.tools.includes(NOTE_SERVER_TOOL) || undefined;
+        return { bin, args, cwd: cfg.cwd, env, fingerprint: spawnFingerprint({ bin, args, cwd: cfg.cwd, env, noting }) };
     }
 
     async connect(proc: JsonLinesProcess, events: CliEventSink, host: SessionHost): Promise<CliConnection> {

@@ -2,7 +2,7 @@
 // the same search at the same time as this machine's own, and what it found is said to be its (machine).
 
 import { validNote } from "../agent/suggestion-notes";
-import type { ServersTrash, SessionSearchHit, SessionSearchResult, SuggestionList, SuggestionRow, TrashedSessionSummary } from "./protocol";
+import type { ServersTrash, SessionSearchHit, SessionSearchResult, SuggestionList, SuggestionSort, SuggestionRow, TrashedSessionSummary } from "./protocol";
 
 /**
  * How long a search waits for a server's answer: its own search's time limit (search.ts, 2.5 s) and the way there and
@@ -81,9 +81,13 @@ export async function trashOnServers(servers: Map<string, { ask(method: "session
 /** Tasks waiting for the user on each server (suggestions.list), as trashOnServers lists what's deleted there. */
 export async function suggestionsOnServers(servers: Map<string, { ask(method: "suggestions.list", params: Record<string, unknown>, ms?: number): Promise<unknown> }>, ms = FAR_SEARCH_MS): Promise<SuggestionList> {
     const silent: string[] = [];
+    const sorting: SuggestionSort[] = [];
     const lists = await Promise.all(
         [...servers].map(async ([machine, w]) => {
-            const rows = ((await w.ask("suggestions.list", {}, ms).catch(() => undefined)) as Partial<SuggestionList> | undefined)?.rows;
+            const said = (await w.ask("suggestions.list", {}, ms).catch(() => undefined)) as Partial<SuggestionList> | undefined;
+            const rows = said?.rows;
+            for (const s of Array.isArray(said?.sorting) ? said.sorting.slice(0, 50) : [])
+                if (typeof s?.session === "string" && /^[\w.-]{1,120}$/.test(s.session) && typeof s.project === "string") sorting.push({ session: s.session, project: s.project.slice(0, 4096), machine });
             if (!Array.isArray(rows)) silent.push(machine);
             return (Array.isArray(rows) ? rows.slice(0, 500) : []).flatMap((r): SuggestionRow[] => {
                 const x = r as unknown as Record<string, unknown> | null;
@@ -95,5 +99,5 @@ export async function suggestionsOnServers(servers: Map<string, { ask(method: "s
             });
         }),
     );
-    return { rows: lists.flat(), silent: silent.sort() };
+    return { rows: lists.flat(), silent: silent.sort(), ...(sorting.length ? { sorting } : {}) };
 }

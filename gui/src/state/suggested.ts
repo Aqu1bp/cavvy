@@ -1,8 +1,11 @@
 // The Suggested page's list: every task agents have suggested that waits for the user, from every session on this
 // machine and the servers it's connected to. Loaded with the page and with its count in the sidebar, not with the window.
-import { createMemo, createRoot, createSignal } from "solid-js";
-import type { SuggestionCard, SuggestionRow, SuggestionState } from "@shared/protocol";
+import { createEffect, createMemo, createRoot, createSignal } from "solid-js";
+import type { ServerEvent, SuggestionCard, SuggestionRow, SuggestionSort, SuggestionState } from "@shared/protocol";
+import { tagText } from "../../../src/agent/suggestion-tags";
+import { newSession } from "./actions";
 import { app, linkFor, machinesInside, reportError, rpc, toast } from "./app";
+import { setComposerAdd } from "./ui";
 import { machine } from "../lib/platform";
 import { knownMachineOf, linkOn, START_LIMITS, type StartCalls } from "./suggestions";
 import { prefs, setPrefs } from "./prefs";
@@ -15,7 +18,9 @@ const [silent, setSilent] = createSignal<string[]>([]);
 const [failed, setFailed] = createSignal<string>();
 /** Dismissed or started here, until the machine's own list says so. */
 const [gone, setGone] = createSignal<ReadonlySet<string>>(new Set());
-export { failed, silent };
+/** Sessions sorting them now. */
+const [sorting, setSorting] = createSignal<SuggestionSort[]>([]);
+export { failed, silent, sorting };
 
 /** What waits, newest first; undefined until it's known. */
 export const waiting = createRoot(() => createMemo(() => list()?.filter((r) => !gone().has(keyOf(r))).sort((a, b) => b.at - a.at)));
@@ -30,6 +35,7 @@ export async function loadSuggested(): Promise<void> {
         if (n !== asking) return;
         setList(r.rows.map((x) => ({ ...x, machine: x.machine ?? machine })));
         setSilent(r.silent);
+        setSorting((r.sorting ?? []).map((x) => ({ ...x, machine: x.machine ?? machine })));
         setFailed(undefined);
         // Hidden when this was asked, and not listed any more: nothing left to hide. One put back since is listed again.
         const listed = new Set(r.rows.map(keyOf));
@@ -50,7 +56,7 @@ export const sawSuggested = () => setPrefs("suggestedSeen", Date.now());
 export const sessionTitle = (r: SuggestionRow) => app.sessions.find((s) => s.id === r.session)?.title ?? app.archived.find((s) => s.id === r.session)?.title ?? r.from ?? "";
 export const projectName = (path: string) => path.replace(/\/+$/, "").split("/").pop() || path;
 /** The same project on another machine is another one: its folders are there. */
-export const projectKey = (r: SuggestionRow) => `${r.machine ?? ""}\n${r.project}`;
+export const projectKey = (r: Pick<SuggestionRow, "machine" | "project">) => `${r.machine ?? ""}\n${r.project}`;
 
 const DAY = 86_400_000;
 export type Age = "Today" | "Yesterday" | "Past week" | "Older";
@@ -125,6 +131,52 @@ const say = (action: "dismissed" | "pending") => async (r: SuggestionRow) => {
     await reach(r);
     await rpc.call("session.suggestion", { id: r.session, suggestionId: r.id, action });
 };
+
+/** The list again as what it says changes, here or on a server that's sorting some: until the page closes. */
+export function follow(): () => void {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const heard = (e: ServerEvent) => {
+        if (e.type !== "suggestions.changed") return;
+        clearTimeout(timer);
+        timer = setTimeout(() => void loadSuggested(), 200);
+    };
+    const off = [rpc.onEvent(heard)];
+    const at = new Set([machine]);
+    let over = false;
+    createRoot((dispose) => {
+        off.push(dispose);
+        createEffect(() => {
+            for (const m of new Set((list() ?? []).map((r) => r.machine))) {
+                if (at.has(m)) continue;
+                at.add(m);
+                void linkFor(m).then((l) => (over ? undefined : off.push(l.onEvent(heard))), () => at.delete(m));
+            }
+        });
+    });
+    return () => {
+        over = true;
+        clearTimeout(timer);
+        for (const f of off) f();
+    };
+}
+
+/** A session a project, each on its own machine, to go over the tasks waiting there. */
+export async function sortTasks(rows: readonly SuggestionRow[], model: string, effort?: string): Promise<void> {
+    const projects = [...new Map(rows.map((r) => [projectKey(r), r])).values()];
+    const done = await Promise.allSettled(projects.map(async (r) => (await linkOn(r.machine)).call("suggestions.sort", { project: r.project, model, ...(effort ? { effort } : {}) })));
+    void loadSuggested();
+    const bad = done.find((d) => d.status === "rejected");
+    if (bad) throw bad.reason;
+}
+
+/** A new chat in their project with them tagged: what to ask is the user's to write. They stay on the list. */
+export async function askAbout(rows: readonly SuggestionRow[]): Promise<void> {
+    const [first] = rows;
+    if (!first) return;
+    await reach(first);
+    newSession(first.project, { machine: first.machine });
+    setComposerAdd({ text: `${rows.map((r) => tagText(plainTitle(r))).join(" ")} ` });
+}
 
 /** At once, with one Undo for all of them. */
 export async function dismiss(rows: readonly SuggestionRow[]): Promise<void> {

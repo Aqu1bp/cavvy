@@ -193,6 +193,8 @@ export interface CardPlace {
     started: (started: SuggestionStarted) => void;
     /** Dismiss, or for several at once, Cancel. */
     dismiss: { label: string; run: () => void };
+    /** Between them: a chat about it, instead of starting it. */
+    ask?: () => void;
     /** For several started as one: what's said of each. */
     calls?: Pick<StartCalls, "suggestion">;
 }
@@ -604,6 +606,7 @@ export function Pending(p: { suggestion: SuggestionState; sessionId: string; key
                 <button class="btn btn-sm btn-ghost" disabled={starting()} onClick={() => (p.place ? p.place.dismiss.run() : void setSuggestion(p.sessionId, s().id, "dismissed"))}>
                     {p.place?.dismiss.label ?? "Dismiss"}
                 </button>
+                <Show when={p.place?.ask}>{(ask) => <button class="btn btn-sm" disabled={starting()} onClick={() => ask()()}>Ask</button>}</Show>
                 <button class="btn btn-sm btn-primary" disabled={starting() || Boolean(blocked())} onClick={() => void start()}>
                     {problem()?.retry && !starting() && !blocked() ? "Try again" : "Start"}
                 </button>

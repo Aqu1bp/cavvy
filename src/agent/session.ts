@@ -40,6 +40,8 @@ export interface SessionMeta {
     from?: string;
     /** Started by the user from another session's suggested task (tasks.start). */
     suggestedBy?: SuggestedBy;
+    /** Made to sort its project's suggested tasks (suggestions.sort): its agent may update the notes of them all. */
+    sorts?: true;
 }
 
 export interface ForkOrigin {
@@ -136,6 +138,8 @@ export type Line =
     | { t: "planLink"; link: PlanLink }
     /** A task the agent suggested, as it is now (the last line for its id wins). Older versions skip these lines. */
     | { t: "suggestion"; s: SuggestionRecord }
+    /** Suggested tasks the user tagged in a message here ("session#id"), which its agent may update the notes of. Older versions skip these lines. */
+    | { t: "tagged"; keys: string[] }
     /** This session was brought in from a Claude Code or Codex session (the first messages). */
     | ({ t: "import" } & ImportRecord)
     /** A backend session or thread one of this session's sub-agents (Task, delegate) ran on. */
@@ -411,6 +415,8 @@ export class Session {
     planLinks: PlanLink[] = [];
     /** Tasks its agent suggested, by id, oldest first (src/agent/suggestions.ts). */
     suggestions = new Map<string, SuggestionRecord>();
+    /** Suggested tasks the user tagged here, as "session#id". */
+    tagged = new Set<string>();
     /** The other worktree of its repository the agent works in now (setWorkdir), as last written; unset in the session's own folder. */
     workdir?: string;
     /** The worktrees its calls made (addMade), in the order it made them. */
@@ -1005,6 +1011,14 @@ export class Session {
         this.write({ t: "suggestion", s: r });
     }
 
+    /** The user tagged these suggested tasks ("session#id") in a message here. */
+    addTagged(keys: readonly string[]) {
+        const fresh = keys.filter((k) => !this.tagged.has(k));
+        if (!fresh.length) return;
+        for (const k of fresh) this.tagged.add(k);
+        this.write({ t: "tagged", keys: fresh });
+    }
+
     /** A sub-agent's backend session (passed up to the session that's saved). */
     recordSubagentRun(provider: string, id: string) {
         const k = `${provider}:${id}`;
@@ -1140,6 +1154,7 @@ export class Session {
             plans: this.plans,
             planLinks: this.planLinks,
             suggestions: [...this.suggestions.values()],
+            tagged: [...this.tagged],
             imported: this.imported,
             cost: this.cost,
             costUnknown: this.costUnknown,
@@ -1175,6 +1190,7 @@ export class Session {
         this.planLinks = st.planLinks;
         // Missing from checkpoints written before suggestions were kept.
         this.suggestions = new Map((st.suggestions ?? []).map((r) => [r.id, r]));
+        this.tagged = new Set(st.tagged ?? []);
         this.imported = st.imported;
         this.cost = st.cost;
         this.costUnknown = st.costUnknown;
@@ -1240,7 +1256,7 @@ export class Session {
             }
             try {
                 const l = JSON.parse(raw) as Line;
-                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}), ...(typeof l.from === "string" ? { from: l.from } : {}), ...(validSuggestedBy(l.suggestedBy) ? { suggestedBy: l.suggestedBy } : {}) };
+                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}), ...(typeof l.from === "string" ? { from: l.from } : {}), ...(validSuggestedBy(l.suggestedBy) ? { suggestedBy: l.suggestedBy } : {}), ...(l.sorts === true ? { sorts: true as const } : {}) };
                 else lines.push(l);
             } catch {
                 // a torn final line from a crash; ignore it
@@ -1362,6 +1378,9 @@ export class Session {
                 const r = validRecord(l.s);
                 if (r) keepSuggestion(s.suggestions, r);
             }
+            else if (l.t === "tagged" && Array.isArray(l.keys)) {
+                for (const k of l.keys) if (typeof k === "string") s.tagged.add(k);
+            }
             else if (l.t === "import" && typeof l.source === "string" && typeof l.id === "string") s.imported = { source: l.source, id: l.id, startedAt: l.startedAt, importedAt: l.importedAt, messages: l.messages, omitted: l.omitted };
             else if (l.t === "usage") s.accumulate(l.model, l.usage, l.cost, l.unknown === true);
             else if (l.t === "bgtask") {
@@ -1456,6 +1475,7 @@ interface SessionState {
     plans: PresentedPlan[];
     planLinks: PlanLink[];
     suggestions?: SuggestionRecord[];
+    tagged?: string[];
     imported?: ImportRecord;
     cost: number;
     costUnknown: boolean;
