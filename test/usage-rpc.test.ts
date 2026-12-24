@@ -370,6 +370,10 @@ describe("Claude Code's own commands", () => {
             expect((await c.call<{ name: string }[]>("commands.list", { cwd, provider: "claude-code" })).map((x) => x.name)).toEqual(expect.arrayContaining(["code-review", "design:ux-copy"]));
             expect((await c.call<{ name: string }[]>("commands.list", { cwd })).map((x) => x.name)).not.toContain("code-review");
 
+            // Kept with the message, so it's one when the session is opened again too.
+            const stored = srv.engine.runtime(id).session.messages.filter((m) => m.role === "user" && m.meta?.display?.startsWith("/code-review"));
+            expect(stored.map((m) => (m.role === "user" ? m.meta?.cliCommand : undefined))).toEqual([true, undefined]);
+
             // A second workspace has its own list. Its first command is allowed even
             // though A already reported a list; its init then replaces only B's list.
             const cwdB = project();

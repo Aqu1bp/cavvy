@@ -1183,21 +1183,17 @@ test("a failed Edit replays from disk with no diff, as it has none live; a succe
     expect(cut.diff).toBeUndefined();
 });
 
-test("reopened: a /command its agent CLI ran is one; sent as words, or to an API model, it isn't", () => {
-    const said = (sent: string, provider: string, meta: object = {}) => [
-        { role: "user", meta: { kind: "prompt", display: sent.replace("\u200b ", ""), ...meta }, content: [{ type: "text", text: sent }] },
-        { role: "assistant", provider, model: "m", content: [{ type: "text", text: "ok" }], usage: {}, stopReason: "end_turn" },
-    ];
+test("reopened: a /command its agent CLI was sent is one, answered or not; words that start with a slash aren't", () => {
+    const said = (text: string, meta: object = {}) => ({ role: "user", meta: { kind: "prompt", display: text, ...meta }, content: [{ type: "text", text }] });
     const msgs: any[] = [
-        ...said("/autocompact 300k", "claude-code"),
-        ...said("\u200b /autocompact 300k", "claude-code"),
-        ...said("/Users/me/a.ts fails", "claude-code"),
-        ...said("/nonsense please", "anthropic"),
-        ...said("the instructions", "anthropic", { kind: "command", display: "/review 12" }),
+        said("/autocompact 300k", { cliCommand: true }),
+        { role: "assistant", provider: "claude-code", model: "m", content: [{ type: "text", text: "ok" }], usage: {}, stopReason: "end_turn" },
+        said("/tmp is full"),
+        said("/review 12", { kind: "command" }),
     ];
     let n = 0;
     const turns = replay({ segments: [{ messages: msgs }] as any, current: msgs, ui: new UiLog(join(tempDir(), "x.jsonl"), "x", false), meta: (c) => ({ title: c.name, category: "edit" }), newId: () => `i${++n}` });
-    expect(turns.map((t) => [t.prompt!.text, t.prompt!.command])).toEqual([["/autocompact 300k", true], ["/autocompact 300k", undefined], ["/Users/me/a.ts fails", undefined], ["/nonsense please", undefined], ["/review 12", true]]);
+    expect(turns.map((t) => [t.prompt!.text, t.prompt!.command])).toEqual([["/autocompact 300k", true], ["/tmp is full", undefined], ["/review 12", true]]);
 });
 
 describe("provider retry classification", () => {

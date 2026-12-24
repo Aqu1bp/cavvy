@@ -288,6 +288,8 @@ export interface RunOptions {
     signal: AbortSignal;
     display?: string;
     kind?: "prompt" | "command" | "wake";
+    /** The prompt is a /command the agent CLI runs itself. */
+    cliCommand?: boolean;
     /** A wake turn the backend's CLI started by itself (AgentHost.wake): nothing is sent; the turn takes its events until it ends. */
     adopt?: BackendWake;
     /** Its UserPromptSubmit hooks went already, when it was queued to steer, with what they added: they don't run again. */
@@ -942,7 +944,7 @@ export class Agent {
         if (late) parts.push(late);
         // A CLI's own turn that this model can't take over: nothing answers its row, which isn't a turn cut off (`ended`).
         const unadopted = opts.adopt && !(isAgentBackend(this.client) && this.client.adoptsTurns && opts.adopt.provider === this.model.provider) ? opts.adopt : undefined;
-        const prompt = this.session.push({ role: "user", content: parts, meta: { kind: opts.kind ?? "prompt", display: opts.display, checkpoint, ...(opts.from ? { from: opts.from } : {}), ...(opts.kind === "wake" && opts.adopt ? { background: true as const } : {}), ...(unadopted ? { ended: true as const } : {}) } });
+        const prompt = this.session.push({ role: "user", content: parts, meta: { kind: opts.kind ?? "prompt", display: opts.display, checkpoint, ...(opts.cliCommand ? { cliCommand: true as const } : {}), ...(opts.from ? { from: opts.from } : {}), ...(opts.kind === "wake" && opts.adopt ? { background: true as const } : {}), ...(unadopted ? { ended: true as const } : {}) } });
         this.session.reportsStored();
         this.prompted = true;
         if (unadopted) return this.cannotAdopt(unadopted);

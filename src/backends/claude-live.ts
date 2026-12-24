@@ -394,6 +394,8 @@ export class ClaudeConnection implements CliConnection {
     private compacting = false;
     /** The models it was asked about (askCompactAt). */
     private compactAsked = new Set<string>();
+    /** The last /autocompact sent: once it's answered, where it compacts is asked again. */
+    private autocompact?: string;
     /** What the process runs on, which isn't the turn's while a restart waits for its background work. */
     private cliOn: { accountId: string; model: string };
     private limits?: PlanLimits;
@@ -499,8 +501,7 @@ export class ClaudeConnection implements CliConnection {
         const context = this.turn().context;
         // The text goes last: Claude Code reads a /command only from the last block (what's before it goes along with it).
         const content = [...mediaBlocks(input.images, input.documents ?? []), ...(context ? [{ type: "text", text: context }] : []), { type: "text", text: input.text }];
-        // It changes where Claude Code compacts: asked again once it has answered.
-        if (/^\s*\/autocompact\b/i.test(input.text)) this.compactAsked.clear();
+        if (/^\s*\/autocompact\b/i.test(input.text)) this.autocompact = uuid;
         this.prompts.set(uuid, { ref: uuid, kind: "prompt", state: "sent" });
         this.outstanding.set(uuid, new Set([uuid]));
         this.answeredBy.set(uuid, []);
@@ -1212,6 +1213,10 @@ export class ClaudeConnection implements CliConnection {
             return;
         }
         this.recordUsage(m, Boolean(turn && turn.kind === "user"));
+        if (this.autocompact && [turn?.ref, ...ids].includes(this.autocompact)) {
+            this.autocompact = undefined;
+            this.compactAsked.clear();
+        }
         void this.askCompactAt();
         const failure = this.failureOf(m);
         if (!turn) {
