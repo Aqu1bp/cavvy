@@ -94,8 +94,8 @@ export const [review, setReview] = createSignal<ReviewTarget | undefined>();
 /** Bumped to ask the composer to take focus. */
 export const [focusComposer, setFocusComposer] = createSignal(0);
 export const requestComposerFocus = () => setFocusComposer((n) => n + 1);
-/** As the side panel closes with the keyboard in it: the message box takes the keys, rather than nothing. */
-export const focusOutOfPanel = () => void (typeof document !== "undefined" && document.activeElement?.closest?.(".insp") && requestComposerFocus());
+/** As the side panel closes with the keyboard in it or on its button: the message box takes the keys, rather than nothing. */
+export const focusOutOfPanel = () => void (typeof document !== "undefined" && document.activeElement?.closest?.(".insp, .panel-btn") && requestComposerFocus());
 /**
  * The session whose side chat was just asked for (/btw, or a question typed into its empty tab): its box takes the
  * keyboard once it's shown (SideChatPane), and only then; opening a session that has one leaves it with the session.
@@ -208,7 +208,7 @@ export const [reviewSplit, setReviewSplit] = createSignal(false);
 /** The side panel (or the diff reader in it) fills the sheet, from the sidebar to the window's edge. Off when it closes. */
 export const [panelFull, setPanelFull] = createSignal(false);
 /** The inspector's width, shared by all tabs. */
-export const [inspectorWidth, setInspectorWidth] = createSignal(INSPECTOR_DEFAULT);
+export const [inspectorWidth, setInspectorWidth] = createSignal<number>();
 
 /**
  * Sizes being dragged (lib/drag.ts), shown until the release saves them to the preferences (or

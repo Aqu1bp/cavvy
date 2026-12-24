@@ -3,6 +3,7 @@
 // sent to every GUI window that has the session open. The terminal app does
 // the same work in ui/app.ts; this is its counterpart without a terminal.
 
+import { retryWords } from "../agent/retry-words";
 import { NO_SCHEDULES, SessionSchedules, type ScheduleAction } from "../agent/schedule-host";
 import { CRON_TOOLS, jobLine } from "../agent/schedule-tools";
 import { THEME_TOOLS } from "../themes/tools";
@@ -81,7 +82,7 @@ import { expandMentions } from "../ui/mentions";
 import { expandMcpMentions } from "../mcp/mentions";
 import type { McpAsker } from "../mcp/elicitation";
 import { notifyAfterMs } from "../ui/notify";
-import { displayPath, isInside } from "../util/files";
+import { displayPath, isInside, noRoom } from "../util/files";
 import { gitBranch, headBranch } from "../util/git";
 import { pathSettling } from "../util/env";
 import { redact, redactPrefix, lineRedactor } from "../util/redact";
@@ -566,6 +567,8 @@ export function modelSummary(m: ModelInfo): ModelSummary {
 
 /** What a session made in a worktree of its own is told, with every model: the worktree starts on no branch. */
 export const OWN_WORKTREE_NOTE = "This session works in a git worktree made for it, which starts on no branch (a detached HEAD). Before your first commit, create a branch named for what the change does (`git switch -c <name>`), not after the worktree's folder (named from the first message), following the repository's conventions for branch names if it has any.";
+/** And the branch the user picked for it to start from: a pull request goes to that one, say, not the main branch. */
+export const ownWorktreeNote = (startedOn?: string) => (startedOn ? `${OWN_WORKTREE_NOTE} The user chose \`${startedOn}\` as the branch it starts from.` : OWN_WORKTREE_NOTE);
 
 export class Runtime {
     readonly session: Session;
@@ -749,8 +752,6 @@ export class Runtime {
     private argsSoFar = new Map<string, string>();
     /** The call whose start set the activity, and what it set it to: once it ends, its title would no longer be true. */
     private activityCall?: { id: string; label: string };
-    /** A retry kept what streamed (AgentEvent retry `keep`): the next words in the open block say it's writing again. */
-    private writingAgain = false;
     /** A reply's text is still arriving. Not openText: a steer closes that block while the reply goes on. */
     private replyStreaming = false;
     /** Until a finished reply reads as working again (replyOver). */
@@ -760,6 +761,8 @@ export class Runtime {
     /** Each sub-agent's label (how its permission prompts name it) and its open text block while it writes. */
     private agentLabels = new Map<string, string>();
     private agentText = new Map<string, string>();
+    /** How long that block's text was when the sub-agent's response in progress began: a retry takes out what came after. */
+    private agentFrom = new Map<string, number>();
     /** Turns Claude Code or Codex answered, and the transcript segment each is in: the log keeps their steps and sub-agents (the transcript only their text). */
     private backendTurns = new Map<string, number>();
     /** Where in the log each such turn's steps go: its prompt's place, and which prompt it is. */
@@ -789,7 +792,7 @@ export class Runtime {
         session.onSaving = (error) => queueMicrotask(() => {
             if (!error) return this.notice("Saved again.", "info");
             const code = (error as NodeJS.ErrnoException).code;
-            const why = code === "ENOSPC" ? "the disk is full" : code === "EDQUOT" ? "the disk quota is used up" : code === "EACCES" || code === "EPERM" ? "its file can't be written" : redact(error.message).slice(0, 200);
+            const why = noRoom(error) ?? (code === "EACCES" || code === "EPERM" ? "its file can't be written" : redact(error.message).slice(0, 200));
             this.notice(`This session can't be saved: ${why}.`, "warn");
         });
         // Opened from disk: last active when it last worked, not now. Opening it isn't work: it keeps its place in the sidebar.
@@ -1709,6 +1712,16 @@ export class Runtime {
         const at = { seg, index, prompt: promptKey(prompt) };
         this.stepsAt.set(turnId, at);
         return at;
+    }
+
+    /**
+     * A block taken out of a turn is dropped from its logged steps too, whether or not they're still being kept (a steer
+     * that came after it, or the turn's end, lets them go: syncTurn then writes nothing of it).
+     */
+    private dropStep(turnId: string, blockId: string) {
+        const turn = findTurn(this.view, turnId);
+        const place = turn && this.backendTurns.has(turnId) ? this.stepsPlace(turnId, turn) : undefined;
+        if (place) this.ui.write({ t: "step", ...place, drop: blockId });
     }
 
     /** When each tool call still under way was last written to the UI log (syncTurn). */
@@ -2824,7 +2837,7 @@ export class Runtime {
         this.agent = new Agent({
             session: this.session,
             // Made in a worktree of its own, on no branch (createInOwnWorktree): its agent names the branch.
-            ...(this.session.meta.from ? { appendSystemPrompt: OWN_WORKTREE_NOTE } : {}),
+            ...(this.session.meta.from ? { appendSystemPrompt: ownWorktreeNote(this.session.meta.startedOn) } : {}),
             ...(this.side ? { context: () => this.side?.context ?? [] } : {}),
             trusted: () => this.ws.trusted,
             skills: () => this.ws.freshSkills(),
@@ -3156,8 +3169,7 @@ export class Runtime {
                     this.openText = id;
                     this.responseBlocks.push(id);
                     this.activity("Writing");
-                } else if (this.writingAgain) this.activity("Writing");
-                this.writingAgain = false;
+                }
                 this.op({ op: "append", turnId: this.turnId ?? this.currentTurn().id, blockId: this.openText, field: "text", text: redact(e.text) });
                 break;
             }
@@ -3283,26 +3295,29 @@ export class Runtime {
                 this.peerBlocks.delete(e.key);
                 if (!at) break;
                 this.op({ op: "block.remove", turnId: at.turnId, blockId: at.blockId });
-                // Dropped from the turn's logged steps too, whether or not this turn's steps are still being kept (a steer
-                // that came after it, or the turn's end, lets them go): a reopen mustn't show it joined.
-                const turn = findTurn(this.view, at.turnId);
-                const place = turn && this.backendTurns.has(at.turnId) ? this.stepsPlace(at.turnId, turn) : undefined;
-                if (place) this.ui.write({ t: "step", ...place, drop: at.blockId });
+                // A reopen mustn't show it joined.
+                this.dropStep(at.turnId, at.blockId);
                 break;
             }
+            case "starts_over":
             case "retry": {
-                // The partial response is thrown away and asked for again, unless it goes on (`keep`): then what
-                // streamed stays, in the same blocks, and its next words say it's writing again.
+                // The partial response is thrown away and asked for again, or stays until it is (`keep`).
                 const turnId = this.turnId;
-                if (e.keep) this.writingAgain = true;
-                else {
+                if (e.type === "starts_over" || !e.keep) {
                     if (this.continuationText) this.patchBlock(this.continuationText.id, { text: this.continuationText.prefix }, turnId);
-                    if (turnId) for (const id of this.responseBlocks) this.op({ op: "block.remove", turnId: this.responseTurn.get(id) ?? turnId, blockId: id });
+                    if (turnId)
+                        for (const id of this.responseBlocks) {
+                            const from: string = this.responseTurn.get(id) ?? turnId;
+                            this.op({ op: "block.remove", turnId: from, blockId: id });
+                            // Its steps may have been let go already (a steer came after it).
+                            if (!this.stepsLogged.get(from)?.has(id)) this.dropStep(from, id);
+                        }
                     this.responseBlocks = [];
                     this.responseTurn.clear();
                     this.openText = this.openThinking = undefined;
                 }
-                this.activity(`Retrying${e.delayMs > 0 ? ` in ${Math.ceil(e.delayMs / 1000)}s` : ""} · Stop to cancel`, `${e.reason.slice(0, 160)} (attempt ${e.attempt})`);
+                if (e.type === "starts_over") this.setState({ activity: undefined });
+                else this.activity(`Retrying${e.delayMs > 0 ? ` in ${Math.ceil(e.delayMs / 1000)}s` : ""} · Stop to cancel`, `${retryWords(e.reason).slice(0, 160)} (attempt ${e.attempt})`);
                 break;
             }
             case "usage": {
@@ -3585,6 +3600,8 @@ export class Runtime {
                 this.agentPatch(id, { activity: e.text });
                 break;
             case "request_start":
+                this.agentFrom.set(id, this.agentSaid(a).length);
+            // fallthrough
             case "thinking":
                 if (a.activity !== "Thinking" && a.status === "running") this.agentPatch(id, { activity: "Thinking" });
                 break;
@@ -3593,6 +3610,7 @@ export class Runtime {
                 if (!blockId) {
                     blockId = this.newId();
                     this.agentText.set(id, blockId);
+                    this.agentFrom.delete(id);
                     this.op({ op: "agent.block", id, block: { t: "text", id: blockId, text: "" } });
                 }
                 this.op({ op: "agent.append", id, blockId, field: "text", text: redact(e.text) });
@@ -3648,9 +3666,13 @@ export class Runtime {
                 this.op({ op: "agent.block", id, block });
                 break;
             }
-            case "retry":
-                this.agentPatch(id, { activity: `Retrying: ${redact(e.reason)}` });
+            case "starts_over":
+            case "retry": {
+                const cut = this.agentText.get(id);
+                if (cut && (e.type === "starts_over" || !e.keep)) this.op({ op: "agent.block.patch", id, blockId: cut, patch: { text: this.agentSaid(a).slice(0, this.agentFrom.get(id) ?? 0) } });
+                this.agentPatch(id, { activity: e.type === "retry" ? `Retrying: ${redact(retryWords(e.reason))} (attempt ${e.attempt})` : undefined });
                 break;
+            }
             case "usage":
                 this.agentPatch(id, { tokens: a.tokens + e.usage.inputTokens + e.usage.outputTokens + (e.usage.cacheReadTokens ?? 0) });
                 break;
@@ -3660,8 +3682,16 @@ export class Runtime {
         }
     }
 
+    /** What the sub-agent's text under way says so far. */
+    private agentSaid(a: AgentRun): string {
+        const id = this.agentText.get(a.id);
+        const b = id ? a.blocks.findLast((x) => x.id === id) : undefined;
+        return b?.t === "text" ? b.text : "";
+    }
+
     private agentEnded(id: string, reason: TurnEndReason) {
         this.agentText.delete(id);
+        this.agentFrom.delete(id);
         const a = this.view.agents.find((x) => x.id === id);
         if (!a) return;
         // Said in its latest turn (not an answer of an earlier one, when this one gave none). Gone from the list: all of it is.

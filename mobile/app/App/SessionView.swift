@@ -386,6 +386,7 @@ struct StartScreen: View {
                                 ForEach(v.projects.list.prefix(20), id: \.path.str) { x in Button { store.act("project", ["path": x.path.str]) } label: { MenuLine(x.name.str, x.folder.string, x.on.bool ? "checkmark" : "folder") } }
                             }
                             if v.git.bool { Button { store.sheet("worktrees") } label: { line("in", v.own.bool ? "its own worktree" : v.branch.string.map { "the folder, on \($0)" } ?? "the folder") }.buttonStyle(.plain).opacity(v.asking.bool ? 0 : 1).disabled(v.asking.bool).animation(.smooth(duration: 0.2), value: v.asking.bool) }
+                            if let from = v.start.string { Button { store.sheet("start-from") } label: { line("from", from) }.buttonStyle(.plain).opacity(v.asking.bool ? 0 : 1).disabled(v.asking.bool).accessibilityLabel("Starts from \(from)") }
                         }.opacity(v.going.bool ? 0 : 1).disabled(v.going.bool).animation(.smooth(duration: 0.2), value: v.going.bool) }
                     }
                     if let e = v.error.string { Text(e).font(.ui(15)).foregroundStyle(p.danger) }

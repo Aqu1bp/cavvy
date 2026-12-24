@@ -36,6 +36,22 @@ test("the title bar's content is centred on the line at both densities", () => {
     }
 });
 
+test("the side panel's button has one place, on the line, and every bar that can be under it ends before it", () => {
+    const shell = css("shell.css");
+    const size = px(decl(shell, ".panel-btn", "height"));
+    const right = px(decl(shell, ".panel-btn", "right"));
+    expect(decl(shell, ".panel-btn", "position")).toBe("absolute");
+    expect(decl(shell, ".panel-btn", "width")).toBe(`${size}px`);
+    expect(decl(shell, ".panel-btn", "top")).toBe(`calc(var(--top-line) - var(--win-pad, 8px) - ${size / 2}px)`);
+    // Nothing moves it: no rule places it by the panel's state.
+    expect(shell.filter((r) => r.selectors.some((s) => s.includes(".panel-btn")) && ["top", "right", "left", "transform"].some((p) => r.decls.has(p)))).toHaveLength(1);
+    expect(px(decl(shell, '[data-panelbtn="bar"] .main > .keep > .header', "padding-right"))).toBeGreaterThanOrEqual(right + size);
+    expect(decl(shell, '[data-panelbtn="bar"] .stage-pane[data-last] > .header', "padding-right")).toBe(`calc(${decl(shell, '[data-panelbtn="bar"] .main > .keep > .header', "padding-right")} - var(--scrollbar-w))`);
+    for (const mode of ['[data-inspmode="dock"]', '[data-inspfull="on"]']) {
+        expect(px(decl(shell, mode + " .inspector-head", "padding-right"))).toBeGreaterThanOrEqual(right + size);
+    }
+});
+
 test("the rail's top row is centred on the line", () => {
     expect(decl(css("sidebar.css"), ".side-top", "height")).toBe("calc(2 * (var(--top-line) - var(--win-pad, 8px)))");
     expect(winPad + (2 * (line - winPad)) / 2).toBe(line);

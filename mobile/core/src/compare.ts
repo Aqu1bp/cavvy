@@ -4,10 +4,11 @@
 import type { Rpc } from "../../../gui/src/lib/rpc";
 import { blockedBy, toWire } from "../../../gui/src/lib/attachments";
 import { basename } from "../../../gui/src/lib/format";
+import { branchName } from "../../../gui/src/lib/home-project";
 import { modelName, runModelName } from "../../../gui/src/lib/model-name";
 import { createRunSheet } from "../../../gui/src/lib/run-sheet";
 import { createEffect, createRoot, createSignal, on } from "solid-js";
-import { activate, app, homeShownMode, homeSettings, linkedMachine, modelsFor, refreshSessions, rpcFor, toast } from "../../../gui/src/state/app";
+import { activate, app, homeOn, homeShownMode, homeSettings, homeStartsFrom, linkedMachine, modelsFor, pickStart, refreshSessions, rpcFor, toast } from "../../../gui/src/state/app";
 import { comparePicks, setComparePicks } from "../../../gui/src/state/ui";
 import { act } from "./act";
 import { boxFor, misplaced, typed } from "./composer";
@@ -15,7 +16,7 @@ import { page, type PageRow } from "./page";
 
 let link: Rpc | undefined;
 const run = createRunSheet({
-    start: (req, confirmPaid) => link!.call("runs.start", { path: req.path, models: req.models, text: req.text, ...toWire(req.attachments), mode: req.mode, confirmPaid }),
+    start: (req, confirmPaid) => link!.call("runs.start", { path: req.path, models: req.models, text: req.text, ...toWire(req.attachments), mode: req.mode, from: req.from, confirmPaid }),
     trust: (folder, trust) => link!.call("projects.trust", { path: folder, trust }),
     refresh: () => void refreshSessions(),
 });
@@ -38,8 +39,9 @@ export async function sendToSeveral(text: string | undefined, draft?: string): P
     const blocked = blockedBy(at.draft.attachments, models.every((m) => m.supportsPdf !== false), models.every((m) => m.supportsImages !== false));
     if (blocked) return toast(blocked, "warn"), { how: "kept" };
     link = rpcFor(undefined);
-    const ok = await run.startRun({ path: app.homeCwd!, models: comparePicks()!, text: at.draft.text, attachments: [...at.draft.attachments], mode: homeShownMode() ?? homeSettings().defaultMode ?? "acceptEdits" });
-    if (ok) b.draft.clearSent(at, false), b.setRev((n) => n + 1), setComparePicks(undefined);
+    const path = app.homeCwd!, where = homeOn();
+    const ok = await run.startRun({ path, from: homeStartsFrom(), models: comparePicks()!, text: at.draft.text, attachments: [...at.draft.attachments], mode: homeShownMode() ?? homeSettings().defaultMode ?? "acceptEdits" });
+    if (ok) b.draft.clearSent(at, false), b.setRev((n) => n + 1), setComparePicks(undefined), pickStart(path, where);
     return { how: ok ? "sent" : "kept" };
 }
 
@@ -73,7 +75,7 @@ page("run", () => () => {
         case "done":
             return {
                 title: `Sent to ${p.results.filter((r) => r.ok).length} of ${p.results.length} models`, sub,
-                sections: [{ foot: `Each worktree starts from ${basename(s.req.path)}'s last commit.`, rows: p.results.map((r) => ({ k: "row", id: r.model, provider: r.model.split(":")[0], label: runModelName(r), detail: r.ok ? r.branch : r.error, tone: r.ok ? undefined : "danger", do: r.ok && r.sessionId ? ["run.open", { id: r.sessionId }] : undefined, closes: true })) }],
+                sections: [{ foot: `Each worktree starts from ${s.req.from ? branchName(s.req.from) : `${basename(s.req.path)}'s last commit`}.`, rows: p.results.map((r) => ({ k: "row", id: r.model, provider: r.model.split(":")[0], label: runModelName(r), detail: r.ok ? r.branch : r.error, tone: r.ok ? undefined : "danger", do: r.ok && r.sessionId ? ["run.open", { id: r.sessionId }] : undefined, closes: true })) }],
             };
         default:
             return { title: p.kind === "unknown" ? "Run outcome unknown" : "The run didn't start", sub, sections: [{ rows: [note(p.message, p.kind === "error" ? "danger" : undefined)] }] };

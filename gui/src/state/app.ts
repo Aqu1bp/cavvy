@@ -20,6 +20,7 @@ import { listChanges } from "../lib/list-changes";
 import { paths } from "./filelinks";
 import { repeatedToast, ToastLifetime, toastMs, type Toast, type ToastAction } from "../lib/toasts";
 export type { Toast } from "../lib/toasts";
+import { projectFolder } from "../lib/home-project";
 import { DelayedPending } from "../lib/delayed-pending";
 import { safeRenderText } from "../lib/render-error";
 import { afterFailedReopen } from "../lib/reopen";
@@ -1451,11 +1452,39 @@ export function homeAt(): HomeAt {
  * gets no worktree of its own. A key (homeKey), so the same path on another machine isn't it.
  */
 export const [homeDirect, setHomeDirect] = createSignal<string>();
+/** The branch (its full name) picked on Home for the next session's own worktree to start from, by folder and machine (homeKey). */
+const [homeStarts, setHomeStarts] = createSignal<Readonly<Record<string, string>>>({});
+/** The one picked for `cwd` on `on`; none: what its server starts one from. */
+export const startPicked = (cwd: string | undefined, on: string | undefined) => (cwd ? homeStarts()[homeKey(cwd, on)] : undefined);
+export function pickStart(cwd: string, on: string | undefined, ref?: string) {
+    const key = homeKey(cwd, on);
+    const { [key]: _, ...rest } = homeStarts();
+    setHomeStarts(ref ? { ...rest, [key]: ref } : rest);
+    // What was said of the one picked before (startGone) is dealt with. Said of another folder's too, it's one card.
+    const said = goneSaid.get(key);
+    goneSaid.delete(key);
+    if (said && ![...goneSaid.values()].includes(said)) for (const t of toasts.filter((t) => isError(t) && t.message === said)) dismissToast(t.id);
+}
+const goneSaid = new Map<string, string>();
+/** The branch picked is gone, as its server says: a card, until another is picked for that folder. */
+export function startGone(cwd: string, on: string | undefined, message: string) {
+    goneSaid.set(homeKey(cwd, on), message);
+    toast(message, "error");
+}
+/**
+ * A session was made from `cwd` on `on`, as `sent`: the next one from Home is in a worktree of its own again, from the
+ * usual place, unless something else was picked meanwhile.
+ */
+export function clearHomeChoice(cwd: string, on: string | undefined, sent: { own?: boolean; start?: string }) {
+    if (sent.own === false && homeDirect() === homeKey(cwd, on)) setHomeDirect(undefined);
+    if (startPicked(cwd, on) === sent.start) pickStart(cwd, on);
+}
 /**
  * Home's folder, on its machine (homeKey), as Home last inspected it: whether its server offers a new session there a
- * worktree of its own, and the mode one starts in with none picked (an older one says neither).
+ * worktree of its own, what one starts from when that isn't the folder's commit, the mode one starts in with none
+ * picked, and the project a worktree belongs to (an older one says none of them).
  */
-export const [homeInspected, setHomeInspected] = createSignal<{ key: string; own: boolean; mode?: PermissionModeId }>();
+export const [homeInspected, setHomeInspected] = createSignal<{ key: string; own: boolean; from?: string; mode?: PermissionModeId; project?: string }>();
 /** A worktree of its own being made for the session sent from Home. */
 export const [homeMaking, setHomeMaking] = createSignal(false);
 /** The window's own machine (undefined) isn't this computer in a window on a server (""): one's mode isn't shown for the other's folder. */
@@ -1467,6 +1496,8 @@ const inspectedAt = (cwd: string | undefined, on: string | undefined) => {
 };
 /** Home's folder offers its next session a worktree of its own. */
 export const homeOwnOffered = () => Boolean(inspectedAt(app.homeCwd, homeOn())?.own);
+/** The project Home's folder is in: the folder, or the main checkout it's a worktree of. */
+export const homeProject = () => app.homeCwd && projectFolder(app.homeCwd, inspectedAt(app.homeCwd, homeOn())?.project);
 /** The mode a session sent from Home starts in with none picked, as its server said of the folder: the project's own default counts there. */
 export const homeStartMode = () => inspectedAt(app.homeCwd, homeOn())?.mode;
 /**
@@ -1484,12 +1515,18 @@ export const homeShownMode = () => homeModeOf() ?? homeStartMode();
 export const asksOwnWorktree = (cwd: string, on: string | undefined) => homeDirect() !== homeKey(cwd, on) && inspectedAt(cwd, on)?.own !== false;
 /** A session sent from Home gets a worktree of its own: offered, and the user hasn't picked the folder itself. */
 export const homeOwnWorktree = () => homeOwnOffered() && asksOwnWorktree(app.homeCwd!, homeOn());
+/** The branch (its full name) Home says a worktree of its own starts from, when it isn't the folder's commit: a Compare run's start there too. */
+export function homeStartsFrom(): string | undefined {
+    if (!homeOwnWorktree()) return undefined;
+    const usual = inspectedAt(app.homeCwd, homeOn())?.from;
+    return startPicked(app.homeCwd, homeOn()) ?? (usual && `refs/remotes/${usual}`);
+}
 
 /**
  * Make a session in `cwd`, on Home's machine as it was when `at` was taken (the user may have moved on since).
- * `own`: in a worktree of its own there, named from what it's about (its first message).
+ * `own`: in a worktree of its own there, named from what it's about (its first message), from the branch `from`.
  */
-export async function createSession(cwd: string, at: HomeAt = homeAt(), own?: { about: string }): Promise<SessionHandle> {
+export async function createSession(cwd: string, at: HomeAt = homeAt(), own?: { about: string; from?: string }): Promise<SessionHandle> {
     // From Home on another machine: made there, and opened here as one of its sessions is.
     const { there, mode } = at;
     const snap = await (there ? there.link : rpc).call("session.create", { cwd, mode, ...(own ? { worktree: own } : {}) });

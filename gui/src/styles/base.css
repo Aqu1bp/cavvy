@@ -39,14 +39,11 @@ body {
 
 .selectable,
 .transcript,
-.prompt-comment-text,
-.dc-text,
 .user-text,
 .md,
 .md-block,
 .reply,
 .narration,
-.thinking-text,
 .wthought,
 .wtext,
 .code,
@@ -60,7 +57,6 @@ body {
 .shell-block,
 .xterm,
 .mono,
-.set-val,
 .err,
 .tone-err,
 pre,
@@ -228,8 +224,7 @@ h3 {
 
 /* ---- Utilities ---- */
 
-.grow,
-.spacer {
+.grow {
     flex: 1;
 }
 
@@ -471,11 +466,6 @@ h3 {
     height: calc(24 * var(--sp));
 }
 
-.hb.lg {
-    width: calc(32 * var(--sp));
-    height: calc(32 * var(--sp));
-}
-
 /* Words on a tint: the design's .tag. */
 .chip,
 .pill {
@@ -597,8 +587,6 @@ select:focus-visible {
     .input:focus,
     .select:focus,
     .composer:focus-within,
-    :root .itab-input:focus,
-    :root .itab-feedback:focus,
     :root .mp-search input:focus-visible {
         outline: 2px solid Highlight;
     }
@@ -607,7 +595,6 @@ select:focus-visible {
     .segmented-item.on:not(:focus-visible),
     .menu-item.sel:not(:focus-visible),
     .menu-item.current:not(:focus-visible),
-    .mr.sel,
     .rw-item.on:not(:focus-visible) {
         outline: 1px solid SelectedItem;
         outline-offset: -1px;
@@ -708,20 +695,26 @@ select:focus-visible {
 /* The frame stays level with the native controls at every text size. */
 .side-top .icon-btn > .lucide,
 .header .icon-btn > .lucide,
-.insp-lead .icon-btn > .lucide {
+.insp-lead .icon-btn > .lucide,
+.inspector-head .rail-tab > .lucide,
+.panel-btn > .lucide {
     width: var(--frame-icon);
     height: var(--frame-icon);
 }
 
 /* The plus and up arrow occupy only 14 of Lucide's 24 units, versus 18–20
    for a panel or folder. Give them more room without enlarging the button. */
-.scripts-add > .lucide-plus,
 .rail-tab > .lucide-plus,
 .bar-attach > .lucide-plus,
 .send-btn > .lucide-arrow-up {
     width: calc(18 * var(--sp));
     height: calc(18 * var(--sp));
     stroke-width: 1.55;
+}
+
+.inspector-head .rail-tab > .lucide-plus {
+    width: 20px;
+    height: 20px;
 }
 
 svg.lucide {

@@ -16,7 +16,7 @@ import type { PermissionMode } from "../../permissions/modes";
 import type { ProviderDef } from "../../providers/registry";
 import { type AssistantMessage, type ChatRequest, type ModelInfo } from "../../providers/types";
 import { TurnRecord } from "../claude-live";
-import { JsonLinesProcess, cliMessage, extraArgs, findCli, requireCli } from "../cli";
+import { JsonLinesProcess, cliMessage, extraArgs, findCli, requireCli, stderrByName } from "../cli";
 import { cliEnv } from "../../providers/agent-env";
 import { STRICTNESS, modeSwitched } from "../codex";
 import { agentCli, type AgentCliDef } from "../defs";
@@ -71,10 +71,11 @@ class AcpAdapter implements AgentCliAdapter {
     spawn(cfg: SpawnConfig): SpawnSpec {
         const bin = requireCli(this.def.id, this.def.cli);
         const own = this.agent.spawn(cfg);
-        const args = [...extraArgs(this.def.id), ...(this.def.acpArgs ?? []), ...own.args];
+        const all = (log: string[]) => [...extraArgs(this.def.id), ...(this.def.acpArgs ?? []), ...log, ...own.args];
+        const { bin: run, args } = (this.agent.logToStderr && stderrByName(bin, all(this.agent.logToStderr))) || { bin, args: all([]) };
         // The user's variables for it (agent-env.ts), then what Cavvy sets for it (its permission config).
         const env = { ...cliEnv(this.def.id), ...own.env };
-        return { bin, args, cwd: cfg.cwd, env, fingerprint: spawnFingerprint({ bin, args, cwd: cfg.cwd, env }) };
+        return { bin: run, args, cwd: cfg.cwd, env, fingerprint: spawnFingerprint({ bin: run, args, cwd: cfg.cwd, env }) };
     }
 
     async connect(proc: JsonLinesProcess, events: CliEventSink, host: SessionHost): Promise<CliConnection> {

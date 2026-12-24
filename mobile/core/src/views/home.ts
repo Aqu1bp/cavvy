@@ -2,12 +2,15 @@
 // The phone has no projects of its own, so it's always on one of the user's machines.
 
 import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
-import type { ProjectInfo, WorktreeInfo } from "@shared/protocol";
+import type { ProjectInfo } from "@shared/protocol";
 import { ago, basename } from "../../../../gui/src/lib/format";
+import { branchName, recentProjects } from "../../../../gui/src/lib/home-project";
+import { findStart, startRows, type UsualStart } from "../../../../gui/src/lib/start-rows";
+import { findWorktrees, worktreeRows } from "../../../../gui/src/lib/worktree-rows";
 import { composerStorage } from "../../../../gui/src/lib/drafts";
 import { asksForSetup, setupNote, setupTabLabel } from "../../../../gui/src/lib/setup";
 import { openProject, trustAndContinue } from "../../../../gui/src/state/actions";
-import { app, homeDraftKey, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, homeProjects, homeSettings, homeShownMode, modelsFor, providersFor, rpcFor, setHomeDirect, setHomeInspected, toast, trustRequest } from "../../../../gui/src/state/app";
+import { app, homeDraftKey, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, homeProject, homeProjects, homeSettings, homeShownMode, modelsFor, pickStart, providersFor, rpcFor, setHomeDirect, setHomeInspected, startPicked, toast, trustRequest } from "../../../../gui/src/state/app";
 import { inspect } from "../../../../gui/src/state/home-ahead";
 import { serverTouched } from "../../../../gui/src/state/servers";
 import { comparePicks, terminalActions } from "../../../../gui/src/state/ui";
@@ -15,7 +18,7 @@ import { errorOf, type FormError } from "../../../../gui/src/components/Worktree
 import { act } from "../act";
 import { going, trusting } from "../composer";
 import { asked, page, type PageRow } from "../page";
-import { short } from "../paths";
+import { homeIn, short } from "../paths";
 import { view } from "../view";
 import { touched } from "./providers";
 import { modelView, modeView } from "./session";
@@ -27,6 +30,18 @@ const [round, setRound] = createSignal(0);
 const [answered, setAnswered] = createSignal<string>();
 /** The folder asked about again: it was trusted, or went to another branch. */
 export const homeAgain = () => setRound((n) => n + 1);
+
+/** What a worktree made for the next chat starts from with no branch picked (WorktreePicker.tsx usual). */
+const usualStart = (p: ProjectInfo): UsualStart =>
+    p.worktreeFrom ? { name: p.worktreeFrom, note: "Default", is: `refs/remotes/${p.worktreeFrom}` }
+    : p.branch ? { name: p.branch, note: "Current branch", is: `refs/heads/${p.branch}` }
+    : { name: "Current commit", note: "" };
+/** What it starts from, as it stands. None: it isn't one of its own, or its server is too old to be told. */
+const startName = (p: ProjectInfo | undefined) => {
+    if (!p?.project || !homeOwnWorktree()) return undefined;
+    const picked = startPicked(app.homeCwd, homeOn());
+    return picked ? branchName(picked) : p.branch || p.worktreeFrom ? usualStart(p).name : "the current commit";
+};
 
 view("home", () => {
     const at = createMemo(() => (app.homeCwd && homeOn() !== undefined ? { cwd: app.homeCwd, on: homeOn()! } : undefined), undefined, { equals: (a, b) => a?.cwd === b?.cwd && a?.on === b?.on });
@@ -41,7 +56,7 @@ view("home", () => {
                     if (!live) return;
                     setInfo({ key, info: i });
                     if (!trusting.on) setAnswered();
-                    setHomeInspected({ key, own: Boolean(i.ownWorktree), mode: i.startMode });
+                    setHomeInspected({ key, own: Boolean(i.ownWorktree), from: i.worktreeFrom, mode: i.startMode, project: i.project });
                 },
                 (e: Error) => live && (setInfo({ key, error: e.message }), setAnswered()),
             );
@@ -64,9 +79,9 @@ view("home", () => {
         const trust = !here || (a && answered() === homeKey(a.cwd, a.on)) ? undefined : p?.needsTrust?.length ? { files: p.needsTrust } : p?.askTrust && !none ? {} : undefined;
         return {
             on: machine, going: !here || undefined, name: nameOn(machine), machines: machineRows().map((m) => ({ key: m.key, name: m.name, kind: m.kind, up: m.up, note: m.note })),
-            cwd: a?.cwd, project: a && basename(a.cwd), folder: a && short(a.cwd), error: here ? i?.error : undefined, git: (a && git) || undefined, asking: !i || undefined, branch: p?.branch,
-            own: homeOwnWorktree() || undefined, ownOffered: homeOwnOffered() || undefined, making: homeMaking() || undefined, trust,
-            projects: homeProjects().map((x) => ({ path: x.path, name: x.name, folder: short(x.path), on: x.path === a?.cwd || undefined })),
+            cwd: a?.cwd, project: a && basename(homeProject() || a.cwd), folder: a && short(a.cwd), error: here ? i?.error : undefined, git: (a && git) || undefined, asking: !i || undefined, branch: p?.branch,
+            own: homeOwnWorktree() || undefined, start: startName(p), ownOffered: homeOwnOffered() || undefined, making: homeMaking() || undefined, trust,
+            projects: recentProjects(homeProjects()).map((x) => ({ path: x.path, name: x.name, folder: short(x.path), on: x.path === homeProject() || undefined })),
             model: { ...modelView(undefined, undefined, settings.model), effort: settings.effort, fast: settings.fastMode || undefined }, mode: homeShownMode() ? modeView(homeShownMode()!, Boolean(settings.allowBypass)) : modeView(settings.defaultMode ?? "acceptEdits", Boolean(settings.allowBypass)),
             connect: none ? providersFor(undefined).filter((x) => x.agentCli?.installed && !x.configured).map((x) => ({ id: x.id, name: x.name, plan: x.agentCli!.plan })) : undefined,
             several: comparePicks()?.length || undefined,
@@ -102,30 +117,56 @@ page("cli-sessions", () => {
 
 // ---- where in the repository
 
-const label = (w: WorktreeInfo) => w.branch || (w.detached ? `Detached · ${w.head?.slice(0, 7) ?? "HEAD"}` : "Worktree");
+/** More than this many worktrees: a search over them. */
+const FEW = 8;
 page("worktrees", () => {
     const cwd = app.homeCwd!;
     const where = homeOn();
     const list = asked(() => rpcFor(undefined).call("projects.worktrees", { path: cwd }));
+    const [q, setQ] = createSignal("");
+    act({ "worktrees.find": (p) => void setQ(p.text) });
+    // Ordered as they're listed: a session working meanwhile doesn't move one from under the finger.
+    const rows = createMemo(on(list.get, (l) => worktreeRows(l ?? [], [...app.sessions, ...app.archived].filter((s) => s.machine === where), homeIn(cwd))));
     return () => {
         const all = list.get() ?? [];
         const main = all.find((w) => w.main);
-        const shown = (w: WorktreeInfo) => (main && w.path.startsWith(`${main.path}/`) ? w.path.slice(main.path.length + 1) : short(w.path));
         const own = homeOwnWorktree();
         const now = all.find((w) => w.current);
         return {
-            title: "Work in", loading: !list.get() && !list.error(), error: list.error(),
+            title: "Work in", loading: !list.get() && !list.error(), error: list.error(), empty: q().trim() ? "No worktrees match." : undefined,
+            search: all.length > FEW ? { text: q(), placeholder: "Search worktrees", do: ["worktrees.find"] } : undefined,
             sections: [
-                homeOwnOffered() && { rows: [{ k: "row", id: "own", icon: "git.branch", label: "Own worktree", detail: `A new one, from ${now?.branch || "HEAD"}`, on: own, do: ["ownWorktree", { on: true }], closes: true }] },
+                homeOwnOffered() && !q().trim() && { rows: [{ k: "row", id: "own", icon: "git.branch", label: "Own worktree", on: own, do: ["ownWorktree", { on: true }], closes: true }] },
                 {
                     title: "Worktrees",
-                    rows: all.map((w) => {
-                        const bad = !w.exists ? "Folder missing" : w.prunable !== undefined ? `Unavailable${w.prunable ? `: ${w.prunable}` : ""}` : w.locked !== undefined ? `Locked${w.locked ? `: ${w.locked}` : ""}` : undefined;
-                        return { k: "row", id: w.path, label: label(w), mono: Boolean(w.branch), detail: bad ?? (w.main ? "Main checkout" : shown(w)), on: w.current && !own, off: !w.exists || w.prunable !== undefined, do: ["home.workIn", { path: w.path }], closes: true, more: w.managed && main ? [{ label: "Remove worktree…", tone: "danger", do: ["go", { page: "remove-worktree", cwd, main: main.path, path: w.path, branch: w.branch }] }] : undefined };
-                    }),
+                    rows: findWorktrees(rows(), q()).map(({ w, ...r }): PageRow => ({
+                        k: "row", id: w.path, label: r.name, mono: Boolean(w.branch), detail: r.problem ? [r.note, (w.exists && w.prunable) || w.locked].filter(Boolean).join(": ") : (r.note ?? r.where), on: w.current && !own, off: r.gone, do: ["home.workIn", { path: w.path }], closes: true,
+                        more: w.managed && main ? [{ label: "Remove worktree…", tone: "danger", do: ["go", { page: "remove-worktree", cwd, main: main.path, path: w.path, branch: w.branch }] }] : undefined,
+                    })),
                 },
-                Boolean(main) && { rows: [{ k: "row", id: "new", icon: "plus", label: "New worktree…", go: ["new-worktree", { cwd, main: main!.path, base: now?.branch || now?.head || "", on: where }] }] },
+                Boolean(main) && !q().trim() && { rows: [{ k: "row", id: "new", icon: "plus", label: "New worktree…", go: ["new-worktree", { cwd, main: main!.path, base: now?.branch || now?.head || "", on: where }] }] },
             ],
+        };
+    };
+});
+
+/** The branch the next chat's own worktree starts from. */
+page("start-from", () => {
+    const cwd = app.homeCwd!;
+    const where = homeOn();
+    const key = homeKey(cwd, where);
+    const list = asked(() => rpcFor(undefined).call("git.branches", { cwd }));
+    const [q, setQ] = createSignal("");
+    act({ "start.find": (p) => void setQ(p.text) });
+    // Switched in a terminal since the folder was looked at: what's shown of it is asked for again.
+    createEffect(on(list.get, (l) => l && info()?.key === key && info()!.info && l.current !== info()!.info!.branch && homeAgain(), { defer: true }));
+    return () => {
+        const p = info()?.key === key ? info()!.info : undefined;
+        const picked = startPicked(cwd, where);
+        return {
+            title: "Starts from", error: list.error(), loading: !p || (!list.get() && !list.error()), empty: "No branches match.",
+            search: { text: q(), placeholder: "Search branches", do: ["start.find"] },
+            sections: [{ rows: p ? findStart(startRows(list.get(), usualStart(p)), q()).map((r): PageRow => ({ k: "row", id: r.ref ?? "usual", label: r.name, mono: true, value: r.note || undefined, on: r.ref === picked, do: ["home.start", { cwd, on: where, ref: r.ref }], closes: true })) : [] }],
         };
     };
 });
@@ -254,6 +295,7 @@ async function workIn(path: string) {
 }
 act({
     "home.workIn": (p) => workIn(p.path),
+    "home.start": (p) => pickStart(p.cwd, p.on, p.ref),
     "home.again": homeAgain,
     async "home.trust"(p) {
         // Away at once: on a slow connection the answer takes a while to get there. Back if it doesn't.

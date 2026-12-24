@@ -1,14 +1,14 @@
 // The title bar over the conversation: the session's title (double-click
 // renames) and branch, the project before it when the rail is hidden, and at
-// the right one glass capsule of tools: the changes, the project's scripts,
-// the side panel and the session's menu.
+// the right one glass capsule of tools: the changes, the project's scripts
+// and the session's menu. (The side panel's button is the window's: App.tsx.)
 
 import { createEffect, createMemo, createResource, createSignal, For, lazy, on, Show, Suspense, type JSX } from "solid-js";
-import { Archive, ChevronDown, ClipboardCopy, Code, Copy, Ellipsis, FileDiff, GitBranch, Hand, History, Minimize2, PanelLeft, PanelRight, Pencil, Search, ShieldAlert, Sparkles, SquarePen, TerminalSquare, Trash2, X } from "lucide-solid";
+import { Archive, ChevronDown, ClipboardCopy, Code, Copy, Ellipsis, FileDiff, GitBranch, Hand, History, Minimize2, PanelLeft, Pencil, Search, ShieldAlert, Sparkles, SquarePen, TerminalSquare, Trash2, X } from "lucide-solid";
 import type { SessionSummary } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, homeFolderOf, machineFor, reportError, rpc, toast } from "../state/app";
-import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, openPanel, toggleSidebar } from "../state/actions";
+import { app, homeFolderOf, homeProject, machineFor, reportError, rpc, toast } from "../state/app";
+import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, toggleSidebar } from "../state/actions";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { prefs } from "../state/prefs";
 import { agentFocus, gitModule, homeHeld, setRewindOpen, openFind, review, setReview, setSettingsTab, settingsTab, shellLayout } from "../state/ui";
@@ -269,11 +269,6 @@ export function Header(p: { handle?: SessionHandle; title?: string }) {
                                 <ProjectScripts cwd={cwd()} sessionId={st()?.id} />
                             )}
                         </Show>
-                        <Show when={(st() || app.homeCwd) && !shellLayout().inspector.open}>
-                            <button class="icon-btn head-win" title={withShortcut("Open side panel", "app:togglePanel")} aria-label="Open side panel" onClick={openPanel}>
-                                <PanelRight size={16} />
-                            </button>
-                        </Show>
                         <Show when={st()}>
                             <button ref={moreBtn} class="icon-btn" title="More" aria-label="Session actions" aria-haspopup="menu" aria-expanded={menuOpen()} onClick={() => (setMenuOpen(!menuOpen()), menuOpen() && void refreshEditors())}>
                                 <Ellipsis size={16} />
@@ -289,11 +284,11 @@ export function Header(p: { handle?: SessionHandle; title?: string }) {
                 fallback={
                     <>
                         {/* Home: the project the new session starts in, before its name. */}
-                        <Show when={!p.title && app.homeCwd}>
-                            {(cwd) => (
+                        <Show when={!p.title && homeProject()}>
+                            {(path) => (
                                 <>
                                     {/* Held with Home's first paint (Home.tsx), as the folder's name moves the title. */}
-                                    <span class="main-project" style={{ opacity: homeHeld() ? 0 : undefined }}>{basename(cwd())}</span>
+                                    <span class="main-project" style={{ opacity: homeHeld() ? 0 : undefined }}>{basename(path())}</span>
                                     <CrumbSep held={homeHeld()} />
                                 </>
                             )}

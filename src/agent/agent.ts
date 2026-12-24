@@ -27,6 +27,7 @@ import type {
     UserContent,
     UserMessage,
 } from "../providers/types";
+import { retryWords } from "./retry-words";
 import { ProviderError, modelRef, parseModelRef, textOf, toolCallsOf, assistantText } from "../providers/types";
 import type { Effort, Settings } from "../config/settings";
 import { claudePluginDirs, loadsPluginsNatively, withoutPluginHooks } from "../plugins/native";
@@ -148,7 +149,9 @@ export type AgentEvent =
     | { type: "tool_approved"; id: string; reason: string; sandboxed?: boolean }
     | { type: "tool_end"; call: ToolCallPart; result: ToolResult; durationMs: number; /** Its title now, when what it did was only known at its end (a backend's web search). */ title?: string }
     | { type: "notice"; level: "info" | "warn" | "error"; message: string; /** What it is, for the GUI to draw (#426); `message` stays the whole of it, as text. */ data?: NoticeData }
-    | { type: "retry"; attempt: number; delayMs: number; reason: string; /** What it streamed stands: it goes on with the same response. */ keep?: boolean }
+    | { type: "retry"; attempt: number; delayMs: number; reason: string; /** What it streamed stays while it waits to ask for the response again (`starts_over`). */ keep?: boolean }
+    /** The response a retry kept comes again from its start: what streamed of it goes. */
+    | { type: "starts_over" }
     | { type: "usage"; usage: Usage; cost: CostEstimate; contextTokens: number; /** Already accounted for by the backend; only updates a sub-agent's display. */ displayOnly?: boolean }
     /** `idle`: compacting a conversation left idle, before its prompt cache expires. */
     | { type: "compact_start"; auto: boolean; idle?: boolean }
@@ -1633,7 +1636,7 @@ export class Agent {
                     const base = Math.min(32_000, 1000 * 2 ** (attempt - 1));
                     const delay = pe.retryAfterMs ?? Math.round(base * (0.75 + Math.random() * 0.5));
                     const reason = redact(pe.message);
-                    this.retrying = `${reason} (attempt ${attempt})`;
+                    this.retrying = `${retryWords(reason)} (attempt ${attempt})`;
                     this.emit({ type: "retry", attempt, delayMs: delay, reason });
                     await sleep(delay, signal);
                 }

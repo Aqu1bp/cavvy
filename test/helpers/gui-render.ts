@@ -42,6 +42,7 @@ export const text = (n: Node): string => (n.text ?? "") + n.children.map(text).j
 export const noTerminal = {
     inspectorPane: () => "picker", setInspectorPane() {}, terminalOpen: () => false, setTerminalOpen() {}, setTerminalShown() {}, terminalLogin: () => false, setTerminalLogin() {}, terminalOpenedEarly() {},
     homeOn: () => undefined, linkedMachine: () => undefined, awayUnopened: () => false, machineLink: () => new Promise(() => {}), tabMachines: () => [], rpc: {},
+    togglePanel() {}, withShortcut: (label: string) => label,
 };
 
 /** App.tsx's split view (state/split.ts) with no split: for fixtures that render App with one session. */

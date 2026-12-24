@@ -87,6 +87,7 @@ import {
     toCavvy,
     usersOwnAsk,
     type PendingTool,
+    claudeRetryReason,
 } from "./claude-code";
 
 /**
@@ -1498,8 +1499,7 @@ export class ClaudeConnection implements CliConnection {
                 return this.onTaskNotification(m);
             case "api_retry": {
                 const delay = Number(m.retry_delay_ms ?? m.delay_ms ?? 0);
-                const why = [m.error_status, typeof m.error === "string" ? m.error : m.error?.message].filter(Boolean).join(" ");
-                this.emit({ type: "retry", attempt: Number(m.attempt ?? 1), delayMs: delay, reason: why || "Claude Code is retrying the request" });
+                this.emit({ type: "retry", attempt: Number(m.attempt ?? 1), delayMs: delay, reason: claudeRetryReason(m) });
                 return;
             }
             case "compact_boundary":

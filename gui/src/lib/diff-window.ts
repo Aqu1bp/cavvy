@@ -98,35 +98,21 @@ export function columns(text: string, tab = 8): number {
     return n;
 }
 
-/** The `n` widest lines, so a box holding just them is as wide as all of them would be. */
-export function widest(texts: readonly string[], n = 3): string[] {
-    const top: { w: number; t: string }[] = [];
-    for (const t of texts) {
-        // A line can't be wider than twice its length in columns (tabs aside): skip the measuring when it can't win.
-        if (top.length === n && t.length * 2 < top[n - 1]!.w && !t.includes("\t")) continue;
-        const w = columns(t);
-        if (top.length < n || w > top[n - 1]!.w) {
-            top.push({ w, t });
-            top.sort((a, b) => b.w - a.w);
-            if (top.length > n) top.pop();
-        }
-    }
-    return top.map((x) => x.t);
-}
-
 /**
  * How many lines `text` takes wrapped at `cols` columns, roughly as the browser wraps code (pre-wrap,
  * overflow-wrap: anywhere): at spaces and after hyphens where it can, mid-word where it must.
  */
-export function wrappedLines(text: string, cols: number): number {
-    if (cols <= 0 || text.length <= cols) return 1;
+export function wrappedLines(text: string, cols: number, tab = 8): number {
+    let most = text.length;
+    for (let i = text.indexOf("\t"); i >= 0; i = text.indexOf("\t", i + 1)) most += tab - 1;
+    if (cols <= 0 || most <= cols) return 1;
     let lines = 1;
     let at = 0;
     // Each piece ends at a break opportunity: after a run of spaces, or after a hyphen.
     for (const piece of text.match(/[^\s-]*-|[^\s-]*\s+|[^\s-]+/g) ?? []) {
-        const w = columns(piece);
+        const w = columns(piece, tab);
         // Spaces at the end of a line hang past it.
-        const ink = columns(piece.trimEnd());
+        const ink = columns(piece.trimEnd(), tab);
         if (at + ink <= cols) {
             at += w;
             continue;

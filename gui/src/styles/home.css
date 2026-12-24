@@ -75,36 +75,9 @@
     color: var(--text-2);
 }
 
-.home-value {
-    min-width: 0;
-    padding-right: calc(8 * var(--sp));
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: calc(12 * var(--sp));
-}
-
-/* The folder: the path gives way before the folder's own name does. */
-.home-path {
-    display: flex;
-}
-
-.home-path-dir {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.home-path-name {
-    flex: none;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
 .home-select {
+    flex: 0 1 auto;
     min-width: 0;
-    max-width: calc(260 * var(--sp));
 }
 
 .home-select > svg:first-child {
@@ -180,6 +153,88 @@
 
 .home-trust-actions .btn {
     height: calc(28 * var(--sp));
+}
+
+/* ---- Its menus (HomeMenus.tsx) ----
+   In a short window only the list scrolls: the search, a worktree of its own and the actions stay in sight. */
+.popover.home-menu {
+    padding: 0;
+    overflow: hidden;
+}
+
+.home-menu-body {
+    display: flex;
+    flex-direction: column;
+    max-height: inherit;
+}
+
+.home-menu-part {
+    flex: none;
+    padding: calc(5 * var(--sp));
+}
+
+/* Eight rows and a half: the half says there are more. */
+.home-menu-list {
+    flex: 0 1 auto;
+    min-height: calc(42 * var(--sp));
+    max-height: calc(309 * var(--sp));
+    overflow-y: auto;
+    padding: calc(5 * var(--sp));
+}
+
+:is(.home-menu-part, .home-menu-list) + :is(.home-menu-part, .home-menu-list) {
+    border-top: 1px solid var(--line);
+}
+
+/* What goes with a line, at its end: the name has the room it needs first. */
+.menu-item .menu-where {
+    flex: 0 999 auto;
+    min-width: 0;
+    margin-left: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.menu-item-name:has(+ .menu-where) {
+    flex: 0 1 auto;
+    max-width: 78%;
+}
+
+.menu-where.problem {
+    color: var(--amber);
+}
+
+/* A place too long for its room keeps its last folders. */
+.path-end {
+    direction: rtl;
+}
+
+/* A worktree's bin takes the note's place while the row is pointed at or the keyboard is in it. */
+.wt-row {
+    position: relative;
+}
+
+.wt-remove {
+    position: absolute;
+    top: 50%;
+    right: calc(4 * var(--sp));
+    color: var(--text-3);
+    opacity: 0;
+    transform: translateY(-50%);
+}
+
+.wt-row:is(:hover, :focus-within) .wt-remove {
+    opacity: 1;
+}
+
+.wt-row:has(.wt-remove):is(:hover, :focus-within) .menu-item {
+    padding-right: calc(34 * var(--sp));
+    background: var(--fill-2);
+}
+
+.wt-row:has(.wt-remove):is(:hover, :focus-within) .menu-where {
+    display: none;
 }
 
 .menu-none {

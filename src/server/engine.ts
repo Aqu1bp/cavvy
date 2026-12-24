@@ -71,8 +71,8 @@ import { AGENT_CLIS, agentCli, baseCli } from "../backends/defs";
 import { forgetCachedKeys, getKey, removeKey, setKey } from "../auth/credentials";
 import { detectKeyProvider, validateKey } from "../auth/detect";
 import { FileIndex } from "../ui/mentions";
-import { gitRoot, gitBranch, withoutCommits } from "../util/git";
-import { createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
+import { gitRoot, gitBranch, mainOfWorktree, withoutCommits } from "../util/git";
+import { checkStart, createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, pickBase, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, shortBranch, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
 import { defaultPlanPath, implementPrompt, planName, slugify, writePlanFile } from "./plans";
 import { billingOf, parseRunRequest, sessionWorktreeName, startRun, type RunHost, type RunRecord } from "./runs";
 import { gitChanges, readRegular, replyLines } from "./git-changes";
@@ -1470,9 +1470,12 @@ export class Engine {
      * The mode a session made in `p` starts in when none is asked for: its settings' default (the project's and the
      * local file's count in a folder that's trusted, as workspaceFor opens it), as Runtime takes it.
      */
-    private startModeIn(p: string, found = projectConfigSummary(p)): PermissionMode {
-        const settings = this.workspaces.get(p)?.settings ?? loadSettings(p, { trusted: isTrusted(p) || !found.length });
+    private startModeIn(p: string, settings = this.settingsIn(p)): PermissionMode {
         return modeAllowed(defaultMode(settings, p).mode, this.bypassAllowed(p));
+    }
+
+    private settingsIn(p: string, found = projectConfigSummary(p)): Settings {
+        return this.workspaces.get(p)?.settings ?? loadSettings(p, { trusted: isTrusted(p) || !found.length });
     }
 
     /** `withMode`: with the mode a session there starts in (Home's folder; not each of the recent ones). */
@@ -1481,7 +1484,12 @@ export class Engine {
         const exists = isDir(p);
         const trusted = exists && isTrusted(p);
         const found = exists ? projectConfigSummary(p) : [];
-        const git = exists && Boolean(gitRoot(p));
+        const main = exists ? mainOfWorktree(p) : undefined;
+        // A worktree's repository lists it: git needn't be run to say it's in one.
+        const git = exists && Boolean(main ?? gitRoot(p));
+        const settings = withMode && exists ? this.settingsIn(p, found) : undefined;
+        const fresh = git && settings && worktreeSettings(settings).baseRef === "fresh" ? pickBase(p, "fresh") : undefined;
+        const from = fresh?.ref && fresh.label;
         return {
             path: p,
             name: basename(p) || p,
@@ -1492,8 +1500,10 @@ export class Engine {
             askTrust: exists && !found.length && !this.declined.has(p) && !trustedByUser(p),
             branch: git ? gitBranch(p) : undefined,
             git,
+            project: main ?? p,
             ...(git && !withoutCommits(p) ? { ownWorktree: true as const } : {}),
-            ...(withMode && exists ? { startMode: this.startModeIn(p, found) } : {}),
+            ...(from ? { worktreeFrom: from } : {}),
+            ...(settings ? { startMode: this.startModeIn(p, settings) } : {}),
             openedAt: readStore().recent?.find((r) => r.path === p)?.at,
         };
     }
@@ -1611,11 +1621,21 @@ export class Engine {
         // Projects you've used from the terminal show up too.
         // A session in a worktree of its own counts for the project it was started from.
         for (const s of listAllSessions(60)) if (!seen.has(s.from ?? s.cwd)) seen.set(s.from ?? s.cwd, s.updatedAt);
-        return [...seen]
-            .sort((a, b) => b[1] - a[1])
-            .slice(0, 16)
-            .map(([path, at]) => ({ ...this.inspectProject(path), openedAt: at }))
-            .filter((p) => p.exists);
+        // The sixteen folders used last, then what they leave out of the sixteen projects used last: many worktrees of one
+        // project don't push the others out.
+        const out: ProjectInfo[] = [];
+        const projects = new Set<string>();
+        for (const [path, at] of [...seen].sort((a, b) => b[1] - a[1])) {
+            if (projects.size === 16) break;
+            const project = mainOfWorktree(path) ?? path;
+            const more = out.length >= 16;
+            if (more && projects.has(project)) continue;
+            const p = this.inspectProject(more ? project : path);
+            if (!p.exists) continue;
+            projects.add(project);
+            out.push({ ...p, openedAt: at });
+        }
+        return out;
     }
 
     /** When each project was last used here: the recent list's order, between the store's writes. */
@@ -1759,7 +1779,7 @@ export class Engine {
     }
 
     /** `unlisted`: its folder isn't one of the user's projects (a session that lends to one on a server: guestFor). */
-    async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string; from?: string; suggestedBy?: SuggestedBy } = {}): Promise<Runtime> {
+    async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string; from?: string; startedOn?: string; suggestedBy?: SuggestedBy } = {}): Promise<Runtime> {
         const p = resolve(expandHome(cwd));
         if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
         const ws = this.workspaceFor(p);
@@ -1767,6 +1787,7 @@ export class Engine {
         // Kept in its first line, so it lasts through compaction and restarts (StartSession's bound on chains).
         if (opts.startedBy) session.meta.startedBy = opts.startedBy;
         if (opts.from) session.meta.from = opts.from;
+        if (opts.startedOn) session.meta.startedOn = opts.startedOn;
         if (opts.suggestedBy) session.meta.suggestedBy = opts.suggestedBy;
         // Apply inherited selections before Runtime starts model setup; native threads stay fresh.
         for (const [provider, id] of Object.entries(opts.accounts ?? {})) session.setAccount(provider, id);
@@ -1781,18 +1802,18 @@ export class Engine {
 
     /**
      * A new session in a worktree of its own: on no branch (its agent makes one, OWN_WORKTREE_NOTE), at the folder's
-     * commit (or origin/HEAD, as the `worktree.baseRef` setting says; always the folder's for one another session's
-     * agent started, `startedBy`: StartSession says so), named from `about` (its first message), where
+     * commit (or `from`, the branch the user picked; or origin/HEAD, as the `worktree.baseRef` setting says; always the
+     * folder's for one another session's agent started, `startedBy`: StartSession says so), named from `about` (its first message), where
      * `cavvy --worktree` puts one.
      * Outside a Git repository, or in one with no commits yet, in the folder itself. The folder's trust is asked first; a
      * session that then can't start leaves no worktree behind.
      */
-    private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string }): Promise<Runtime> {
+    private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string }, start?: string): Promise<Runtime> {
         const from = resolve(expandHome(cwd));
         if (!isDir(from)) throw new RpcError(`${from} isn't a folder`);
         this.checkTrust(from);
         // Nothing to check out: told from its files, not by Git failing to make one, which is no yes to work in the folder.
-        if (withoutCommits(from)) return await this.createSession(from, opts);
+        if (!start && withoutCommits(from)) return await this.createSession(from, opts);
         const settings = this.workspaces.get(from)?.settings ?? loadSettings(from, { trusted: isTrusted(from) });
         const set = worktreeSettings(settings);
         const branchPrefix = set.branchPrefix, baseRef = opts.startedBy ? "head" : set.baseRef;
@@ -1800,27 +1821,33 @@ export class Engine {
         try {
             // Not in the folder of one removed as unused: opened again, that one's made again there (putBackWorktree).
             const removed = Object.values(readStore().unusedRemoved ?? {}).map((r) => r.path);
-            wt = await enterSessionWorktree({ cwd: from, like: sessionWorktreeName(about), branchPrefix, baseRef, detached: true, reserved: removed }, this.o.log);
+            wt = await enterSessionWorktree({ cwd: from, like: sessionWorktreeName(about), branchPrefix, baseRef, from: start, detached: true, reserved: removed }, this.o.log);
         } catch (e) {
             // Trust is asked as for the folder itself.
             if (e instanceof RpcError && e.code === "needs_trust") throw e;
             // Not in a Git repository (as Git says now: one made there since it was looked at counts): the folder itself.
-            if (e instanceof RpcError && e.code === "not_git") return await this.createSession(from, opts);
+            // Not when a branch was picked: that isn't what's in the folder.
+            if (!start && e instanceof RpcError && e.code === "not_git") return await this.createSession(from, opts);
+            // The branch picked is gone: another one is picked.
+            if (start && e instanceof RpcError && e.code === "bad_base") throw e;
             // Anything else: the window offers to work in the folder instead.
             throw new RpcError(`Couldn't make a worktree: ${redact((e as Error)?.message ?? String(e))}`, "worktree_failed");
         }
         // The folder as the user left it: opened without its configuration, or trusted (the same files, in a worktree
         // that isn't inside it), for this run, as the terminal carries it.
         if (this.declined.has(from)) this.declined.add(wt.cwd);
-        else if (trustedByUser(from) && !isTrusted(wt.cwd) && wt.sameFolder && baseRef === "head") trustUntilExit(wt.cwd);
+        else if (trustedByUser(from) && !isTrusted(wt.cwd) && wt.sameFolder && baseRef === "head" && !start) trustUntilExit(wt.cwd);
         try {
-            const rt = await this.createSession(wt.cwd, { ...opts, from });
+            const rt = await this.createSession(wt.cwd, { ...opts, from, ...(start ? { startedOn: shortBranch(start) } : {}) });
             // Its own, as a worktree one of its calls made is: the header counts its branch.
             const made = (await madeWorktrees(wt.path)).find((w) => w.path === wt.path || realPath(w.path) === realPath(wt.path));
             if (made) rt.addOwnWorktree(made.path, made.at);
             return rt;
         } catch (e) {
+            const found = start ? projectConfigSummary(wt.cwd) : [];
             await removeIfPristine({ main: wt.main, path: wt.path, ignoredIsWork: false }, this.o.log).catch(() => undefined);
+            // The branch picked has configuration the folder it was asked from doesn't: the repository's trust covers it.
+            if (start && e instanceof RpcError && e.code === "needs_trust") throw new RpcError(`${redact(shortBranch(start))} has configuration (${found.join(", ")}) that can run commands.`, "needs_trust", wt.main);
             // Trust in the folder it was asked from didn't reach the new checkout (one outside it, from another commit):
             // trusting that folder again wouldn't help, working in it would.
             if (e instanceof RpcError && e.code === "needs_trust") throw new RpcError(`Couldn't make a worktree: ${e.message}`, "worktree_failed");
@@ -5246,7 +5273,7 @@ export class Engine {
                 if (p.worktree !== undefined && (!p.worktree || typeof p.worktree !== "object")) throw new RpcError("worktree must be an object", "invalid");
                 // Redacted before it's cut: a key across the cut can't leave a piece of itself in the name.
                 const about = typeof p.worktree?.about === "string" ? redactPrefix(p.worktree.about, 20_000) : "";
-                const rt = p.worktree ? await this.createInOwnWorktree(str(p.cwd, "cwd"), about, opts) : await this.createSession(str(p.cwd, "cwd"), opts);
+                const rt = p.worktree ? await this.createInOwnWorktree(str(p.cwd, "cwd"), about, opts, checkStart(p.worktree.from)) : await this.createSession(str(p.cwd, "cwd"), opts);
                 this.watch(client, rt.id);
                 return rt.snapshot() satisfies SessionSnapshot;
             }

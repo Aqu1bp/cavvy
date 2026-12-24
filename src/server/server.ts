@@ -17,6 +17,7 @@ import type { ServerWebSocket } from "bun";
 import { Engine, RpcError, type EngineClient, type EngineOptions } from "./engine";
 import { parseInput } from "../browser/interact";
 import type { BrowserInput, ClientMessage, Method, ServerEvent, ServerMessage } from "./protocol";
+import { noRoom } from "../util/files";
 import { redact, registerSecret } from "../util/redact";
 import { errorProblem } from "../util/problems";
 import { encodeBrowserFrame, encodeSimulatorFrame } from "./browser-wire";
@@ -363,7 +364,9 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
                         log(`error in ${msg.method}: ${redact(err?.stack ?? String(e))}`);
                         o.problem?.(errorProblem(e, msg.method));
                     }
-                    reply = { id: msg.id, error: { message: redact(err?.message ?? String(e)), code: e instanceof RpcError ? e.code : undefined, folder: e instanceof RpcError ? e.folder : undefined } };
+                    const full = noRoom(e);
+                    const message = full ? `${full[0]!.toUpperCase()}${full.slice(1)}. Free some space, then try again.` : redact(err?.message ?? String(e));
+                    reply = { id: msg.id, error: { message, code: e instanceof RpcError ? e.code : undefined, folder: e instanceof RpcError ? e.folder : undefined } };
                 }
                 if (!notification && ws.readyState === 1) {
                     ws.data.flushHeld?.();

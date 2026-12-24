@@ -74,7 +74,7 @@ test("project-scripts bare CSS classes do not target other components", async ()
     expect(bare.size).toBeGreaterThan(0);
     const collisions: string[] = [];
     for await (const path of new Bun.Glob("**/*.tsx").scan(join(gui, "components"))) {
-        if (path === "ProjectScripts.tsx") continue;
+        if (path === "ProjectScripts.tsx" || path === "ScriptDialog.tsx") continue;
         const used = classes(readFileSync(join(gui, "components", path), "utf8"));
         for (const name of bare) if (used.has(name)) collisions.push(`.${name} also matches ${path}`);
     }

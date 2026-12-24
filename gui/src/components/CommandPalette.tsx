@@ -8,6 +8,7 @@ import { prefs, setPrefs } from "../state/prefs";
 import { terminalOpen, setTerminalOpen } from "../state/terminal";
 import { openGithub, openGit, paletteOpen, setAgentFocus, setJumpTarget, setModelPickerOpen, setPaletteOpen, setRewindOpen, setSettingsTab } from "../state/ui";
 import { ago, tildify } from "../lib/format";
+import { recentProjects } from "../lib/home-project";
 import { MODES } from "./ModePicker";
 import { Dialog } from "./ui/Dialog";
 import { deleteOpen } from "./Header";
@@ -191,7 +192,7 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
             })),
         );
         for (const s of app.sessions) out.push({ id: `s-${s.id}`, section: "Sessions", label: s.title, meta: `${atMachine(s.machine)}${s.projectName} · ${ago(s.updatedAt)}`, keywords: `${s.projectName} ${s.machine ?? ""}`, run: () => void activate(s.id) });
-        for (const p of app.projects) out.push({ id: `p-${p.path}`, section: "Projects", label: `New session in ${p.name}`, meta: tildify(p.path, app.hello?.homeDir), keywords: p.path, run: () => void openProject(p.path) });
+        for (const p of recentProjects(app.projects)) out.push({ id: `p-${p.path}`, section: "Projects", label: `New session in ${p.name}`, meta: tildify(p.path, app.hello?.homeDir), keywords: p.path, run: () => void openProject(p.path) });
         return out;
     });
 
