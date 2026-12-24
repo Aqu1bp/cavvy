@@ -23,6 +23,7 @@ import { addMachine, askAgain, forgets, heard, machineList, machineOfKey, onWake
 import { sendAnswer } from "./outside";
 import { copyText, openExternal } from "./platform";
 import { ask } from "./shims";
+import { startedHere } from "./sign-in-page";
 import { dismiss, editSuggestion, openIt, pickFolder, restore, startIt } from "./suggest";
 import { keyOf, plainTitle, waiting } from "../../../gui/src/state/suggested";
 import { tagText } from "../../../src/agent/suggestion-tags";
@@ -180,12 +181,14 @@ act({
     signin(p) {
         const a = p.do as SignInAction;
         if (a.action === "start" || a.action === "retry" || a.action === "pick") signInPressed.at = Date.now();
+        if (a.action === "start" || a.action === "retry" || a.action === "pick") startedHere.add(p.id);
+        else startedHere.delete(p.id);
         return respond(p.id, p.it, { kind: "signin", ...a });
     },
     async signInTerminal(p) {
         if (await signInAt(p.id, p.it)) return respond(p.id, p.it, { kind: "signin", action: "ran" });
     },
-    askSignIn: (p) => ((signInPressed.at = Date.now()), rpc.call("session.signIn", { id: p.id, watchId: p.watch })),
+    askSignIn: (p) => ((signInPressed.at = Date.now()), startedHere.add(p.id), rpc.call("session.signIn", { id: p.id, watchId: p.watch })),
     stopWatch: (p) => rpc.call("session.stopWatch", { id: p.id, watchId: p.watch }),
     resumeAfterLimit: (p) => rpc.call("session.resumeAfterLimit", { id: p.id }),
 

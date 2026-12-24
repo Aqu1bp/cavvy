@@ -149,7 +149,7 @@ struct SuggestedTask: View {
     @Environment(\.nav) private var nav
     var body: some View {
         Watch(name: "suggested-task", params: ["key": key]) { v in
-            Group { if v.gone.bool { Text("It isn't waiting any more.").font(.ui(16)).foregroundStyle(p.fg3).frame(maxWidth: .infinity, maxHeight: .infinity) } else if v.task.exists { SuggestionForm(session: v.session.str, task: v.task.str, page: true, folded: true) { said(v) } more: { going in
+            Group { if v.gone.bool { Text("It isn't waiting any more.").font(.ui(16)).foregroundStyle(p.fg3).frame(maxWidth: .infinity, maxHeight: .infinity) } else if v.task.exists { SuggestionForm(session: v.session.str, task: v.task.str, page: true, folded: true, off: v.off.bool) { said(v) } more: { going in
                 Button("Dismiss") { store.act("suggested.dismiss", ["keys": [key]]); nav.back() }.buttonStyle(Press(kind: .quiet, height: 50)).disabled(going || v.off.bool)
                 Button("Ask") { store.perform(J(["suggested.ask", ["keys": [key]]]), in: nav) }.buttonStyle(Press(kind: .quiet, height: 50)).disabled(going || v.off.bool)
             } } else { Late { Waiting() }.frame(maxWidth: .infinity, maxHeight: .infinity) } }
@@ -183,6 +183,8 @@ private struct SuggestionForm<Top: View, More: View>: View {
     var session: String, task: String, page = false
     /// Its instructions wait under a line, what's above them having said it.
     var folded = false
+    /// Its machine is away: starting it is asked there first.
+    var off = false
     @ViewBuilder var top: Top
     @ViewBuilder var more: (Bool) -> More
     @Environment(Store.self) private var store
@@ -216,7 +218,7 @@ private struct SuggestionForm<Top: View, More: View>: View {
                     // The keyboard leaves little room: it's for the text.
                     if !typing { HStack(spacing: 8) {
                         more(going)
-                        Button { store.act("suggest.start", at.merging(["page": page]) { a, _ in a }) } label: { Text(going ? "Starting" : r.retry.bool ? "Try again" : "Start").shine(going) }.buttonStyle(Press(kind: .ink, height: 50)).disabled(!r.exists || going || r.blocked.exists)
+                        Button { store.act("suggest.start", at.merging(["page": page]) { a, _ in a }) } label: { Text(going ? "Starting" : r.retry.bool ? "Try again" : "Start").shine(going) }.buttonStyle(Press(kind: .ink, height: 50)).disabled(!r.exists || going || off || r.blocked.exists)
                     } }
                 }.padding(.horizontal, 16).padding(.bottom, 6).background { if folded { Fade() } } }
         }

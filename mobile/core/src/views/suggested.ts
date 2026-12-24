@@ -128,7 +128,7 @@ view<{ key: string }>("suggested-task", (p) => {
         if (!r || left()) return waiting() ? { gone: true } : null;
         const n = r.note;
         return {
-            session: r.session, task: r.id, off: off() || undefined, title: plainTitle(r), kind: n && n.level !== "done" ? KINDS[n.kind] : undefined, done: n?.done && `${n.done}.`,
+            session: r.session, task: r.id, off: off() || !there() || undefined, title: plainTitle(r), kind: n && n.level !== "done" ? KINDS[n.kind] : undefined, done: n?.done && `${n.done}.`,
             // Not sorted yet: what its own agent said it saw.
             text: n ? n.text : why(), when: n?.when, sure: n?.sure, from: sessionTitle(r) || "Session", at: r.at, problem: problem(),
         };
