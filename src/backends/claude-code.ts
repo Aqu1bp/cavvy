@@ -624,6 +624,8 @@ class ClaudeTurn {
     private resolvedModel?: string;
     private contextTokens?: number;
     private aborted = false;
+    /** It said it's compacting its context, and not yet that it's done. */
+    private compacting = false;
     private failure?: string;
     /** CLI-generated assistant error prose, kept out of model history. */
     private diagnostic?: string;
@@ -1769,6 +1771,19 @@ class ClaudeTurn {
                 this.sink.emit({ type: "retry", attempt: Number(m.attempt ?? 1), delayMs: delay, reason: claudeRetryReason(m) });
                 break;
             }
+            case "status":
+                // Its own compaction, at a full context: nothing else comes until it's done (about a minute at 370K).
+                // A sub-agent's isn't said (2.1.354).
+                if (m.status === "compacting") {
+                    if (this.aborted) break;
+                    this.compacting = true;
+                    this.sink.emit({ type: "activity", text: "Compacting conversation" });
+                } else if (this.compacting) {
+                    // Done, or it couldn't: either way the model's request follows. A stop says so itself.
+                    this.compacting = false;
+                    if (!this.aborted) this.sink.emit({ type: "activity", text: "Thinking" });
+                }
+                break;
             case "compact_boundary":
                 this.sink.emit({ type: "notice", level: "info", message: "Claude Code compacted its context.", data: { compacted: true } });
                 break;

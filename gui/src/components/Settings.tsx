@@ -317,7 +317,7 @@ function General() {
                         }}
                     />
                 </Row>
-                <Row title="Compact automatically" desc="When the context fills up">
+                <Row title="Compact automatically" desc="When an API model's context fills up">
                     <Toggle label="Compact automatically" checked={s().autoCompact !== false} onChange={(v) => void update({ autoCompact: v })} />
                 </Row>
                 <Row title="Messages sent while working" desc={`${mod}+Shift+Enter does the other for one message`}>
