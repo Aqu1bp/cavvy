@@ -1861,6 +1861,8 @@ export class CodexTurn {
                 const answer = redact(picked.join("\n"));
                 // Other questions may be open, or skipped: it says which one it's for.
                 answers.push(`Answer to "${q.question}": ${answer}`);
+                // The chat shows the notice, not this: it's for the session's history, which another model may go on from.
+                this.output().texts.push(`[Codex asked "${q.question}", and the user answered: ${answer}]`);
                 this.showAnswer(answeredQuestion(q.question, picked));
             }
             if (!answers.length) return;
