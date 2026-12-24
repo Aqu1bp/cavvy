@@ -380,6 +380,11 @@
     margin: calc(8 * var(--sp)) 0 0 calc(23 * var(--sp));
 }
 
+/* In line with the words: a thumb brings the other 6. */
+.answers .tool-thumbs {
+    margin-left: calc(17 * var(--sp));
+}
+
 /* The running turn's one indicator, always its last row (LiveLine.tsx).
    States share a grid cell and crossfade in place. A running command opens
    its output below the row. */
