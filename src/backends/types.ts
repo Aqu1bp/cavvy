@@ -85,6 +85,8 @@ export interface BackendPermission {
      * Agent.backendPermission.)
      */
     ownMode?: boolean;
+    /** Decided as in this mode, not the session's: Auto picked during a turn, whose CLI has its reviewer from the next one (Grok). */
+    asMode?: PermissionMode;
     /**
      * One of the backend's own the mode doesn't decide (Grok's bookkeeping, its plan file in plan mode): deny
      * rules and Cavvy's protections refuse it, as in bypass; otherwise it's approved without asking. A change to
@@ -438,6 +440,11 @@ export interface AgentBackendClient extends ProviderClient {
     compact(t: Omit<BackendTurn, "prompt" | "images"> & { instructions?: string }): Promise<BackendResult>;
     /** The user changed the permission mode while a turn runs. */
     setMode(m: PermissionMode): void;
+    /**
+     * They changed it with no turn of the agent's running here. Only for a backend whose CLI goes by a mode of its own
+     * in a turn it starts by itself (Claude Code); the others go by the session's mode as each turn starts.
+     */
+    setIdleMode?(): void;
     /** It can take over a turn its CLI started by itself (BackendTurn.adopt). */
     readonly adoptsTurns?: boolean;
     /**

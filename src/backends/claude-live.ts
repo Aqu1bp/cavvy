@@ -439,8 +439,8 @@ export class ClaudeConnection implements CliConnection {
     ) {
         this.caps = { ...def.caps, live: { model: true, effort: true, mode: "control" } };
         this.resuming = resumed;
-        // Started for this turn, in its mode.
-        this.cliMode = MODES[(turn() as LiveTurnConfig | undefined)?.t.mode ?? "default"];
+        // Started for this turn, in the mode it was then (ClaudeCliAdapter.spawn).
+        this.cliMode = MODES[this.host.mode()];
         this.done = this.read();
     }
 
@@ -747,9 +747,18 @@ export class ClaudeConnection implements CliConnection {
         }
         if ("fastMode" in s) flags.fastMode = Boolean(s.fastMode && model.supportsFastMode);
         if (Object.keys(flags).length && !ok(await this.control({ subtype: "apply_flag_settings", settings: flags }))) return "restart";
-        if (s.mode && !ok(await this.control({ subtype: "set_permission_mode", mode: MODES[s.mode] }))) return "restart";
-        if (s.mode) this.cliMode = MODES[s.mode];
+        if (s.mode) {
+            // The mode now, not the turn's: a Stop hook's continuation reuses the turn it went on from, and the user can
+            // switch while a prompt waits for Esc's clean-up.
+            const mode = MODES[this.host.mode()];
+            if (!ok(await this.control({ subtype: "set_permission_mode", mode }))) return "restart";
+            this.cliMode = mode;
+        }
         return "applied";
+    }
+
+    inMode(): boolean {
+        return this.cliMode === MODES[this.host.mode()];
     }
 
     /** Cavvy's mode changed: Claude Code takes it now, between turns too (its background sub-agents follow it). */
@@ -2108,7 +2117,8 @@ class ClaudeCliAdapter implements AgentCliAdapter {
         const { pluginDir } = claudeSkills(this.def.id, t);
         const agentsPath = cfg.agents && Object.keys(cfg.agents).length && !cfg.readOnly ? agentsFileFor(cfg.agents) : undefined;
         const o = { pluginDir, agentsPath, append: [cfg.appendSystemPrompt, cfg.readOnly ? undefined : suggestNote(cfg.orchestrator)], memoryDir: claudeMemoryDirectory(env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR, cfg.cwd, cfg.trusted) };
-        const { args } = claudeArgs(this.def.id, cfg, o);
+        // In the mode now: the user can have switched since the turn was readied, with no process to tell.
+        const { args } = claudeArgs(this.def.id, { ...cfg, mode: this.current?.t.session.mode() ?? cfg.mode }, o);
         // Without what changes on a running process (the model, effort, mode and fast mode) and the session it resumes.
         // Nor the account folders' deny rules: adding or removing an account restarts nothing (#375); a new process has them.
         const fixed = claudeArgs(this.def.id, { ...cfg, model: { ...cfg.model, id: "default", effortLevels: undefined, supportsFastMode: false }, effort: undefined, mode: "default", fastMode: false, resumeId: undefined, forkSession: false }, { ...o, accountDenies: false }).args;
