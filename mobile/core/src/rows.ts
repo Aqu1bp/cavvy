@@ -339,7 +339,7 @@ function answerRows(w: Where, id: string, answers: readonly AnsweredQuestion[], 
     return answers.map((a, i) => {
         const key = i ? `${id}:${i}` : id;
         const on = open(w, key, false), [before, said] = answerWords(a);
-        return { k: "answer", id: key, d, before, said, q: on ? a.question : undefined, open: on || undefined, images: t?.imageKeys?.length && i === answers.length - 1 ? { keys: t.imageKeys.slice(0, 3), name: "Attached" } : undefined };
+        return { k: "answer", id: key, d, before, said, q: on ? a.question : undefined, open: on || undefined, images: t?.imageKeys?.length && i === answers.length - 1 ? { keys: on ? t.imageKeys : t.imageKeys.slice(0, 3), name: "Attached" } : undefined };
     });
 }
 

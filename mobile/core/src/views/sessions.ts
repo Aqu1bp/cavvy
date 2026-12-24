@@ -17,7 +17,7 @@ import { view } from "../view";
 const [rev, setRev] = createSignal(0);
 onMachines(() => setRev((n) => n + 1));
 
-/** The day, so Today turns to Yesterday at midnight without a clock running. */
+/** The day, so Today turns to Yesterday at midnight without a clock running: iOS says when it does. */
 const [today, setToday] = createSignal(new Date().toDateString());
 export const dayTurned = () => setToday(new Date().toDateString());
 
@@ -77,12 +77,15 @@ const [stays, setStays] = createSignal(localStorage.getItem(STAYS) !== "0");
 export { stays };
 act({ "phone.stays": (p) => (localStorage.setItem(STAYS, p.on ? "1" : "0"), void setStays(!!p.on)) });
 
+/** Where each stood in the list (standing.ts). */
+const stood = new Map<string, number>();
+
 view("sessions", () => () => {
     today();
     const now = Date.now();
     const ordered = orderSessions(app.sessions);
     const shown = ordered.filter((s) => !s.settled && !isSnoozed(s));
-    const rows = standingOrder(shown.map((s) => ({ s, row: { ...sessionRow(s), day: dayOf(s, now) } })));
+    const rows = standingOrder(shown.map((s) => ({ s, row: { ...sessionRow(s), day: dayOf(s, now) } })), stood);
     return {
         conn: app.conn, loaded: app.sessionsLoaded, early: early() || undefined, quiet: !prefs.notifications || undefined, stays: (prefs.notifications && stays()) || undefined, machines: machineRows(), rows,
         settled: ordered.filter((s) => s.settled && !isSnoozed(s)).map(sessionRow), snoozed: ordered.filter(isSnoozed).map(sessionRow), archived: app.archived.length,

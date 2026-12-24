@@ -43,7 +43,7 @@ struct Home: View {
             ToolbarItem(placement: .topBarLeading) {
                 if picked != nil { Button("Cancel") { withAnimation(.smooth) { picked = nil } } } else {
                     Menu {
-                        if !store.machines.isEmpty { Button("Pull requests", systemImage: "arrow.triangle.pull") { store.github("pr", in: store.nav) }; Button("Issues", systemImage: "smallcircle.filled.circle") { store.github("issue", in: store.nav) } }
+                        if !store.machines.isEmpty { Button("Pull requests", icon: "git.request") { store.github("pr", in: store.nav) }; Button("Issues", systemImage: "smallcircle.filled.circle") { store.github("issue", in: store.nav) } }
                         Section { Button("Settings", systemImage: "gearshape") { store.nav.go(.settings) } }
                     } label: { Image(systemName: "line.3.horizontal") }.accessibilityLabel("Menu")
                 }
@@ -129,7 +129,7 @@ struct Home: View {
         if s.snoozed.exists { Button("Wake now", systemImage: "sun.max") { store.act("wake", at) } } else if s.status.str != "needs" { Button("Snooze…", systemImage: "moon") { store.sheet("snooze", at) } }
         if !running && !s.snoozed.exists { Button(s.settled.bool ? "Back in play" : "Settle", systemImage: s.settled.bool ? "arrow.up" : "checkmark.circle") { store.act("settle", ["id": s.id.str, "on": !s.settled.bool]) } }
         Toggle(isOn: .init(get: { s.neverSettle.bool }, set: { store.act("neverSettle", ["id": s.id.str, "on": $0]) })) { Label("Never auto-settle", systemImage: "pin.circle") }
-        Button("Fork", systemImage: "arrow.triangle.branch") { store.perform(J(["fork", at]), in: store.nav) }
+        Button("Fork", icon: "git.fork") { store.perform(J(["fork", at]), in: store.nav) }
         if running { Button("Stop", systemImage: "stop.fill", role: .destructive) { store.act("stopRow", at) } } else { Button("Archive", systemImage: "archivebox") { store.act("archive", at) } }
         Button("Delete", systemImage: "trash", role: .destructive) { store.act("delete", at) }
     }
@@ -170,6 +170,8 @@ struct SessionRow: View, Equatable {
     var s: J; var one = false
     /// It's among what's going on.
     var card = false
+    /// A result of Search.
+    var found = false
     /// Picked or not, while several are being chosen.
     var chosen: Bool?
     @Environment(\.p) private var p
@@ -200,10 +202,10 @@ struct SessionRow: View, Equatable {
     private var stands: some View {
         HStack(alignment: .firstTextBaseline, spacing: 7) {
             // Elsewhere its heading says so.
-            if s.pinned.bool, card { Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(p.fg3).accessibilityLabel("Pinned") }
-            if let z = s.snoozed.string { Text(z).foregroundStyle(p.fg3) }
-            else if let o = s.off.string { Text(o).foregroundStyle(p.fg3) }
+            if s.pinned.bool, card || found { Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(p.fg3).accessibilityLabel("Pinned") }
+            if let o = s.off.string { Text(o).foregroundStyle(p.fg3) }
             else if let w = s.word.string { Text(w).foregroundStyle(st == "needs" ? p.warn : st == "failed" ? p.danger : w == "Stopped" ? p.fg2 : p.ok) }
+            else if st != "working", let z = s.snoozed.string { Text(z).foregroundStyle(p.fg3) }
             else if let d = s.at.date { TimelineView(.periodic(from: .now, by: 20)) { t in
                 if st == "working" { Text(worked(d, t.date)).foregroundStyle(p.accentText).shine() } else { Text(ago(d, t.date)).foregroundStyle(p.fg3) }
             } }

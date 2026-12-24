@@ -17,15 +17,17 @@ test("a row says how it's doing only when that's news, in the window's words", (
 });
 
 test("what needs you is first, then news, then what's working, then the rest by day", () => {
-    const at = (id: string, more: Partial<SessionSummary>, status: Parameters<typeof isLive>[1], day: "Pinned" | "Today" | "Yesterday", unread = false) => { const x = s({ id, ...more }); return { s: x, row: { id, day, live: isLive(x, status, unread) } }; };
+    const at = (id: string, more: Partial<SessionSummary>, status: Parameters<typeof isLive>[1], day: "Pinned" | "Today" | "Yesterday", unread = false) => { const x = s({ id, ...more }); return { s: x, row: { id, day, status, live: isLive(x, status, unread) } }; };
+    const stood = new Map<string, number>();
+    const order = (l: typeof rows) => standingOrder(l, stood).map((r) => r.id);
     const rows = [
         at("yesterday", {}, "done", "Yesterday"), at("today", {}, "done", "Today"), at("pinned", {}, "done", "Pinned"),
         at("working", { status: "running" }, "working", "Today"), at("news", {}, "done", "Yesterday", true), at("asks", { status: "waiting" }, "needs", "Today"),
     ];
-    expect(standingOrder(rows).map((r) => r.id)).toEqual(["asks", "news", "working", "pinned", "today", "yesterday"]);
-    // Its machine dropped off for a moment: nothing moves.
-    const gone = rows.map((r) => (["working", "asks"].includes(r.s.id) ? { ...r, row: { ...r.row, live: isLive(r.s, "away", false) } } : r));
-    expect(standingOrder(gone).map((r) => r.id)).toEqual(["asks", "news", "working", "pinned", "today", "yesterday"]);
+    expect(order(rows)).toEqual(["asks", "news", "working", "pinned", "today", "yesterday"]);
+    // Their machine dropped off for a moment, and no longer says what they were doing: nothing moves.
+    const gone = rows.map((r) => (["working", "asks"].includes(r.s.id) ? at(r.s.id, { away: "reconnecting" }, "away", "Today") : r));
+    expect(order(gone)).toEqual(["asks", "news", "working", "pinned", "today", "yesterday"]);
 });
 
 test("a machine is said by what it is, unless two would read the same", () => {
@@ -33,4 +35,5 @@ test("a machine is said by what it is, unless two would read the same", () => {
     expect(shortName("Ana's MacBook Pro", ["Ana's MacBook Pro", "Work's MacBook Pro"])).toBe("Ana's MacBook Pro");
     expect(shortName("Ana's MacBook Pro", ["Ana's MacBook Pro", "MacBook Pro"])).toBe("Ana's MacBook Pro");
     expect(shortName("boxone", ["boxone"])).toBe("boxone");
+    expect(["Ana’s Sam’s Mac", "Sam’s Mac", "Mac"].map((n, _, all) => shortName(n, all))).toEqual(["Ana’s Sam’s Mac", "Sam’s Mac", "Mac"]);
 });

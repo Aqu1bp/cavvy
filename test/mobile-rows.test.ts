@@ -23,9 +23,10 @@ import { setPrefs } from ${from("gui/src/state/prefs.ts")};
 import { setOpen } from ${from("mobile/core/src/folds.ts")};
 import { opened, runRows, turnItems, workRows } from ${from("mobile/core/src/rows.ts")};
 globalThis.rowsOf = (json) => {
-    const { calls, expand, flat, fold, agents, hideLive } = JSON.parse(json);
+    const { calls, expand, flat, fold, unfold, agents, hideLive } = JSON.parse(json);
     setPrefs("expandActivity", Boolean(expand));
     if (fold) setOpen("s", fold, false);
+    if (unfold) setOpen("s", unfold, true);
     const w = { session: "s", flat, agents, hideLive }, items = groupBlocks(calls);
     return JSON.stringify({ run: runRows(w, items), steps: workRows(w, items), first: opened(w, calls[0], calls.slice(1)) });
 };
@@ -95,6 +96,11 @@ test("what you answered is a row of its own for each question, opening to it", (
     expect(of([{ ...ask, id: "old", input: { question: "Which fruit?" }, answers: undefined, summary: "Pear" }]).steps).toMatchObject([{ k: "answer", said: "Pear" }]);
     // Codex's: it has no call for its question.
     expect(of([{ t: "notice", id: "n", level: "info", text: "You answered: Pear", answered: { question: "Which fruit?", answer: "Pear" } }]).steps).toMatchObject([{ k: "answer", id: "n", said: "Pear" }]);
+    // Its attachments: a few, and all of them once it's open.
+    const shots = { ...ask, id: "shots", imageKeys: ["a", "b", "c", "d"] };
+    const keys = (how = {}) => of([shots], how).steps.find((r) => r.images)?.images.keys.length;
+    expect(keys()).toBe(3);
+    expect(keys({ unfold: "shots:1" })).toBe(4);
     // Skipped, it's a step like any other.
     expect(of([{ ...ask, id: "no", answers: undefined, summary: "Dismissed", status: "denied" }]).steps.some((r) => r.k === "answer")).toBe(false);
 });

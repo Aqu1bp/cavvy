@@ -162,6 +162,7 @@ export function heardSession(v: unknown, kept = false): SessionSummary | undefin
         // As kept here (MachineWatch.resting), read back: not a server's to say.
         ...(kept && (s.away === "reconnecting" || s.away === "offline") ? { away: s.away } : {}),
         ...(s.neverSettle === true ? { neverSettle: true as const } : {}),
+        ...(status === "idle" && s.stopped === true ? { stopped: true as const } : {}),
         ...(typeof s.model === "string" && s.model ? { model: cut(s.model, 100) } : {}),
         ...(status === "waiting" && (s.waitingKind === "permission" || s.waitingKind === "question" || s.waitingKind === "plan" || s.waitingKind === "secret" || s.waitingKind === "signin" || s.waitingKind === "confirm") ? { waitingKind: s.waitingKind } : {}),
         ...(typeof s.turnStartedAt === "number" && Number.isFinite(s.turnStartedAt) ? { turnStartedAt: s.turnStartedAt } : {}),

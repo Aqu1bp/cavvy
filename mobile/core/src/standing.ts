@@ -18,14 +18,22 @@ export function wordOf(s: SessionSummary, status: Status, unread: boolean): stri
 /** Among what's going on, at the top: it waits on you, has something you haven't seen, or is at work (or was, when its machine was last heard from). */
 export const isLive = (s: SessionSummary, status: Status, unread: boolean) => status === "needs" || status === "working" || status === "away" || unread || !!s.woke;
 
-/** Needs you, then what you haven't seen, then what's working, then the rest by day; within each, as they came. */
-export function standingOrder<T extends { live?: boolean; day: DayLabel }>(rows: readonly { s: SessionSummary; row: T }[]): T[] {
-    const at = ({ s, row }: { s: SessionSummary; row: T }) => (!row.live ? 3 + DAYS.indexOf(row.day) : s.status === "waiting" ? 0 : s.status === "running" || s.making ? 2 : 1);
+/**
+ * Needs you, then what you haven't seen, then what's working, then the rest by day; within each, as they came. `was`
+ * keeps where each stood: one whose machine drops off no longer says what it was doing, and stays where it was.
+ */
+export function standingOrder<T extends { live?: boolean; status: string; day: DayLabel }>(rows: readonly { s: SessionSummary; row: T }[], was: Map<string, number>): T[] {
+    const at = ({ s, row }: { s: SessionSummary; row: T }) => {
+        if (!row.live) return was.delete(s.id), 3 + DAYS.indexOf(row.day);
+        const now = row.status === "away" ? (was.get(s.id) ?? 2) : row.status === "needs" ? 0 : row.status === "working" ? 2 : 1;
+        was.set(s.id, now);
+        return now;
+    };
     return rows.map((r) => ({ row: r.row, at: at(r) })).sort((a, b) => a.at - b.at).map((r) => r.row);
 }
 
 /** A machine's name where each row says it: "Ana's MacBook Pro" is MacBook Pro, unless another of `all` would be too. */
 export function shortName(name: string, all: readonly string[]): string {
     const bare = (n: string) => n.replace(/^\S.*?['’]s\s+(?=\S)/, "");
-    return all.filter((n) => bare(n) === bare(name)).length < 2 ? bare(name) : name;
+    return all.filter((n) => bare(n) === bare(name) || n === bare(name)).length < 2 ? bare(name) : name;
 }

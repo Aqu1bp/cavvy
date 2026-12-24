@@ -5,6 +5,7 @@
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import type { SessionFindMatch, Turn } from "@shared/protocol";
 import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
+import { answerReads, answersOf, cardOf } from "../../../../gui/src/lib/cards";
 import { findParts, setEntityDecoder } from "../../../../gui/src/lib/find-text";
 import { allMatches, MAX_MATCHES, turnAt, type FindMatch } from "../../../../gui/src/lib/find";
 import { workSegments } from "../../../../gui/src/lib/live-line";
@@ -39,15 +40,29 @@ function open(session: string, t: Turn, part: string) {
     }
 }
 
-/** How far down what it's in match `m` is, 0 to 1: a reply can be taller than the screen. By its lines, as wide as a phone's. */
-function downIn(t: Turn, m: FindMatch, query: string): number {
+/** How far down `all` a match at `at` is, 0 to 1: a reply can be taller than the screen. By its lines, as wide as a phone's. */
+function downIn(all: string, at: number): number {
+    if (at < 0) return 0;
+    const rows = (s: string) => s.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 40)), 0);
+    return Math.max(0, rows(all.slice(0, at)) - 0.5) / rows(all);
+}
+
+/** The row match `m` is drawn in, and how far down it. Each answer to a call's questions has a row (rows.ts answerRows), opened when the match is in what was asked. */
+function rowOf(session: string, t: Turn, m: FindMatch, query: string): { row: string; down: number } {
     const all = findParts(t).find((p) => p.part === m.part)?.text ?? "";
     const [low, q] = [all.toLowerCase(), query.toLowerCase()];
     let at = low.indexOf(q);
     for (let i = 0; i < (m.n ?? 0) && at >= 0; i++) at = low.indexOf(q, at + q.length);
-    if (at < 0) return 0;
-    const rows = (s: string) => s.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 40)), 0);
-    return Math.max(0, rows(all.slice(0, at)) - 0.5) / rows(all);
+    const b = t.blocks.find((x) => x.id === m.part);
+    const answers = b?.t === "tool" && cardOf(b) === "answer" ? answersOf(b) : b?.t === "notice" && b.answered ? [b.answered] : undefined;
+    for (const [i, a] of (at < 0 ? [] : (answers ?? [])).entries()) {
+        const reads = answerReads(a);
+        if (at > reads.length) { at -= reads.length + 1; continue; }
+        const row = i ? `${m.part}:${i}` : m.part;
+        if (at > reads.indexOf("\n")) setOpen(session, row, true);
+        return { row, down: downIn(reads, at) };
+    }
+    return { row: m.part, down: downIn(all, at) };
 }
 
 view<{ id: string }>("inside", ({ id }) => {
@@ -125,7 +140,8 @@ view<{ id: string }>("inside", ({ id }) => {
             const t = has();
             if (!t || shown !== m) return;
             if (m.part !== "prompt") open(id, t, m.part);
-            setAt((was) => ({ turn: m.turnId, row: m.part === "prompt" ? `${m.turnId}:prompt` : m.part, down: downIn(t, m, text()), n: (was?.n ?? 0) + 1 }));
+            const { row, down } = rowOf(id, t, m, text());
+            setAt((was) => ({ turn: m.turnId, row: m.part === "prompt" ? `${m.turnId}:prompt` : row, down, n: (was?.n ?? 0) + 1 }));
         })().catch(() => undefined);
     };
     createEffect(

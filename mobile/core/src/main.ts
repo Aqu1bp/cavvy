@@ -12,6 +12,7 @@ import { wake } from "./hub";
 import { call } from "./actions";
 import { closeView, openView } from "./view";
 import "./views";
+import { dayTurned } from "./views/sessions";
 import { start } from "../../../gui/src/state/app";
 
 const phone = {
@@ -31,7 +32,7 @@ const phone = {
     },
     shown(on: boolean) {
         shown(on);
-        if (on) wake();
+        if (on) dayTurned(), wake();
     },
 };
 (globalThis as unknown as { phone: typeof phone }).phone = phone;
