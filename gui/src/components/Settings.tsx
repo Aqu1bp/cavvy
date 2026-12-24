@@ -278,11 +278,9 @@ function General() {
         ...editorChoices().map((e) => ({ value: e.id, label: e.name, note: !e.installed ? "(not found)" : e.lines || e.id === "finder" ? undefined : "(without line numbers)" })),
     ];
     // Every step, and persistent where the default model offers it.
-    const defaultModel = createMemo(() => {
-        const all = app.models.flatMap((g) => g.models);
-        return all.find((m) => m.ref === s().model) ?? all.find((m) => m.ref === s().autoModel);
-    });
-    const effort = () => (defaultModel() ? effortOn(defaultModel(), s().effort) : s().effort);
+    const defaultModel = createMemo(() => app.models.flatMap((g) => g.models).find((m) => m.ref === (s().model ?? s().autoModel)));
+    // Until the models are listed, as it's set.
+    const effort = () => (app.models.length ? effortOn(defaultModel(), s().effort) : s().effort);
     const effortStops = createMemo(() => {
         const levels = effortLevels(undefined);
         if (effortOn(defaultModel(), "persistent") || effort() === "persistent") levels.push(effortOf("persistent")!);

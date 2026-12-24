@@ -1449,7 +1449,8 @@ export class CodexLiveConnection extends CodexTurn {
         const text = [notes.length ? `<system-reminder>\n${notes.map((n) => n.text).join("\n\n")}\n</system-reminder>` : "", goalGoesOn ? modeSwitched(mode) : ""].filter(Boolean).join("\n\n");
         const label = notes.length === 1 ? notes[0]!.label : notes.some((n) => n.label === SUBS_LABEL) ? SUBS_LABEL : notes.length ? `${notes.length} background commands finished` : "Codex goes on with the goal under the new mode";
         const policy = codexPolicy(mode, t.additionalDirectories, Boolean(t.readOnly), this.hooked("PreToolUse") && !this.nativeHooks);
-        const effort = this.effortOf(t);
+        // As it's set now: `t` is the last turn's, and it may have been turned down since.
+        const effort = this.effortOf(this.host.effort ? { ...t, effort: this.host.effort() } : t);
         const model = t.model.id === "default" ? undefined : t.model.id;
         const planning = this.planning(t, mode, model, effort, goalGoesOn);
         const note = planning.own ? undefined : modeNote(mode, Boolean(t.readOnly));

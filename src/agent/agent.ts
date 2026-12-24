@@ -2711,6 +2711,7 @@ export class Agent {
             ...this.backendHooks(sessionSignal),
             mode: () => this.o.mode.get(),
             fastMode: () => this.fastMode(),
+            effort: () => effortFor(this.model, this.o.settings().effort),
             onScreen: () => this.o.host.ui.onScreen?.() ?? true,
             permission: async (req) => {
                 // A background sub-agent's goes on past the turn (and Esc): only the session's end, or the backend

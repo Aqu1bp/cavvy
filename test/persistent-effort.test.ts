@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import { chmodSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
+import { stripAnsi } from "../src/ui/ansi";
 import { fakeLog, stopLiveCodex } from "./helpers/fake-env";
 import type { ChatRequest, ModelInfo } from "../src/providers/types";
 import type { Effort } from "../src/config/settings";
@@ -162,6 +163,15 @@ test("a sub-agent or a session started from this one takes it only on a model th
     expect(modelEfforts({})).not.toContain("persistent");
 });
 
+test("turned off while a background command runs, the turn its end starts isn't at it", async () => {
+    Object.assign(process.env, { FAKE_CODEX_SCENARIOS: "bg,cmd", FAKE_BG_MS: "200" });
+    const a = await makeAgent({ model: ASTRA });
+    expect(await a.agent.run(say("start it"), { signal: new AbortController().signal })).toBe("done");
+    a.settings.effort = undefined;
+    await until(() => asked().length === 2, "the turn the command's end starts");
+    expect(asked()).toEqual(["persistent", "low"]);
+});
+
 test("Codex's list says which effort a model runs at by itself", async () => {
     const models = await (await clientFor("codex")).listModels();
     expect(models.find((m) => m.id === "gpt-test")).toMatchObject({ effortLevels: ["low", "high", "persistent"], defaultEffort: "low" });
@@ -174,6 +184,37 @@ describe("the terminal app", () => {
         await runCommand(app, "/status");
         return shown;
     };
+    test("/model offers it on the row that has it, says so only there, and doesn't keep it for another", async () => {
+        const settings: any = {};
+        const printed: string[] = [];
+        const picked: string[] = [];
+        const key = (name: string) => ({ name }) as any;
+        /** Opens on gpt-other; `keys` move through it. The effort line after each. */
+        const pick = async (...keys: string[]) => {
+            const lines: string[] = [];
+            const app: any = {
+                customCommands: [], renderLive() {}, model: OTHER, cwd, settings, mode: "default", busy: false, notice() {}, print: (x: unknown) => printed.push(JSON.stringify(x)),
+                mcp: { servers: new Map(), promptCommands: () => [] }, listings: [{ provider: { id: "codex", name: "Codex" }, models: [OTHER, ASTRA], status: "ok" }], refreshListings: async () => {},
+                setModel: async (ref: string) => picked.push(ref),
+                showDialog: (d: any) => {
+                    for (const k of keys) {
+                        d.onKey(key(k));
+                        lines.push(stripAnsi(d.render(120, 40).find((l: string) => l.includes("Effort:")) ?? "").match(/◀ (.*) ▶/)?.[1] ?? "");
+                    }
+                    return d.done;
+                },
+            };
+            await runCommand(app, "/model");
+            return lines;
+        };
+        expect(await pick("down", "left", "up", "enter")).toEqual(["model default", "persistent", "model default", "model default"]);
+        expect(settings.effort).toBeUndefined();
+        expect(printed.join()).not.toContain("Effort set");
+        expect(await pick("down", "left", "enter")).toEqual(["model default", "persistent", "persistent"]);
+        expect(settings.effort).toBe("persistent");
+        expect(printed.join()).toContain("Effort set to");
+        expect(picked).toEqual(["codex:gpt-test"]);
+    });
     test("/status says persistent only where it's in force", async () => {
         expect(await status(ASTRA)).toMatch(/Effort +persistent/);
         expect(await status(OTHER)).toMatch(/Effort +model default/);

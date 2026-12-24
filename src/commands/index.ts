@@ -285,9 +285,12 @@ async function modelCommand(app: App, args: string) {
     const current = app.model ? modelRef(app.model) : undefined;
     const initialEffort = app.settings.effort;
     let refreshing = false;
+    /** The model of the row it's on: that's the one Enter picks. */
+    const listed = (ref: string | undefined) => app.listings.flatMap((l) => l.models).find((x) => modelRef(x) === ref) ?? app.model;
     const d: SelectDialog<string> = new SelectDialog<string>({
         title: "Select model",
-        header: [theme.muted("All models from every provider you have a key for. Type to filter."), effortLine(app)],
+        header: [theme.muted("All models from every provider you have a key for. Type to filter.")],
+        about: (on) => effortLine(app, listed(on)),
         items,
         initial: Math.max(0, items.findIndex((i) => i.value === current)),
         searchable: true,
@@ -296,11 +299,8 @@ async function modelCommand(app: App, args: string) {
         hint: "↑↓ select · type to filter · ←→ effort · ctrl+r refresh · enter confirm · esc cancel",
         onExtraKey: (k, dlg) => {
             if (k.name === "left" || k.name === "right") {
-                // Of the model it's on: that's the one Enter picks.
-                const on = dlg.list.current()?.value;
-                const m = app.listings.flatMap((l) => l.models).find((x) => modelRef(x) === on) ?? app.model;
+                const m = listed(dlg.list.current()?.value);
                 app.settings.effort = cycleEffort(m, effortFor(m, app.settings.effort), k.name === "right" ? 1 : -1);
-                dlg.header[1] = effortLine(app, m);
                 return true;
             }
             if (k.ctrl && k.name === "r" && !refreshing) {
@@ -330,6 +330,8 @@ async function modelCommand(app: App, args: string) {
         app.renderLive();
     });
     const choice = (await app.showDialog(d)) as string | undefined;
+    // Persistent picked on a row that has it isn't kept for a model that doesn't.
+    if (app.settings.effort !== effortFor(choice ? listed(choice) : app.model, app.settings.effort)) app.settings.effort = initialEffort;
     const effortChanged = app.settings.effort !== initialEffort;
     if (effortChanged) {
         const e = app.settings.effort;

@@ -20,6 +20,8 @@ export interface SelectDialogOptions<T> {
     title?: string;
     /** Lines shown above the list (already styled). */
     header?: string[];
+    /** A line under the header about the item it's on now. */
+    about?: (on: T | undefined) => string;
     /** Lines shown below the list. */
     footer?: string[];
     items: SelectItem<T>[];
@@ -115,7 +117,7 @@ export class SelectDialog<T> implements Dialog {
         const out: string[] = [];
         const inner = this.o.border === false ? cols - 2 : frameInner(cols);
         if (this.title) out.push(color(bold(this.title)));
-        for (const h of this.header) out.push(...wrapLine(h, inner));
+        for (const h of [...this.header, ...(this.o.about ? [this.o.about(this.list.current()?.value)] : [])]) out.push(...wrapLine(h, inner));
         if (this.o.searchable) {
             const q = this.list.query;
             out.push(theme.muted("Search: ") + (q ? q : theme.subtle("type to filter")) + theme.permission("▏"));
