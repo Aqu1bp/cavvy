@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "bun";
 import { createHash } from "crypto";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
-import { cwdGitEnv, gitArgv } from "../util/git";
+import { cwdGitEnv, gitArgv, withoutCommits } from "../util/git";
 import { isInside } from "../util/files";
 import { LEGACY } from "../config/legacy";
 import { isTrusted, othersCode, trustedByUser, trustOwnOnly } from "../config/trust";
@@ -159,7 +159,8 @@ function branchHint(b: string): string {
 /** The commit `base` names, checked before anything runs. */
 function resolveBase(cwd: string, base: string | undefined): string {
     const ref = base || "HEAD";
-    const bad = () => new RpcError(base ? `${base} isn't a branch or commit in this repository.` : "This folder's HEAD has no commit yet: make a first commit, or enter a base.", "bad_base");
+    // The branch it's on, named: there, but with nothing on it.
+    const bad = () => new RpcError(base ? (withoutCommits(cwd) ? "This repository has no commits yet. Make a first commit, then try again." : `${base} isn't a branch or commit in this repository.`) : "This folder's HEAD has no commit yet: make a first commit, or enter a base.", "bad_base");
     if (ref.startsWith("-") || CONTROL.test(ref)) throw bad();
     const commit = runGit(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])?.trim();
     if (!commit || !/^[0-9a-f]{40,64}$/.test(commit)) throw bad();
@@ -963,7 +964,7 @@ export async function enterSessionWorktree(o: { cwd: string; name?: string; like
         made = detached ? await createWorktree({ path: cwd, folder: defaultFolder(name), base: base.ref }, log, { detached: true }) : await createWorktree({ path: cwd, branch, folder: defaultFolder(name), base: base.ref }, log, { existingBranch: kept });
     } catch (e) {
         if (e instanceof RpcError && e.code === "branch_in_use") throw new RpcError(`${branch} is checked out in another worktree. Pick another name, or work there.`, "branch_in_use");
-        if (e instanceof RpcError && e.code === "bad_base" && !base.ref && !kept) throw new RpcError("This repository has no commits yet, so there's nothing to check out. Make a first commit, then try again.", "bad_base");
+        if (e instanceof RpcError && e.code === "bad_base" && !base.ref && !kept) throw new RpcError(withoutCommits(cwd) ? "This repository has no commits yet, so there's nothing to check out. Make a first commit, then try again." : "Git found no commit on the current branch to start from.", "bad_base");
         throw e;
     }
     try {

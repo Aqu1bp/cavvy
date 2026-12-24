@@ -89,6 +89,11 @@
     background: var(--bg);
 }
 
+/* A file wraps its own lines: they flow on, as Markdown has it (lib/markdown.ts). */
+.fv-md br.soft {
+    display: none;
+}
+
 .fv-img {
     flex: 1;
     min-height: 0;

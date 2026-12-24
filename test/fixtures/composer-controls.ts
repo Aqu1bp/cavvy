@@ -310,6 +310,17 @@ assert.equal(ta.props.value, "");
 }
 // While a turn runs: Enter does what the setting says (steer by default), mod+shift+enter the other; idle, neither is sent.
 assert.equal(sent.at(-1)!.followUp, undefined);
+// Idle, mod+shift+enter sends as Enter does (the turn it was meant for may have just ended); with nothing written, nothing.
+input("the turn just ended");
+assert.equal(key("Enter", { ...MOD, shiftKey: true }).prevented, true);
+await Bun.sleep(0);
+assert.deepEqual(sent.at(-1), { text: "the turn just ended", followUp: undefined });
+{
+    const before = sends;
+    input("");
+    assert.equal(key("Enter", { ...MOD, shiftKey: true }).prevented, false);
+    assert.equal(sends, before);
+}
 setWorking(true);
 // The box says in a few words what sending does now (the keys are the send button's hint).
 assert.equal(ta.props.placeholder, "Steer this turn…");

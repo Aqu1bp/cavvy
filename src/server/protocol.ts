@@ -2948,7 +2948,7 @@ export interface Methods {
     "sessions.searchWarm": { params: Record<string, never>; result: null };
     /**
      * `worktree`: in a worktree of its own, on a new branch named from `about` (its first message), where the folder is in
-     * a Git repository; elsewhere in the folder, as without it (an older server ignores it). See ProjectInfo.ownWorktree.
+     * a Git repository with a commit; elsewhere in the folder, as without it (an older server ignores it). See ProjectInfo.ownWorktree.
      */
     "session.create": { params: { cwd: string; model?: string; mode?: PermissionModeId; worktree?: { about: string } }; result: SessionSnapshot };
     /** `last`: only the last that many turns (the rest are counted in `earlier`); all without it. */
