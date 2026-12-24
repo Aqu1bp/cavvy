@@ -954,6 +954,15 @@ export class Engine {
         for (const c of this.clients) c.send(out);
     }
 
+    /** Config warnings no window was there to show (the server reads its settings before one connects): for the first to say hello. */
+    private unshown: string[] = [];
+
+    /** A config file that's being ignored. */
+    configWarning(message: string) {
+        if (this.clients.size) this.broadcast({ type: "toast", level: "error", message });
+        else this.unshown.push(message);
+    }
+
     /**
      * The last change sent to the lists a window keeps: its sessions (sessions.upsert, sessions.remove) and the other
      * machines' (servers.overview, servers.session). A list is made with the number it was made at (sessions.lists,
@@ -5162,6 +5171,7 @@ export class Engine {
                 return { main, ...(script ? { script } : {}), trusted: setupTrusted(main, main) };
             }
             case "hello": {
+                for (const message of this.unshown.splice(0)) client.send({ type: "toast", level: "error", message });
                 const startCwd = this.o.startCwd && this.o.startCwd !== homedir() ? this.o.startCwd : undefined;
                 let user = "";
                 try {
