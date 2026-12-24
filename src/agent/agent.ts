@@ -4375,13 +4375,12 @@ export class Agent {
     private async runWaited(req: ChildRequest, def: AgentDef, signal: AbortSignal): Promise<ChildResult | DelegatedTask> {
         // Taken before anything is awaited: a message that comes while it's being set up counts.
         const mark = this.tasks().mark();
-        return this.tasks().runHeld({ ...req, model: req.model ?? (await this.typeModel(def)), writes: !def.readOnly && def.isolation !== "worktree" }, signal, mark);
+        return this.tasks().runHeld({ ...req, model: req.model ?? (def.model && def.model !== modelRef(this.model) ? await this.typeModel(def.model) : modelRef(this.model)), writes: !def.readOnly && def.isolation !== "worktree" }, signal, mark);
     }
 
     /** The model an agent type's task runs on, for its row and report: the type's own where that's set up, else this one. */
-    private async typeModel(def: AgentDef): Promise<string> {
-        const own = def.model !== modelRef(this.model) ? def.model : undefined;
-        return own && (await this.o.helpers?.resolveModel?.(own)) ? own : modelRef(this.model);
+    private async typeModel(own: string): Promise<string> {
+        return (await this.o.helpers?.resolveModel?.(own)) ? own : modelRef(this.model);
     }
 
     /** Times every background task was stopped (stopBackground): a Task being set up meanwhile doesn't start. */
@@ -4393,7 +4392,7 @@ export class Agent {
         const generation = this.tasks().generation;
         const stops = this.backgroundStops;
         // (Nothing is awaited where it needn't be: a TaskStatus in the same response finds it.)
-        const model = req.model ?? (def.model ? await this.typeModel(def) : modelRef(this.model));
+        const model = req.model ?? (def.model && def.model !== modelRef(this.model) ? await this.typeModel(def.model) : modelRef(this.model));
         if (signal.aborted) return { report: "The user stopped this turn while the background task was being set up, so it wasn't started.", isError: true, model };
         if (stops !== this.backgroundStops) return { report: "The user stopped the background tasks while this one was being set up, so it wasn't started.", isError: true, model };
         const t = this.tasks().start({ ...req, model, generation, writes: !def.readOnly && def.isolation !== "worktree" }, { status: "TaskStatus", cancel: "/tasks stop (the user's)" });

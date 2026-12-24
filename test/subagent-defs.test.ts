@@ -773,6 +773,15 @@ describe("background", () => {
         const { run, result } = await makeAgent();
         await run("go");
         expect(result("s1")!.content).toContain("quick report");
+        // Also one whose type names the model the session is on.
+        const ref = `${(MAIN as any).provider}:${(MAIN as any).id}`;
+        defineAgent("same", `model: ${ref}`);
+        mainSteps = [() => ({ ...use("t2", "Task", { ...task("same", { run_in_background: true }), model: undefined }, "main"), content: [...use("t2", "Task", { ...task("same", { run_in_background: true }), model: undefined }, "main").content, ...use("s2", "TaskStatus", { task_id: "task-1", wait_seconds: 1 }, "main").content] }) as any];
+        mainRequests = [];
+        const b = await makeAgent();
+        await b.run("go");
+        expect(b.result("t2")!.content).toContain("Started background task task-1");
+        expect(b.result("s2")!.content).not.toContain("No background tasks were started");
     });
 
     test("an agent type with background: true always runs there; TaskStatus waits for it", async () => {
