@@ -18,6 +18,7 @@ describe("why it's retrying, in words", () => {
         "getaddrinfo ENOTFOUND api.example.com",
         "connect ETIMEDOUT 10.0.0.1:443",
         "socket hang up",
+        "IO error: Connection refused (os error 111)",
         "Connection error to Gateway: fetch failed",
         "OpenAI: stream ended before the response completed",
     ])("a lost connection: %s", (reason) => expect(retryWords(reason)).toBe(LOST));
@@ -31,6 +32,7 @@ describe("why it's retrying, in words", () => {
         "Google Gemini: Resource has been exhausted (429)",
         "Rate limit reached for gpt-6 in organization. Please try again in 2s.",
         "The model is at capacity",
+        "OpenAI: Upstream stream ended before generation completed (server_error)",
     ])("anything else, as it's said: %s", (reason) => expect(retryWords(reason)).toBe(reason));
 
     test("Claude Code says no status and \"unknown\" when no answer came", () => {
