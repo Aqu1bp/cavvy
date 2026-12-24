@@ -334,6 +334,50 @@ describe("isReadOnlyCommand: not read-only", () => {
     }
 });
 
+// Each was run for real in a scratch folder where the tool was at hand (git, sort, uniq, sed, file, base64,
+// arch, npm, pnpm, yarn, bun, cargo, pytest, prettier); tree, go, kubectl, brew, pip, mvn and rails by their docs.
+describe("isReadOnlyCommand: options and words that write or run something", () => {
+    test.each([
+        "arch -arm64 make", "arch -x86_64 sh build.sh", "/usr/bin/arch -arm64 make",
+        "sed -I '' s/a/b/ f", "sed -I.bak s/a/b/ f", "sed -n -I.bak s/a/b/ f", "sed -nI.bak p f", "sed -i s/a/b/ f",
+        "sed --in-pl s/a/b/ f", "sed --expr='w out' p f", "sed --fil=x f", "sed -l 5 'w out' f", "sed --line-length 5 'w out' f",
+        "sort --o=out f", "sort --outp out f", "sort --comp=./prog f",
+        "base64 --outp=out -i f",
+        "uniq -- -in out", "uniq -c -- in -out", "xxd -- -in out",
+        "file --comp", "file -C -m magic", "ag --pag=./prog x", "tree -R -L 1 -H .",
+        "hostname new", "hostname -F f", "hostname --file=f", "date --se=tomorrow",
+        "git help -w log", "git help --web log", "git help --we log",
+        "npm view git+ssh://git@example.com/a/b.git", "npm view a/b", "npm view x@a/b", "npm view @s/x@a/b", "pnpm info github:a/b", "npm audit fix", "npm audit --fix", "pnpm audit --fix", "pnpm audit --fix=update", "bun audit --fix",
+        "bun ls", "bun view", "bun explain", "pnpm explain", "yarn ls", "yarn explain",
+        "pnpm ls", "pnpm list", "pnpm why x", "pnpm outdated", "pnpm audit", "yarn list", "yarn info x", "yarn why x", "yarn --version", "yarn --help",
+        "cargo tree", "cargo metadata", "cargo metadata --format-version 1",
+        "pytest --help", "pytest -h", "prettier -V", "mvn --version", "rails --help",
+        "go env --w X=1", "go env -w=true X=1", "go vet -fix ./...", "go list -mod=mod -m all", "go list -mod mod -m all", "go list -debug-trace=out ./...",
+        "kubectl get pods --kubeconfig ./k.yaml", "kubectl get pods --kubeconfig=./k.yaml", "kubectl config view --profile=cpu", "kubectl get pods --profile=cpu --profile-output=out",
+        "brew info ./f.rb", "brew info someone/tap/f", "brew deps f.rb",
+        "pip list --log out", "pip3 freeze --log=out", "pip list --local-log out",
+    ])("%p isn't", (cmd) => {
+        expect(isReadOnlyCommand(cmd)).toBe(false);
+    });
+
+    test.each([
+        "arch", "arch --help",
+        "sed -n 1,10p f", "sed -nE 's/(a)/b/p' f", "sed -E -e 5q -e p f", "sed -ne p f", "sed --quiet --expression=p f", "sed -s -n '$p' a b",
+        "sort -rn f", "sort -u --reverse f", "sort --check f", "base64 -d f", "base64 --decode f", "base64 -D -i f",
+        "uniq -c", "uniq -c f", "uniq -- f", "xxd -l 16 | cat", "file f", "file --mime-type f", "tree -L 2", "tree -a",
+        "hostname", "hostname -f", "date", "date +%s", "date -u +%F",
+        "git help log", "git help -a", "git --no-pager help --guides", "sed -Hn p f", "sed -n --line-length=0 l f", "hostname --short", "hostname -a", "brew search /^python@/", "kubectl config current-context --kubeconfig ./k.yaml",
+        "npm ls", "npm why x", "npm explain x", "npm outdated", "npm audit", "npm view react version", "npm view react@18 dist.tarball", "npm view @types/node@22 version --json", "pnpm view react", "pnpm --version",
+        "bun list", "bun outdated", "bun why x", "bun --version",
+        "cargo search serde", "cargo metadata --no-deps --format-version 1", "cargo --version", "rustc --version",
+        "pytest --version", "prettier --version", "eslint --help", "tsc -h",
+        "go list ./...", "go env GOPATH", "go version", "go vet ./...", "go list -m all",
+        "kubectl get pods -n web", "brew info jq", "brew --prefix openssl", "pip list --outdated", "pip show requests", "pip list --local",
+    ])("%p is", (cmd) => {
+        expect(isReadOnlyCommand(cmd)).toBe(true);
+    });
+});
+
 describe("dangerousReason", () => {
     test.each([
         ["rm -rf /", /recursive delete/],
