@@ -1,7 +1,8 @@
 // A search on the user's own computer, for its windows, looks on the servers it's connected to as well: each is asked
 // the same search at the same time as this machine's own, and what it found is said to be its (machine).
 
-import type { ServersTrash, SessionSearchHit, SessionSearchResult, TrashedSessionSummary } from "./protocol";
+import { validNote } from "../agent/suggestion-notes";
+import type { ServersTrash, SessionSearchHit, SessionSearchResult, SuggestionList, SuggestionSort, SuggestionRow, TrashedSessionSummary } from "./protocol";
 
 /**
  * How long a search waits for a server's answer: its own search's time limit (search.ts, 2.5 s) and the way there and
@@ -75,4 +76,28 @@ export async function trashOnServers(servers: Map<string, { ask(method: "session
         }),
     );
     return { rows: lists.flat(), silent: silent.sort() };
+}
+
+/** Tasks waiting for the user on each server (suggestions.list), as trashOnServers lists what's deleted there. */
+export async function suggestionsOnServers(servers: Map<string, { ask(method: "suggestions.list", params: Record<string, unknown>, ms?: number): Promise<unknown> }>, ms = FAR_SEARCH_MS): Promise<SuggestionList> {
+    const silent: string[] = [];
+    const sorting: SuggestionSort[] = [];
+    const lists = await Promise.all(
+        [...servers].map(async ([machine, w]) => {
+            const said = (await w.ask("suggestions.list", {}, ms).catch(() => undefined)) as Partial<SuggestionList> | undefined;
+            const rows = said?.rows;
+            for (const s of Array.isArray(said?.sorting) ? said.sorting.slice(0, 50) : [])
+                if (typeof s?.session === "string" && /^[\w.-]{1,120}$/.test(s.session) && typeof s.project === "string") sorting.push({ session: s.session, project: s.project.slice(0, 4096), machine });
+            if (!Array.isArray(rows)) silent.push(machine);
+            return (Array.isArray(rows) ? rows.slice(0, 500) : []).flatMap((r): SuggestionRow[] => {
+                const x = r as unknown as Record<string, unknown> | null;
+                if (!x || typeof x !== "object" || typeof x.session !== "string" || !/^[\w.-]{1,120}$/.test(x.session)) return [];
+                if (typeof x.id !== "string" || !/^[\w.:-]{1,200}$/.test(x.id) || typeof x.title !== "string" || typeof x.project !== "string") return [];
+                if (typeof x.at !== "number" || !Number.isFinite(new Date(x.at).getTime())) return [];
+                const note = validNote(x.note);
+                return [{ session: x.session, id: x.id, title: x.title.slice(0, 200), at: x.at, project: x.project.slice(0, 4096), ...(typeof x.from === "string" ? { from: x.from.slice(0, 200) } : {}), ...(note ? { note } : {}), machine }];
+            });
+        }),
+    );
+    return { rows: lists.flat(), silent: silent.sort(), ...(sorting.length ? { sorting } : {}) };
 }

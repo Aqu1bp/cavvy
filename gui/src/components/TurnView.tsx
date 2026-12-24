@@ -22,6 +22,7 @@ import { ProviderIcon } from "./ui/ProviderIcon";
 import { activate, app, awayMachine, handleFor, handleVersion, loadTurn, restoredFrom, toast } from "../state/app";
 import { machine, os } from "../lib/platform";
 import { Notice } from "./blocks/Notices";
+import { tagsFor } from "../lib/tags-slot";
 import { hasCompactSummary, hasErrorCard, isWorkRow, leadingNotices, onlyLimit, quietBlocks, quietWake, shownBlocks } from "../lib/notices";
 import { LiveLine, motionMs } from "./LiveLine";
 
@@ -194,7 +195,7 @@ export function UserPrompt(p: { turn: Turn; sessionId?: string; onRewind?: (inde
             {/* Not for a message that's only attachments (a side chat's answer brought back, say). */}
             <Show when={text().trim()}>
                 <div class={`bubble user-bubble ${p.turn.prompt?.command ? "bubble-command" : ""} ${shell() ? "shell" : ""} ${clamped()} ${shortPrompt(text()) && !parts().comments.length ? "short" : ""}`} data-find="prompt">
-                    <Show when={shell()} fallback={<span class="user-text">{text()}</span>}>
+                    <Show when={shell()} fallback={<span class="user-text">{tagsFor(text())?.sentText(text(), p.turn.blocks.flatMap((b) => (b.t === "notice" ? [b.text] : []))) ?? text()}</span>}>
                         <span class="user-text mono">
                             <SquareTerminal size={13} /> {text().slice(1)}
                         </span>

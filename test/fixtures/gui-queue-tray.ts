@@ -88,7 +88,7 @@ function setup(opts: { reduced?: boolean; settle?: string; moved?: boolean | "er
         renderer: { ...solid, ...renderer },
         CornerDownRight: icon, GripVertical: icon, Paperclip: icon, Pencil: icon, Send: icon, X: icon,
         reportError: (e: unknown) => errors.push(e), rpc, toast: (m: string) => toasts.push(m),
-        clampDrag, dragTarget, joiningRow, moved, movedAnnouncement, queueRow, settleMs, slotOf, stepTarget, splitComments, plural,
+        clampDrag, dragTarget, joiningRow, moved, movedAnnouncement, queueRow, settleMs, slotOf, stepTarget, splitComments, plural, tagsFor: () => undefined,
         matchMedia: () => ({ matches: !!opts.reduced }),
         getComputedStyle: () => ({ rowGap: "2px", getPropertyValue: (k: string) => (k === "--dur-settle" ? (opts.settle ?? "0ms") : "") }),
         requestAnimationFrame: (fn: () => void) => frames.push(fn),

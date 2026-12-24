@@ -2,7 +2,7 @@
 
 import { createSignal } from "solid-js";
 import type { SessionSummary } from "@shared/protocol";
-import { AWAY_WORDS, away, branchOf, modelOf, rowStatus, suggestedLabel, usualBranch } from "../../../../gui/src/components/Sidebar";
+import { AWAY_WORDS, away, branchOf, modelOf, rowStatus, usualBranch } from "../../../../gui/src/components/Sidebar";
 import { asking } from "../../../../gui/src/lib/rail";
 import { dayOf, isSnoozed, orderSessions } from "../../../../gui/src/lib/session-order";
 import { wakeTime } from "../../../../gui/src/lib/format";
@@ -67,7 +67,7 @@ export function sessionRow(s: SessionSummary) {
         status, off: off && AWAY_WORDS[off], ask: status === "needs" ? asking(s) : undefined, allows: (status === "needs" && s.waitingKind === "permission") || undefined,
         word: wordOf(s, status, unread), live: isLive(s, status, unread) || undefined,
         fresh: unread || undefined, provider: modelOf(s)?.split(":")[0], model: modelOf(s), pinned: s.pinned || undefined, settled: s.settled || undefined, neverSettle: s.neverSettle || undefined, making: s.making || undefined,
-        at: status === "working" && s.turnStartedAt ? s.turnStartedAt : s.updatedAt, suggested: off ? undefined : suggestedLabel(s), snoozed: isSnoozed(s) ? wakeTime(s.snoozedUntil!, Date.now()) : undefined, run: s.run && { id: s.run.id, model: s.run.modelName, label: s.run.label },
+        at: status === "working" && s.turnStartedAt ? s.turnStartedAt : s.updatedAt, suggested: off || !s.suggested ? undefined : `${s.suggested} suggested`, snoozed: isSnoozed(s) ? wakeTime(s.snoozedUntil!, Date.now()) : undefined, run: s.run && { id: s.run.id, model: s.run.modelName, label: s.run.label },
     };
 }
 

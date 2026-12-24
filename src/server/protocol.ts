@@ -5,6 +5,7 @@
 // Requests:  client -> { id, method, params }      server -> { id, result } | { id, error }
 // Events:    server -> { event }                   (session timelines, sidebar updates, notifications)
 
+import type { SuggestionNote } from "../agent/suggestion-notes";
 import type { DiagnosticReport } from "../lsp/diagnostics";
 import type { BackgroundTaskInfo } from "../backends/live/info";
 
@@ -789,6 +790,64 @@ export interface SuggestionState {
     claimedAt?: number;
     /** Where its turn is (as Turn.pos), so a window can go to its card in turns it hasn't fetched. Missing from older servers. */
     pos?: { seg: number; index: number };
+}
+
+export type { SuggestionNote };
+
+/** A task waiting for the user, as the Suggested page lists it: its card (SuggestionCard) is asked for when it's opened. */
+export interface SuggestionRow {
+    /** The session its agent suggested it in, and its id there. */
+    session: string;
+    id: string;
+    title: string;
+    /** When it was suggested, ms. */
+    at: number;
+    /** The repository's main checkout. */
+    project: string;
+    /** Its session's title, shortened. */
+    from?: string;
+    /** The server its session is on; none: the machine asked. */
+    machine?: string;
+    /** What the agent that sorted the list says of it; none: suggested since. */
+    note?: SuggestionNote;
+}
+
+/** What the Suggested page lists. `silent`: the servers that didn't answer: theirs aren't known, which isn't none. */
+export interface SuggestionList {
+    rows: SuggestionRow[];
+    silent: string[];
+    /** Sessions sorting a project's tasks now. */
+    sorting?: SuggestionSort[];
+}
+
+export interface SuggestionSort {
+    session: string;
+    project: string;
+    /** As SuggestionRow.machine. */
+    machine?: string;
+}
+
+/** A suggested task as the message box's @ offers it. */
+export interface SuggestionMatch {
+    title: string;
+    /** Nothing is left to do: why. */
+    done?: string;
+}
+
+/** One waiting task with what its card starts from, read without opening its session. */
+export interface SuggestionCard {
+    suggestion: SuggestionState;
+    from: SuggestionFrom;
+}
+
+/** The suggesting session, as a card needs it. */
+export interface SuggestionFrom {
+    title: string;
+    cwd: string;
+    model?: string;
+    effort?: EffortLevel;
+    /** Its folder is in a Git repository: a new worktree can be made there. */
+    git: boolean;
 }
 
 /** Where a suggestion went. */
@@ -2646,6 +2705,8 @@ export type ServerEvent =
     | ({ type: "providers.signIn" } & CliSignIn)
     /** A project's scripts changed (in any window); `project` is ProjectScripts.project. */
     | { type: "scripts.changed"; project: string }
+    /** What the list says of suggested tasks changed, or a session began or stopped sorting them. */
+    | { type: "suggestions.changed" }
     /** An agent CLI reported where the user's plan stands. */
     | { type: "limits"; limits: PlanLimits }
     /** A CLI served an alias as this model on this account (the model limits that cover it): ServedModel. */
@@ -3160,6 +3221,14 @@ export interface Methods {
     "session.planInfo": { params: { id: string; toolId?: string }; result: PlanInfo };
     /** A managed worktree on a new branch, and a new session there working on the plan; the plan card is answered so the planning session stops. */
     "session.implementPlan": { params: ImplementPlanParams; result: ImplementPlanResult };
+    /** Tasks waiting for the user on this machine; `servers`: and on the servers it's connected to. */
+    "suggestions.list": { params: { servers?: boolean }; result: SuggestionList };
+    /** Those waiting in `cwd`'s project whose title has every word of `query`, most important first. */
+    "suggestions.find": { params: { cwd: string; query: string }; result: SuggestionMatch[] };
+    /** Starts a session in `project` (or gives the one at it already) whose agent checks the tasks waiting there and notes each in plain words. */
+    "suggestions.sort": { params: { project: string; model: string; effort?: string }; result: { sessionId: string } };
+    /** One of them, to show its card outside its session. */
+    "session.suggestionCard": { params: { id: string; suggestionId: string }; result: SuggestionCard };
     /** A suggested task's card: claim it to start it, record how the start went, dismiss or restore it (SuggestionAction). */
     "session.suggestion": { params: { id: string; suggestionId: string } & SuggestionAction; result: SuggestionState };
     /**

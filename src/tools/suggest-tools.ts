@@ -9,6 +9,7 @@ import type { ServerTool, ServerToolResult } from "../mcp/server";
 import { checkSuggestion } from "../agent/suggestions";
 import { EFFORT_LEVELS } from "../config/settings";
 import { MCP_SERVER_NAME } from "../config/name";
+import { NOTE_SERVER_TOOLS } from "./suggestion-note-tools";
 import type { Tool, ToolContext } from "./types";
 
 type Input = { title: string; prompt: string; why: string; model?: string; effort?: string };
@@ -105,9 +106,9 @@ export function nativeSuggestCall(tool: string, input: Record<string, unknown>):
     return tool === SUGGEST_SERVER_TOOL ? { name: SuggestTaskTool.name, input } : undefined;
 }
 
-/** Whether a call (by the name its backend gave it) is suggest_task, which Cavvy runs its own hooks for. */
+/** Whether a call (by the name its backend gave it) is suggest_task, or one of the two on what's suggested, which Cavvy runs its own hooks for. */
 export function servedSuggestTool(server: string | undefined, toolName: unknown): boolean {
-    return Boolean(server) && toolName === `mcp__${server}__${SUGGEST_SERVER_TOOL}`;
+    return Boolean(server) && [SUGGEST_SERVER_TOOL, ...NOTE_SERVER_TOOLS].some((t) => toolName === `mcp__${server}__${t}`);
 }
 
 /** The served tool's name as the CLI calls it. */

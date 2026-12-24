@@ -22,7 +22,7 @@ const folds = { get: (id: string) => opened()[id], set: (id: string, open: boole
 const stub = () => node("widget");
 const prefs = { showThinking: true, expandActivity: false, motion: "instant" };
 const scope = {
-    RenderBoundary: boundary(undefined, (e) => console.error(e)), splitComments,
+    RenderBoundary: boundary(undefined, (e) => console.error(e)), tagsFor: () => undefined, splitComments,
     ...format, ...live, ...notices, ...cards, now: clock, prefs, findReveal: () => undefined,
     // Each state here is a moment of its own, long after the last: the line moves on at once (its dwell is gui-fast-pacing's).
     dwellLeft: () => 0,

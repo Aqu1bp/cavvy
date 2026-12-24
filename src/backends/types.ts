@@ -457,8 +457,9 @@ export interface AgentBackendClient extends ProviderClient {
     /** The user changed the permission mode while a turn runs. */
     setMode(m: PermissionMode): void;
     /**
-     * They changed it with no turn of the agent's running here. Only for a backend whose CLI goes by a mode of its own
-     * in a turn it starts by itself (Claude Code); the others go by the session's mode as each turn starts.
+     * They changed it with no turn of the agent's running here. Only for a backend whose CLI works on by
+     * itself under a mode of its own: a turn it starts (Claude Code, Codex), or a sub-agent left working (Codex). The
+     * others go by the session's mode as each turn starts.
      */
     setIdleMode?(): void;
     /** It can take over a turn its CLI started by itself (BackendTurn.adopt). */

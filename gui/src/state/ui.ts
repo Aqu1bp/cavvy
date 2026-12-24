@@ -13,8 +13,8 @@ export type SettingsTab = "general" | "appearance" | "providers" | "plugins" | "
 export const [paletteOpen, setPaletteOpen] = createSignal(false);
 /** What covers the conversation: a section of Settings, or the GitHub screen ("github"), which leaves the rail in view. */
 export const [settingsTab, setSettingsTab] = createSignal<SettingsTab | "github" | undefined>();
-/** What the GitHub screen (components/github) shows: a list, or one of its items; `cwd`, `sessionId`: whose repository (default: the one in view). */
-export interface GithubTarget { page: "pulls" | "issues"; number?: number; tab?: "files" | "checks" | "guide"; cwd?: string; sessionId?: string; /** The pull request meant, when its repository may not be this project's: it's opened on GitHub then. */ url?: string; /** Named in text: what it is isn't known until it's read. */ either?: boolean; /** Where Back goes. */ from?: GithubTarget }
+/** What the screen over the conversation shows: the Suggested page, or GitHub's (components/github): a list, or one of its items; `cwd`, `sessionId`: whose repository (default: the one in view). */
+export interface GithubTarget { page: "pulls" | "issues" | "suggested"; number?: number; tab?: "files" | "checks" | "guide"; cwd?: string; sessionId?: string; /** The pull request meant, when its repository may not be this project's: it's opened on GitHub then. */ url?: string; /** Named in text: what it is isn't known until it's read. */ either?: boolean; /** Where Back goes. */ from?: GithubTarget }
 export const [github, setGithub] = createSignal<GithubTarget>({ page: "pulls" });
 export const openGithub = (to: GithubTarget) => batch(() => (setGithub(to), setSettingsTab("github")));
 export const onGithub = () => settingsTab() === "github";
@@ -101,8 +101,8 @@ export const focusOutOfPanel = () => void (typeof document !== "undefined" && do
  * keyboard once it's shown (SideChatPane), and only then; opening a session that has one leaves it with the session.
  */
 export const [askSideChat, setAskSideChat] = createSignal<string | undefined>(undefined, { equals: false });
-/** For a session's composer (Home's: no `sessionId`) to take and focus: text to add at its end, or an attachment made against its list. */
-export const [composerAdd, setComposerAdd] = createSignal<{ sessionId?: string; text?: string; attach?: (list: readonly Attachment[]) => Attachment }>();
+/** For a session's composer (Home's: no `sessionId`) to take and focus: text to add at its end (`fresh`: on its own), or an attachment made against its list. */
+export const [composerAdd, setComposerAdd] = createSignal<{ sessionId?: string; text?: string; fresh?: boolean; attach?: (list: readonly Attachment[]) => Attachment }>();
 
 /**
  * A plan of a session's, open in a dialog: to read it, save it, or carry it out
