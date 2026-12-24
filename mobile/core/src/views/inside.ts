@@ -59,8 +59,10 @@ function rowOf(session: string, t: Turn, m: FindMatch, query: string): { row: st
         const reads = answerReads(a);
         if (at > reads.length) { at -= reads.length + 1; continue; }
         const row = i ? `${m.part}:${i}` : m.part;
-        if (at >= reads.length - a.question.length) setOpen(session, row, true);
-        return { row, down: downIn(reads, at) };
+        // In what was asked, it's opened to it; in what was answered, that may be all there is to see.
+        const asked = at >= reads.length - a.question.length;
+        if (asked) setOpen(session, row, true);
+        return { row, down: downIn(asked ? reads : reads.slice(0, -a.question.length - 1), at) };
     }
     return { row: m.part, down: downIn(all, at) };
 }

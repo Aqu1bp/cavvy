@@ -116,7 +116,7 @@ struct GithubItem: View {
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 6); line }
             if !v.links.list.isEmpty { VStack(alignment: .leading, spacing: 0) {
                 Text(pull ? "Closes" : "Pull requests").font(.ui(15)).foregroundStyle(p.fg3).padding(.top, 13).padding(.bottom, 4)
-                ForEach(Array(v.links.list.enumerated()), id: \.offset) { _, l in Button { item(l.n.int ?? 0, l.kind.str, me) } label: { HStack(spacing: 10) { Image(icon: stateIcon(l.state.str, pull: l.kind.str == "pr")).accessibilityHidden(true).font(.system(size: 13)).foregroundStyle(p.state(l.state.str)).frame(width: 20); Text(l.title.str).font(.ui(15.5)).foregroundStyle(p.fg).lineLimit(1); Spacer(minLength: 6); Text("\(l.repo.str)#\(String(l.n.int ?? 0))").font(.ui(14)).foregroundStyle(p.fg3) }.frame(height: 40).contentShape(.rect) }.buttonStyle(.plain).disabled(l.repo.exists).accessibilityValue(l.state.str) }
+                ForEach(Array(v.links.list.enumerated()), id: \.offset) { _, l in Button { item(l.n.int ?? 0, l.kind.str, me) } label: { HStack(spacing: 10) { Image(icon: stateIcon(l.state.str, pull: l.kind.str == "pr")).accessibilityHidden(true).font(.system(size: 13)).foregroundStyle(p.state(l.state.str)).frame(width: 20); Text(l.title.str).font(.ui(15.5)).foregroundStyle(p.fg).lineLimit(1); Spacer(minLength: 6); Text("\(l.repo.str)#\(String(l.n.int ?? 0))").font(.ui(14)).foregroundStyle(p.fg3) }.frame(height: 40).contentShape(.rect) }.buttonStyle(.plain).disabled(l.repo.exists).accessibilityValue(pull ? l.state.str : "") }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 6); line }
         }
     }

@@ -17,7 +17,7 @@ import UIKit
         guard v.id.exists else { if st.sessions.v.loaded.bool { end() }; return }
         guard live || activity != nil else { return }
         let asks = v.status.str == "needs"
-        let state = CavvyActivity.ContentState(session: v.id.str, title: v.title.str, project: [v.project.string, v.on.string].compactMap { $0 }.joined(separator: " · "), line: v.off.string ?? v.line.str, detail: v.detail.str, asks: asks, ask: v.it.str, done: !live, how: away ? "away" : v.status.str == "failed" ? "failed" : "", since: v.since.date ?? .now, others: v.others.int ?? 0)
+        let state = CavvyActivity.ContentState(session: v.id.str, title: v.title.str, project: [v.project.string, v.on.string].compactMap { $0 }.joined(separator: " · "), line: v.off.string ?? v.line.str, detail: v.detail.str, asks: asks, ask: v.it.str, done: !live, how: away ? "away" : ["failed", "stopped"].contains(v.status.str) ? v.status.str : "", since: v.since.date ?? .now, others: v.others.int ?? 0)
         // What the phone last heard isn't news for long once it can't hear more.
         let c = ActivityContent(state: state, staleDate: live ? .now + 600 : nil)
         ending?.cancel()
