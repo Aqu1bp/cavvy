@@ -547,14 +547,15 @@ describe("Antigravity 1.5.21's own tools over ACP, recorded", () => {
 });
 
 describe("Antigravity 1.6.4, its connection lost in the middle of a reply, recorded with its log", () => {
-    const run = async (edit?: (frames: any[]) => any[]) => {
+    const run = async (edit?: (frames: any[]) => any[], after = 220) => {
         const r = await replay("retry", { version: "1.6.4" });
+        r.rec.afterStderrMs = after;
         if (edit) r.rec.frames = edit(r.rec.frames);
         expect((await r.turn("First run the command `echo kiwi`.")).reason).toBe("done");
         const es = r.agentEvents();
         return { es, said: es.flatMap((e) => (e.type === "assistant" ? e.message.content.flatMap((c) => (c.type === "text" ? [c.text] : [])) : [])) };
     };
-    const retries = (es: AgentEvent[]) => es.flatMap((e) => (e.type === "retry" ? [[e.attempt, e.keep, e.reason]] : e.type === "starts_over" ? ["again"] : e.type === "activity" && !e.text ? ["goes on"] : []));
+    const retries = (es: AgentEvent[]) => es.flatMap((e) => (e.type === "retry" ? [[e.attempt, e.keep, e.reason]] : e.type === "starts_over" ? ["again"] : e.type === "activity" ? [e.text ?? "goes on"] : []));
 
     test("it's said while it waits, and the reply it gives again takes the cut one's place", async () => {
         const { es, said } = await run();
@@ -573,11 +574,26 @@ describe("Antigravity 1.6.4, its connection lost in the middle of a reply, recor
             const i = rest.findIndex(isText);
             return [...rest.slice(0, i + 1), ...errs, ...rest.slice(i + 1)];
         });
-        expect(retries(es).slice(0, 2)).toHaveLength(2);
-        expect(retries(es)).not.toContain("again");
+        expect(retries(es)).toHaveLength(3);
+        expect(retries(es).at(-1)).toBe("Writing");
         expect(said).toHaveLength(1);
         expect(said[0]).toStartWith("The command printed `kiwi`.\n\nn1\nn2");
         expect(said[0]).toEndWith("n26");
+    });
+
+    test("the cut reply's first words read just after the line that says it was cut: they go all the same", async () => {
+        const isText = (f: any, step: string) => f.frame?.params?.update?.sessionUpdate === "agent_message_chunk" && f.frame.params.update.messageId === step;
+        const { es, said } = await run((frames) => {
+            const [err] = frames.filter((f) => f.dir === "err");
+            const rest = frames.filter((f) => f.dir !== "err");
+            const i = rest.findIndex((f) => isText(f, "step-3"));
+            const j = rest.findIndex((f) => isText(f, "step-6"));
+            // The second line comes much later: what's read by then is of the reply given again.
+            return [...rest.slice(0, i), err, ...rest.slice(i, j), { dir: "in", frame: undefined, ms: 220 }, ...rest.slice(j)];
+        }, 0);
+        expect(retries(es)).toEqual([[1, true, expect.any(String)], "again"]);
+        expect(said).toHaveLength(1);
+        expect(said[0]!.match(/kiwi/g)).toHaveLength(1);
     });
 });
 

@@ -217,18 +217,21 @@ export class JsonLinesProcess {
     private async drainStderr() {
         const d = new TextDecoder();
         let partial = "";
+        let inLog = false;
         try {
             for await (const chunk of this.proc.stderr) {
                 const text = d.decode(chunk, { stream: true });
                 const lines = (partial + text).split("\n");
                 partial = lines.pop()!;
-                // A long line that goes on keeps its start: it says what kind of line it is.
-                if (partial.length > STDERR_TAIL) partial = partial.slice(0, 100) + partial.slice(100 - STDERR_TAIL);
                 for (const l of lines) {
-                    if (!LOG_LINE.test(l)) this.err = `${this.err}${l}\n`.slice(-STDERR_TAIL);
+                    if (!inLog && !LOG_LINE.test(l)) this.err = `${this.err}${l}\n`.slice(-STDERR_TAIL);
+                    inLog = false;
                     this.onStderrLine?.(l);
                 }
-                this.errPartial = LOG_LINE.test(partial) ? "" : partial;
+                // Told by its start, which a long line that goes on loses.
+                inLog ||= LOG_LINE.test(partial);
+                partial = partial.slice(-STDERR_TAIL);
+                this.errPartial = inLog ? "" : partial;
             }
         } catch {
             // the process went away
@@ -242,7 +245,7 @@ export class JsonLinesProcess {
 
     /** What the CLI wrote to stderr (the end of it), redacted; its log, if it writes one there, left out. */
     stderr(): string {
-        return redact(this.err + this.errPartial);
+        return redact((this.err + this.errPartial).slice(-STDERR_TAIL));
     }
 
     /**

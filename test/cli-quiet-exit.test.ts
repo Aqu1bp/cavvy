@@ -39,3 +39,14 @@ test("a log a CLI writes to /dev/stderr is read line by line, and isn't taken fo
     expect(proc.stderr()).toBe("error: no such model\n");
     await proc.exited;
 });
+
+test("a long unfinished line: its end is kept as it is, and still not taken for a word of the log's", async () => {
+    const run = async (line: string) => {
+        const proc = new JsonLinesProcess("/bin/sh", ["-c", `printf '%s' "$LINE" >&2`], { cwd: process.cwd(), env: { ...(process.env as Record<string, string>), LINE: line } });
+        await proc.stderrEnded;
+        return proc.stderr();
+    };
+    const said = `error: ${"ab ".repeat(8000)}`;
+    expect(await run(said)).toBe(said.slice(-16_000));
+    expect(await run(`I1224 14:09:55.983484     388 x.go:5] ${"ab ".repeat(8000)}`)).toBe("");
+});

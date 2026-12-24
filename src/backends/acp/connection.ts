@@ -586,8 +586,9 @@ export class AcpConnection implements CliConnection {
             try {
                 do {
                     turn.again = false;
-                    // What it said so far goes before them, unless it broke off there: it says that again (startsOver).
-                    const taken = await source.drain(() => this.steerable(turn), () => !turn.stalled && this.flushText(turn));
+                    // What it said so far goes before them, unless it broke off there: it says that again (startsOver). Not
+                    // where the message replaces the prompt: it may never say it again.
+                    const taken = await source.drain(() => this.steerable(turn), () => (!turn.stalled || this.agent.steerReplaces) && this.flushText(turn));
                     for (const m of taken) {
                         // One whose attachment couldn't be written didn't go: handed back as one that didn't.
                         const ok = await this.deliver(turn, m).catch((e) => {
@@ -834,15 +835,15 @@ export class AcpConnection implements CliConnection {
         const waits = this.turn && !this.turn.ended ? this.turn.stalled : undefined;
         if (waits && /^(agent_message_chunk|agent_thought_chunk|tool_call)$/.test(String(u.sessionUpdate))) {
             const turn = this.turn!;
-            if (this.agent.stepIds) {
-                // Said again, it's a step of another number. The same one going on: a sub-agent's request was the one that failed.
-                if (u.sessionUpdate !== "tool_call" && u.messageId !== turn.stepId) this.startsOver(turn);
-                else if (Date.now() >= waits.leftover) {
-                    turn.stalled = undefined;
-                    this.emit({ type: "activity" });
-                }
-            } else if (Date.now() >= waits.leftover) this.startsOver(turn);
-            else if (u.sessionUpdate !== "tool_call") return;
+            if (Date.now() < waits.leftover) {
+                // Where it can't be told from a sub-agent's going wrong, it may be the reply going on.
+                if (u.sessionUpdate !== "tool_call" && !this.agent.stepIds) return;
+            } else if (!this.agent.stepIds || (u.sessionUpdate !== "tool_call" && u.messageId !== turn.stepId)) this.startsOver(turn);
+            else {
+                // The same step going on (said again, it has another number): a sub-agent's request was the one that failed.
+                turn.stalled = undefined;
+                this.emit({ type: "activity", ...(u.sessionUpdate === "tool_call" ? {} : { text: u.sessionUpdate === "agent_message_chunk" ? "Writing" : "Thinking" }) });
+            }
         }
         switch (u.sessionUpdate) {
             case "config_option_update":
