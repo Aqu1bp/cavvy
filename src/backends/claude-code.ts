@@ -550,6 +550,10 @@ export class ClaudeCodeBackend implements AgentBackendClient {
         for (const turn of this.turns) turn.setMode(turn.agentMode());
         this._live?.setMode();
     }
+
+    setIdleMode() {
+        this._live?.setMode();
+    }
 }
 
 export interface PendingTool {

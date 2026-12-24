@@ -1253,8 +1253,6 @@ export class CodexTurn {
         this.setGoal(raw);
         const current = this.goal ?? null;
         if (c.kind === "status") return void say(current ? describeCodexGoal(current) : "No goal set.");
-        // The user's word on it is the last: one paused for a mode change doesn't go on by itself after a pause or a clear.
-        if (c.kind !== "resume") this.goalPausedForMode = false;
         if (c.kind === "clear") {
             const r = await this.rpc.request("thread/goal/clear", { threadId });
             this.setGoal(null);

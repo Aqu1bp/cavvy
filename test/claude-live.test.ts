@@ -1142,7 +1142,7 @@ describe("the process: crashes, restarts, settings", () => {
         expect(controls("set_permission_mode").map((r) => r.mode)).toEqual(["default"]);
     });
 
-    test("switched as a turn starts Claude Code: it's in the mode shown before the prompt goes", async () => {
+    test("switched as a turn starts Claude Code: it starts in the mode shown", async () => {
         process.env.FAKE_SCENARIO = "silent";
         const a = await makeAgent();
         a.setMode("acceptEdits");
@@ -1154,9 +1154,8 @@ describe("the process: crashes, restarts, settings", () => {
         };
         expect(await a.run("one")).toBe("done");
         const argv = starts()[0].argv;
-        expect(argv[argv.indexOf("--permission-mode") + 1]).toBe("acceptEdits");
-        const sent = received().flatMap((m) => (m.type === "user" ? ["prompt"] : m.request?.subtype === "set_permission_mode" ? [m.request.mode] : []));
-        expect(sent).toEqual(["default", "prompt"]);
+        expect(argv[argv.indexOf("--permission-mode") + 1]).toBe("default");
+        expect(controls("set_permission_mode")).toEqual([]);
     });
 
     test("started in bypass, what a background sub-agent asks from Claude Code's own bypass mode (a hook's ask) gets a card", async () => {

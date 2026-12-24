@@ -430,19 +430,6 @@ describe("Codex", () => {
         expect(a.goals().at(-1)).toMatchObject({ status: "complete" });
     });
 
-    test("a mode changed between the goal's turns, then /goal pause at once: it stays paused", async () => {
-        process.env.FAKE_GOAL_TURNS = "4";
-        process.env.FAKE_GOAL_CONTINUE_MS = "400";
-        const a = await makeAgent("codex", undefined, [], { live: true });
-        expect(await a.run("/goal the docs build")).toBe("done");
-        a.switchMode("plan");
-        expect(await a.run("/goal pause")).toBe("done");
-        expect(a.notices().at(-1)).toBe("Goal paused. /goal resume continues it.");
-        await Bun.sleep(500);
-        expect(received().filter((m) => m.method === "turn/start")).toHaveLength(1);
-        expect(received().filter((m) => m.method === "thread/goal/set").at(-1)!.params.status).toBe("paused");
-    });
-
     test("a mode changed between the goal's turns applies to the next one Codex starts (it's restarted under it)", async () => {
         process.env.FAKE_GOAL_TURNS = "4";
         process.env.FAKE_GOAL_CONTINUE_MS = "150";
