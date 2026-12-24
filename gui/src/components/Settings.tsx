@@ -34,7 +34,7 @@ import { MessageText } from "./ErrorCards";
 import { commandIn } from "../lib/error-text";
 import { ModeIcon, MODES } from "./ModePicker";
 import { EffortSlider, modelName, refLabel } from "./ModelPicker";
-import { savedEffort } from "../lib/effort";
+import { EFFORTS, effortOf, savedEffort } from "../lib/effort";
 import { SidebarFrame } from "./Sidebar";
 import { NeedsYou } from "./Header";
 import { needsYou } from "../lib/rail";
@@ -194,16 +194,16 @@ function ModelSelect(p: { value?: string; onChange: (v: string) => void; empty: 
 }
 
 /** The design's slider with named stops (settings/parts.tsx StopSlider). Arrow keys, Home and End move it. */
-function StopSlider(p: { value: string; stops: { id: string; name: string }[]; onChange: (v: string) => void; label: string }) {
+function StopSlider(p: { value: string; stops: { id: string; name: string }[]; onChange: (v: string) => void; label: string; off?: boolean }) {
     const at = () => Math.max(0, p.stops.findIndex((s) => s.id === p.value));
     const last = () => p.stops.length - 1;
     const pick = (i: number) => {
         const s = p.stops[Math.min(last(), Math.max(0, i))]!;
-        if (s.id !== p.value) p.onChange(s.id);
+        if (p.off || s.id !== p.value) p.onChange(s.id);
     };
     const pos = (i: number) => `calc(7 * var(--sp) + (100% - 14 * var(--sp)) * ${last() ? i / last() : 0})`;
     return (
-        <div class="stopslider">
+        <div class="stopslider" data-off={p.off || undefined}>
             <span class="stopslider-label">{p.stops[at()]?.name}</span>
             <div
                 class="stopslider-track"
@@ -213,7 +213,7 @@ function StopSlider(p: { value: string; stops: { id: string; name: string }[]; o
                 aria-valuemin={0}
                 aria-valuemax={last()}
                 aria-valuenow={at()}
-                aria-valuetext={p.stops[at()]?.name}
+                aria-valuetext={p.off ? "Off" : p.stops[at()]?.name}
                 onKeyDown={(e) => {
                     if (e.key === "ArrowLeft" || e.key === "ArrowDown") pick(at() - 1);
                     else if (e.key === "ArrowRight" || e.key === "ArrowUp") pick(at() + 1);
@@ -280,7 +280,14 @@ function General() {
         ...editorChoices().map((e) => ({ value: e.id, label: e.name, note: !e.installed ? "(not found)" : e.lines || e.id === "finder" ? undefined : "(without line numbers)" })),
     ];
     const effort = createMemo(() => savedEffort(app.models.flatMap((g) => g.models), s()));
-    const effortStops = createMemo(() => [{ id: "", name: "Provider's default" }, ...effort().levels.map((e) => ({ id: e.id as string, name: e.label }))]);
+    const effortStops = [{ id: "", name: "Provider's default" }, ...EFFORTS.filter((e) => e.id !== "persistent").map((e) => ({ id: e.id as string, name: e.label }))];
+    const persistent = () => effort().value === "persistent";
+    const effortStop = () => (persistent() ? prefs.effortBefore.new : effort().value) ?? "";
+    const setPersistent = (on: boolean) => {
+        const before = effortStop();
+        if (on) setPrefs("effortBefore", "new", (before || undefined) as EffortLevel | undefined);
+        void update({ effort: (on ? "persistent" : before) as EffortLevel });
+    };
     return (
         <>
             <Section title="Defaults for new sessions">
@@ -304,8 +311,13 @@ function General() {
                 </Row>
                 {/* Every level: it's where new sessions start, whatever their model. */}
                 <Row title="Reasoning effort">
-                    <StopSlider label="Reasoning effort" value={effort().value ?? ""} stops={effortStops()} onChange={(v) => void update({ effort: v as EffortLevel })} />
+                    <StopSlider label="Reasoning effort" value={effortStop()} off={persistent()} stops={effortStops} onChange={(v) => void update({ effort: v as EffortLevel })} />
                 </Row>
+                <Show when={effort().persistent}>
+                    <Row title="Persistent effort" desc={effortOf("persistent")!.tip}>
+                        <Toggle label="Persistent effort" checked={persistent()} onChange={setPersistent} />
+                    </Row>
+                </Show>
             </Section>
             <Section title="Conversation">
                 <Row title="Show thinking" desc="The model's reasoning, when the provider shares it">

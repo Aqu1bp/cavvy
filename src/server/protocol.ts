@@ -692,6 +692,8 @@ export interface ModelSummary {
     supportsPdf?: boolean;
     supportsReasoning?: boolean;
     effortLevels?: EffortLevel[];
+    /** The one it runs at when none is asked for, where its provider says (Codex). */
+    defaultEffort?: EffortLevel;
     supportsFastMode?: boolean;
     deprecated?: boolean;
     /** Its provider was removed or turned off: it can't run until another model is picked. */

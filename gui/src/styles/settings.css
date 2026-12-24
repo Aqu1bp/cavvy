@@ -379,6 +379,10 @@
     gap: calc(12 * var(--sp));
 }
 
+.stopslider[data-off] {
+    opacity: 0.4;
+}
+
 .stopslider-label {
     color: var(--text-2);
     font-size: calc(12.5 * var(--sp));

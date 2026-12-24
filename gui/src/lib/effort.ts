@@ -19,7 +19,7 @@ export const EFFORTS: Effort[] = [
     { id: "high", label: "High", lv: 3 },
     { id: "xhigh", label: "Extra high", lv: 4 },
     { id: "max", label: "Max", lv: 5 },
-    // Not a step up from max: only offered by a model that lists it (effortLevels).
+    // Not a step up from max: a switch of its own beside the steps, on a model that lists it (effortLevels).
     { id: "persistent", label: "Persistent", lv: 5, tip: "Keeps at long tasks, higher usage" },
 ];
 
@@ -36,20 +36,29 @@ export function effortLevels(m: Pick<ModelSummary, "effortLevels"> | undefined):
     return only?.length ? EFFORTS.filter((e) => only.includes(e.id)) : EFFORTS.filter((e) => e.id !== "persistent");
 }
 
+/** The steps the slider has: persistent has a switch of its own. */
+export const effortSteps = (m: Pick<ModelSummary, "effortLevels"> | undefined): Effort[] => effortLevels(m).filter((e) => e.id !== "persistent");
+
+/** The step the slider is at. With persistent on, the one turning it off goes back to: what was set `before`, else the model's own. */
+export function effortStep(m: Pick<ModelSummary, "effortLevels" | "defaultEffort"> | undefined, id: EffortLevel | undefined, before: EffortLevel | undefined): EffortLevel | undefined {
+    if (id !== "persistent") return id;
+    const steps = effortSteps(m);
+    return [before, m?.defaultEffort, "medium"].find((e) => steps.some((s) => s.id === e)) as EffortLevel | undefined ?? steps[0]?.id;
+}
+
 /** The effort `m` runs at with `id` set: persistent, kept from another model, is this one's default where it isn't offered. */
 export function effortOn(m: Pick<ModelSummary, "effortLevels"> | undefined, id: EffortLevel | undefined): EffortLevel | undefined {
     return id === "persistent" && !m?.effortLevels?.includes(id) ? undefined : id;
 }
 
 /**
- * The effort new sessions start with, as Settings shows it: every step, whatever the model, and persistent where the
- * default model (`s.model`, else the automatic one) offers it. Until the models are listed, as it's set.
+ * The effort new sessions start with, as Settings shows it, and whether the default model (`s.model`, else the automatic
+ * one) offers persistent. Until the models are listed, as it's set.
  */
-export function savedEffort(models: ModelSummary[], s: { model?: string; autoModel?: string; effort?: EffortLevel }): { levels: Effort[]; value?: EffortLevel } {
+export function savedEffort(models: ModelSummary[], s: { model?: string; autoModel?: string; effort?: EffortLevel }): { value?: EffortLevel; persistent: boolean } {
     const m = models.find((x) => x.ref === (s.model ?? s.autoModel));
     const value = models.length ? effortOn(m, s.effort) : s.effort;
-    const offered = effortOn(m, "persistent") ?? value;
-    return { levels: EFFORTS.filter((e) => e.id !== "persistent" || offered === e.id), value };
+    return { value, persistent: (effortOn(m, "persistent") ?? value) === "persistent" };
 }
 
 /**

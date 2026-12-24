@@ -3,7 +3,7 @@ import { expect, mock, test } from "bun:test";
 import { readFileSync } from "fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
-import { effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, takesEffort } from "../../gui/src/lib/effort";
+import { effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, effortStep, effortSteps, takesEffort } from "../../gui/src/lib/effort";
 
 const key = (k: string) => ({ key: k, metaKey: false, ctrlKey: false, altKey: false });
 const source = () => readFileSync(new URL("../../gui/src/components/ModelPicker.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "");
@@ -125,7 +125,7 @@ test("the model picker's effort: a change the server refuses goes back to the le
     const names = (list: string[]) => Object.fromEntries(list.map((n) => [n, stub]));
     mock.module("../../gui/src/state/app", () => ({
         // On Home the picker shows the saved default, which only a saved change moves.
-        app, rpc, reportError: (e: unknown) => errors.push(e), toast: stub, awayMachine: () => undefined, overLink: () => false, homeAt: () => ({}),
+        app, rpc, reportError: (e: unknown) => errors.push(e), toast: stub, awayMachine: () => undefined, overLink: () => false, homeAt: () => ({}), homeSettings: () => app.settings,
         noModel: () => false,
         setApp: (key: string, field: string, value: string) => { if (key === "settings" && field === "effort") setSessionEffort(value); },
         agentReady: async () => {},
@@ -144,12 +144,12 @@ test("the model picker's effort: a change the server refuses goes back to the le
     // follows the name on the button ("Opus 5.5 xhigh").
     const Picker = component(source(), "ModelPicker", {
         pickerSlot: {},
-        app, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: stub, connFor: () => "open", awayMachine: () => undefined, effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, takesEffort, setEffort, setFastMode: stub, setSettingsTab: stub,
+        app, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: stub, connFor: () => "open", awayMachine: () => undefined, effortAt, effortBeside, effortKey, effortOf, effortOn, effortStep, effortSteps, takesEffort, setEffort, setFastMode: stub, setSettingsTab: stub,
         Menu: (p: { open: boolean; children: unknown }) => solid.createMemo(() => (p.open ? p.children : null)),
         menuIndex: () => 0, menuTypeahead: () => () => -1, comparePicks: () => undefined, setComparePicks: stub, planLimitKey: () => "", meterOf: () => undefined, nearLimit: () => undefined, limitBadge: () => "", planTitle: () => ({ title: "", plan: "" }), limitFor: () => undefined, limitName: () => "", covers: () => false, resolvedOn: () => undefined, servedFor: () => ({}),
-        now: () => 0, sendsAccountPick: () => false, setAccount: stub, prefs: { favoriteModels: [] }, setPrefs: stub, handleFor: () => undefined, noModel: () => false, refreshModels: stub, setModel: stub,
+        now: () => 0, sendsAccountPick: () => false, setAccount: stub, prefs: { favoriteModels: [], effortBefore: {} }, setPrefs: stub, handleFor: () => undefined, noModel: () => false, refreshModels: stub, setModel: stub,
         setAddAccountFor: stub, toast: stub, isMod: () => false, mod: "Ctrl", withShortcut: (label: string) => label, requestAnimationFrame: () => 0,
-        ...names(["ProviderIcon", "Spinner", "ArrowLeft", "Check", "ChevronDown", "ChevronLeft", "ChevronRight", "CircleAlert", "Layers", "Plus", "RefreshCw", "Search", "Settings2", "Star", "Zap"]),
+        ...names(["Toggle", "ProviderIcon", "Spinner", "ArrowLeft", "Check", "ChevronDown", "ChevronLeft", "ChevronRight", "CircleAlert", "Layers", "Plus", "RefreshCw", "Search", "Settings2", "Star", "Zap"]),
     });
     Object.assign(app, { providers: [], limits: {} });
     const current = { id: "m", ref: "mock:m", name: "M", provider: "mock", supportsReasoning: true, effortLevels: ["low", "medium", "high", "xhigh"] };

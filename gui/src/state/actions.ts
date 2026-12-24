@@ -9,7 +9,7 @@ import { RpcError, type Rpc } from "../lib/rpc";
 import { UNDO_DELETE_MS } from "../lib/toasts";
 import { copyText, isPhone, machine } from "../lib/platform";
 import { toWire, type Attachment } from "../lib/attachments";
-import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, clearHomeChoice, setHomeDirect, startGone, startPicked, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshProjects, refreshProviders, refreshSessions, reportError, requestTrust, rowOf, rpc, serversUi, setApp, toast, unmadeWorktree } from "./app";
+import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeSettings, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, clearHomeChoice, setHomeDirect, startGone, startPicked, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshProjects, refreshProviders, refreshSessions, reportError, requestTrust, rowOf, rpc, serversUi, setApp, toast, unmadeWorktree } from "./app";
 import type { ReviewScope } from "./changes";
 import { refreshGitChanges } from "./changes";
 import { basename, plural } from "../lib/format";
@@ -523,6 +523,8 @@ export async function setFastMode(enabled: boolean, id = app.activeId) {
 
 /** Whether the server took it (a failure is reported here). */
 export async function setEffort(effort: EffortLevel, id = app.activeId): Promise<boolean> {
+    const was = id ? (handleFor(id)?.view.state.effort ?? app.settings.effort) : homeSettings().effort;
+    if (effort === "persistent" && was !== effort) setPrefs("effortBefore", id ?? "new", was);
     const failed = (e: unknown) => {
         reportError(e);
         return false;

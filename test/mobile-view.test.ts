@@ -54,12 +54,20 @@ test("the phone says persistent only on a model that has it", async () => {
     const entry = join(dir, "effort.ts");
     writeFileSync(entry, `import ${JSON.stringify(join(root, "mobile/core/src/shims.ts"))};
 import { modelView } from ${JSON.stringify(join(root, "mobile/core/src/views/session.ts"))};
-globalThis.shown = (levels, effort, saved) => { const v = modelView("s", { model: { ref: "codex:m", provider: "codex", name: "M", effortLevels: levels }, effort }, undefined, saved); return JSON.stringify([v.effort ?? null, v.effortName ?? null, v.efforts.some((e) => e.id === "persistent")]); };`);
+import { setPrefs } from ${JSON.stringify(join(root, "gui/src/state/prefs.ts"))};
+globalThis.before = (id, effort) => setPrefs("effortBefore", id, effort);
+globalThis.shown = (levels, effort, saved) => { const v = modelView("s", { model: { ref: "codex:m", provider: "codex", name: "M", effortLevels: levels }, effort }, undefined, saved); return JSON.stringify([v.effort ?? null, v.effortName ?? null, v.persistent ?? null, v.step ?? null, v.efforts.some((e) => e.id === "persistent")]); };`);
     const ctx = createContext({ native: new Proxy({}, { get: () => () => {} }), boot: { storage: {}, name: "Phone", locale: "en-US" }, console });
     runInContext(readFileSync((await buildCore({ entry, outdir: dir, name: "effort.js" })).path, "utf8"), ctx);
     const shown = (...a: unknown[]) => JSON.parse((ctx.shown as (...a: unknown[]) => string)(...a));
-    expect(shown(["low", "persistent"], "persistent")).toEqual(["persistent", "Persistent", true]);
-    expect(shown(["low"], "persistent")).toEqual([null, null, false]);
-    expect(shown(["low"], undefined, "persistent")).toEqual([null, null, false]);
-    expect(shown(["low"], "low", "persistent")).toEqual(["low", "Low", false]);
+    expect(shown(["low", "persistent"], "persistent")).toEqual(["persistent", "Persistent", { on: true }, "low", false]);
+    expect(shown(["low"], "persistent")).toEqual([null, null, null, null, false]);
+    expect(shown(["low"], undefined, "persistent")).toEqual([null, null, null, null, false]);
+    expect(shown(["low"], "low", "persistent")).toEqual(["low", "Low", null, "low", false]);
+    // Off goes back to this session's level, or the one new sessions had when it began with persistent on.
+    const astra = ["low", "medium", "high", "max", "persistent"];
+    (ctx.before as (...a: unknown[]) => void)("new", "high");
+    expect(shown(astra, "persistent")[3]).toBe("high");
+    (ctx.before as (...a: unknown[]) => void)("s", "max");
+    expect(shown(astra, "persistent")[3]).toBe("max");
 });

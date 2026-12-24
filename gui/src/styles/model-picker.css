@@ -163,6 +163,38 @@
     font-weight: 500;
 }
 
+.effort-track,
+.effort-labels {
+    transition: opacity 0.14s var(--ease);
+}
+
+.effort[data-off] > * {
+    opacity: 0.4;
+}
+
+.mp-persist {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    margin: calc(12 * var(--sp)) 0 calc(-6 * var(--sp));
+    padding: calc(7 * var(--sp)) calc(8 * var(--sp));
+    border-radius: var(--radius-s);
+    text-align: left;
+    font-weight: 500;
+}
+
+.mp-persist:hover {
+    background: var(--fill-1);
+}
+
+.mp-persist-sub {
+    display: block;
+    color: var(--text-3);
+    font-size: calc(12 * var(--sp));
+    font-weight: 400;
+}
+
 .mp-models {
     display: flex;
     flex-direction: column;

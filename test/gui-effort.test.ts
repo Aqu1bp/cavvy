@@ -2,7 +2,7 @@
 // along them (lib/effort.ts), and the EffortSlider control itself
 // (fixtures/gui-effort-bars.ts, real Solid reactivity in an in-memory DOM).
 import { expect, test } from "bun:test";
-import { EFFORTS, effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, savedEffort, takesEffort } from "../gui/src/lib/effort";
+import { EFFORTS, effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, effortStep, effortSteps, savedEffort, takesEffort } from "../gui/src/lib/effort";
 
 const key = (k: string, mods: Partial<Record<"metaKey" | "ctrlKey" | "altKey", boolean>> = {}) => ({ key: k, metaKey: false, ctrlKey: false, altKey: false, ...mods });
 
@@ -72,9 +72,22 @@ test("the pointer: the nearest stop, clamped to the track", () => {
     expect(effortAt(90, 0, 100, 1)).toBe(0);
 });
 
+test("persistent isn't a step: the slider ends at max, and shows where turning it off goes back to", () => {
+    const astra = { effortLevels: ["low", "medium", "max", "persistent"], defaultEffort: "low" } as any;
+    expect(effortSteps(astra).map((e) => e.id)).toEqual(["low", "medium", "max"]);
+    expect(effortStep(astra, "max", "low")).toBe("max");
+    expect(effortStep(astra, undefined, "low")).toBeUndefined();
+    expect(effortStep(astra, "persistent", "max")).toBe("max");
+    // Not known, or not one of this model's: its own default, else medium, else its first.
+    expect(effortStep(astra, "persistent", undefined)).toBe("low");
+    expect(effortStep(astra, "persistent", "high")).toBe("low");
+    expect(effortStep({ ...astra, defaultEffort: undefined }, "persistent", undefined)).toBe("medium");
+    expect(effortStep({ effortLevels: ["high", "persistent"] }, "persistent", undefined)).toBe("high");
+});
+
 test("Settings offers persistent, and says it's set, where the default model has it", () => {
     const models = [{ ref: "codex:astra", effortLevels: ["low", "persistent"] }, { ref: "codex:sol", effortLevels: ["low"] }] as any;
-    const saved = (m: any, s: any) => { const e = savedEffort(m, s); return [e.levels.some((l) => l.id === "persistent"), e.value]; };
+    const saved = (m: any, s: any) => { const e = savedEffort(m, s); return [e.persistent, e.value]; };
     expect(saved(models, { model: "codex:astra", effort: "persistent" })).toEqual([true, "persistent"]);
     expect(saved(models, { model: "codex:sol", effort: "persistent" })).toEqual([false, undefined]);
     expect(saved(models, { model: "codex:sol", effort: "max" })).toEqual([false, "max"]);

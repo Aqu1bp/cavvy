@@ -7,10 +7,11 @@ import { prefs, setPrefs } from "../state/prefs";
 import { comparePicks, setAddAccountFor, setComparePicks, setSettingsTab } from "../state/ui";
 import { isMod, mod } from "../lib/platform";
 import { menuIndex, menuTypeahead } from "../lib/menu";
+import { Toggle } from "./ui/bits";
 import { Menu } from "./ui/Menu";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { withShortcut } from "../state/keybindings";
-import { effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, takesEffort, type Effort } from "../lib/effort";
+import { effortAt, effortBeside, effortKey, effortOf, effortOn, effortStep, effortSteps, takesEffort, type Effort } from "../lib/effort";
 import { offeredAccounts, sendsAccountPick } from "../lib/account-pick";
 import { limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, windowShort, type NearLimit } from "../lib/limits";
 import { covers } from "@shared/plan-meter";
@@ -182,7 +183,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     const reasoning = () => takesEffort(currentModel());
     const fastOk = () => !p.pickTarget && Boolean(currentModel()?.supportsFastMode);
     const fastOn = () => fastOk() && Boolean(p.fast);
-    const levels = () => effortLevels(currentModel());
+    const levels = () => effortSteps(currentModel());
     // Shown at once while the server takes it, so stepping through the levels doesn't lag behind the keys.
     const [pickedEffort, setShownEffort] = createSignal(p.effort);
     const effort = () => effortOn(currentModel(), pickedEffort());
@@ -198,6 +199,9 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
             if (!ok && n === effortPicks) setShownEffort(() => p.effort);
         });
     };
+    const persistent = () => effort() === "persistent";
+    /** Where the slider is: with persistent on, the step turning it off goes back to. */
+    const step = () => effortStep(currentModel(), effort(), p.pickTarget ? undefined : prefs.effortBefore[target() ?? "new"] ?? prefs.effortBefore.new);
     /** There's something to set besides the model itself: the popover opens on that. */
     const hasEffortView = () => (reasoning() || fastOk()) && !multi();
     /** To the models, in the popover's place; `seed`: what was typed to get there, into the search. */
@@ -387,7 +391,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
             // before the slider sees them, as it keeps focus inside: it moves it here.)
             if (target === sliderEl) {
                 if (e.key === "Enter") return void (e.preventDefault(), p.setOpen(false));
-                const i = effortKey(e, levels().findIndex((l) => l.id === effort()), levels().length);
+                const i = effortKey(e, levels().findIndex((l) => l.id === step()), levels().length);
                 if (i !== undefined) return void (e.preventDefault(), pickEffort(levels()[i]!.id));
             }
             // ↑ ↓ between the model's row and the slider; → on the row, or typing anywhere, goes to the models.
@@ -676,7 +680,16 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
                             </Show>
                         </div>
                         <Show when={reasoning()}>
-                            <EffortSlider ref={(el) => (sliderEl = el)} levels={levels()} value={effort()} onChange={pickEffort} />
+                            <EffortSlider ref={(el) => (sliderEl = el)} levels={levels()} value={step()} off={persistent()} onChange={pickEffort} />
+                            <Show when={effortOn(currentModel(), "persistent")}>
+                                <label class="mp-persist">
+                                    <span>
+                                        Persistent
+                                        <span class="mp-persist-sub">{effortOf("persistent")!.tip}</span>
+                                    </span>
+                                    <Toggle label="Persistent" checked={persistent()} onChange={(on) => pickEffort(on ? "persistent" : step()!)} />
+                                </label>
+                            </Show>
                         </Show>
                     </div>
                 </Show>
@@ -833,7 +846,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
  * a level's dot marks it, to show where a click would put the knob. It applies as it moves. Settings → General uses
  * it too (`size="sm"`, without the names).
  */
-export function EffortSlider(p: { levels: Effort[]; value?: EffortLevel; onChange: (id: EffortLevel) => void; size?: "sm"; label?: string; ref?: (el: HTMLDivElement) => void }) {
+export function EffortSlider(p: { levels: Effort[]; value?: EffortLevel; /** Persistent runs instead: it shows where turning that off goes back to. */ off?: boolean; onChange: (id: EffortLevel) => void; size?: "sm"; label?: string; ref?: (el: HTMLDivElement) => void }) {
     let el: HTMLDivElement | undefined;
     const [down, setDown] = createSignal(false);
     const [hover, setHover] = createSignal(-1);
@@ -842,7 +855,7 @@ export function EffortSlider(p: { levels: Effort[]; value?: EffortLevel; onChang
     const place = (i: number) => `${(p.levels.length > 1 ? Math.max(i, 0) / (p.levels.length - 1) : 0) * 100}%`;
     const go = (i: number) => {
         const l = p.levels[i];
-        if (l && l.id !== p.value) p.onChange(l.id);
+        if (l && (p.off || l.id !== p.value)) p.onChange(l.id);
     };
     // The stops run the track's whole width, the first at its left edge and the last at its right.
     const under = (e: PointerEvent) => {
@@ -851,7 +864,7 @@ export function EffortSlider(p: { levels: Effort[]; value?: EffortLevel; onChang
     };
     const up = () => setDown(false);
     return (
-        <div class={p.size === "sm" ? "effort effort-sm" : "effort"} data-unset={at() < 0 || undefined}>
+        <div class={p.size === "sm" ? "effort effort-sm" : "effort"} data-unset={at() < 0 || undefined} data-off={p.off || undefined}>
             <div
                 ref={(e) => {
                     el = e;
@@ -865,7 +878,7 @@ export function EffortSlider(p: { levels: Effort[]; value?: EffortLevel; onChang
                 aria-valuemin={1}
                 aria-valuemax={p.levels.length}
                 aria-valuenow={at() >= 0 ? at() + 1 : undefined}
-                aria-valuetext={p.levels[at()]?.label ?? "Default"}
+                aria-valuetext={p.off ? "Off" : p.levels[at()]?.label ?? "Default"}
                 onPointerDown={(e) => {
                     // Only the primary button picks; a right- or middle-click leaves the level alone.
                     if (e.button !== 0) return;
@@ -894,7 +907,7 @@ export function EffortSlider(p: { levels: Effort[]; value?: EffortLevel; onChang
             >
                 <span class="effort-fill" style={{ width: place(at()) }} aria-hidden="true" />
                 <For each={p.levels}>
-                    {(l, i) => <span class="effort-stop" data-on={i() <= at() || undefined} data-hov={(i() === hover() && i() !== at() && !down()) || undefined} title={l.tip ?? l.label} style={{ left: place(i()) }} aria-hidden="true" />}
+                    {(l, i) => <span class="effort-stop" data-on={i() <= at() || undefined} data-hov={(i() === hover() && i() !== at() && !down()) || undefined} title={l.label} style={{ left: place(i()) }} aria-hidden="true" />}
                 </For>
                 <span class="effort-thumb" style={{ left: place(at()) }} aria-hidden="true" />
             </div>
@@ -903,7 +916,7 @@ export function EffortSlider(p: { levels: Effort[]; value?: EffortLevel; onChang
                 <div class="effort-labels" aria-hidden="true">
                     <For each={p.levels}>
                         {(l, i) => (
-                            <button class="effort-label" tabIndex={-1} title={l.tip} data-on={i() === at() || undefined} style={{ left: place(i()) }} onClick={() => go(i())}>
+                            <button class="effort-label" tabIndex={-1} data-on={i() === at() || undefined} style={{ left: place(i()) }} onClick={() => go(i())}>
                                 {l.label}
                             </button>
                         )}

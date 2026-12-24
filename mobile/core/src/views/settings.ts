@@ -4,7 +4,7 @@
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { MODE_LABELS, type ComputerAccessState, type EditorInfo, type GuiSettings, type HelloResult, type ProviderModels, type TrashedSessionSummary } from "@shared/protocol";
 import { modelName, refLabel } from "../../../../gui/src/components/ModelPicker";
-import { savedEffort } from "../../../../gui/src/lib/effort";
+import { EFFORTS, savedEffort } from "../../../../gui/src/lib/effort";
 import { ago } from "../../../../gui/src/lib/format";
 import { connOn, linkFor, machineReady, reportError, restoredFrom, rpc } from "../../../../gui/src/state/app";
 import { prefs, setPrefs } from "../../../../gui/src/state/prefs";
@@ -133,7 +133,7 @@ page<{ key: string }>("defaults", ({ key }) => {
                 {
                     rows: [
                         { k: "pick", id: "model", label: "Model", value: v.model ?? "", options: modelOptions(all, v.model, "Automatic"), do: ["defaults.set", { name: "model" }] },
-                        { k: "pick", id: "effort", label: "Reasoning effort", value: effort.value ?? "", options: [{ id: "", label: "Provider's default" }, ...effort.levels.map((e) => ({ id: e.id as string, label: e.label }))], do: ["defaults.set", { name: "effort" }] },
+                        { k: "pick", id: "effort", label: "Reasoning effort", value: effort.value ?? "", options: [{ id: "", label: "Provider's default" }, ...EFFORTS.filter((e) => e.id !== "persistent" || effort.persistent).map((e) => ({ id: e.id as string, label: e.label }))], do: ["defaults.set", { name: "effort" }] },
                         { k: "pick", id: "mode", label: "Permission mode", value: v.defaultMode ?? "default", options: MODES.filter((m) => m !== "bypassPermissions" || v.allowBypass).map((m) => ({ id: m, label: MODE_LABELS[m].label })), do: ["defaults.set", { name: "defaultMode" }] },
                     ],
                 },

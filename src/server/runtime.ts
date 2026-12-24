@@ -574,6 +574,7 @@ export function modelSummary(m: ModelInfo): ModelSummary {
         supportsPdf: readsPdf(m),
         supportsReasoning: m.supportsReasoning,
         effortLevels: m.effortLevels,
+        defaultEffort: m.defaultEffort,
         supportsFastMode: m.supportsFastMode,
         deprecated: m.deprecated,
         ...(steersMidTurn(m.provider) ? {} : { steers: false as const }),
