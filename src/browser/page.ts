@@ -273,8 +273,8 @@ export class Page {
     private lastFailure?: { loaderId: string; error: string };
     /** The last download of the person's refused in this tab, counted. */
     download?: { id: number; name: string };
-    /** Its page is being ended for the next one (endIfHung), then has been, until that one comes: no crash to tell of. */
-    private ending?: "asked" | "ended" | "loading";
+    /** Its page is being ended for the next one (endIfHung), then has been, until there is one: no crash to tell of. */
+    private ending?: "asked" | "ended";
     /** It, the page that opened it and the ones it opened (openedBy), while they're open. */
     private kin = new Set<Page>([this]);
     dialog?: PendingDialog;
@@ -495,7 +495,6 @@ export class Page {
         this.on("Page.frameStoppedLoading", (p) => {
             if (!mainFrame(p)) return;
             this.loading = false;
-            if (this.ending === "loading") this.leftAsCrashed();
             this.changed();
             void this.refreshHistory();
             // The browser's report of the title can come late or not at all: the pane's tab strip reads it from the page.
@@ -566,7 +565,7 @@ export class Page {
         this.on("Inspector.targetCrashed", () => {
             this.setChoice(undefined);
             this.choiceWorld = undefined;
-            if (this.ending) this.ending = this.ending === "loading" ? "loading" : "ended";
+            if (this.ending) this.ending = "ended";
             else this.crashed = true;
             this.loading = false;
             this.changed();
@@ -945,13 +944,9 @@ export class Page {
     private async navigate(start: () => Promise<void | false>, signal: AbortSignal | undefined, timeoutMs: number): Promise<boolean> {
         const before = this.navigations;
         const deadline = Date.now() + timeoutMs;
-        try {
-            if ((await start()) === false) return true;
-            // A navigation that changes nothing (the same fragment) or is refused leaves the count where it was: not waited for long.
-            if (!(await this.waitUntil(() => this.navigations > before, Math.min(timeoutMs, 5000), signal))) return true;
-        } finally {
-            this.leftAsCrashed();
-        }
+        if ((await start()) === false) return true;
+        // A navigation that changes nothing (the same fragment) or is refused leaves the count where it was: not waited for long.
+        if (!(await this.waitUntil(() => this.navigations > before, Math.min(timeoutMs, 5000), signal))) return true;
         const loaded = await this.waitUntil(() => !this.loading, deadline - Date.now(), signal);
         if (loaded) await this.settle(signal);
         return loaded;
@@ -966,7 +961,7 @@ export class Page {
         if (signal) this.stillAgent(signal);
         // One holding a dialog answers nothing either, and isn't hung. The page that opened it, or one it opened, would
         // end with it (they share a process), and what was typed there: then it's left as it is.
-        if (this.crashed || this.dialog || this.kin.size > 1) return;
+        if (this.crashed || this.ending || this.dialog || this.kin.size > 1) return;
         let answered = false;
         const answer = () => {
             answered = true;
@@ -974,16 +969,14 @@ export class Page {
         };
         if (this.loading) this.send("Page.stopLoading").catch(() => undefined);
         this.send("Runtime.evaluate", { expression: "0" }).then(answer, answer);
-        if (await this.waitUntil(() => answered || this.dialog !== undefined, HUNG_MS, signal)) return;
+        if ((await this.waitUntil(() => answered || this.dialog !== undefined, HUNG_MS, signal)) || this.kin.size > 1) return;
         this.ending = "asked";
         // Not waited for: the page is gone before it could answer.
         this.send("Page.crash").catch(() => undefined);
         try {
-            if (await this.waitUntil(() => this.ending === "ended", HUNG_MS, signal)) return;
-            this.ending = undefined;
-        } catch (e) {
-            this.leftAsCrashed();
-            throw e;
+            await this.waitUntil(() => this.ending === "ended", HUNG_MS, signal);
+        } finally {
+            if (this.ending === "asked") this.ending = undefined;
         }
     }
 
@@ -991,19 +984,6 @@ export class Page {
     openedBy(opener: Page) {
         this.kin = opener.kin;
         this.kin.add(this);
-    }
-
-    /** Nothing came in place of a page ended for it (endIfHung), nor is still to: it's a crashed one after all. */
-    private leftAsCrashed() {
-        if (this.ending && this.loading) {
-            this.ending = "loading";
-            return;
-        }
-        if (this.ending === "ended" || this.ending === "loading") {
-            this.crashed = true;
-            this.changed();
-        }
-        this.ending = undefined;
     }
 
     /**
