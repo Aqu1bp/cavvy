@@ -78,6 +78,12 @@ test("one put off that turned out signed in isn't waited for: the next card is s
     phone.show([card("b")], []);
     await pass(400);
     expect(opened).toEqual([]);
+    // Both heard at once, back from no connection.
+    phone.show([], ["sign-in::aws"]);
+    phone.press({ watch: "sign-in::aws" });
+    phone.show([card("b")], []);
+    await pass(400);
+    expect(opened).toEqual([]);
 });
 
 test("a press the machine didn't take lets go of its own page only", async () => {

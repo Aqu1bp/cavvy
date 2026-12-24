@@ -44,9 +44,11 @@ export function openPageOf(session: string, of: { card: string } | { watch: stri
             press.page = undefined;
             const s = state();
             if (!s) return;
+            // Signed in by now: a card that's up is another's.
+            if (!press.card && !s.watches?.some((w) => w.id === watch)) return queueMicrotask(done);
             const it = s.interactions.find((x) => x.kind === "signin" && (press.card ? x.id === press.card : signInCardFor(watch!, x)));
             // Not come yet, or answered.
-            if (it?.kind !== "signin") return void ((press.card || !s.watches?.some((w) => w.id === watch)) && queueMicrotask(done));
+            if (it?.kind !== "signin") return void (press.card && queueMicrotask(done));
             press.card = it.id;
             ran ||= Boolean(it.busy);
             const page = cardPage(it, ran);
