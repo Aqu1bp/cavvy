@@ -43,12 +43,6 @@
     padding: 0 calc(10 * var(--sp));
 }
 
-.settings-side .settings-home {
-    flex: none;
-    margin: 0 calc(10 * var(--sp)) calc(12 * var(--sp));
-    width: auto;
-}
-
 /* The page in the main column (App.tsx .settings-host): its bar, then what scrolls. */
 .settings-sheet {
     display: flex;

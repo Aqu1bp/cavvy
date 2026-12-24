@@ -3,9 +3,9 @@
 // when it's been changed.
 
 import { createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
-import { AlertTriangle, ArrowLeft, ChartNoAxesColumn, Check, KeyRound, CircleAlert, Copy, ExternalLink, Info, Keyboard, Laptop, Minus, Palette, Plus, Puzzle, RotateCcw, SlidersHorizontal, Smartphone, X } from "lucide-solid";
+import { AlertTriangle, ArrowLeft, ChartNoAxesColumn, Check, KeyRound, CircleAlert, Copy, ExternalLink, Info, Keyboard, Minus, Palette, Plus, Puzzle, RotateCcw, SlidersHorizontal, Smartphone, X } from "lucide-solid";
 import { MODE_LABELS, type ComputerAccessState, type EffortLevel, type FollowUpMode, type GuiSettings, type PermissionModeId, type ProviderInfo } from "@shared/protocol";
-import { app, awayMachine, linkFor, refreshModels, refreshProviders, refreshSettings, reportError, rpc, serversUi, setApp, toast } from "../state/app";
+import { app, linkFor, refreshModels, refreshProviders, refreshSettings, reportError, rpc, serversUi, setApp, toast } from "../state/app";
 import { createStore, reconcile } from "solid-js/store";
 import { now } from "../lib/clock";
 import { updateView } from "../lib/app-update";
@@ -54,18 +54,15 @@ const TABS: { id: SettingsTab; label: string; icon: typeof Palette }[] = [
     { id: "about", label: "About", icon: Info },
 ];
 
+/** A window on a server changes that server's settings, also while its new sessions go to this computer. */
+const TITLE = machine ? `Settings on ${machine}` : "Settings";
+
 const tab = () => settingsTab() ?? "general";
 
 function open(t: SettingsTab) {
     setSettingsTab(t);
     if (t === "providers") void refreshProviders();
     if (t === "general") void refreshSettings();
-}
-
-/** The whole window back on this computer, with the session or folder of it that's open. */
-async function backHome() {
-    const on = awayMachine(app.activeId);
-    (await serversUi()).switchMachine(undefined, on === "" ? app.activeId : undefined, on === "" ? app.homeCwd : undefined);
 }
 
 export function SettingsNav() {
@@ -78,14 +75,7 @@ export function SettingsNav() {
                     <kbd class="kbd">Esc</kbd>
                 </span>
             </button>
-            <h1 class="settings-title">{machine ? `Settings on ${machine}` : "Settings"}</h1>
-            {/* A window on a server: these are the server's, and picking This Mac for a new session leaves them so. */}
-            <Show when={machine}>
-                <button class="settings-tab navi settings-home" onClick={() => void backHome().catch(reportError)}>
-                    <Laptop size={15} />
-                    Go to {os === "macos" ? "This Mac" : "this computer"}
-                </button>
-            </Show>
+            <h1 class="settings-title">{TITLE}</h1>
             <nav class="settings-tabs" aria-label="Settings">
                 <For each={TABS}>
                     {(t) => (
@@ -1272,7 +1262,7 @@ export function SettingsPage() {
                 {/* With the sections as pills under it (no sidebar), the pill names the section: the bar says Settings. */}
                 <h2 class="settings-top-title">
                     <span class="set-t-tab">{label()}</span>
-                    <span class="set-t-all">Settings</span>
+                    <span class="set-t-all">{TITLE}</span>
                 </h2>
                 <span class="grow" />
                 {/* Settings covers the rail and the title bar, where Needs you would be: it's here instead. */}

@@ -17,7 +17,7 @@ import { Dialog } from "./ui/Dialog";
 import { Menu } from "./ui/Menu";
 import { Spinner } from "./ui/bits";
 import { ServerConnect } from "./ServerConnect";
-import { listedOthers, machineState, watchOthers } from "./OtherMachines";
+import { machineState, watchOthers } from "./OtherMachines";
 import "../lib/lent";
 import "../styles/servers.css";
 
@@ -180,11 +180,7 @@ function ServerMenu(p: { anchor: () => HTMLElement | undefined }) {
         () =>
             servers()
                 .call("servers.list", {})
-                .then((r) => {
-                    // One added or removed with `cavvy servers` in a terminal: its sessions are listed, or gone, from here on.
-                    if (listedOthers(r.servers.map((s) => s.name))) watchOthers(HERE);
-                    return r.servers;
-                })
+                .then((r) => r.servers)
                 .catch(() => []),
     );
     const close = () => setServerMenu(false);

@@ -316,16 +316,19 @@ calls.length = 0;
 editorHere = false;
 await openInEditor("/srv/project/src/a.ts", 12);
 await openInEditor("notes.md");
+await openInEditor("/srv/project/~notes.md");
 assert.deepEqual(calls, []);
 assert.deepEqual(panelFiles, [
     [["/srv/project", "on-server"], { path: "src/a.ts", line: 12 }],
     [["/srv/project", "on-server"], { path: "notes.md", line: undefined }],
+    [["/srv/project", "on-server"], { path: "~notes.md", line: undefined }],
 ]);
 await openInEditor("/srv/project-two/a.ts");
 await openInEditor("~/project/a.ts");
+await openInEditor("../shared/a.ts");
 assert.deepEqual(calls, []);
-assert.deepEqual(notices.slice(-2).map((n) => n.text), Array(2).fill("Only this project's files open here"));
+assert.deepEqual(notices.slice(-3).map((n) => n.text), Array(3).fill("Only this project's files open here"));
 editorHere = true;
 await openInEditor("/srv/project/src/a.ts");
 assert.deepEqual(calls.map((c) => c.method), ["fs.open"]);
-assert.equal(panelFiles.length, 2);
+assert.equal(panelFiles.length, 3);
