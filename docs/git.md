@@ -120,7 +120,7 @@ If Git can't make the worktree, nothing is sent: the message stays in the box, a
 
 The session is listed under the project it was started from. **New session** from it, or from that project's heading, opens Home in that project. Until its first turn ends, the title bar counts its **Branch** view against the main branch, when the worktree started from a commit the main branch was at (below). From then on it counts **This session**, as in any folder: what a merge or a pull brings into the branch isn't the session's work. The Branch view still shows the whole branch.
 
-To work in a folder as it is, pick it in the **Branch** menu: the main checkout or another worktree. That holds for the next chat only. A server that runs an older Cavvy doesn't offer Own worktree: its new chats work in the folder itself, as before.
+To work in a folder as it is, pick it in the **Branch** menu: the main checkout or another worktree. That holds for the next chat only. In a repository with no commits yet there's nothing to check out, so its new chats work in the folder itself. A server that runs an older Cavvy doesn't offer Own worktree: its new chats work in the folder itself, as before.
 
 Click the branch to select a Git worktree. The menu refreshes each time it opens and shows branches and full paths, including detached worktrees. Selection changes the new chat's folder; existing chats keep their own folders.
 
