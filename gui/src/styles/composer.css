@@ -180,6 +180,21 @@
     color: var(--accent-text);
 }
 
+/* A tag in the box or a sent message. Its room is its letters': the layer's stay under the field's, so what's round
+   them is drawn past them. */
+.hl-tag {
+    border-radius: calc(3 * var(--sp));
+    background: var(--tag);
+    box-shadow: 0 0 0 calc(1.5 * var(--sp)) var(--tag);
+    color: var(--accent-text);
+    box-decoration-break: clone;
+    --tag: color-mix(in srgb, var(--accent) 15%, transparent);
+}
+
+.hl-tag i {
+    opacity: 0;
+}
+
 .hl-hint {
     color: var(--text-4);
 }

@@ -50,6 +50,8 @@ const COPIED: Record<Line["t"], boolean> = {
     planLink: false,
     // Its cards stay the original's: started from a fork too, the same task would start twice.
     suggestion: false,
+    // What the user tagged is in the conversation the fork goes on with.
+    tagged: true,
     // The original's background work stays its own: the fork doesn't inherit it.
     bgtask: false,
     report: false,

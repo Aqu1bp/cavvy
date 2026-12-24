@@ -6,7 +6,7 @@
 // them all, under Needs you, with what they ask, until answered.
 
 import { batch, createEffect, createMemo, createSignal, ErrorBoundary, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, untrack, type JSX } from "solid-js";
-import { Archive, ArchiveRestore, Check, CheckCheck, CircleDot, GitPullRequestArrow, ChevronsDownUp, ChevronRight, ChevronsUpDown, Folder, FolderOpen, FolderPlus, ListFilter, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Square, SquarePen, Trash2, Undo2, Unplug, X } from "lucide-solid";
+import { Archive, ArchiveRestore, Check, CheckCheck, CircleDot, GitPullRequestArrow, ChevronsDownUp, ChevronRight, ChevronsUpDown, Folder, FolderOpen, FolderPlus, Lightbulb, ListFilter, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Square, SquarePen, Trash2, Undo2, Unplug, X } from "lucide-solid";
 import type { SessionSummary } from "@shared/protocol";
 import { activate, app, handleFor, isUnread, refreshSessions, reportError, warmFor } from "../state/app";
 import { archive, archiveSessions, chooseProject, deleteSessions, newSession, openProject, openWaiting, pin, rename, settle, settleSessions, toggleSidebar } from "../state/actions";
@@ -171,11 +171,8 @@ const AWAY_WORDS = { reconnecting: "Reconnecting", offline: "Offline" } as const
 function rowLabel(s: SessionSummary, unread: boolean, picked = false): string {
     const off = away(s);
     const word = off ? AWAY_WORDS[off].toLowerCase() : s.making ? "forking" : sessionStatus(s, now())?.text;
-    return [s.run ? `${runModelName(s.run)} · ${s.title}` : s.title, s.machine && `on ${s.machine}`, s.status === "idle" && !s.making && !off ? (unread ? (s.stopped ? "stopped, unread" : "unread") : undefined) : word, suggestedLabel(s), s.pinned ? "pinned" : undefined, picked ? "selected" : undefined].filter(Boolean).join(", ");
+    return [s.run ? `${runModelName(s.run)} · ${s.title}` : s.title, s.machine && `on ${s.machine}`, s.status === "idle" && !s.making && !off ? (unread ? (s.stopped ? "stopped, unread" : "unread") : undefined) : word, s.pinned ? "pinned" : undefined, picked ? "selected" : undefined].filter(Boolean).join(", ");
 }
-
-/** Tasks its agent suggested that wait for the user, whether or not the session is open: "1 suggested". */
-const suggestedLabel = (s: SessionSummary) => (s.suggested ? `${s.suggested} suggested` : undefined);
 
 /** How a row's session is doing, as the design's status glyph says it. */
 function rowStatus(s: SessionSummary, unread?: boolean): "away" | "working" | "needs" | "failed" | "stopped" | "done" | "idle" {
@@ -221,12 +218,10 @@ function RowMeta(p: { s: SessionSummary; unread: boolean }) {
         off() ? AWAY_WORDS[off()!] : p.s.making ? "Forking" : p.s.status === "running" ? sessionStatus(p.s, now())?.text : p.s.status === "error" ? "Stopped" : p.s.status !== "waiting" && p.unread ? (p.s.stopped ? "Stopped" : "Done") : p.s.woke ? "Woke" : undefined,
     );
     const tone = () => (off() ? undefined : p.s.making || p.s.status === "running" ? "working" : p.s.status === "error" ? "failed" : p.s.status === "waiting" ? "needs" : word() && word() !== "Stopped" ? "done" : undefined);
-    // Tasks it suggested wait for an answer whatever else it's doing: said in the word's place (unless it's away).
-    const suggested = () => (off() ? undefined : suggestedLabel(p.s));
     return (
-        <span class="srow-meta" data-tone={suggested() ? "suggest" : tone()}>
+        <span class="srow-meta" data-tone={tone()}>
             <Show when={p.s.pinned}><Pin size={11} class="srow-pin" /></Show>
-            {suggested() ?? word() ?? (isSnoozed(p.s) ? wakeTime(p.s.snoozedUntil!, now()) : (now(), since(p.s.updatedAt)))}
+            {word() ?? (isSnoozed(p.s) ? wakeTime(p.s.snoozedUntil!, now()) : (now(), since(p.s.updatedAt)))}
         </span>
     );
 }
@@ -249,6 +244,10 @@ const mayUpdate = () => {
     const u = app.update;
     return Boolean(u && (u.available || u.updating || u.failed || u.ready));
 };
+
+/** How many tasks agents have suggested since the Suggested page was last looked at: loaded once a session has any. */
+const SuggestedCount = lazy(() => import("./SuggestedCount"));
+const anySuggested = () => app.sessions.some((s) => s.suggested) || app.archived.some((s) => s.suggested);
 
 /** A row drags onto the stage to show its session beside the one in view (state/split.ts), whichever machine it's on: not while it's renamed. */
 const draggable = (_s: SessionSummary, editing: boolean) => (!editing ? "true" : undefined);
@@ -828,10 +827,11 @@ export function Sidebar() {
                     <span class="nav-row-label">Search</span>
                     <NavKey action="app:commandPalette" />
                 </button>
-                <For each={[["pulls", GitPullRequestArrow, "Pull requests"], ["issues", CircleDot, "Issues"]] as const}>{([page, Icon, label]) =>
+                <For each={[["pulls", GitPullRequestArrow, "Pull requests"], ["issues", CircleDot, "Issues"], ["suggested", Lightbulb, "Suggested"]] as const}>{([page, Icon, label]) =>
                     <button class="nav-row" aria-current={onGithub() && github().page === page ? "page" : undefined} onClick={() => openGithub({ page })}>
                         <Icon size={16} />
                         <span class="nav-row-label">{label}</span>
+                        <Show when={page === "suggested" && anySuggested()}><Suspense><SuggestedCount /></Suspense></Show>
                     </button>}
                 </For>
             </div>
