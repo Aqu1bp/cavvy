@@ -55,6 +55,9 @@ const TABS: { id: SettingsTab; label: string; icon: typeof Palette }[] = [
     { id: "about", label: "About", icon: Info },
 ];
 
+/** A window on a server changes that server's settings, also while its new sessions go to this computer. */
+const TITLE = machine ? `Settings on ${machine}` : "Settings";
+
 const tab = () => settingsTab() ?? "general";
 
 function open(t: SettingsTab) {
@@ -73,7 +76,7 @@ export function SettingsNav() {
                     <kbd class="kbd">Esc</kbd>
                 </span>
             </button>
-            <h1 class="settings-title">Settings</h1>
+            <h1 class="settings-title">{TITLE}</h1>
             <nav class="settings-tabs" aria-label="Settings">
                 <For each={TABS}>
                     {(t) => (
@@ -1283,7 +1286,7 @@ export function SettingsPage() {
                 {/* With the sections as pills under it (no sidebar), the pill names the section: the bar says Settings. */}
                 <h2 class="settings-top-title">
                     <span class="set-t-tab">{label()}</span>
-                    <span class="set-t-all">Settings</span>
+                    <span class="set-t-all">{TITLE}</span>
                 </h2>
                 <span class="grow" />
                 {/* Settings covers the rail and the title bar, where Needs you would be: it's here instead. */}

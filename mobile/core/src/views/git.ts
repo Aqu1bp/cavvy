@@ -6,7 +6,8 @@ import { afterGit, folderAt, openPrSession, prNumber, prRef, syncWords } from ".
 import { publishError, remoteAt } from "../../../../gui/src/components/PublishDialog";
 import { ago, plural } from "../../../../gui/src/lib/format";
 import { RpcError } from "../../../../gui/src/lib/rpc";
-import { gitCommit, gitCommitMessage, newSession, openProject } from "../../../../gui/src/state/actions";
+import { newSession, openProject } from "../../../../gui/src/state/actions";
+import { gitCommit, gitCommitMessage } from "../../../../gui/src/state/git-commit";
 import { activate, app, handleFor, homeKey, homeOn, machineFor, machineOf, rpc, setHomeDirect, toast } from "../../../../gui/src/state/app";
 import { commitUnavailable, refreshGitChanges } from "../../../../gui/src/state/changes";
 import { setCommitRequest, setGitDialog } from "../../../../gui/src/state/ui";

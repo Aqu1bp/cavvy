@@ -42,7 +42,7 @@ import { short, summarize } from "../../lib/run-summary";
 import { backgroundOf } from "../../lib/background";
 import { agentProvider, agentStep } from "../../lib/agent-marks";
 import { now } from "../../lib/clock";
-import { app, handleFor, loadBlock, reportError, rpc } from "../../state/app";
+import { app, handleFor, loadBlock, openFileLabel, reportError, rpc } from "../../state/app";
 import { prefs } from "../../state/prefs";
 import { openAgents, openInEditor, openReview, stopBackground } from "../../state/actions";
 import { findReveal, setViewedImage } from "../../state/ui";
@@ -623,8 +623,8 @@ export function OpenFileButton(p: { path: string; line?: number }) {
         <button
             class="icon-btn row-open"
             data-find-skip
-            title="Open in editor"
-            aria-label={`Open ${p.path} in editor`}
+            title={openFileLabel(app.activeId)}
+            aria-label={`Open ${p.path}`}
             onClick={(e) => {
                 e.stopPropagation();
                 void openInEditor(p.path, p.line);
@@ -1483,7 +1483,7 @@ function ToolDetailsContent(p: { tool: ToolBlock; openLink?: boolean }) {
             <Show when={p.openLink && !t().diff && toolFile(t())}>
                 {(f) => (
                     <button class="link-btn tool-open" data-find-skip onClick={() => void openInEditor(f().path, f().line)}>
-                        <SquareArrowOutUpRight size={13} /> Open in editor
+                        <SquareArrowOutUpRight size={13} /> {openFileLabel(app.activeId)}
                     </button>
                 )}
             </Show>

@@ -7,7 +7,7 @@ test("a row asking for a thumbnail while the viewer's image is on its way: both 
     const result = Bun.spawnSync([process.execPath, "--no-env-file", "-e", String.raw`
         import { expect, mock } from "bun:test";
         let answer;
-        mock.module("./src/state/app", () => ({ handleFor: () => undefined, overLink: () => false, rpc: { call: () => new Promise((r) => (answer = r)) } }));
+        mock.module("./src/state/app", () => ({ handleFor: () => undefined, overLink: () => false, editorReaches: () => true, openFileLabel: () => "Open in editor", rpc: { call: () => new Promise((r) => (answer = r)) } }));
         mock.module("./src/state/changes", () => ({ sessionReadReady: () => true }));
         mock.module("./src/lib/thumbnail", () => ({ thumbnail: async () => "data:thumb" }));
         mock.module("./src/lib/rpc", () => ({ RpcError: class extends Error {} }));

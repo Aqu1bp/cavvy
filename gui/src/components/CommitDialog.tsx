@@ -2,7 +2,7 @@ import { createEffect, createSignal, For, on, Show } from "solid-js";
 import { Check as CheckIcon, Sparkles, TriangleAlert } from "lucide-solid";
 import type { GitChangesInfo, GitFileDiff } from "@shared/protocol";
 import { app, handleFor, rpc } from "../state/app";
-import { gitCommit, gitCommitMessage } from "../state/actions";
+import { gitCommit, gitCommitMessage } from "../state/git-commit";
 import { commitUnavailable } from "../state/changes";
 import { commitRequest, setCommitRequest } from "../state/ui";
 import { mod, os } from "../lib/platform";

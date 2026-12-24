@@ -2,9 +2,10 @@
 // open folders and unfinished edits, per project: kept across tab switches, and across a window reload (going to
 // another machine). Quitting asks first while edits are unsaved.
 import { batch, createSignal } from "solid-js";
-import { awayMachine, rpcFor } from "./app";
+import type { Methods } from "@shared/protocol";
+import { app, awayMachine, editorReaches, handleFor, reportError, rpc, rpcFor, toast } from "./app";
 import { openInEditor } from "./actions";
-import { setAgentFocus, setInspectorPane, setReview } from "./ui";
+import { setAgentFocus, setInspectorPane, setReview, setSettingsTab } from "./ui";
 import { split } from "./split";
 import { setPrefs } from "./prefs";
 import { electron, machine } from "../lib/platform";
@@ -45,6 +46,54 @@ export function afterFailure<T>(held: T | undefined, e: unknown, failed: (messag
 /** A folder listed again: the list held when it names the same entries, so no row is drawn again. */
 export function sameList(held: string[] | undefined, paths: string[]): boolean {
     return held !== undefined && held.length === paths.length && held.every((path, i) => path === paths[i]);
+}
+
+/** `path`, as a tool or a reply names it, from the project's folder. Undefined: not a file inside it (`~/` is the home folder, as the tools read it). */
+export function pathInProject(cwd: string, path: string): string | undefined {
+    if (/^~(\/|$)/.test(path)) return undefined;
+    const parts: string[] = [];
+    for (const s of (path.startsWith("/") ? path : `${cwd}/${path}`).split("/")) {
+        if (s === "..") parts.pop();
+        else if (s && s !== ".") parts.push(s);
+    }
+    const full = `/${parts.join("/")}`;
+    const root = cwd.endsWith("/") ? cwd : `${cwd}/`;
+    return full.startsWith(root) ? full.slice(root.length) || undefined : undefined;
+}
+
+export type OpenOptions = { col?: number; folder?: boolean; sessionId?: string; cwd?: string; gitToken?: string; editor?: string; via?: (params: Methods["fs.open"]["params"]) => Promise<unknown> };
+/**
+ * Open a file at a line (or, with `folder`, a project) in the editor chosen in
+ * Settings. The server resolves `path` against the session's folder and opens
+ * only what's inside its folders.
+ */
+/** `gitToken`: a file a Git listing showed redacted (GitFileDiff.pathToken): the server opens it, `path` unused. `editor`: "finder" reveals it. */
+/** `cwd`: a folder open in Cavvy (a terminal's) the path is in, instead of a session's. `via`: who asks, when not the window's own connection. */
+export async function openFile(path: string, line: number | undefined, o: OpenOptions) {
+    const sessionId = o.sessionId;
+    if (!sessionId && !o.cwd) return;
+    // No editor here opens a server's file: the Files tab shows it.
+    if (sessionId && !editorReaches(sessionId) && !o.folder && !o.editor && o.gitToken === undefined) {
+        const cwd = handleFor(sessionId)?.view.state.cwd;
+        const inside = cwd && pathInProject(cwd, path);
+        if (!inside) return void toast("Only this project's files open here", "warn");
+        openPanelFile(projectKey(cwd, sessionId), { path: inside, line });
+        return true;
+    }
+    try {
+        await (o.via ?? ((params) => rpc.call("fs.open", params)))({ ...(o.cwd ? { cwd: o.cwd } : { sessionId }), ...(o.gitToken !== undefined ? { gitToken: o.gitToken } : { path }), line, col: o.col, folder: o.folder, ...(o.editor ? { editor: o.editor } : {}) });
+        return true;
+    } catch (e) {
+        const code = e instanceof RpcError ? e.code : undefined;
+        if (code === "no_editor" || code === "not_installed")
+            return toast(code === "no_editor" ? "No editor chosen" : (e as Error).message, "warn", {
+                label: "Settings",
+                run: () => {
+                    setSettingsTab("general");
+                },
+            });
+        reportError(e);
+    }
 }
 
 /** In your editor: a session's file through the session, a project's before one through Home's connection. */

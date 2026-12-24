@@ -4,14 +4,14 @@ import { batch, createSignal } from "solid-js";
 import { onAnother, adjacentSession, sidebarEntries, sidebarIds, SESSION_PAGE } from "../lib/session-order";
 import { sidebarOrder, unselect } from "./sidebar";
 import { sessionCount, sessionNames } from "../lib/rail-select";
-import type { ArchiveResult, CliSessionInfo, EditorInfo, EffortLevel, FollowUpMode, GitCommitHead, Interaction, InteractionResponse, Methods, PermissionModeId } from "@shared/protocol";
+import type { ArchiveResult, CliSessionInfo, EditorInfo, EffortLevel, FollowUpMode, Interaction, InteractionResponse, Methods, PermissionModeId } from "@shared/protocol";
 import { RpcError, type Rpc } from "../lib/rpc";
 import { UNDO_DELETE_MS } from "../lib/toasts";
 import { copyText, isPhone, machine } from "../lib/platform";
 import { toWire, type Attachment } from "../lib/attachments";
 import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, clearHomeChoice, setHomeDirect, startGone, startPicked, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshProjects, refreshProviders, refreshSessions, reportError, requestTrust, rowOf, rpc, serversUi, setApp, toast, unmadeWorktree } from "./app";
 import type { ReviewScope } from "./changes";
-import { refreshGitChanges } from "./changes";
+import type { OpenOptions } from "./file-panel";
 import { basename, plural } from "../lib/format";
 import { keepSentImages } from "./images";
 import { prefs, setPrefs } from "./prefs";
@@ -133,21 +133,6 @@ export async function openSideChat(id: string, text?: string) {
     if (text?.trim()) await rpcFor(id).call("session.sideChat", { id, text }).catch(reportError);
 }
 
-/** Put back the files a rewind restored (`undo` from its result; without it, the session's last restore). */
-export async function undoRestore(sid: string, undo?: string): Promise<boolean> {
-    try {
-        const r = await rpcFor(sid).call("session.rewindUndo", { id: sid, ...(undo ? { undo } : {}) });
-        refreshGitChanges();
-        for (const f of r.failed) toast(`Couldn't put back ${f.path}: ${f.error}`, "error");
-        if (r.restored.length) toast(`Put back ${plural(r.restored.length, "file")}`, "success");
-    } catch (e) {
-        // Nothing to undo, or a response running: a note, not an error to copy.
-        toast(e instanceof Error ? e.message : String(e), "warn");
-    }
-    // A failure keeps the toast's Undo, to try again.
-    return true;
-}
-
 /**
  * Run a slash command the GUI handles itself. Returns false when it's the server's (or a prompt), and on Home for one
  * that needs an open session: the server says so (commands.list, in send).
@@ -168,7 +153,7 @@ function clientCommand(id: string | undefined, text: string): boolean {
             return true;
         case "rewind":
             // `/rewind undo`: the session's last file restore put back, as the toast's Undo does, after the toast has gone too.
-            if (id && args.trim() === "undo") void undoRestore(id);
+            if (id && args.trim() === "undo") void import("./rewind-undo").then((m) => m.undoRestore(id), reportError);
             else if (id) setRewindOpen(true);
             return Boolean(id);
         case "fork":
@@ -401,6 +386,11 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
             return false;
         }
         if (opts.throwErrors) throw e;
+        // The connection went before the answer: whether it got there isn't known. The message is back in the box.
+        if (e instanceof RpcError && e.code === "disconnected") {
+            toast("Connection lost. It may not have been sent.", "warn");
+            return false;
+        }
         reportError(e);
         return false;
     }
@@ -748,25 +738,6 @@ export async function deleteSessions(ids: readonly string[]): Promise<string[]> 
     });
 }
 
-/** Only the commit dialog's explicit Commit click calls this. Errors stay in the dialog. */
-/** `pathTokens`: files whose names were shown redacted (GitFileDiff.pathToken), beside `paths`. */
-/** `newBranch`: commit on a new branch made where HEAD is, and switch to it. */
-export async function gitCommit(id: string, paths: string[], message: string, expectedHead?: GitCommitHead, pathTokens: string[] = [], newBranch?: string) {
-    try {
-        const result = await rpc.call("session.gitCommit", { id, paths, message, expectedHead, newBranch, ...(pathTokens.length ? { pathTokens } : {}) });
-        toast(`Committed ${result.hash.slice(0, 7)}${newBranch ? ` to ${result.branch}` : ""}`, "success");
-        return result;
-    } finally {
-        // Failed hooks can still edit working files; a post-publication error
-        // also needs a fresh view even though the dialog stays open.
-        refreshGitChanges();
-    }
-}
-
-export function gitCommitMessage(id: string, paths: string[], pathTokens: string[] = []) {
-    return rpc.call("session.gitCommitMessage", { id, paths, ...(pathTokens.length ? { pathTokens } : {}) });
-}
-
 /**
  * Archive (or restore) a session. One working in a managed worktree asks first
  * whether to remove the worktree too (ArchiveDialog); any other archives at once.
@@ -910,30 +881,10 @@ export function editorName(): string | undefined {
     return id ? (editors().find((e) => e.id === id)?.name ?? undefined) : undefined;
 }
 
-/**
- * Open a file at a line (or, with `folder`, a project) in the editor chosen in
- * Settings. The server resolves `path` against the session's folder and opens
- * only what's inside its folders.
- */
-/** `gitToken`: a file a Git listing showed redacted (GitFileDiff.pathToken): the server opens it, `path` unused. `editor`: "finder" reveals it. */
-/** `cwd`: a folder open in Cavvy (a terminal's) the path is in, instead of a session's. `via`: who asks, when not the window's own connection. */
-export async function openInEditor(path: string, line?: number, o: { col?: number; folder?: boolean; sessionId?: string; cwd?: string; gitToken?: string; editor?: string; via?: (params: Methods["fs.open"]["params"]) => Promise<unknown> } = {}) {
+/** A file at a line in the user's editor, or in the Files tab when it's on a server (file-panel.ts openFile, loaded when one is first opened). */
+export const openInEditor = (path: string, line?: number, o: OpenOptions = {}) => {
     const sessionId = o.sessionId ?? app.activeId;
-    if (!sessionId && !o.cwd) return;
-    try {
-        await (o.via ?? ((params) => rpc.call("fs.open", params)))({ ...(o.cwd ? { cwd: o.cwd } : { sessionId }), ...(o.gitToken !== undefined ? { gitToken: o.gitToken } : { path }), line, col: o.col, folder: o.folder, ...(o.editor ? { editor: o.editor } : {}) });
-        return true;
-    } catch (e) {
-        const code = e instanceof RpcError ? e.code : undefined;
-        if (code === "no_editor" || code === "not_installed")
-            return toast(code === "no_editor" ? "No editor chosen" : (e as Error).message, "warn", {
-                label: "Settings",
-                run: () => {
-                    setSettingsTab("general");
-                },
-            });
-        reportError(e);
-    }
-}
+    return import("./file-panel").then((m) => m.openFile(path, line, { ...o, sessionId }), reportError);
+};
 
 export { refreshSessions };

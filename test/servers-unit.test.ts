@@ -246,6 +246,16 @@ describe("the saved servers", () => {
         expect(() => draftServer({ name: "box", destination: "dev@box", port: 70000 })).toThrow(/port/);
     });
 
+    test("an address may have its port in it, and one given apart wins", () => {
+        const at = (destination: string, port?: number) => { const e = draftServer({ name: "box", destination, port }); return [e.destination, e.port]; };
+        expect(at("dev@box.example:2222")).toEqual(["dev@box.example", 2222]);
+        expect(at("ssh://dev@box.example:2222")).toEqual(["dev@box.example", 2222]);
+        expect(at("ssh://dev@box.example/")).toEqual(["dev@box.example", undefined]);
+        expect(at("dev@box.example:2222", 2200)).toEqual(["dev@box.example", 2200]);
+        expect(at("dev@[2001:db8::1]")).toEqual(["dev@[2001:db8::1]", undefined]);
+        expect(() => at("dev@box.example:99999")).toThrow(/port/);
+    });
+
     test("a key file named from the folder it was added in is kept as its full path; one from home stays from home", () => {
         expect(draftServer({ name: "box", destination: "dev@box", identityFile: "keys/box.pem" }).identityFile).toBe(join(process.cwd(), "keys", "box.pem"));
         expect(draftServer({ name: "box", destination: "dev@box", identityFile: "./box.pem" }).identityFile).toBe(join(process.cwd(), "box.pem"));

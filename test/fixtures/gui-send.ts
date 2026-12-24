@@ -111,8 +111,9 @@ assert.deepEqual(calls.at(-1), { method: "session.send", params: {
 
 failure = new RpcError("Disconnected", "disconnected");
 assert.equal(await send("/oops"), false);
-assert.deepEqual(errors, [failure]);
-assert.equal(notices.length, 1);
+// The message is back in the box: a notice that goes by itself, not an error that stays once the link is back.
+assert.deepEqual(errors, []);
+assert.deepEqual(notices.slice(1), [{ text: "Connection lost. It may not have been sent.", action: undefined }]);
 
 // Home checks before creating a session. Exercise actual drafts and cleanup,
 // including typing while a literal retry's RPC is still pending.
@@ -241,7 +242,7 @@ commandFailure = new RpcError("Disconnected", "disconnected");
 const beforeFailure = created;
 assert.equal(await send("/oops"), false);
 assert.equal(created, beforeFailure);
-assert.equal(errors.at(-1), commandFailure);
+assert.equal(notices.at(-1)?.text, "Connection lost. It may not have been sent.");
 
 // Local commands do not send files. They keep the attachment draft even when
 // /new unmounts its composer, while removing the handled command text.
