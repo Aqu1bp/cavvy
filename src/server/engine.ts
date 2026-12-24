@@ -103,7 +103,7 @@ import { quotedTags, tagKey } from "../agent/suggestion-tags";
 import { NOTE_SERVER_TOOL, taskInFull } from "../tools/suggestion-note-tools";
 import { checkMessage, narrowerMode, PeerError, projectOf, type FarPeers } from "../agent/peers";
 import { findMatch } from "../permissions/rules";
-import { getServer, listServers, requireServer, SERVER_NAME } from "../servers/store";
+import { getServer, listServers, requireServer, SERVER_NAME, watchServerNames } from "../servers/store";
 import type { WakeMemory } from "../agent/wakes";
 import { forkUiLogSoon, readSegments, readUiLogSoon, type UiLog } from "./history";
 import { CLI_SOURCES, findCliSession, listCliProjects, listCliSessions, readCliTranscript, validCliId, type CliOrigin, type CliSource } from "./cli-sessions";
@@ -739,6 +739,7 @@ export class Engine {
     private readonly unregisterAccountRoots: () => void;
     private stopKeybindings?: () => void;
     private stopThemes?: () => void;
+    private serverNames?: ReturnType<typeof watchServerNames>;
     private stopDesktopHost?: () => void;
     /** Fallback SOCKS5 forwards created if a guest session opens before serverLinks is initialized. */
     private directSocks = new Map<string, SocksForward>();
@@ -787,6 +788,8 @@ export class Engine {
         this.stopKeybindings = watchKeybindings((r) => this.broadcast({ type: "keybindings.changed", keybindings: { path: keybindingsPath(), ...r } }));
         // And a save of a theme: one an agent is working on changes on screen as it's written.
         this.stopThemes = watchThemes(() => this.broadcast({ type: "themes.changed", themes: listThemes() }));
+        // Servers added or removed with `cavvy servers` in a terminal: windows list their sessions without being reloaded.
+        if (!this.o.away) this.serverNames = watchServerNames(() => void this.serversChanged());
         this.updates.start();
         this.reopenScheduled();
         void this.resumeWorking();
@@ -938,6 +941,7 @@ export class Engine {
         clearTimeout(this.shrinkTimer);
         this.stopKeybindings?.();
         this.stopThemes?.();
+        this.serverNames?.stop();
         this.stopDesktopHost?.();
         for (const f of this.directSocks.values()) f.stop();
         this.directSocks.clear();
@@ -4705,6 +4709,7 @@ export class Engine {
 
     /** An agent added or removed a server: windows hear how many there are now (the first one changes what a window shows). `phones`: a window did, and only the phones are told. */
     private async serversChanged(phones = false) {
+        this.serverNames?.seen();
         const count = await import("../servers/store").then((m) => m.listServers().length, () => 0);
         for (const c of this.clients) if (!c.machine && (!phones || c.far)) c.send({ type: "servers.changed", count });
     }

@@ -9,7 +9,7 @@ import { batch, createEffect, createMemo, createRoot, createSignal, For, on, onC
 import { render } from "solid-js/web";
 import { CaseSensitive, ChevronRight, File, Folder, Regex, Search, WholeWord } from "lucide-solid";
 import type { ProjectSearchResult, SearchHit } from "@shared/protocol";
-import { app, handleFor, homeOn, rpc, rpcFor } from "../state/app";
+import { app, editorReaches, handleFor, homeOn, rpc, rpcFor } from "../state/app";
 import { openOutside, openPanelFile, projectKey } from "../state/file-panel";
 import { settingsTab } from "../state/ui";
 import { actionOf } from "../state/keybindings";
@@ -413,7 +413,7 @@ function FileFinder() {
                             </Show>
                         }>
                             <span><kbd class="kbd">↵</kbd> Open</span>
-                            <span><span class="kbd-group"><kbd class="kbd">{altKey.replace("+", "")}</kbd><kbd class="kbd">↵</kbd></span> Open in editor</span>
+                            <Show when={editorReaches(sessionId())}><span><span class="kbd-group"><kbd class="kbd">{altKey.replace("+", "")}</kbd><kbd class="kbd">↵</kbd></span> Open in editor</span></Show>
                             <span><span class="kbd-group"><kbd class="kbd">{mod}</kbd><kbd class="kbd">↵</kbd></span> Add to chat</span>
                             <Show when={mode() === "files"}><span><kbd class="kbd">:</kbd> Go to line</span></Show>
                         </Show>

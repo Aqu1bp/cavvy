@@ -12,7 +12,7 @@ const iso = isolate();
 // What ssh says about a server (`ssh -G`) decides some of this: the stand-in says it, not this machine's own config.
 const fake = fakeSsh();
 const { sshFailure, shQuote, remoteSh, sshCommandArgv, sshTunnelArgv, keyNeedsPassphrase, printable, offeredHostKey, trustHostKey, ownKnownHosts } = await import("../src/servers/ssh");
-const { draftServer, saveServer, listServers, removeServer, requireServer, thisDesktop, serversFile, desktopIdFile } = await import("../src/servers/store");
+const { draftServer, saveServer, listServers, removeServer, requireServer, thisDesktop, serversFile, desktopIdFile, watchServerNames } = await import("../src/servers/store");
 const { bytecodeFor, compareBuilds, guiAvailable, guiChangedSince, serverBuild, SERVER_BUN, thisBuild } = await import("../src/servers/build");
 const { parseFacts, targetFor, checkRoom } = await import("../src/servers/remote");
 const { MachineSignIns } = await import("../src/servers/host");
@@ -244,6 +244,40 @@ describe("the saved servers", () => {
         for (const destination of ["", "-oProxyCommand=evil", "dev@box example", "dev@box;id", "$(id)@box", "dev@box\nx", "ssh://dev@box/path"]) expect(() => draftServer({ name: "box", destination })).toThrow(/isn't an SSH destination/);
         for (const destination of ["box", "dev@box.example", "dev@192.0.2.7", "dev@[2001:db8::1]", "my_alias-2"]) expect(draftServer({ name: "box", destination }).destination).toBe(destination);
         expect(() => draftServer({ name: "box", destination: "dev@box", port: 70000 })).toThrow(/port/);
+    });
+
+    test("an address may have its port in it, and one given apart wins", () => {
+        const at = (destination: string, port?: number) => { const e = draftServer({ name: "box", destination, port }); return [e.destination, e.port]; };
+        expect(at("dev@box.example:2222")).toEqual(["dev@box.example", 2222]);
+        expect(at("ssh://dev@box.example:2222")).toEqual(["dev@box.example", 2222]);
+        expect(at("ssh://dev@box.example/")).toEqual(["dev@box.example", undefined]);
+        expect(at("dev@box.example:2222", 2200)).toEqual(["dev@box.example", 2200]);
+        expect(at("dev@[2001:db8::1]")).toEqual(["dev@[2001:db8::1]", undefined]);
+        expect(() => at("dev@box.example:99999")).toThrow(/port/);
+    });
+
+    test("a server added or removed by another Cavvy is told, once, and one this Cavvy changed isn't", async () => {
+        let told = 0;
+        const w = watchServerNames(() => told++, 20);
+        const until = async (n: number) => { for (let i = 0; i < 150 && told < n; i++) await Bun.sleep(20); };
+        try {
+            await Bun.sleep(50);
+            saveServer({ ...entry, name: "from-terminal" });
+            await until(1);
+            expect(told).toBe(1);
+            // The same servers, saved again: nothing to list anew.
+            saveServer({ ...entry, name: "from-terminal", sync: true });
+            saveServer({ ...entry, name: "own" });
+            w.seen();
+            await Bun.sleep(200);
+            expect(told).toBe(1);
+            removeServer("own");
+            removeServer("from-terminal");
+            await until(2);
+            expect(told).toBe(2);
+        } finally {
+            w.stop();
+        }
     });
 
     test("a key file named from the folder it was added in is kept as its full path; one from home stays from home", () => {

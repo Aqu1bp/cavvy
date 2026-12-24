@@ -19,7 +19,7 @@ import { ActivityGroup, groupBlocks, Stat, Thinking, WorkRun, type Item } from "
 import { Markdown } from "./blocks/Markdown";
 import { CopyButton, Spinner } from "./ui/bits";
 import { ProviderIcon } from "./ui/ProviderIcon";
-import { activate, app, awayMachine, handleFor, handleVersion, loadTurn, restoredFrom, toast } from "../state/app";
+import { activate, app, awayMachine, editorReaches, handleFor, handleVersion, loadTurn, openFileLabel, restoredFrom, toast } from "../state/app";
 import { machine, os } from "../lib/platform";
 import { Notice } from "./blocks/Notices";
 import { tagsFor } from "../lib/tags-slot";
@@ -514,7 +514,7 @@ function ChangesCard(p: ChangesProps) {
                                         </button>
                                         <Stat {...f} />
                                         <Show when={f.status !== "deleted"}>
-                                            <button class="icon-btn icon-btn-sm open-editor" title="Open in editor" aria-label={`Open ${f.path} in editor`} onClick={() => openFile(f)}>
+                                            <button class="icon-btn icon-btn-sm open-editor" title={openFileLabel(p.sessionId)} aria-label={editorReaches(p.sessionId) ? `Open ${f.path} in editor` : `Open ${f.path}`} onClick={() => openFile(f)}>
                                                 <ExternalLink size={13} />
                                             </button>
                                         </Show>

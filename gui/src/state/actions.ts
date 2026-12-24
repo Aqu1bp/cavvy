@@ -9,7 +9,7 @@ import { RpcError, type Rpc } from "../lib/rpc";
 import { UNDO_DELETE_MS } from "../lib/toasts";
 import { copyText, isPhone, machine } from "../lib/platform";
 import { toWire, type Attachment } from "../lib/attachments";
-import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, clearHomeChoice, setHomeDirect, startGone, startPicked, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshProjects, refreshProviders, refreshSessions, reportError, requestTrust, rowOf, rpc, serversUi, setApp, toast, unmadeWorktree } from "./app";
+import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, clearHomeChoice, setHomeDirect, startGone, startPicked, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshProjects, refreshProviders, refreshSessions, reportError, requestTrust, rowOf, rpc, serversUi, setApp, toast, unmadeWorktree, editorReaches } from "./app";
 import type { ReviewScope } from "./changes";
 import { refreshGitChanges } from "./changes";
 import { basename, plural } from "../lib/format";
@@ -401,6 +401,11 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
             return false;
         }
         if (opts.throwErrors) throw e;
+        // The connection went before the answer: whether it got there isn't known. The message is back in the box.
+        if (e instanceof RpcError && e.code === "disconnected") {
+            toast("Connection lost. It may not have been sent.", "warn");
+            return false;
+        }
         reportError(e);
         return false;
     }
@@ -920,6 +925,16 @@ export function editorName(): string | undefined {
 export async function openInEditor(path: string, line?: number, o: { col?: number; folder?: boolean; sessionId?: string; cwd?: string; gitToken?: string; editor?: string; via?: (params: Methods["fs.open"]["params"]) => Promise<unknown> } = {}) {
     const sessionId = o.sessionId ?? app.activeId;
     if (!sessionId && !o.cwd) return;
+    // No editor here opens a server's file: the Files tab shows it.
+    if (sessionId && !editorReaches(sessionId) && !o.folder && !o.editor && o.gitToken === undefined) {
+        const cwd = handleFor(sessionId)?.view.state.cwd;
+        const inside = cwd && (path.startsWith(`${cwd}/`) ? path.slice(cwd.length + 1) : path.startsWith("/") ? undefined : path);
+        if (inside) {
+            const files = await import("./file-panel");
+            files.openPanelFile(files.projectKey(cwd, sessionId), { path: inside, line });
+            return true;
+        }
+    }
     try {
         await (o.via ?? ((params) => rpc.call("fs.open", params)))({ ...(o.cwd ? { cwd: o.cwd } : { sessionId }), ...(o.gitToken !== undefined ? { gitToken: o.gitToken } : { path }), line, col: o.col, folder: o.folder, ...(o.editor ? { editor: o.editor } : {}) });
         return true;

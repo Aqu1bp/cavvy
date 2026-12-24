@@ -7,7 +7,7 @@ import { createEffect, createMemo, createResource, createSignal, For, lazy, on, 
 import { Archive, ChevronDown, ClipboardCopy, Code, Copy, Ellipsis, FileDiff, GitBranch, Hand, History, Minimize2, PanelLeft, Pencil, Search, ShieldAlert, Sparkles, SquarePen, TerminalSquare, Trash2, X } from "lucide-solid";
 import type { SessionSummary } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, homeFolderOf, homeProject, machineFor, reportError, rpc, toast } from "../state/app";
+import { app, homeFolderOf, homeProject, machineFor, editorReaches, reportError, rpc, toast } from "../state/app";
 import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, toggleSidebar } from "../state/actions";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { prefs } from "../state/prefs";
@@ -395,10 +395,12 @@ export function Header(p: { handle?: SessionHandle; title?: string }) {
                                 <Copy size={14} />
                                 <span class="menu-item-name">Copy folder path</span>
                             </button>
-                            <button role="menuitem" class="menu-item" title={s().cwd} onClick={() => (close(), void openInEditor(s().cwd, undefined, { folder: true, sessionId: s().id }))}>
-                                <Code size={14} />
-                                <span class="menu-item-name">Open project in {editorName() ?? "editor"}</span>
-                            </button>
+                            <Show when={editorReaches(s().id)}>
+                                <button role="menuitem" class="menu-item" title={s().cwd} onClick={() => (close(), void openInEditor(s().cwd, undefined, { folder: true, sessionId: s().id }))}>
+                                    <Code size={14} />
+                                    <span class="menu-item-name">Open project in {editorName() ?? "editor"}</span>
+                                </button>
+                            </Show>
                             <div class="menu-sep" />
                             <button role="menuitem" class="menu-item" onClick={() => (close(), void archive(s().id, true))}>
                                 <Archive size={14} />

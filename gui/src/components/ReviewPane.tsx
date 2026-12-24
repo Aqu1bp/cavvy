@@ -14,7 +14,7 @@ import { batch, createEffect, createMemo, createResource, createSignal, For, on,
 import { Check, ChevronDown, ChevronRight, CircleAlert, Columns2, Copy, Ellipsis, FileText, FolderOpen, GitBranch, MessageSquare, Pilcrow, RefreshCw, Rows2, SquareArrowOutUpRight } from "lucide-solid";
 import type { FileDiff, GitFileDiff, GitScope, SessionWorktreeInfo } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, reportError, revealsIn, rpc, toast } from "../state/app";
+import { app, editorReaches, reportError, revealsIn, rpc, toast } from "../state/app";
 import { prefs, setPrefs } from "../state/prefs";
 import { panelFull, review, reviewSplit, setCommitRequest, setReviewSplit } from "../state/ui";
 import { openPanelFile, projectKey } from "../state/file-panel";
@@ -1148,7 +1148,7 @@ function DiffReader(p: { handle: SessionHandle }) {
             flash={flash()?.k === k ? flash()!.n : 0}
             onToggle={(all) => toggle(k, all)}
             // The editor opens files in the session's folders only (fs.open confines it); another worktree's file can be revealed in Finder.
-            onOpen={own() && changeOf(f()) !== "deleted" && f().kind !== "repo" && f().kind !== "submodule" ? () => void openInEditor(absolute(f().path), undefined, { gitToken: f().pathToken }) : undefined}
+            onOpen={own() && editorReaches(id()) && changeOf(f()) !== "deleted" && f().kind !== "repo" && f().kind !== "submodule" ? () => void openInEditor(absolute(f().path), undefined, { gitToken: f().pathToken }) : undefined}
             // The Files tab reads the session's folder as it is now: not another worktree's file, a deleted one, or a commit's.
             onView={own() && !commitOf() && !f().pathToken && changeOf(f()) !== "deleted" && f().kind !== "repo" && f().kind !== "submodule" ? () => openPanelFile(projectKey(p.handle.view.state.cwd, id()), { path: f().path, line: f().hunks[0]?.newStart ?? f().at }) : undefined}
             onReveal={revealsIn(id()) ? () => void (f().pathToken ? openInEditor("", undefined, { gitToken: f().pathToken, editor: "finder" }) : revealPath(absolute(f().path))).catch(reportError) : undefined}

@@ -31,6 +31,8 @@ const runsOn = () => {
 };
 /** To `name` (undefined: this computer): Home on the window's own machine, in its latest project, or the window there. */
 const goTo = (name: string | undefined) => {
+    // A window on a server goes back whole: only Home would, and Settings and all else would still be the server's.
+    if (name === undefined && machine) return switchMachine(undefined);
     if (runsOn() === name && !goingTo()) return;
     // One known not to be reachable as it is (can't be reached, stopped, waiting on the user): the window goes there,
     // where the cover says why and what to do, as at once as before.

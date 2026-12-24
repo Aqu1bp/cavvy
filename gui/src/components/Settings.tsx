@@ -72,7 +72,7 @@ export function SettingsNav() {
                     <kbd class="kbd">Esc</kbd>
                 </span>
             </button>
-            <h1 class="settings-title">Settings</h1>
+            <h1 class="settings-title">{machine ? `Settings on ${machine}` : "Settings"}</h1>
             <nav class="settings-tabs" aria-label="Settings">
                 <For each={TABS}>
                     {(t) => (

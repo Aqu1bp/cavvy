@@ -5,7 +5,7 @@
 import { batch, createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
 import type { FileContent } from "@shared/protocol";
 import { AtSign, ChevronDown, ChevronRight, Copy, File, Folder, Hash, ListTree, Pencil, RefreshCw, Search, SquareArrowOutUpRight, X } from "lucide-solid";
-import { app, connFor, rpcFor, toast, type SessionHandle } from "../state/app";
+import { app, connFor, editorReaches, rpcFor, toast, type SessionHandle } from "../state/app";
 import { afterFailure, filePanel, inProject, openOutside, projectKey, sameList, unsaved } from "../state/file-panel";
 import { changedOutside, refreshGitChanges, sessionReadReady } from "../state/changes";
 import { addToChat } from "../lib/file-view";
@@ -271,7 +271,9 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string; changed?: 
                         <button class="icon-btn" aria-label="Edit file" data-tip="Edit file" onClick={edit}><Pencil size={15} /></button>
                     </Show>
                     <Show when={content()}>
-                        <button class="icon-btn" aria-label="Open in editor" data-tip="Open in editor" onClick={inEditor}><SquareArrowOutUpRight size={15} /></button>
+                        <Show when={editorReaches(p.id)}>
+                            <button class="icon-btn" aria-label="Open in editor" data-tip="Open in editor" onClick={inEditor}><SquareArrowOutUpRight size={15} /></button>
+                        </Show>
                         <button class="icon-btn" aria-label="Copy path" data-tip="Copy path" onClick={copy}><Copy size={15} /></button>
                         <button class="icon-btn" aria-label="Add to chat" data-tip="Add to chat" onClick={() => addToChat(path()!)}><AtSign size={15} /></button>
                     </Show>
@@ -326,7 +328,9 @@ function ProjectFiles(p: { project: string; cwd: string; id?: string; changed?: 
                         <Match when={content()}>
                             <div class="blank">
                                 <p>{content()?.kind === "large" ? "File too large to display" : "Binary file"}</p>
-                                <button class="btn btn-sm" onClick={inEditor}>Open in editor</button>
+                                <Show when={editorReaches(p.id)}>
+                                    <button class="btn btn-sm" onClick={inEditor}>Open in editor</button>
+                                </Show>
                             </div>
                         </Match>
                     </Switch>
