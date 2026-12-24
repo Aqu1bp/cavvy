@@ -1734,7 +1734,7 @@ export class Engine {
                 if (!file) gone.push(d.session);
                 continue;
             }
-            out.set(d.session, { id: d.session, cwd: label.cwd, projectName: basename(label.cwd) || label.cwd, title: label.title, createdAt: d.at, updatedAt: d.at, messages: 0, status: "idle", pinned: pinned.has(d.session), archived: arch.has(d.session), settled: settled.has(d.session), live: false });
+            out.set(d.session, { id: d.session, cwd: label.cwd, projectName: basename(label.from ?? label.cwd) || label.cwd, ...(label.from ? { from: label.from } : {}), title: label.title, createdAt: d.at, updatedAt: d.at, messages: 0, status: "idle", pinned: pinned.has(d.session), archived: arch.has(d.session), settled: settled.has(d.session), live: false });
         }
         if (gone.length) updateStore((s) => {
             s.taskDrafts = (s.taskDrafts ?? []).filter((d) => !gone.includes(d.session));
@@ -2356,7 +2356,7 @@ export class Engine {
         // What follows the close doesn't name `rt`: a function that ran stays within the collector's reach for a
         // while after (a word on the stack it takes for a pointer), and one that held the session kept all of it.
         const file = rt.session.path, cwd = rt.ws.cwd;
-        const own = rt.session.meta.from && rt.session.made.some((m) => within(m.path)(cwd)) && !rt.session.messages.length;
+        const own = rt.session.meta.from && !rt.session.meta.onBranch && rt.session.made.some((m) => within(m.path)(cwd)) && !rt.session.messages.length;
         const done: Promise<void> = Promise.all([rt.close().catch(() => undefined), ...sides])
             .then(async () => {
                 if (!own) return;
@@ -2911,6 +2911,19 @@ export class Engine {
         return { id: plan.id, plan: plan.text, title, pending: Boolean(plan.interactionId), cwd, git, notGit, mode, modeWhy: why, savePath: defaultPlanPath({ home: cavvyHome(), cwd, title }), home: cavvyHome() };
     }
 
+    /** The project session `id` is listed under (the windows' projectOf), when it works in `cwd`; else `cwd`. */
+    private projectIn(id: string, cwd: string): string {
+        try {
+            const rt = this.runtimes.get(id);
+            const file = rt ? undefined : findSessionAnywhere(id);
+            const s = rt ? { cwd: rt.ws.cwd, from: rt.session.meta.from } : file ? sessionLabel(file) : undefined;
+            if (s?.cwd && resolve(s.cwd) === resolve(cwd)) return storeLists(readStore()).runs.get(id)?.cwd ?? s.from ?? cwd;
+        } catch {
+            // its file can't be read: no reason not to start
+        }
+        return cwd;
+    }
+
     /** A managed worktree an earlier attempt made for the plan, checked again from Git's own records. */
     private madeWorktree(from: string, path: string, branch: string): { path: string; branch: string; commit?: string } {
         let all: WorktreeInfo[];
@@ -2965,7 +2978,8 @@ export class Engine {
             let next: Runtime;
             try {
                 const accounts = Object.fromEntries(ACCOUNT_PROVIDERS.map((provider) => [provider, rt.session.accountId(provider)]));
-                next = await this.createSession(there, { mode, accounts });
+                // Listed under the planning session's project; its worktree is on the plan's branch.
+                next = await this.createSession(there, { mode, accounts, from: this.projectIn(rt.id, from), onBranch: true });
             } catch (e) {
                 return failed(e);
             }
@@ -3471,7 +3485,9 @@ export class Engine {
             // On the suggesting session's Claude Code and Codex accounts, when it's on this machine.
             const accounts = suggester ? Object.fromEntries(ACCOUNT_PROVIDERS.map((provider) => [provider, suggester.session.accountId(provider)])) : undefined;
             // No mode: the folder's default, as a session the user makes there gets (session.create).
-            next = await this.createSession(there, { accounts, suggestedBy: origin });
+            // In a worktree made for it: listed under the project, its suggester's when it worked in one of its own.
+            const project = made && (origin.machine ? cwd : this.projectIn(origin.session, cwd));
+            next = await this.createSession(there, { accounts, suggestedBy: origin, ...(project ? { from: project, onBranch: true } : {}) });
         } catch (e) {
             if (!made) throw e;
             return failed(e);

@@ -10,6 +10,7 @@ import type { SessionSnapshot, StartTaskResult, SuggestionState } from "../src/s
 
 const iso = isolate();
 const { Engine } = await import("../src/server/engine");
+const { OWN_WORKTREE_NOTE } = await import("../src/server/runtime");
 const { RELAYED_SESSION_METHODS } = await import("../src/server/protocol");
 const { answerPeers } = await import("../src/server/far-peers");
 const { startMockLlm } = await import("../scripts/mock-llm");
@@ -732,6 +733,33 @@ describe("tasks.start", () => {
         expect(JSON.stringify(nextAlone.session.messages.find((m) => m.role === "user")!.content)).not.toContain("has also suggested");
     });
 
+    test("suggested in a worktree of its own by a session closed since: under that session's project", async () => {
+        const repo = realpathSync(tempDir("tasks-own-"));
+        dirs.push(repo);
+        git(repo, "init", "-q", "-b", "main");
+        writeFileSync(join(repo, "readme.md"), "hello\n");
+        git(repo, "add", ".");
+        git(repo, "commit", "-qm", "initial");
+        const w = join(repo, ".claude", "worktrees", "own");
+        git(repo, "worktree", "add", "-q", "--detach", w);
+        const by = await engine.createSession(w, { from: repo });
+        await by.send("hello");
+        await until(() => by.idle && turns(by).length > 0 && turns(by).at(-1)!.status !== "running");
+        await engine.unload(by);
+        const theirs = await call<StartTaskResult>("tasks.start", { title: "Trim the footer", prompt: "Fix it.", model: "mock:mock-opus", worktree: true, cwd: w, origin: { key: `${by.id}#c`, session: by.id, title: "x" } });
+        expect(engine.summaryOf(engine.runtimes.get(theirs.sessionId!)!)).toMatchObject({ cwd: theirs.worktree!.path, from: repo });
+        // By one of a comparison's sessions, which keep their project with the run.
+        const model = await engine.createSession(w);
+        await model.send("hello");
+        await until(() => model.idle && turns(model).length > 0 && turns(model).at(-1)!.status !== "running");
+        const file = join(iso.home, "gui.json");
+        const store = JSON.parse(readFileSync(file, "utf-8"));
+        const run = { id: "run1", label: "x", cwd: repo, createdAt: Date.now(), sessions: [{ id: model.id, model: "mock:mock-opus", modelName: "Mock" }] };
+        writeFileSync(file, JSON.stringify({ ...store, runs: [run] }));
+        const compared = await call<StartTaskResult>("tasks.start", { cwd: w, title: "Trim the header", prompt: "Fix it.", model: "mock:mock-opus", worktree: true, origin: { key: `${model.id}#c`, session: model.id, title: "x" } });
+        expect(engine.summaryOf(engine.runtimes.get(compared.sessionId!)!).from).toBe(repo);
+    }, 30_000);
+
     test("in a new worktree, on fix/<slug>, -2 when that's taken", async () => {
         const repo = realpathSync(tempDir("tasks-repo-"));
         dirs.push(repo);
@@ -748,6 +776,9 @@ describe("tasks.start", () => {
         expect(a.cwd).toBe(join(a.worktree!.path, "app"));
         const na = engine.runtimes.get(a.sessionId!)!;
         expect(na.ws.cwd).toBe(a.cwd);
+        // Listed under the project, and on the task's branch already.
+        expect(engine.summaryOf(na).from).toBe(join(repo, "app"));
+        expect((na as any).agent.systemPrompt()).not.toContain(OWN_WORKTREE_NOTE);
         // Its agent is told the paths the prompt names in the main checkout are this worktree's.
         await until(() => na.session.messageCount > 0);
         const note = JSON.stringify(na.session.messages.find((m) => m.role === "user")!.content);

@@ -40,7 +40,7 @@ export interface SessionMeta {
     from?: string;
     /** The branch the user picked for that worktree to start from. */
     startedOn?: string;
-    /** Its folder is on a branch already, a pull request's: its agent isn't told to make one. */
+    /** Its folder is on a branch already (a pull request's, a plan's, a suggested task's): its agent isn't told to make one. */
     onBranch?: true;
     /** Started by the user from another session's suggested task (tasks.start). */
     suggestedBy?: SuggestedBy;
@@ -2334,10 +2334,10 @@ export function listSessions(cwd: string, limit = 50): SessionSummary[] {
     return out.slice(0, limit);
 }
 
-/** A session file's title (its first prompt if it has none) and folder, without loading it: a trashed one's, say. */
-export function sessionLabel(file: string): { title: string; cwd?: string } {
+/** A session file's title (its first prompt if it has none), folder and project (SessionMeta.from), without loading it: a trashed one's, say. */
+export function sessionLabel(file: string): { title: string; cwd?: string; from?: string } {
     const head = sessionHead(file);
-    return { title: (head.title ?? head.first ?? "(untitled)").replace(/\s+/g, " ").trim().slice(0, 120), cwd: head.cwd };
+    return { title: (head.title ?? head.first ?? "(untitled)").replace(/\s+/g, " ").trim().slice(0, 120), cwd: head.cwd, from: head.from };
 }
 
 /** The folder a session file records, without loading it. */
