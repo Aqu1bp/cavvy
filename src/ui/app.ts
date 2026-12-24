@@ -1567,6 +1567,7 @@ export class App {
                 const a = this.active.get(e.call.id);
                 // Retitled at its end (a backend's web search, whose query comes then).
                 if (a && e.title) a.title = e.title;
+                this.printSkippedPlan(e.call);
                 this.printToolResult(e.call, e.result, e.durationMs);
                 this.active.delete(e.call.id);
                 // A shell it started (or stopped) is in the list now, and looked at from here on, not from the turn's end.
@@ -2073,7 +2074,22 @@ export class App {
         return arr;
     }
 
+    /** A plan that ended without being asked about (the user went on, or had left plan mode): shown here, above how it ended. */
+    private printSkippedPlan(call: ToolCallPart) {
+        if (call.name !== "ExitPlanMode") return;
+        const plan = call.input?.plan;
+        const asked = this.planAsked;
+        this.planAsked = false;
+        if (asked || typeof plan !== "string" || !plan.trim()) return;
+        const text = redact(plan);
+        this.screen.print((cols) => ["", `${theme.planMode(BULLET)} ${bold("Plan")}`, ...renderMarkdown(text, cols - 4).map((l) => "  " + l)]);
+    }
+
+    /** The plan was asked about (and so shown), until its call ends. */
+    private planAsked = false;
+
     private async approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string }> {
+        this.planAsked = true;
         this.screen.print((cols) => ["", `${theme.planMode(BULLET)} ${bold("Plan ready for review")}`, ...renderMarkdown(plan, cols - 4).map((l) => "  " + l)]);
         type C = "accept" | "manual" | "auto" | "no";
         const d = new SelectDialog<C>({
