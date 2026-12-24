@@ -32,6 +32,7 @@ import type { ToolDisplay } from "../../tools/types";
 import type { AnsweredQuestion } from "../../server/protocol";
 import { answeredDisplay } from "../../tools/meta-tools";
 import { titleFor } from "../claude-code";
+import { asWords } from "../../commands/custom";
 import { redact } from "../../util/redact";
 import type { JsonLinesProcess } from "../cli";
 import { servedToolArgs, servedToolName } from "../served-tools";
@@ -447,7 +448,8 @@ export class AcpConnection implements CliConnection {
 
     /** A session/prompt of the turn's: its own, or one steering it. Whether it reached the agent. */
     private async send(turn: Turn, input: Pick<TurnInput, "text" | "images" | "documents">, own: boolean): Promise<boolean> {
-        const blocks: Record<string, unknown>[] = [{ type: "text", text: input.text }];
+        // Only one that lists its commands is sent any: to the others a message that starts with a path is words.
+        const blocks: Record<string, unknown>[] = [{ type: "text", text: this.agent.listsCommands ? input.text : asWords(input.text) }];
         if (input.images.length && this.caps.images) for (const i of input.images) blocks.push({ type: "image", mimeType: i.mediaType, data: i.data });
         for (const d of input.documents ?? []) {
             const link = this.agent.pdfAsLink ? this.linkFile(d) : undefined;
