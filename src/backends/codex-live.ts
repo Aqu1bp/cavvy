@@ -513,7 +513,11 @@ export class CodexLiveConnection extends CodexTurn {
                 (r) => r?.goal && this.setGoal(r.goal),
                 () => {},
             );
-        for (const [thread, sub] of this.subs) if (sub.turnId && this.subRoots.get(thread) === ref) void this.sendInterrupt(thread, sub.turnId);
+        for (const [thread, sub] of this.subs) {
+            if (!sub.turnId || this.subRoots.get(thread) !== ref) continue;
+            sub.stopping = sub.turnId;
+            void this.sendInterrupt(thread, sub.turnId);
+        }
         // What the turn is running is named first (nameCommands): once it's stopped, Codex leaves the command going.
         await this.nameCommands();
         // Refused before the turn is active (Codex answers turn/start first): again once it is (#439).
@@ -560,6 +564,7 @@ export class CodexLiveConnection extends CodexTurn {
         const turnId = this.subs.get(id)?.turnId;
         if (sub && turnId) {
             sub.stopping = true;
+            this.subs.get(id)!.stopping = turnId;
             await this.rpc.request("turn/interrupt", { threadId: id, turnId });
             return;
         }
@@ -662,10 +667,11 @@ export class CodexLiveConnection extends CodexTurn {
             // Stopped for the mode, not by the user: the goal goes on once the restarted turn has started.
             const activate = this.goalOnRestart;
             this.goalOnRestart = false;
+            const subs = await this.subsNote();
             // A steer the interrupt beat goes in with it, not after the restarted turn.
             await this.steering;
             const queued = this.unsteered.length ? this.unsteered.splice(0) : undefined;
-            return { kind: "prompt", text: [modeSwitched(restart), queued && joined(queued)].filter(Boolean).join("\n\n"), images: imagesOf(queued), after: "", activate, queued, why: "mode-restart" };
+            return { kind: "prompt", text: [modeSwitched(restart), subs, queued && joined(queued)].filter(Boolean).join("\n\n"), images: imagesOf(queued), after: "", activate, queued, why: "mode-restart" };
         }
         // A steer on its way when the turn ended: whether Codex took it decides what's next.
         await this.steering;
@@ -780,6 +786,8 @@ export class CodexLiveConnection extends CodexTurn {
     /** A mode change (setMode): Codex's turns under another policy stop, and an idle goal goes on under the mode. */
     liveModeChanged() {
         this.modeChanged(this.host.mode());
+        // After a run the user stopped, what still works in the background is checked all the same.
+        this.stopStaleSubs();
         if (!this.liveRun && this.goalPausedForMode) this.flushNotesSoon();
     }
 
@@ -833,6 +841,7 @@ export class CodexLiveConnection extends CodexTurn {
                 activate = true;
             } else await this.goalKnown();
         }
+        await this.reloadSubs();
         // What Codex should hear that no turn of its own told it (finished commands, stops): put back if no turn takes them.
         const taken = this.takeNotes();
         if (taken.text) text = text ? `${taken.text}\n\n${text}` : taken.text;
@@ -1148,6 +1157,8 @@ export class CodexLiveConnection extends CodexTurn {
                 this.subRoots.delete(thread);
                 continue;
             }
+            // Being stopped for the mode: over in a moment, not left working.
+            if (sub.stopping === sub.turnId && !this.aborted) continue;
             if (!sub.turnId || sub.nested || this.bgSubs.has(thread) || this.subRoots.get(thread) !== turn) continue;
             const startedAt = Date.now();
             this.bgSubs.set(thread, { startedAt });
@@ -1397,7 +1408,21 @@ export class CodexLiveConnection extends CodexTurn {
             if (this.notes.length) liveDebug("codex", "notes wait for the next prompt", { thread: this.threadId, notes: this.notes.length, wakeOn });
             return;
         }
+        this.hostStarting = true;
+        await this.reloadSubs().finally(() => (this.hostStarting = false));
+        // A prompt, or a turn of Codex's own, came first: the notes go with that one.
+        if (this.mainTurn || this.liveRun || this.starting || this.closing) return this.flushNotesSoon();
         await this.hostTurn(goalGoesOn);
+    }
+
+    /** Into the turn running now, or in one started for it: a sub-agent stopped while nothing else runs goes on by itself. */
+    protected override tellSubs(note: string) {
+        this.addNote({ text: note.replace(/<\/?system-reminder>\n?/g, "").trim(), label: "Codex goes on with its sub-agent under the new mode", wake: true });
+    }
+
+    protected override forgetSub(thread: string) {
+        super.forgetSub(thread);
+        this.subRoots.delete(thread);
     }
 
     /** Start a turn of the host's: the notes (and the goal going on under the mode), adopted by the session as a wake. */

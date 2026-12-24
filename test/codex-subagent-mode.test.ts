@@ -1,0 +1,237 @@
+// Codex's sub-agents under the session's permission mode. Codex keeps a sub-agent's policy as it was when its thread
+// was loaded, in later turns too, and takes no change to it (seen with 0.177): a mode that got stricter stops one
+// that's working, and has Codex load its thread again before it goes on. Fake Codex (fixtures/fake-codex.ts, helper).
+
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { chmodSync, realpathSync, rmSync, writeFileSync } from "fs";
+import { join } from "path";
+import { fakeEnvFile, fakeLog, stopLiveCodex } from "./helpers/fake-env";
+import { isolate, tempDir } from "./helpers/isolate";
+
+const iso = isolate();
+const registry = await import("../src/providers/registry");
+const { clientFor, forgetClient } = await import("../src/providers/models");
+const { Agent } = await import("../src/agent/agent");
+const { Session } = await import("../src/agent/session");
+const { SessionBackground } = await import("../src/agent/background");
+const { PermissionChecker } = await import("../src/permissions/checker");
+const { BUILTIN_TOOLS } = await import("../src/tools/index");
+const trust = await import("../src/config/trust");
+
+type Mode = import("../src/permissions/modes").PermissionMode;
+type AgentEvent = import("../src/agent/agent").AgentEvent;
+type PermissionRequest = import("../src/agent/agent").PermissionRequest;
+type BackendWake = import("../src/backends/types").BackendWake;
+
+const bin = tempDir("fake-codex-subs-");
+const LOG = join(bin, "log.jsonl");
+const codexBin = join(bin, "codex");
+writeFileSync(codexBin, `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "fixtures", "fake-codex.ts")}" "$@"\n`);
+chmodSync(codexBin, 0o755);
+const fakeEnv = fakeEnvFile(bin);
+const clearFakes = () => {
+    for (const k of Object.keys(process.env)) if (k.startsWith("FAKE_")) delete process.env[k];
+};
+
+let cwd: string;
+const agents: InstanceType<typeof Agent>[] = [];
+beforeEach(() => {
+    cwd = realpathSync(tempDir("codex-subs-proj-"));
+    for (const f of [LOG, LOG + ".goals.json", LOG + ".tiers.json", LOG + ".usage.json"]) rmSync(f, { force: true });
+    clearFakes();
+    process.env.FAKE_LOG = LOG;
+    process.env.FAKE_SCENARIO = "helper";
+    fakeEnv.write();
+    registry.saveAgentConfig("codex", { path: codexBin });
+    forgetClient("codex");
+});
+afterEach(async () => {
+    await Promise.all(agents.splice(0).map((a) => a.dispose(500)));
+    await stopLiveCodex();
+});
+afterAll(() => {
+    iso.cleanup();
+    rmSync(bin, { recursive: true, force: true });
+    clearFakes();
+});
+
+const calls = (method: string): any[] => fakeLog(LOG).flatMap((l: any) => (l.received?.method === method ? [l.received.params] : []));
+const logged = (key: string): any[] => fakeLog(LOG).flatMap((l: any) => (l[key] ? [l[key]] : []));
+const texts = (method: string) => calls(method).map((p) => (p.input ?? []).map((i: any) => i.text ?? "").join("\n"));
+async function until(ok: () => boolean, what: string, ms = 5000) {
+    for (const end = Date.now() + ms; !ok(); ) {
+        if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+        await Bun.sleep(10);
+    }
+}
+
+async function makeAgent(start: Mode, live = true) {
+    const settings = { agentCli: { liveSessions: live } } as any;
+    const session = Session.create(cwd, { persist: false });
+    trust.trustForSession(cwd);
+    const background = new SessionBackground(session);
+    const wakes: BackendWake[] = [];
+    const events: AgentEvent[] = [];
+    const asked: PermissionRequest[] = [];
+    let mode = start;
+    const agent = new Agent({
+        session,
+        model: { provider: "codex", id: "default" } as any,
+        client: await clientFor("codex"),
+        settings: () => settings,
+        checker: new PermissionChecker(() => settings, cwd),
+        tools: BUILTIN_TOOLS,
+        mode: { get: () => mode, set: (m) => (mode = m) },
+        toolState: { cwd, projectRoot: cwd, fileState: new Map(), todos: [], shells: new Map(), background },
+        host: {
+            drainQueued: () => [],
+            emit: (e) => events.push(e),
+            ui: {},
+            wake: (w) => void wakes.push(w),
+            backgroundChanged: () => background.persist(),
+            askPermission: async (req) => (asked.push(req), { allow: true }),
+        },
+    });
+    agents.push(agent);
+    const setMode = (m: Mode) => {
+        const from = mode;
+        mode = m;
+        agent.noteModeChange(from, m);
+    };
+    const run = (text: string, signal = new AbortController().signal) => {
+        fakeEnv.write();
+        return agent.run([{ type: "text", text }], { signal });
+    };
+    const adopt = (w: BackendWake) => agent.run([{ type: "text", text: w.label ?? "" }], { signal: new AbortController().signal, kind: "wake", display: w.label, adopt: w });
+    /** The rows sub-agents show under, and how each of their turns ended. */
+    const rows = () => events.flatMap((e) => (e.type === "tool_end" && e.call.name === "Task" ? [e.call.input.description] : []));
+    const ends = () => events.flatMap((e) => (e.type === "subagent" && e.event.type === "turn_end" ? [e.event.reason] : []));
+    return { agent, run, setMode, adopt, wakes, asked, rows, ends };
+}
+
+/** Its turn is the thread's now: what a mode change finds. */
+const working = (n = 1) => until(() => logged("helper").length === n, `the sub-agent's turn ${n}`);
+
+for (const live of [true, false]) {
+    describe(live ? "live app-server" : "an app-server per run", () => {
+        test("a stricter mode while one works: it's stopped, and goes on under the mode once Codex messages it", async () => {
+            process.env.FAKE_HELPER = "works";
+            const a = await makeAgent("bypassPermissions", live);
+            const done = a.run("have a helper do it");
+            await working();
+            process.env.FAKE_HELPER = "runs";
+            fakeEnv.write();
+            await Bun.sleep(30);
+            a.setMode("default");
+            expect(await done).toBe("done");
+            expect(calls("turn/interrupt").map((p) => p.threadId).sort()).toEqual(["thr-helper", "thr-new"]);
+            const note = texts("turn/start")[1]!;
+            expect(note).toContain('switched the permission mode to "default"');
+            expect(note).toContain('The sub-agent "helper" was stopped');
+            expect(note).toContain("Message it to go on");
+            expect(logged("helper").map((h) => h.approvalPolicy)).toEqual(["never", "untrusted"]);
+            expect(logged("helperRan")).toEqual([{ turn: "turn-helper-2", asked: true, ran: true }]);
+            expect(a.asked).toHaveLength(1);
+            expect(a.rows()).toEqual(["helper", "helper"]);
+            expect(a.ends()).toEqual(["aborted", "done"]);
+        });
+
+        test("a looser mode leaves it as it is", async () => {
+            const a = await makeAgent("default", live);
+            const done = a.run("have a helper do it");
+            await working();
+            a.setMode("bypassPermissions");
+            expect(await done).toBe("done");
+            expect(calls("turn/interrupt")).toEqual([]);
+            expect(calls("thread/archive")).toEqual([]);
+        });
+    });
+}
+
+describe("one from an earlier turn", () => {
+    test("messaged after the mode got stricter, it asks: its thread was loaded again before the turn", async () => {
+        const a = await makeAgent("bypassPermissions");
+        expect(await a.run("have a helper do it")).toBe("done");
+        expect(a.asked).toEqual([]);
+        a.setMode("default");
+        expect(await a.run("have the same helper do more")).toBe("done");
+        expect(calls("thread/archive")).toEqual([{ threadId: "thr-helper" }]);
+        expect(calls("thread/unarchive")).toEqual([{ threadId: "thr-helper" }]);
+        expect(logged("helperRan").map((r) => r.asked)).toEqual([false, true]);
+        expect(a.asked).toHaveLength(1);
+        // Nothing of it was stopped, so Codex isn't told anything.
+        expect(texts("turn/start")[1]).not.toContain("sub-agent");
+        expect(calls("turn/interrupt")).toEqual([]);
+        // Under the mode now: not again.
+        expect(await a.run("and more")).toBe("done");
+        expect(calls("thread/archive")).toHaveLength(1);
+    });
+
+    test("the same mode, or a looser one, loads nothing again", async () => {
+        const a = await makeAgent("default");
+        expect(await a.run("have a helper do it")).toBe("done");
+        a.setMode("bypassPermissions");
+        expect(await a.run("more")).toBe("done");
+        expect(calls("thread/archive")).toEqual([]);
+        expect(calls("thread/loaded/list")).toEqual([]);
+    });
+
+    test("a Codex that keeps it loaded: messaged, it's stopped before it runs anything, and Codex is told to start another", async () => {
+        process.env.FAKE_NO_ARCHIVE = "1";
+        process.env.FAKE_STEER_WAKES = "1";
+        const a = await makeAgent("bypassPermissions");
+        expect(await a.run("have a helper do it")).toBe("done");
+        a.setMode("default");
+        expect(await a.run("have the same helper do more")).toBe("done");
+        expect(logged("helperRan")).toHaveLength(1);
+        expect(calls("turn/interrupt").map((p) => p.threadId)).toEqual(["thr-helper"]);
+        expect(texts("turn/steer").join("\n")).toContain("start a new sub-agent for what's left of the work");
+    });
+});
+
+describe("one working in the background, its turn over", () => {
+    test("a stricter mode stops it, and a turn of its own tells Codex to go on with it, which asks", async () => {
+        process.env.FAKE_HELPER = "works";
+        process.env.FAKE_AGENT_PARENT = "done";
+        const a = await makeAgent("bypassPermissions");
+        expect(await a.run("have a helper do it, don't wait")).toBe("done");
+        delete process.env.FAKE_HELPER;
+        delete process.env.FAKE_AGENT_PARENT;
+        fakeEnv.write();
+        a.setMode("default");
+        await until(() => a.wakes.length > 0, "a wake");
+        expect(a.wakes[0]!.label).toBe("Codex goes on with its sub-agent under the new mode");
+        expect(await a.adopt(a.wakes.shift()!)).toBe("done");
+        expect(texts("turn/start")[1]).toContain('The sub-agent "helper" was stopped');
+        expect(logged("helperRan")).toEqual([{ turn: "turn-helper-2", asked: true, ran: true }]);
+        expect(a.asked).toHaveLength(1);
+    });
+
+    test("back to the mode it ran under at once: it goes on, and isn't written off", async () => {
+        process.env.FAKE_HELPER = "works";
+        process.env.FAKE_AGENT_PARENT = "done";
+        const a = await makeAgent("bypassPermissions");
+        expect(await a.run("have a helper do it, don't wait")).toBe("done");
+        delete process.env.FAKE_HELPER;
+        fakeEnv.write();
+        a.setMode("default");
+        a.setMode("bypassPermissions");
+        await until(() => a.wakes.length > 0, "a wake");
+        expect(texts("turn/start")[1]).toContain("Message it to go on");
+    });
+
+    test("one the user stops isn't set going again", async () => {
+        process.env.FAKE_HELPER = "works";
+        const a = await makeAgent("bypassPermissions");
+        const stop = new AbortController();
+        const done = a.run("have a helper do it", stop.signal);
+        await working();
+        await Bun.sleep(30);
+        stop.abort();
+        a.setMode("default");
+        await done;
+        await Bun.sleep(400);
+        expect(a.wakes).toEqual([]);
+        expect(calls("turn/start")).toHaveLength(1);
+    });
+});
