@@ -3021,7 +3021,7 @@ export class Runtime {
         const turn = this.busy && this.turnId ? findTurn(this.view, this.turnId) : undefined;
         if (!turn?.pos || turn.status !== "running") return undefined;
         // Compacted since it began: its messages, from the summary on, are all there is.
-        if (turn.pos.seg !== this.segment) return { at: this.session.messageCount, steps: [] };
+        if (turn.pos.seg !== this.segment) return { at: this.session.messageCount, steps: [], waitsFor: this.waitsFor() };
         // Not in the history yet: its hooks may still refuse it, and it was never said.
         if (!this.session.messageAt(turn.pos.index)) return undefined;
         const since = this.session.messages.slice(turn.pos.index);
@@ -3037,7 +3037,15 @@ export class Runtime {
         });
         const p = turn.prompt;
         const kind = p?.from || p?.wake ? "wake" : p?.command ? "command" : "prompt";
-        return { at: turn.pos.index, prompt: { role: "user", content: [{ type: "text", text: p?.text ?? "" }], meta: { kind, ...(p?.from ? { from: p.from } : {}) } }, steps };
+        return { at: turn.pos.index, prompt: { role: "user", content: [{ type: "text", text: p?.text ?? "" }], meta: { kind, ...(p?.from ? { from: p.from } : {}) } }, steps, waitsFor: this.waitsFor() };
+    }
+
+    /** What the card that's up wants of the user (LiveTurn.waitsFor). */
+    private waitsFor(): string | undefined {
+        const i = this.asks[0];
+        if (i?.kind === "permission") return `to allow ${i.title}`;
+        if (i?.kind === "plan") return "to approve its plan";
+        return i?.kind === "question" ? `to answer “${i.question}”` : i?.kind === "confirm" ? `to answer “${i.title}”` : undefined;
     }
 
     /** The turn output goes to: the running one, or a new one without a prompt. */

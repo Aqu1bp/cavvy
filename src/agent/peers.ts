@@ -58,6 +58,8 @@ export interface LiveTurn {
     /** What started it; none: it goes on with the turn the messages end in. */
     prompt?: UserMessage;
     steps: PeerStep[];
+    /** While it waits for the user: what for, after "it's waiting for the user ". */
+    waitsFor?: string;
 }
 
 /** A session as it's read: its summary, its messages, and the turn it's in where the host knows. */
@@ -461,7 +463,7 @@ function turnsOf({ summary, messages, live }: PeerRead): PeerTurn[] {
     if (live?.prompt) turns.push({ head: live.prompt, steps: [...stepsOf(asked), ...live.steps] });
     else if (live) turns.at(-1)?.steps.push(...live.steps);
     const last = turns.at(-1);
-    if (last && live) last.end = summary.status === "waiting" ? "[This turn isn't over: it's waiting for the user.]" : "[This turn isn't over: it's still working.]";
+    if (last && live) last.end = summary.status === "waiting" ? `[This turn isn't over: it's waiting for the user${live.waitsFor ? ` ${oneLine(redact(live.waitsFor), 300)}` : ""}.]` : "[This turn isn't over: it's still working.]";
     // Open in another process, which may be in the middle of it: what a CLI does is saved when its turn ends.
     else if (last && last.steps.every((s) => "from" in s || "asked" in s) && summary.status === "elsewhere") last.end = "[No reply is saved yet. If it's working on one, that shows here once it's done.]";
     return turns;

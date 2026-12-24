@@ -17,7 +17,7 @@ A read gives the session's last 6 turns, or as many as asked for (50 at most), u
 
 - Tools show as names and counts (`[used Bash ×12, Edit ×3]`), whichever model ran them. For Claude Code and Codex they're counted from the note Cavvy keeps of each turn, which holds 16,000 characters: calls past that show as `others`.
 - What Claude Code or Codex asked you, a plan you answered and a call you declined are read with your answer, ahead of that turn's reply.
-- In the app, a turn still under way is read as far as it has got, and ends with a line that says it isn't over: still working, or waiting for you. The terminal reads from disk, where a Claude Code or Codex turn is saved when it ends. Until then it says no reply is saved yet.
+- In the app, a turn still under way is read as far as it has got, and ends with a line that says it isn't over: still working, or waiting for you, and for what. The terminal reads from disk, where a Claude Code or Codex turn is saved when it ends. Until then it says no reply is saved yet.
 - Earlier turns on another machine need this version of Cavvy there too. An older one can only be asked for its latest.
 
 ## Sending

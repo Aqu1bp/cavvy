@@ -82,11 +82,33 @@ for (const [what, plan, shown] of [
                 h.rt.setMode("plan");
                 await h.rt.send("plan it");
                 await until(() => h.rt.status === "waiting");
-                expect((await readSession(a.toolState.peers, { id: h.rt.id })).text).toEndWith(`${shown}\n\n[This turn isn't over: it's waiting for the user.]`);
+                expect((await readSession(a.toolState.peers, { id: h.rt.id })).text).toEndWith(`${shown}\n\n[This turn isn't over: it's waiting for the user to approve its plan.]`);
                 h.rt.interrupt();
                 await until(() => h.rt.idle && !h.rt.busy);
             },
             { env: { FAKE_SCENARIO: "plan", FAKE_PLAN: plan } },
+        );
+    }, 40_000);
+
+for (const [scenario, asks] of [
+    ["bash", "to allow Bash(npm test)"],
+    ["ask", "to answer “Which color?”"],
+] as const)
+    test(`Claude Code: a session waiting for the user says what for: ${asks}`, async () => {
+        await kit.withApp(
+            "claude-code",
+            true,
+            async (h) => {
+                const a = await h.engine.createSession(h.cwd, { mode: "bypassPermissions" });
+                await a.ready;
+                h.rt.setMode("default");
+                await h.rt.send("go on");
+                await until(() => h.rt.status === "waiting");
+                expect((await readSession(a.toolState.peers, { id: h.rt.id })).text).toEndWith(`\n\n[This turn isn't over: it's waiting for the user ${asks}.]`);
+                h.rt.interrupt();
+                await until(() => h.rt.idle && !h.rt.busy);
+            },
+            { env: { FAKE_SCENARIO: scenario } },
         );
     }, 40_000);
 
