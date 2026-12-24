@@ -17,6 +17,7 @@ With no mode picked, a session starts in `permissions.defaultMode`: yours, or th
 - The new-session screen shows the mode the session will start in for the folder it's on, and Settings shows your own default.
 - A default of Bypass counts only while Bypass is available (above); otherwise it's Manual, in both places.
 - A session starts in the mode the screen showed when you sent the message. That holds in a worktree of its own too, where the settings file is the committed one and may say another.
+- A session you open again, after a restart too, is in the mode you left it in. One left in Bypass opens in the default mode if Bypass has been turned off since.
 - Started with `--dangerously-skip-permissions`, Bypass can be picked without the **Allow bypass mode** switch, which isn't shown then.
 
 Whatever the mode:

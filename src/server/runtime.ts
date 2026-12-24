@@ -97,7 +97,7 @@ import { excludeManagedWorktrees, mainCheckoutOf, readMarker } from "./worktrees
 import { gitPublishInfo, gitPublish, gitPrState } from "./git-publish";
 import { COMMIT_MESSAGE_SYSTEM, gitCommit, gitCommitPrompt } from "./git-commit";
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED, gitPrPrompt, parsePrText, PR_TEXT_SYSTEM, type DraftWhat } from "./git-generate";
-import { AGENT_KEPT, agentFromCall, agentHead, agentStep, agentsFromTurns, cutOffPrompt, INTERRUPTED, isPrompt, runsAgent, promptKey, promptText, liveNotice, noticeBlock, readSegments, replay, resultPatch, shownStep, STEERING, toolBlockFromCall, UiLog, uiLogFile, withoutActionsNote, type AgentHead, type Segment, type ToolMeta } from "./history";
+import { AGENT_KEPT, agentFromCall, agentHead, agentStep, agentsFromTurns, cutOffPrompt, INTERRUPTED, isPrompt, leftAsLogged, runsAgent, promptKey, promptPlace, promptText, liveNotice, noticeBlock, readSegments, replay, resultPatch, shownStep, STEERING, toolBlockFromCall, UiLog, uiLogFile, withoutActionsNote, type AgentHead, type Segment, type ToolMeta } from "./history";
 import { TurnSnapshots } from "../agent/turn-snapshots";
 import { callText, claim, detachedOfItsOwn, lastMoved, MADE_SLACK_MS, madeByHow, madeBySession, madeWorktrees, onBranchOfItsOwn, ownedPath, sameMade, startCommit, worktreeNow, type CallWindow, type MadeRank, type MadeWorktree } from "../agent/worktree-owners";
 import { IdleCompactTimer } from "../agent/idle-compact";
@@ -758,8 +758,10 @@ export class Runtime {
     private agentsLogged = new Map<string, { head: Map<string, string>; blocks: Map<string, string> }>();
     /** The log's record of the turn running now (where it started): its end goes there, a steering message's turn's too. */
     private uiTurn?: { seg: number; index: number; at: number; prompt?: string };
-    /** The mode it was left in, when that isn't the one it reopened in (bypass, not chosen again): the model is told. */
+    /** The mode it was left in, when that isn't the one it reopened in (Bypass, not taken up again): the model is told. */
     private leftIn?: PermissionMode;
+    /** Opened from disk in the mode it was left in, and its model not told so yet. */
+    private opened = false;
 
     constructor(
         private engine: Engine,
@@ -798,12 +800,18 @@ export class Runtime {
             this.ui.readAll();
             tailAt = undefined;
         }
-        // A reopened session keeps the mode it was left in (bypass only when chosen again) and the effort chosen for it.
+        // A reopened session keeps the mode it was left in and the effort chosen for it. Bypass only while it's still
+        // turned on, and not where a terminal has gone on with the session since: it may have been left in another there.
         const left = opts.resumed && this.ui.state.mode && PERMISSION_MODES.includes(this.ui.state.mode) ? this.ui.state.mode : undefined;
-        this.mode = (left !== "bypassPermissions" ? left : undefined) ?? opts.mode ?? ws.settings.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : "default");
+        const kept = left === "bypassPermissions" && !(this.bypassAllowed() && leftAsLogged(this.ui, session.segments - 1, session)) ? undefined : left;
+        this.mode = kept ?? opts.mode ?? ws.settings.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : "default");
         // Asked only for Bypass: it reads the user's settings.
         if (this.mode === "bypassPermissions") this.mode = modeAllowed(this.mode, this.bypassAllowed());
-        if (left && left !== this.mode) this.leftIn = left;
+        if (left && left !== this.mode) {
+            this.leftIn = left;
+            // From now on it was left in this one: Bypass, turned on again later, doesn't come back.
+            if (this.ui.state.at !== "") this.ui.write({ t: "state", ...this.ui.state, at: "" });
+        } else if (left) this.opened = true;
         const effort = opts.resumed ? this.ui.state.effort : undefined;
         if (effort && EFFORT_LEVELS.includes(effort)) this.effort = effort;
         // Secrets live as long as the session is loaded: unloading it (closed, or idle with no window on it) drops them.
@@ -1602,8 +1610,8 @@ export class Runtime {
     private recordState(opts: { force?: boolean } = {}) {
         if (!opts.force && !existsSync(this.session.path)) return;
         const s = this.ui.state;
-        const state = { mode: this.mode, effort: this.effort, contextTokens: this.view.state.contextTokens, messages: this.session.messageCount };
-        if (s.mode === state.mode && s.effort === state.effort && s.contextTokens === state.contextTokens && s.messages === state.messages) return;
+        const state = { mode: this.mode, effort: this.effort, contextTokens: this.view.state.contextTokens, messages: this.session.messageCount, at: promptPlace(this.segment, this.session) };
+        if (s.mode === state.mode && s.effort === state.effort && s.contextTokens === state.contextTokens && s.messages === state.messages && s.at === state.at) return;
         this.ui.write({ t: "state", ...state });
     }
 
@@ -2863,8 +2871,11 @@ export class Runtime {
             },
         });
         if (this.session.model === undefined && this.model) this.session.setModel(modelRef(this.model));
-        // Left in bypass, it opened in another mode: the model hears of it, as of any switch.
+        // Left in Bypass, it opened in another mode: the model hears of it, as of any switch. Opened in Bypass, it hears
+        // that: Bypass may have been picked just before it was left, with the model still told to plan.
         if (this.leftIn) this.agent.noteModeChange(this.leftIn, this.mode);
+        else if (this.opened && this.mode === "bypassPermissions") this.agent.noteModeNow();
+        this.opened = false;
         // A side chat's model hears what it is with the first question (an agent made again before then too).
         if (this.side && !this.session.messageCount) this.agent.addReminder(sideChatReminder(this.side.context));
         this.leftIn = undefined;

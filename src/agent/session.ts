@@ -17,7 +17,7 @@ import type { BackgroundTaskInfo } from "../backends/live/info";
 import { textOf } from "../providers/types";
 import { redact, redactedJson } from "../util/redact";
 import { eachLine, linesFromEnd } from "../util/lines";
-import { digestOf, digestWith, type MessagesDigest } from "./history-digest";
+import { digestOf, digestWith, isPromptMessage, type MessagesDigest } from "./history-digest";
 import { accountPlace, defaultAccount, historyFolder, validAccountId, type AccountPlace } from "../providers/accounts";
 import { validJob, type ScheduledJob } from "./schedule";
 import { ownCopy } from "../util/strings";
@@ -312,6 +312,13 @@ export class Session {
     /** Its last message, not reading them all. */
     get lastMessage(): Message | undefined {
         return this.digest ? this.digest.tail.at(-1) : this.loadedMessages.at(-1);
+    }
+    /** Its last prompt and where it is, not reading them all. */
+    get lastPrompt(): { index: number; message: Message } | undefined {
+        const d = this.digest;
+        const index = d ? d.from : this.loadedMessages.findLastIndex(isPromptMessage);
+        const message = d ? d.tail[0] : this.loadedMessages[index];
+        return message && isPromptMessage(message) ? { index, message } : undefined;
     }
     /** Its messages from `index` on at least, and where they start (`at`): only its last turn's, where that's all it has read. */
     messagesFrom(index: number): { at: number; messages: readonly Message[] } {
