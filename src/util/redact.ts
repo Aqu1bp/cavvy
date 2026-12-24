@@ -114,6 +114,22 @@ export function redactPrefix(text: string, sourceLimit: number): string {
     return redactThrough(text, Math.max(0, Math.min(text.length, Math.floor(sourceLimit))));
 }
 
+/** How much more than what's shown of a program's output is kept, so a key where it's cut is still whole when it's redacted. No key is longer. */
+const CUT_ROOM = 8192;
+
+/** The end of output as it comes, of which redactEnd() shows at most the last `max` characters later. */
+export function keepEnd(text: string, max: number): string {
+    return text.length > max + CUT_ROOM ? text.slice(-(max + CUT_ROOM)) : text;
+}
+
+/**
+ * redactPrefix()'s other end: the last `max` characters, matched in all of the text, so a key the cut falls in is left
+ * out whole. `also`: values (with their labels) to hide that redact() doesn't know.
+ */
+export function redactEnd(text: string, max: number, also: [value: string, label: string][] = []): string {
+    return redactThrough(text, text.length, Math.max(0, text.length - max), also);
+}
+
 /**
  * Characters that restyle a terminal, hide text or draw it reversed: controls (C0, C1), line and paragraph
  * separators, bidi marks, embeddings, overrides and isolates, and invisible separators. Joiners, soft hyphens and
@@ -205,9 +221,10 @@ interface SpanSource {
 const MIN_PATTERN = 15;
 const MIN_SECRET = 8;
 
-function redactThrough(text: string, sourceLimit: number): string {
+/** `from`: only what's from there on is returned. `also`: more values to hide, of any length. */
+function redactThrough(text: string, sourceLimit: number, from = 0, also: [value: string, label: string][] = []): string {
     if (!text || sourceLimit <= 0) return "";
-    if (text.length < MIN_SECRET) return text.slice(0, sourceLimit);
+    if (text.length < MIN_SECRET && !also.length) return text.slice(from, sourceLimit);
     // Each matcher keeps only its next span. A dense line can have millions of
     // matches, so collecting and sorting all matches would exhaust the server.
     const heap: SpanSource[] = [];
@@ -256,7 +273,8 @@ function redactThrough(text: string, sourceLimit: number): string {
         if (secret.length <= text.length && text.includes(secret)) add(exactSpans(text, secret, label, prefix));
     }
     for (const [pattern, label] of PATTERNS) if (text.length >= MIN_PATTERN && matcher(pattern).test(text)) add(patternSpans(text, pattern, label));
-    if (!heap.length) return text.slice(0, sourceLimit);
+    for (const [value, label] of also) if (value && text.includes(value)) add(exactSpans(text, value, label));
+    if (!heap.length) return text.slice(from, sourceLimit);
     const out: string[] = [];
     let parts: string[] = [];
     let partLength = 0;
@@ -275,11 +293,14 @@ function redactThrough(text: string, sourceLimit: number): string {
         if (parts.length) out.push(parts.join(""));
         return out.join("");
     };
-    let cursor = 0;
+    let cursor = from;
     const emit = (span: SecretSpan) => {
-        if (span.start >= sourceLimit) return;
-        append(text.slice(cursor, span.start));
-        append(`[REDACTED ${span.label}]`);
+        if (span.start >= sourceLimit || span.end <= from) return;
+        // One that `from` falls in is left out whole.
+        if (span.start >= from) {
+            append(text.slice(cursor, span.start));
+            append(`[REDACTED ${span.label}]`);
+        }
         cursor = span.end;
     };
     let current = take();

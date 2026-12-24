@@ -319,7 +319,7 @@ export class McpManager {
             client.onExit = () => {
                 if (!superseded() && st.status === "connected") {
                     st.status = "failed";
-                    st.error = maskConfigValues(`server exited${c.stderrTail() ? `: ${c.stderrTail()}` : ""}`, st.config);
+                    st.error = `server exited${c.stderrTail() ? `: ${c.stderrTail()}` : ""}`;
                     this.onChange?.();
                 }
             };
@@ -389,7 +389,7 @@ export class McpManager {
             }
             st.status = "failed";
             const tail = client?.stderrTail();
-            st.error = maskConfigValues(`${(e as Error).message}${tail ? `\n${tail}` : ""}`, st.config);
+            st.error = `${maskConfigValues((e as Error).message, st.config)}${tail ? `\n${tail}` : ""}`;
             st.client = undefined;
         }
         this.onChange?.();

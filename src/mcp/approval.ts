@@ -220,7 +220,7 @@ function credentialName(name: string): boolean {
     return /token|key|secret|password|passwd|auth|credential|cookie|session|(?:^|[_-])pin(?:$|[_-])/i.test(name);
 }
 
-function configSecrets(config: McpServerConfig): [string, string][] {
+export function configSecrets(config: McpServerConfig): [string, string][] {
     const out: [string, string][] = [];
     const add = (v: unknown, label: string, minLength = 20) => {
         if (typeof v === "string" && v.length >= minLength) out.push([v, label]);
