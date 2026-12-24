@@ -8,6 +8,7 @@ import SwiftUI
         Store.shared.start()
         Alerts.start()
         Background.start()
+        Guesses.off()
         AnswerIntent.act = { id, ask, allow in await Alerts.answer(id, ask, allow) }
     }
     var body: some Scene {
@@ -18,6 +19,21 @@ import SwiftUI
         .onChange(of: phase) { was, now in
             if now == .inactive, was == .active { Background.heard() }
             if now == .active { Background.back(); store.shown(true); Alerts.check(); Alerts.seen(); Background.opened(); Island.sync() } else if now == .background { Alerts.seen(); Background.linger(); store.shown(false); Background.ask() }
+        }
+    }
+}
+
+/// The grey word iOS guesses comes next is part of a field's text: it would be sent, and kept, as if typed. Off in every field, as it starts being edited.
+@MainActor private enum Guesses {
+    static func off() {
+        for n in [UITextView.textDidBeginEditingNotification, UITextField.textDidBeginEditingNotification] {
+            NotificationCenter.default.addObserver(forName: n, object: nil, queue: nil) { note in
+                nonisolated(unsafe) let field = note.object
+                MainActor.assumeIsolated {
+                    if let f = field as? UITextView, f.inlinePredictionType != .no { f.inlinePredictionType = .no; f.reloadInputViews() }
+                    if let f = field as? UITextField, f.inlinePredictionType != .no { f.inlinePredictionType = .no; f.reloadInputViews() }
+                }
+            }
         }
     }
 }
