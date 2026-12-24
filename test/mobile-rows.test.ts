@@ -14,7 +14,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 type Row = Record<string, any>;
 let of: (calls: object[], how?: { expand?: boolean; flat?: boolean; fold?: string; agents?: object[]; hideLive?: boolean }) => { run: Row[]; steps: Row[]; first: Row };
 let items: (turn: object) => Row[];
-let tagged: (text: string, said?: string[]) => { text: string; tags?: [number, number][] };
+let tagged: (text: string, said?: string[], command?: boolean) => { text: string; tags?: [number, number][] };
 beforeAll(async () => {
     const entry = join(dir, "entry.ts");
     const from = (p: string) => JSON.stringify(join(root, p));
@@ -38,7 +38,7 @@ globalThis.itemsOf = (json) => JSON.stringify(turnItems(JSON.parse(json), true))
     const nothing = new Proxy({}, { get: () => () => {} });
     const ctx = createContext({ native: nothing, boot: { storage: {}, name: "Phone", locale: "en-US" } });
     runInContext(script, ctx);
-    tagged = (text, said = []) => JSON.parse(runInContext(`taggedOf(${JSON.stringify(JSON.stringify([text, said]))})`, ctx));
+    tagged = (text, said = [], command = false) => JSON.parse(runInContext(`taggedOf(${JSON.stringify(JSON.stringify([text, said, command]))})`, ctx));
     items = (turn) => JSON.parse(runInContext(`itemsOf(${JSON.stringify(JSON.stringify(turn))})`, ctx));
     of = (calls, how = {}) => JSON.parse(runInContext(`rowsOf(${JSON.stringify(JSON.stringify({ calls, ...how }))})`, ctx));
 }, 30_000);
@@ -114,4 +114,11 @@ test("a sent message's tags lose their quotes and say where they are", () => {
     expect(text).toBe("is @The list jumps real? see @src/a.ts, not @someone");
     expect(tags!.map(([a, b]) => text.slice(a, b))).toEqual(["@The list jumps", "@src/a.ts"]);
     expect(tagged("mail me@example.com")).toEqual({ text: "mail me@example.com" });
+});
+
+test("a sent command's name is marked, with what it tags; words that start with a slash aren't", () => {
+    const { text, tags } = tagged('/fix @"The list jumps" now', [], true);
+    expect(tags!.map(([a, b]) => text.slice(a, b))).toEqual(["/fix", "@The list jumps"]);
+    expect(tagged("/autocompact 300k", [], true)).toEqual({ text: "/autocompact 300k", tags: [[0, 12]] });
+    expect(tagged("/tmp is full")).toEqual({ text: "/tmp is full" });
 });
