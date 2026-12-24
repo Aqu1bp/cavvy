@@ -224,7 +224,7 @@ const FOLDED_KEEPS = 200;
 
 /**
  * A finished turn's work as a window that folds it is sent it (session.open's `fold`): what's shown with it folded and
- * no more. Its plans (a card outside the work), each call's name, status, summary and short values, an output that short
+ * no more. Its plans and answered questions (cards outside the work), each call's name, status, summary and short values, an output that short
  * (a command still running in the background says so in it: TurnView stoppedText), a diff's counts and its first change
  * (the changes card says where each file changed). What its rows show opened comes with the turn whole (session.turn),
  * as its work is shown. Changes the blocks given: a copy's. Whether it left anything out.
@@ -233,7 +233,7 @@ export function foldWork(blocks: Block[]): boolean {
     let left = false;
     for (let i = 0; i < blocks.length; i++) {
         const b = blocks[i]!;
-        if (b.t !== "tool" || cardOf(b) === "plan") continue;
+        if (b.t !== "tool" || cardOf(b) === "plan" || cardOf(b) === "answer") continue;
         const t = { ...b };
         if (t.output !== undefined && t.output.length > FOLDED_KEEPS) delete t.output;
         if (t.progress !== undefined) delete t.progress;

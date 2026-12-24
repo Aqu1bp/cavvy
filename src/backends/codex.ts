@@ -39,6 +39,7 @@ import { servedSessionTool } from "../tools/session-tools";
 import { servedSuggestTool } from "../tools/suggest-tools";
 import { servedWorktreeTool } from "../tools/worktree-tools";
 import { answeredDisplay, answeredQuestion } from "../tools/meta-tools";
+import { quoteMentions } from "../agent/skills";
 import { codexInput, codexSkills, pastedPrompt, skillFolder, type CodexSkill } from "./native-skills";
 import { accountEnv, defaultAccount } from "../providers/accounts";
 import { cliEnv } from "../providers/agent-env";
@@ -1834,8 +1835,8 @@ export class CodexTurn {
         const { summary } = answeredDisplay([a]);
         const row: AgentEvent = { type: "notice", level: "info", message: `You answered: ${summary}`, data: { answered: a } };
         if (sub) return this.subEmit(sub, row);
-        // The chat shows the notice, not this: it's for the session's history, which another model may go on from.
-        this.output().texts.push(`[Codex asked "${a.question}", and the user answered: ${summary}]`);
+        // For the session's history, which another model may go on from. Not in what Codex said: hooks are given that.
+        this.output().actions.push(`a question the user answered "${summary}": ${a.question}`);
         this.sink.emit(row);
     }
 
@@ -1867,7 +1868,7 @@ export class CodexTurn {
             }
             if (!answers.length) return;
             // A $name in it is quoted, from the question or its options: in code, it isn't read as a skill to run.
-            const text = answers.join("\n").replace(/(^|[\s(])(\$[a-zA-Z0-9][a-zA-Z0-9:_-]*)/g, "$1`$2`");
+            const text = quoteMentions(answers.join("\n"));
             // If the turn ended before it took the reply, the next segment carries it.
             const dropped = () => {
                 if (signal.aborted || this.aborted || this.status === "failed") {

@@ -11,6 +11,8 @@ const { findParts } = await import("../gui/src/lib/find-text");
 const { toolLabel } = await import("../gui/src/lib/tool-words");
 const { leadingNotices } = await import("../gui/src/lib/notices");
 const { workSegments } = await import("../gui/src/lib/live-line");
+const { quoteMentions } = await import("../src/agent/skills");
+const { foldWork } = await import("../src/server/runtime");
 
 const BLUE = [{ question: "Which color?", answer: "Blue" }];
 const tool = (t: Partial<ToolBlock>): ToolBlock => ({ t: "tool", id: "q1", name: "AskUserQuestion", title: "AskUserQuestion", status: "ok", ...t });
@@ -41,7 +43,10 @@ for (const live of [true, false]) {
             await until(() => h.ended(0));
             const answered = () => h.turns()[0]!.blocks.flatMap((b) => (b.t === "notice" && b.answered ? [b.answered] : []));
             expect(answered()).toEqual(BLUE);
-            expect(h.lastAnswer()).toContain('[Codex asked "Which color?", and the user answered: Blue]');
+            // Beside what Codex said, not in it: a Stop hook is given its words alone.
+            const [words, did] = h.rt.session.messages.at(-1)!.content.map((p) => (p.type === "text" ? p.text : ""));
+            expect(did).toContain('a question the user answered "Blue": Which color?');
+            expect(words).not.toContain("Which color?");
             await h.reopen();
             expect(answered()).toEqual(BLUE);
         }, { env: { FAKE_CODEX_SCENARIO: "ask" } });
@@ -81,4 +86,14 @@ test("what an older session kept: its answer from the summary, none where it was
 test("attachments are named; alone, they're what was answered", () => {
     expect(answerReads({ question: "Which?", answer: "SAML", attached: "notes.md" })).toBe("You chose SAML · notes.md\nWhich?");
     expect(answerReads({ question: "Which?", answer: "", attached: "notes.md and an image" })).toBe("You attached notes.md and an image\nWhich?");
+});
+
+test("folded, an older answer to a long question is still a row", () => {
+    const blocks = [tool({ input: { question: `${"Which color? ".repeat(30)}` }, summary: "Blue" })];
+    foldWork(blocks);
+    expect(cardOf(blocks[0] as ToolBlock)).toBe("answer");
+});
+
+test("an answer sent as text keeps its prices and variables; a skill's name in it is only words", () => {
+    expect(quoteMentions("Use $review?\necho $1 $HOME, $12.50 ($deploy)")).toBe("Use `$review`?\necho $1 $HOME, $12.50 (`$deploy`)");
 });
