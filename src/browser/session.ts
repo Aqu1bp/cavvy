@@ -10,7 +10,8 @@ import { cachedChrome } from "./chrome";
 import { desktopHost } from "./host";
 import type { Owner } from "./control";
 import { FrameFeed } from "./feed";
-import { forward, parseInput, usesTab } from "./interact";
+import { Pace, type Weight } from "./pace";
+import { forward, parseInput, typingIn, usesTab } from "./interact";
 import { findInPage, type FindResult } from "./find";
 import { AGENT_VIEWPORT, BrowserError, MAX_SIDE, MIN_SIDE, type Frame, type Page, type PageHooks, type Viewport } from "./page";
 import { acquirePool, lostBrowser, releasePool, type BrowserPool, type PoolClient, type PoolOptions } from "./pool";
@@ -134,14 +135,30 @@ export class BrowserSession implements PoolClient {
         this.announcing.unref?.();
     }
 
-    /** A window starts (or resizes) watching the current tab: `send` gets its frames, one at a time as it acks them. */
-    watch(key: object, send: (frame: TabFrame, frameId: string) => void, size: { width: number; height: number; scale: number }) {
+    /**
+     * A window starts (or resizes) watching the current tab: `send` gets its frames, one at a time as it acks them.
+     * `adapt`: they're as heavy as its connection takes (pace.ts).
+     */
+    watch(key: object, send: (frame: TabFrame, frameId: string) => void, size: { width: number; height: number; scale: number }, adapt = false) {
         this.feed.add(key, send);
+        if (adapt && !this.paces.has(key)) this.paces.set(key, new Pace());
+        else if (!adapt) this.paces.delete(key);
+        this.sizes.delete(key);
+        this.sizes.set(key, size);
         this.resize(size);
     }
 
+    private paces = new Map<object, Pace>();
+    /** Lighter only while nobody watches who'd rather have them whole. */
+    private get weight(): Weight {
+        return this.paces.size && this.paces.size === this.feed.size ? (Math.max(...[...this.paces.values()].map((p) => p.weight)) as Weight) : 0;
+    }
+
+    /** Each one's size, the latest to ask last: the page has that one's. */
+    private sizes = new Map<object, { width: number; height: number; scale: number }>();
+
     /** The pane's size changed (CSS pixels, and device pixels per CSS pixel). */
-    resize(size: { width: number; height: number; scale: number }) {
+    private resize(size: { width: number; height: number; scale: number }) {
         const clamp = (n: number) => Math.round(Math.min(Math.max(Number.isFinite(n) ? n : MIN_SIDE, MIN_SIDE), MAX_SIDE));
         this.view = { width: clamp(size.width), height: clamp(size.height), scale: Math.min(Math.max(Number.isFinite(size.scale) ? size.scale : 1, 1), 3) };
         this.syncStream(true);
@@ -150,12 +167,24 @@ export class BrowserSession implements PoolClient {
 
     unwatch(key: object) {
         this.feed.remove(key);
-        if (!this.feed.size) this.view = undefined;
+        this.sizes.delete(key);
+        this.paces.delete(key);
+        // Another window or phone still watches: at its size again.
+        const left = [...this.sizes.values()].at(-1);
+        if (left) return this.resize(left);
+        this.view = undefined;
         this.syncStream(true);
     }
 
-    ack(key: object, frameId: string) {
-        this.feed.ack(key, frameId);
+    /** `trip`: how long a word to that window and back takes, in ms, if it says. */
+    ack(key: object, frameId: string, trip = 0) {
+        const pace = this.paces.get(key);
+        const sent = this.feed.ack(key, frameId);
+        if (!pace || !sent) return;
+        const was = this.weight;
+        pace.took(sent.frame.data.length * 0.75, sent.at, trip);
+        this.feed.allow(key, pace.atOnce);
+        if (this.weight !== was) this.syncStream(true);
     }
 
     watching(): boolean {
@@ -182,7 +211,7 @@ export class BrowserSession implements PoolClient {
                 try {
                     if (p.screencasting) await p.stopScreencast();
                     const v = p.viewport;
-                    if (v.width !== AGENT_VIEWPORT.width || v.height !== AGENT_VIEWPORT.height || v.scale !== AGENT_VIEWPORT.scale) await p.setViewport(AGENT_VIEWPORT);
+                    if (p.sizedAway || v.width !== AGENT_VIEWPORT.width || v.height !== AGENT_VIEWPORT.height || v.scale !== AGENT_VIEWPORT.scale) await p.streamedAt();
                 } catch {
                     // the tab closed meanwhile
                 }
@@ -194,8 +223,8 @@ export class BrowserSession implements PoolClient {
                     this.feed.clearWaiting();
                     // Asked again with other limits it goes on with the old ones: it is started over.
                     await want.stopScreencast();
-                    await want.setViewport(this.drawn(v));
-                    await want.startScreencast(this.o.far ? v.scale : undefined);
+                    await want.streamedAt(this.drawn(v));
+                    await want.startScreencast(this.o.far ? v.scale : undefined, this.weight);
                 }
             } catch {
                 // the tab closed meanwhile
@@ -415,10 +444,20 @@ export class BrowserSession implements PoolClient {
         this.pool?.touch();
         // Sent as they come: Chrome merges wheel turns and pointer moves the page hasn't taken yet itself.
         try {
-            await forward(page, input);
+            await (this.given = forward(page, input));
         } catch {
             // a page that has crashed or closed takes no input
         }
+    }
+
+    /** The input last given to a page. */
+    private given?: Promise<void>;
+
+    /** What a phone's keyboard is for in the tab, once what was last pressed has been given to it (undefined: nothing to type in). */
+    async typing(reveal: boolean, tab?: number): Promise<string | undefined> {
+        await this.given?.catch(() => undefined);
+        const page = this.tabs.get(tab ?? this.active ?? -1);
+        return page && !page.closed ? typingIn(page, reveal).catch(() => undefined) : undefined;
     }
 
     /** What the pane's address bar and tab strip ask for. Opening or navigating a page is the person driving the tab. */

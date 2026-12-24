@@ -113,6 +113,23 @@ describe("embedded terminals", () => {
             }
         } finally { shells.stop(); }
     });
+    test("a shell opened from another device has a browser that does nothing; one opened here keeps its own", async () => {
+        const shells = new Terminals();
+        const was = process.env.BROWSER;
+        process.env.BROWSER = "/bin/mine";
+        try {
+            for (const far of [true, false]) {
+                const c = client();
+                shells.open(c, `far-${far}`, iso.home, 80, 24, { far, input: 'printf "__%s__\\n" "$BROWSER"\nexit\n' });
+                shells.arm(c, `far-${far}`);
+                await until(() => c.events.some((e) => e.type === "terminal.exit"));
+                expect(c.output()).toContain(far ? "/true__" : "__/bin/mine__");
+            }
+        } finally {
+            shells.stop();
+            if (was === undefined) delete process.env.BROWSER; else process.env.BROWSER = was;
+        }
+    });
     test("terminal selectors preserve unset, empty, relative and absolute values exactly", async () => {
         const keys = ["CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CODEX_HOME"];
         const old = Object.fromEntries(keys.map((k) => [k, process.env[k]]));

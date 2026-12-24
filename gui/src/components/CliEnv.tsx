@@ -206,7 +206,7 @@ export function EnvDialog(p: { provider: ProviderInfo; onClose: () => void }) {
 }
 
 /** The lines of a box, trimmed, without blank ones. */
-const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
+export const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
 
 /** Add a named instance of a CLI, or change one: its name, path, arguments, variables and models. */
 export function InstanceDialog(p: { provider: ProviderInfo; instance?: AgentInstanceInfo; onClose: () => void }) {

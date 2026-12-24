@@ -79,6 +79,15 @@ function Preview(p: { hit: SearchHit }) {
     );
 }
 
+/** What a search in the project came to, in a line. */
+export function foundLine(r: ProjectSearchResult | undefined): string | undefined {
+    if (!r) return undefined;
+    const skipped = r.skippedLarge ? ` · ${r.skippedLarge.toLocaleString()} large ${r.skippedLarge === 1 ? "file" : "files"} skipped` : "";
+    if (!r.matches) return (r.timedOut || r.truncated ? "Stopped early: narrow the search" : "No results") + skipped;
+    const n = `${r.matches.toLocaleString()}${r.truncated ? "+" : ""} ${r.matches === 1 ? "result" : "results"} in ${r.files.length.toLocaleString()} ${r.files.length === 1 ? "file" : "files"}`;
+    return (r.timedOut ? `${n} · timed out` : n) + skipped;
+}
+
 function FileFinder() {
     const sessionId = () => app.activeId;
     const mode = () => finderOpen();
@@ -265,14 +274,7 @@ function FileFinder() {
         }
     };
 
-    const summary = () => {
-        const r = found();
-        if (!r) return undefined;
-        const skipped = r.skippedLarge ? ` · ${r.skippedLarge.toLocaleString()} large ${r.skippedLarge === 1 ? "file" : "files"} skipped` : "";
-        if (!r.matches) return (r.timedOut || r.truncated ? "Stopped early: narrow the search" : "No results") + skipped;
-        const n = `${r.matches.toLocaleString()}${r.truncated ? "+" : ""} ${r.matches === 1 ? "result" : "results"} in ${r.files.length.toLocaleString()} ${r.files.length === 1 ? "file" : "files"}`;
-        return (r.timedOut ? `${n} · timed out` : n) + skipped;
-    };
+    const summary = () => foundLine(found());
     const Toggle = (p: { on: boolean; set: (v: boolean) => void; name: string; key: string; icon: typeof Regex }) => (
         <button class="icon-btn ff-tog" aria-pressed={p.on} aria-label={p.name} {...tip(p.name, `${altKey.replace("+", "")}+${p.key}`)} onClick={() => (p.set(!p.on), input?.focus())}>
             <p.icon size={15} />

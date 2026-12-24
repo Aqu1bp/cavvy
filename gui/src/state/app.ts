@@ -10,7 +10,7 @@ import { applyOp, fromWireLimits, fromWireState, type SessionView } from "@share
 import { servedKey } from "../lib/limits";
 import { Rpc, RpcError, type ConnectionState } from "../lib/rpc";
 import { allLinks, dropLink, LinkError, linkProblem, linkTo, opened, type LinkProblem } from "../lib/machine-links";
-import { canReveal, credentials, focused, isElectron, machine, notify, isDesktop, showWindow, windowKey } from "../lib/platform";
+import { canReveal, credentials, focused, isElectron, isPhone, machine, notify, isDesktop, showWindow, windowKey } from "../lib/platform";
 import { problemsToServer } from "../lib/problems";
 import { prefs, setPrefs } from "./prefs";
 import { COALESCE_MS, combineEnded, noticeRoute } from "../lib/background";
@@ -75,6 +75,8 @@ rpc.route = (method, params) => {
     if (link && link.state !== "open" && RELAYED_SESSION_METHODS.some((m) => m === method)) return undefined;
     return link ? (link.call as (m: string, p: unknown) => Promise<unknown>)(method, params) : undefined;
 };
+/** A session's row in the lists, archived ones included. */
+export const rowOf = (id: string | undefined) => app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id);
 /**
  * What machine `id` is on: its row's, or (its row not listed yet, after a reload) the one the window was showing it
  * from (cavvy.navigation's `on`); else the window's own.
@@ -82,7 +84,7 @@ rpc.route = (method, params) => {
 export function machineOf(id: string): string | undefined {
     // Opened here from another machine (a fork made there may not be listed yet).
     if (awayOn.has(id)) return awayOn.get(id) || undefined;
-    const at = [...app.sessions, ...app.archived].find((s) => s.id === id);
+    const at = rowOf(id);
     if (at) return at.machine;
     if (restoredOn.has(id)) return restoredOn.get(id) || undefined;
     return machine;
@@ -225,7 +227,7 @@ export function homeCwdAfter(id: string): string | undefined {
 }
 /** The folder Home goes to from a session: the project it was started from, for one in a worktree Cavvy made it there. */
 export function homeFolderOf(id: string, cwd: string): string {
-    return (app.sessions.find((x) => x.id === id) ?? app.archived.find((x) => x.id === id))?.from ?? cwd;
+    return rowOf(id)?.from ?? cwd;
 }
 /** A session made on another machine from one of its sessions opened here (a fork, a plan carried out, a side chat): on there too. */
 export function sameMachine(from: string, made: string) {
@@ -1655,7 +1657,7 @@ export async function activate(id: string | undefined, cwd?: string) {
     batch(() => {
         setApp("activeId", id);
         setApp("opening", id ? { id, visible: false, error: undefined } : undefined);
-        const row = app.sessions.find((x) => x.id === id) ?? app.archived.find((x) => x.id === id);
+        const row = rowOf(id);
         const where = row?.from ?? row?.cwd ?? cwd;
         if (where) setApp("homeCwd", where);
     });
@@ -1703,7 +1705,7 @@ export async function activate(id: string | undefined, cwd?: string) {
         if (e instanceof RpcError && e.code === "needs_trust" && project) {
             // The folder the server names (the repository, for its worktree made again): only trusting it lets Git go on.
             // Else the folder it works in, which may not be Home's (a worktree of its own outside the project).
-            const own = (app.sessions.find((x) => x.id === id) ?? app.archived.find((x) => x.id === id))?.cwd;
+            const own = rowOf(id)?.cwd;
             requestTrust(e.folder ?? own ?? project, () => { if (current()) void activate(id, project); }, e.folder ? "agent" : undefined, e.folder ? e.message : undefined, rpcFor(id), awayMachine(id));
         }
         if (jumpTarget()?.sessionId === id) setJumpTarget(undefined);
@@ -2137,7 +2139,7 @@ function onEvent(ev: ServerEvent) {
             if (focused() && app.activeId === ev.sessionId) return;
             if (ev.kind === "done" && focused()) return;
             // In a window on a server the machine is named, as it is for sessions on machines no window is on.
-            void notify(machine ? `${machine}: ${ev.title}` : ev.title, ev.body, () => void activate(ev.sessionId));
+            void notify(machine ? `${machine}: ${ev.title}` : ev.title, ev.body, () => void activate(ev.sessionId), isPhone ? { id: ev.sessionId } : undefined);
             return;
         }
     }
@@ -2170,7 +2172,7 @@ function desktopEnded(sessionId: string, title: string, body: string, tag: strin
         gathering.set(sessionId, batch);
         setTimeout(() => {
             gathering.delete(sessionId);
-            void notify(batch.title, combineEnded(batch.bodies), reveal, { tag: batch.tags.length === 1 ? batch.tags[0] : `background:${sessionId}` });
+            void notify(batch.title, combineEnded(batch.bodies), reveal, { tag: batch.tags.length === 1 ? batch.tags[0] : `background:${sessionId}`, ...(isPhone ? { id: sessionId } : {}) });
         }, COALESCE_MS);
     }
     g.bodies.push(body);

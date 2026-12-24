@@ -6,7 +6,7 @@
 // window imports this, so a window without servers doesn't carry it.
 
 import { createSignal } from "solid-js";
-import type { ServerSummary } from "@shared/protocol";
+import type { ServerSummary, ServerSyncItemResult } from "@shared/protocol";
 import { homeRpc } from "../lib/machines";
 import { os } from "../lib/platform";
 import { reportError, rpc, toast } from "./app";
@@ -52,19 +52,23 @@ export async function setServerSync(name: string, next: boolean, changed: () => 
         setServerTouched((n) => n + 1);
         // Switched again meanwhile: that one says how it stands.
         if (asked.get(name) !== turn) return;
-        if (next) {
-            if (r?.ok) toast(`Syncing ${name}`, "info");
-            else toast(r?.error ?? `Couldn't sync ${name}`, "error");
-        } else if (r?.keysLeft?.length) {
-            toast(r.error ?? `Couldn't remove your API keys from ${name}`, "error");
-        } else if (r && (r.ok || r.warnings?.length)) {
-            // Answered, even with something else to say: the keys were dealt with.
-            toast(`${name} no longer syncs`, "info", { label: "Undo", run: () => setServerSync(name, true, changed) });
-        } else {
-            toast(`Your keys leave ${name} when it reconnects`, "warn");
-        }
+        saySync(name, next, r, () => setServerSync(name, true, changed));
     } catch (e) {
         if (asked.get(name) === turn) reportError(e);
+    }
+}
+
+/** How turning sync on or off went, by what the server answered. */
+export function saySync(name: string, on: boolean, r: ServerSyncItemResult | undefined, undo?: () => Promise<void>) {
+    if (on) {
+        toast(r?.ok ? `Syncing ${name}` : (r?.error ?? `Couldn't sync ${name}`), r?.ok ? "info" : "error");
+    } else if (r?.keysLeft?.length) {
+        toast(r.error ?? `Couldn't remove your API keys from ${name}`, "error");
+    } else if (r && (r.ok || r.warnings?.length)) {
+        // Answered, even with something else to say: the keys were dealt with.
+        toast(`${name} no longer syncs`, "info", undo && { label: "Undo", run: undo });
+    } else {
+        toast(`Your keys leave ${name} when it reconnects`, "warn");
     }
 }
 

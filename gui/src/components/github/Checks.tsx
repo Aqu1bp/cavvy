@@ -6,7 +6,7 @@ import { checkGroups, checksTotal, checkWords, timeline, type Job } from "../../
 import { now } from "../../lib/clock";
 import { duration, plural, stripAnsi } from "../../lib/format";
 import { openExternal } from "../../lib/platform";
-import { act, checkLog, doing, failureOf, type Place } from "../../state/github";
+import { checkLog, doing, failedRuns, failureOf, rerun, type Place } from "../../state/github";
 import { CopyButton, Spinner } from "../ui/bits";
 import { CheckIcon } from "./bits";
 
@@ -15,12 +15,11 @@ export function Checks(p: { place: Place; pull: GhPull; onJob: (job: Job) => voi
     const groups = () => checkGroups(all());
     const pending = () => all().some((c) => c.status === "pending");
     const line = () => timeline(all(), pending() ? now() : 0);
-    const failed = () => all().filter((c) => c.status === "failed");
-    const runs = () => [...new Set(failed().flatMap((c) => (c.run ? [c.run] : [])))];
+    const runs = () => failedRuns(p.pull);
     const [asked, setAsked] = createSignal(false);
     const again = () => {
         setAsked(true);
-        doing(Promise.all(runs().map((run) => act(p.place, p.pull.number, { do: "rerun", run }))).finally(() => setAsked(false)));
+        doing(rerun(p.place, p.pull).finally(() => setAsked(false)));
     };
     return (
         <div class="gh-checks">
