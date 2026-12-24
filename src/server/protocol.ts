@@ -1011,6 +1011,8 @@ export interface SessionState {
     id: string;
     cwd: string;
     projectName: string;
+    /** As SessionSummary.from: here too, as one not sent yet is in no list. */
+    from?: string;
     title?: string;
     createdAt: number;
     /** Saved to disk (after the first message). */
@@ -2182,8 +2184,6 @@ export interface GitPrListInfo {
 /** A pull request checked out in a worktree for a new session (git.prWorktree). */
 export interface GitPrWorktree {
     path: string;
-    /** The project it was asked for in: its session's, by session.create's `project`. An older server doesn't say. */
-    project?: string;
     branch: string;
     /** A worktree was already on that branch: it's used as it is. */
     reused?: boolean;
@@ -3083,7 +3083,7 @@ export interface Methods {
      * `worktree`: in a worktree of its own, on a new branch named from `about` (its first message), where the folder is in
      * a Git repository with a commit; elsewhere in the folder, as without it (an older server ignores it). See ProjectInfo.ownWorktree.
      * `from`: the branch it starts from, by its full name (refs/heads/…, refs/remotes/…); none: ProjectInfo.worktreeFrom.
-     * `project`: `cwd` is a worktree of this one's repository, and the session is listed under it (GitPrWorktree.project).
+     * `project`: the project it's listed under, when `cwd` is another checkout of the same repository (a pull request's worktree).
      */
     "session.create": { params: { cwd: string; model?: string; mode?: PermissionModeId; worktree?: { about: string; from?: string }; project?: string }; result: SessionSnapshot };
     /** `last`: only the last that many turns (the rest are counted in `earlier`); all without it. */

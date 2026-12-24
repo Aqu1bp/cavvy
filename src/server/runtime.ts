@@ -1458,6 +1458,7 @@ export class Runtime {
             id: this.id,
             cwd: this.ws.cwd,
             projectName: basename(this.session.meta.from ?? this.ws.cwd) || this.ws.cwd,
+            ...(this.session.meta.from ? { from: this.session.meta.from } : {}),
             title: this.session.title,
             createdAt: this.session.meta.createdAt,
             persisted: existsSync(this.session.path),

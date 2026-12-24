@@ -117,13 +117,22 @@ describe("session.create with a worktree of its own", () => {
             const c = client(engine);
             const snap = (await engine.handle(c, "session.create", { cwd: path, project: main })) as SessionSnapshot;
             const rt = engine.runtimes.get(snap.state.id)! as any;
-            expect(snap.state).toMatchObject({ cwd: path, projectName: basename(main) });
+            expect(snap.state).toMatchObject({ cwd: path, from: main, projectName: basename(main) });
             expect(engine.summaryOf(rt)).toMatchObject({ cwd: path, from: main, projectName: basename(main) });
             expect(rt.agent.systemPrompt()).not.toContain(OWN_WORKTREE_NOTE);
             // The user's branch, not one the session made.
             expect(rt.session.made).toEqual([]);
             rt.session.push({ role: "user", content: [{ type: "text", text: "Fix it" }], meta: { kind: "prompt" } });
             expect(forkSession(rt.session, { cut: 1 }).meta).toMatchObject({ cwd: path, from: main, onBranch: true });
+
+            // From a project that's another worktree of it; and in the main checkout, from a folder inside.
+            const second = join(folders, "pull", "second");
+            git(main, "worktree", "add", "--detach", second);
+            mkdirSync(join(main, "web"));
+            for (const [cwd, project] of [[path, second], [main, join(main, "web")]] as const) {
+                const s = (await engine.handle(c, "session.create", { cwd, project })) as SessionSnapshot;
+                expect(s.state).toMatchObject({ cwd, from: project });
+            }
 
             for (const project of [other, path, join(main, "gone")]) {
                 const s = (await engine.handle(c, "session.create", { cwd: path, project })) as SessionSnapshot;

@@ -6,7 +6,6 @@ import { cleanGitText, ghState, githubRepo, remoteUrl, runGh, runGit } from "./g
 import { gitReason, withReason } from "./git-sync";
 import { RpcError } from "./rpc-error";
 import { trustOwnOnly } from "../config/trust";
-import { mainOfWorktree } from "../util/git";
 import { createWorktree, createWorktreeWithHooks, listWorktrees } from "./worktrees";
 import type { Log } from "./worktrees";
 
@@ -102,15 +101,13 @@ export async function gitPrWorktree(cwd: string, input: string, log?: Log): Prom
     const fork = v.isCrossRepository !== false || !validBranch(head);
     const branch = fork ? `pr-${ref.number}` : head;
 
-    // Asked for from a worktree (its session's), it's still that repository's.
-    const project = mainOfWorktree(cwd) ?? cwd;
     // Already checked out somewhere: that worktree, as it is.
     let worktrees: WorktreeInfo[] = [];
     try { worktrees = listWorktrees(cwd); } catch { /* not listed: one is made */ }
     const there = worktrees.find((w) => w.branch === branch && w.exists);
     if (there) {
         if (fork) trustOwnOnly(there.path);
-        return { path: there.path, project, branch, reused: true, pr };
+        return { path: there.path, branch, reused: true, pr };
     }
 
     // Fetched from the URL checked as publishing checks it: the branch into its remote-tracking ref, a fork's head into FETCH_HEAD.
@@ -135,5 +132,5 @@ export async function gitPrWorktree(cwd: string, input: string, log?: Log): Prom
         await runGit(made.path, ["config", "--local", `branch.${branch}.remote`, remote], false);
         await runGit(made.path, ["config", "--local", `branch.${branch}.merge`, `refs/heads/${head}`], false);
     }
-    return { path: made.path, project, branch: made.branch, ...(exists ? { existing: true } : {}), pr };
+    return { path: made.path, branch: made.branch, ...(exists ? { existing: true } : {}), pr };
 }

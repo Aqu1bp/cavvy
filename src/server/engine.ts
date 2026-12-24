@@ -2356,7 +2356,7 @@ export class Engine {
         // What follows the close doesn't name `rt`: a function that ran stays within the collector's reach for a
         // while after (a word on the stack it takes for a pointer), and one that held the session kept all of it.
         const file = rt.session.path, cwd = rt.ws.cwd;
-        const own = rt.session.meta.from && !rt.session.messages.length && rt.session.made.some((m) => within(m.path)(cwd));
+        const own = rt.session.meta.from && rt.session.made.some((m) => within(m.path)(cwd)) && !rt.session.messages.length;
         const done: Promise<void> = Promise.all([rt.close().catch(() => undefined), ...sides])
             .then(async () => {
                 if (!own) return;
@@ -5578,7 +5578,7 @@ export class Engine {
                 if (p.worktree !== undefined && (!p.worktree || typeof p.worktree !== "object")) throw new RpcError("worktree must be an object", "invalid");
                 // Redacted before it's cut: a key across the cut can't leave a piece of itself in the name.
                 const about = typeof p.worktree?.about === "string" ? redactPrefix(p.worktree.about, 20_000) : "";
-                const project = p.worktree ? undefined : worktreeProject(str(p.cwd, "cwd"), optStr(p.project));
+                const project = p.worktree ? undefined : projectFor(str(p.cwd, "cwd"), optStr(p.project));
                 const rt = p.worktree ? await this.createInOwnWorktree(str(p.cwd, "cwd"), about, opts, checkStart(p.worktree.from)) : await this.createSession(str(p.cwd, "cwd"), { ...opts, ...(project ? { from: project, onBranch: true } : {}) });
                 this.watch(client, rt.id);
                 return rt.snapshot() satisfies SessionSnapshot;
@@ -6956,13 +6956,17 @@ function expandHome(p: string): string {
     return p === "~" ? homedir() : p.startsWith("~/") ? join(homedir(), p.slice(2)) : p;
 }
 
-/** The project a session in worktree `cwd` is listed under: `project`, when it's in the repository `cwd` is a worktree of. */
-function worktreeProject(cwd: string, project: string | undefined): string | undefined {
+/** The project a session in `cwd` is listed under: `project`, when it's another folder of the same repository, in any checkout of it. */
+function projectFor(cwd: string, project: string | undefined): string | undefined {
     if (!project) return undefined;
-    const main = mainOfWorktree(resolve(expandHome(cwd)));
-    const folder = resolve(expandHome(project));
-    const root = main && isDir(folder) ? gitRoot(folder) : undefined;
-    return root && realPath(root) === main ? folder : undefined;
+    const at = resolve(expandHome(cwd)), folder = resolve(expandHome(project));
+    if (!isDir(at) || !isDir(folder) || realPath(at) === realPath(folder)) return undefined;
+    const main = (dir: string) => {
+        const root = gitRoot(dir);
+        return root && (mainOfWorktree(root) ?? realPath(root));
+    };
+    const its = main(at);
+    return its && its === main(folder) ? folder : undefined;
 }
 
 function isDir(p: string): boolean {

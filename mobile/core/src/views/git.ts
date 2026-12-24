@@ -8,7 +8,7 @@ import { ago, plural } from "../../../../gui/src/lib/format";
 import { RpcError } from "../../../../gui/src/lib/rpc";
 import { newSession, openProject } from "../../../../gui/src/state/actions";
 import { gitCommit, gitCommitMessage } from "../../../../gui/src/state/git-commit";
-import { activate, app, handleFor, homeKey, homeOn, machineFor, machineOf, rpc, setHomeDirect, toast } from "../../../../gui/src/state/app";
+import { activate, app, handleFor, homeFolderOf, homeKey, homeOn, machineFor, machineOf, rpc, setHomeDirect, toast } from "../../../../gui/src/state/app";
 import { commitUnavailable, refreshGitChanges } from "../../../../gui/src/state/changes";
 import { setCommitRequest, setGitDialog } from "../../../../gui/src/state/ui";
 import { act } from "../act";
@@ -228,7 +228,7 @@ page<{ kind?: "branch" | "pr"; cwd?: string; id?: string; query?: string }>("git
     const start = (ref: string) =>
         run(ref, "", () => link.call("git.prWorktree", { ...where, pr: ref }), async (made) => {
             toast(made.reused ? `Opened #${made.pr.number} in ${made.branch}` : `Checked out #${made.pr.number} on ${made.branch}`, "success");
-            await openPrSession(made, at);
+            await openPrSession(made, at, p.id ? homeFolderOf(p.id, p.cwd) : p.cwd);
             return { ...done(), open: app.activeId };
         });
     act({

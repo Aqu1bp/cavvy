@@ -55,10 +55,11 @@ async function until(what: string, ok: () => boolean, ms = 10_000) {
 }
 
 test("a session a server describes is taken apart and put together again: its own fields, cut to size", () => {
-    expect(heardSession({ id: "20261113-101010-abc123", title: "Fix it", cwd: "/srv/app", projectName: "app", status: "waiting", updatedAt: 5, createdAt: 1, messages: 2, archived: false, settled: false, live: true, pinned: true, model: "x:y", extra: { big: "x".repeat(1000) } })).toEqual({
+    expect(heardSession({ id: "20261113-101010-abc123", title: "Fix it", cwd: "/srv/app/.claude/worktrees/fix", from: "/srv/app", projectName: "app", status: "waiting", updatedAt: 5, createdAt: 1, messages: 2, archived: false, settled: false, live: true, pinned: true, model: "x:y", extra: { big: "x".repeat(1000) } })).toEqual({
         id: "20261113-101010-abc123",
         title: "Fix it",
-        cwd: "/srv/app",
+        cwd: "/srv/app/.claude/worktrees/fix",
+        from: "/srv/app",
         projectName: "app",
         status: "waiting",
         updatedAt: 5,
