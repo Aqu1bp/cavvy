@@ -1883,9 +1883,11 @@ export class App {
             if (diff) {
                 const room = Math.max(6, termRows() - 16);
                 const body = diff.before ? renderDiff(diff.path, diff.before, diff.after, cols - 8, { maxLines: room }) : renderFilePreview(diff.path, diff.after, cols - 8, room);
-                header.push("", ...body);
+                const hidden = hidesChange(req.preview!.diff!.before, req.preview!.diff!.after);
+                // Not "(no changes)" where all that changes is hidden.
+                if (!hidden || diff.before !== diff.after) header.push("", ...body);
+                if (hidden) header.push("", theme.warning(HIDDEN_CHANGE));
             }
-            if (diff && hidesChange(req.preview!.diff!.before, req.preview!.diff!.after)) header.push("", theme.warning(HIDDEN_CHANGE));
             if (decision.offerAcceptEdits) items.push({ label: `Yes, allow all edits during this session ${theme.muted("(shift+tab)")}`, value: "session-edits" });
             else if (suggestions.length) items.push({ label: `Yes, and allow edits in ${bold(redact(suggestions[0]!).replace(/^Edit\(\/?(.*?)\/\*\*\)$/, "$1"))} this session`, value: "always" });
         } else if (tool.category === "read") {

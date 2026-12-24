@@ -83,6 +83,7 @@ test("an edit that changes the secret itself says so, on its approval", async ()
     const { app, text } = testApp(() => "yes");
     await app.askPermission(request("Edit", "edit", { file_path: "a.txt" }, { req: { preview: { summary: "", diff } } }));
     expect(text()).toContain("This changes a secret, hidden here");
+    expect(text()).not.toContain("no changes");
     // Beside another change too; not where the secret stays as it is, or its line changes on screen anyway.
     expect(hidesChange(`a\nkey=${KEY}\n`, "b\nkey=[REDACTED demo]\n")).toBe(true);
     expect(hidesChange(`a\nkey=${KEY}\n`, `b\nkey=${KEY}\n`)).toBe(false);
