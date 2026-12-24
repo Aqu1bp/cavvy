@@ -163,3 +163,9 @@ export function formatBytes(n: number): string {
     if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
     return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
+
+/** Why something couldn't be written, when it's for want of room. */
+export function noRoom(e: unknown): string | undefined {
+    const code = (e as NodeJS.ErrnoException | undefined)?.code;
+    return code === "ENOSPC" ? "the disk is full" : code === "EDQUOT" ? "the disk quota is used up" : undefined;
+}
