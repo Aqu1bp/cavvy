@@ -22,7 +22,9 @@ import { addMachine, askAgain, forgets, heard, machineList, machineOfKey, onWake
 import { sendAnswer } from "./outside";
 import { copyText, openExternal } from "./platform";
 import { ask } from "./shims";
-import { dismiss, editSuggestion, openIt, restore, startIt } from "./suggest";
+import { dismiss, editSuggestion, openIt, pickFolder, restore, startIt } from "./suggest";
+import { keyOf, plainTitle, waiting } from "../../../gui/src/state/suggested";
+import { tagText } from "../../../src/agent/suggestion-tags";
 import { signInAt } from "./views/terminal";
 import { replyOf, setReadingUp } from "./views/turn";
 export { call } from "./act";
@@ -242,7 +244,8 @@ act({
 
     // ---- suggested tasks
     "suggest.edit": (p) => editSuggestion(p.id, p.task, p.patch),
-    "suggest.start": (p) => startIt(p.id, p.task),
+    "suggest.folder": (p) => pickFolder(p.id, p.task),
+    "suggest.start": (p) => startIt(p.id, p.task, p.page),
     "suggest.dismiss": (p) => dismiss(p.id, p.task),
     "suggest.restore": (p) => restore(p.id, p.task),
     "suggest.open": (p) => openIt(p.id, p.task),
@@ -297,6 +300,22 @@ act({
         const path = await chooseProject(true);
         if (path) await openProject(path, true), keepProject();
         return path;
+    },
+    /** A new session in their project with these suggested tasks tagged: what to ask is the user's to write. They stay on the list. */
+    async "suggested.ask"(p) {
+        const rows = (waiting() ?? []).filter((r) => p.keys.includes(keyOf(r)));
+        const first = rows[0];
+        if (!first?.machine) return;
+        const b = boxFor(undefined);
+        if (b.sending()) return void toast("Still sending your last message", "info");
+        const mine = ++homing;
+        await goTo(first.machine, mine, first.project);
+        if (mine !== homing) return;
+        // A question of its own: what was being written is put away, or kept above it where the stash is full.
+        if (b.draft.text().trim() || b.draft.attachments().length) stash(undefined);
+        const had = b.draft.text();
+        b.setText(`${had.trim() ? `${had.trimEnd()}\n\n` : ""}${rows.map((r) => tagText(plainTitle(r))).join(" ")} `);
+        return { home: true };
     },
     newIn: (p) => newSession(p.cwd, { machine: p.machine }),
     ownWorktree: (p) => setHomeDirect(p.on ? undefined : homeKey(app.homeCwd!, homeOn())),

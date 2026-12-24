@@ -4,7 +4,7 @@
 // what it finds on a Mac: "servers", their sessions, and where each one's Cavvy is.
 
 import type { ConnectResult, GuiSettings, HelloResult, MachineCardInfo, MachineOverview, ServerEvent, SessionSearchResult, UsageDays, UsageSummary } from "@shared/protocol";
-import { searchServers, trashOnServers, withServers } from "../../../src/server/far-search";
+import { searchServers, suggestionsOnServers, trashOnServers, withServers } from "../../../src/server/far-search";
 import { machineSummary, withMachines } from "../../../src/server/usage-machines";
 import { relayedCall } from "../../../src/servers/relay";
 import { MachineWatch } from "../../../src/servers/watch";
@@ -339,6 +339,13 @@ async function handle(method: string, p: Record<string, unknown>): Promise<unkno
             if (!p.servers) return [];
             const up = connected();
             return trashOnServers(up).then((r) => ({ ...r, silent: [...r.silent, ...machines.filter((m) => !up.has(m.key)).map((m) => m.key)].sort() }));
+        case "suggestions.list": {
+            const up = connected();
+            const r = await suggestionsOnServers(up);
+            // One still being connected to isn't away: what it has comes once it's there.
+            const away = machines.filter((m) => !up.has(m.key) && !m.removed && !m.old && overviewOf(m.key) !== "connecting").map((m) => m.key);
+            return { ...r, silent: [...r.silent, ...away].sort() };
+        }
         case "usage.summary":
             return usage(p.days as UsageDays, p);
         // A sign-in's page calls back on the machine it's for: that port, on this phone, while the card asks.

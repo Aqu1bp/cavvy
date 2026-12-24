@@ -39,6 +39,7 @@ import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
 import { outsideWords } from "../outside";
 import { view } from "../view";
 import { awayLine, nameOn, reachable, sessionRow } from "./sessions";
+import { tagged } from "./turn";
 
 /** The first thing a session waits for you on, as a card. */
 export function cardOf(session: string, it: Interaction, count: number): Record<string, unknown> {
@@ -139,8 +140,8 @@ view<{ id: string }>("session", (p) => {
             live: s.busy && specialActivity(s.activity?.label) && !turns.some((t) => t.status === "running") ? liveLine({ blocks: [], activity: s.activity, interactions: [], showThinking: false }) : undefined,
             card: first && cardOf(id, first, s.interactions.length),
             queue: s.queued.map((text, i) => {
-                const q = queueRow(s.queuedModes?.[i], s.busy, s.queuedWhy?.[i] || undefined);
-                return { id: s.queueIds[i], text: splitComments(text).text || (s.queuedAttached?.[i] ?? ""), with: s.queuedAttached?.[i] || undefined, hint: q.hint, detail: q.detail, action: q.action?.label, joining: q.joining || undefined };
+                const q = queueRow(s.queuedModes?.[i], s.busy, s.queuedWhy?.[i] || undefined), said = splitComments(text).text;
+                return { id: s.queueIds[i], text: (said.startsWith("!") ? said : tagged(said).text) || (s.queuedAttached?.[i] ?? ""), with: s.queuedAttached?.[i] || undefined, hint: q.hint, detail: q.detail, action: q.action?.label, joining: q.joining || undefined };
             }),
             steps: steps && { done: steps.done, total: steps.total, now: steps.now, all: steps.all || undefined, list: todos(s.todos) },
             work: liveWork(s, handle.view.agents), hasWork: Boolean(handle.view.agents.length || backgroundOf(s).length) || undefined,

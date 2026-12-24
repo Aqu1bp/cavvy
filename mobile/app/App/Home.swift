@@ -46,9 +46,9 @@ struct Home: View {
             ToolbarItem(placement: .topBarLeading) {
                 if picked != nil { Button("Cancel") { withAnimation(.smooth) { picked = nil } } } else {
                     Menu {
-                        if !store.machines.isEmpty { Button("Pull requests", icon: "git.request") { store.github("pr", in: store.nav) }; Button("Issues", systemImage: "smallcircle.filled.circle") { store.github("issue", in: store.nav) } }
+                        if !store.machines.isEmpty { Button { store.nav.go(.suggested) } label: { MenuLine("Suggested", v.suggested.int.map { "\($0) new" }, "lightbulb") }; Button("Pull requests", icon: "git.request") { store.github("pr", in: store.nav) }; Button("Issues", systemImage: "smallcircle.filled.circle") { store.github("issue", in: store.nav) } }
                         Section { Button("Settings", systemImage: "gearshape") { store.nav.go(.settings) } }
-                    } label: { Image(systemName: "line.3.horizontal") }.accessibilityLabel("Menu")
+                    } label: { Image(systemName: "line.3.horizontal").overlay(alignment: .topTrailing) { if v.suggested.exists { Circle().fill(p.accent).frame(width: 8, height: 8).offset(x: 6, y: -7).transition(.opacity) } } }.accessibilityLabel("Menu").accessibilityValue(v.suggested.int.map { "\($0) suggested" } ?? "")
                 }
             }
             ToolbarItem(placement: .principal) { if picked == nil, !store.machines.isEmpty { machines } else if picked != nil || !v.exists { title(picked.map { $0.isEmpty ? "Select sessions" : "\($0.count) selected" } ?? "All sessions").accessibilityAddTraits(.isHeader) } }
@@ -195,7 +195,6 @@ struct SessionRow: View, Equatable {
                 HStack(spacing: 7) {
                     AgentMark(agent: s.provider.str, size: 14, named: true)
                     Text(s.making.bool ? "Making its worktree" : [s.project.string, one ? nil : s.short.string].compactMap { $0 }.joined(separator: " · ")).lineLimit(1)
-                    if let n = s.suggested.string { Text(n).foregroundStyle(p.accentText).lineLimit(1).fixedSize() }
                 }.font(.ui(15)).foregroundStyle(p.fg3)
             }
         }

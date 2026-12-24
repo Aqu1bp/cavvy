@@ -14,6 +14,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 type Row = Record<string, any>;
 let of: (calls: object[], how?: { expand?: boolean; flat?: boolean; fold?: string; agents?: object[]; hideLive?: boolean }) => { run: Row[]; steps: Row[]; first: Row };
 let items: (turn: object) => Row[];
+let tagged: (text: string, said?: string[]) => { text: string; tags?: [number, number][] };
 beforeAll(async () => {
     const entry = join(dir, "entry.ts");
     const from = (p: string) => JSON.stringify(join(root, p));
@@ -22,6 +23,8 @@ import { groupBlocks } from ${from("gui/src/components/blocks/Activity.tsx")};
 import { setPrefs } from ${from("gui/src/state/prefs.ts")};
 import { setOpen } from ${from("mobile/core/src/folds.ts")};
 import { opened, runRows, turnItems, workRows } from ${from("mobile/core/src/rows.ts")};
+import { tagged } from ${from("mobile/core/src/views/turn.ts")};
+globalThis.taggedOf = (json) => JSON.stringify(tagged(...JSON.parse(json)));
 globalThis.rowsOf = (json) => {
     const { calls, expand, flat, fold, unfold, agents, hideLive } = JSON.parse(json);
     setPrefs("expandActivity", Boolean(expand));
@@ -35,6 +38,7 @@ globalThis.itemsOf = (json) => JSON.stringify(turnItems(JSON.parse(json), true))
     const nothing = new Proxy({}, { get: () => () => {} });
     const ctx = createContext({ native: nothing, boot: { storage: {}, name: "Phone", locale: "en-US" } });
     runInContext(script, ctx);
+    tagged = (text, said = []) => JSON.parse(runInContext(`taggedOf(${JSON.stringify(JSON.stringify([text, said]))})`, ctx));
     items = (turn) => JSON.parse(runInContext(`itemsOf(${JSON.stringify(JSON.stringify(turn))})`, ctx));
     of = (calls, how = {}) => JSON.parse(runInContext(`rowsOf(${JSON.stringify(JSON.stringify({ calls, ...how }))})`, ctx));
 }, 30_000);
@@ -103,4 +107,11 @@ test("what you answered is a row of its own for each question, opening to it", (
     expect(keys({ unfold: "shots:1" })).toBe(4);
     // Skipped, it's a step like any other.
     expect(of([{ ...ask, id: "no", answers: undefined, summary: "Dismissed", status: "denied" }]).steps.some((r) => r.k === "answer")).toBe(false);
+});
+
+test("a sent message's tags lose their quotes and say where they are", () => {
+    const { text, tags } = tagged('is @"The list jumps" real? see @src/a.ts, not @someone', ["Attached src/a.ts"]);
+    expect(text).toBe("is @The list jumps real? see @src/a.ts, not @someone");
+    expect(tags!.map(([a, b]) => text.slice(a, b))).toEqual(["@The list jumps", "@src/a.ts"]);
+    expect(tagged("mail me@example.com")).toEqual({ text: "mail me@example.com" });
 });

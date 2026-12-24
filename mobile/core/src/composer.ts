@@ -8,6 +8,8 @@ import { blockedBy, extensionOf, formatSize, fromBase64, fromWire, isLongPaste, 
 import { plural } from "../../../gui/src/lib/format";
 import { heldPicks, holdPicks } from "../../../gui/src/lib/question-pick";
 import { matchSkills, skillToken } from "../../../gui/src/lib/commands";
+import { findTasks } from "../../../gui/src/lib/tags";
+import { tagText } from "../../../src/agent/suggestion-tags";
 import { composerDrafts, createComposerDraft } from "../../../gui/src/lib/composer-draft";
 import { composerStorage, privateText } from "../../../gui/src/lib/drafts";
 import { splitComments, takesComments, withComments } from "../../../gui/src/lib/review-comments";
@@ -388,7 +390,7 @@ async function commandsOf(session: string | undefined, cwd: string): Promise<Com
 }
 
 export interface Pick {
-    kind: "command" | "skill" | "file" | "resource";
+    kind: "command" | "skill" | "file" | "resource" | "task";
     name: string;
     detail?: string;
     args?: string;
@@ -410,18 +412,32 @@ export async function complete(session: string | undefined, text: string, cursor
     }
     const skill = skillToken(upto);
     if (skill) return matchSkills(await commandsOf(session, cwd), skill.query).map((c) => ({ kind: "skill", name: `$${c.name}`, detail: c.description, ...put(skill.start, `$${c.name} `) }));
-    const m = upto.match(/(?:^|\s)@("?[^\s"]*)$/);
-    if (!m) return [];
-    const query = m[1]!.replace(/^"/, "");
-    const start = upto.length - m[1]!.length - 1;
+    // A name; or words after a space, which only a suggested task's title goes on with: not after a path, nor once no title has them.
+    const name = upto.match(/(?:^|\s)@("?[^\s"]*)$/)?.[1];
+    const words = name === undefined ? upto.match(/(?:^|\s)@("?[^\s"@./]+ [^"@\n]{0,60})$/)?.[1] : undefined;
+    const said = name ?? words;
+    if (said === undefined) return [];
+    const query = said.replace(/^"/, "");
+    const start = upto.length - said.length - 1;
+    const place = { key: () => "", call: (method: "fs.mentions" | "suggestions.find", q: { query: string; limit?: number }) => rpcFor(session).call(method, { ...q, cwd }) };
+    if (words && noTask?.cwd === cwd && noTask.start === start && words.startsWith(noTask.words)) return [];
     const mcp = (handleFor(session)?.view.state.mcp ?? []).some((s) => s.status === "connected" && s.resources);
-    const [files, resources] = await Promise.all([
-        rpcFor(session).call("fs.mentions", { cwd, query }),
-        session && mcp && query ? rpc.call("session.mcpResources", { id: session, query }).catch(() => []) : [],
+    const [files, tasks, resources] = await Promise.all([
+        words ? [] : rpcFor(session).call("fs.mentions", { cwd, query }),
+        query.trim() ? findTasks(place, query) : [],
+        session && mcp && query && !words ? rpc.call("session.mcpResources", { id: session, query }).catch(() => []) : [],
     ]);
+    if (words && !tasks.length) noTask = { cwd, start, words };
     const quoted = (p: string) => (/\s/.test(p) ? `@"${p}" ` : `@${p}${p.endsWith("/") ? "" : " "}`);
+    // Tasks before files whose names don't have what's typed, after a few that do.
+    const lead = files[0]?.split("/").at(-1)?.toLowerCase().includes(query.toLowerCase()) ? 4 : 0;
+    const found = files.map((path): Pick => ({ kind: "file", name: path, ...put(start, quoted(path)) }));
     return [
-        ...files.map((path): Pick => ({ kind: "file", name: path, ...put(start, quoted(path)) })),
+        ...found.slice(0, lead),
+        ...tasks.slice(0, 4).map((t): Pick => ({ kind: "task", name: t.title, detail: t.done, ...put(start, `${tagText(t.title)} `) })),
+        ...found.slice(lead),
         ...resources.map((r): Pick => ({ kind: "resource", name: r.title ?? r.name, detail: r.server, ...put(start, `@${r.mention} `) })),
     ].slice(0, 12);
 }
+/** Words after an @ that no suggested task's title has: nor has what's typed on from them. */
+let noTask: { cwd: string; start: number; words: string } | undefined;

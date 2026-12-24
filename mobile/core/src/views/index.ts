@@ -21,3 +21,4 @@ import "./usage";
 import "./sheets";
 import "./servers";
 import "./github";
+import "./suggested";

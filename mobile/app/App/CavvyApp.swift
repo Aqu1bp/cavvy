@@ -56,7 +56,7 @@ extension UITextView { static weak var written: UITextView? }
     else if u.host == "turn" { for case let s as UIWindowScene in UIApplication.shared.connectedScenes { s.requestGeometryUpdate(.iOS(interfaceOrientations: n == "side" ? .landscapeRight : .portrait)) } }
     else if u.host == "session" { st.nav.path = [.session(n)] }
     else if u.host == "go" {
-        let r: Route? = switch n { case "changes": .changes(id); case "folder": .changes(""); case "files": .files(id); case "search": .search(id); case "browser": .browser(id); case "simulator": .simulator(id); case "work": .work(id); case "aside": .aside(id); case "terminal": .terminal(jsonText(["id": id])); case "new": .new; case "settings": .settings; case "usage": .usage; case "archived": .archived; case "pulls": .github("pr"); case "issues": .github("issue"); case "item": .item(q["p"] as? String ?? ""); case "appearance": .appearance; case "file": .file(id, q["path"] as? String ?? "", nil); default: nil }
+        let r: Route? = switch n { case "suggested": .suggested; case "changes": .changes(id); case "folder": .changes(""); case "files": .files(id); case "search": .search(id); case "browser": .browser(id); case "simulator": .simulator(id); case "work": .work(id); case "aside": .aside(id); case "terminal": .terminal(jsonText(["id": id])); case "new": .new; case "settings": .settings; case "usage": .usage; case "archived": .archived; case "pulls": .github("pr"); case "issues": .github("issue"); case "item": .item(q["p"] as? String ?? ""); case "appearance": .appearance; case "file": .file(id, q["path"] as? String ?? "", nil); default: nil }
         if n == "changes" { st.act("changes.open", ["id": id, "scope": "session"]) }
         if n == "pulls" || n == "issues" { st.act("gh.enter", ["session": id].filter { !$0.value.isEmpty }) }
         if let r { st.nav.go(r) }
@@ -111,6 +111,8 @@ struct Screen: View {
         case .archived: ArchivedScreen()
         case .usage: UsageScreen()
         case .github(let k): GithubScreen(kind: k)
+        case .suggested: SuggestedScreen()
+        case .task(let k): SuggestedTask(key: k).id(k)
         case .item(let at): GithubItem(at: J.parse(at)).id(at)
         }
     }

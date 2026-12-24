@@ -32,7 +32,8 @@ struct SheetScreen: View {
             case "goal": stack(.medium) { GoalView(id: id ?? "") }
             case "schedules": stack(.medium) { SchedulesView(id: id ?? "") }
             case "history": stack(.large) { HistoryView(id: id) }
-            case "suggestion": stack(.large, own: true) { SuggestionEditor(session: a.params.session.str, task: a.params.task.str) }
+            case "suggestion": stack(.large, own: true) { SuggestionEditor(session: a.params.session.str, task: a.params.task.str, page: a.params.page.bool) }
+            case "suggested-sort": stack(.height(372), own: true) { SuggestedSort() }
             case "usage": stack(.large, own: true) { UsageScreen() }
             case "appearance": stack(.large) { AppearanceView() }
             case "find": FindSheet()
@@ -117,35 +118,6 @@ private struct HistoryView: View {
         }.padding(.horizontal, 24) }.background(p.card.ignoresSafeArea()).navigationTitle("Earlier messages")
             .task { list = await Store.shared.run("history", id.map { ["id": $0] } ?? [:]).strings }
     }
-}
-
-private struct SuggestionEditor: View {
-    var session: String, task: String
-    @Environment(Store.self) private var store
-    @Environment(\.p) private var p
-    @Environment(\.nav) private var nav
-    @State private var title = ""
-    @State private var prompt = ""
-    @State private var filled = false
-    private func edit(_ patch: [String: Any]) { store.tell("suggest.edit", ["id": session, "task": task, "patch": patch]) }
-    var body: some View {
-        Watch(name: "suggestion", params: ["id": session, "task": task]) { r in
-            ScrollView { VStack(alignment: .leading, spacing: 22) {
-                TextField("Title", text: $title, axis: .vertical).font(.ui(22, .semibold)).foregroundStyle(p.fg).tint(p.accent).onChange(of: title) { if filled { edit(["title": title]) } }
-                TextField("What to do", text: $prompt, axis: .vertical).font(.ui(16.5)).lineSpacing(4).foregroundStyle(p.fg).tint(p.accent).lineLimit(4...30).padding(14).background(p.fill, in: .rect(cornerRadius: 18, style: .continuous)).onChange(of: prompt) { if filled { edit(["prompt": prompt]) } }
-                VStack(spacing: 0) {
-                    row("Runs on", r.box.str) { ForEach(store.machines, id: \.key.str) { m in Button { edit(["on": m["key"].str]) } label: { Text(m.name.str); if let n = m.note.string { Text(n) } }.disabled(!m.up.bool) } }
-                    Rectangle().fill(p.line).frame(height: 1)
-                    Watch(name: "models", params: ["id": session]) { v in row("Model", r.model.str) { ForEach(v.groups.list, id: \.provider.str) { g in Menu(g.name.str) { ForEach(g.models.list, id: \.ref.str) { m in Button(m.name.str) { edit(["model": m.ref.str]) } } } } } }
-                    Rectangle().fill(p.line).frame(height: 1)
-                    Toggle(isOn: .init(get: { r.worktree.bool }, set: { edit(["worktree": $0]) })) { Text("New worktree").font(.ui(17)).foregroundStyle(p.fg) }.tint(p.ok).frame(minHeight: 52)
-                }
-            }.padding(22) }.background(p.card.ignoresSafeArea())
-                .onChange(of: r.title.exists, initial: true) { _, on in if on, !filled { title = r.title.str; prompt = r.prompt.str; DispatchQueue.main.async { filled = true } } }
-                .safeAreaBar(edge: .bottom) { VStack(spacing: 8) { ToastView(); if let m = r.message.string ?? r.blocked.string { Text(m).font(.ui(14)).foregroundStyle(p.fg3) }; Button("Start") { store.act("suggest.start", ["id": session, "task": task]); nav.back() }.buttonStyle(Press(kind: .ink, height: 50)).disabled(r.blocked.exists) }.padding(.horizontal, 16).padding(.bottom, 6) }
-        }.navigationTitle("Suggested task")
-    }
-    private func row<C: View>(_ l: String, _ v: String, @ViewBuilder _ c: () -> C) -> some View { Menu(content: c) { HStack { Text(l).font(.ui(17)).foregroundStyle(p.fg); Spacer(); Text(v).font(.ui(16)).foregroundStyle(p.fg3).lineLimit(1); Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(p.fg4) }.frame(minHeight: 52).contentShape(.rect) } }
 }
 
 /// Two panes in one sheet, as on the desktop: the model in use with its effort, then the models.

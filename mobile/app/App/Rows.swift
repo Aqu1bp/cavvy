@@ -48,6 +48,13 @@ struct PromptView: View, Equatable {
     @Environment(\.found) private var found
     @State private var whole = false
     nonisolated static func == (a: PromptView, b: PromptView) -> Bool { a.v == b.v && a.turn == b.turn }
+    /// What was written, what it tags in the accent.
+    private var said: AttributedString {
+        let t = v.text.str
+        var a = AttributedString(t)
+        for g in v.tags.list { if let i = g[0].int, let j = g[1].int, j <= t.utf16.count, let r = Range(NSRange(location: i, length: j - i), in: a) { a[r].foregroundColor = p.accentText } }
+        return a
+    }
     var body: some View {
         if v.peer.exists { PeerView(r: v.peer) } else {
             HStack { Spacer(minLength: 52)
@@ -57,11 +64,11 @@ struct PromptView: View, Equatable {
                     ForEach(Array(v.comments.list.enumerated()), id: \.offset) { _, c in VStack(alignment: .leading, spacing: 3) { Text(c.at.str).font(.code(12.5)).foregroundStyle(p.accentText); Text(c.text.str).font(.ui(15)).foregroundStyle(p.fg) }.padding(.horizontal, 14).padding(.vertical, 9).background(p.fill, in: .rect(cornerRadius: 14, style: .continuous)) }
                     if !v.text.str.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(AttributedString(v.text.str).marking(found, p)).font(v.shell.bool || v.command.bool ? .code(14.5) : .ui(16.5)).lineSpacing(4).lineLimit(v.long.bool && !whole ? 12 : nil).foregroundStyle(p.fg)
+                            Text(said.marking(found, p)).font(v.shell.bool || v.command.bool ? .code(14.5) : .ui(16.5)).lineSpacing(4).lineLimit(v.long.bool && !whole ? 12 : nil).foregroundStyle(p.fg)
                             if v.long.bool { Button(whole ? "Show less" : "Show more") { whole.toggle() }.buttonStyle(.plain).font(.ui(14, .medium)).foregroundStyle(p.fg3) }
                         }.padding(.horizontal, 16).padding(.vertical, 11).background(p.bubble, in: bubble.shape).contentShape(.contextMenuPreview, bubble.shape)
                             .contextMenu {
-                                Button("Copy", systemImage: "square.on.square") { UIPasteboard.general.string = v.text.str }
+                                Button("Copy", systemImage: "square.on.square") { UIPasteboard.general.string = v["copy"].string ?? v.text.str }
                                 if let n = v.rewind.int { Button("Rewind to before this", systemImage: "arrow.uturn.backward") { Store.shared.act("rewindTo", ["index": n]) } }
                             }
                     }

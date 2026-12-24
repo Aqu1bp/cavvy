@@ -126,7 +126,9 @@ struct Composer: View {
     private func look() {
         asked += 1; let mine = asked, at16 = cursor
         let upto = String(decoding: Array(text.utf16.prefix(at16)), as: UTF16.self), word = upto.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""
-        guard typing, !carded, let c = word.first, "/@$".contains(c), upto.last?.isWhitespace != true else { picks = []; return }
+        // After a space, only a suggested task's title goes on (complete, in the core).
+        let title = upto.range(of: #"(^|\s)@"?[^\s"@./]+ [^"@\n]{0,60}$"#, options: .regularExpression) != nil
+        guard typing, !carded, title || (word.first.map { "/@$".contains($0) } == true && upto.last?.isWhitespace != true) else { picks = []; return }
         Task { let r = await store.run("complete", at.merging(["text": text, "cursor": at16]) { a, _ in a }).list; if mine == asked { picks = Array(r.prefix(40)) } }
     }
     private func take(_ x: J) {
@@ -136,8 +138,8 @@ struct Composer: View {
     private var menu: some View {
         ScrollView { LazyVStack(spacing: 0) { ForEach(Array(picks.enumerated()), id: \.offset) { _, x in
             Button { take(x) } label: { HStack(spacing: 10) {
-                Image(systemName: x.kind.str == "file" ? (x.name.str.hasSuffix("/") ? "folder" : "doc") : x.kind.str == "resource" ? "powerplug" : x.kind.str == "skill" ? "sparkles" : "command").font(.system(size: 13)).foregroundStyle(p.fg3).frame(width: 20)
-                Text(x.name.str).font(.code(14)).foregroundStyle(p.fg).lineLimit(1).truncationMode(.head).layoutPriority(1)
+                Image(systemName: x.kind.str == "file" ? (x.name.str.hasSuffix("/") ? "folder" : "doc") : x.kind.str == "task" ? "lightbulb" : x.kind.str == "resource" ? "powerplug" : x.kind.str == "skill" ? "sparkles" : "command").font(.system(size: 13)).foregroundStyle(p.fg3).frame(width: 20)
+                Text(x.name.str).font(x.kind.str == "task" ? .ui(15) : .code(14)).foregroundStyle(p.fg).lineLimit(1).truncationMode(x.kind.str == "task" ? .tail : .head).layoutPriority(1)
                 if let d = x.detail.string { Text(d).font(.ui(14)).foregroundStyle(p.fg3).lineLimit(1) }
                 Spacer(minLength: 0)
             }.padding(.horizontal, 16).frame(height: 40).contentShape(.rect) }

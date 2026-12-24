@@ -6,7 +6,7 @@ Your sessions on your Mac and your servers, on your iPhone, from anywhere. It's 
 
 In the desktop app, open **Settings → Phone** and scan the code with the iPhone app. A code lets in one phone, and is good for two minutes and only while that page is open.
 
-The servers your Mac is connected to come along: each is told about the phone over the Mac's own SSH connection, and from then on the phone reaches it directly. The Mac can be asleep or off, and the servers' sessions still work. A server you add later is told when the Mac connects to it, and one can be added from the phone as well: **…** → **Add a machine** → **Add a server**.
+The servers your Mac is connected to come along: each is told about the phone over the Mac's own SSH connection, and from then on the phone reaches it directly. The Mac can be asleep or off, and the servers' sessions still work. A server you add later is told when the Mac connects to it, and one can be added from the phone as well: tap the title of the sessions list → **Add a machine** → **Add a server**.
 
 A server is added through a Mac you've paired, which reaches it over SSH with its own keys, checks its key with you, and copies Cavvy to it. Where the server only lets that Mac in with a password, **Use its password** opens a terminal on the Mac with the command that copies the Mac's key over: you type the password there. Once added, the phone reaches the server without the Mac.
 
@@ -32,7 +32,8 @@ A machine listens for phones only while a code is showing or it has a phone, and
 - **The browser** is the one on the machine the session runs on, as in the desktop's pane: what you open there, the agent can see. A page can be shown at the phone's width or a desktop's (one also open in the Mac's window keeps that window's), and **Open on this iPhone** opens it in Safari. A link to `localhost` in a conversation or a terminal opens on the phone too: the port is brought over the connection.
 - **The simulator** needs a Mac with Xcode, as on the desktop.
 - On a slow connection the simulator's video and a page's pictures get coarser while they move, and sharp once they stop.
-- **Pull requests and issues** ([github.md](github.md)) are under **…** on the sessions list, and **GitHub** in a session's panels: read and comment, review the files line by line, see checks and their logs, merge, and start a session on one. They use the `gh` sign-in of the machine the project is on.
+- **Pull requests and issues** ([github.md](github.md)) are in the same menu, and **GitHub** in a session's panels: read and comment, review the files line by line, see checks and their logs, merge, and start a session on one. They use the `gh` sign-in of the machine the project is on.
+- **Suggested** ([suggested-tasks.md](suggested-tasks.md)), in the menu at the top of the sessions list, has the tasks agents have suggested on all your machines, the most important first once they're sorted. Tap one to read it, start it, ask about it or dismiss it; hold one to pick several. A dot on the menu says some came in since you last looked on the phone.
 - **Signing in** ([sign-in.md](sign-in.md)) happens on the phone: the page opens there, and nothing opens in the Mac's browser. In a terminal opened from the phone, a command that goes by `BROWSER` (`gh`, `claude`, `codex`) prints its link instead of opening it; tap it, and a page that ends by calling the command back reaches it.
 - **New sessions** start in a folder on any machine, with the model, mode, branch and start the desktop offers.
 - **Settings** changes the settings of the machine you pick.
