@@ -13,7 +13,7 @@ const { isTrusted } = await import("../src/config/trust");
 afterAll(iso.cleanup);
 
 const prompt = (text: string): Message => ({ role: "user", content: [{ type: "text", text }], meta: { kind: "prompt" } });
-const GONE = "is gone. Put it back to go on.";
+const GONE = "This session's folder is gone. Put ";
 
 async function setup() {
     const engine = new Engine({ listModels: async () => [] });
@@ -36,6 +36,7 @@ test("it opens to be read, says why nothing can run, and refuses a message; the 
         expect(shown).toContain(GONE);
         const rt = s.engine.runtimes.get(s.id)!;
         await expect(s.call("session.send", { text: "hello" })).rejects.toMatchObject({ code: "folder_missing", message: expect.stringContaining(GONE) });
+        await expect(s.call("session.gitChanges", { scope: "uncommitted" })).rejects.toMatchObject({ code: "folder_missing" });
         // Having nothing in it says nothing of what comes back there.
         expect([rt.ws.absent, rt.ws.trusted, isTrusted(s.dir)]).toEqual([true, false, false]);
         s.back();

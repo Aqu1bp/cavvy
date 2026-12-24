@@ -1040,7 +1040,7 @@ export class Runtime {
     folderGone(): RpcError | undefined {
         if (!this.ws.absent && !this.startHooks) return undefined;
         this.engine.workspaceFor(this.ws.cwd);
-        if (this.ws.absent) return new RpcError(`This session's folder, ${tildePath(this.ws.cwd)}, is gone. Put it back to go on.`, "folder_missing");
+        if (this.ws.absent) return new RpcError(`This session's folder is gone. Put ${tildePath(this.ws.cwd)} back to go on.`, "folder_missing");
         this.startHooks?.();
         return undefined;
     }
@@ -1459,7 +1459,8 @@ export class Runtime {
             title: this.session.title,
             createdAt: this.session.meta.createdAt,
             persisted: existsSync(this.session.path),
-            trusted: this.ws.trusted,
+            // Not said of a folder that is gone: that is what matters.
+            trusted: this.ws.trusted || this.ws.absent,
             branch,
             ...(this.workingIn ? { workingIn: this.workingIn } : {}),
             mode: this.mode,
@@ -6167,6 +6168,7 @@ export class Runtime {
      */
     async gitChanges(req: { scope: GitScope; base?: string; baseToken?: string; path?: string; pathToken?: string; turnId?: number; worktree?: string; commit?: string; ignoreWhitespace?: boolean; full?: boolean; lines?: number; summary?: boolean }): Promise<GitChangesInfo> {
         const { worktree, pathToken, baseToken, lines, summary, ...rest } = req;
+        if (worktree === undefined) this.checkFolder();
         let other: { real: string; gitDir: string } | undefined;
         let place: TurnPlace | undefined;
         if (worktree !== undefined) {

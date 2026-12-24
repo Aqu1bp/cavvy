@@ -67,7 +67,7 @@ describe("archive worktree RPCs without sockets", () => {
             expect(existsSync(s.wt)).toBe(false);
             expect(git(s.main, "branch", "--list", s.branch)).toContain(s.branch);
             await s.call("session.archive", { archived: false });
-            expect(JSON.stringify(await s.call("session.open"))).toContain("is gone. Put it back to go on.");
+            expect(JSON.stringify(await s.call("session.open"))).toContain("This session's folder is gone. Put ");
             await expect(s.call("session.send", { text: "hello" })).rejects.toMatchObject({ code: "folder_missing" });
         } finally { await s.engine.stop(); }
     });
