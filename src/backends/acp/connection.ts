@@ -592,7 +592,7 @@ export class AcpConnection implements CliConnection {
                         });
                         if (m.settle) await m.settle(ok);
                         else if (!ok) unsent.push(m);
-                        if (ok) source.steered([m]);
+                        if (ok && !turn.untaken.some((x) => x.message === m && x.unconfirmed)) source.steered([m]);
                     }
                 } while (turn.again && this.steerable(turn));
             } catch (e) {

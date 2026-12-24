@@ -570,6 +570,8 @@ for (const cli of ["opencode", "grok"] as const) {
                     expect((await a.run).reason).toBe("aborted");
                     expect(a.undelivered).toEqual([]);
                     expect(warnings()).toHaveLength(1);
+                    // Grok never said it has it: no call's wait ends for it.
+                    expect(a.steered).toEqual([]);
                 } finally {
                     stop.abort();
                     requestTiming.controlMs = ms;

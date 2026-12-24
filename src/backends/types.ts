@@ -270,8 +270,11 @@ export interface TurnSink {
     /**
      * The CLI has these drained messages now, so its next request carries them: it said so (Claude Code's
      * command_lifecycle, Codex's and Grok's answer), or they're written to one that doesn't say (OpenCode, Antigravity).
+     * `unread`: it says when its model reads them too (steersRead).
      */
-    steered?(messages: SteerMessage[]): void;
+    steered?(messages: SteerMessage[], unread?: boolean): void;
+    /** What it had unread (steered) goes with its model's next request (Claude Code's "started"), or never will ("cancelled"). */
+    steersRead?(messages: SteerMessage[]): void;
     /**
      * Files the backend changed (absolute paths): the language servers' new
      * problems in them, as a note for the model, or undefined when there's

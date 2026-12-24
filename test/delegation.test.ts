@@ -990,6 +990,47 @@ describe("Claude Code as the main agent", () => {
         g.open();
     });
 
+    test("what a CLI says of a message ends waits only in the turn it was sent in, and not for a wake's words", async () => {
+        const drained: import("../src/backends/types").SteerMessage[] = [];
+        const sinks: import("../src/backends/types").TurnSink[] = [];
+        let release = Promise.withResolvers<void>();
+        const client = {
+            agentBackend: true as const,
+            setMode() {},
+            listModels: async () => [],
+            async runTurn(t: import("../src/backends/types").BackendTurn) {
+                sinks.push(t.sink);
+                drained.push(...(await t.sink.drainQueued(() => ({ reason: "done", text: "", actions: [] }))));
+                await release.promise;
+                return { reason: "done" as const, text: "ok", actions: [] };
+            },
+        };
+        const { agent, run, wakes } = await makeAgent({ provider: "claude-code", client: client as any, wakes: true }).then((a) => ({ ...a, wakes: a.agent.state.wakes! }));
+        const tasks = (agent as any).tasks() as InstanceType<typeof Delegations>;
+        wakes.push({ source: "monitor", label: "log", text: "line one" });
+        const first = run("start");
+        await until(() => drained.length === 1);
+        const before = tasks.mark();
+        sinks[0]!.steered!(drained, true);
+        expect(tasks.mark()).toBe(before);
+        // The same words from the user are theirs, whatever a wake said.
+        const same = { id: 999, text: drained[0]!.text, images: [], documents: [] };
+        sinks[0]!.steered!([same], true);
+        expect(tasks.mark()).toBe(-1);
+        sinks[0]!.steersRead!([same]);
+        expect(tasks.mark()).toBe(before + 1);
+        release.resolve();
+        expect(await first).toBe("done");
+        // Its answer comes once another turn runs.
+        release = Promise.withResolvers<void>();
+        const second = run("and now?");
+        await until(() => sinks.length === 2);
+        sinks[0]!.steered!([same]);
+        expect(tasks.mark()).toBe(before + 1);
+        release.resolve();
+        expect(await second).toBe("done");
+    });
+
     test("a message sent while a Cavvy model writes its call ends the call's wait; read, the next one waits", async () => {
         const answers: string[] = [];
         const { agent, run } = await makeAgent({ provider: "gemini", client: childClient, wakes: true });

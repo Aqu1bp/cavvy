@@ -601,6 +601,8 @@ export class Agent {
     private fileWatch?: FileWatchHooks;
     /** A backend turn that takes steering at once (Codex), told when a message to steer with arrives. */
     private queueListeners = new Set<() => void>();
+    /** Something was queued for this run before its backend listened: told as it does. */
+    private queuedEarly = false;
     private running = false;
     /** The session is being let go; awaited checkpoints must not append another prompt or tool result. */
     private cutOff = false;
@@ -687,6 +689,7 @@ export class Agent {
     }
 
     private tellQueued() {
+        this.queuedEarly ||= !this.queueListeners.size;
         for (const l of [...this.queueListeners]) l();
     }
 
@@ -827,6 +830,7 @@ export class Agent {
         if (opts.kind !== "wake") this.session.takenReports.clear();
         const thisRun: { over: boolean } = (this.thisRun = { over: false });
         this.prompted = false;
+        this.queuedEarly = false;
         this.limitStop = undefined;
         this.stopUnanswered = false;
         this.signedOutStop = undefined;
@@ -2667,6 +2671,8 @@ export class Agent {
         const wakeTexts = new Set<string>();
         /** The wakes in each (by its SteerMessage id), and the reminder stored for them: a batch with messages from other sessions the backend never read is taken back. */
         const wokeBy = new Map<number, { wakes: Wake[]; message: Message }>();
+        /** The user's messages the CLI has and its model hasn't read yet (TurnSink.steered). */
+        const unread = new Set<SteerMessage>();
         /** What drainQueued handed over from the user, to the words they typed (what hooks added follows). */
         const typed = new Map<string, string>();
         /** The user's messages as stored, by their SteerMessage.id (two with the same words are two), with what the host handed over for each. */
@@ -2775,17 +2781,26 @@ export class Agent {
             emit: (e) => this.emitFromBackend(e),
             onQueued: (listener) => {
                 this.queueListeners.add(listener);
+                if (this.queuedEarly) listener();
+                this.queuedEarly = false;
                 return () => this.queueListeners.delete(listener);
             },
             // Saved past the sync cursor (see runBackend), so the next turn is sent them, after a restart too.
             diagnose: (paths) => this.diagnoseBackendEdits(paths, signal),
             // The user's end the calls that wait on a task, so the CLI goes on to its next request, which has them. Not before
-            // the CLI has them: Claude Code, given the call's result 15 ms ahead of the message, answered without it. When it
-            // reads them is its own matter, so they end the waits under way, not those still to come.
-            steered: (messages) => {
-                if (this.o.isSubagent || messages.every((m) => wakeTexts.has(m.text))) return;
-                this.delegations?.endWaits();
-                this.delegations?.messagesRead();
+            // the CLI has them: Claude Code, given the call's result 15 ms ahead of the message, answered without it. Until it
+            // reads them, where it says when, a call it had already asked for doesn't wait either; elsewhere only those under way end.
+            steered: (messages, waiting) => {
+                const mine = messages.filter((m) => m.id === undefined || !wokeBy.has(m.id));
+                // Not once its turn is over: a late answer isn't about what waits by then.
+                if (this.o.isSubagent || !mine.length || over()) return;
+                this.tasks().endWaits();
+                if (waiting) for (const m of mine) unread.add(m);
+                if (!unread.size) this.delegations?.messagesRead();
+            },
+            steersRead: (messages) => {
+                for (const m of messages) unread.delete(m);
+                if (!unread.size && !over()) this.delegations?.messagesRead();
             },
             // Messages with attachments never get here: they go only once the backend has them (SteerMessage.settle).
             undelivered: (messages) => {
