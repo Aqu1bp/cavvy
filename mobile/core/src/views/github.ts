@@ -11,7 +11,7 @@ import { basename, duration, plural, stripAnsi } from "../../../../gui/src/lib/f
 import { checkGroups, checksTotal, checkWords, EVENT_WORDS, githubWords, ISSUE_VIEWS, looseThreads, mergeAsk, mergeFacts, METHODS, OPEN, PULL_VIEWS, pullGroups, readIn, refOf, reviewed, reviewParts, reviewWords, threadComment, timeline, timelineRows, type Job } from "../../../../gui/src/lib/github";
 import { modelName } from "../../../../gui/src/lib/model-name";
 import { lineRef, linesLabel, locate, type ReviewComment } from "../../../../gui/src/lib/review-comments";
-import { app, homeAt, homeOn, linkFor, rpc, toast } from "../../../../gui/src/state/app";
+import { app, connOn, homeAt, homeOn, linkFor, rpc, toast } from "../../../../gui/src/state/app";
 import * as gh from "../../../../gui/src/state/github";
 import type { Entry, Failure, Place, Verdict } from "../../../../gui/src/state/github";
 import { setFolderPickerOpen } from "../../../../gui/src/state/ui";
@@ -51,7 +51,8 @@ type Shown = { error?: unknown; at: number; load: () => unknown } | undefined;
 /** The same for a view: undefined until it's been connected to. `shown`: what's on screen from there. */
 function placed(at: () => At | undefined, shown?: () => Shown[]) {
     const [place, setPlace] = createSignal<Place>();
-    const up = createMemo(() => reachable(at()?.on));
+    // What's read comes over a connection of its own: that can drop while the machine still answers.
+    const up = createMemo(() => { const on = at()?.on; return reachable(on) && !/^(reconnecting|unavailable)$/.test(connOn(on)); });
     createEffect(on([at, up], ([a, there], prev) => {
         let live = true;
         let timer: ReturnType<typeof setTimeout> | undefined;
