@@ -1245,7 +1245,15 @@ async function turn(content: any[], uuid?: string) {
     }
     if (scenario === "compact-midway") {
         for (const [i, file] of ["a.ts", "b.ts"].entries()) {
-            if (i) out({ type: "system", subtype: "compact_boundary", session_id: sessionId });
+            if (i) {
+                // FAKE_COMPACT_MS: how long it takes. FAKE_COMPACT_FAILS=1: it can't, and goes on as it was.
+                const fails = process.env.FAKE_COMPACT_FAILS === "1";
+                out({ type: "system", subtype: "status", status: "compacting", session_id: sessionId });
+                await Bun.sleep(Number(process.env.FAKE_COMPACT_MS ?? 0));
+                out({ type: "system", subtype: "status", status: null, compact_result: fails ? "failed" : "success", ...(fails ? { compact_error: "too_few_groups" } : {}), session_id: sessionId });
+                if (!fails) out({ type: "system", subtype: "compact_boundary", session_id: sessionId });
+                await Bun.sleep(Number(process.env.FAKE_AFTER_COMPACT_MS ?? 0));
+            }
             toolUse(`toolu_cm${prompts}_${i}`, "Read", { file_path: join(cwd, file) });
             toolResult(`toolu_cm${prompts}_${i}`, "(read)", false);
         }
@@ -1572,6 +1580,10 @@ for await (const chunk of Bun.stdin.stream()) {
                         },
                     },
                 });
+            } else if (sub === "get_context_usage") {
+                // FAKE_CONTEXT_USAGE: the figures it gives (as 2.1.354); none without it, as an older one refuses.
+                const usage = process.env.FAKE_CONTEXT_USAGE;
+                out({ type: "control_response", response: usage ? { subtype: "success", request_id: m.request_id, response: JSON.parse(usage) } : { subtype: "error", request_id: m.request_id, error: "Unsupported control request subtype: get_context_usage" } });
             } else if (sub === "mcp_set_servers") {
                 if (process.env.FAKE_MCP_REFUSE === "hang") continue;
                 if (process.env.FAKE_MCP_REFUSE === "exit") process.exit(3);

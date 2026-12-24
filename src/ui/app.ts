@@ -70,8 +70,10 @@ import { attachmentsNote } from "../providers/files";
 import { configuredProviders, storageDescription } from "../auth/credentials";
 import { findCli } from "../backends/cli";
 import { AGENT_CLIS, agentCli, baseCli } from "../backends/defs";
+import { isAgentBackend } from "../backends/types";
 import { commandList, commandRefusesImages, openInBrowser, runCommand, type Command } from "../commands/index";
-import { loadCustomCommands, type CustomCommand } from "../commands/custom";
+import { loadCustomCommands, slashCommand, type CustomCommand } from "../commands/custom";
+import { sessionCompactAt } from "../backends/compact-at";
 import { loadSkills, skillMentions, withSkills, type Skill } from "../agent/skills";
 import { cliRunsSkills } from "../backends/native-skills";
 import { skillTool } from "../tools/skill-tool";
@@ -179,6 +181,37 @@ export class App {
         ready: () => !this.busy && !this.exiting && !this.switching && !this.dialogs.length && !this.dialogQueue.length && !this.queued.length && this.editor.isEmpty && !this.pendingSubmit && !this.goal?.pending() && !this.needsAccount(),
         run: () => void this.compactIdle(),
     });
+    /** The model the session's CLI last said it served, and for which model and account. */
+    private served?: { by: string; id?: string };
+    private servedKey = (m: ModelInfo) => `${modelRef(m)}|${this.session.accountId(m.provider)}`;
+    servedModel(): string | undefined {
+        return this.model && this.served?.by === this.servedKey(this.model) ? this.served.id : undefined;
+    }
+    /** Where the session compacts by itself, as last worked out for the footer: that reads settings files, and the footer is drawn all through a turn. */
+    private compactFull?: { key: string; at?: number };
+    /** Where the session compacts by itself, in tokens of context; undefined where that isn't known or never happens. */
+    compactAt(): number | undefined {
+        const m = this.model;
+        if (!m) return undefined;
+        const project = () => {
+            let trusted = false;
+            try {
+                trusted = this.agent?.cliProjectTrusted() ?? false;
+            } catch {
+                // Can't be checked: its turns run without the project's settings too (Agent.backendTurn).
+            }
+            return { cwd: this.agent?.cliCwd ?? this.cwd, trusted };
+        };
+        return sessionCompactAt({ model: m, accountId: this.session.accountId(m.provider), project, served: this.servedModel(), settings: this.settings });
+    }
+    /** What a full context is, as the window's meter has it: where it compacts, else the model's window. */
+    contextFull(): number | undefined {
+        const m = this.model, win = m?.contextWindow;
+        if (!m || !win) return undefined;
+        const key = [this.servedKey(m), this.servedModel(), win, this.agent?.cliCwd, this.agent?.contextTokens, this.settings.autoCompact, this.settings.autoCompactThreshold].join("|");
+        if (this.compactFull?.key !== key) this.compactFull = { key, at: this.compactAt() };
+        return Math.min(this.compactFull.at || win, win);
+    }
     /** The task running is an idle compaction: a message sent meanwhile cancels it and runs. */
     idleCompacting = false;
     private idleDone?: Promise<void>;
@@ -355,6 +388,7 @@ export class App {
      * apply from now on. True if anything changed.
      */
     projectTrusted(): boolean {
+        this.compactFull = undefined;
         if (this.init.trusted) return false;
         this.init.trusted = true;
         this.reloadSettings();
@@ -1630,9 +1664,13 @@ export class App {
                 }
                 break;
             case "usage":
+                if (e.usage.resolvedModel && this.model) this.served = { by: this.servedKey(this.model), id: parseModelRef(e.usage.resolvedModel)?.id };
                 this.turnTokens += e.usage.outputTokens;
                 this.streamChars = 0;
                 this.thinkingNow = false;
+                break;
+            case "compacts_at":
+                this.compactFull = undefined;
                 break;
             case "compact_start":
                 this.verb = e.idle ? "Compacting while idle" : "Compacting conversation";
@@ -2785,7 +2823,9 @@ export class App {
                 notices.push(...res.notices);
                 for (const n of notices) this.notice(n, "warn");
                 if (attached.length) this.notice(`Attached ${attached.join(", ")}`);
-                reason = await agent.run(parts, { signal: ac.signal, display: opts.display ?? text, kind: opts.kind, ...(opts.adopt ? { adopt: opts.adopt } : {}) });
+                // Typed as a command, and not taken by one of Cavvy's (runCommand): the agent CLI runs it.
+                const cliCommand = (opts.kind ?? "prompt") === "prompt" && text.startsWith("/") && isAgentBackend(this.client) && slashCommand(text) !== undefined;
+                reason = await agent.run(parts, { signal: ac.signal, display: opts.display ?? text, kind: opts.kind, ...(cliCommand ? { cliCommand: true } : {}), ...(opts.adopt ? { adopt: opts.adopt } : {}) });
             }
         } catch (e) {
             this.notice(`Unexpected error: ${redact((e as Error).message)}`, "error");
@@ -3458,12 +3498,10 @@ export class App {
         if (monitors) parts.push(theme.success(`◉ ${monitors} monitor${monitors === 1 ? "" : "s"}`));
         if (this.model) parts.push(shortModel(this.model));
         if (this.model?.supportsFastMode && (this.session.fastMode ?? this.settings.fastMode)) parts.push("↯ fast");
-        if (this.agent && this.model?.contextWindow) {
-            const used = this.agent.contextTokens || 0;
-            if (used) {
-                const pct = Math.round((used / this.model.contextWindow) * 100);
-                parts.push(pct >= 70 ? theme.warning(`${pct}% context`) : `${pct}% context`);
-            }
+        const full = this.agent?.contextTokens ? this.contextFull() : undefined;
+        if (full) {
+            const pct = Math.round(Math.min(1, this.agent!.contextTokens / full) * 100);
+            parts.push(pct >= 70 ? theme.warning(`${pct}% context`) : `${pct}% context`);
         }
         if (this.session?.cost) parts.push(formatCost(this.session.cost, this.session.costUnknown));
         const sched = this.schedules.scheduler;
