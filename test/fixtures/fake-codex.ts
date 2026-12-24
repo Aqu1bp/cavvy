@@ -1074,7 +1074,7 @@ async function handle(m: any) {
                     { id: "gpt-hidden", model: "gpt-hidden", displayName: "Hidden", hidden: true, isDefault: false, supportedReasoningEfforts: [], inputModalities: ["text"] },
                     { id: "gpt-other", model: "gpt-other", displayName: "Other", hidden: false, isDefault: false, supportedReasoningEfforts: [{ reasoningEffort: "low" }], inputModalities: ["text"] },
                     // As Codex 0.163 lists it: the tier is "priority", the legacy field still says "fast".
-                    { serviceTiers: [{ id: "priority", name: "Fast", description: "Fast service" }], additionalSpeedTiers: ["fast"], defaultServiceTier: null, id: "gpt-test", model: "gpt-test", displayName: "GPT Test", hidden: false, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }, ...(process.env.FAKE_PERSISTENT === "1" ? [{ reasoningEffort: "persistent" }] : [])], inputModalities: ["text", "image"] },
+                    { serviceTiers: [{ id: "priority", name: "Fast", description: "Fast service" }], additionalSpeedTiers: ["fast"], defaultServiceTier: null, id: "gpt-test", model: "gpt-test", displayName: "GPT Test", hidden: false, isDefault: true, ...(process.env.FAKE_PERSISTENT === "1" ? { defaultReasoningEffort: "low" } : {}), supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }, ...(process.env.FAKE_PERSISTENT === "1" ? [{ reasoningEffort: "persistent" }] : [])], inputModalities: ["text", "image"] },
                 ],
                 nextCursor: null,
             });

@@ -17,6 +17,7 @@ const { Session } = await import("../src/agent/session");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { inheritedEffort } = await import("../src/agent/delegation");
 const { modelEfforts } = await import("../src/agent/peers");
+const { runCommand } = await import("../src/commands/index");
 type AgentEvent = import("../src/agent/agent").AgentEvent;
 
 const bin = tempDir("fake-codex-persistent-");
@@ -28,8 +29,8 @@ const clearFakes = () => {
     for (const k of Object.keys(process.env)) if (k.startsWith("FAKE_")) delete process.env[k];
 };
 
-const ASTRA: ModelInfo = { provider: "codex", id: "gpt-test", effortLevels: ["low", "high", "persistent"] };
-const OTHER: ModelInfo = { provider: "codex", id: "gpt-other", effortLevels: ["low"] };
+const ASTRA: ModelInfo = { provider: "codex", id: "gpt-test", effortLevels: ["low", "high", "persistent"], defaultEffort: "low" };
+const OTHER: ModelInfo = { provider: "codex", id: "gpt-other", effortLevels: ["low", "medium"], defaultEffort: "medium" };
 
 let cwd: string;
 const agents: InstanceType<typeof Agent>[] = [];
@@ -62,6 +63,7 @@ async function makeAgent(o: { model: ModelInfo; client?: any; live?: boolean; ef
     const settings = { effort: o.effort ?? "persistent", agentCli: { liveSessions: o.live !== false } } as any;
     const events: AgentEvent[] = [];
     const queue: string[] = [];
+    let mode: "default" | "plan" = "default";
     const agent = new Agent({
         session: Session.create(cwd, { persist: false }),
         model: o.model,
@@ -69,13 +71,13 @@ async function makeAgent(o: { model: ModelInfo; client?: any; live?: boolean; ef
         settings: () => settings,
         checker: new PermissionChecker(() => settings, cwd),
         tools: [],
-        mode: { get: () => "default", set() {} },
+        mode: { get: () => mode, set() {} },
         toolState: { cwd, projectRoot: cwd, fileState: new Map(), todos: [], shells: new Map() },
-        host: { emit: (e) => events.push(e), drainQueued: () => queue.splice(0), ui: {} as any },
+        host: { emit: (e) => events.push(e), drainQueued: () => queue.splice(0), ui: {} as any, wake() {} },
     });
     agents.push(agent);
     const rests = (type: "tool_start" | "tool_end") => events.filter((e): e is Extract<AgentEvent, { type: "tool_start" | "tool_end" }> => e.type === type && e.call.name === "Sleep");
-    return { agent, events, queue, rests };
+    return { agent, events, queue, rests, settings, plan: () => void (mode = "plan") };
 }
 const asked = () => fakeLog(LOG).flatMap((l: any) => (l.received?.method === "turn/start" ? [l.received.params.effort] : []));
 const say = (text: string) => [{ type: "text" as const, text }];
@@ -96,6 +98,31 @@ for (const live of [true, false]) {
             const a = await makeAgent({ model: OTHER, live });
             expect(await a.agent.run(say("hi"), { signal: new AbortController().signal })).toBe("done");
             expect(asked()).toEqual([undefined]);
+        });
+
+        test("turned off, or on a model without it, the thread doesn't run on at it", async () => {
+            process.env.FAKE_REST_MS = "1";
+            const a = await makeAgent({ model: ASTRA, live });
+            const turn = async () => expect(await a.agent.run(say("go on"), { signal: new AbortController().signal })).toBe("done");
+            await turn();
+            // What a thread resumed in another app-server says of itself.
+            if (!live) process.env.FAKE_THREAD_EFFORT = "persistent";
+            // Codex keeps a thread's last effort when a turn names none: it's told the model's own, once.
+            a.settings.effort = undefined;
+            await turn();
+            if (!live) process.env.FAKE_THREAD_EFFORT = "low";
+            await turn();
+            expect(asked()).toEqual(["persistent", "low", undefined]);
+            // Straight to another model, planning: nothing says persistent there either.
+            a.settings.effort = "persistent";
+            await turn();
+            if (!live) process.env.FAKE_THREAD_EFFORT = "persistent";
+            a.agent.setModel(OTHER, await clientFor("codex"));
+            a.plan();
+            await turn();
+            const last = fakeLog(LOG).filter((l: any) => l.received?.method === "turn/start").at(-1).received.params;
+            expect(last.effort).toBe("medium");
+            expect(last.collaborationMode).toMatchObject({ mode: "plan", settings: { model: "gpt-other", reasoning_effort: "medium" } });
         });
 
         test("a stop ends the turn while it rests", async () => {
@@ -133,4 +160,22 @@ test("a sub-agent or a session started from this one takes it only on a model th
     expect(inheritedEffort({ provider: "x", id: "y" }, "max")).toBe("max");
     expect(modelEfforts({ effortLevels: ["low", "ultra", "persistent"] as never })).toEqual(["low", "persistent"]);
     expect(modelEfforts({})).not.toContain("persistent");
+});
+
+test("Codex's list says which effort a model runs at by itself", async () => {
+    const models = await (await clientFor("codex")).listModels();
+    expect(models.find((m) => m.id === "gpt-test")).toMatchObject({ effortLevels: ["low", "high", "persistent"], defaultEffort: "low" });
+});
+
+describe("the terminal app", () => {
+    const status = async (model: ModelInfo) => {
+        let shown = "";
+        const app: any = { customCommands: [], print: (x: unknown) => (shown += JSON.stringify(x)), renderLive() {}, model, session: Session.create(cwd, { persist: false }), cwd, settings: { effort: "persistent" }, mode: "default", listings: [], busy: false, notice: (x: string) => (shown += x), mcp: { servers: new Map(), promptCommands: () => [] }, init: { trusted: true } };
+        await runCommand(app, "/status");
+        return shown;
+    };
+    test("/status says persistent only where it's in force", async () => {
+        expect(await status(ASTRA)).toMatch(/Effort +persistent/);
+        expect(await status(OTHER)).toMatch(/Effort +model default/);
+    });
 });

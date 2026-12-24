@@ -233,8 +233,7 @@ async function modelItems(app: App): Promise<SelectItem<string>[]> {
     return items;
 }
 
-function effortLine(app: App): string {
-    const m = app.model;
+function effortLine(app: App, m = app.model): string {
     const e = effortFor(m, app.settings.effort);
     const levels = m?.effortLevels?.length ? m.effortLevels : EFFORT_LEVELS;
     return `${theme.muted("Effort:")} ${e ? theme.permission(`◀ ${e} ▶`) : theme.permission("◀ model default ▶")}${m?.effortLevels?.length ? theme.subtle(`  (${m.id} supports ${levels.join(", ")})`) : ""}`;
@@ -297,8 +296,11 @@ async function modelCommand(app: App, args: string) {
         hint: "↑↓ select · type to filter · ←→ effort · ctrl+r refresh · enter confirm · esc cancel",
         onExtraKey: (k, dlg) => {
             if (k.name === "left" || k.name === "right") {
-                app.settings.effort = cycleEffort(app.model, effortFor(app.model, app.settings.effort), k.name === "right" ? 1 : -1);
-                dlg.header[1] = effortLine(app);
+                // Of the model it's on: that's the one Enter picks.
+                const on = dlg.list.current()?.value;
+                const m = app.listings.flatMap((l) => l.models).find((x) => modelRef(x) === on) ?? app.model;
+                app.settings.effort = cycleEffort(m, effortFor(m, app.settings.effort), k.name === "right" ? 1 : -1);
+                dlg.header[1] = effortLine(app, m);
                 return true;
             }
             if (k.ctrl && k.name === "r" && !refreshing) {
@@ -1204,7 +1206,7 @@ async function statusCommand(app: App) {
             : kv("API key", key ? `${maskKey(key.value)} ${theme.muted(`from ${key.source === "env" ? `$${key.envVar}` : key.source}`)}` : def?.requiresKey === false ? theme.muted("not needed") : "—"),
         kv("Context window", m?.contextWindow ? formatTokens(m.contextWindow) : theme.muted("unknown")),
         kv("Fast mode", m?.supportsFastMode ? ((app.session.fastMode ?? app.settings.fastMode) ? "on (higher usage/cost)" : "off") : "not supported"),
-        kv("Effort", app.settings.effort ?? theme.muted("model default")),
+        kv("Effort", effortFor(m, app.settings.effort) ?? theme.muted("model default")),
         kv("Thinking text", app.settings.showThinking ? "shown" : theme.muted("hidden (summaries only)")),
         kv("Permission mode", MODE_INFO[app.mode].color(MODE_INFO[app.mode].label)),
         kv("MCP servers", servers.length ? servers.map((s) => `${s.name} ${s.status === "connected" ? theme.success("✔") : s.status === "failed" ? theme.error("✘") : theme.muted(s.status)}`).join(", ") : theme.muted("none")),

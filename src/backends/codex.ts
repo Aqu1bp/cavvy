@@ -505,6 +505,7 @@ export class CodexBackend implements AgentBackendClient {
             shown.sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)));
             return shown.map((m) =>
                 backendModel(this.def.id, m.model, typeof m.displayName === "string" ? m.displayName : undefined, {
+                    defaultEffort: typeof m.defaultReasoningEffort === "string" ? m.defaultReasoningEffort : undefined,
                     effortLevels: Array.isArray(m.supportedReasoningEfforts) ? m.supportedReasoningEfforts.map((e: any) => e?.reasoningEffort).filter((e: unknown) => typeof e === "string") : undefined,
                     supportsFastMode: codexFastTier(m) !== undefined,
                     fastModeTier: codexFastTier(m),
@@ -757,6 +758,15 @@ export class CodexTurn {
     protected threadModels = new Map<string, string>();
     /** Each thread's reasoning effort as Codex last reported it or was told it. */
     protected threadEfforts = new Map<string, string>();
+
+    /**
+     * The effort to ask for. A turn that names none keeps the thread's last one (0.177 to 0.180), so a thread left at
+     * persistent is told the model's own: persistent turned off, or a model without it, doesn't run on at it.
+     */
+    protected effortOf(t: BackendTurn): string | undefined {
+        if (t.effort && (!t.model.effortLevels || t.model.effortLevels.includes(t.effort))) return t.effort;
+        return this.threadEfforts.get(this.threadId ?? "") === "persistent" ? (t.model.defaultEffort ?? "medium") : undefined;
+    }
     /** Threads in Codex's own plan mode. It stays with the thread, after a resume too, until a turn/start says otherwise. */
     protected planThreads = new Set<string>();
     /** Plans presented, by the turn they came in (the last few). */
@@ -1196,7 +1206,7 @@ export class CodexTurn {
                     // The policy for the mode as it is now: it may have changed since the last turn.
                     const mode = this.cliSession.mode();
                     const policy = codexPolicy(mode, t.additionalDirectories, Boolean(t.readOnly), this.hooked("PreToolUse") && !this.nativeHooks);
-                    const effort = t.effort && (!t.model.effortLevels || t.model.effortLevels.includes(t.effort)) ? t.effort : undefined;
+                    const effort = this.effortOf(t);
                     const planning = this.planning(t, mode, model, effort, activate);
                     const note = planning.own ? undefined : modeNote(mode, Boolean(t.readOnly));
                     const asked = skills ? codexInput(text, request, skills, t.skills, after) : { text: pastedPrompt(text, request, t.skills ?? [], after), items: [] };

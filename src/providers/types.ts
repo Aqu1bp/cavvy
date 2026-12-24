@@ -235,6 +235,8 @@ export interface ModelInfo {
     longContextThreshold?: number;
     /** Effort levels offered by Cavvy, including mapped manual thinking budgets. */
     effortLevels?: Effort[];
+    /** The one it runs at when none is asked for, where its listing says (Codex). */
+    defaultEffort?: Effort;
     /** Anthropic native output_config.effort support, separate from budget controls. */
     nativeEffortLevels?: EffortDepth[];
     /** Anthropic: adaptive thinking supported. */

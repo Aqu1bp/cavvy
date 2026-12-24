@@ -33,7 +33,7 @@ import { MessageText } from "./ErrorCards";
 import { commandIn } from "../lib/error-text";
 import { ModeIcon, MODES } from "./ModePicker";
 import { EffortSlider, modelName, refLabel } from "./ModelPicker";
-import { effortLevels, effortOf } from "../lib/effort";
+import { effortLevels, effortOf, effortOn } from "../lib/effort";
 import { SidebarFrame } from "./Sidebar";
 import { NeedsYou } from "./Header";
 import { needsYou } from "../lib/rail";
@@ -277,11 +277,15 @@ function General() {
         { value: "", label: s().editor ? "None" : "Choose an editor", disabled: !s().editor },
         ...editorChoices().map((e) => ({ value: e.id, label: e.name, note: !e.installed ? "(not found)" : e.lines || e.id === "finder" ? undefined : "(without line numbers)" })),
     ];
-    // Every step, and persistent where it's what's set or the default model offers it.
+    // Every step, and persistent where the default model offers it.
+    const defaultModel = createMemo(() => {
+        const all = app.models.flatMap((g) => g.models);
+        return all.find((m) => m.ref === s().model) ?? all.find((m) => m.ref === s().autoModel);
+    });
+    const effort = () => (defaultModel() ? effortOn(defaultModel(), s().effort) : s().effort);
     const effortStops = createMemo(() => {
-        const listed = app.models.flatMap((g) => g.models).find((m) => m.ref === s().model)?.effortLevels;
         const levels = effortLevels(undefined);
-        if (s().effort === "persistent" || listed?.includes("persistent")) levels.push(effortOf("persistent")!);
+        if (effortOn(defaultModel(), "persistent") || effort() === "persistent") levels.push(effortOf("persistent")!);
         return [{ id: "", name: "Provider's default" }, ...levels.map((e) => ({ id: e.id as string, name: e.label }))];
     });
     return (
@@ -307,7 +311,7 @@ function General() {
                 </Row>
                 {/* Every level: it's where new sessions start, whatever their model. */}
                 <Row title="Reasoning effort">
-                    <StopSlider label="Reasoning effort" value={s().effort ?? ""} stops={effortStops()} onChange={(v) => void update({ effort: v as EffortLevel })} />
+                    <StopSlider label="Reasoning effort" value={effort() ?? ""} stops={effortStops()} onChange={(v) => void update({ effort: v as EffortLevel })} />
                 </Row>
             </Section>
             <Section title="Conversation">
