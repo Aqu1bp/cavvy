@@ -44,6 +44,9 @@
 // FAKE_CRASH_FILE     exits (code 3) as soon as this file exists (and removes it): a crash on demand
 // FAKE_IDLE_LIMIT_MS  after a turn ends, sends FAKE_LIMIT_UPDATE's account/rateLimits/updated this much later (idle)
 // FAKE_SCENARIO       cmd (default) | rename | perms | slow | mcp | subagent | elicit | web | steps (command, message, command, answer)
+//                     | async-question (keeps working) | async-finished (ends before the answer): FAKE_ASYNC_TITLES, a JSON
+//                       list, a message each; FAKE_ASYNC_BLOCKING=1, a requestUserInput right after, which it waits for;
+//                       FAKE_ASYNC_AFTER_MS, how long it works before it asks
 //                     | ask (a question for the user, item/tool/requestUserInput; the answer is logged as userInput)
 //                     | edit (a patch, then work until steered; FAKE_EDIT_FILE, FAKE_EDIT_TEXT, FAKE_EDIT_WAIT)
 //                     subagent: Codex's own sub-agent (spawnAgent, then wait): its thread runs a command (which
@@ -71,6 +74,7 @@
 // FAKE_UNIQUE_THREADS=1  each new thread has an id of its own (thr-new-…), as Codex's do; otherwise all are thr-new
 // FAKE_SLOW_RESUME, FAKE_SLOW_TURN_START  milliseconds before answering thread/resume, turn/start
 // FAKE_TURN_MS        how long every turn works before it answers
+// FAKE_SLOW_MS        in "slow" and "async-question", how long it works when nothing ends it (default 5000)
 // FAKE_STEER_MS       turn/steer is answered that many ms late (refused with FAKE_STEER_FAIL)
 // FAKE_STEER_DELAY_MS  milliseconds before answering turn/steer (refused then, with FAKE_STEER_FAIL)
 // FAKE_STEP_MS        in the "cmd" scenario, how long the step after the command takes (an interrupt meanwhile ends the turn)
@@ -574,9 +578,21 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
         else notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `stream-${turnId}`, text: "more more" } });
         return finish(t.interrupted ? "interrupted" : "completed");
     }
-    if (scenario === "slow" && turnSeq === 1) {
+    if (scenario === "async-question" || scenario === "async-finished") {
+        if (process.env.FAKE_ASYNC_AFTER_MS) await Bun.sleep(Number(process.env.FAKE_ASYNC_AFTER_MS));
+        for (const [i, title] of (JSON.parse(process.env.FAKE_ASYNC_TITLES ?? '["Which color?"]') as string[]).entries()) {
+            const item = { type: "agentMessage", id: `ask-${turnId}-${i}`, delivery: "async", phase: "final_answer", questions: [{ title, options: ["Red", "Blue"] }] };
+            const text = `${title}\n- Red\n- Blue`;
+            notify("item/started", { threadId, turnId, item: { ...item, text: "" } });
+            notify("item/agentMessage/delta", { threadId, turnId, itemId: item.id, delta: text });
+            notify("item/completed", { threadId, turnId, item: { ...item, text } });
+        }
+        if (process.env.FAKE_ASYNC_BLOCKING === "1") log({ userInput: await serverRequest("item/tool/requestUserInput", { threadId, turnId, itemId: `block-${turnId}`, questions: [{ id: "size", header: "Size", question: "Which size?", options: [{ label: "Big" }, { label: "Small" }] }] }) });
+        if (scenario === "async-finished") return finish("completed");
+    }
+    if ((scenario === "slow" && turnSeq === 1) || scenario === "async-question") {
         // The first turn works until interrupted (or a while).
-        await Promise.race([new Promise<void>((r) => (t.wake = r)), Bun.sleep(5000)]);
+        await Promise.race([new Promise<void>((r) => (t.wake = r)), Bun.sleep(Number(process.env.FAKE_SLOW_MS ?? 5000))]);
         // Its next step takes what was steered (FAKE_STEER_PENDING).
         if (!t.interrupted) takePending(t);
         // FAKE_STEER_WAKES=1: a steer ends the wait, and the answer says what it heard.

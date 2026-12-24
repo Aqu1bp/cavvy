@@ -15,7 +15,7 @@ import type { HookConfig } from "../config/settings";
 import type { HookEvent, HookOutcome, HookResult } from "../agent/hooks";
 import type { Skill } from "../agent/skills";
 import type { ClaudeAgentDefinition } from "./claude-agents";
-import type { NoticeData, PlanLimits } from "../server/protocol";
+import type { AnsweredQuestion, NoticeData, PlanLimits } from "../server/protocol";
 import type { BackgroundTaskInfo } from "./live/info";
 
 /** A permission prompt raised by the backend's own permission system. */
@@ -207,8 +207,8 @@ export interface SessionHost {
     /** Fast mode now: a sub-agent's follows its session, which can change during its turn. BackendTurn.fastMode otherwise. */
     fastMode?(): boolean;
     permission(req: BackendPermission): Promise<PermissionAnswer>;
-    /** One answer list per question; undefined when the user dismissed them. */
-    askQuestions(questions: BackendQuestion[]): Promise<string[][] | undefined>;
+    /** One answer list per question; undefined when the user dismissed them. `shown`: gets the answers as the chat shows them. */
+    askQuestions(questions: BackendQuestion[], shown?: (answers: AnsweredQuestion[]) => void): Promise<string[][] | undefined>;
     approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; handoff?: boolean }>;
     /** The backend changed modes itself (a plan was approved). */
     setMode(m: PermissionMode): void;
@@ -234,6 +234,8 @@ export interface SessionHost {
 
 /** Where one turn's events go, and what the turn takes in while it runs (messages to steer with). */
 export interface TurnSink {
+    /** Ask alongside the turn. When the work ends, the question alone is waiting. */
+    askWhileWorking?(question: BackendQuestion, whileWorking: AbortSignal): Promise<string[] | undefined>;
     emit(e: AgentEvent): void;
     /** Messages the user typed while the backend was working. If any are drained,
      * consume and record preceding output before recording the queued prompt. `live`: whether the
@@ -403,6 +405,8 @@ export interface BackendResult {
     reason: TurnEndReason;
     /** The assistant's text over the whole turn. */
     text: string;
+    /** Its own words alone, when `text` has more for the history (what the user answered it): what hooks are given. */
+    said?: string;
     /** Its answer: what it said last, without the narration on the way (what a sub-agent reports). Text when not given. */
     answer?: string;
     /** What the backend did, e.g. Bash(npm test). */

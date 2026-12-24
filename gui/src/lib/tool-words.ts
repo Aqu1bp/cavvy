@@ -323,6 +323,12 @@ function toolsAsked(query: string): string {
     return m[1]!.split(",").map((n) => named(n.trim())).filter(Boolean).join(", ");
 }
 
+/** What a call asked the user: its question, or each of them (Claude Code asks several in one call). */
+export function askedOf(input: Record<string, unknown>): string | undefined {
+    if (typeof input.question === "string") return input.question;
+    return Array.isArray(input.questions) ? input.questions.map((q) => String(q?.question ?? "")).join("; ") : undefined;
+}
+
 export function toolLabel(t: ToolBlock): { verb: string; arg?: string } {
     // A sub-agent: its task, and the model when it's another one.
     if (t.agent) {
@@ -340,7 +346,7 @@ export function toolLabel(t: ToolBlock): { verb: string; arg?: string } {
     if (t.job && (t.name === "BashOutput" || t.name === "KillShell")) a = t.job.label;
     if (t.name === "Monitor") a = String(input.description ?? arg ?? "");
     if (t.name === "Task" || t.name === "Agent") a = String(input.description ?? arg ?? "");
-    if (t.name === "AskUserQuestion") a = String(input.question ?? arg ?? "");
+    if (t.name === "AskUserQuestion") a = askedOf(input) ?? arg;
     if (t.name === "Skill") a = String(input.skill ?? input.name ?? arg ?? "");
     if (t.name === "TodoWrite" || t.name === "ExitPlanMode" || t.name === "GitPush") a = undefined;
     if (t.name === "GitCommit") a = String(input.message ?? arg ?? "").split("\n")[0];

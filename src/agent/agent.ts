@@ -43,6 +43,7 @@ import { formatWakes, wakeDisplay, type Wake } from "./wakes";
 import { ComputerSession } from "../computer/session";
 import { isComputerTool, isReadOnly, isShellTool } from "../tools/types";
 import { coerceInput, validateInput, EXPLORE_TOOLS, toSchema } from "../tools/index";
+import { answeredQuestion } from "../tools/meta-tools";
 import { isReadOnlyCommand, notReadOnly } from "../permissions/bash-safety";
 import { mcpToolMatches, workingBashRules } from "../permissions/rules";
 import { toolNameFor } from "../mcp/manager";
@@ -123,7 +124,7 @@ import {
 import { isTrusted, trustedByUser } from "../config/trust";
 import { deniedWithin } from "../permissions/rules";
 import { canonical, expandPath, isInside } from "../util/files";
-import type { NoticeData, OthersIn, PlanLimits, StoppedTask } from "../server/protocol";
+import type { AnsweredQuestion, NoticeData, OthersIn, PlanLimits, StoppedTask } from "../server/protocol";
 import type { NativeGoal } from "./goal";
 import { cavvyCompactAt, outputReserve } from "../backends/compact-at";
 import { endLeftRunning, leftNotice } from "../util/session-processes";
@@ -813,6 +814,7 @@ export class Agent {
         this.hookStop = undefined;
         this.lastEnd = undefined;
         this.turnError = undefined;
+        this.backendSaid = undefined;
         this.autoCompactBlocked = false;
         // A turn is work: the session goes up the sidebar (Session.worked), wherever it runs (the app, the terminal, cavvy run).
         if (!this.o.isSubagent) this.session.worked(Date.now(), true);
@@ -1172,7 +1174,9 @@ export class Agent {
 
     /** What the model said last, for Stop and StopFailure hooks. */
     private lastAssistantText(): string {
-        return assistantText(this.session.messages);
+        const last = assistantText(this.session.messages);
+        // Nothing since the user's last message: what a backend said before it isn't an answer to it.
+        return last && (this.backendSaid ?? last);
     }
 
     /**
@@ -2530,10 +2534,11 @@ export class Agent {
                 if (!a.allow && a.stop && !req.agentLabel && !req.signal?.aborted && !own.aborted) declined = true;
                 return a;
             },
-            askQuestions: async (qs) => {
+            askQuestions: async (qs, shown) => {
                 const ask = this.o.host.ui.askQuestion;
                 if (!ask) return undefined;
                 const out: string[][] = [];
+                const answered: AnsweredQuestion[] = [];
                 const ui = this.o.host.ui;
                 for (const q of qs) {
                     // The CLI's answer is text: what's attached goes in it, framed in or where it's saved.
@@ -2541,12 +2546,15 @@ export class Agent {
                         const r = await ui.askQuestionAttaching(q.question, q.options, Boolean(q.multiSelect), "paths");
                         if (!r || (!r.answers.length && !r.attached.length)) return undefined;
                         out.push([...r.answers.map(redact), ...attachedAsText(r.attached)]);
+                        answered.push(answeredQuestion(q.question, r.answers, r.attached));
                         continue;
                     }
                     const a = await ask(q.question, q.options, Boolean(q.multiSelect));
                     if (!a) return undefined;
                     out.push(a.map(redact));
+                    answered.push(answeredQuestion(q.question, a));
                 }
+                shown?.(answered);
                 return out;
             },
             approvePlan: async (plan) => {
@@ -2569,7 +2577,9 @@ export class Agent {
                 if (!this.disposed) this.o.host.wake?.(w);
             },
         };
+        const ask = this.o.host.ui.askWhileWorking;
         const sink: TurnSink = {
+            askWhileWorking: ask && ((q, work) => ask(q.question, q.options, work)),
             emit: (e) => this.emitFromBackend(e),
             onQueued: (listener) => {
                 this.queueListeners.add(listener);
@@ -2853,7 +2863,7 @@ export class Agent {
             const stopEvent = this.o.isSubagent ? "SubagentStop" : "Stop";
             if (settings.hooks?.[stopEvent]?.length && stopRounds < 3) {
                 const sub = this.o.subagent;
-                const h = await this.hooks(stopEvent, { ...(sub ? { description: sub.description } : {}), stop_hook_active: stopRounds > 0, last_assistant_message: result.text, last_message: result.text }, signal);
+                const h = await this.hooks(stopEvent, { ...(sub ? { description: sub.description } : {}), stop_hook_active: stopRounds > 0, last_assistant_message: result.said ?? result.text, last_message: result.said ?? result.text }, signal);
                 if (this.hookStop) {
                     this.endNotice("warn", `Stopped by a hook: ${this.hookStop}`);
                     this.hookStop = undefined;
@@ -2888,12 +2898,16 @@ export class Agent {
         if (r.text.trim()) content.push({ type: "text", text: r.text });
         if (r.actions.length) content.push({ type: "text", text: backendActionsNote(name, r.actions) });
         if (!content.length) return;
+        this.backendSaid = r.said;
         this.session.push({ role: "assistant", content, provider, model: this.model.id, stopReason: r.reason === "done" ? "end_turn" : "other" });
         // As a sub-agent it reports its answer (not what it said on the way), then, shorter, what it did.
         const answer = (r.answer ?? r.text).trim();
         // Redacted as the stored turn is: it goes to another model.
         this.backendReport = redact([answer, r.actions.length ? backendActionsNote(name, r.actions, REPORT_ACTIONS_CHARS) : ""].filter(Boolean).join("\n\n"));
     }
+
+    /** The last backend turn's own words, when its message in the history has more (BackendResult.said). */
+    private backendSaid?: string;
 
     /** The last backend turn as its report, when this agent is a sub-agent on a backend. */
     private backendReport?: string;

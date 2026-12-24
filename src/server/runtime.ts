@@ -224,7 +224,7 @@ const FOLDED_KEEPS = 200;
 
 /**
  * A finished turn's work as a window that folds it is sent it (session.open's `fold`): what's shown with it folded and
- * no more. Its plans (a card outside the work), each call's name, status, summary and short values, an output that short
+ * no more. Its plans and answered questions (cards outside the work), each call's name, status, summary and short values, an output that short
  * (a command still running in the background says so in it: TurnView stoppedText), a diff's counts and its first change
  * (the changes card says where each file changed). What its rows show opened comes with the turn whole (session.turn),
  * as its work is shown. Changes the blocks given: a copy's. Whether it left anything out.
@@ -233,7 +233,7 @@ export function foldWork(blocks: Block[]): boolean {
     let left = false;
     for (let i = 0; i < blocks.length; i++) {
         const b = blocks[i]!;
-        if (b.t !== "tool" || cardOf(b) === "plan") continue;
+        if (b.t !== "tool" || cardOf(b) === "plan" || cardOf(b) === "answer") continue;
         const t = { ...b };
         if (t.output !== undefined && t.output.length > FOLDED_KEEPS) delete t.output;
         if (t.progress !== undefined) delete t.progress;
@@ -2844,6 +2844,7 @@ export class Runtime {
                 ui: {
                     onScreen: () => this.engine.sessionShown(this.id),
                     askQuestion: (q, options, multi) => this.askQuestion(q, options, multi),
+                    askWhileWorking: (q, options, work) => this.askQuestion(q, options, false, work),
                     askQuestionAttaching: (q, options, multi, as) => this.askQuestionAttaching(q, options, multi, as),
                     approvePlan: (plan) => this.approvePlan(plan),
                     requestSecret: (name, purpose, signal) => this.requestSecret(name, purpose, signal),
@@ -3374,11 +3375,12 @@ export class Runtime {
         // A new file (Write says "Wrote", an Edit with an empty old_string "Created"): no "before" side.
         if (d?.diff) patch.diff = fileDiff(d.diff.path, d.diff.before === "" && /^(Created|Wrote)\b/.test(d.summary ?? "") ? null : d.diff.before, d.diff.after);
         if (d?.diagnostics) patch.diagnostics = redactedReport(d.diagnostics);
+        if (d?.answers) patch.answers = d.answers;
         this.patchBlock(call.id, patch, this.toolTurn.get(call.id));
         this.noteShell(call, d?.summary);
         const b = this.blockIn(this.toolTurn.get(call.id), call.id) as ToolBlock | undefined;
         this.noteMade(call, result, durationMs, b);
-        this.ui.write({ t: "tool", id: call.id, summary: patch.summary, diff: patch.diff, diagnostics: patch.diagnostics, durationMs, approval: b?.approval, sandboxed: b?.sandboxed, images: patch.images, imageKeys: patch.imageKeys, job: b?.job, at: Date.now() });
+        this.ui.write({ t: "tool", id: call.id, summary: patch.summary, diff: patch.diff, diagnostics: patch.diagnostics, answers: patch.answers, durationMs, approval: b?.approval, sandboxed: b?.sandboxed, images: patch.images, imageKeys: patch.imageKeys, job: b?.job, at: Date.now() });
         if (call.name === "TodoWrite") this.setState({ todos: this.toolState.todos.map((t) => ({ ...t })) });
         // A Task's result is its sub-agent's report (a delegated task's comes when it settles), and so is a Skill's
         // that ran as its own agent (Claude Code may say it ended first, with no report) unless it failed or was declined:
@@ -4049,7 +4051,7 @@ export class Runtime {
                 ...(attach ? { attach } : {}),
             });
             this.setState({ interactions: [...this.pendingList()] });
-            this.setStatus("waiting");
+            if (!(interaction.kind === "question" && interaction.nonblocking)) this.setStatus("waiting");
             if (interaction.kind === "secret") return this.engine.notify(this, "question", `Asks you for ${interaction.name}`);
             if (interaction.kind === "signin") return this.engine.notify(this, "question", signInAsks(interaction));
             if (interaction.kind === "confirm") return this.engine.notify(this, "question", `${interaction.title}?`);
@@ -4065,7 +4067,9 @@ export class Runtime {
     }
 
     private pendingList(): Interaction[] {
-        return [...this.pending.values()].map((p) => p.interaction);
+        // A request that blocks the agent (especially an approval) comes first.
+        const later = (i: Interaction) => (i.kind === "question" && i.nonblocking ? 1 : 0);
+        return [...this.pending.values()].map((p) => p.interaction).sort((a, b) => later(a) - later(b));
     }
 
     respond(interactionId: string, r: InteractionResponse) {
@@ -4107,8 +4111,10 @@ export class Runtime {
         const p = this.pending.get(id);
         if (!p) return;
         this.pending.delete(id);
-        this.setState({ interactions: this.pendingList() });
-        if (!this.pending.size) this.setStatus(this.busy ? "running" : "idle");
+        const interactions = this.pendingList();
+        this.setState({ interactions });
+        const first = interactions[0];
+        if (!first || (first.kind === "question" && first.nonblocking)) this.setStatus(this.busy ? "running" : "idle");
         else this.engine.sessionChanged(this);
         p.resolve(r, attached);
         // A question answered between turns (a plan handed off, say) may leave it idle.
@@ -4307,21 +4313,31 @@ export class Runtime {
         };
     }
 
-    private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean): Promise<string[] | undefined> {
-        const r = await this.askQuestionAttaching(question, options, multi);
+    private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean, work?: AbortSignal): Promise<string[] | undefined> {
+        const r = await this.askQuestionAttaching(question, options, multi, undefined, work);
         return r?.answers.length ? r.answers : undefined;
     }
 
     /** `as`: what's attached to the answer comes with it, so; without it, nothing can be. */
-    private async askQuestionAttaching(question: string, options: { label: string; description?: string }[], multi: boolean, as?: AnswerAttach): Promise<{ answers: string[]; attached: AttachedPart[] } | undefined> {
-        const toolId = this.runningTool("AskUserQuestion");
+    private async askQuestionAttaching(question: string, options: { label: string; description?: string }[], multi: boolean, as?: AnswerAttach, work?: AbortSignal): Promise<{ answers: string[]; attached: AttachedPart[] } | undefined> {
+        const id = this.newId();
+        const waiting = () => {
+            const p = this.pending.get(id);
+            if (p?.interaction.kind !== "question") return;
+            p.interaction = { ...p.interaction, nonblocking: false };
+            this.setState({ interactions: this.pendingList() });
+            this.setStatus("waiting");
+        };
+        work?.addEventListener("abort", waiting, { once: true });
+        const toolId = work ? undefined : this.runningTool("AskUserQuestion");
         if (toolId) this.patchBlock(toolId, { status: "awaiting" });
         let attached: AttachedPart[] = [];
         const r = await this.interact(
-            { kind: "question", id: this.newId(), toolId, question: redact(question), options: options.map((o) => ({ label: redact(o.label), description: o.description && redact(o.description) })), multi, ...(as ? { attach: true } : {}) },
+            { kind: "question", id, ...(work && !work.aborted ? { nonblocking: true } : {}), toolId, question: redact(question), options: options.map((o) => ({ label: redact(o.label), description: o.description && redact(o.description) })), multi, ...(as ? { attach: true } : {}) },
             as,
             (parts) => (attached = parts),
         );
+        work?.removeEventListener("abort", waiting);
         if (toolId) this.patchBlock(toolId, { status: "running" });
         const answers = r?.kind === "question" && Array.isArray(r.answers) ? r.answers.filter((a): a is string => typeof a === "string") : [];
         return answers.length || attached.length ? { answers, attached } : undefined;
