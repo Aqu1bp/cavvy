@@ -1,7 +1,7 @@
 // A search on the user's own computer, for its windows, looks on the servers it's connected to as well: each is asked
 // the same search at the same time as this machine's own, and what it found is said to be its (machine).
 
-import { validNote } from "../agent/suggestion-notes";
+import { validNote } from "../agent/suggestion-note";
 import type { ServersTrash, SessionSearchHit, SessionSearchResult, SuggestionList, SuggestionSort, SuggestionRow, TrashedSessionSummary } from "./protocol";
 
 /**
