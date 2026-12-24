@@ -87,6 +87,7 @@ import { MONITOR_INSTRUCTIONS, monitorServerTools, nativeMonitorCall, stoppedMon
 import { BROWSER_INSTRUCTIONS, BrowserNavigateTool, browserServerTools, nativeBrowserCall, servedBrowserName } from "../tools/browser-tools";
 import { lentAs, lentMode } from "../tools/lent";
 import { narrowerMode } from "./peers";
+import { STEERING } from "./history-digest";
 import { COMPUTER_INSTRUCTIONS, ComputerActTool, computerServerTools, nativeComputerCall, servedComputerName } from "../tools/computer-tools";
 import { SIMULATOR_INSTRUCTIONS, SimulatorControlTool, nativeSimulatorCall, servedSimulatorName, simulatorServerTools } from "../tools/simulator-tools";
 import { githubServerTools, nativeGithubCall, servedGithubName } from "../tools/github-tools";
@@ -394,8 +395,6 @@ const MAX_RETRY_AFTER_MS = 5 * 60_000;
 const MAX_STALL_RETRIES = 2;
 /** After the results of tools a turn was stopped in. */
 const TOOL_INTERRUPT = "[Request interrupted by user for tool use]";
-/** Starts the text of a message the user sent while tools were running. */
-const STEERING = "The user sent this message while you were working:\n";
 
 /** Messages steered with, as one text: one with only images or files adds none. */
 function joinSteered(texts: readonly string[], sep: string): string {
@@ -4540,6 +4539,7 @@ const REPORT_ACTIONS_CHARS = 2_000;
  * The note after a backend's turn in the history, "[Codex used: Bash(…),
  * Edit(…)]": every action, each on one line and clipped, up to a length.
  * It's how other models, /export and a reopened session know what it did.
+ * Another session's agent reads it as counts (peers.ts notedTools).
  */
 export function backendActionsNote(name: string, actions: string[], maxChars = ACTIONS_CHARS): string {
     const shown: string[] = [];

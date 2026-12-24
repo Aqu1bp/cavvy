@@ -7,7 +7,7 @@ import { mode, switchKit, until } from "./helpers/switch-app";
 
 const iso = isolate();
 const kit = await switchKit(iso);
-const { sendToSession } = await import("../src/tools/session-tools");
+const { readSession, sendToSession } = await import("../src/tools/session-tools");
 
 const peerBlocks = (turns: any[]) => turns.flatMap((t, i) => t.blocks.filter((b: any) => b.t === "peer").map((b: any) => ({ turn: i, text: b.text as string })));
 
@@ -39,6 +39,177 @@ for (const live of [true, false]) {
         );
     }, 40_000);
 }
+
+for (const live of [true, false])
+    test(`Claude Code (${mode(live)}): what it has said and done so far is read while it works, once, and as counts after`, async () => {
+        await kit.withApp(
+            "claude-code",
+            live,
+            async (h) => {
+                const a = await h.engine.createSession(h.cwd, { mode: "bypassPermissions" });
+                await a.ready;
+                const b = h.rt;
+                const read = async () => (await readSession(a.toolState.peers, { id: b.id })).text;
+                // "write-hang": it says something, writes a file, then runs a command until it's stopped.
+                await b.send("work on it");
+                await until(() => h.turns().at(-1)!.blocks.filter((x: any) => x.t === "tool").length === 2);
+                // Not in the history yet: it was read as a prompt with nothing after it.
+                expect(b.session.messages.filter((m) => m.role === "assistant")).toHaveLength(0);
+                const said = "## User\nwork on it\n\n## Assistant\nWorking on it.\n\n[used Write, Bash]";
+                expect(await read()).toEndWith(`${said}\n\n[This turn isn't over: it's still working.]`);
+                b.interrupt();
+                await until(() => b.idle && !b.busy);
+                expect(await read()).toContain(said);
+                expect(await read()).not.toContain("isn't over");
+                expect(await read()).not.toContain("sleep 1000");
+            },
+            { env: { FAKE_SCENARIO: "write-hang" } },
+        );
+    }, 40_000);
+
+// The fake says "Working on it." before its plan: a CLI whose plan is what it just wrote says it once.
+for (const [what, plan, shown] of [
+    ["is read whole while it waits", `1. ${"Check each table. ".repeat(400)}\n2. Ship it`, `Working on it.\n\n1. ${"Check each table. ".repeat(400).trimEnd()} \n2. Ship it\n\n[used ExitPlanMode]`],
+    ["that is also its reply is read once", "Working on it.", "## User\nplan it\n\n## Assistant\nWorking on it.\n\n[used ExitPlanMode]"],
+] as const)
+    test(`Claude Code: a plan waiting for the user's yes ${what}`, async () => {
+        await kit.withApp(
+            "claude-code",
+            true,
+            async (h) => {
+                const a = await h.engine.createSession(h.cwd, { mode: "bypassPermissions" });
+                await a.ready;
+                h.rt.setMode("plan");
+                await h.rt.send("plan it");
+                await until(() => h.rt.status === "waiting");
+                expect((await readSession(a.toolState.peers, { id: h.rt.id })).text).toEndWith(`${shown}\n\n[This turn isn't over: it's waiting for the user to approve its plan.]`);
+                h.rt.interrupt();
+                await until(() => h.rt.idle && !h.rt.busy);
+            },
+            { env: { FAKE_SCENARIO: "plan", FAKE_PLAN: plan } },
+        );
+    }, 40_000);
+
+for (const [scenario, asks] of [
+    ["bash", "to allow Bash(npm test)"],
+    ["ask", "to answer “Which color?”"],
+] as const)
+    test(`Claude Code: a session waiting for the user says what for: ${asks}`, async () => {
+        await kit.withApp(
+            "claude-code",
+            true,
+            async (h) => {
+                const a = await h.engine.createSession(h.cwd, { mode: "bypassPermissions" });
+                await a.ready;
+                h.rt.setMode("default");
+                await h.rt.send("go on");
+                await until(() => h.rt.status === "waiting");
+                expect((await readSession(a.toolState.peers, { id: h.rt.id })).text).toEndWith(`\n\n[This turn isn't over: it's waiting for the user ${asks}.]`);
+                h.rt.interrupt();
+                await until(() => h.rt.idle && !h.rt.busy);
+            },
+            { env: { FAKE_SCENARIO: scenario } },
+        );
+    }, 40_000);
+
+test("Codex: an MCP server's sign-in link, asked of the user alone, isn't read by another session", async () => {
+    await kit.withApp(
+        "codex",
+        true,
+        async (h) => {
+            const a = await h.engine.createSession(h.cwd, { mode: "bypassPermissions" });
+            await a.ready;
+            await h.rt.send("go on");
+            await until(() => h.rt.status === "waiting");
+            expect(JSON.stringify(h.rt.asks)).toContain("probe.example/login");
+            const { text } = await readSession(a.toolState.peers, { id: h.rt.id });
+            expect(text).toEndWith("[This turn isn't over: it's waiting for the user to answer a question.]");
+            expect(text).not.toContain("probe.example");
+            h.rt.interrupt();
+            await until(() => h.rt.idle && !h.rt.busy);
+        },
+        { env: { FAKE_CODEX_SCENARIO: "elicit", FAKE_ELICIT: "url" } },
+    );
+}, 40_000);
+
+test("a call waiting for a yes is read without its title, which can hold a secret cut short", async () => {
+    // Its prompt's first 60 characters, the title, end inside the token.
+    const prompt = `Check that the deploy works with ghp${"_"}${"a1B2c3D4e5F6".repeat(3)}`;
+    await kit.withApp(
+        "claude-code",
+        true,
+        async (h) => {
+            const a = await h.engine.createSession(h.cwd, { mode: "bypassPermissions" });
+            await a.ready;
+            h.rt.setMode("default");
+            process.env.FAKE_MCP_CALLS = JSON.stringify([{ server: "cavvy", tool: "start_session", args: { prompt } }]);
+            await h.rt.send("call the tool");
+            await until(() => h.rt.status === "waiting");
+            const { text } = await readSession(a.toolState.peers, { id: h.rt.id });
+            expect(text).toMatch(/waiting for the user to allow \w*[Ss]tart_?[Ss]ession\.\]$/);
+            expect(text).not.toContain("ghp_");
+            h.rt.interrupt();
+            await until(() => h.rt.idle && !h.rt.busy);
+        },
+        { env: { FAKE_SCENARIO: "mcp" } },
+    );
+}, 40_000);
+
+test("a long plan revised in its middle is read while it waits, though its start and end were answered before", async () => {
+    await kit.withApp(
+        "claude-code",
+        true,
+        async (h) => {
+            const a = await h.engine.createSession(h.cwd, { mode: "bypassPermissions" });
+            await a.ready;
+            h.rt.setMode("plan");
+            await h.rt.send("plan it");
+            await until(() => h.rt.status === "waiting");
+            const index = h.turns().at(-1).pos.index;
+            const { askedPlan } = await import("../src/agent/asked");
+            h.rt.session.messages.splice(index + 1, 0, askedPlan({ provider: "claude-code", name: "Claude Code" }, plan("east"), { approved: false, feedback: "the other way" }));
+            const { text } = await readSession(a.toolState.peers, { id: h.rt.id });
+            expect(text).toContain("the other way");
+            expect(text).toContain("Go west.");
+            h.rt.interrupt();
+            await until(() => h.rt.idle && !h.rt.busy);
+        },
+        { env: { FAKE_SCENARIO: "plan", FAKE_PLAN: plan("west") } },
+    );
+    function plan(way: string) {
+        return `${"Start here. ".repeat(800)}Go ${way}. ${"Then finish. ".repeat(1100)}`;
+    }
+}, 40_000);
+
+test("Codex: a plan it has written is read before its card is up, and once with the user's answer after", async () => {
+    await kit.withApp(
+        "codex",
+        true,
+        async (h) => {
+            const a = await h.engine.createSession(h.cwd, { mode: "bypassPermissions" });
+            await a.ready;
+            h.rt.setMode("plan");
+            await h.rt.send("plan it");
+            await until(() => h.turns().at(-1)?.blocks.some((b: any) => b.name === "ExitPlanMode" && b.status === "running"));
+            expect(h.rt.status).not.toBe("waiting");
+            const read = async () => (await readSession(a.toolState.peers, { id: h.rt.id })).text;
+            expect(await read()).toContain("1. Write hello.txt\n\n[used ExitPlanMode]");
+            await until(() => h.rt.status === "waiting");
+            const plans = (text: string) => text.split("1. Write hello.txt").length - 1;
+            expect(plans(await read())).toBe(1);
+            // Approved, and carried out in the same turn: read once, with the answer.
+            h.rt.respond(h.rt.snapshot().state.interactions[0]!.id, { kind: "plan", approved: true });
+            await until(() => h.turns().at(-1)!.blocks.some((b: any) => b.t === "text" && b.text.includes("Built it.")));
+            const after = await read();
+            expect(after).toContain("1. Write hello.txt\n\nThe user approved this plan.");
+            expect(plans(after)).toBe(1);
+            expect(after).toEndWith("Built it.\n\n[This turn isn't over: it's still working.]");
+            h.rt.interrupt();
+            await until(() => h.rt.idle && !h.rt.busy);
+        },
+        { env: { FAKE_CODEX_SCENARIO: "plan", FAKE_PLAN_AFTER_MS: "2000" } },
+    );
+}, 40_000);
 
 test("Codex: a message steered while it works, even refused, reaches it once and is shown once", async () => {
     await kit.withApp(

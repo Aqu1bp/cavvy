@@ -18,6 +18,7 @@ import { fileDiff, trimInput, truncateText } from "./diffs";
 import type { AgentRun, Block, EffortLevel, FileDiff, NoticeBlock, NoticeData, PermissionModeId, ToolBlock, ToolCategoryId, Turn, TurnStatus } from "./protocol";
 import { DELEGATE_TOOL } from "../agent/delegation";
 import { shownCompactSummary } from "../agent/compact";
+import { STEERING } from "../agent/history-digest";
 import { addNotice, noticesUpTo, savingRetry, turnNotice, type Session, type TurnNotice } from "../agent/session";
 import { eachLine, linesFromEnd } from "../util/lines";
 import { nextSlice } from "../util/slices";
@@ -27,8 +28,7 @@ import { agentCli } from "../backends/defs";
 /** Tool output sent inline; longer output is fetched when the row is opened. */
 export const INLINE_OUTPUT = 4000;
 
-/** Starts the text of a message the user sent while tools were running (agent.ts). */
-export const STEERING = "The user sent this message while you were working:\n";
+export { STEERING };
 
 const REMINDERS = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
 

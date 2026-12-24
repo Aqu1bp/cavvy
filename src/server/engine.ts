@@ -8,7 +8,7 @@ import { applyStateFrom, forgetSyncedState, syncedStateFor } from "../servers/sy
 import type { ApplyStateResult } from "../servers/sync-state";
 import { installState, startInstall } from "../servers/sync-install";
 import { FAR_GRACE_MS, searchServers, withServers, trashOnServers } from "./far-search";
-import { answerPeers, homeFarPeers, peersDenied, PEERS_WAIT_MS, serverFarPeers } from "./far-peers";
+import { answerPeers, choiceOf, homeFarPeers, peersDenied, PEERS_WAIT_MS, serverFarPeers } from "./far-peers";
 import { noteScheduleIndex, readScheduleIndex } from "../agent/schedule-host";
 import type { ServerSetup } from "../tools/server-tools";
 import { findRecipe, signInRecipes } from "../agent/sign-in-recipes";
@@ -5941,7 +5941,7 @@ export class Engine {
                 const ops = peerOps(this.peerHost(), true);
                 try {
                     if (method === "peers.list") return ops.list({ query: optStr(p.query), limit: num(p.limit, 20) });
-                    if (method === "peers.read") return ops.read(str(p.id, "id"), typeof p.turns === "number" ? p.turns : undefined) ?? null;
+                    if (method === "peers.read") return ops.read(str(p.id, "id"), choiceOf(p)) ?? null;
                     const f = (p.from && typeof p.from === "object" ? p.from : {}) as Record<string, unknown>;
                     const mode = PERMISSION_MODES.find((m) => m === f.mode) ?? "bypassPermissions";
                     // Named as this server names another machine's session (`mac/<id>`, `box/<id>`): shown in the message.

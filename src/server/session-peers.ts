@@ -4,7 +4,7 @@
 // the session first when it isn't open (and letting it go again once it's
 // done, as one no window shows is).
 
-import { deliveryText, diskPeers, freerMode, modelChoices, modelEfforts, narrowerMode, PEER_LIMITS, PeerError, PeerUnsure, peerWake, readFromDisk, readText, type Delivery, type FarPeers, type FarStart, type PeerStatus, type PeerSummary, type SessionPeers, type StartChoice } from "../agent/peers";
+import { deliveryText, diskPeers, freerMode, modelChoices, modelEfforts, narrowerMode, PEER_LIMITS, PeerError, PeerUnsure, peerWake, readFromDisk, readText, type Delivery, type FarPeers, type FarStart, type PeerRead, type PeerStatus, type PeerSummary, type ReadChoice, type SessionPeers, type StartChoice } from "../agent/peers";
 import { findSessionAnywhere, sessionHolder } from "../agent/session";
 import type { Effort } from "../config/settings";
 import { ACCOUNT_PROVIDERS } from "../providers/accounts";
@@ -62,6 +62,12 @@ function titleOf(rt: Runtime): string {
 
 export function runtimeSummary(rt: Runtime): PeerSummary {
     return { id: rt.id, title: titleOf(rt), cwd: rt.ws.cwd, status: statusOf(rt), model: rt.session.model, updatedAt: Math.max(rt.lastActive, rt.session.workedAt ?? -Infinity) };
+}
+
+/** A session of this machine's to read: as it is now where it's open here, else from disk. */
+function readHere(host: PeerHost, id: string): PeerRead | undefined {
+    const rt = host.get(id);
+    return rt ? { summary: runtimeSummary(rt), messages: rt.session.messages, live: rt.liveTurn() } : readFromDisk(id);
 }
 
 const modeName = (m: PermissionMode) => MODE_INFO[m].label;
@@ -131,12 +137,9 @@ export function peerOps(host: PeerHost, server: boolean) {
             const limit = Math.max(1, Math.min(Math.floor(o.limit), PEER_LIMITS.maxList));
             return listHere(host, disk, { limit, match: (s) => !q || s.title.toLowerCase().includes(q) || s.id.toLowerCase().includes(q) }).rows.slice(0, limit);
         },
-        read: (id: string, turns?: number): { text: string; title: string; turns: number } | undefined => {
-            const rt = host.get(id);
-            const found = rt ? { summary: runtimeSummary(rt), messages: rt.session.messages } : readFromDisk(id);
-            if (!found) return undefined;
-            const r = readText(found, { turns });
-            return { text: r.text, title: found.summary.title, turns: r.turns };
+        read: (id: string, o: ReadChoice): { text: string; title: string; turns: number; first: number } | undefined => {
+            const found = readHere(host, id);
+            return found && { ...readText(found, o), title: found.summary.title };
         },
         send: async (id: string, text: string, from: { id: string; title: string; mode: PermissionMode }): Promise<{ text: string; delivery: Delivery; title: string }> => {
             const rt = await reach(host, id);
@@ -311,10 +314,7 @@ export function appPeers(host: PeerHost, self: Runtime, far?: () => FarPeers | u
             return self.ws.cwd;
         },
         list: (o) => listHere(host, disk, o),
-        read: (id) => {
-            const rt = host.get(id);
-            return rt ? { summary: runtimeSummary(rt), messages: rt.session.messages } : readFromDisk(id);
-        },
+        read: (id) => readHere(host, id),
         // The user's other machines' sessions, sent to as this one: looked for each time (a server added since counts).
         get far() {
             const f = far?.();
