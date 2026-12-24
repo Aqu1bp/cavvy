@@ -1734,7 +1734,7 @@ export class Engine {
                 if (!file) gone.push(d.session);
                 continue;
             }
-            out.set(d.session, { id: d.session, cwd: label.cwd, projectName: basename(label.cwd) || label.cwd, title: label.title, createdAt: d.at, updatedAt: d.at, messages: 0, status: "idle", pinned: pinned.has(d.session), archived: arch.has(d.session), settled: settled.has(d.session), live: false });
+            out.set(d.session, { id: d.session, cwd: label.cwd, projectName: basename(label.from ?? label.cwd) || label.cwd, ...(label.from ? { from: label.from } : {}), title: label.title, createdAt: d.at, updatedAt: d.at, messages: 0, status: "idle", pinned: pinned.has(d.session), archived: arch.has(d.session), settled: settled.has(d.session), live: false });
         }
         if (gone.length) updateStore((s) => {
             s.taskDrafts = (s.taskDrafts ?? []).filter((d) => !gone.includes(d.session));
@@ -2913,8 +2913,15 @@ export class Engine {
 
     /** The project session `id` is listed under (the windows' projectOf), when it works in `cwd`; else `cwd`. */
     private projectIn(id: string, cwd: string): string {
-        const s = this.listSessions(1000).find((x) => x.id === id) ?? this.listSessions(1000, true).find((x) => x.id === id);
-        return s && resolve(s.cwd) === resolve(cwd) ? (s.run?.cwd ?? s.from ?? cwd) : cwd;
+        try {
+            const rt = this.runtimes.get(id);
+            const file = rt ? undefined : findSessionAnywhere(id);
+            const s = rt ? { cwd: rt.ws.cwd, from: rt.session.meta.from } : file ? sessionLabel(file) : undefined;
+            if (s?.cwd && resolve(s.cwd) === resolve(cwd)) return storeLists(readStore()).runs.get(id)?.cwd ?? s.from ?? cwd;
+        } catch {
+            // its file can't be read: no reason not to start
+        }
+        return cwd;
     }
 
     /** A managed worktree an earlier attempt made for the plan, checked again from Git's own records. */
