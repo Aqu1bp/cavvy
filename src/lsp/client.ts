@@ -5,6 +5,7 @@
 
 import { pathToFileURL } from "url";
 import { childEnv } from "../util/env";
+import { keepEnd } from "../util/redact";
 import { encodeMessage, MessageReader, type RpcMessage } from "./protocol";
 import type { LspServer } from "./config";
 
@@ -255,7 +256,7 @@ export class LspClient {
         const stream = this.proc!.stderr as ReadableStream<Uint8Array>;
         const dec = new TextDecoder();
         try {
-            for await (const chunk of stream) this.stderrTail = (this.stderrTail + dec.decode(chunk, { stream: true })).slice(-2000);
+            for await (const chunk of stream) this.stderrTail = keepEnd(this.stderrTail + dec.decode(chunk, { stream: true }), 2000);
         } catch {
             // closed
         }

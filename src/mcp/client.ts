@@ -22,6 +22,7 @@ import { parseSse } from "../providers/sse";
 import { APP_NAME, APP_VERSION } from "../config/paths";
 import type { McpServerConfig } from "../config/settings";
 import { childEnv } from "../tools/bash";
+import { keepEnd } from "../util/redact";
 import { serverCwd } from "./approval";
 
 export const MODERN_VERSION = "2026-07-28";
@@ -367,7 +368,7 @@ class StdioTransport extends MessageTransport {
         this.proc.stdout!.on("data", (chunk: string) => this.onData(chunk));
         this.proc.stderr!.setEncoding("utf8");
         this.proc.stderr!.on("data", (chunk: string) => {
-            this.stderr = (this.stderr + chunk).slice(-4000);
+            this.stderr = keepEnd(this.stderr + chunk, 4000);
         });
         // A spawn failure (ENOENT, EACCES) emits "error" but no "exit": mark the
         // transport dead so later requests fail now instead of timing out.

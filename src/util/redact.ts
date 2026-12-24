@@ -115,6 +115,21 @@ export function redactPrefix(text: string, sourceLimit: number): string {
 }
 
 /**
+ * About the last `max` characters of output that's kept only at its end, to redact and show later. A key cut at its
+ * start isn't known for one any more, so it's cut between lines, or, in a long line, never inside a key: one the cut
+ * falls in is left out whole.
+ */
+export function keepEnd(text: string, max: number): string {
+    let at = text.length - max;
+    if (at <= 0) return text;
+    if (text[at - 1] === "\n") return text.slice(at);
+    const line = text.indexOf("\n", at) + 1;
+    if (line && line - at <= max / 2) return text.slice(line);
+    redactThrough(text, at, (end) => (at = end));
+    return text.slice(at);
+}
+
+/**
  * Characters that restyle a terminal, hide text or draw it reversed: controls (C0, C1), line and paragraph
  * separators, bidi marks, embeddings, overrides and isolates, and invisible separators. Joiners, soft hyphens and
  * emoji tags stay: words and emoji are made of them.
@@ -205,7 +220,8 @@ interface SpanSource {
 const MIN_PATTERN = 15;
 const MIN_SECRET = 8;
 
-function redactThrough(text: string, sourceLimit: number): string {
+/** `crossed`: told where a secret that starts before the limit and goes on past it ends. */
+function redactThrough(text: string, sourceLimit: number, crossed?: (end: number) => void): string {
     if (!text || sourceLimit <= 0) return "";
     if (text.length < MIN_SECRET) return text.slice(0, sourceLimit);
     // Each matcher keeps only its next span. A dense line can have millions of
@@ -281,6 +297,7 @@ function redactThrough(text: string, sourceLimit: number): string {
         append(text.slice(cursor, span.start));
         append(`[REDACTED ${span.label}]`);
         cursor = span.end;
+        if (cursor > sourceLimit) crossed?.(cursor);
     };
     let current = take();
     while (heap.length) {
