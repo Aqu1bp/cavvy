@@ -3,18 +3,20 @@
 // A script runs only on a click here, in a terminal tab of this session's folder,
 // except the one marked to run in each worktree created from the GUI (WorktreeDialogs).
 
-import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, lazy, on, onCleanup, Show, Suspense } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import { ArrowUp, Bug, Check, ChevronDown, Download, FlaskConical, Hammer, ListChecks, Pencil, Play, Plus, Trash2 } from "lucide-solid";
-import { SCRIPT_ICONS, SCRIPT_LIMITS, type ProjectScript, type ProjectScripts as ScriptList, type ScriptIcon } from "@shared/protocol";
+import { ArrowUp, Bug, ChevronDown, Download, FlaskConical, Hammer, ListChecks, Pencil, Play, Plus, Trash2 } from "lucide-solid";
+import { SCRIPT_LIMITS, type ProjectScript, type ProjectScripts as ScriptList, type ScriptIcon } from "@shared/protocol";
 import { app, connFor, reportError, rpcFor } from "../state/app";
-import type { Rpc } from "../lib/rpc";
 import { terminalActions } from "../state/ui";
 import { Popover } from "./ui/Popover";
-import { Dialog } from "./ui/Dialog";
 import { tildify } from "../lib/format";
 
-const ICONS: Record<ScriptIcon, { icon: typeof Play; label: string }> = {
+/** Not in the startup bundle: fetched as the pointer or the keyboard reaches what opens it. */
+const dialog = () => import("./ScriptDialog");
+const ScriptDialog = lazy(dialog);
+
+export const ICONS: Record<ScriptIcon, { icon: typeof Play; label: string }> = {
     play: { icon: Play, label: "Run" },
     test: { icon: FlaskConical, label: "Test" },
     lint: { icon: ListChecks, label: "Lint" },
@@ -23,9 +25,9 @@ const ICONS: Record<ScriptIcon, { icon: typeof Play; label: string }> = {
     debug: { icon: Bug, label: "Debug" },
 };
 
-const ScriptGlyph = (p: { icon?: ScriptIcon; size: number }) => <Dynamic component={ICONS[p.icon ?? "play"].icon} size={p.size} />;
+export const ScriptGlyph = (p: { icon?: ScriptIcon; size: number }) => <Dynamic component={ICONS[p.icon ?? "play"].icon} size={p.size} />;
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+export const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** `sessionId`: the session in view, whose machine the scripts are kept and run on (another machine's, opened here: rpcFor). */
 export function ProjectScripts(p: { cwd: string; sessionId?: string }) {
@@ -64,7 +66,7 @@ export function ProjectScripts(p: { cwd: string; sessionId?: string }) {
     const main = () => scripts().find((s) => s.id === list()?.lastUsed) ?? scripts()[0];
     const close = () => (setOpen(false), setConfirming(undefined));
     // Fresh each time: another Cavvy server's windows don't hear of changes here, and a focus refetch can race a save.
-    const openMenu = () => (setOpen(true), void load());
+    const openMenu = () => (setOpen(true), void load(), void dialog());
     const run = (script: ProjectScript) => {
         close();
         if (!terminalActions.runScript) return reportError(new Error("The terminal isn't available here."));
@@ -108,7 +110,7 @@ export function ProjectScripts(p: { cwd: string; sessionId?: string }) {
                                 </button>
                             }
                         >
-                            <button class="scripts-add" title="Add script" aria-label="Add script" disabled={offline()} onClick={() => edit()}>
+                            <button class="scripts-add" title="Add script" aria-label="Add script" disabled={offline()} onPointerEnter={() => void dialog()} onFocus={() => void dialog()} onClick={() => edit()}>
                                 <Play size={14} /> <span class="scripts-add-word">Add script</span>
                             </button>
                         </Show>
@@ -186,95 +188,12 @@ export function ProjectScripts(p: { cwd: string; sessionId?: string }) {
                     </button>
                 </Show>
             </Popover>
-            <ScriptDialog cwd={p.cwd} link={link()} online={online()} scripts={scripts()} editing={editing()} onClose={() => setEditing(undefined)} onSaved={() => void load()} />
-        </>
-    );
-}
-
-function ScriptDialog(p: { cwd: string; link: Rpc; online: boolean; scripts: ProjectScript[]; editing?: { script?: ProjectScript }; onClose: () => void; onSaved: () => void }) {
-    const [name, setName] = createSignal("");
-    const [command, setCommand] = createSignal("");
-    const [icon, setIcon] = createSignal<ScriptIcon>();
-    const [setup, setSetup] = createSignal(false);
-    /** The project's setup script now, which this one would take over from. */
-    const replaced = () => p.scripts.find((s) => s.runOnWorktreeCreate && s.id !== p.editing?.script?.id);
-    const [error, setError] = createSignal<string>();
-    const [busy, setBusy] = createSignal(false);
-    createEffect(on(() => p.editing, (e) => {
-        if (!e) return;
-        setName(e.script?.name ?? "");
-        setCommand(e.script?.command ?? "");
-        setIcon(e.script?.icon);
-        setSetup(Boolean(e.script?.runOnWorktreeCreate));
-        setError(undefined);
-        setBusy(false);
-    }));
-    const ready = () => !busy() && !!name().trim() && !!command().trim();
-    const save = async () => {
-        if (!ready()) return;
-        setBusy(true);
-        setError(undefined);
-        try {
-            await p.link.call("scripts.save", { cwd: p.cwd, id: p.editing?.script?.id, name: name(), command: command(), icon: icon() ?? null, runOnWorktreeCreate: setup() });
-            p.onSaved();
-            p.onClose();
-        } catch (e) {
-            // The server checks everything; what it says is wrong is shown here, by the fields.
-            setError(message(e));
-        } finally {
-            setBusy(false);
-        }
-    };
-    return (
-        <Dialog
-            open={!!p.editing}
-            onClose={p.onClose}
-            width={420}
-            title={p.editing?.script ? "Edit script" : "Add script"}
-            subtitle="Runs in the session’s folder when you click it."
-            footer={
-                <>
-                    <button class="btn" onClick={p.onClose}>Cancel</button>
-                    <button type="submit" form="script-form" class="btn btn-primary" disabled={!ready() || !p.online}>
-                        {p.editing?.script ? "Save" : "Add script"}
-                    </button>
-                </>
-            }
-        >
-            <form id="script-form" class="script-form" onSubmit={(e) => (e.preventDefault(), void save())}>
-                <label class="field">
-                    <span class="field-label">Name</span>
-                    <input class="input" value={name()} maxLength={SCRIPT_LIMITS.name} placeholder="dev" spellcheck={false} autofocus onInput={(e) => setName(e.currentTarget.value)} />
-                </label>
-                <label class="field">
-                    <span class="field-label">Command</span>
-                    <input class="input mono" value={command()} maxLength={SCRIPT_LIMITS.command} placeholder="bun run dev" spellcheck={false} autocomplete="off" autocapitalize="off" onInput={(e) => setCommand(e.currentTarget.value)} />
-                </label>
-                <div class="field">
-                    <span class="field-label" id="script-icon-label">Icon</span>
-                    <div class="script-icons" role="radiogroup" aria-labelledby="script-icon-label">
-                        <For each={SCRIPT_ICONS}>
-                            {(id) => (
-                                <button type="button" role="radio" class="script-icon" aria-checked={(icon() ?? "play") === id} onClick={() => setIcon(id)}>
-                                    <ScriptGlyph icon={id} size={14} />
-                                    {ICONS[id].label}
-                                </button>
-                            )}
-                        </For>
-                    </div>
-                </div>
-                <div class="field">
-                    <label class="check">
-                        <input type="checkbox" checked={setup()} onChange={(e) => setSetup(e.currentTarget.checked)} />
-                        <span class="check-box" aria-hidden="true"><Check size={11} stroke-width={3} /></span>
-                        <span class="check-label">Run when a worktree is created</span>
-                    </label>
-                    <span class="field-hint">{setup() && replaced() ? `Replaces “${replaced()!.name}”. Only in projects you trust.` : "Only in projects you trust."}</span>
-                </div>
-                <Show when={error()}>
-                    <span class="field-hint field-error" role="alert">{error()}</span>
+            {/* Its own boundary: the title bar stays as it is while the dialog loads. */}
+            <Suspense>
+                <Show when={editing()}>
+                    {(e) => <ScriptDialog cwd={p.cwd} link={link()} online={online()} scripts={scripts()} script={e().script} onClose={() => setEditing(undefined)} onSaved={() => void load()} />}
                 </Show>
-            </form>
-        </Dialog>
+            </Suspense>
+        </>
     );
 }
