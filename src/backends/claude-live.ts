@@ -2179,6 +2179,11 @@ export class TurnRecord {
         };
     }
 
+    /** Words of its shown elsewhere than in the reply (a plan, on its card), for the history another model may go on from. */
+    keep(text: string) {
+        this.texts.push(text);
+    }
+
     /**
      * What it said and did since this was last taken. `inFlight`: for a message steered in now, which Claude Code
      * takes after them: with the words of the reply being written and the calls under way.
