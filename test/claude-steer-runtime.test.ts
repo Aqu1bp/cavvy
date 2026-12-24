@@ -122,7 +122,7 @@ describe("steering a running Claude Code turn from the app", () => {
 /** The agent's id for the steer whose turn's prompt is `text` (Runtime.steeredTurns). */
 const idOf = (rt: { snapshot(): SessionSnapshot }, text: string): number => {
     const turn = rt.snapshot().turns.find((t) => t.prompt?.text === text)!;
-    return [...((rt as any).steeredTurns as Map<number, string>)].find(([, t]) => t === turn.id)![0];
+    return [...((rt as any).steeredTurns as Map<number, { turnId: string }>)].find(([, t]) => t.turnId === turn.id)![0];
 };
 
 describe("Esc with a steer Claude Code never took", () => {

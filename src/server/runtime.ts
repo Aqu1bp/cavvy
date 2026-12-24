@@ -407,8 +407,8 @@ interface Queued {
     admitted?: { context?: string };
     /** Held because the account this session used for this CLI (its provider id) was removed: picking one sends it (#410). */
     account?: string;
-    /** Steered in, but not taken before the stop (unsteered): the steer it was. Till the turn has stopped, those wait before the rest, in order. */
-    steer?: number;
+    /** Steered in, but not taken before the stop (unsteered): still shown in the conversation till the turn has stopped, not in the queue. */
+    steer?: boolean;
 }
 
 const ALL_KINDS: readonly AttachmentKind[] = ["image", "text", "pdf"];
@@ -430,8 +430,7 @@ function waitsFor(q: Queued, kinds: readonly AttachmentKind[], who: string): str
 /** A slash command or `!command`, as dispatch reads it: the server runs it, so it isn't sent as a prompt. */
 function isCommand(q: Queued): boolean {
     if (q.literal) return false;
-    const t = q.text.trim();
-    return (t.startsWith("!") && !q.attachments?.length) || (t.startsWith("/") && !t.startsWith("//"));
+    return (q.text.trim().startsWith("!") && !q.attachments?.length) || slashCommand(q.text) !== undefined;
 }
 
 /** A call whose result is its sub-agent's report: a Task's, or a Skill's that ran (a failed one's says why it didn't). */
@@ -727,10 +726,10 @@ export class Runtime {
     /** The turn each of those is in: a message steered in while the response streamed starts a turn of its own (drainedTurn). */
     private responseTurn = new Map<string, string>();
     /**
-     * The turn each steer of the run started, by the agent's id for it (drainQueued): one the CLI never took comes back
-     * (unsteered) before the run is over (a backend decides first). Let go with the run.
+     * The turn each steer of the run started and the messages it was, by the agent's id for it (drainQueued): one the
+     * CLI never took comes back (unsteered) before the run is over (a backend decides first). Let go with the run.
      */
-    private steeredTurns = new Map<number, string>();
+    private steeredTurns = new Map<number, { turnId: string; messages: Queued[] }>();
     /** Tool call id -> the turn its block is in. */
     private toolTurn = new Map<string, string>();
     /** The start of each call's arguments while they arrive, to name its file or command before they're all in (partialInput). */
@@ -4707,7 +4706,10 @@ export class Runtime {
             const a = await admit(q.text, q.attachments);
             if (a.admission === "stopped") return [];
             if (a.admission === "blocked") blocked.push(q);
-            else admitted.set(q, a);
+            else {
+                admitted.set(q, a);
+                q.admitted = a.context ? { context: a.context } : {};
+            }
         }
         const back = blocked.filter((q) => this.queued.includes(q));
         if (back.length) {
@@ -4735,7 +4737,7 @@ export class Runtime {
         record?.();
         this.replyStreaming = streaming;
         const turn = this.drainedTurn(take.map((q) => q.text).filter((t) => t.trim()).join("\n\n"), attachments);
-        if (id !== undefined) this.steeredTurns.set(id, turn.id);
+        if (id !== undefined) this.steeredTurns.set(id, { turnId: turn.id, messages: take });
         // Prepared as a sent prompt's are: the user hears what the model may not take (said in their turn).
         this.attachmentWarnings(attachments, (text, level) => this.notice(text, level));
         // An agent CLI's turn: one with attachments that waited for these (it goes alone, after them) can go next.
@@ -4813,23 +4815,28 @@ export class Runtime {
     /**
      * Messages steered in that the agent CLI never took (AgentHost.unsteered; Esc withdrew them): their turns go, what
      * streamed under them back to the turn before (which ends as they did), and they go back to the composer, as
-     * sent, after what's typed there; or first in the queue, when the CLI sends what waits after a stop (afterStop).
+     * sent, after what's typed there; or to their place in the queue, when the CLI sends what waits after a stop (afterStop).
      * Those it hands back, by id: only those whose turns it still has.
      */
     private unsteered(steers: { id: number; texts: string[]; attachments: AttachedPart[] }[]): number[] {
         if (this.closed) return [];
         const back = new Set<number>();
+        const again: Queued[] = [];
         const waits = this.afterStopRule(this.abort?.signal) === "together";
         for (const { id } of [...steers].reverse()) {
-            const turnId = this.steeredTurns.get(id);
+            const steered = this.steeredTurns.get(id);
             this.steeredTurns.delete(id);
-            const at = this.view.turns.findIndex((t) => t.id === turnId);
+            const at = this.view.turns.findIndex((t) => t.id === steered?.turnId);
             const turn = this.view.turns[at];
             const prev = this.view.turns.slice(0, Math.max(at, 0)).findLast((t) => !this.leaving.includes(t.id));
             if (!turn) continue;
             back.add(id);
+            again.push(...steered!.messages);
             if (prev) {
-                for (const b of turn.blocks) this.op({ op: "block", turnId: prev.id, block: b });
+                for (const b of [...turn.blocks]) {
+                    if (waits) this.op({ op: "block.remove", turnId: turn.id, blockId: b.id });
+                    this.op({ op: "block", turnId: prev.id, block: b });
+                }
                 for (const m of [this.toolTurn, this.responseTurn]) for (const [k, v] of m) if (v === turn.id) m.set(k, prev.id);
                 // Messages from other sessions shown in it go with its blocks: a withdrawal finds them where they are now.
                 for (const [k, v] of this.peerBlocks) if (v.turnId === turn.id) this.peerBlocks.set(k, { ...v, turnId: prev.id });
@@ -4847,10 +4854,12 @@ export class Runtime {
         }
         const given = steers.filter((s) => back.has(s.id));
         if (given.length && waits) {
-            // They go (or come back) with what else waits, once the turn has stopped.
-            const again = given.map((s): Queued => ({ id: ++this.queueSeq, text: s.texts.filter((t) => t.trim()).join("\n\n"), attachments: s.attachments.length ? s.attachments : undefined, literal: true, mode: "queue", steer: s.id }));
-            const before = [...this.queued.filter((q) => q.steer !== undefined), ...again].sort((a, b) => a.steer! - b.steer!);
-            this.queued = [...before, ...this.queued.filter((q) => q.steer === undefined)];
+            // They go (or come back) with what else waits, in the order they were sent, once the turn has stopped.
+            for (const q of again) {
+                q.steer = true;
+                const next = this.queued.findIndex((x) => x.id > q.id);
+                this.queued.splice(next < 0 ? this.queued.length : next, 0, q);
+            }
             this.queueUpdated();
         } else if (given.length) this.engine.draft(this, given.flatMap((s) => s.texts).filter((t) => t.trim()).join("\n\n"), given.flatMap((s) => s.attachments), true);
         return given.map((s) => s.id);
@@ -5242,21 +5251,29 @@ export class Runtime {
         const join = end < 0 ? first : first.slice(0, end);
         if (join.length < 2) return;
         const attachments = join.flatMap((q) => q.attachments ?? []);
-        const one: Queued = { id: join[0]!.id, text: join.map((q) => q.text).filter((t) => t.trim()).join("\n\n"), attachments: attachments.length ? attachments : undefined, literal: true, mode: "queue" };
+        // Their hooks went for all of them already (steered in before the stop): not again. Else they go for the message as it's sent.
+        const context = join.flatMap((q) => q.admitted?.context ?? []).join("\n\n");
+        const admitted = join.every((q) => q.admitted) ? { admitted: context ? { context } : {} } : {};
+        const one: Queued = { id: join[0]!.id, text: join.map((q) => q.text).filter((t) => t.trim()).join("\n\n"), attachments: attachments.length ? attachments : undefined, literal: true, mode: "queue", ...admitted };
         this.queued = this.queued.flatMap((q) => (q === join[0] ? [one] : join.includes(q) ? [] : [q]));
         this.queueUpdated();
     }
 
     /** After a turn, a `!command` or a compaction (`signal`: its own): the next message sent meanwhile; after a stop, what afterStopRule says. */
-    private async runQueued(aborted: boolean, signal?: AbortSignal) {
+    private async runQueued(aborted: boolean, signal?: AbortSignal): Promise<void> {
         if (this.closed) return;
         if (aborted) {
-            const rule = this.userStop?.back ? undefined : this.afterStopRule(signal);
+            // Nothing goes to a CLI that didn't answer the stop: it may still be at it.
+            const rule = this.userStop?.back || this.agent?.stopUnanswered ? undefined : this.afterStopRule(signal);
             this.userStop = undefined;
             for (const turnId of this.leaving.splice(0)) this.op({ op: "turn.remove", turnId });
             if (!rule) this.returnQueued();
             // The run is over: nothing is on its way into it any more, nor still shown in it.
-            for (const q of this.queued) q.sending = q.steer = undefined;
+            // What was to join it waits its turn like the rest.
+            for (const q of this.queued) {
+                q.sending = q.steer = undefined;
+                q.mode = "queue";
+            }
             if (rule === "together") this.joinQueued();
             await this.settleGoal(true);
             // The /goal clear or pause that stopped the turn: now the CLI gets it.
@@ -5289,6 +5306,8 @@ export class Runtime {
         this.queued = this.queued.filter((q) => q !== next);
         this.queueUpdated();
         await this.dispatch(next.text, next.attachments, next.literal, next.admitted).catch((e) => this.notice(redact((e as Error).message), "error"));
+        // A command that started no turn (/schedules, a /compact that couldn't run): what's behind it goes on.
+        if (isCommand(next) && !this.busy && this.nextQueued()) return this.runQueued(false);
         // Something that failed before it could hand on to the queue.
         await this.settleGoal(false);
     }
@@ -5309,7 +5328,7 @@ export class Runtime {
 
     private queueState() {
         // One that goes on after a stop is still shown in the conversation (leaving).
-        const queued = this.queued.filter((q) => q.steer === undefined);
+        const queued = this.queued.filter((q) => !q.steer);
         return {
             queued: queued.map((q) => q.text),
             queueIds: queued.map((q) => q.id),

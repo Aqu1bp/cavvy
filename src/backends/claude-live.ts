@@ -2320,7 +2320,7 @@ export class ClaudeLive {
         const resumeFailed = Boolean(!t.adopt && r.reason === "error" && r.refused && claudeSessionGone(t.resumeId, error ?? ""));
         if (r.reason === "error") return { ...out, reason: "error", error: resumeFailed ? `Couldn't resume the Claude Code session: ${error}` : (error ?? "Claude Code stopped with an error."), resumeFailed, ...(r.limit ? { limit: r.limit } : {}), ...(r.refused && !t.adopt ? { refused: true } : {}) };
         if (r.reason === "done" && !rec.any && !t.adopt && !t.prompt.trimStart().startsWith("/")) t.sink.emit({ type: "notice", level: "warn", message: "Claude Code ended the turn without a reply." });
-        return { ...out, reason: r.reason, ...(r.refused && !t.adopt ? { refused: true } : {}) };
+        return { ...out, reason: r.reason, ...(r.refused && !t.adopt ? { refused: true } : {}), ...(r.unanswered ? { unanswered: true } : {}) };
     }
 
     /** Each live session's wakes and session-level events, to the host its last turn bound. */

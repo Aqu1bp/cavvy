@@ -614,6 +614,8 @@ export class Agent {
     private serverTools: ServerTool[] = [];
     /** The last run stopped on the plan's usage limit (an agent CLI said so), and when that resets if known. */
     limitStop?: { resetsAt?: number };
+    /** The last run or compaction was stopped and its agent CLI didn't answer in time: it may still be at it (BackendResult.unanswered). */
+    stopUnanswered = false;
     /** The turn stopped because something isn't signed in (an agent CLI, gcloud for Vertex): which, and the advice the host's card replaces. */
     signedOutStop?: { target: string; account: string; advice: string };
     private serverInstructions = "";
@@ -800,6 +802,7 @@ export class Agent {
         const thisRun: { over: boolean } = (this.thisRun = { over: false });
         this.prompted = false;
         this.limitStop = undefined;
+        this.stopUnanswered = false;
         this.signedOutStop = undefined;
         this.signedOutUnasked = undefined;
         this.askedSignIns.clear();
@@ -2818,6 +2821,7 @@ export class Agent {
                 return "error";
             }
             this.recordBackendTurn(provider, name, result);
+            this.stopUnanswered = Boolean(result.unanswered);
             // Whether the CLI had this prompt: not one it refused, or that was stopped before it went (refused too).
             const delivered = adoptedRound || !result.refused;
             if (result.reason === "aborted" || signal.aborted) {
@@ -2997,6 +3001,7 @@ export class Agent {
         this.backendsUsed.add(backend);
         await loadAgentSecrets(this.model.provider);
         const r = await backend.compact({ ...this.backendTurn(opts.signal, session, sink), resumeId: resume.id, forkSession: resume.fork, instructions: opts.instructions });
+        this.stopUnanswered = Boolean(r.unanswered);
         if (r.reason === "aborted") throw new ProviderError("aborted");
         if (r.reason === "error") throw new Error(r.error ?? "Compaction failed");
         this.contextTokens = 0;

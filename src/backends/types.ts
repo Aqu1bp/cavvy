@@ -424,6 +424,8 @@ export interface BackendResult {
     refused?: boolean;
     /** It stopped on the plan's usage limit; `resetsAt` (ms) when the backend said when that lifts. */
     limit?: { resetsAt?: number; /** The window that's reached ("5-hour"), when known. */ window?: string };
+    /** Stopped, but the CLI didn't say so in time (the user is told): it may still be at it, and take no prompt. */
+    unanswered?: boolean;
 }
 
 export interface AgentBackendClient extends ProviderClient {

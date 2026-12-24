@@ -279,7 +279,7 @@ export class AcpBackend implements AgentBackendClient {
         const name = this.cli.name;
         if (r.unanswered) t.sink.emit({ type: "notice", level: "warn", message: `${name} didn't answer the stop in time. The turn ended here; if it stays busy, its next turn says so.` });
         const out = rec.take();
-        const refused = r.refused ? { refused: true } : {};
+        const refused = { ...(r.refused ? { refused: true } : {}), ...(r.unanswered ? { unanswered: true } : {}) };
         if (r.reason === "error") {
             const error = r.error ?? `${name} stopped with an error.`;
             return { ...out, reason: "error", error, resumeFailed: Boolean(t.resumeId && r.resumeFailed && r.refused), ...(r.forkUnsupported ? { forkUnsupported: true } : {}), ...refused };

@@ -2,7 +2,7 @@
 // in its own app (CliCapabilities.afterStop). The CLIs here are a stub: each turn runs until it's let go or stopped.
 
 import { afterAll, expect, test } from "bun:test";
-import { writeFileSync } from "fs";
+import { readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
@@ -11,7 +11,7 @@ const { Engine } = await import("../src/server/engine");
 const { startMockLlm } = await import("../scripts/mock-llm");
 const { createDemoProject } = await import("../scripts/demo-project");
 import type { ServerEvent, SessionSnapshot } from "../src/server/protocol";
-import { backendModel, type BackendTurn } from "../src/backends/types";
+import { backendModel, type BackendTurn, type SteerMessage } from "../src/backends/types";
 
 const mock = startMockLlm({ delayMs: 0 });
 writeFileSync(join(iso.home, "providers.json"), JSON.stringify({ custom: [{ id: "mock", name: "Mock", baseUrl: mock.url, requiresKey: false }] }));
@@ -28,8 +28,11 @@ async function until(pred: () => boolean, ms = 5_000) {
     }
 }
 
-/** A session on `provider`, its first turn ("go") running. Every turn runs until `finish()`, or until `stopMs` after it's stopped. */
-async function working(provider: string, o: { settings?: Record<string, unknown>; stopMs?: number } = {}) {
+/**
+ * A session on `provider`, its first turn ("go") running. Every turn runs until `finish()`, or until `stopMs` after it's
+ * stopped (`unanswered`: the CLI never said it stopped). What's steered in is taken at once, and handed back at a stop.
+ */
+async function working(provider: string, o: { settings?: Record<string, unknown>; stopMs?: number; unanswered?: boolean } = {}) {
     writeFileSync(join(iso.home, "settings.json"), JSON.stringify({ model: "mock:mock-opus", smallModel: "mock:mock-haiku", followUpBehavior: "queue", ...o.settings }));
     const engine = new Engine();
     const events: ServerEvent[] = [];
@@ -40,6 +43,7 @@ async function working(provider: string, o: { settings?: Record<string, unknown>
     const rt = engine.runtimes.get(id)!;
     await rt.ready;
     const turns: { prompt: string; images: number }[] = [];
+    const steered: string[] = [];
     let finish: (() => void) | undefined;
     rt.agent!.setModel(backendModel(provider, "x"), {
         agentBackend: true as const,
@@ -51,11 +55,21 @@ async function working(provider: string, o: { settings?: Record<string, unknown>
         compact: async () => ({ reason: "done" as const, text: "", actions: [] }),
         runTurn: async (t: BackendTurn) => {
             turns.push({ prompt: t.prompt, images: t.images?.length ?? 0 });
+            const taken: SteerMessage[] = [];
+            const off = t.sink.onQueued?.(async () => {
+                for (const m of await t.sink.drainQueued(() => ({ reason: "done", text: "", actions: [] }), () => !t.signal.aborted)) {
+                    taken.push(m);
+                    steered.push(m.text);
+                }
+            });
             await new Promise<void>((r) => {
                 finish = r;
                 t.signal.addEventListener("abort", () => setTimeout(r, o.stopMs ?? 0), { once: true });
             });
-            return { reason: t.signal.aborted ? ("aborted" as const) : ("done" as const), text: "ok", actions: [] };
+            off?.();
+            if (!t.signal.aborted) return { reason: "done" as const, text: "ok", actions: [] };
+            if (taken.length) t.sink.undelivered?.(taken);
+            return { reason: "aborted" as const, text: "ok", actions: [], ...(o.unanswered ? { unanswered: true } : {}) };
         },
     } as never);
     const send = (text: string, more: Record<string, unknown> = {}) => engine.handle(c, "session.send", { id, text, ...more } as never);
@@ -63,7 +77,7 @@ async function working(provider: string, o: { settings?: Record<string, unknown>
     await send("go");
     await until(() => turns.length === 1);
     return {
-        engine, rt, turns, send, stop,
+        engine, rt, turns, steered, send, stop,
         finish: () => finish!(),
         /** The prompts shown, in order. */
         shown: () => rt.snapshot().turns.map((t) => t.prompt?.text),
@@ -217,6 +231,136 @@ test("Claude Code: stopped while a shell command of the user's runs, they go too
         await until(() => s.turns.length === 2);
         expect(s.shown()).toEqual(["go", "!sleep 5", "one"]);
         expect(s.box()).toEqual([]);
+    } finally {
+        await s.engine.stop();
+    }
+});
+
+test("Claude Code: one steered in goes on in the order they were sent, before and after ones that waited", async () => {
+    const s = await working("claude-code");
+    try {
+        await s.send("one");
+        await s.send("two", { mode: "steer" });
+        await until(() => s.steered.length === 1);
+        await s.send("three");
+        expect(s.queued()).toEqual(["one", "three"]);
+        await s.stop();
+        await until(() => s.turns.length === 2);
+        expect(s.shown()).toEqual(["go", "one\n\ntwo\n\nthree"]);
+        expect(s.box()).toEqual([]);
+    } finally {
+        await s.engine.stop();
+    }
+});
+
+test("Claude Code: what was said under one steered in shows once, while the turn stops too", async () => {
+    const s = await working("claude-code", { stopMs: 100 });
+    try {
+        await s.send("two", { mode: "steer" });
+        await until(() => s.steered.length === 1);
+        const rt = s.rt as any;
+        rt.op({ op: "block", turnId: rt.turnId, block: { t: "text", id: "said", text: "after two" } });
+        const times = () => s.rt.snapshot().turns.flatMap((t) => t.blocks).filter((b) => b.id === "said").length;
+        const seen: number[] = [];
+        await s.stop();
+        while (s.turns.length < 2) {
+            seen.push(times());
+            await Bun.sleep(1);
+        }
+        expect(new Set([...seen, times()])).toEqual(new Set([1]));
+        expect(s.rt.snapshot().turns[0]!.blocks.some((b) => b.id === "said")).toBe(true);
+    } finally {
+        await s.engine.stop();
+    }
+});
+
+for (const provider of ["claude-code", "grok"])
+    test(`${provider}: one sent to steer that the turn hadn't taken waits its turn like the rest`, async () => {
+        const s = await working(provider);
+        try {
+            await s.send("!echo hi");
+            await s.send("one");
+            // Sent to steer, but not taken (as while it's on its way in).
+            (s.rt as any).queued.push({ id: 99, text: "two", mode: "steer" });
+            await s.stop();
+            await until(() => s.turns.length === 2);
+            expect(s.shown()).toEqual(["go", "!echo hi", "one"]);
+            await Bun.sleep(20);
+            expect(s.steered).toEqual([]);
+            expect(s.queued()).toEqual(["two"]);
+            s.finish();
+            await until(() => s.turns.length === 3);
+            expect(s.shown()).toEqual(["go", "!echo hi", "one", "two"]);
+        } finally {
+            await s.engine.stop();
+        }
+    });
+
+for (const provider of ["claude-code", "grok"])
+    test(`${provider}: it didn't answer the stop: nothing goes to it, they're back in the message box`, async () => {
+        const s = await working(provider, { unanswered: true });
+        try {
+            await s.send("one");
+            await s.send("two");
+            await s.stop();
+            await until(() => !s.rt.busy);
+            await Bun.sleep(50);
+            expect(s.turns).toHaveLength(1);
+            expect(s.box().map((d) => d.text)).toEqual(["one\n\ntwo"]);
+            expect(s.queued()).toEqual([]);
+            // The next one it's sent starts over.
+            await s.send("three");
+            await until(() => s.turns.length === 2);
+        } finally {
+            await s.engine.stop();
+        }
+    });
+
+for (const how of ["stopped", "finished"] as const)
+    test(`a command that starts no turn doesn't hold up what's behind it (the turn ${how})`, async () => {
+        const s = await working("claude-code");
+        try {
+            await s.send("/schedules");
+            await s.send("/loop");
+            await s.send("one");
+            if (how === "stopped") await s.stop();
+            else s.finish();
+            await until(() => s.turns.length === 2);
+            // What the commands said has no prompt of its own.
+            expect(s.shown().filter(Boolean)).toEqual(["go", "one"]);
+            expect(s.queued()).toEqual([]);
+        } finally {
+            await s.engine.stop();
+        }
+    });
+
+test("Claude Code: a message that starts with a path isn't a command: it goes with the rest", async () => {
+    const s = await working("claude-code");
+    try {
+        await s.send("one");
+        await s.send("/tmp/x.ts fails to build");
+        await s.stop();
+        await until(() => s.turns.length === 2);
+        expect(s.shown()).toEqual(["go", "one\n\n/tmp/x.ts fails to build"]);
+    } finally {
+        await s.engine.stop();
+    }
+});
+
+test("Claude Code: one steered in whose hooks ran already goes on without them running again, with what they added", async () => {
+    const ran = join(tempDir("stop-waiting-hooks-"), "ran");
+    const s = await working("claude-code", { settings: { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: `echo x >> '${ran}'; echo 'from the hook'` }] }] } } });
+    const runs = () => readFileSync(ran, "utf8").trim().split("\n").length;
+    try {
+        expect(runs()).toBe(1);
+        await s.send("one", { mode: "steer" });
+        await until(() => s.steered.length === 1);
+        expect(runs()).toBe(2);
+        await s.stop();
+        await until(() => s.turns.length === 2);
+        expect(s.shown()).toEqual(["go", "one"]);
+        expect(runs()).toBe(2);
+        expect(s.turns[1]!.prompt).toContain("from the hook");
     } finally {
         await s.engine.stop();
     }

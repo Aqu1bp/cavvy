@@ -428,11 +428,13 @@ describe("Esc stops only the answer", () => {
         process.env.FAKE_SCENARIO = "hang";
         process.env.FAKE_IGNORE_INTERRUPT = "1";
         stopTiming.interruptMs = 300;
-        const { run, events, client, session } = await makeAgent();
+        const { agent, run, events, client, session } = await makeAgent();
         const { ac, done } = await startHanging(run, events);
         ac.abort();
         expect(await done).toBe("aborted");
         expect(notices(events).join("\n")).toMatch(/didn't answer the stop in time.*\/tasks restart/);
+        // Nothing that waited goes to it (Runtime.runQueued).
+        expect(agent.stopUnanswered).toBe(true);
         const live = client.live.get(session.meta.id)!;
         expect(live.state).not.toBe("dead");
         expect(live.unresponsive).toBe(true);
