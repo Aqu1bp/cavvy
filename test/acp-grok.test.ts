@@ -685,6 +685,21 @@ describe("the backend, on the live pool, against a fake grok", () => {
         expect((await turn("next", { resumeId: a.ids[0] }).run).text).toBe("Hello there");
     });
 
+    test("Esc it doesn't answer: the turn ends as stopped, and says it went unanswered (nothing goes on to it then)", async () => {
+        process.env.FAKE_ACP_IGNORE_CANCEL = "1";
+        try {
+            await backend.shutdown();
+            backend = new AcpBackend(registry.getProvider("grok")!, { interruptMs: 200 });
+            const ac = new AbortController();
+            const a = turn("[[slow]]", { signal: ac.signal });
+            while (!a.events.some((e) => e.type === "tool_start")) await Bun.sleep(5);
+            ac.abort();
+            expect(await a.run).toMatchObject({ reason: "aborted", unanswered: true });
+        } finally {
+            delete process.env.FAKE_ACP_IGNORE_CANCEL;
+        }
+    });
+
     test("Esc, then out of auto before the deadline, unanswered: the turn ends aborted at Esc's deadline, and the auto process is stopped", async () => {
         process.env.FAKE_ACP_IGNORE_CANCEL = "1";
         try {

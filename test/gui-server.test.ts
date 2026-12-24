@@ -1333,26 +1333,39 @@ describe("connecting", () => {
         for (let k = 0; k < 1000 && rt.busy; k++) await Bun.sleep(10);
     }
 
-    test("a message the user interrupts while its hooks run goes back to the composer, with its image", async () => {
-        const { removeAgentConfig } = await import("../src/providers/registry");
-        const marker = join(tempDir("hook-"), "running");
-        const { engine, c, id, rt, events } = await waitingOnBackground(`grep -q 'look at' && { touch '${marker}'; sleep 3; }; exit 0`);
-        try {
-            const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
-            await engine.handle(c, "session.send", { id, text: "look at this", images: [{ mediaType: "image/png", data: png }], mode: "queue" });
-            for (let k = 0; k < 500 && !existsSync(marker); k++) await Bun.sleep(10);
-            expect(existsSync(marker)).toBe(true);
-            await engine.handle(c, "session.interrupt", { id });
-            await settled(rt);
-            const draft = events.find((e) => e.type === "draft");
-            expect(draft).toMatchObject({ text: "look at this", images: [{ mediaType: "image/png", data: png }] });
-            expect(rt.session.messages.some((m) => m.role === "user" && JSON.stringify(m.content).includes("look at this"))).toBe(false);
-        } finally {
-            await engine.stop();
-            for (const k of ["FAKE_SCENARIO", "FAKE_SECOND_SCENARIO", "FAKE_BACKGROUND_MS", "FAKE_LOG"]) delete process.env[k];
-            removeAgentConfig("claude-code");
-        }
-    }, 30_000);
+    for (const twice of [false, true])
+        test(`Esc${twice ? " twice" : ""} while the hooks of a message that waited run: the stopped turn doesn't record it, and it ${twice ? "goes back to the composer" : "goes on after it, as Claude Code has it"}, with its image`, async () => {
+            const { removeAgentConfig } = await import("../src/providers/registry");
+            const marker = join(tempDir("hook-"), "running");
+            // Only the first time: the hooks were cut short, so they run again if it goes on.
+            const { engine, c, id, rt, events } = await waitingOnBackground(`grep -q 'look at' && ! test -e '${marker}' && { touch '${marker}'; sleep 3; }; exit 0`);
+            try {
+                const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+                await engine.handle(c, "session.send", { id, text: "look at this", images: [{ mediaType: "image/png", data: png }], mode: "queue" });
+                for (let k = 0; k < 500 && !existsSync(marker); k++) await Bun.sleep(10);
+                expect(existsSync(marker)).toBe(true);
+                await engine.handle(c, "session.interrupt", { id });
+                if (twice) await engine.handle(c, "session.interrupt", { id });
+                await settled(rt);
+                const draft = events.find((e) => e.type === "draft");
+                const said = rt.session.messages.filter((m) => m.role === "user" && JSON.stringify(m.content).includes("look at this"));
+                if (twice) {
+                    expect(draft).toMatchObject({ text: "look at this", images: [{ mediaType: "image/png", data: png }] });
+                    expect(said).toEqual([]);
+                } else {
+                    expect(draft).toBeUndefined();
+                    expect(said).toHaveLength(1);
+                    expect(said[0]!.content.some((p) => p.type === "image")).toBe(true);
+                    // After the note that the turn before was stopped.
+                    expect(rt.session.messages.findIndex((m) => m.meta?.kind === "interrupt")).toBeLessThan(rt.session.messages.indexOf(said[0]!));
+                    expect(rt.snapshot().turns.at(-1)!.prompt?.text).toBe("look at this");
+                }
+            } finally {
+                await engine.stop();
+                for (const k of ["FAKE_SCENARIO", "FAKE_SECOND_SCENARIO", "FAKE_BACKGROUND_MS", "FAKE_LOG"]) delete process.env[k];
+                removeAgentConfig("claude-code");
+            }
+        }, 30_000);
 
     test("a message its hook blocks while Claude Code waits leaves the turn as it was: the report lands there and is kept", async () => {
         const { removeAgentConfig } = await import("../src/providers/registry");

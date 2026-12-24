@@ -614,6 +614,8 @@ export class Agent {
     private serverTools: ServerTool[] = [];
     /** The last run stopped on the plan's usage limit (an agent CLI said so), and when that resets if known. */
     limitStop?: { resetsAt?: number };
+    /** The last run or compaction was stopped and its agent CLI didn't answer in time: it may still be at it (BackendResult.unanswered). */
+    stopUnanswered = false;
     /** The turn stopped because something isn't signed in (an agent CLI, gcloud for Vertex): which, and the advice the host's card replaces. */
     signedOutStop?: { target: string; account: string; advice: string };
     private serverInstructions = "";
@@ -800,6 +802,7 @@ export class Agent {
         const thisRun: { over: boolean } = (this.thisRun = { over: false });
         this.prompted = false;
         this.limitStop = undefined;
+        this.stopUnanswered = false;
         this.signedOutStop = undefined;
         this.signedOutUnasked = undefined;
         this.askedSignIns.clear();
@@ -1645,6 +1648,7 @@ export class Agent {
     async compact(opts: { auto: boolean; signal: AbortSignal; instructions?: string; continuing?: boolean; idle?: boolean; keepLast?: boolean }): Promise<boolean> {
         // Until a request of the conversation's own: usage a cancelled backend compaction reports doesn't count.
         if (opts.idle) this.idleTried = true;
+        this.stopUnanswered = false;
         if (isAgentBackend(this.client)) return this.compactBackend(this.client, opts);
         let history = this.session.messages;
         const last = history.at(-1);
@@ -2064,11 +2068,9 @@ export class Agent {
     /**
      * A turn its CLI started by itself, waiting to be taken over in the process releaseAccountProcess lets go of for
      * an account change (#408): it isn't taken over. What it reported is shown and told to the model, as cannotAdopt
-     * does (#305). One answering the user's own message (`prompt`) reported nothing: the caller puts their message
-     * back. Called before the release, so what a turn without a report says is still collected, as it ends with it.
+     * does (#305). Called before the release, so what a turn without a report says is still collected, as it ends with it.
      */
     dropAdopt(w: BackendWake) {
-        if (w.prompt) return;
         const name = getProvider(w.provider)?.name ?? w.provider;
         this.reportUnadopted(w, name, "it ran on the account this session used before, whose process stops for the account change", "on the account this session used before");
     }
@@ -2122,17 +2124,6 @@ export class Agent {
     /** The session's background work, as one list (src/agent/background.ts): running and ended. */
     backgroundTasks(): BackgroundTaskInfo[] {
         return (this.state.background ?? new SessionBackground()).list({ delegated: this.delegatedTasks, shells: this.state.shells });
-    }
-
-    /**
-     * Esc with a message the user sent meanwhile: the backend sends it at once in place of the running turn
-     * (Claude Code's send-now), which it reports back as a wake turn to adopt as the user's. False when it can't.
-     */
-    sendNow(text: string): boolean {
-        // Not one the user's UserPromptSubmit hooks haven't admitted (they may block it, or add to it): it waits in
-        // the queue, and goes through them as a prompt of its own once the turn has stopped.
-        if (!this.o.isSubagent && this.hookSettings().hooks?.UserPromptSubmit?.length) return false;
-        return isAgentBackend(this.client) && Boolean(this.client.sendNow?.(this.session.meta.id, text));
     }
 
     /** Restart the session's live CLI process (it didn't answer a stop): what it runs in the background stops. */
@@ -2831,6 +2822,7 @@ export class Agent {
                 return "error";
             }
             this.recordBackendTurn(provider, name, result);
+            this.stopUnanswered = Boolean(result.unanswered);
             // Whether the CLI had this prompt: not one it refused, or that was stopped before it went (refused too).
             const delivered = adoptedRound || !result.refused;
             if (result.reason === "aborted" || signal.aborted) {
@@ -3010,6 +3002,7 @@ export class Agent {
         this.backendsUsed.add(backend);
         await loadAgentSecrets(this.model.provider);
         const r = await backend.compact({ ...this.backendTurn(opts.signal, session, sink), resumeId: resume.id, forkSession: resume.fork, instructions: opts.instructions });
+        this.stopUnanswered = Boolean(r.unanswered);
         if (r.reason === "aborted") throw new ProviderError("aborted");
         if (r.reason === "error") throw new Error(r.error ?? "Compaction failed");
         this.contextTokens = 0;
