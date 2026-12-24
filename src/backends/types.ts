@@ -410,6 +410,8 @@ export interface BackendResult {
     reason: TurnEndReason;
     /** The assistant's text over the whole turn. */
     text: string;
+    /** Its own words alone, when `text` has more for the history (what the user answered it): what hooks are given. */
+    said?: string;
     /** Its answer: what it said last, without the narration on the way (what a sub-agent reports). Text when not given. */
     answer?: string;
     /** What the backend did, e.g. Bash(npm test). */

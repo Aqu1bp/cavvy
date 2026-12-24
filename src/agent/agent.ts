@@ -811,6 +811,7 @@ export class Agent {
         this.hookStop = undefined;
         this.lastEnd = undefined;
         this.turnError = undefined;
+        this.backendSaid = undefined;
         this.autoCompactBlocked = false;
         // A turn is work: the session goes up the sidebar (Session.worked), wherever it runs (the app, the terminal, cavvy run).
         if (!this.o.isSubagent) this.session.worked(Date.now(), true);
@@ -827,7 +828,7 @@ export class Agent {
             const reason = (this.lastEnd = await this.runInner(content, opts));
             if (reason === "error" && !this.o.isSubagent) {
                 const message = this.turnError ?? "The turn ended on an error";
-                void this.hooks("StopFailure", { error: errorType(message), error_details: message, last_assistant_message: this.lastAssistantText() });
+                void this.hooks("StopFailure", { error: errorType(message), error_details: message, last_assistant_message: this.backendSaid ?? this.lastAssistantText() });
             }
             return reason;
         } finally {
@@ -2868,7 +2869,7 @@ export class Agent {
             const stopEvent = this.o.isSubagent ? "SubagentStop" : "Stop";
             if (settings.hooks?.[stopEvent]?.length && stopRounds < 3) {
                 const sub = this.o.subagent;
-                const h = await this.hooks(stopEvent, { ...(sub ? { description: sub.description } : {}), stop_hook_active: stopRounds > 0, last_assistant_message: result.text, last_message: result.text }, signal);
+                const h = await this.hooks(stopEvent, { ...(sub ? { description: sub.description } : {}), stop_hook_active: stopRounds > 0, last_assistant_message: result.said ?? result.text, last_message: result.said ?? result.text }, signal);
                 if (this.hookStop) {
                     this.endNotice("warn", `Stopped by a hook: ${this.hookStop}`);
                     this.hookStop = undefined;
@@ -2903,12 +2904,16 @@ export class Agent {
         if (r.text.trim()) content.push({ type: "text", text: r.text });
         if (r.actions.length) content.push({ type: "text", text: backendActionsNote(name, r.actions) });
         if (!content.length) return;
+        this.backendSaid = r.said;
         this.session.push({ role: "assistant", content, provider, model: this.model.id, stopReason: r.reason === "done" ? "end_turn" : "other" });
         // As a sub-agent it reports its answer (not what it said on the way), then, shorter, what it did.
         const answer = (r.answer ?? r.text).trim();
         // Redacted as the stored turn is: it goes to another model.
         this.backendReport = redact([answer, r.actions.length ? backendActionsNote(name, r.actions, REPORT_ACTIONS_CHARS) : ""].filter(Boolean).join("\n\n"));
     }
+
+    /** The last backend turn's own words, when its message in the history has more (BackendResult.said). */
+    private backendSaid?: string;
 
     /** The last backend turn as its report, when this agent is a sub-agent on a backend. */
     private backendReport?: string;

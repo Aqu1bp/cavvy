@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fakeLog } from "./helpers/fake-env";
 import { isolate } from "./helpers/isolate";
@@ -102,6 +103,27 @@ for (const live of [true, false]) {
             expect(h.rt.asks).toHaveLength(0);
         }, { env: { FAKE_PHASES: "1", FAKE_CODEX_SCENARIO: "async-finished", FAKE_ASYNC_AFTER_MS: "150", FAKE_GOAL_TURNS: "2" } });
     }, 20000);
+}
+
+for (const live of [true, false]) {
+    for (const [event, env] of [
+        ["Stop", { FAKE_CODEX_SCENARIO: "async-question", FAKE_STEER_WAKES: "1" }],
+        ["StopFailure", { FAKE_CODEX_SCENARIOS: "async-finished,usage-limit" }],
+    ] as const) {
+        test(`Codex (${mode(live)}): a ${event} hook is given Codex's words, not the user's answer; the history has both`, async () => {
+            const heard = join(kit.bin, `${event}-${live}.json`);
+            await kit.withApp("codex", live, async (h) => {
+                await h.rt.send("Choose a color");
+                await until(() => h.rt.waitingKind === "question" || h.rt.asks.length > 0);
+                h.rt.respond(h.rt.asks[0]!.id, { kind: "question", answers: ["Blue"] });
+                await until(() => h.ended(0) && existsSync(heard) && readFileSync(heard, "utf8").endsWith("}"));
+                const said = JSON.parse(readFileSync(heard, "utf8")).last_assistant_message;
+                expect(said).toStartWith("Running it.");
+                expect(said).not.toContain("the user answered");
+                expect(h.lastAnswer()).toContain('[Codex asked "Which color?", and the user answered: Blue]');
+            }, { env: { FAKE_PHASES: "1", ...env }, settings: { hooks: { [event]: [{ command: `cat > '${heard}'` }] } } });
+        }, 20000);
+    }
 }
 
 test("a goal's first turn over before its start is answered: still text, nothing waits", async () => {

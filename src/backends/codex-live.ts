@@ -71,6 +71,7 @@ import {
     type Origin,
     type SubAgent,
     type TurnOutput,
+    wordsOf,
 } from "./codex";
 
 /** How long finished background commands are gathered before a turn tells Codex (two ending together make one turn). */
@@ -118,7 +119,7 @@ interface LiveOutput extends TurnOutput {
 /** Text for a label or note, cut to `max`: redacted whole first, so a secret the cut would split is still caught. */
 const shown = (text: string, max: number): string => clip(redact(text), max);
 
-const newOutput = (): LiveOutput => ({ texts: [], actions: [], answer: { parts: [], last: "" } });
+const newOutput = (): LiveOutput => ({ texts: [], said: [], actions: [], answer: { parts: [], last: "" } });
 
 /** One turn of Cavvy's on a live app-server: the user's prompt (with what follows it), an adopted wake, or a compaction. */
 export class LiveRun {
@@ -352,6 +353,7 @@ export class CodexLiveConnection extends CodexTurn {
         if (!o) return;
         this.outs.delete(id);
         run.out.texts.push(...o.texts);
+        run.out.said.push(...o.said);
         run.out.actions.push(...o.actions);
         if (o.answer.parts.length || o.answer.last) run.out.answer = o.answer;
         if (o.failure) this.failure ??= o.failure;
@@ -683,14 +685,14 @@ export class CodexLiveConnection extends CodexTurn {
     async result(run: LiveRun, r: LiveTurnResult): Promise<BackendResult> {
         // Codex's error may not say when the limit resets; its limits do.
         if (this.limitHit && !this.limits?.resetsAt && !this.aborted && !this.rpc.closed) await this.readLimits();
-        const text = run.out.texts.join("\n\n");
+        const words = wordsOf(run.out);
         const answer = answerOf(run.out.answer) || undefined;
         const actions = run.out.actions;
-        if (this.aborted || run.aborted) return { reason: "aborted", text, answer, actions };
+        if (this.aborted || run.aborted) return { reason: "aborted", ...words, answer, actions };
         const failure = this.modeKilled ?? this.failure ?? (r.reason === "error" ? (r.error ?? "Codex stopped before the turn finished") : undefined);
         run.failure = failure;
-        if (failure) return { reason: "error", text, answer, actions, error: this.limitHit ? `${limitAccountLabel(this.def.id, this.t.accountId)}: usage limit reached. ${resetSentence(this.limits?.resetsAt, "Codex")} Choose another account with /account or the plan meter, then send again.` : failure, ...(this.limitHit ? { limit: limitStopOf(this.limits, this.limits?.resetsAt) } : {}) };
-        return { reason: "done", text, answer, actions };
+        if (failure) return { reason: "error", ...words, answer, actions, error: this.limitHit ? `${limitAccountLabel(this.def.id, this.t.accountId)}: usage limit reached. ${resetSentence(this.limits?.resetsAt, "Codex")} Choose another account with /account or the plan meter, then send again.` : failure, ...(this.limitHit ? { limit: limitStopOf(this.limits, this.limits?.resetsAt) } : {}) };
+        return { reason: "done", ...words, answer, actions };
     }
 
     /** A segment's messages that never went out (the run was stopped before): saved for the next turn at detach. */
@@ -1782,7 +1784,7 @@ export class CodexLive {
 
     private async drive(s: LiveCliSession, a: CodexLiveAdapter, run: LiveRun): Promise<BackendResult> {
         const t = run.t;
-        const error = (message: string, extra: Partial<BackendResult> = {}): BackendResult => ({ reason: "error", text: run.out.texts.join("\n\n"), actions: run.out.actions, error: message, ...extra });
+        const error = (message: string, extra: Partial<BackendResult> = {}): BackendResult => ({ reason: "error", ...wordsOf(run.out), actions: run.out.actions, error: message, ...extra });
         let r: LiveTurnResult;
         let first = true;
         /** The run's prompt never reached Codex (its app-server didn't start, turn/start was refused): BackendResult.refused. */

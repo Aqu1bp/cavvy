@@ -640,9 +640,13 @@ function noteMessage(a: Answer, turn: string | undefined, phase: unknown, text: 
 /** What a turn said and did: its messages, its answer, its actions. */
 export interface TurnOutput {
     texts: string[];
+    /** `texts` without what the user answered: Codex's own words. */
+    said: string[];
     actions: string[];
     answer: Answer;
 }
+
+export const wordsOf = (o: TurnOutput): Pick<BackendResult, "text" | "said"> => ({ text: o.texts.join("\n\n"), ...(o.said.length < o.texts.length ? { said: o.said.join("\n\n") } : {}) });
 
 export const answerOf = (a: Answer): string => (a.parts.length ? a.parts.join("\n\n") : a.last);
 
@@ -690,11 +694,12 @@ export class CodexTurn {
     private asyncMessages = new Set<string>();
     protected questions = new Map<AbortController, Promise<void>>();
     protected texts: string[] = [];
+    protected said: string[] = [];
     /** The main thread's answer: what a sub-agent on Codex reports. */
     protected answer: Answer = { parts: [], last: "" };
     /** Where what the main thread says and does goes: this turn's (a live connection's: the Codex turn's it's in). */
     protected output(): TurnOutput {
-        return { texts: this.texts, actions: this.actions, answer: this.answer };
+        return { texts: this.texts, said: this.said, actions: this.actions, answer: this.answer };
     }
     protected actions: string[] = [];
     /** Codex's own sub-agents, by thread. */
@@ -1218,12 +1223,12 @@ export class CodexTurn {
         for (const [id, it] of this.items) this.endItem(id, it, this.aborted ? "Interrupted by user" : it.sub ? "Stopped with the sub-agent." : "Codex stopped before this finished.", true);
         // Sub-agents still working stopped with Codex.
         for (const sub of new Set(this.subs.values())) if (sub.turnId) this.endSubTurn(sub, "aborted");
-        const text = this.texts.join("\n\n");
+        const words = wordsOf(this.output());
         const answer = answerOf(this.answer) || undefined;
         const notSent = this.promptDelivery === "unsent" || this.promptDelivery === "refused";
-        if (this.aborted) return { reason: "aborted", text, answer, actions: this.actions, ...(notSent ? { refused: true } : {}) };
-        if (this.failure) return { reason: "error", text, answer, actions: this.actions, error: this.limitHit ? `${limitAccountLabel(this.def.id, this.t.accountId)}: usage limit reached. ${resetSentence(this.limits?.resetsAt, "Codex")} Choose another account with /account or the plan meter, then send again.` : this.failure, ...(this.limitHit ? { limit: limitStopOf(this.limits, this.limits?.resetsAt) } : {}), ...(notSent ? { refused: true } : {}) };
-        return { reason: "done", text, answer, actions: this.actions };
+        if (this.aborted) return { reason: "aborted", ...words, answer, actions: this.actions, ...(notSent ? { refused: true } : {}) };
+        if (this.failure) return { reason: "error", ...words, answer, actions: this.actions, error: this.limitHit ? `${limitAccountLabel(this.def.id, this.t.accountId)}: usage limit reached. ${resetSentence(this.limits?.resetsAt, "Codex")} Choose another account with /account or the plan meter, then send again.` : this.failure, ...(this.limitHit ? { limit: limitStopOf(this.limits, this.limits?.resetsAt) } : {}), ...(notSent ? { refused: true } : {}) };
+        return { reason: "done", ...words, answer, actions: this.actions };
     }
 
     protected setGoal(raw: unknown) {
@@ -1910,6 +1915,7 @@ export class CodexTurn {
             if (sub) return;
             if (!this.streamed.has(id)) this.sink.emit({ type: "text", text });
             this.output().texts.push(text);
+            this.output().said.push(text);
             this.sink.emit({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }], provider: this.def.id, model: this.t.model.id } });
             return;
         }
@@ -2406,7 +2412,9 @@ export class CodexTurn {
     /** What the turn has said and done so far, taken out: recorded before a message the user sent meanwhile. */
     protected progress(): BackendResult {
         const out = this.output();
-        return { reason: "done", text: out.texts.splice(0).join("\n\n"), actions: out.actions.splice(0) };
+        const words = wordsOf(out);
+        out.texts.length = out.said.length = 0;
+        return { reason: "done", ...words, actions: out.actions.splice(0) };
     }
 
     /**
