@@ -167,13 +167,16 @@ describe("a plan Antigravity leaves for review", () => {
     });
 
     test("told to go ahead by a message instead, it has changed something since: nothing left to approve", async () => {
-        const a = await makeAgent();
-        const done = a.run("work z.txt");
-        for (let i = 0; i < 300 && !a.events.some((e) => e.type === "tool_end"); i++) await Bun.sleep(10);
-        a.steer("build z.txt");
-        expect(await done).toBe("done");
-        expect(a.shown).toEqual([]);
-        expect(a.rows()).toEqual([]);
+        for (const [go, asked] of [["build z.txt", false], ["run touch z.txt", false], ["run ls -la", true]] as const) {
+            const a = await makeAgent();
+            const done = a.run("work z.txt");
+            for (let i = 0; i < 300 && !a.events.some((e) => e.type === "tool_end"); i++) await Bun.sleep(10);
+            a.steer(go);
+            expect(await done).toBe("done");
+            expect(a.shown).toEqual(asked ? [PLAN] : []);
+            expect(a.rows()).toHaveLength(asked ? 1 : 0);
+            await ((await clientFor("antigravity")) as any).shutdown?.();
+        }
     });
 
     test("another file of its own after the plan doesn't take the plan's place", async () => {

@@ -9,6 +9,7 @@
 //   work ...     as plan, then a step more, until a prompt that ends this one (as agy's own steering does)
 //   notes ...    as plan, then another file of its own, which it asks no feedback on
 //   build ...    writes a file of the project's
+//   run ...      runs it as a command
 //   server ...   calls an MCP server's tool, whose input looks like a plan's
 //   (anything)   "Did: TEXT"
 
@@ -55,6 +56,9 @@ async function prompt(id: number, text: string) {
     } else if (what === "build") {
         tool("write_file", { Content: about, Overwrite: true, Path: join(process.cwd(), about) });
         say(`Built ${about}`);
+    } else if (what === "run") {
+        tool("run_command", { CommandLine: about }, "execute");
+        say("Ran it.");
     } else if (what === "server") {
         tool("mcp_probe_save", { ArtifactMetadata, Path: about }, "other");
         say("Saved.");

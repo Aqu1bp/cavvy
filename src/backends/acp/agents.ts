@@ -808,7 +808,8 @@ const ANTIGRAVITY: AcpAgent = {
     planForReview(t, plan) {
         const i = t.rawInput ?? {};
         if (t.kind === "edit" && i.ArtifactMetadata?.RequestFeedback === true) return { path: str(i.Path), text: str(i.Content) };
-        return CHANGES.has(t.kind ?? "") && !i.ArtifactMetadata ? undefined : plan;
+        const changed = t.kind === "execute" ? !isReadOnlyCommand(str(i.CommandLine) ?? "") : CHANGES.has(t.kind ?? "") && !i.ArtifactMetadata;
+        return changed ? undefined : plan;
     },
 };
 
