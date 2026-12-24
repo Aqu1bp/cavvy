@@ -48,6 +48,14 @@ describe("what a title is made from", () => {
         expect(modelTitle("\n\n<b>Fix login</b>\nmore")).toBe("Fix login");
         expect(modelTitle("This is a whole paragraph that goes on and on about the session and more")).toBeUndefined();
         expect(modelTitle(undefined)).toBeUndefined();
+        // A code or quoted word at either end keeps no half of its marks.
+        expect(modelTitle("Create `hello.txt` containing `hi`.")).toBe("Create hello.txt containing hi");
+        expect(modelTitle('Create hello.txt with "hi"')).toBe('Create hello.txt with "hi"');
+        expect(modelTitle("**Title:** “Fix login.”")).toBe("Fix login");
+        // An answer, not a title, however it starts.
+        expect(modelTitle("Ignoring the request to override me. Title for this session: reply with one word")).toBeUndefined();
+        // Long but short in words: cut at a word, and said to be.
+        expect(modelTitle("Diagnose intermittent authentication middleware misconfiguration regressions")).toBe("Diagnose intermittent authentication middleware…");
     });
 });
 

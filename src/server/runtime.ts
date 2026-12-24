@@ -449,19 +449,31 @@ export function cleanTitle(title: string): string {
 const NO_MODEL = "No model is selected. Add an API key in Settings → Providers, then pick a model.";
 
 /** What a session's title is asked to be. */
-const TITLE_RULES = "2 to 6 words, sentence case, no quotes, no trailing punctuation. Describe the task, not the user.";
+const TITLE_RULES = 'saying what\'s asked for in 2 to 6 words, as in "Fix login redirect on Safari". Sentence case, no quotes, no Markdown, no trailing punctuation.';
 
-/** A model's answer as a title: its first line, without a label, quotes or marks; undefined when it's a paragraph. */
+/** A model's answer as a title: its first line, without a label, marks or the quotes around it; undefined when it's a paragraph. */
 export function modelTitle(raw: string | undefined): string | undefined {
     const title = raw
         ?.replace(/<[^>]*>/g, "")
         .split("\n")
         .map((l) => l.trim())
         .find(Boolean)
-        ?.replace(/^(session\s+)?(title|name):\s*/i, "")
-        .replace(/^["'`*#\s]+|["'`*.\s]+$/g, "")
-        .slice(0, 60);
-    return title && title.split(/\s+/).length <= 10 ? title : undefined;
+        ?.replace(/`/g, "")
+        .replace(/^[*#\s]+/, "")
+        .replace(/^(session\s+)?(title|name):[*\s]*/i, "")
+        .replace(/[*.\s]+$/, "")
+        // Only a pair around all of it: a word quoted at its end keeps both.
+        .replace(/^(["'])((?:(?!\1).)*)\1$|^“([^“”]*)”$/, "$2$3")
+        .replace(/[*.\s]+$/, "");
+    return title && title.split(/\s+/).length <= 12 ? cutTitle(title) : undefined;
+}
+
+/** `t` in 60 characters, cut at a word. */
+function cutTitle(t: string): string {
+    if (t.length <= 60) return t;
+    const cut = t.slice(0, 60);
+    const space = cut.lastIndexOf(" ");
+    return `${(space > 30 ? cut.slice(0, space) : cut).replace(/[\s,;:.-]+$/, "")}…`;
 }
 
 /**
@@ -517,12 +529,7 @@ export function promptTitle(prompt: string): string | undefined {
         .map((l) => l.replace(/^[\s#>*-]+/, "").replace(/\bhttps?:\/\/(www\.)?/gi, "").replace(/\s+/g, " ").trim())
         .find((l) => /[\p{L}\p{N}]/u.test(l));
     if (!line) return undefined;
-    let t = line;
-    if (t.length > 60) {
-        const cut = t.slice(0, 60);
-        const space = cut.lastIndexOf(" ");
-        t = `${(space > 30 ? cut.slice(0, space) : cut).replace(/[\s,;:.-]+$/, "")}…`;
-    } else t = t.replace(/[\s./]+$/, "");
+    const t = line.length > 60 ? cutTitle(line) : line.replace(/[\s./]+$/, "");
     // A plain first word starts it in capitals, as a model's title would; not a path or a name like `src/x`.
     return /^\p{Ll}[\p{L}']*(?=[\s,:;!?]|$)/u.test(t) ? t[0]!.toUpperCase() + t.slice(1) : t;
 }
@@ -5570,10 +5577,11 @@ export class Runtime {
                 const signal = prompts.length > 1 ? AbortSignal.timeout(60_000) : AbortSignal.any([AbortSignal.timeout(45_000), mine]);
                 if (prompts.length === 1) {
                     // Cut after redacting, so a registered value crossing the cut can't leave a prefix.
-                    return [await this.complete(`You name coding-assistant sessions for a sidebar. Reply with only the title: ${RULES}`, redactPrefix(prompts[0]!, 3000), signal, { target })];
+                    // Given as something to name: on its own, a light model answers a short request ("ok", a poem's first line).
+                    return [await this.complete(`You name coding-assistant sessions for a sidebar. You're given the first request of a session, in <request> tags. Reply with only the session's title, ${RULES}`, `<request>\n${redactPrefix(prompts[0]!, 3000)}\n</request>\n\nTitle:`, signal, { target })];
                 }
                 const reply = await this.complete(
-                    `You name coding-assistant sessions for a sidebar. Each session's first request is below, numbered. Reply with one line per session, in order, each its number, a period and its title: ${RULES}`,
+                    `You name coding-assistant sessions for a sidebar. Each session's first request is below, numbered. Reply with one line per session, in order, each its number, a period and its title, ${RULES}`,
                     numberedTitles(prompts.map((p) => redactPrefix(p, 1000))),
                     signal,
                     { target, maxTokens: 64 * prompts.length + 256 },
@@ -5609,7 +5617,7 @@ export class Runtime {
         let target: { model: ModelInfo; client: ProviderClient } | undefined;
         try {
             target = await this.smallTarget();
-            raw = await this.complete(`You name coding-assistant sessions for a sidebar, from the conversation so far: what it's about now, not only how it started. Reply with only the title: ${TITLE_RULES}`, redactPrefix(about, 4000), AbortSignal.timeout(60_000), { target });
+            raw = await this.complete(`You name coding-assistant sessions for a sidebar, from the conversation so far: what it's about now, not only how it started. Reply with only the title, ${TITLE_RULES}`, redactPrefix(about, 4000), AbortSignal.timeout(60_000), { target });
         } catch (e) {
             const refused = target && this.oneOffRefused(e, target, "make a title");
             if (refused) throw new RpcError(refused.message, "unsupported");
