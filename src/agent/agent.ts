@@ -29,7 +29,7 @@ import type {
 } from "../providers/types";
 import { retryWords } from "./retry-words";
 import { ProviderError, modelRef, parseModelRef, textOf, toolCallsOf, assistantText } from "../providers/types";
-import type { Effort, Settings } from "../config/settings";
+import { effortFor, type Effort, type Settings } from "../config/settings";
 import { claudePluginDirs, loadsPluginsNatively, withoutPluginHooks } from "../plugins/native";
 import type { ApprovedMcpServers } from "../mcp/manager";
 import type { PermissionMode } from "../permissions/modes";
@@ -817,7 +817,7 @@ export class Agent {
             messages,
             tools: this.toolSchemas(),
             maxTokens: s.maxOutputTokens,
-            effort: s.effort,
+            effort: s.effort === "persistent" ? undefined : s.effort,
             fastMode: this.fastMode(),
             showThinking: s.showThinking,
             signal,
@@ -1497,7 +1497,8 @@ export class Agent {
         if (!settings.hooks?.[event]?.length) return undefined;
         const sub = this.o.subagent;
         const common: Record<string, unknown> = { session_id: sub?.parentSessionId ?? this.session.meta.id, permission_mode: this.o.mode.get(), ...(sub ? { agent_id: this.session.meta.id, agent_type: sub.type } : {}) };
-        if (settings.effort) common.effort = { level: settings.effort };
+        const effort = effortFor(this.model, settings.effort);
+        if (effort) common.effort = { level: effort };
         const h = await runHooks(settings, event, { ...common, ...payload }, this.state.cwd, this.hookServices(signal)).catch((e): HookOutcome => ({ errors: [`${event} hook failed: ${(e as Error).message}`], messages: [] }));
         for (const message of h.errors) this.emit({ type: "notice", level: "warn", message });
         // A hook's systemMessage is for you to read, not a problem.
@@ -1834,7 +1835,7 @@ export class Agent {
             accountId: this.session.accountId(this.model.provider),
             model: this.model,
             mode: this.o.mode.get(),
-            effort: s.effort,
+            effort: effortFor(this.model, s.effort),
             fastMode: this.fastMode(),
             appendSystemPrompt: this.o.appendSystemPrompt,
             backgroundWaitSec: s.claudeCode?.backgroundWaitSec,
@@ -2714,6 +2715,7 @@ export class Agent {
             ...this.backendHooks(sessionSignal),
             mode: () => this.o.mode.get(),
             fastMode: () => this.fastMode(),
+            effort: () => effortFor(this.model, this.o.settings().effort),
             onScreen: () => this.o.host.ui.onScreen?.() ?? true,
             permission: async (req) => {
                 // A background sub-agent's goes on past the turn (and Esc): only the session's end, or the backend
@@ -4851,7 +4853,7 @@ export function writesOf(call: { id?: string; name: string; input?: Record<strin
 }
 
 /** An agent CLI's tools that only read or look things up, by the names its calls are shown with. */
-const CLI_READS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead", "WebFetch", "WebSearch", "BashOutput", "TaskOutput", "TodoWrite", "ToolSearch"]);
+const CLI_READS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead", "WebFetch", "WebSearch", "BashOutput", "TaskOutput", "TodoWrite", "ToolSearch", "Sleep"]);
 
 /** The calls that start a sub-agent (Cavvy's, Claude Code's). */
 const SPAWNS_AGENT = new Set(["Task", "Agent", DELEGATE_TOOL]);

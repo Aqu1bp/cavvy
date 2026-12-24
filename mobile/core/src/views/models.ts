@@ -53,8 +53,9 @@ view<{ id?: string }>("models", (p) => {
                 };
             });
         const picks = p.id ? undefined : comparePicks();
+        const used = modelView(p.id, state, saved, p.id ? app.settings.effort : homeSettings().effort);
         return {
-            now: modelView(p.id, state, saved), effort: state?.effort ?? (p.id ? app.settings.effort : homeSettings().effort), fast: (p.id ? state?.fastMode : homeSettings().fastMode) || undefined,
+            now: used, effort: used.effort, fast: (p.id ? state?.fastMode : homeSettings().fastMode) || undefined,
             busy: (state?.busy && !state.activity?.idle) || undefined, loading: !listed.length || undefined, groups, favorites,
             // Picking several at once is for a new session.
             picks, picked: picks?.map((r) => refLabel(r, listed).name),

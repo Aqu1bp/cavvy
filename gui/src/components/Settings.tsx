@@ -3,7 +3,7 @@
 // when it's been changed.
 
 import { createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
-import { AlertTriangle, ArrowLeft, ChartNoAxesColumn, Check, KeyRound, CircleAlert, Copy, ExternalLink, Info, Keyboard, Minus, Palette, Plus, Puzzle, RotateCcw, SlidersHorizontal, Smartphone, X } from "lucide-solid";
+import { AlertTriangle, ArrowLeft, ChartNoAxesColumn, Check, KeyRound, CircleAlert, Copy, ExternalLink, Infinity as InfinityIcon, Info, Keyboard, Minus, Palette, Plus, Puzzle, RotateCcw, SlidersHorizontal, Smartphone, X } from "lucide-solid";
 import { MODE_LABELS, type ComputerAccessState, type EffortLevel, type FollowUpMode, type GuiSettings, type PermissionModeId, type ProviderInfo } from "@shared/protocol";
 import { app, linkFor, refreshModels, refreshProviders, refreshSettings, reportError, rpc, serversUi, setApp, toast } from "../state/app";
 import { createStore, reconcile } from "solid-js/store";
@@ -33,8 +33,9 @@ import { createUpdateAction } from "./UpdateAction";
 import { MessageText } from "./ErrorCards";
 import { commandIn } from "../lib/error-text";
 import { ModeIcon, MODES } from "./ModePicker";
-import { EffortSlider, modelName, refLabel } from "./ModelPicker";
-import { effortLevels, effortOf } from "../lib/effort";
+import { modelName, refLabel } from "./ModelPicker";
+import { EFFORTS } from "../lib/effort";
+import { savedEffort } from "../lib/saved-effort";
 import { SidebarFrame } from "./Sidebar";
 import { NeedsYou } from "./Header";
 import { needsYou } from "../lib/rail";
@@ -196,20 +197,28 @@ function ModelSelect(p: { value?: string; onChange: (v: string) => void; empty: 
     return <Select label={p.label} value={p.value ?? ""} options={options()} width={SEL_W} onChange={p.onChange} />;
 }
 
-/** The design's slider with named stops (settings/parts.tsx StopSlider). Arrow keys, Home and End move it. */
-function StopSlider(p: { value: string; stops: { id: string; name: string }[]; onChange: (v: string) => void; label: string }) {
+/**
+ * The design's slider with named stops (settings/parts.tsx StopSlider). Arrow keys, Home and End move it. `back`: the
+ * last stop is persistent effort's ∞, set apart from the others; pressed again while it's on, it goes there.
+ */
+function StopSlider(p: { value: string; stops: { id: string; name: string }[]; onChange: (v: string) => void; label: string; back?: string }) {
     const at = () => Math.max(0, p.stops.findIndex((s) => s.id === p.value));
     const last = () => p.stops.length - 1;
     const pick = (i: number) => {
         const s = p.stops[Math.min(last(), Math.max(0, i))]!;
         if (s.id !== p.value) p.onChange(s.id);
     };
-    const pos = (i: number) => `calc(7 * var(--sp) + (100% - 14 * var(--sp)) * ${last() ? i / last() : 0})`;
+    const inf = () => p.back !== undefined;
+    /** Where a stop is along the track, 0 to 1. */
+    const part = (i: number) => (!last() ? 0 : inf() && i < last() ? (i / (last() - 1)) * 0.82 : i / last());
+    const pos = (i: number) => `calc(7 * var(--sp) + (100% - 14 * var(--sp)) * ${part(i)})`;
+    const under = (x: number) => p.stops.reduce((best, _, i) => (Math.abs(part(i) - x) < Math.abs(part(best) - x) ? i : best), 0);
     return (
         <div class="stopslider">
             <span class="stopslider-label">{p.stops[at()]?.name}</span>
             <div
                 class="stopslider-track"
+                data-inf={inf() ? (at() === last() ? "on" : "off") : undefined}
                 role="slider"
                 tabIndex={0}
                 aria-label={p.label}
@@ -228,24 +237,34 @@ function StopSlider(p: { value: string; stops: { id: string; name: string }[]; o
                 onPointerDown={(e) => {
                     if (e.button !== 0) return;
                     const el = e.currentTarget;
+                    // Pressed on the ∞ while it's on, and not dragged off it: letting go turns it off.
+                    let again = inf() && at() === last();
                     const move = (x: number) => {
                         const box = el.getBoundingClientRect();
-                        pick(Math.round(((x - box.left - sp(7)) / (box.width - sp(14))) * last()));
+                        const i = under((x - box.left - sp(7)) / (box.width - sp(14)));
+                        if (i !== last()) again = false;
+                        pick(i);
                     };
                     move(e.clientX);
                     el.setPointerCapture(e.pointerId);
                     const onMove = (ev: PointerEvent) => move(ev.clientX);
-                    const onUp = () => {
+                    const onUp = (ev: PointerEvent) => {
+                        if (again && ev.type === "pointerup") p.onChange(p.back!);
                         el.removeEventListener("pointermove", onMove);
                         el.removeEventListener("pointerup", onUp);
+                        el.removeEventListener("pointercancel", onUp);
                     };
                     el.addEventListener("pointermove", onMove);
                     el.addEventListener("pointerup", onUp);
+                    el.addEventListener("pointercancel", onUp);
                 }}
             >
                 <span class="stopslider-fill" style={{ width: pos(at()) }} />
-                <For each={p.stops}>{(_, i) => <i class="stopslider-stop" data-on={i() <= at() || undefined} style={{ left: pos(i()) }} />}</For>
-                <span class="stopslider-thumb" style={{ left: pos(at()) }} />
+                <For each={inf() ? p.stops.slice(0, -1) : p.stops}>{(_, i) => <i class="stopslider-stop" data-on={i() <= at() || undefined} style={{ left: pos(i()) }} />}</For>
+                <Show when={inf()} fallback={<span class="stopslider-thumb" style={{ left: pos(at()) }} />}>
+                    <Show when={at() < last()}><span class="stopslider-thumb" style={{ left: pos(at()) }} /></Show>
+                    <span class="stopslider-inf" title="Persistent"><InfinityIcon size={13} /></span>
+                </Show>
             </div>
         </div>
     );
@@ -282,7 +301,12 @@ function General() {
         { value: "", label: s().editor ? "None" : "Choose an editor", disabled: !s().editor },
         ...editorChoices().map((e) => ({ value: e.id, label: e.name, note: !e.installed ? "(not found)" : e.lines || e.id === "finder" ? undefined : "(without line numbers)" })),
     ];
-    const effortStops = [{ id: "", name: "Provider's default" }, ...effortLevels(undefined).map((e) => ({ id: e.id as string, name: e.label }))];
+    const effort = createMemo(() => savedEffort(app.models, s()));
+    const effortStops = () => [{ id: "", name: "Provider's default" }, ...EFFORTS.filter((e) => e.id !== "persistent" || effort().persistent).map((e) => ({ id: e.id as string, name: e.label }))];
+    const setEffort = (v: string) => {
+        if (v === "persistent") setPrefs("effortBefore", "new", effort().value);
+        void update({ effort: v as EffortLevel });
+    };
     return (
         <>
             <Section title="Defaults for new sessions">
@@ -305,8 +329,8 @@ function General() {
                     />
                 </Row>
                 {/* Every level: it's where new sessions start, whatever their model. */}
-                <Row title="Reasoning effort">
-                    <StopSlider label="Reasoning effort" value={s().effort ?? ""} stops={effortStops} onChange={(v) => void update({ effort: v as EffortLevel })} />
+                <Row title="Reasoning effort" desc={effort().persistent ? "∞ keeps at long tasks, higher usage" : undefined}>
+                    <StopSlider label="Reasoning effort" value={effort().value ?? ""} back={effort().persistent ? prefs.effortBefore.new ?? "" : undefined} stops={effortStops()} onChange={setEffort} />
                 </Row>
             </Section>
             <Section title="Conversation">

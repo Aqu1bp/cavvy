@@ -210,6 +210,8 @@ export interface SessionHost {
     mode(): PermissionMode;
     /** Fast mode now: a sub-agent's follows its session, which can change during its turn. BackendTurn.fastMode otherwise. */
     fastMode?(): boolean;
+    /** The effort now, for a turn the backend starts between the session's. BackendTurn.effort otherwise. */
+    effort?(): Effort | undefined;
     permission(req: BackendPermission): Promise<PermissionAnswer>;
     /** One answer list per question; undefined when the user dismissed them. `shown`: gets the answers as the chat shows them. */
     askQuestions(questions: BackendQuestion[], shown?: (answers: AnsweredQuestion[]) => void): Promise<string[][] | undefined>;

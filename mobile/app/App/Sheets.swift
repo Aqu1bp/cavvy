@@ -147,14 +147,14 @@ struct ModelSheet: View {
             .safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
     }
     private func effort(_ v: J) -> some View {
-        let levels = v.now.efforts.list, now = levels.firstIndex { $0.id.str == v.effort.str }
+        let levels = v.now.efforts.list, now = levels.firstIndex { $0.id.str == v.now.step.str }, persistent = v.now.persistent.on.bool
         return VStack(alignment: .leading, spacing: 26) {
             Button { size = .fraction(0.76); withAnimation(.smooth(duration: 0.3)) { listing = true } } label: { HStack(spacing: 12) { AgentMark(agent: v.now.provider.str, size: 24); Text(v.picks.list.count > 1 ? v.picked.strings.joined(separator: ", ") : v.now.name.str).font(.ui(22, .semibold)).foregroundStyle(p.fg).lineLimit(1).minimumScaleFactor(0.7); Image(systemName: "chevron.right").font(.system(size: 14, weight: .semibold)).foregroundStyle(p.fg3); Spacer() }.frame(height: 40).contentShape(.rect) }.buttonStyle(.plain)
             if !levels.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
-                    HStack { Text("Effort").foregroundStyle(p.fg2); Spacer(); Text(now.map { levels[$0].name.str } ?? "Provider's default").foregroundStyle(p.fg).contentTransition(.opacity) }.font(.ui(16, .medium))
-                    if levels.count > 1 { EffortBar(names: levels.map(\.name.str), level: now) { store.act("effort", at.merging(["effort": levels[$0].id.str]) { a, _ in a }) } }
-                }
+                    HStack { Text(persistent ? "Keeps at long tasks, higher usage" : "Effort").font(.ui(persistent ? 14 : 16, .medium)).foregroundStyle(p.fg2).contentTransition(.opacity); Spacer(); Text(persistent ? "Persistent" : now.map { levels[$0].name.str } ?? "Provider's default").foregroundStyle(p.fg).contentTransition(.opacity) }.font(.ui(16, .medium)).lineLimit(1).frame(height: 22)
+                    if levels.count > 1 || v.now.persistent.exists { EffortBar(names: levels.map(\.name.str), level: now, persistent: v.now.persistent.exists ? persistent : nil) { i in await store.run("effort", at.merging(["effort": i < levels.count ? levels[i].id.str : "persistent"]) { a, _ in a }) } }
+                }.animation(.smooth(duration: 0.2), value: persistent)
             }
             if v.now.fastOk.bool { Toggle(isOn: .init(get: { v.fast.bool }, set: { store.act("fast", at.merging(["on": $0]) { a, _ in a }) })) { HStack(spacing: 8) { Image(systemName: "bolt.fill").font(.system(size: 14)).foregroundStyle(v.fast.bool ? p.warn : p.fg3); Text("Fast mode").font(.ui(16, .medium)).foregroundStyle(p.fg) } }.tint(p.ok) }
         }.padding(.horizontal, 24).padding(.top, 30).padding(.bottom, 22).onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in if h > 60, h.rounded() != tall { tall = h.rounded(); if !listing { size = .height(tall) } } }.frame(maxHeight: .infinity, alignment: .top).transition(.opacity)
@@ -198,24 +198,35 @@ struct ModelSheet: View {
     private func back() { if bare { return dismiss() }; size = .height(tall); withAnimation(.smooth(duration: 0.3)) { listing = false; find = "" } }
 }
 
+/// `persistent`: whether it's on, on a model that has it: an ∞ after the levels (`set(names.count)`), and the knob while
+/// it's on. Tapped again it goes back to `level`, the one set before.
 struct EffortBar: View {
-    var names: [String]; var level: Int?; var set: (Int) -> Void
+    var names: [String]; var level: Int?; var persistent: Bool? = nil; var set: (Int) async -> Void
     @Environment(\.p) private var p
+    /// Where it was let go, until the session is there; and it isn't, if that was refused.
     @State private var at: Int?
+    /// The touch began on the ∞ while it was on, and hasn't left it: letting go turns it off.
+    @State private var again: Bool?
     var body: some View {
-        let n = max(2, names.count), now = at ?? level
+        let n = names.count, top = persistent == nil ? n - 1 : n, was = persistent == true ? n : level, now = (at ?? was).map { min($0, top) }, on = now == n
         GeometryReader { g in
-            let w = g.size.width, k = (w - 44) / CGFloat(n - 1)
+            let w = g.size.width, bar = persistent == nil ? w : w - 54, k = (bar - 44) / CGFloat(max(1, n - 1))
             ZStack(alignment: .leading) {
-                Capsule().fill(p.fill)
-                if let now { Capsule().fill(p.ink).frame(width: 44 + k * CGFloat(now)) }
-                ForEach(0..<n, id: \.self) { i in Circle().fill(i <= now ?? -1 ? p.inkFg.opacity(i == now ? 0 : 0.35) : p.fg3.opacity(0.6)).frame(width: 5, height: 5).offset(x: 22 + k * CGFloat(i) - 2.5) }
-                if let now { Circle().fill(p.inkFg).frame(width: 34, height: 34).offset(x: 5 + k * CGFloat(now)) }
+                Capsule().fill(p.fill).frame(width: on ? w : bar)
+                if let now { Capsule().fill(on ? p.accent : p.ink).frame(width: on ? w : 44 + k * CGFloat(now)) }
+                ForEach(0..<n, id: \.self) { i in Circle().fill(on ? p.inkFg.opacity(0.35) : i <= now ?? -1 ? p.inkFg.opacity(i == now ? 0 : 0.35) : p.fg3.opacity(0.6)).frame(width: 5, height: 5).offset(x: 22 + k * CGFloat(i) - 2.5) }
+                if let now { Circle().fill(p.inkFg).frame(width: 34, height: 34).offset(x: on ? w - 39 : 5 + k * CGFloat(now)) }
+                if persistent != nil { Image(systemName: "infinity").font(.system(size: 15, weight: .semibold)).foregroundStyle(on ? p.accent : p.fg2).frame(width: 44, height: 44).background(on ? .clear : p.fill, in: .circle).offset(x: w - 44) }
             }
-            .contentShape(.capsule).gesture(DragGesture(minimumDistance: 0).onChanged { v in let i = max(0, min(n - 1, Int(((v.location.x - 22) / k).rounded()))); if i != now { withAnimation(.snappy(duration: 0.22)) { at = i } } }.onEnded { _ in if let at { set(at) } })
-        }.frame(height: 44).sensoryFeedback(.selection, trigger: at).onChange(of: level) { at = nil }
-        .accessibilityElement().accessibilityLabel("Effort").accessibilityValue(now.map { names[$0] } ?? "Default").accessibilityAdjustableAction { set(max(0, min(n - 1, (now ?? 0) + ($0 == .increment ? 1 : -1)))) }
+            .frame(width: w, alignment: .leading).contentShape(.capsule).gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                let i = persistent != nil && v.location.x > bar + 5 ? n : max(0, min(n - 1, Int(((v.location.x - 22) / k).rounded())))
+                if again == nil { again = i == n && was == n } else if i != n { again = false }
+                if i != now || at == nil { withAnimation(.snappy(duration: 0.22)) { at = i } }
+            }.onEnded { _ in if again == true, let level { withAnimation(.snappy(duration: 0.22)) { at = level } }; again = nil; if let at { pick(at) } })
+        }.frame(height: 44).sensoryFeedback(.selection, trigger: at).onChange(of: was) { at = nil }
+        .accessibilityElement().accessibilityLabel("Effort").accessibilityValue(on ? "Persistent" : now.map { names[$0] } ?? "Default").accessibilityAdjustableAction { pick(max(0, min(top, (now ?? 0) + ($0 == .increment ? 1 : -1)))) }
     }
+    private func pick(_ i: Int) { Task { await set(i); try? await Task.sleep(for: .seconds(0.5)); if at == i, again == nil { withAnimation(.snappy(duration: 0.22)) { at = nil } } } }
 }
 
 struct FindSheet: View {

@@ -90,6 +90,8 @@ test("the step under way: its verb and target, a command by its description, an 
     // Nor does any other call under way.
     expect(line({ blocks: [tool({})] })?.opens).toBeUndefined();
     expect(line({ blocks: [{ ...cmd, input: { command: "sleep 240" } }] })).toMatchObject({ label: "Waiting", meta: "of 4m 0s" });
+    // Codex resting between checks (its clock's sleep): how long at most.
+    expect(line({ blocks: [tool({ name: "Sleep", title: "Wait(10m 0s)", input: { duration_ms: 600_000 } })] })).toMatchObject({ label: "Waiting", meta: "of 10m 0s" });
     // An approval among several calls under way wins; otherwise the latest running one.
     const a = tool({ id: "a" }), b = tool({ id: "b", name: "Grep", title: "Grep(x)" }), c = tool({ id: "c", status: "queued" });
     expect(line({ blocks: [a, b, c] })).toMatchObject({ toolId: "b", label: "Searching" });

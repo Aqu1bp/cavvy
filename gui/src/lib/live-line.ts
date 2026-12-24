@@ -157,6 +157,8 @@ function toolState(t: ToolBlock, where: Where): LiveLineState {
         const label = t.status === "queued" ? runningVerb(t) : wait ? "Waiting" : (description ?? "Running");
         return { ...base, label, detail: liveCommand(t), mono: true, meta: wait ? `of ${turnDuration(wait * 1000)}` : undefined, opens: t.status === "running" ? t : undefined };
     }
+    // How long it rests at most: a message wakes it sooner.
+    if (t.name === "Sleep") return { ...base, label: runningVerb(t), meta: arg ? `of ${arg}` : undefined };
     // A search's query is words, not code. A call that may say what it's at (a server being set up) is handed over
     // for that: its steps aren't read here, where reading them would have every one redo this over the whole turn.
     return { ...base, label: runningVerb(t), detail: arg, mono: !t.agent && !WORDS.has(t.name), steps: t.status === "running" && t.name !== "Task" && t.name !== "Agent" && !t.agent ? t : undefined, title: whole };

@@ -41,7 +41,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "pat
 import { homedir, hostname, userInfo } from "os";
 import { APP_TITLE, APP_VERSION, cavvyHome, paths } from "../config/paths";
 import { LEGACY } from "../config/legacy";
-import { computerUseEnabled, JsonFileError, loadedUnreadable, loadScope, loadScopeChecked, loadSettings, readJson, readJsonCached, settingsPath, unreadableSettings, updateSettings, worktreeSettings, writeJson, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
+import { computerUseEnabled, JsonFileError, loadedUnreadable, loadScope, loadScopeChecked, loadSettings, readJson, readJsonCached, settingsPath, unreadableSettings, updateSettings, worktreeSettings, writeJson, isEffort, type Effort, type Settings } from "../config/settings";
 import { forgetTrustInside, isTrusted, projectConfigSummary, trustedByUser, trustFolder, trustForSession, trustIsOwn, trustUntilExit } from "../config/trust";
 import { fireHooks, hooksFor } from "../agent/hooks";
 import { findSessionAnywhere, heldSessionFolders, listAllSessions, Session, SessionInUseError, sessionFolder, sessionHolder, sessionLabel, newSessionId, type Line } from "../agent/session";
@@ -2976,7 +2976,7 @@ export class Engine {
                     throw new RpcError("The planning session was interrupted or its plan was answered while the worktree was being created. The worktree and new session are kept, but implementation was not started.", "expired");
                 }
                 const effort = rt.settings().effort;
-                if (effort && EFFORT_LEVELS.includes(effort)) next.setEffort(effort as EffortLevel);
+                if (isEffort(effort)) next.setEffort(effort as EffortLevel);
                 if (next.model?.supportsFastMode) next.setFastMode(rt.fastModeEnabled());
                 const title = rt.title ?? rt.firstPrompt()?.replace(/\s+/g, " ").slice(0, 80);
                 const named = base ?? currentBase(from) ?? made.commit?.slice(0, 12) ?? "HEAD";
@@ -3247,7 +3247,7 @@ export class Engine {
     }
 
     private async startSort(project: string, model: string, effort: string | undefined): Promise<{ sessionId: string }> {
-        if (effort && !EFFORT_LEVELS.includes(effort as Effort)) throw new RpcError(`${effort} isn't an effort level.`, "effort_unavailable");
+        if (effort && !isEffort(effort)) throw new RpcError(`${effort} isn't an effort level.`, "effort_unavailable");
         if (!isDir(project)) throw new RpcError(`No folder ${project} here.`, "no_folder");
         if (!this.suggestedIn(project).some((k) => k.state === "pending")) throw new RpcError("No suggested tasks to sort.", "not_found");
         await this.checkTaskModel(model, effort);
@@ -3408,7 +3408,7 @@ export class Engine {
         if (!title || !prompt) throw new RpcError("Give it a title and a prompt.", "invalid");
         const ref = text(p.model, "model", 300);
         const effort = optText(p.effort, "effort", 20);
-        if (effort && !EFFORT_LEVELS.includes(effort as Effort)) throw new RpcError(`${effort} isn't an effort level.`, "effort_unavailable");
+        if (effort && !isEffort(effort)) throw new RpcError(`${effort} isn't an effort level.`, "effort_unavailable");
         const cwd = resolve(expandHome(text(p.cwd, "cwd", 4096)));
         if (!isDir(cwd)) throw new RpcError(`No folder ${cwd} here.`, "no_folder");
         // A folder with configuration that runs commands needs the user's trust first (as opening it would).
@@ -4832,7 +4832,7 @@ export class Engine {
             if ("model" in patch) s.model = patch.model || undefined;
             if ("smallModel" in patch) s.smallModel = patch.smallModel || undefined;
             if ("reviewModel" in patch) s.reviewModel = patch.reviewModel || undefined;
-            if ("effort" in patch) s.effort = patch.effort && EFFORT_LEVELS.includes(patch.effort as Effort) ? (patch.effort as Effort) : undefined;
+            if ("effort" in patch) s.effort = isEffort(patch.effort) ? patch.effort : undefined;
             if ("fastMode" in patch) {
                 if (typeof patch.fastMode !== "boolean") throw new RpcError("fastMode must be a boolean");
                 if (patch.fastMode && !resolveModelInfo(patch.model ?? s.model ?? "")?.supportsFastMode) throw new RpcError("Fast mode is not available for this model/backend");
@@ -5786,7 +5786,7 @@ export class Engine {
                 this.runtime(p.id).setFastMode(p.enabled);
                 return null;
             case "session.setEffort":
-                if (!EFFORT_LEVELS.includes(p.effort)) throw new RpcError("Unknown effort level");
+                if (!isEffort(p.effort)) throw new RpcError("Unknown effort level");
                 this.runtime(p.id).setEffort(p.effort as EffortLevel);
                 return null;
             case "session.rename": {

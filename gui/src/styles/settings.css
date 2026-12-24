@@ -441,6 +441,39 @@
     transition: left 0.14s var(--ease);
 }
 
+/* Persistent, set apart after the levels: an ∞, and the knob while it's on. */
+.stopslider-track[data-inf] {
+    width: calc(156 * var(--sp));
+}
+
+.stopslider-track[data-inf="off"]::before {
+    right: calc(7 * var(--sp) + (100% - 14 * var(--sp)) * 0.18);
+}
+
+.stopslider-inf {
+    position: absolute;
+    top: 0;
+    right: calc(-3 * var(--sp));
+    display: grid;
+    place-items: center;
+    width: calc(20 * var(--sp));
+    height: calc(20 * var(--sp));
+    border-radius: 50%;
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+    color: var(--text-2);
+}
+
+.stopslider-inf:hover {
+    color: var(--text);
+}
+
+[data-inf="on"] > .stopslider-inf {
+    background: var(--accent);
+    box-shadow: none;
+    color: var(--on-accent);
+}
+
 .swatches {
     display: flex;
     gap: calc(7 * var(--sp));

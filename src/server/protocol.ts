@@ -69,7 +69,8 @@ export interface FileChip {
 }
 
 export type PermissionModeId = "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions";
-export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
+/** "persistent": only where a model's effortLevels has it. */
+export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max" | "persistent";
 export type ToolCategoryId = "read" | "edit" | "execute" | "network" | "meta" | "mcp";
 
 /** A deleted session that session.restore can still put back. */
@@ -691,6 +692,8 @@ export interface ModelSummary {
     supportsPdf?: boolean;
     supportsReasoning?: boolean;
     effortLevels?: EffortLevel[];
+    /** The one it runs at when none is asked for, where its provider says (Codex). */
+    defaultEffort?: EffortLevel;
     supportsFastMode?: boolean;
     deprecated?: boolean;
     /** Its provider was removed or turned off: it can't run until another model is picked. */

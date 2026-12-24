@@ -75,6 +75,9 @@ export function summarize(tools: ToolBlock[]): string {
             case "Monitor":
                 monitors.push(String(i.description ?? "").trim());
                 break;
+            case "Sleep":
+                misc.push(one ? said(t) : "waited");
+                break;
             case "WebSearch":
                 web++;
                 break;
