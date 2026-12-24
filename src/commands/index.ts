@@ -1236,7 +1236,7 @@ function contextCommand(app: App) {
         lines.push(`  ${bar}  ${bold(`${Math.round((total / win) * 100)}%`)} ${theme.muted(`of ${formatTokens(win)}`)}`);
         for (const p of parts) lines.push(`  ${p.c("█")} ${padEnd(p.label, 18)}${formatTokens(p.n)}`);
         const cli = agentCli(m.provider);
-        const at = sessionCompactAt({ model: m, accountId: app.session.accountId(m.provider), project: () => ({ cwd: app.agent?.cliCwd ?? app.cwd, trusted: app.agent?.cliProjectTrusted() ?? false }), settings: app.settings });
+        const at = sessionCompactAt({ model: m, accountId: app.session.accountId(m.provider), project: () => ({ cwd: app.agent?.cliCwd ?? app.cwd, trusted: app.agent?.cliProjectTrusted() ?? false }), served: app.servedModel(), settings: app.settings });
         // An agent CLI compacts by itself, whatever Cavvy's setting says: where, when that's known.
         const auto = at !== undefined ? `Auto-compact at ~${formatTokens(at)}` : cli ? undefined : "Auto-compact off";
         const now = cli?.caps.compact === "none" ? undefined : "/compact to summarize now";

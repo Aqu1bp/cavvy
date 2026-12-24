@@ -179,6 +179,12 @@ export class App {
         run: () => void this.compactIdle(),
     });
     /** The task running is an idle compaction: a message sent meanwhile cancels it and runs. */
+    /** The model the session's CLI last said it served, and for which model and account. */
+    private served?: { by: string; id?: string };
+    private servedKey = (m: ModelInfo) => `${modelRef(m)}|${this.session.accountId(m.provider)}`;
+    servedModel(): string | undefined {
+        return this.model && this.served?.by === this.servedKey(this.model) ? this.served.id : undefined;
+    }
     idleCompacting = false;
     private idleDone?: Promise<void>;
     /** It's being stopped for something the user asked for: no "Cancelled". */
@@ -1629,6 +1635,7 @@ export class App {
                 }
                 break;
             case "usage":
+                if (e.usage.resolvedModel && this.model) this.served = { by: this.servedKey(this.model), id: parseModelRef(e.usage.resolvedModel)?.id };
                 this.turnTokens += e.usage.outputTokens;
                 this.streamChars = 0;
                 this.thinkingNow = false;

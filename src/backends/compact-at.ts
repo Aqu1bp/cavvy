@@ -118,25 +118,27 @@ export function claudeCompactAt(contextWindow: number | undefined, configured: n
 }
 
 /**
- * Where Claude Code says it compacts (get_context_usage). By its own choice that may be well before the model's window
- * is full (at 367K of 1M, 2.1.354), which no settings file says. Null: its auto-compact is off. Undefined: it doesn't say.
+ * Where Claude Code says it compacts (get_context_usage), when that's its own choice: it may be well before the model's
+ * window is full (at 367K of 1M, 2.1.354), which no settings file says. Null: its auto-compact is off. "set": a setting
+ * decides, maybe one project's, so the figure isn't the account's: Cavvy reads settings itself. Undefined: it doesn't say.
  * Until the session's second turn it gives the model's whole window, and the one it's about to take as `autoWindowAhead`.
  */
-export function claudeReportedCompactAt(r: Record<string, unknown>): number | null | undefined {
+export function claudeReportedCompactAt(r: Record<string, unknown>): number | null | "set" | undefined {
     if (r.isAutoCompactEnabled === false) return null;
     const at = tokenCount(r.autoCompactThreshold);
     if (at === undefined) return undefined;
+    if (r.autocompactSource === "settings" || r.autocompactSource === "env") return "set";
     const ahead = tokenCount(r.autoWindowAhead), window = tokenCount(r.rawMaxTokens);
     return ahead && window && ahead < window && window > at ? Math.max(0, ahead - (window - at)) : at;
 }
 
-/** Where a CLI last said it compacts by itself, for a model on an account; null: it doesn't. */
+/** Where a CLI last said it compacts by itself, for a model on an account (claudeReportedCompactAt). */
 export interface ReportedCompactAt {
     provider: string;
     accountId: string;
     /** The model id asked for (an alias). */
     model: string;
-    at: number | null;
+    at: number | null | "set";
 }
 
 /** What the CLIs last said, for every session on that account and model: kept in a file, so it's known before a session's first turn. */
@@ -158,13 +160,16 @@ function reportedCompactAt(r: Omit<ReportedCompactAt, "at">): number | null | un
 
 /** Whether it's news. */
 export function noteCompactAt(r: ReportedCompactAt): boolean {
-    if (reportedCompactAt(r) === r.at) return false;
     const file = paths.cliCompactAt();
+    const was = reportedCompactAt(r);
     // With what another Cavvy (the terminal's, the app's) wrote meanwhile.
     loadReported(file);
     const key = reportedKey(r);
+    // A setting says nothing of the CLI's own choice, only that it isn't off.
+    const at = r.at === "set" ? (reported.get(key) ?? undefined) : r.at;
+    if (reported.get(key) === at) return was !== at;
     reported.delete(key);
-    reported.set(key, r.at);
+    if (at !== undefined) reported.set(key, at);
     if (reported.size > 200) reported.delete(reported.keys().next().value!);
     try {
         writeJson(file, Object.fromEntries(reported));
@@ -198,7 +203,7 @@ const cache = new Map<string, { at: number; value: number | undefined }>();
 
 /** An agent CLI's own auto-compact setting for this model and account (a window or a limit), or undefined when it has none. */
 export function cliCompactSetting(provider: string, accountId: string, project: { cwd: string; trusted: boolean } | undefined, models: string[], now = Date.now()): number | undefined {
-    if (provider !== "claude-code" && provider !== "codex") return undefined;
+    if (!["claude-code", "codex"].includes(baseCli(provider))) return undefined;
     const key = JSON.stringify([provider, accountId, project?.cwd, project?.trusted, models]);
     const hit = cache.get(key);
     if (hit && now - hit.at < CACHE_MS) return hit.value;
@@ -208,7 +213,7 @@ export function cliCompactSetting(provider: string, accountId: string, project: 
     return value;
 }
 
-function readSetting(provider: "claude-code" | "codex", accountId: string, project: { cwd: string; trusted: boolean } | undefined, models: string[]): number | undefined {
+function readSetting(provider: string, accountId: string, project: { cwd: string; trusted: boolean } | undefined, models: string[]): number | undefined {
     let folder: string | undefined;
     try {
         folder = listAccounts(provider).find((a) => a.id === accountId)?.folder;
@@ -254,7 +259,6 @@ export function sessionCompactAt(o: { model: { id: string; name?: string; provid
         const said = reportedCompactAt({ provider: m.provider, accountId, model: m.id });
         if (said === null) return undefined;
         const setting = cliCompactSetting(m.provider, accountId, o.project(), modelKeys(m, o.served));
-        // A setting read here is as it is now; what the CLI said is from when it was last asked.
         if (cli === "claude-code") return setting === undefined && said !== undefined ? Math.min(said, window ?? said) : claudeCompactAt(window, setting, m.maxOutput);
         return setting && window ? Math.min(setting, window) : setting;
     }
