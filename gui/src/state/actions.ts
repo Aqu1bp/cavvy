@@ -928,9 +928,9 @@ export async function openInEditor(path: string, line?: number, o: { col?: numbe
     // No editor here opens a server's file: the Files tab shows it.
     if (sessionId && !editorReaches(sessionId) && !o.folder && !o.editor && o.gitToken === undefined) {
         const cwd = handleFor(sessionId)?.view.state.cwd;
-        const inside = cwd && (path.startsWith(`${cwd}/`) ? path.slice(cwd.length + 1) : path.startsWith("/") ? undefined : path);
-        if (!inside || /^~(\/|$)|(^|\/)\.\.(\/|$)/.test(inside)) return void toast("Only this project's files open here", "warn");
         const files = await import("./file-panel");
+        const inside = cwd && files.pathInProject(cwd, path);
+        if (!inside) return void toast("Only this project's files open here", "warn");
         files.openPanelFile(files.projectKey(cwd, sessionId), { path: inside, line });
         return true;
     }

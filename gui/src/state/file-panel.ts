@@ -47,6 +47,18 @@ export function sameList(held: string[] | undefined, paths: string[]): boolean {
     return held !== undefined && held.length === paths.length && held.every((path, i) => path === paths[i]);
 }
 
+/** `path`, as a tool or a reply names it, from the project's folder. Undefined: not a file inside it (`~/` is the home folder, as the tools read it). */
+export function pathInProject(cwd: string, path: string): string | undefined {
+    if (/^~(\/|$)/.test(path)) return undefined;
+    const parts: string[] = [];
+    for (const s of (path.startsWith("/") ? path : `${cwd}/${path}`).split("/")) {
+        if (s === "..") parts.pop();
+        else if (s && s !== ".") parts.push(s);
+    }
+    const full = `/${parts.join("/")}`;
+    return full.startsWith(`${cwd}/`) ? full.slice(cwd.length + 1) : undefined;
+}
+
 /** In your editor: a session's file through the session, a project's before one through Home's connection. */
 export function openOutside(cwd: string, id: string | undefined, path: string, line?: number) {
     if (id !== undefined) return openInEditor(path, line, { sessionId: id });

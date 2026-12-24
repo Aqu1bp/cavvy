@@ -74,7 +74,7 @@ mock.module("../../gui/src/state/ui", () => ({
     shellLayout: () => ({ railMode: "dock" }),
     splitActions: {},
 }));
-mock.module("../../gui/src/state/file-panel", () => ({ projectKey: (...a: unknown[]) => a, openPanelFile: (...a: unknown[]) => panelFiles.push(a) }));
+mock.module("../../gui/src/state/file-panel", () => ({ projectKey: (...a: unknown[]) => a, pathInProject: (cwd: string, path: string) => (path.startsWith(`${cwd}/`) ? path.slice(cwd.length + 1) : undefined), openPanelFile: (...a: unknown[]) => panelFiles.push(a) }));
 const { send, handOver, openInEditor } = await import("../../gui/src/state/actions");
 /** Each hand-over of the new-session screen's pages (BrowserPane's hook). */
 const carried: unknown[][] = [];
@@ -315,20 +315,14 @@ failure = undefined;
 calls.length = 0;
 editorHere = false;
 await openInEditor("/srv/project/src/a.ts", 12);
-await openInEditor("notes.md");
-await openInEditor("/srv/project/~notes.md");
 assert.deepEqual(calls, []);
 assert.deepEqual(panelFiles, [
     [["/srv/project", "on-server"], { path: "src/a.ts", line: 12 }],
-    [["/srv/project", "on-server"], { path: "notes.md", line: undefined }],
-    [["/srv/project", "on-server"], { path: "~notes.md", line: undefined }],
 ]);
 await openInEditor("/srv/project-two/a.ts");
-await openInEditor("~/project/a.ts");
-await openInEditor("../shared/a.ts");
 assert.deepEqual(calls, []);
-assert.deepEqual(notices.slice(-3).map((n) => n.text), Array(3).fill("Only this project's files open here"));
+assert.deepEqual(notices.slice(-1).map((n) => n.text), ["Only this project's files open here"]);
 editorHere = true;
 await openInEditor("/srv/project/src/a.ts");
 assert.deepEqual(calls.map((c) => c.method), ["fs.open"]);
-assert.equal(panelFiles.length, 3);
+assert.equal(panelFiles.length, 1);

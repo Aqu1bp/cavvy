@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 
 const { withLine, mentionOf } = await import("../gui/src/lib/file-view");
-const { afterFailure, CARRIED, carry, filePanel, inProject, keyOf, openPanelFile, restore, sameList, unsaved, unsavedCount } = await import("../gui/src/state/file-panel");
+const { afterFailure, CARRIED, carry, filePanel, inProject, keyOf, openPanelFile, pathInProject, restore, sameList, unsaved, unsavedCount } = await import("../gui/src/state/file-panel");
 const { agentFocus, inspectorPane, review, setAgentFocus, setInspectorPane, setReview } = await import("../gui/src/state/ui");
 const { RpcError } = await import("../gui/src/lib/rpc");
 
@@ -188,5 +188,12 @@ describe("a file or a folder read again", () => {
         expect(sameList(["a/", "b.txt"], ["b.txt", "a/"])).toBe(false);
         expect(sameList(["a/"], ["b/"])).toBe(false);
         expect(sameList(undefined, [])).toBe(false);
+    });
+
+    test("a path as a tool names it is found in the project, or isn't in it", () => {
+        const at = (path: string) => pathInProject("/srv/app", path);
+        expect(["/srv/app/src/a.ts", "src/a.ts", "./src/a.ts", "lib/../src/a.ts"].map(at)).toEqual(Array(4).fill("src/a.ts"));
+        expect(["/srv/app/~/a.md", "~a.md"].map(at)).toEqual(["~/a.md", "~a.md"]);
+        expect(["/srv/app-two/a.ts", "../shared/a.ts", "/srv/app/../b.ts", "~/a.ts", "~", "/srv/app", "."].map(at)).toEqual(Array(7).fill(undefined));
     });
 });
