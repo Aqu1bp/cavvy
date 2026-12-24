@@ -78,6 +78,7 @@ import { skillTool } from "../tools/skill-tool";
 import { pluginsFor } from "../plugins/loader";
 import { loadsPluginsNatively, onlyPluginHooks, sessionHookSettings, withoutPluginHooks } from "../plugins/native";
 import { displayPath } from "../util/files";
+import { HIDDEN_CHANGE, hidesChange } from "../util/hidden-change";
 import { redact, redactValues } from "../util/redact";
 import { retryWords } from "../agent/retry-words";
 import { SESSION_VAR } from "../util/session-processes";
@@ -1564,7 +1565,7 @@ export class App {
             case "tool_approved": {
                 const a = this.active.get(e.id);
                 if (a) {
-                    a.autoReason = e.reason;
+                    a.autoReason = e.reason && redact(e.reason);
                     a.sandboxed = e.sandboxed;
                 }
                 break;
@@ -1732,6 +1733,7 @@ export class App {
                 out.push(theme.muted(`  ⎿  ${d.summary ?? "Updated"}`));
                 const body = before ? renderDiff(path, before, after, cols - 6, { maxLines: verbose ? 400 : 24 }) : renderFilePreview(path, after, cols - 6, verbose ? 400 : 10);
                 out.push(...body.map((l) => "     " + l));
+                if (d.hidesChange) out.push(theme.warning(`     ${HIDDEN_CHANGE}`));
                 if (d.diagnostics) out.push(...renderDiagnostics(d.diagnostics, cols, verbose ? 40 : 3));
             } else if (d?.body !== undefined || call.name === "Bash" || call.name === "BashOutput") {
                 // With a display, its body is what to show (none: the summary says it all).
@@ -1813,7 +1815,7 @@ export class App {
         // Where a generated summary can't be checked against the command, more of the command shows.
         let hiddenNote = "";
 
-        if (req.agentLabel) header.push(theme.muted(`Requested by sub-agent: ${req.agentLabel}`), "");
+        if (req.agentLabel) header.push(theme.muted(`Requested by sub-agent: ${redact(req.agentLabel)}`), "");
         if (isShellTool(tool.name)) {
             title = tool.name === "Monitor" ? "Monitor command" : req.secrets?.length ? "Bash command with secrets" : "Bash command";
             const cmd = String(input.command ?? "");
@@ -1846,6 +1848,7 @@ export class App {
                 const body = diff.before ? renderDiff(diff.path, diff.before, diff.after, cols - 8, { maxLines: room }) : renderFilePreview(diff.path, diff.after, cols - 8, room);
                 header.push("", ...body);
             }
+            if (preview?.hidesChange) header.push("", theme.warning(HIDDEN_CHANGE));
             if (decision.offerAcceptEdits) items.push({ label: `Yes, allow all edits during this session ${theme.muted("(shift+tab)")}`, value: "session-edits" });
             else if (suggestions.length) items.push({ label: `Yes, and allow edits in ${bold(redact(suggestions[0]!).replace(/^Edit\(\/?(.*?)\/\*\*\)$/, "$1"))} this session`, value: "always" });
         } else if (tool.category === "read") {
@@ -1884,7 +1887,7 @@ export class App {
             const args = JSON.stringify(input, null, 2).split("\n");
             header.push(...args.slice(0, 12).map((l) => theme.muted("  " + l)));
             if (args.length > 12) header.push(theme.subtle(`  … +${args.length - 12} lines`));
-            if (suggestions.length) items.push({ label: `Yes, and don't ask again for ${bold(tool.name)} in ${bold(projectName)}`, value: "always" });
+            if (suggestions.length) items.push({ label: `Yes, and don't ask again for ${bold(redact(tool.name))} in ${bold(projectName)}`, value: "always" });
         } else {
             header.push(bold(askedTitle!));
         }
@@ -1979,7 +1982,7 @@ export class App {
         if (signal.aborted) return "no";
         const header = [...(req.facts ?? []).map(([k, v]) => `${theme.muted(k.padEnd(8))} ${redact(v)}`), ...(req.commands ?? []).map((c) => theme.muted(`$ ${redact(c)}`))];
         const items: SelectItem<"yes" | "other" | "no">[] = [{ label: req.yes, value: "yes" }, ...(req.other ? [{ label: req.other, value: "other" as const }] : []), { label: req.no, value: "no" }];
-        const d = new SelectDialog<"yes" | "other" | "no">({ title: `${req.title}?`, header, items, numbers: true, initial: req.danger ? items.length - 1 : 0, color: req.danger ? theme.error : theme.info });
+        const d = new SelectDialog<"yes" | "other" | "no">({ title: `${redact(req.title)}?`, header, items, numbers: true, initial: req.danger ? items.length - 1 : 0, color: req.danger ? theme.error : theme.info });
         void this.notifier.notify("question");
         const withdraw = () => d.cancel();
         signal.addEventListener("abort", withdraw, { once: true });
@@ -3353,7 +3356,7 @@ export class App {
             block(tl.map((l, i) => (i === 0 ? theme.muted("✻ ") : "  ") + italic(theme.muted(l))));
         }
         for (const [, r] of this.receiving) {
-            block([`${theme.muted(BULLET)} ${bold(r.name)} ${theme.muted(r.chars ? `writing… ${formatTokens(r.chars)} chars` : "preparing…")}`]);
+            block([`${theme.muted(BULLET)} ${bold(redact(r.name))} ${theme.muted(r.chars ? `writing… ${formatTokens(r.chars)} chars` : "preparing…")}`]);
         }
         const progressLines = rows >= 36 ? 8 : 4;
         for (const a of [...this.active.values(), ...this.detached.values()]) {
@@ -3363,7 +3366,7 @@ export class App {
                 const more = a.sub.count - a.sub.tools.length;
                 lines.push(theme.subtle(`     ${more > 0 ? `+${more} more tool uses · ` : ""}${formatTokens(a.sub.tokens)} tokens · ${formatDuration(Date.now() - a.sub.startedAt)}`));
             } else if (a.progress.trim()) {
-                const pl = a.progress.replace(/\x1b\[[0-9;]*m/g, "").trimEnd().split("\n").slice(-progressLines);
+                const pl = redact(a.progress).replace(/\x1b\[[0-9;]*m/g, "").trimEnd().split("\n").slice(-progressLines);
                 pl.forEach((l, i) => lines.push(theme.muted((i === 0 ? "  ⎿  " : "     ") + truncate(l, cols - 8))));
             } else if (Date.now() - a.startedAt > 3000) lines.push(theme.subtle(`  ⎿  running… ${formatDuration(Date.now() - a.startedAt)}`));
             block(lines);
@@ -3539,10 +3542,11 @@ function shortModel(m: ModelInfo): string {
     return m.name ?? m.id.replace(/^claude-/, "").replace(/^(anthropic|openai|google|meta-llama|mistralai|x-ai|deepseek|qwen)\//, "");
 }
 
-/** A call's display without the secrets in it: a diff's file text, a preview. */
-function shownDisplay(d: ToolDisplay): ToolDisplay {
+/** A call's display without the secrets in it: a diff's file text, a preview. `hidesChange`: the diff leaves out a change to a secret. */
+function shownDisplay(d: ToolDisplay): ToolDisplay & { hidesChange?: boolean } {
     return {
         ...d,
+        ...(d.diff && hidesChange(d.diff.before, d.diff.after) ? { hidesChange: true } : {}),
         ...(d.summary !== undefined ? { summary: redact(d.summary) } : {}),
         ...(d.body !== undefined ? { body: redact(d.body) } : {}),
         ...(d.diff ? { diff: { path: d.diff.path, before: redact(d.diff.before), after: redact(d.diff.after) } } : {}),
@@ -3557,7 +3561,8 @@ function displayTitle(title: string, tool?: Tool<any>): string {
 }
 
 export function renderTodos(todos: TodoItem[], cols: number): string[] {
-    return todos.map((t, i) => {
+    return todos.map((todo, i) => {
+        const t = { status: todo.status, content: redact(todo.content), activeForm: todo.activeForm && redact(todo.activeForm) };
         const prefix = i === 0 ? "  ⎿  " : "     ";
         if (t.status === "completed") return theme.muted(prefix) + theme.success("☒ ") + strike(theme.muted(truncate(t.content, cols - 10)));
         if (t.status === "in_progress") return theme.muted(prefix) + theme.accent("◼ ") + bold(truncate(t.activeForm ?? t.content, cols - 10));

@@ -5,8 +5,9 @@ import { afterAll, expect, test } from "bun:test";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const { cleanup } = isolate();
-const { App } = await import("../src/ui/app");
-const { registerSecret, unregisterSecret } = await import("../src/util/redact");
+const { App, renderTodos } = await import("../src/ui/app");
+const { hidesChange } = await import("../src/util/hidden-change");
+const { redactValues, registerSecret, unregisterSecret } = await import("../src/util/redact");
 
 const KEY = "tui-test-secret-0123456789";
 registerSecret(KEY, "demo");
@@ -56,6 +57,47 @@ test("approving a command, an edit, an MCP call; the rule saved is the one asked
     const mcp = testApp(() => "yes");
     await mcp.app.askPermission(request("mcp__x__send", "mcp", { headers: { auth: [KEY] } }));
     hidden(mcp.text());
+});
+
+test("who asks, a confirmation's title, a to-do list, output so far and why it was approved", async () => {
+    const ask = testApp(() => "yes");
+    await ask.app.askPermission(request("Read", "read", { file_path: "/x" }, { req: { agentLabel: `Try ${KEY}` } }));
+    hidden(ask.text());
+    const confirm = testApp(() => "yes");
+    expect(await confirm.app.confirm({ title: `Create it with ${KEY}`, yes: "Create", no: "Cancel" }, new AbortController().signal)).toBe("yes");
+    hidden(confirm.text());
+    const todos = renderTodos([{ content: `Use ${KEY}`, status: "pending" }, { content: "a", activeForm: `Using ${KEY}`, status: "in_progress" }] as any, 100).join("\n");
+    hidden(todos);
+    const { app, text } = testApp();
+    const call = { type: "tool_call", id: "1", name: "Bash", input: {} };
+    app.onAgentEvent({ type: "tool_start", call, title: "Bash(x)" });
+    app.onAgentEvent({ type: "tool_approved", id: "1", reason: `only prints ${KEY}` });
+    app.onAgentEvent({ type: "tool_end", call, result: { content: "ok" }, durationMs: 1 });
+    hidden(text());
+});
+
+test("an edit that changes the secret itself says so, on its approval and once it's made", async () => {
+    const diff = { path: "a.txt", before: `key=${KEY}\n`, after: "key=[REDACTED demo]\n" };
+    const { app, text } = testApp(() => "yes");
+    await app.askPermission(request("Edit", "edit", { file_path: "a.txt" }, { req: { preview: { summary: "", diff } } }));
+    expect(text()).toContain("This changes a secret, hidden here");
+    const done = testApp();
+    const call = { type: "tool_call", id: "2", name: "Edit", input: {} };
+    done.app.onAgentEvent({ type: "tool_start", call, title: "Edit(a.txt)" });
+    done.app.onAgentEvent({ type: "tool_end", call, result: { content: "ok", display: { diff } }, durationMs: 1 });
+    expect(done.text()).toContain("This changes a secret, hidden here");
+    // Beside another change too; not where the secret stays as it is, or its line changes on screen anyway.
+    expect(hidesChange(`a\nkey=${KEY}\n`, "b\nkey=[REDACTED demo]\n")).toBe(true);
+    expect(hidesChange(`a\nkey=${KEY}\n`, `b\nkey=${KEY}\n`)).toBe(false);
+    expect(hidesChange(`key=${KEY}\n`, "key=other\n")).toBe(false);
+    expect(hidesChange("a\n", "b\n")).toBe(false);
+});
+
+test("two arguments named by two secrets both show", () => {
+    const OTHER = "tui-test-other-9876543210";
+    registerSecret(OTHER, "demo");
+    expect(redactValues({ [KEY]: "read", [OTHER]: "delete" })).toEqual({ "[REDACTED demo]": "read", "[REDACTED demo] (2)": "delete" });
+    unregisterSecret(OTHER);
 });
 
 test("a call as it's printed, its diff and its output", () => {
