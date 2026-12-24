@@ -371,6 +371,14 @@ function opaque(holder: { type?: unknown } | undefined, key: string): boolean {
     }
 }
 
+/** A value with every string in it redacted, keys too. Whole, before any cut for display: part of a secret can't be told later. */
+export function redactValues(value: unknown): unknown {
+    if (typeof value === "string") return redact(value);
+    if (Array.isArray(value)) return value.map(redactValues);
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, v]) => [redact(key), redactValues(v)]));
+    return value;
+}
+
 /**
  * JSON with every string value redacted before it is escaped. Redacting the
  * serialized text instead misses a secret whose characters JSON escapes.
