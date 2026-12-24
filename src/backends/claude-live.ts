@@ -2135,6 +2135,8 @@ function claudeSkills(provider: string, t: Pick<BackendTurn, "skills" | "cwd" | 
 /** Collects a turn's text and actions for its BackendResult, passing its events on. */
 export class TurnRecord {
     private texts: string[] = [];
+    /** Of those, what the user said (keep): not its own words (BackendResult.said). */
+    private byUser = new Set<string>();
     private actions: string[] = [];
     private ended = new Set<string>();
     /** The reply being written (its words so far: its assistant frame isn't in yet), and how much of it a take had. */
@@ -2173,6 +2175,12 @@ export class TurnRecord {
         };
     }
 
+    /** For the session's history, which another model may go on from: words shown elsewhere than in the reply (a plan on its card, the user's answer to it). */
+    keep(text: string, byUser = false) {
+        this.texts.push(text);
+        if (byUser) this.byUser.add(text);
+    }
+
     /**
      * What it said and did since this was last taken. `inFlight`: for a message steered in now, which Claude Code
      * takes after them: with the words of the reply being written and the calls under way.
@@ -2188,7 +2196,10 @@ export class TurnRecord {
             }
             this.running.clear();
         }
-        return { reason: "done", text: this.texts.splice(0).join("\n\n"), actions: this.actions.splice(0) };
+        const texts = this.texts.splice(0);
+        const said = this.byUser.size ? { said: texts.filter((x) => !this.byUser.has(x)).join("\n\n") } : {};
+        this.byUser.clear();
+        return { reason: "done", text: texts.join("\n\n"), ...said, actions: this.actions.splice(0) };
     }
 }
 

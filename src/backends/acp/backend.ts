@@ -10,7 +10,8 @@
 import { randomUUID } from "crypto";
 import { realpathSync, rmSync } from "fs";
 import { homedir, tmpdir } from "os";
-import { join } from "path";
+import { isAbsolute, join } from "path";
+import { asWords } from "../../commands/custom";
 import type { PermissionMode } from "../../permissions/modes";
 import type { ProviderDef } from "../../providers/registry";
 import { type AssistantMessage, type ChatRequest, type ModelInfo } from "../../providers/types";
@@ -20,14 +21,15 @@ import { cliEnv } from "../../providers/agent-env";
 import { STRICTNESS, modeSwitched } from "../codex";
 import { agentCli, type AgentCliDef } from "../defs";
 import type { AgentCliStatus } from "../index";
+import type { ToolResult } from "../../tools/types";
 import { liveDebug } from "../live/debug";
 import { LiveCliPool, type PoolOptions } from "../live/pool";
 import { EXIT_DRAIN_MS, spawnFingerprint, type LiveCliSession, type LiveTurnResult } from "../live/session";
 import type { AgentCliAdapter, CliConnection, CliEventSink, SpawnConfig, SpawnSpec, TurnInput } from "../live/types";
 import { WholeTurnsOnly, oneOffRefusal } from "../one-off";
 import { backendModel, type AgentBackendClient, type BackendResult, type BackendTurn, type SessionHost } from "../types";
-import { acpAgent, acpModelTraits, type AcpAgent } from "./agents";
-import { AcpConnection, type AttachedFiles, type SteerSource } from "./connection";
+import { acpAgent, acpModelTraits, type AcpAgent, type PlanFile } from "./agents";
+import { AcpConnection, planAnswered, type AttachedFiles, type SteerSource } from "./connection";
 import { AcpGone, AcpRpc } from "./rpc";
 
 /** How long the status check waits for initialize. */
@@ -174,6 +176,21 @@ export async function acpModels(providerId: string, signal?: AbortSignal): Promi
     );
 }
 
+/** What an agent is told when the user approves the plan it left for them (AcpAgent.planForReview). */
+const PLAN_APPROVED = "I approve the plan. Implement it now.";
+/** A plan's file larger than this isn't read: it isn't a plan. */
+const MAX_PLAN_BYTES = 512 * 1024;
+
+/** A plan's words as its file has them now (a change to it is an edit of the file), or as the call that wrote it did. */
+async function planText(p: PlanFile): Promise<string> {
+    let text: string | undefined;
+    if (p.path && isAbsolute(p.path)) {
+        const file = Bun.file(p.path);
+        if (file.size <= MAX_PLAN_BYTES) text = await file.text().catch(() => undefined);
+    }
+    return (text?.trim() || p.text?.trim()) ?? "";
+}
+
 /** A turn running here, for a mode change mid-turn (setMode). */
 interface AcpRun {
     t: BackendTurn;
@@ -259,7 +276,17 @@ export class AcpBackend implements AgentBackendClient {
                 sent ||= !r.refused;
                 const restart = run.restartFor;
                 run.restartFor = undefined;
-                if (!restart || t.signal.aborted || r.reason !== "aborted") return this.result(t, rec, { ...r, refused: r.refused && !sent }, command);
+                if (!restart || t.signal.aborted || r.reason !== "aborted") {
+                    const plan = r.reason === "done" && !t.signal.aborted ? adapter.conn?.takePlan(r.ref) : undefined;
+                    const next = plan && (await this.reviewPlan(run, rec, plan));
+                    if (!next || t.signal.aborted) return this.result(t, rec, { ...r, ...(plan && t.signal.aborted ? { reason: "aborted" as const } : {}), refused: r.refused && !sent }, command);
+                    // The user answered it: the agent goes on with that, in the mode they chose.
+                    input = next;
+                    run.mode = t.session.mode();
+                    run.restartFor = undefined;
+                    run.part = new AbortController();
+                    continue;
+                }
                 // Stopped for the mode, not by the user: it goes on under it (its prompt again, if it never got there).
                 liveDebug("acp", "mode restart", { key, mode: restart });
                 if (!r.refused) input = { text: modeSwitched(restart), images: [] };
@@ -273,6 +300,45 @@ export class AcpBackend implements AgentBackendClient {
             this.runs.delete(run);
             t.signal.removeEventListener("abort", onAbort);
         }
+    }
+
+    /**
+     * The plan its turn left for the user to review (AcpAgent.planForReview), that turn over: in Plan mode it's Cavvy's
+     * plan card, as Codex's is, and the answer is what the agent is sent next (undefined: nothing). In another mode it's
+     * shown, with nothing to approve: the user answers in the conversation, as the agent asks them to. Where nobody can
+     * answer (-p, the SDK, a sub-agent), it's the reply.
+     */
+    private async reviewPlan(run: AcpRun, rec: TurnRecord, plan: PlanFile): Promise<TurnInput | undefined> {
+        const { session, signal, model, readOnly, untilQuiet } = run.t;
+        const text = await planText(plan);
+        if (!text || signal.aborted) return undefined;
+        if (readOnly || untilQuiet) {
+            rec.sink.emit({ type: "text", text });
+            rec.sink.emit({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }], provider: this.def.id, model: model?.id ?? "default" } });
+            return undefined;
+        }
+        rec.keep(text);
+        const call = { type: "tool_call" as const, id: `plan-${randomUUID()}`, name: "ExitPlanMode", input: { plan: text } };
+        const started = Date.now();
+        rec.sink.emit({ type: "tool_start", call, title: "ExitPlanMode" });
+        const end = (result: ToolResult) => rec.sink.emit({ type: "tool_end", call, result, durationMs: Date.now() - started });
+        if (run.mode !== "plan" || session.mode() !== "plan") return void end({ isError: true, content: "Not in Plan mode: the user answers this plan in the conversation." });
+        let off = () => {};
+        const stopped = new Promise<undefined>((resolve) => {
+            // An answer that stops the turn itself (the plan taken to another session) comes first.
+            const stop = () => setTimeout(() => resolve(undefined), 0);
+            signal.addEventListener("abort", stop, { once: true });
+            off = () => signal.removeEventListener("abort", stop);
+        });
+        const a = await Promise.race([session.approvePlan(text), stopped]).finally(off);
+        if (!a || (signal.aborted && !a.handoff)) return void end({ isError: true, content: "Interrupted by user", display: { summary: "Interrupted" } });
+        if (a.approved) session.setMode(a.mode ?? "default");
+        end(planAnswered(a));
+        if (a.approved) return { text: PLAN_APPROVED, images: [] };
+        const feedback = a.handoff ? undefined : a.feedback?.trim();
+        if (!feedback) return undefined;
+        rec.keep(`[The user answered the plan: ${feedback}]`, true);
+        return { text: asWords(feedback), images: [] };
     }
 
     private result(t: BackendTurn, rec: TurnRecord, r: LiveTurnResult, command = false): BackendResult {

@@ -131,6 +131,17 @@ export interface AcpAgent {
      * (Antigravity 1.5.21): a message steering the turn waits until it has the answer.
      */
     holdsPromptsWhileAsking?: boolean;
+    /**
+     * The plan a finished call of its (by its input) leaves for the user to review once its turn is over: the file it's
+     * in, and its words where the call has them all (Antigravity's, agy-1.5.17-acp-plan.jsonl).
+     */
+    planForReview?(input: Record<string, any>): PlanFile | undefined;
+}
+
+/** A plan an agent left for the user to review (AcpAgent.planForReview). */
+export interface PlanFile {
+    path?: string;
+    text?: string;
 }
 
 /** One of an agent's own tools as Cavvy shows it (AcpAgent.ownTool): `title` as Cavvy's are, `Name(what)`. */
@@ -789,6 +800,8 @@ const ANTIGRAVITY: AcpAgent = {
     ownTool: agyTool,
     elicits: true,
     holdsPromptsWhileAsking: true,
+    // It writes the plan to a file of its own, asks for feedback on it, and ends its turn. A change to it is an edit of that file.
+    planForReview: (i) => (i.ArtifactMetadata?.RequestFeedback === true ? { path: str(i.Path), text: str(i.Content) } : undefined),
 };
 
 /**
