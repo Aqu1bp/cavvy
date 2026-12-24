@@ -38,7 +38,7 @@ import { sessionHookServices, sessionStartHooks } from "../agent/session-hooks";
 import { Session, type TurnNotice } from "../agent/session";
 import { buildSystemPrompt } from "../agent/system-prompt";
 import { INIT_PROMPT, reviewPrompt } from "../commands/index";
-import { expandCommand, pluginCommandFor, slashCommand } from "../commands/custom";
+import { asWords, expandCommand, pluginCommandFor, slashCommand } from "../commands/custom";
 import { addPermissionRule, loadScopeChecked, updateSettings, worktreeSettings, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
 import { MODE_INFO, modeAllowed, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
@@ -4982,7 +4982,7 @@ export class Runtime {
 
     /** `admitted`: its UserPromptSubmit hooks went already, with what they added (Queued.admitted). */
     private async dispatch(text: string, attachments?: AttachedPart[], literal = false, admitted?: { context?: string }) {
-        if (literal) return this.startTurn(text, { attachments, admitted });
+        if (literal) return this.startTurn(isAgentBackend(this.client) ? asWords(text) : text, { display: text, attachments, admitted });
         const trimmed = text.trim();
         if (trimmed.startsWith("!") && !attachments?.length) return this.runUserShell(trimmed.slice(1).trim());
         if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
