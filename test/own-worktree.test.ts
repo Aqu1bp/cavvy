@@ -387,7 +387,7 @@ describe("session.create with a worktree of its own", () => {
         const engine = new Engine();
         try {
             const err = await engine.handle(client(engine), "session.create", { cwd: main, worktree: { about: "fix the login" } }).catch((e) => e);
-            expect(err.code).toBe("worktree_failed");
+            expect(err).toMatchObject({ code: "worktree_failed", message: "Couldn't make a worktree: Git found no commit on the current branch to start from." });
             expect(engine.runtimes.size).toBe(0);
         } finally {
             await engine.stop();

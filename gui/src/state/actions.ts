@@ -1,6 +1,6 @@
 // What the user does, as calls to the server.
 
-import { batch, createEffect, createRoot, createSignal } from "solid-js";
+import { batch, createSignal } from "solid-js";
 import { onAnother, adjacentSession, sidebarEntries, sidebarIds, SESSION_PAGE } from "../lib/session-order";
 import { sidebarOrder, unselect } from "./sidebar";
 import { sessionCount, sessionNames } from "../lib/rail-select";
@@ -9,7 +9,7 @@ import { RpcError, type Rpc } from "../lib/rpc";
 import { UNDO_DELETE_MS } from "../lib/toasts";
 import { copyText, machine } from "../lib/platform";
 import { toWire, type Attachment } from "../lib/attachments";
-import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, homeDirect, setHomeDirect, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshProjects, refreshProviders, refreshSessions, reportError, requestTrust, rpc, serversUi, setApp, toast, withdrawError } from "./app";
+import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, homeDirect, setHomeDirect, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshProjects, refreshProviders, refreshSessions, reportError, requestTrust, rpc, serversUi, setApp, toast, unmadeWorktree } from "./app";
 import type { ReviewScope } from "./changes";
 import { refreshGitChanges } from "./changes";
 import { basename, plural } from "../lib/format";
@@ -361,7 +361,7 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
             id = h.id;
             created = true;
             // The next session from Home is in a worktree of its own again, unless the folder is picked again.
-            if (own === false) setHomeDirect(undefined);
+            if (!own && homeDirect() === homeKey(cwd, home.there?.on)) setHomeDirect(undefined);
         }
         const images = attachments.flatMap((a) => (a.kind === "image" ? [a] : []));
         // Hashed while the message uploads: done long before the turn asks (and if not, it asks the server as before).
@@ -409,28 +409,8 @@ function agentTrustReason(message: string): string {
  */
 export const handOver: { pages?: (sessionId: string, cwd: string, on?: string) => Promise<unknown> } = {};
 
-/** What the errors of worktrees that couldn't be made say, each with the Home (homeKey) whose message box it's about. */
-const unmade = new Map<string, string>();
-function clearUnmade(home: string) {
-    for (const [message, at] of unmade) if (at === home) {
-        unmade.delete(message);
-        withdrawError(message);
-    }
-}
-// Over once the user leaves that Home (told of it somewhere else, they've been there first), or picks the folder itself.
-createRoot(() => {
-    createEffect<string | undefined>((was) => {
-        const home = app.activeId === undefined && app.homeCwd ? homeKey(app.homeCwd, homeOn()) : undefined;
-        if (was !== undefined && was !== home) clearUnmade(was);
-        return home;
-    }, undefined);
-    createEffect(() => void (homeDirect() && clearUnmade(homeDirect()!)));
-});
-
 async function createIn(cwd: string, at: HomeAt, own?: { about: string }) {
     const link = at.there?.link ?? rpc;
-    const key = homeKey(cwd, at.there?.on);
-    clearUnmade(key);
     if (own) setHomeMaking(true);
     try {
         return await createSession(cwd, at, own);
@@ -443,11 +423,7 @@ async function createIn(cwd: string, at: HomeAt, own?: { about: string }) {
             return undefined;
         }
         // The message stays in the box too: sent again, it goes to the folder itself if that's picked.
-        if (own && e instanceof RpcError && e.code === "worktree_failed") {
-            toast(e.message, "error", { label: `Work in ${basename(cwd)} instead`, run: () => void setHomeDirect(key) });
-            unmade.set(e.message, key);
-            return undefined;
-        }
+        if (e instanceof RpcError && e.code === "worktree_failed") return void (await unmadeWorktree()).worktreeFailed(e.message, cwd, at.there?.on);
         throw e;
     } finally {
         if (own) setHomeMaking(false);

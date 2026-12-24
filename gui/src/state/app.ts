@@ -37,6 +37,8 @@ import { keyedTurn, placeBefore, restoredShown, transcriptPositions, type TurnKe
 export const serversUi = () => import("../components/Servers");
 /** Setting up (a model, a first project), in place of Home's card: fetched when it's first needed. */
 export const setupUi = () => import("../components/Setup");
+/** What's said of a chat from Home that couldn't get a worktree of its own (actions.ts createIn). */
+export const unmadeWorktree = () => import("./unmade");
 /** Why a window on a server isn't connected, in a few words, for the banner that says it's reconnecting. */
 export const [connNote, setConnNote] = createSignal<string>();
 export const rpc = new Rpc(machine ? async (stream?: boolean) => (await serversUi()).machineCredentials(stream) : credentials, windowKey);
@@ -559,11 +561,6 @@ function capErrors(added: number) {
 export function withdrawToast(message: string) {
     for (let i = toastQueue.length - 1; i >= 0; i--) if (toastQueue[i]!.message === message) toastQueue.splice(i, 1);
     for (const t of toasts.filter((t) => t.message === message && !isError(t))) dismissToast(t.id);
-}
-
-/** The error saying `message`, once what it says is over: taken away, unless its fix is running. */
-export function withdrawError(message: string) {
-    for (const t of toasts.filter((t) => t.message === message && isError(t) && !t.running)) dismissToast(t.id);
 }
 
 export function dismissToast(id: number) {
@@ -1454,10 +1451,9 @@ export function homeAt(): HomeAt {
 export const [homeDirect, setHomeDirect] = createSignal<string>();
 /**
  * Home's folder, on its machine (homeKey), as Home last inspected it: whether its server offers a new session there a
- * worktree of its own, and the mode one starts in with none picked (an older one says neither); `git`: it's in a Git
- * repository, so Home names what a new session works on.
+ * worktree of its own, and the mode one starts in with none picked (an older one says neither).
  */
-export const [homeInspected, setHomeInspected] = createSignal<{ key: string; git?: boolean; own: boolean; mode?: PermissionModeId }>();
+export const [homeInspected, setHomeInspected] = createSignal<{ key: string; own: boolean; mode?: PermissionModeId }>();
 /** A worktree of its own being made for the session sent from Home. */
 export const [homeMaking, setHomeMaking] = createSignal(false);
 /** The window's own machine (undefined) isn't this computer in a window on a server (""): one's mode isn't shown for the other's folder. */
@@ -1467,9 +1463,8 @@ const inspectedAt = (cwd: string | undefined, on: string | undefined) => {
     const i = homeInspected();
     return cwd && i?.key === homeKey(cwd, on) ? i : undefined;
 };
-/** `cwd` on `on` offers its next session a worktree of its own. */
-export const ownOffered = (cwd: string | undefined, on: string | undefined): boolean => Boolean(inspectedAt(cwd, on)?.own);
-export const homeOwnOffered = () => ownOffered(app.homeCwd, homeOn());
+/** Home's folder offers its next session a worktree of its own. */
+export const homeOwnOffered = () => Boolean(inspectedAt(app.homeCwd, homeOn())?.own);
 /** The mode a session sent from Home starts in with none picked, as its server said of the folder: the project's own default counts there. */
 export const homeStartMode = () => inspectedAt(app.homeCwd, homeOn())?.mode;
 /**
@@ -1479,21 +1474,14 @@ export const homeStartMode = () => inspectedAt(app.homeCwd, homeOn())?.mode;
  * asks for none, as before, so the machine's own default decides.
  */
 export const homeShownMode = () => homeModeOf() ?? homeStartMode();
-/** A session sent from `cwd` on `on` gets a worktree of its own: offered, and the user hasn't picked the folder itself. */
-export function ownWorktreeFor(cwd: string | undefined, on: string | undefined): boolean {
-    return ownOffered(cwd, on) && homeDirect() !== homeKey(cwd!, on);
-}
-export const homeOwnWorktree = () => ownWorktreeFor(app.homeCwd, homeOn());
 /**
- * A session sent from `cwd` on `on` asks for a worktree of its own unless the user picked the folder itself, or Home
- * names the folder's branch because none is offered (a repository with no commits yet when Home looked): what it shows
- * is where it works. Its server makes one in a Git repository and works in the folder elsewhere (an older one ignores
- * the ask), so a folder not inspected yet, or not in a repository then, isn't sent the wrong way.
+ * A session sent from `cwd` on `on` asks for a worktree of its own unless the user picked the folder itself, or none was
+ * offered when Home looked (a repository with no commits yet, say): it works where Home says. In a folder not inspected
+ * yet it asks, and its server makes one where it can (an older one ignores the ask).
  */
-export function asksOwnWorktree(cwd: string, on: string | undefined): boolean {
-    const seen = inspectedAt(cwd, on);
-    return homeDirect() !== homeKey(cwd, on) && !(seen?.git && !seen.own);
-}
+export const asksOwnWorktree = (cwd: string, on: string | undefined) => homeDirect() !== homeKey(cwd, on) && inspectedAt(cwd, on)?.own !== false;
+/** A session sent from Home gets a worktree of its own: offered, and the user hasn't picked the folder itself. */
+export const homeOwnWorktree = () => homeOwnOffered() && asksOwnWorktree(app.homeCwd!, homeOn());
 
 /**
  * Make a session in `cwd`, on Home's machine as it was when `at` was taken (the user may have moved on since).

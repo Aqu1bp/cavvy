@@ -1772,8 +1772,8 @@ export class Engine {
      * commit (or origin/HEAD, as the `worktree.baseRef` setting says; always the folder's for one another session's
      * agent started, `startedBy`: StartSession says so), named from `about` (its first message), where
      * `cavvy --worktree` puts one.
-     * Outside a Git repository, or in one with no commits yet, in the folder itself. The folder's trust is asked first; a session that then can't
-     * start leaves no worktree behind.
+     * Outside a Git repository, or in one with no commits yet, in the folder itself. The folder's trust is asked first; a
+     * session that then can't start leaves no worktree behind.
      */
     private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string }): Promise<Runtime> {
         const from = resolve(expandHome(cwd));

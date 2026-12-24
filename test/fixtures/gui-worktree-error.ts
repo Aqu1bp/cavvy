@@ -13,9 +13,11 @@ const failed = "Couldn't make a worktree: Git says no";
 let call: ReturnType<typeof spyOn>;
 /** What making a worktree of each folder fails with (`failed` where nothing's said). */
 let why: Record<string, string> = {};
+let works = false;
 
 beforeEach(() => {
     call = spyOn(rpc, "call").mockImplementation((async (method: string, params: { cwd: string }) => {
+        if (method === "session.create" && works) return { seq: 0, state: { id: "made", cwd: params.cwd, busy: false, interactions: [], queued: [] }, turns: [], agents: [] };
         if (method === "session.create") throw new RpcError(why[params.cwd] ?? failed, "worktree_failed");
         return null;
     }) as never);
@@ -23,6 +25,7 @@ beforeEach(() => {
     setHomeDirect(undefined);
     setHomeInspected(undefined);
     why = {};
+    works = false;
 });
 
 afterEach(() => {
@@ -83,17 +86,32 @@ test("told of it in another session, it's there until they've been back to that 
     expect(shown()).toEqual([]);
 });
 
-test("each is its own Home's: a chat started in another folder leaves it, whatever that one comes to", async () => {
-    why = { "/p/two": "Couldn't make a worktree: the disk is full" };
+for (const other of ["Couldn't make a worktree: the disk is full", failed]) {
+    test(`each is its own Home's: a chat started in another folder leaves it, that one failing ${other === failed ? "the same way" : "too"}`, async () => {
+        why = { "/p/two": other };
+        const sending = send("fix it");
+        setApp("activeId", "s1");
+        await sending;
+        // Told of it there, and a chat in another folder fails too before they've been back.
+        setApp({ activeId: undefined, homeCwd: "/p/two" });
+        await send("fix that");
+        const cards = () => toasts.map((t) => [t.message, t.action?.label]);
+        const one = [failed, "Work in one instead"], two = [other, "Work in two instead"];
+        expect(cards()).toEqual([one, two]);
+        setApp("activeId", "s1");
+        expect(cards()).toEqual([one]);
+        setApp({ activeId: undefined, homeCwd: "/p/one" });
+        expect(cards()).toEqual([one]);
+        setApp("activeId", "s1");
+        expect(cards()).toEqual([]);
+    });
+}
+
+test("the folder itself picked while its worktree was being made: told it failed, not offered again", async () => {
     const sending = send("fix it");
-    setApp("activeId", "s1");
+    setHomeDirect(homeKey("/p/one", undefined));
     await sending;
-    // Told of it there, and a chat in another folder fails too before they've been back.
-    setApp({ activeId: undefined, homeCwd: "/p/two" });
-    await send("fix that");
-    expect(shown()).toEqual([failed, why["/p/two"]!]);
-    setApp("homeCwd", "/p/one");
-    expect(shown()).toEqual([failed]);
+    expect(toasts.map((t) => [t.message, t.action])).toEqual([[failed, undefined]]);
     setApp("activeId", "s1");
     expect(shown()).toEqual([]);
 });
@@ -102,11 +120,21 @@ test("a chat works where Home says: in the folder whose branch it names, for non
     const asked = async () => (await send("fix it"), (call.mock.calls.filter(([m]) => m === "session.create").at(-1)![1] as { worktree?: unknown }).worktree !== undefined);
     const key = homeKey("/p/one", undefined);
     expect(await asked()).toBe(true);
-    setHomeInspected({ key, git: true, own: true });
+    setHomeInspected({ key, own: true });
     expect(await asked()).toBe(true);
-    // Not a repository when Home looked: it names no branch, and the server says what it is now.
-    setHomeInspected({ key, git: false, own: false });
-    expect(await asked()).toBe(true);
-    setHomeInspected({ key, git: true, own: false });
+    setHomeInspected({ key, own: false });
     expect(await asked()).toBe(false);
+});
+
+test("the folder picked for one Home's next chat stays picked when another's chat works in its folder", async () => {
+    works = true;
+    const picked = homeKey("/p/one", undefined);
+    setHomeDirect(picked);
+    setApp("homeCwd", "/p/two");
+    setHomeInspected({ key: homeKey("/p/two", undefined), own: false });
+    expect(await send("start here")).toBe(true);
+    expect(homeDirect()).toBe(picked);
+    setApp({ activeId: undefined, homeCwd: "/p/one" });
+    expect(await send("and here")).toBe(true);
+    expect(homeDirect()).toBeUndefined();
 });

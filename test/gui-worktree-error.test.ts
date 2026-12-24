@@ -8,5 +8,5 @@ test("the error of a worktree that couldn't be made goes once it's over", async 
     const child = Bun.spawn([process.execPath, "--no-env-file", "--conditions=browser", "test", fileURLToPath(new URL("./fixtures/gui-worktree-error.ts", import.meta.url))], { stdout: "pipe", stderr: "pipe" });
     const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     if (code !== 0) throw new Error(`${out}\n${err}`);
-    expect(err).toContain("6 pass");
+    expect(err).toContain("9 pass");
 }, 30_000);
