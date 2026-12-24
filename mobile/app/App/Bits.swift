@@ -108,6 +108,8 @@ struct ToastView: View {
             // Backed, so it reads over a page or a picture of any colour.
             .background(p.card.opacity(0.82), in: .rect(cornerRadius: 22, style: .continuous))
             .pane(22, tint: bad ? p.danger.opacity(0.18) : nil)
+            // What's under it isn't tapped through it.
+            .contentShape(.rect(cornerRadius: 22, style: .continuous)).onTapGesture {}
             .contextMenu { Button("Copy", systemImage: "square.on.square") { UIPasteboard.general.string = t.text.str } }
             .transition(.move(edge: .bottom).combined(with: .opacity))
         } }.animation(.snappy, value: store.toasts.v)
@@ -190,7 +192,7 @@ private struct RoomToType: ViewModifier {
     }
 }
 
-/// The git icons are Cavvy's own symbols (symbols.swift); every other one is Apple's.
-extension Image { init(icon: String) { self = icon.hasPrefix("git.") ? Image(decorative: icon) : Image(systemName: icon) } }
+/// The git icons are Cavvy's own symbols (symbols.swift); every other one is Apple's. Beside words of its own, hide it from VoiceOver.
+extension Image { init(icon: String) { self = icon.hasPrefix("git.") ? Image(icon) : Image(systemName: icon) } }
 extension Label where Title == Text, Icon == Image { init(_ t: String, icon: String) { self.init { Text(t) } icon: { Image(icon: icon) } } }
 extension Button where Label == SwiftUI.Label<Text, Image> { init(_ t: String, icon: String, role: ButtonRole? = nil, action: @escaping () -> Void) { self.init(role: role, action: action) { SwiftUI.Label(t, icon: icon) } } }

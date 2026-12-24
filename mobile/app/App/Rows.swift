@@ -413,7 +413,7 @@ struct PlanRow: View {
             Text(r.title.str).font(.ui(18, .semibold)).foregroundStyle(p.fg)
             Prose(md: r.md, size: 15).equatable().frame(maxHeight: 150, alignment: .top).clipped().mask { LinearGradient(stops: [.init(color: .black, location: 0.6), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom) }.allowsHitTesting(false)
             Button("Read the plan") { open("view") }.buttonStyle(Press(kind: .quiet, height: 42))
-            ForEach(Array(r.links.list.enumerated()), id: \.offset) { _, l in Button { Store.shared.show(l.session.str) } label: { HStack(spacing: 7) { Image(icon: "git.branch").font(.system(size: 12)); Text(l.branch.str).font(.code(13)) }.foregroundStyle(p.accentText) }.buttonStyle(.plain) }
+            ForEach(Array(r.links.list.enumerated()), id: \.offset) { _, l in Button { Store.shared.show(l.session.str) } label: { HStack(spacing: 7) { Image(icon: "git.branch").accessibilityHidden(true).font(.system(size: 12)); Text(l.branch.str).font(.code(13)) }.foregroundStyle(p.accentText) }.buttonStyle(.plain) }
         }.padding(16) }
     }
 }

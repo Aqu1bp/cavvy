@@ -177,7 +177,7 @@ private struct GithubRow: View, Equatable {
     var body: some View {
         HStack(alignment: .top, spacing: 13) {
             Face(who: r.who, on: on, size: 34).padding(5).overlay { if r.checks.exists { CheckRing(counts: r.checks, size: 44, line: 1.75, mark: false).accessibilityHidden(true) } }
-                .overlay(alignment: .bottomTrailing) { if r.state.str != "open" { Image(icon: stateIcon(r.state.str, pull: pull)).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(p.state(r.state.str)).frame(width: 20, height: 20).background(p.card, in: .circle).overlay { Circle().strokeBorder(p.cardStroke) } } }
+                .overlay(alignment: .bottomTrailing) { if r.state.str != "open" { Image(icon: stateIcon(r.state.str, pull: pull)).accessibilityHidden(true).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(p.state(r.state.str)).frame(width: 20, height: 20).background(p.card, in: .circle).overlay { Circle().strokeBorder(p.cardStroke) } } }
             VStack(alignment: .leading, spacing: 5) {
                 Text(r.title.str).font(.ui(16.5, .medium)).foregroundStyle(r.state.str == "draft" ? p.fg2 : p.fg).lineLimit(2).multilineTextAlignment(.leading)
                 HStack(spacing: 8) {

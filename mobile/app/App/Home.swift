@@ -33,8 +33,11 @@ struct Home: View {
         .listStyle(.insetGrouped).listSectionSpacing(18).contentMargins(.top, 8, for: .scrollContent).scrollContentBackground(.hidden).scrollEdgeEffectStyle(.soft, for: .all).environment(\.defaultMinListRowHeight, 0).environment(\.defaultMinListHeaderHeight, 0)
         .animation(.smooth(duration: 0.45), value: l.map { $0.id.str + $0.status.str + ($0.live.bool ? "+" : "") })
         .refreshable { await store.run("refresh") }
+        // Over the list rather than in the bar: the rows at its end stay where they are as one comes and goes.
+        .overlay(alignment: .bottom) { ToastView().padding(.horizontal, 16).padding(.bottom, 10) }
         .safeAreaBar(edge: .bottom) {
-            VStack(spacing: 10) { ToastView(); if let picked { several(picked) } else { start } }.padding(.horizontal, 16).padding(.bottom, 4).background { Fade() }
+            Group { if let picked { several(picked) } else { start } }
+                .padding(.horizontal, 16).padding(.bottom, 4).background { Fade() }
         }
         }
         }

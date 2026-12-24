@@ -111,12 +111,12 @@ struct GithubItem: View {
             if triage || !v.labels.list.isEmpty { fact("Labels", triage ? "labels" : nil, me) { if v.labels.list.isEmpty { none("None") } else { Flow { ForEach(v.labels.list, id: \.name.str) { Chip(l: $0) } } } } }
             if v.stack.exists { VStack(alignment: .leading, spacing: 0) {
                 Text("Stack").font(.ui(15)).foregroundStyle(p.fg3).padding(.top, 13).padding(.bottom, 4)
-                ForEach(v.stack.rows.list, id: \.n.int) { s in Button { if !s.here.bool { item(s.n.int ?? 0, "pr", me) } } label: { HStack(spacing: 10) { Image(icon: stateIcon(s.state.str, pull: true)).font(.system(size: 13)).foregroundStyle(p.state(s.state.str)).frame(width: 20); Text(s.title.str).font(.ui(15.5, s.here.bool ? .semibold : .regular)).foregroundStyle(p.fg).lineLimit(1); Spacer(minLength: 6); Text("#\(String(s.n.int ?? 0))").font(.ui(14)).foregroundStyle(p.fg3); if s.checks.exists { CheckRing(counts: s.checks, size: 15) } }.frame(height: 40).contentShape(.rect) }.buttonStyle(.plain).accessibilityValue(s.state.str).background(alignment: .leading) { Rectangle().fill(p.lineStrong).frame(width: 1.5, height: 14).offset(x: 9.25, y: 20) } }
+                ForEach(v.stack.rows.list, id: \.n.int) { s in Button { if !s.here.bool { item(s.n.int ?? 0, "pr", me) } } label: { HStack(spacing: 10) { Image(icon: stateIcon(s.state.str, pull: true)).accessibilityHidden(true).font(.system(size: 13)).foregroundStyle(p.state(s.state.str)).frame(width: 20); Text(s.title.str).font(.ui(15.5, s.here.bool ? .semibold : .regular)).foregroundStyle(p.fg).lineLimit(1); Spacer(minLength: 6); Text("#\(String(s.n.int ?? 0))").font(.ui(14)).foregroundStyle(p.fg3); if s.checks.exists { CheckRing(counts: s.checks, size: 15) } }.frame(height: 40).contentShape(.rect) }.buttonStyle(.plain).accessibilityValue(s.state.str).background(alignment: .leading) { Rectangle().fill(p.lineStrong).frame(width: 1.5, height: 14).offset(x: 9.25, y: 20) } }
                 HStack(spacing: 10) { Circle().fill(p.lineStrong).frame(width: 7, height: 7).frame(width: 20); Text(v.stack.base.str).font(.code(13.5)).foregroundStyle(p.fg3) }.frame(height: 34)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 6); line }
             if !v.links.list.isEmpty { VStack(alignment: .leading, spacing: 0) {
                 Text(pull ? "Closes" : "Pull requests").font(.ui(15)).foregroundStyle(p.fg3).padding(.top, 13).padding(.bottom, 4)
-                ForEach(Array(v.links.list.enumerated()), id: \.offset) { _, l in Button { item(l.n.int ?? 0, l.kind.str, me) } label: { HStack(spacing: 10) { Image(icon: stateIcon(l.state.str, pull: l.kind.str == "pr")).font(.system(size: 13)).foregroundStyle(p.state(l.state.str)).frame(width: 20); Text(l.title.str).font(.ui(15.5)).foregroundStyle(p.fg).lineLimit(1); Spacer(minLength: 6); Text("\(l.repo.str)#\(String(l.n.int ?? 0))").font(.ui(14)).foregroundStyle(p.fg3) }.frame(height: 40).contentShape(.rect) }.buttonStyle(.plain).disabled(l.repo.exists).accessibilityValue(l.state.str) }
+                ForEach(Array(v.links.list.enumerated()), id: \.offset) { _, l in Button { item(l.n.int ?? 0, l.kind.str, me) } label: { HStack(spacing: 10) { Image(icon: stateIcon(l.state.str, pull: l.kind.str == "pr")).accessibilityHidden(true).font(.system(size: 13)).foregroundStyle(p.state(l.state.str)).frame(width: 20); Text(l.title.str).font(.ui(15.5)).foregroundStyle(p.fg).lineLimit(1); Spacer(minLength: 6); Text("\(l.repo.str)#\(String(l.n.int ?? 0))").font(.ui(14)).foregroundStyle(p.fg3) }.frame(height: 40).contentShape(.rect) }.buttonStyle(.plain).disabled(l.repo.exists).accessibilityValue(l.state.str) }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 6); line }
         }
     }
@@ -137,7 +137,7 @@ private struct Hero: View {
         let c = p.state(v.state.str)
         VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 8) {
-                HStack(spacing: 5) { Image(icon: stateIcon(v.state.str, pull: pull)).font(.system(size: 12, weight: .semibold)); Text(v.stateWord.str).font(.ui(14, .medium)) }.shine(v.busy.str == "state").foregroundStyle(c).padding(.horizontal, 10).frame(height: 27).background(c.opacity(0.14), in: .capsule)
+                HStack(spacing: 5) { Image(icon: stateIcon(v.state.str, pull: pull)).accessibilityHidden(true).font(.system(size: 12, weight: .semibold)); Text(v.stateWord.str).font(.ui(14, .medium)) }.shine(v.busy.str == "state").foregroundStyle(c).padding(.horizontal, 10).frame(height: 27).background(c.opacity(0.14), in: .capsule)
                 Face(who: v.who, on: on, size: 20); Text(v.who.login.str).foregroundStyle(p.fg2).lineLimit(1); Text(v.updated.date.map { "· \(ago($0))" } ?? "").fixedSize()
             }.font(.ui(14.5)).foregroundStyle(p.fg3)
             Text(v.title.str).font(.ui(22, .semibold)).tracking(-0.4).foregroundStyle(p.fg).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).accessibilityAddTraits(.isHeader)
@@ -162,7 +162,7 @@ private struct MergeCard: View {
     var body: some View {
         Card(radius: 20) {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 9) { Image(icon: "git.merge").font(.system(size: 15, weight: .semibold)).foregroundStyle(tone); Text(m.title.str).font(.ui(17, .semibold)).foregroundStyle(p.fg).contentTransition(.opacity); Spacer(minLength: 6); if let d = m.ended.at.date { Text([m.ended.by.string, ago(d)].compactMap { $0 }.joined(separator: " · ")).font(.ui(14)).foregroundStyle(p.fg3).lineLimit(1) } }.padding(.bottom, m.lines.list.isEmpty ? 0 : 6)
+                HStack(spacing: 9) { Image(icon: "git.merge").accessibilityHidden(true).font(.system(size: 15, weight: .semibold)).foregroundStyle(tone); Text(m.title.str).font(.ui(17, .semibold)).foregroundStyle(p.fg).contentTransition(.opacity); Spacer(minLength: 6); if let d = m.ended.at.date { Text([m.ended.by.string, ago(d)].compactMap { $0 }.joined(separator: " · ")).font(.ui(14)).foregroundStyle(p.fg3).lineLimit(1) } }.padding(.bottom, m.lines.list.isEmpty ? 0 : 6)
                 ForEach(Array(m.lines.list.enumerated()), id: \.offset) { _, l in row(l) }
                 if m.ready.bool { Button { store.act("gh.ready", at) } label: { Text("Ready for review").shine(busy == "ready") }.buttonStyle(Press(kind: .quiet, height: 46)).disabled(!busy.isEmpty).padding(.top, 12) }
                 if m.auto.exists { HStack { Text(m.auto.text.str).font(.ui(15)).foregroundStyle(p.fg3); Spacer(minLength: 8); Button { act("gh.auto", m.auto["do"]) } label: { Text("Turn off").shine(busy == "auto") }.buttonStyle(Press(kind: .quiet, height: 38, wide: false)).disabled(!busy.isEmpty) }.padding(.top, 12) }
@@ -267,7 +267,7 @@ private struct Happened: View {
         case "commits":
             let l = r["list"].list
             if l.count > 3, !open { Button { withAnimation(.smooth(duration: 0.25)) { open = true } } label: { line("git.commit", p.fg3, r.who.str, "pushed \(l.count) commits") }.buttonStyle(.plain) }
-            else { VStack(alignment: .leading, spacing: 9) { ForEach(l, id: \.oid.str) { c in Button { store.act("open", ["url": c.url.str]) } label: { HStack(spacing: 10) { Image(icon: "git.commit").font(.system(size: 13)).foregroundStyle(p.fg3).frame(width: 20); Text(c.text.str).font(.ui(14.5)).foregroundStyle(p.fg2).lineLimit(1); Spacer(minLength: 4); Text(c.oid.str).font(.code(12.5)).foregroundStyle(p.fg3) }.contentShape(.rect) }.buttonStyle(.plain) } } }
+            else { VStack(alignment: .leading, spacing: 9) { ForEach(l, id: \.oid.str) { c in Button { store.act("open", ["url": c.url.str]) } label: { HStack(spacing: 10) { Image(icon: "git.commit").accessibilityHidden(true).font(.system(size: 13)).foregroundStyle(p.fg3).frame(width: 20); Text(c.text.str).font(.ui(14.5)).foregroundStyle(p.fg2).lineLimit(1); Spacer(minLength: 4); Text(c.oid.str).font(.code(12.5)).foregroundStyle(p.fg3) }.contentShape(.rect) }.buttonStyle(.plain) } } }
         default:
             let w = r.what.str
             line(w == "merged" ? "git.merge" : w == "closed" ? "xmark.circle" : w == "reopened" ? "arrow.uturn.backward" : w == "ready" ? "checkmark.seal" : w == "draft" ? "git.draft" : w == "pushed" ? "arrow.clockwise" : w == "renamed" ? "pencil" : w == "asked" ? "bell" : "circle", w == "merged" ? p.merged : p.fg3, r.who.login.str, r.text.str)
@@ -277,7 +277,7 @@ private struct Happened: View {
     private func line(_ i: String, _ c: Color, _ who: String, _ what: String) -> some View {
         var t = AttributedString(who); t.font = .ui(14.5, .semibold); t.foregroundColor = p.fg2
         var d = AttributedString(r.detail.string.map { " \($0)" } ?? ""); d.font = .ui(14.5, .medium); d.foregroundColor = p.fg2
-        return HStack(alignment: .firstTextBaseline, spacing: 10) { Image(icon: i).font(.system(size: 13)).foregroundStyle(c).frame(width: 20); Text(t + AttributedString(" \(what)") + d + AttributedString(r.at.date.map { " · \(ago($0))" } ?? "")).font(.ui(14.5)).foregroundStyle(p.fg3).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true) }.frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+        return HStack(alignment: .firstTextBaseline, spacing: 10) { Image(icon: i).accessibilityHidden(true).font(.system(size: 13)).foregroundStyle(c).frame(width: 20); Text(t + AttributedString(" \(what)") + d + AttributedString(r.at.date.map { " · \(ago($0))" } ?? "")).font(.ui(14.5)).foregroundStyle(p.fg3).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true) }.frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
     }
 }
 
