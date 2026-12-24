@@ -1,9 +1,10 @@
 // The Suggested page's rules (gui/src/state/suggested.ts): several tasks as one session, and how they're grouped; and
 // what it asks the server for (suggestions.list, session.suggestionCard).
 import { afterAll, describe, expect, test } from "bun:test";
-import { realpathSync, writeFileSync } from "fs";
+import { readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
+import { all, component, node, renderer, text } from "./helpers/gui-render";
 
 const iso = isolate();
 afterAll(() => iso.cleanup());
@@ -12,6 +13,8 @@ const { suggestionsOnServers } = await import("../src/server/far-search");
 const { validNote } = await import("../src/agent/suggestion-notes");
 const { Engine } = await import("../src/server/engine");
 const { Session } = await import("../src/agent/session");
+const { findSessionAnywhere } = await import("../src/agent/session");
+const { SUGGEST_LIMITS } = await import("../src/agent/suggestions");
 import type { SuggestionCard, SuggestionRow } from "../src/server/protocol";
 
 const row = (session: string, id: string, extra: Partial<SuggestionRow> = {}): SuggestionRow => ({ session, id, title: `Task ${id}`, at: 1, project: "/p/a", ...extra });
@@ -99,4 +102,93 @@ test("the server lists what waits, and reads a card without opening its session"
     writeFileSync(join(process.env.CAVVY_HOME!, "suggested-notes.json"), JSON.stringify({ [`${id}#t1`]: { level: "now", kind: "lost", title: "It's lost", text: "Why.", rank: 1 } }));
     expect(engine.waitingSuggestions()[0]!.note).toEqual({ level: "now", kind: "lost", title: "It's lost", text: "Why.", rank: 1 });
     await engine.stop?.();
+});
+
+/** A session's file with these waiting in it, and not open anywhere. */
+function closedSession(cwd: string, ...ids: string[]) {
+    const s = Session.create(cwd);
+    s.push({ role: "user", content: [{ type: "text", text: "hi" }], meta: { kind: "prompt" } } as never);
+    for (const id of ids) s.setSuggestion({ id, title: `Fix ${id}`, prompt: "Do it.", why: "Saw it.", at: Date.now(), state: "pending", ...s.suggestionAt() });
+    s.release();
+    return s.meta.id;
+}
+
+test("a session whose folder is gone, or open in a terminal: its card is read, and its answers are still taken", async () => {
+    const cwd = realpathSync(tempDir("suggested-gone-"));
+    const id = closedSession(cwd, "g1", "g2");
+    const before = new Engine({ log: () => undefined } as never);
+    before.suggestionsKept(before.openSession(id));
+    await before.stop?.();
+    const engine = new Engine({ log: () => undefined } as never);
+    const sent: { type: string }[] = [];
+    const client = { subs: new Set<string>(), send: (m: { type: string }) => sent.push(m) } as never;
+    engine.clients.add(client);
+    try {
+        // Held, as a terminal's is: read all the same.
+        const holder = Session.load(findSessionAnywhere(id)!);
+        expect(engine.suggestionCard(id, "g1").suggestion.title).toBe("Fix g1");
+        holder.release();
+
+        rmSync(cwd, { recursive: true });
+        sent.length = 0;
+        expect(await engine.handle(client, "session.suggestion", { id, suggestionId: "g1", action: "dismissed" })).toMatchObject({ id: "g1", state: "dismissed" });
+        expect(Session.peek(holder.path).suggestions.get("g1")!.state).toBe("dismissed");
+        expect(engine.waitingSuggestions().filter((r) => r.session === id).map((r) => r.id)).toEqual(["g2"]);
+        expect(sent.map((e) => e.type)).toEqual(expect.arrayContaining(["suggestions.changed", "sessions.upsert"]));
+        const claim = (await engine.handle(client, "session.suggestion", { id, suggestionId: "g2", action: "claim" })) as { claimedAt: number };
+        expect(claim).toMatchObject({ state: "starting" });
+        // Let go of between the two: a terminal could open it.
+        expect(engine.runtimes.has(id)).toBe(false);
+        await expect(engine.handle(client, "session.suggestion", { id, suggestionId: "g1", action: "claim" })).rejects.toThrow();
+    } finally {
+        await engine.stop?.();
+    }
+});
+
+test("a server's row can't stand in for a session here, nor for another server's", async () => {
+    const id = closedSession(realpathSync(tempDir("suggested-mine-")), "m1");
+    const engine = new Engine({ log: () => undefined } as never);
+    const box = (...ids: string[]) => ({ ask: async () => ({ rows: ids.map((s) => row(s, "x")), silent: [], sorting: ids.map((session) => ({ session, project: "/p" })) }) });
+    (engine as any).serverLinks = { connectedServers: () => new Map([["one", box(id, "far-1")], ["two", box("far-1", "far-2")]]) };
+    try {
+        const got = (await engine.handle({ subs: new Set(), send() {} } as never, "suggestions.list", { servers: true })) as { rows: SuggestionRow[]; sorting: { session: string; machine?: string }[] };
+        expect(got.rows.filter((r) => r.machine).map((r) => [r.machine, r.session])).toEqual([["one", "far-1"], ["two", "far-2"]]);
+        expect(got.sorting.map((r) => [r.machine, r.session])).toEqual([["one", "far-1"], ["two", "far-2"]]);
+    } finally {
+        (engine as any).serverLinks = undefined;
+        await engine.stop?.();
+    }
+});
+
+test("over the most kept: what was dismissed goes before what waits", async () => {
+    const at = Date.now();
+    const kept = (id: string, state: "pending" | "dismissed", n: number) => ({ project: "/p/z", session: "old", id, title: id, state, at: at - n });
+    const file = join(process.env.CAVVY_HOME!, "gui.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf-8")), suggested: [...Array.from({ length: 200 }, (_, i) => kept(`d${i}`, "dismissed", i)), ...Array.from({ length: 100 }, (_, i) => kept(`w${i}`, "pending", 1000 + i))] }));
+    const id = closedSession(realpathSync(tempDir("suggested-many-")), "n1", "n2");
+    const engine = new Engine({ log: () => undefined } as never);
+    try {
+        engine.suggestionsKept(engine.openSession(id));
+        const now = JSON.parse(readFileSync(file, "utf-8")).suggested as { state: string }[];
+        expect(now.length).toBe(SUGGEST_LIMITS.known);
+        expect(now.filter((k) => k.state === "pending").length).toBe(102);
+    } finally {
+        await engine.stop?.();
+    }
+});
+
+test("a sent message's tags: every quoted one, and a file only where it was attached under that very name", () => {
+    const source = readFileSync(join(import.meta.dir, "../gui/src/lib/tags.tsx"), "utf-8");
+    const sentText = component(source.replace(/^import .*$/gm, "").replace(/^export /gm, ""), "sentText", { tagKey: (s: string) => s });
+    const drawn = (said: string, ...notices: string[]) => {
+        const root = node("root");
+        const dispose = renderer.render(() => sentText(said, notices), root);
+        expect(text(root).replaceAll('"', "")).toBe(said.replaceAll('"', ""));
+        const tags = all(root).filter((n) => n.tag === "span").map(text);
+        dispose();
+        return tags;
+    };
+    expect(drawn('Is @"Flaky" real, and @"No such one"?')).toEqual(["@Flaky", "@No such one"]);
+    expect(drawn("see @a.ts, @b.ts and me@x.com", "Attached src/a.ts, b.ts")).toEqual(["@b.ts"]);
+    expect(drawn("ask @timeout", "Attached “Session timeout ignores its setting”")).toEqual([]);
 });

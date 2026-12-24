@@ -487,7 +487,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     onCleanup(dismissMenu);
     // Home keeps its draft while switching projects. Invalidate both displayed
     // suggestions and in-flight replies immediately, independently of commands.list.
-    createEffect(on(cwd, () => updateMenu(false), { defer: true }));
+    createEffect(on(cwd, () => ((noTask = undefined), updateMenu(false)), { defer: true }));
 
     const apply = (item: MenuItem, run: boolean) => {
         if (item.kind === "command" && item.mention) {
@@ -773,6 +773,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     createEffect(on(composerAdd, (a) => {
         if (!a || a.sessionId !== p.sessionId) return;
         setComposerAdd(undefined);
+        // A question of its own: what was being written is put away, to come back after it (or kept above it, where the stash is full).
+        if (a.fresh && !sending() && (text().trim() || attachments().length) && draft.pushStash() !== "full") afterStash();
         if (a.attach) setAttachments((list) => [...list, a.attach!(list)]);
         else setText((t) => (t.trim() ? `${t.trimEnd()}\n\n` : "") + a.text);
         requestAnimationFrame(() => (resize(), ta?.focus()));

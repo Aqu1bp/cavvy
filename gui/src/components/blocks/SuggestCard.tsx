@@ -213,7 +213,8 @@ export function Pending(p: { suggestion: SuggestionState; sessionId: string; key
     };
     const suggesterOn = () => machineOf(p.sessionId);
 
-    const [title, setTitle] = createSignal(draft.title ?? visible(s().title));
+    // The page has no field for the title: one emptied in the chat's card is the task's own there.
+    const [title, setTitle] = createSignal((p.place?.body && !draft.title?.trim() ? undefined : draft.title) ?? visible(s().title));
     const [prompt, setPrompt] = createSignal(draft.prompt ?? visible(s().prompt ?? "", true));
     const [target, setTarget] = createSignal(draft.on);
     const [folder, setFolder] = createSignal(draft.cwd);

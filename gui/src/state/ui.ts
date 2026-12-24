@@ -101,8 +101,8 @@ export const focusOutOfPanel = () => void (typeof document !== "undefined" && do
  * keyboard once it's shown (SideChatPane), and only then; opening a session that has one leaves it with the session.
  */
 export const [askSideChat, setAskSideChat] = createSignal<string | undefined>(undefined, { equals: false });
-/** For a session's composer (Home's: no `sessionId`) to take and focus: text to add at its end, or an attachment made against its list. */
-export const [composerAdd, setComposerAdd] = createSignal<{ sessionId?: string; text?: string; attach?: (list: readonly Attachment[]) => Attachment }>();
+/** For a session's composer (Home's: no `sessionId`) to take and focus: text to add at its end (`fresh`: on its own), or an attachment made against its list. */
+export const [composerAdd, setComposerAdd] = createSignal<{ sessionId?: string; text?: string; fresh?: boolean; attach?: (list: readonly Attachment[]) => Attachment }>();
 
 /**
  * A plan of a session's, open in a dialog: to read it, save it, or carry it out

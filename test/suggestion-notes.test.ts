@@ -173,6 +173,9 @@ test("a sort session: one a project, with a say in every waiting task and their 
     await run(rt, NoteSuggestionsTool, { order: [...refs].reverse() });
     const ranks = (await listed()).map((r) => [noteRef(`${r.session}#${r.id}`), r.note!.rank] as const).sort((x, y) => x[1] - y[1]);
     expect(ranks.map((x) => x[0])).toEqual([...refs].reverse());
+    // A tag names one by its title: a second one can't take it, unless it's the same thing over again.
+    expect(await run(rt, NoteSuggestionsTool, { notes: [{ ref: refs[1], title: "plain 0" }] })).toMatchObject({ content: expect.stringContaining("another task has that title") });
+    expect((await listed())[1]!.note!.title).toBe("Plain 1");
     // Kept in the first line, so it's still one when it's opened again.
     expect(JSON.parse(readFileSync(rt.session.path, "utf-8").split("\n")[0]!).sorts).toBe(true);
 }, 30_000);

@@ -140,6 +140,7 @@ export function noteServerTools(run: (tool: Tool<any>, input: Record<string, unk
 }
 
 export const NOTE_SERVER_TOOL = SERVED.NoteSuggestions!.name;
+export const NOTE_SERVER_TOOLS = Object.values(SERVED).map((s) => s.name);
 
 /** A tool's served name (read_suggestions). */
 export const servedNoteName = (tool: string): string | undefined => SERVED[tool]?.name;

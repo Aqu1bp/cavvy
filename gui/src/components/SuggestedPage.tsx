@@ -135,7 +135,7 @@ export default function SuggestedPage() {
     let el: HTMLDivElement | undefined;
     let find: HTMLInputElement | undefined;
 
-    createEffect(on(createMemo(waitingSignature), () => void loadSuggested().then(sawSuggested)));
+    createEffect(on(createMemo(waitingSignature), () => void loadSuggested().then(() => failed() ?? sawSuggested())));
     onCleanup(follow());
     // A session picked in the sidebar (the one already open too) or a new one: that's what's wanted now.
     createEffect(on([() => app.activeId, () => app.opening?.id, focusComposer], close, { defer: true }));
@@ -215,6 +215,7 @@ export default function SuggestedPage() {
         const i = all.indexOf(key);
         const next = all[i + 1] ?? all[i - 1];
         setOpened(next);
+        if (!next) setReading(false);
         requestAnimationFrame(() => hit(next)?.focus());
     };
 

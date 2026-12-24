@@ -99,6 +99,7 @@ const [homeCwd, setHomeCwd] = solid.createSignal("/workspace");
 const appState = { conn: "open", get homeCwd() { return homeCwd(); }, settings: {} as { followUpBehavior?: string }, models: [] };
 /** The composer opening or closing its large size told the conversation to glide with it. */
 let dockGlides = 0;
+const [composerAdd, setComposerAdd] = solid.createSignal<any>();
 const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxContext, InteractionTab, StepsTray, stepsTrayShown: () => false, expandedDown, expandedHeight, grow, GROW_MS, motionMs: () => 0, glideDock: () => void dockGlides++, shellLayout: () => ({ column: { h: 800 } }), renderer, createComposerDraft, composerStorage, composingKey, revealMenuOption, matchSkills, skillToken, textPieces, argsHint, firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft, canStop, now: () => Date.now(), turnDuration: (ms: number) => `${Math.round(ms / 1000)}s`, keymap, matchKey, withShortcut, shortcut, shortcutHint, eventStrokes,
     comparePicks, setComparePicks, startRun: runSheet.startRun,
     splitComments, takesComments, withComments, plural, setReview: noop,
@@ -108,7 +109,7 @@ const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxCon
     app: appState,
     handleFor: (id?: string) => id ? ({ id, view: { state: sessionState, turns }, draft: handedBack, setDraft: setHandedBack }) : undefined,
     contextCardOpen: () => false, setContextCardOpen: noop, contextView: () => ({ ring: false }),
-    usePane: () => ({ focused: () => true, parked: () => false, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }), focusComposer: () => 0, composerAdd: () => undefined, setComposerAdd: () => {}, modelPickerOpen: () => false, modePickerOpen: () => false, settingsTab: () => undefined, columnHeight: () => "800px",
+    usePane: () => ({ focused: () => true, parked: () => false, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }), focusComposer: () => 0, composerAdd, setComposerAdd, modelPickerOpen: () => false, modePickerOpen: () => false, settingsTab: () => undefined, columnHeight: () => "800px",
     setModelPickerOpen: noop, setModePickerOpen: noop, blockedBy: () => false,
     readAttachment: async (f: { name: string }) => ({ kind: "image", name: f.name, size: 3, mediaType: "image/png", data: "cG5n" }),
     prefs: { enterSends: true }, mod: "⌘", isMod: (e: any) => e.metaKey, interrupt: () => void interrupts++, far: {},
@@ -668,5 +669,16 @@ oldProjectReply.resolve(["b-file.ts"]);
 await Bun.sleep(0);
 key("Enter");
 assert.equal(ta.props.value, "@c-file.ts ", "late suggestions from the old project cannot replace current results");
+// A question about a suggested task starts on its own: what was being written is stashed, and comes back.
+input("!half a command");
+setComposerAdd({ text: '@"A task" ', fresh: true });
+assert.equal(ta.props.value, '@"A task" ');
+assert.equal(composerAdd(), undefined);
+input("");
+key("s", { metaKey: true });
+assert.equal(ta.props.value, "!half a command");
+// Added to what's written, otherwise.
+setComposerAdd({ text: "from the terminal" });
+assert.equal(ta.props.value, "!half a command\n\nfrom the terminal");
 dispose();
 composerStorage.flush();

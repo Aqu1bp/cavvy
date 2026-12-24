@@ -247,7 +247,7 @@ const mayUpdate = () => {
 
 /** How many tasks agents have suggested since the Suggested page was last looked at: loaded once a session has any. */
 const SuggestedCount = lazy(() => import("./SuggestedCount"));
-const anySuggested = () => app.sessions.some((s) => s.suggested);
+const anySuggested = () => app.sessions.some((s) => s.suggested) || app.archived.some((s) => s.suggested);
 
 /** A row drags onto the stage to show its session beside the one in view (state/split.ts), whichever machine it's on: not while it's renamed. */
 const draggable = (_s: SessionSummary, editing: boolean) => (!editing ? "true" : undefined);

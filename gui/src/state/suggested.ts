@@ -187,7 +187,7 @@ export async function askAbout(rows: readonly SuggestionRow[]): Promise<void> {
     if (!first) return;
     await reach(first);
     newSession(first.project, { machine: first.machine });
-    setComposerAdd({ text: `${rows.map((r) => tagText(plainTitle(r))).join(" ")} ` });
+    setComposerAdd({ fresh: true, text: `${rows.map((r) => tagText(plainTitle(r))).join(" ")} ` });
 }
 
 /** At once, with one Undo for all of them. */

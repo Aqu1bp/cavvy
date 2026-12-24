@@ -11,7 +11,7 @@ import type { ThemeReplaced } from "./protocol";
 import { SESSION_TOOLS } from "../tools/session-tools";
 import { SUGGEST_TOOLS } from "../tools/suggest-tools";
 import { NOTE_TOOLS } from "../tools/suggestion-note-tools";
-import { applyAction, knownNote, knownRefusal, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestionInput } from "../agent/suggestions";
+import { applyAction, knownNote, knownRefusal, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestionInput, type SuggestionRecord } from "../agent/suggestions";
 import type { SuggestionAction, SuggestionState } from "./protocol";
 import { appPeers } from "./session-peers";
 import type { LiveTurn, PeerStep } from "../agent/peers";
@@ -535,6 +535,17 @@ export function promptTitle(prompt: string): string | undefined {
     const t = line.length > 60 ? cutTitle(line) : line.replace(/[\s./]+$/, "");
     // A plain first word starts it in capitals, as a model's title would; not a path or a name like `src/x`.
     return /^\p{Ll}[\p{L}']*(?=[\s,:;!?]|$)/u.test(t) ? t[0]!.toUpperCase() + t.slice(1) : t;
+}
+
+/** A suggestion after a window's action on it, or why it can't be. */
+export function suggestionAfter(r: SuggestionRecord | undefined, a: SuggestionAction): SuggestionRecord {
+    if (!r || r.state === "withdrawn") throw new RpcError("That suggestion is gone.", "not_found");
+    try {
+        return applyAction(r, a);
+    } catch (e) {
+        if (e instanceof SuggestionError) throw new RpcError(e.message, e.code);
+        throw e;
+    }
 }
 
 /** What goes beside a message, from several places. */
@@ -4717,14 +4728,7 @@ export class Runtime {
     /** A window's action on a suggestion's card (session.suggestion): the suggestion as it is after it. */
     suggestionAction(suggestionId: string, a: SuggestionAction): SuggestionState {
         const r = this.session.suggestions.get(suggestionId);
-        if (!r || r.state === "withdrawn") throw new RpcError("That suggestion is gone.", "not_found");
-        let next;
-        try {
-            next = applyAction(r, a);
-        } catch (e) {
-            if (e instanceof SuggestionError) throw new RpcError(e.message, e.code);
-            throw e;
-        }
+        const next = suggestionAfter(r, a);
         if (next !== r) {
             this.session.setSuggestion(next);
             this.suggestionsChanged();

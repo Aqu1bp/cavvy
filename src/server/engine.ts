@@ -25,7 +25,7 @@ import { GUIDE_SYSTEM, guidePrompt, parseGuide } from "./github/guide";
 import { listGithub, OPEN, readCheckLog, readChoices, readFiles, readIssue, readPull } from "./github/read";
 import { dropKept, githubViews, keepGuide, keepList, keptList, readGuide, saveGithubView } from "./github/store";
 import type { GhGuide } from "./github/types";
-import { planLimitKey, type AccountInfo, type BackgroundTaskInfo, type GitBranchNameInfo, type OthersIn, type StartTaskResult, type SuggestedBy, type SuggestionAction, type SuggestionCard, type SuggestionList, type SuggestionMatch, type SuggestionSort, type TurnOther } from "./protocol";
+import { planLimitKey, type AccountInfo, type BackgroundTaskInfo, type GitBranchNameInfo, type OthersIn, type StartTaskResult, type SuggestedBy, type SuggestionAction, type SuggestionCard, type SuggestionList, type SuggestionMatch, type SuggestionSort, type SuggestionState, type TurnOther } from "./protocol";
 import { endedText } from "../agent/background";
 import { FileHistory } from "../agent/checkpoints";
 import { limitAccountLabel, mergeLimits, type MergeHow } from "../backends/limits";
@@ -86,7 +86,7 @@ import { maskKey, redact, redactPrefix } from "../util/redact";
 import { errorProblem, type Problem } from "../util/problems";
 import { whole } from "../util/scrub";
 import { searchResources } from "../mcp/mentions";
-import { cleanTitle, lentProfile, modelSummary, promptTitle, Runtime } from "./runtime";
+import { cleanTitle, lentProfile, modelSummary, promptTitle, Runtime, suggestionAfter } from "./runtime";
 import { LENDABLE, lendKind, setLent, type Lendable } from "../tools/lent";
 import { browserToLend, macBrowserGoneMessage, OWN_BROWSER_TOOLS } from "../tools/browser-tools";
 import { OWN_SIMULATOR_TOOLS, simulatorsToLend } from "../tools/simulator-tools";
@@ -2949,15 +2949,42 @@ export class Engine {
      */
     suggestionsKept(rt: Runtime) {
         if (rt.side || rt.guest) return;
-        const had = (readStore().suggested ?? []).filter((k) => k.session === rt.id);
         // Nothing suggested, nothing kept: the usual case, asked before every prompt.
-        if (!rt.session.suggestions.size && !had.length) return;
-        const now = knownOf(projectOf(rt.ws.cwd), rt.id, rt.session.suggestions.values(), rt.title);
+        if (!rt.session.suggestions.size && !(readStore().suggested ?? []).some((k) => k.session === rt.id)) return;
+        this.keepKnown(rt.id, knownOf(projectOf(rt.ws.cwd), rt.id, rt.session.suggestions.values(), rt.title));
+    }
+
+    private keepKnown(id: string, now: KnownSuggestion[]) {
+        const had = (readStore().suggested ?? []).filter((k) => k.session === id);
         if (JSON.stringify(had) === JSON.stringify(now)) return;
         const since = Date.now() - SUGGEST_LIMITS.knownMs;
         updateStore((s) => {
-            s.suggested = [...now, ...(s.suggested ?? []).filter((k) => k.session !== rt.id && k.at >= since)].slice(0, SUGGEST_LIMITS.known);
+            const all = [...now, ...(s.suggested ?? []).filter((k) => k.session !== id && k.at >= since)];
+            // Too many: those that wait are the user's list, so what was started or dismissed goes first.
+            s.suggested = all.length <= SUGGEST_LIMITS.known ? all : [...all.filter((k) => k.state === "pending"), ...all.filter((k) => k.state !== "pending")].slice(0, SUGGEST_LIMITS.known);
         });
+        this.broadcast({ type: "suggestions.changed" });
+    }
+
+    /**
+     * The same action where the session can't be opened, its worktree removed or its folder's trust still to be asked:
+     * a card's answer needs neither, so it's written to the session's file.
+     */
+    private actOnClosed(id: string, suggestionId: string, a: SuggestionAction): SuggestionState {
+        const session = this.loadSession(id);
+        try {
+            const was = session.suggestions.get(suggestionId);
+            const next = suggestionAfter(was, a);
+            if (next === was) return shownSuggestions([next])[0]!;
+            session.setSuggestion(next);
+            const had = (readStore().suggested ?? []).filter((k) => k.session === id);
+            this.keepKnown(id, had.map((k) => (k.id === suggestionId ? { ...k, state: next.state === "starting" || next.state === "withdrawn" ? "pending" : next.state } : k)));
+            const summary = this.listSessions(1000).find((s) => s.id === id) ?? this.listSessions(1000, true).find((s) => s.id === id);
+            if (summary) this.broadcast({ type: "sessions.upsert", session: summary });
+            return shownSuggestions([next])[0]!;
+        } finally {
+            session.release();
+        }
     }
 
     /** Tasks waiting for the user on this machine, as last kept (suggestionsKept): no session file is read for it. */
@@ -2975,17 +3002,16 @@ export class Engine {
     /** A waiting task's card and what it starts from: its session's file read, unless it's loaded; it isn't opened for it. */
     suggestionCard(id: string, suggestionId: string): SuggestionCard {
         const live = this.runtimes.get(id);
-        const session = live?.session ?? this.loadSession(id);
-        try {
-            const suggestion = shownSuggestions(session.suggestions.values()).find((s) => s.id === suggestionId);
-            if (!suggestion) throw new RpcError("That suggestion is gone.", "not_found");
-            const { cwd: at, from } = session.meta;
-            // Its worktree removed since: the project it was made from.
-            const cwd = !isDir(at) && from && isDir(from) ? from : at;
-            return { suggestion, from: { title: live?.title ?? "", cwd, ...(session.model ? { model: session.model } : {}), git: Boolean(isDir(cwd) && gitRoot(cwd)) } };
-        } finally {
-            if (!live) session.release();
-        }
+        const file = live ? undefined : findSessionAnywhere(id);
+        if (!live && !file) throw new RpcError(`No session ${id}`, "not_found");
+        // Only read: a terminal may have it open.
+        const session = live?.session ?? Session.peek(file!);
+        const suggestion = shownSuggestions(session.suggestions.values()).find((s) => s.id === suggestionId);
+        if (!suggestion) throw new RpcError("That suggestion is gone.", "not_found");
+        const { cwd: at, from } = session.meta;
+        // Its worktree removed since: the project it was made from.
+        const cwd = !isDir(at) && from && isDir(from) ? from : at;
+        return { suggestion, from: { title: live?.title ?? "", cwd, ...(session.model ? { model: session.model } : {}), git: Boolean(isDir(cwd) && gitRoot(cwd)) } };
     }
 
     /** What's been suggested in `cwd`'s repository and still counts (SUGGEST_LIMITS.knownMs), by any session. */
@@ -3039,10 +3065,18 @@ export class Engine {
                 const notes = readNotes();
                 const saved: string[] = [];
                 const refused: string[] = [];
+                const waiting = this.suggestedIn(rt.ws.cwd).filter((k) => k.state === "pending");
+                const titled = (title: string, key: string) =>
+                    waiting.some((k) => {
+                        const note = validNote(notes[keyOf(k)]);
+                        return keyOf(k) !== key && note?.level !== "done" && tagKey(note?.title ?? k.title) === title;
+                    });
                 let last = Math.max(0, ...Object.values(notes).map((n) => validNote(n)?.rank ?? 0));
                 for (const c of changes) {
                     const key = by.get(c.ref);
-                    const note = key ? changedNote(validNote(notes[key]), c, last + 1) : "not on the list here";
+                    const made = key ? changedNote(validNote(notes[key]), c, last + 1) : "not on the list here";
+                    // A tag names one by its title: two that wait can't share one.
+                    const note = typeof made !== "string" && made.level !== "done" && titled(tagKey(made.title), key!) ? "another task has that title: say what sets this one apart" : made;
                     if (typeof note === "string") refused.push(`${c.ref} (${note})`);
                     else {
                         last = Math.max(last, note.rank);
@@ -5814,7 +5848,13 @@ export class Engine {
                 const sorting = this.sorting();
                 if (p.servers !== true || this.o.away || client.machine) return { rows: here, silent: [], sorting } satisfies SuggestionList;
                 const there = await suggestionsOnServers(this.serverLinks?.connectedServers() ?? new Map());
-                return { rows: [...here, ...there.rows], silent: there.silent, sorting: [...sorting, ...(there.sorting ?? [])] } satisfies SuggestionList;
+                // A server chooses its sessions' ids: one with the id of a session here, or of another server's, doesn't get to stand in for it.
+                const whose = new Map<string, string | undefined>();
+                const theirs = (r: { session: string; machine?: string }) => {
+                    if (!whose.has(r.session)) whose.set(r.session, findSessionAnywhere(r.session) ? undefined : r.machine);
+                    return whose.get(r.session) === r.machine;
+                };
+                return { rows: [...here, ...there.rows.filter(theirs)], silent: there.silent, sorting: [...sorting, ...(there.sorting ?? []).filter(theirs)] } satisfies SuggestionList;
             }
             case "suggestions.find":
                 return this.findSuggestions(resolve(text(p.cwd, "cwd", 4096)), str(p.query ?? "", "query").slice(0, 200));
@@ -5832,7 +5872,13 @@ export class Engine {
                 if (file && sessionHolder(file) !== undefined) throw new RpcError("Close this session in the terminal to start it.", "held");
                 // Closed meanwhile (a start outlasting its idle close): opened to take how it went, then let go again.
                 while (this.closing.has(id)) await this.afterClosing(id);
-                const rt = this.openSession(id);
+                let rt: Runtime;
+                try {
+                    rt = this.openSession(id);
+                } catch (e) {
+                    if (e instanceof RpcError && (e.code === "folder_missing" || e.code === "needs_trust")) return this.actOnClosed(id, sid, p as unknown as SuggestionAction);
+                    throw e;
+                }
                 try {
                     return rt.suggestionAction(sid, p as unknown as SuggestionAction);
                 } finally {
