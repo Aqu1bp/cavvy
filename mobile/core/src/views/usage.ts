@@ -28,8 +28,10 @@ function stored<T>(key: string): T | undefined {
 const KEPT = "cavvy.usage";
 const kept = new Map<UsageDays, UsageSummary>(stored<[UsageDays, UsageSummary][]>(KEPT) ?? []);
 /** Counts every machine's, one that's removed too: counted again. */
+const [removed, setRemoved] = createSignal(0);
 forgets.add((key) => {
     kept.clear();
+    setRemoved((n) => n + 1);
     localStorage.removeItem(KEPT);
     setSaid(({ [key]: _, ...v }) => v);
     localStorage.setItem(SAID, JSON.stringify(said()));
@@ -66,6 +68,7 @@ view("usage", () => {
             if (mine === n && !hoping) setBusy(false);
         }
     };
+    createEffect(on(removed, () => (setData(undefined), void load()), { defer: true }));
     createEffect(on([days, there, early], ([d, up, soon], was) => {
         // One that's gone takes nothing away; one that's come has its share to add.
         if (!was || d !== was[0] || up.split("\n").some((k) => k && !was[1].split("\n").includes(k)) || ((!up || hoping) && was[2] && !soon)) void load();
@@ -74,7 +77,7 @@ view("usage", () => {
     return () => {
         const d = data();
         const m = metric();
-        const base = { days: days(), metric: m, busy: busy() || undefined, error: error(), stale: (d && d.days !== days()) || undefined };
+        const base = { days: days(), metric: m, busy: busy() || undefined, error: early() ? undefined : error(), stale: (d && d.days !== days()) || undefined };
         if (!d) return base;
         if (!d.rows.length) return { ...base, empty: emptyText(d) };
         const total = amount(d.totals, m);
@@ -137,6 +140,7 @@ view("limits", () => {
     const asked = new Set<string>();
     createEffect(() => {
         early();
+        for (const k of asked) if (!machineList().some((m) => m.key === k)) asked.delete(k);
         for (const m of machineList()) if (!m.removed && !asked.has(m.key)) asked.add(m.key), void read(m.key);
     });
     act({ "limits.refresh": () => all(true) });

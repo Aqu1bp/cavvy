@@ -455,16 +455,19 @@ export class SignInFlow {
         this.view = { step: way.flow === "typed" ? "typed" : "browser" };
         this.set({ ...base, busy: way.flow === "typed" ? undefined : true, term: way.flow === "typed" ? "" : undefined });
         if (way.flow === "callback") {
+            let over: { close(): void };
             try {
                 if (!way.port) throw new Error("This sign-in doesn't say which port its page calls.");
-                if (this.o.host.forward) this.forwarded = await this.forwardOn(way.port);
-                else if (this.o.windowForwards || this.elsewhere) this.forwarded = await this.byWindow(way.port);
+                if (this.o.host.forward) over = await this.forwardOn(way.port);
+                else if (this.o.windowForwards || this.elsewhere) over = await this.byWindow(way.port);
                 else throw new Error("This sign-in needs its page to reach the server, which can't be set up from here.");
             } catch (err) {
                 if (run === this.run_) this.set({ busy: undefined, ended: true, error: err instanceof Error ? err.message : String(err) });
                 return;
             }
-            if (run !== this.run_ || this.over) return this.forwarded?.close();
+            // Its own to let go of: another's may have come over since.
+            if (run !== this.run_ || this.over) return over.close();
+            this.forwarded = over;
         }
         this.screen = way.flow === "typed" ? new SmallScreen() : undefined;
         let proc: SignInProcess;

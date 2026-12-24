@@ -155,7 +155,7 @@ struct CodeWell: View {
         c.modalPresentationStyle = .overFullScreen; c.overrideUserInterfaceStyle = .dark; c.view.backgroundColor = .clear
         shared.screen = c; present(c)
     }
-    func close() { screen?.dismiss(animated: true) }
+    func close() { screen?.dismiss(animated: true) { self.images = [] } }
 }
 struct ViewerScreen: View {
     @Bindable var v = Viewer.shared

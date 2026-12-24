@@ -7,6 +7,8 @@ type At = { id: string; relay?: string } | undefined;
 const own = (u: URL) => /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0|.+\.localhost)$/.test(u.hostname);
 /** How long a sign-in's page has to call back. */
 const CALLS_BACK_MS = 10 * 60_000;
+/** By machine and port: a second try has its own time. */
+const calls = new Map<string, ReturnType<typeof setTimeout>>();
 
 /** One only machine `m` reaches (its own localhost) comes over the connection, on a port here. */
 export async function openAt(m: At, url: string): Promise<void> {
@@ -27,7 +29,9 @@ export async function openPrinted(m: At, url: string): Promise<void> {
     if (m && port) {
         // Its page can still be read, and a code pasted, without it.
         await ask("forward", { id: m.id, relay: m.relay, port, local: port }).catch(() => undefined);
-        setTimeout(() => void ask("unforward", { id: m.id, port }).catch(() => undefined), CALLS_BACK_MS);
+        const key = `${m.id}:${port}`;
+        clearTimeout(calls.get(key));
+        calls.set(key, setTimeout(() => (calls.delete(key), void ask("unforward", { id: m.id, port }).catch(() => undefined)), CALLS_BACK_MS));
     }
     return openAt(m, url);
 }

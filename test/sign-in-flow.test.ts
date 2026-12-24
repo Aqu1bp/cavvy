@@ -434,6 +434,7 @@ describe("a sign-in whose page calls the CLI's own machine, from a browser on an
         await x.until((v) => v.step === "browser" && Boolean(v.url), "the link");
         acme.approve();
         expect((await x.done).end).toBe("done");
+        expect(closed).toEqual([0, 1]);
     });
 
     test("where only the window can bring it over, the card asks, and waits for its word", async () => {
