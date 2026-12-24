@@ -46,10 +46,11 @@ export function wheelTurn(s: WheelSwipe, size: number, atEdge: boolean): WheelSw
 
 /**
  * A mouse wheel's notch is one large turn on its own, and a finger that far at once is a fling (the device sends a list
- * dozens of rows away). The finger goes there at this pace, in screens a second, where a list moves as far as it does:
- * faster with more of the way left, so a list doesn't go on for seconds after the wheel.
+ * dozens of rows away). The finger goes there slowing down as it gets near, in screens a second for each screen left:
+ * a finger still moving as it lifts is a flick too, and the list goes further than the wheel.
  */
-const WHEEL_PACE = 0.55;
+const WHEEL_PACE = 10;
+const WHEEL_PACE_LEAST = 0.08;
 const WHEEL_PACE_MOST = 3;
 /** Less room than this between where the finger goes down and the screen's edge moves nothing. */
 const WHEEL_ROOM = 0.03;
@@ -72,7 +73,7 @@ export const onScreen = (p: Point): Point => ({ x: Math.min(Math.max(p.x, 0), 1)
  */
 export function wheelPaced(from: Point, to: Point, ms: number, grip: Point): { at: Point; to: Point; lifted?: Point } {
     const left = Math.hypot(to.x - from.x, to.y - from.y);
-    const step = (Math.min(Math.max(WHEEL_PACE, left * 4), WHEEL_PACE_MOST) * ms) / 1000;
+    const step = (Math.min(Math.max(left * WHEEL_PACE, WHEEL_PACE_LEAST), WHEEL_PACE_MOST) * ms) / 1000;
     const at = left <= step ? to : { x: from.x + ((to.x - from.x) * step) / left, y: from.y + ((to.y - from.y) * step) / left };
     const edge = onScreen(at);
     if (edge.x === at.x && edge.y === at.y) return { at, to };
