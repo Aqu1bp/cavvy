@@ -39,6 +39,34 @@ assert.equal(reopened.text(), "");
 assert.deepEqual(reopened.attachments(), []);
 reopened.dispose();
 
+// Typed on after Enter, before the chat is there: that goes to its box, and Home is left empty.
+const early = mount("home");
+early.setText("send this");
+early.setAttachments([image]);
+const sentEarly = early.capture();
+early.setText("send this and more");
+early.setAttachments([image, textFile]);
+early.keepTyped(sentEarly, "made");
+early.dispose();
+early.clearSent(sentEarly);
+const homeAfter = mount("home"), made = mount("made");
+assert.deepEqual([homeAfter.text(), homeAfter.attachments(), made.text(), made.attachments()], ["", [], " and more", [textFile]]);
+homeAfter.dispose();
+made.dispose();
+
+// In a chat, what was typed on stays in its box; a prompt that was changed instead stays whole.
+const chat = mount("chat");
+chat.setText("first");
+const sentFirst = chat.capture();
+chat.setText("first, then");
+chat.clearSent(sentFirst);
+assert.equal(chat.text(), ", then");
+const sentThen = chat.capture();
+chat.setText("another");
+chat.clearSent(sentThen);
+assert.equal(chat.text(), "another");
+chat.dispose();
+
 // An unsuccessful send preserves the text and attachments saved at unmount.
 const failed = mount("failed");
 failed.setText("retry this");

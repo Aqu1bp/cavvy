@@ -79,7 +79,15 @@ export function createComposerDraft(key: () => string, wasDeleted: (key: string)
     const capture = () => ({ key: key(), draft: draft() });
     /** What was sent is still what's in the box: nothing typed or attached since, and no other draft shown. */
     const holds = (submitted: ReturnType<typeof capture>) => !disposed && key() === submitted.key && draft() === submitted.draft;
+    /** Typed on after sending, before the box was cleared: only that stays, under `to` (the chat the message made). */
+    const keepTyped = ({ key: k, draft: sent }: ReturnType<typeof capture>, to = k) => {
+        const { text, attachments } = draft();
+        if (!shows(k) || !sent.text || text === sent.text || !text.startsWith(sent.text)) return;
+        putDraft(k, empty());
+        putDraft(to, { text: text.slice(sent.text.length), attachments: attachments.filter((a) => !sent.attachments.includes(a)) });
+    };
     const clearSent = (submitted: ReturnType<typeof capture>, keepAttachments = false) => {
+        keepTyped(submitted);
         // Local commands never send the files, so leave them ready for the next message.
         const cleared = keepAttachments ? { text: "", attachments: submitted.draft.attachments } : empty();
         // Opening a new session can unmount Home before its successful send returns.
@@ -157,5 +165,5 @@ export function createComposerDraft(key: () => string, wasDeleted: (key: string)
         if (disposed || wasDeleted(k)) return;
         putDraft(k, change(shows(k) ? draft() : { text: composerStorage.draft(k), attachments: composerDrafts.get(k)?.attachments ?? [] }));
     };
-    return { text: () => draft().text, setText, attachments: () => draft().attachments, setAttachments, capture, clearSent, putBack, holds, edit, stashes, pushStash, takeStash, dropStash };
+    return { text: () => draft().text, setText, attachments: () => draft().attachments, setAttachments, capture, keepTyped, clearSent, putBack, holds, edit, stashes, pushStash, takeStash, dropStash };
 }
