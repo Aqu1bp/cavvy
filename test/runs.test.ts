@@ -104,6 +104,10 @@ afterAll(async () => {
 
 // ---------------------------------------------------------------------------
 
+function expectBothStarted(results: RunResult[]) {
+    expect(results.map((r) => [r.model, r.ok])).toEqual([["mock:mock-opus", true], ["mock:mock-sonnet", true]]);
+}
+
 describe("runs.start", () => {
     test("two models: two worktrees on their own branches, two sessions on their own models, each given the prompt and image, grouped", async () => {
         const main = repo();
@@ -115,7 +119,7 @@ describe("runs.start", () => {
         const files = [{ name: "notes.txt", data: Buffer.from("Keep the login accessible").toString("base64") }];
         const r = await c.call<{ runId: string; results: RunResult[] }>("runs.start", { path: main, models: ["mock:mock-opus", "mock:mock-sonnet"], text, files, images: [{ mediaType: "image/png", data: PNG }], mode: "default" });
 
-        expect(r.results.map((x) => x.ok)).toEqual([true, true]);
+        expectBothStarted(r.results);
         const [a, b] = r.results as Extract<RunResult, { ok: true }>[];
         expect(a!.branch).toBe("fix-the-login-redirect-mock-opus-2");
         expect(b!.branch).toBe("fix-the-login-redirect-mock-sonnet-2");
@@ -151,7 +155,10 @@ describe("runs.start", () => {
         await c.call("session.archive", { id: b!.sessionId, archived: false });
 
         // The group survives a server restart (it's kept in gui.json).
-        await until(async () => (await c.call<SessionSummary[]>("sessions.list", {})).filter((s) => s.run?.id === r.runId).every((s) => s.status === "idle"));
+        await until(async () => {
+            const group = (await c.call<SessionSummary[]>("sessions.list", {})).filter((s) => s.run?.id === r.runId);
+            return group.length === 2 && group.every((s) => s.status === "idle");
+        });
         const restarted = await startServer({ token: TOKEN });
         try {
             const c2 = new Client(restarted.port);
@@ -199,7 +206,7 @@ describe("runs.start", () => {
         // Trusted, the same run goes ahead.
         await c.call("projects.trust", { path: main, trust: true });
         const r = await c.call<{ results: RunResult[] }>("runs.start", { path: main, models: ["mock:mock-opus", "mock:mock-sonnet"], text: "go" });
-        expect(r.results.every((x) => x.ok)).toBe(true);
+        expectBothStarted(r.results);
     });
 
     test("committed project configuration: one question before anything is created; 'without its configuration' opens them that way", async () => {
@@ -211,7 +218,7 @@ describe("runs.start", () => {
 
         await c.call("projects.trust", { path: main, trust: false });
         const r = await c.call<{ results: Extract<RunResult, { ok: true }>[] }>("runs.start", { path: main, models: ["mock:mock-opus", "mock:mock-sonnet"], text: "look around" });
-        expect(r.results.every((x) => x.ok)).toBe(true);
+        expectBothStarted(r.results);
         for (const x of r.results) {
             const snap = await c.call("session.open", { id: x.sessionId });
             expect(snap.state.trusted).toBe(false);
@@ -280,12 +287,12 @@ describe("runs.start", () => {
             expect(existsSync(join(main, ".claude"))).toBe(false);
             await c.call("projects.trust", { path: main, trust: true });
             const r = await c.call<{ results: RunResult[] }>("runs.start", { path: main, models: ["mock:mock-opus", "mock:mock-sonnet"], text: "too big" });
-            expect(r.results.every((x) => x.ok)).toBe(true);
+            expectBothStarted(r.results);
 
             const other = repo(files);
             await c.call("projects.trust", { path: other, trust: false });
             const d = await c.call<{ results: RunResult[] }>("runs.start", { path: other, models: ["mock:mock-opus", "mock:mock-sonnet"], text: "too big" });
-            expect(d.results.every((x) => x.ok)).toBe(true);
+            expectBothStarted(d.results);
         } finally {
             Object.assign(TREE_LIMITS, was);
         }
@@ -294,14 +301,14 @@ describe("runs.start", () => {
     test("a committed memory file that imports only inside the project doesn't ask (review 2 of #246)", async () => {
         const main = repo({ "CLAUDE.md": "@docs/more.md @missing.md\n", "docs/more.md": "@../AGENTS.md\n", "AGENTS.md": "agents\n" });
         const r = await c.call<{ results: RunResult[] }>("runs.start", { path: main, models: ["mock:mock-opus", "mock:mock-sonnet"], text: "look inside" });
-        expect(r.results.every((x) => x.ok)).toBe(true);
+        expectBothStarted(r.results);
     });
 
     test("trusting the main worktree covers the run's worktrees inside it", async () => {
         const main = repo({ ".mcp.json": JSON.stringify({ mcpServers: {} }) });
         await c.call("projects.trust", { path: main, trust: true });
         const r = await c.call<{ results: Extract<RunResult, { ok: true }>[] }>("runs.start", { path: main, models: ["mock:mock-opus", "mock:mock-sonnet"], text: "look again" });
-        expect(r.results.every((x) => x.ok)).toBe(true);
+        expectBothStarted(r.results);
         const snap = await c.call("session.open", { id: r.results[0]!.sessionId });
         expect(snap.state.trusted).toBe(true);
         await c.call("session.close", { id: r.results[0]!.sessionId });

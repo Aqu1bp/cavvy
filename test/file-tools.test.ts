@@ -26,6 +26,25 @@ async function readFixture(name: string, bytes: Uint8Array | string) {
 
 const hex = (path: string) => readFileSync(path).toString("hex");
 
+test("reading an existing empty file lets Write add its first line", async () => {
+    const { file_path, ctx, read } = await readFixture("blank.txt", "");
+    expect(read.isError).toBeFalsy();
+    expect(read.content).toContain("exists but is empty");
+    const input = { file_path, content: "first\n" };
+    expect(await WriteTool.validate!(input, ctx)).toBeUndefined();
+    expect((await WriteTool.run(input, ctx)).isError).toBeFalsy();
+    expect(readFileSync(file_path, "utf-8")).toBe("first\n");
+});
+
+test("when the second edit fails, MultiEdit leaves the first change unwritten", async () => {
+    const { file_path, ctx } = await readFixture("multi.txt", "one\ntwo\n");
+    const input = { file_path, edits: [{ old_string: "one", new_string: "1" }, { old_string: "missing", new_string: "2" }] };
+    const r = await MultiEditTool.run(input, ctx);
+    expect(r.isError).toBe(true);
+    expect(r.content).toContain("Edit 2 failed");
+    expect(readFileSync(file_path, "utf-8")).toBe("one\ntwo\n");
+});
+
 describe("a file that isn't UTF-8 is refused, not corrupted", () => {
     // "café\nold\n" in Latin-1: é is the single byte e9, which isn't valid UTF-8.
     const LATIN1 = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a, 0x6f, 0x6c, 0x64, 0x0a]);
@@ -152,11 +171,16 @@ describe("line endings and the byte-order mark", () => {
         expect(applyEdit("a\r\nb\nc\r\nd\r\n", { old_string: "c", new_string: "c\nc2" }, "x")).toEqual({ text: "a\r\nb\nc\r\nc2\r\nd\r\n" });
     });
 
-    test("MultiEdit keeps a CRLF file CRLF", async () => {
-        const { file_path, ctx } = await readFixture("multi.txt", "one\r\ntwo\r\n");
-        const r = await MultiEditTool.run({ file_path, edits: [{ old_string: "one", new_string: "one\n1.5" }, { old_string: "two", new_string: "two\nthree" }] }, ctx);
+    test("MultiEdit previews and writes both edits with CRLF line endings", async () => {
+        const before = "one\r\ntwo\r\n";
+        const after = "one\r\n1.5\r\ntwo\r\nthree\r\n";
+        const { file_path, ctx } = await readFixture("multi.txt", before);
+        const input = { file_path, edits: [{ old_string: "one", new_string: "one\n1.5" }, { old_string: "two", new_string: "two\nthree" }] };
+        expect((await MultiEditTool.preview!(input, ctx))?.diff).toMatchObject({ before, after });
+        expect(readFileSync(file_path, "utf-8")).toBe(before);
+        const r = await MultiEditTool.run(input, ctx);
         expect(r.isError).toBeFalsy();
-        expect(readFileSync(file_path, "utf-8")).toBe("one\r\n1.5\r\ntwo\r\nthree\r\n");
+        expect(readFileSync(file_path, "utf-8")).toBe(after);
     });
 
     test("Edit keeps a BOM and whether the file ends with a newline", async () => {

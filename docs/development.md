@@ -48,6 +48,14 @@ Anything in the core (`src/agent`, `src/tools`, `src/providers`, `src/permission
 
 `bun scripts/slow-link-bench.ts` times what a window waits for on a server across a slow network: connecting, the sidebar listing its sessions, opening one, a large diff, and coming back after the connection drops, with the bytes each took. The server is the tests' pretend one (`test/helpers/fake-ssh.ts`), its link as slow as asked: `--rtt 300 --kbps 400` (the default) is a phone on 3G, `--rtt 600 --kbps 150` a bad one. Run it on two checkouts to compare them; `--json` keeps the numbers.
 
+## Reviewing a test
+
+- Which regression would this catch? Check whether an existing case can cover it with a stronger assertion.
+- Does the test exercise the production path? Keep the expected result independent of the code that computes it.
+- Would doing nothing or returning an empty result pass? Check the expected items, including how many. When order matters, check that both items exist before comparing positions.
+
+When in doubt, try the regression in a disposable copy. Run the affected test file before and after changing one behavior, such as dropping a saved message. Check that the intended assertion fails. A setup error tells you nothing about coverage.
+
 ## CI
 
 `.github/workflows/ci.yml` runs on every pull request that isn't a draft, every push to `main`, and each pull request merged into another branch: the typechecks, the GUI build, the performance budgets, and the test suite split across eight machines by `scripts/test-shard.ts` using each file's time from `test/timings.json`. When the computer use helper changed (`src/computer/helper.swift`), it's also compiled for both kinds of Mac, with the compiler a release uses. A new file counts as the median file until the timings are refreshed. To refresh them, download a recent `main` run's reports and rewrite the file:

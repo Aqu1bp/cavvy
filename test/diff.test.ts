@@ -118,7 +118,10 @@ describe("diffLines", () => {
     });
 
     test("a missing trailing newline is not a change", () => {
-        expect(diffLines("a\nb", "a\nb\n").every((o) => o.type === "equal")).toBe(true);
+        expect(diffLines("a\nb", "a\nb\n")).toEqual([
+            { type: "equal", line: "a", oldNo: 1, newNo: 1 },
+            { type: "equal", line: "b", oldNo: 2, newNo: 2 },
+        ]);
     });
 
     test("an added blank line is a change", () => {

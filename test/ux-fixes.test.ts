@@ -681,6 +681,7 @@ describe("Grep without ripgrep", () => {
         const proj = tempDir();
         writeFileSync(join(proj, "big.log"), "x".repeat(5_000_001) + "\nneedle\n");
         writeFileSync(join(proj, "small.txt"), "hay\n");
+        expect(await grepWithoutRg({ pattern: "needle", path: join(proj, "small.txt") }, proj)).toBe("No matches found");
         const read = spyOn(fsPromises, "readFile");
         try {
             const miss = await grepWithoutRg({ pattern: "needle" }, proj);
