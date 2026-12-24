@@ -53,6 +53,9 @@ const SETTLED_MS = 90;
 
 /** The one the list is on: what it is, in plain words, and what it starts with. */
 function Reading(p: { row: SuggestionRow; onBack: () => void; onGone: () => void }) {
+    // One pane, one task. Read once: the card asks for it as it's taken down, when the list may no longer have it.
+    const key = keyOf(p.row);
+    const age = () => (now(), since(p.row.at));
     const [card, setCard] = createSignal<SuggestionCard>();
     const [problem, setProblem] = createSignal<string>();
     const soon = setTimeout(() => void cardOf(p.row).then(setCard, (e) => setProblem(says(e))), SETTLED_MS);
@@ -70,7 +73,7 @@ function Reading(p: { row: SuggestionRow; onBack: () => void; onGone: () => void
             <Show when={note()?.when}>{(t) => <><h3>When you'd notice</h3><p>{t()}</p></>}</Show>
             <Show when={note()?.sure}>{(t) => <><h3>How sure we are</h3><p>{t()}</p></>}</Show>
             <h3>Found in</h3>
-            <p class="sgd-came"><button type="button" class="sgd-from" title="Open session" onClick={() => toSession(p.row)}>{sessionTitle(p.row)}</button><span>{(now(), since(p.row.at)) === "now" ? "just now" : `${since(p.row.at)} ago`}</span></p>
+            <p class="sgd-came"><button type="button" class="sgd-from" title="Open session" onClick={() => toSession(p.row)}>{sessionTitle(p.row)}</button><span>{age() === "now" ? "just now" : `${age()} ago`}</span></p>
         </div>
     );
     return (
@@ -79,7 +82,7 @@ function Reading(p: { row: SuggestionRow; onBack: () => void; onGone: () => void
                 <Pending
                     suggestion={c().suggestion}
                     sessionId={p.row.session}
-                    key={keyOf(p.row)}
+                    key={key}
                     enter={false}
                     place={{
                         from: { ...c().from, title: sessionTitle(p.row) },
