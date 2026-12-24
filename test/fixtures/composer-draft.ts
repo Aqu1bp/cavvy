@@ -72,12 +72,29 @@ const sentFirst = more.capture();
 more.setText("another");
 more.moveTyped(sentFirst, "made4");
 assert.equal(more.text(), "another");
+// The same written again too.
+const sentAnother = more.capture();
+more.setText("");
+more.setText("another");
+more.moveTyped(sentAnother, "made4");
+assert.equal(more.text(), "another");
 more.setText("");
 more.dispose();
 const got = ["made2", "made3", "made4"].map((k) => { const m = mount(k); const r = [m.text(), m.attachments()]; m.dispose(); return r; });
 assert.deepEqual(got, [["", [textFile]], ["next", []], ["", []]]);
 
-// In an open chat the box is cleared as it's sent: a new message starting with the same letters keeps them.
+// A message sent while a reply runs stays in the box until it's taken: what was typed on is the next one.
+const steer = mount("steer");
+steer.setText("two");
+const sentTwo = steer.capture();
+steer.setText("twothree");
+steer.moveTyped(sentTwo, "steer");
+steer.clearSent(sentTwo);
+assert.equal(steer.text(), "three");
+steer.setText("");
+steer.dispose();
+
+// In an idle chat the box is cleared as it's sent: a new message starting with the same letters keeps them.
 const chat = mount("chat");
 chat.setText("go");
 const sentGo = chat.capture();

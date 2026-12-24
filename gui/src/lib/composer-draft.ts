@@ -79,12 +79,13 @@ export function createComposerDraft(key: () => string, wasDeleted: (key: string)
     const capture = () => ({ key: key(), draft: draft() });
     /** What was sent is still what's in the box: nothing typed or attached since, and no other draft shown. */
     const holds = (submitted: ReturnType<typeof capture>) => !disposed && key() === submitted.key && draft() === submitted.draft;
-    /** Typed or attached on Home after sending, while the message was still in the box: that goes to `to`, the chat it made. */
+    /** Typed or attached after sending, while the message was still in the box: only that stays, under `to` (Home's: the chat it made). */
     const moveTyped = ({ key: k, draft: sent }: ReturnType<typeof capture>, to: string) => {
-        const { text, attachments } = draft();
-        if (!shows(k) || draft() === sent || !text.startsWith(sent.text)) return;
-        putDraft(k, empty());
-        putDraft(to, { text: text.slice(sent.text.length), attachments: attachments.filter((a) => !sent.attachments.includes(a)) });
+        const { text } = draft();
+        const attachments = draft().attachments.filter((a) => !sent.attachments.includes(a));
+        if (!shows(k) || !text.startsWith(sent.text) || (text === sent.text && !attachments.length)) return;
+        if (to !== k) putDraft(k, empty());
+        putDraft(to, { text: text.slice(sent.text.length), attachments });
     };
     const clearSent = (submitted: ReturnType<typeof capture>, keepAttachments = false) => {
         // Local commands never send the files, so leave them ready for the next message.

@@ -565,8 +565,9 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         const ran = picks && { path: app.homeCwd!, models: [...picks], text: t, attachments: atts, mode: mode(), from: homeStartsFrom() };
         const ok = card ? await card.answer(t.trim(), [...atts]).catch(() => false) : ran ? await startRun(ran) : opening ? await opening(message, atts) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId }, literal: true } : {}), sent, accepted: (id) => {
             if (!wasDeleted(id) && t.trim()) composerStorage.remember(id, t);
-            // Not from the toast's retry, nor from another project's Home gone to meanwhile.
-            if (!sessionId && sending() && !app.activeId && app.homeCwd === home) draft.moveTyped(submitted, id);
+            // While what was sent is still in the box: not once it's cleared (quick), from the toast's retry, or on another
+            // project's Home gone to meanwhile.
+            if (!quick && sending() && (sessionId || (!app.activeId && app.homeCwd === home))) draft.moveTyped(submitted, sessionId ? submitted.key : id);
             // Sent: out of the box and the diff. Ones added meanwhile stay for the next message.
             if (sentComments.length) reviewComments.removeSent(id, sentComments);
         } });
