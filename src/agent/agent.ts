@@ -722,7 +722,11 @@ export class Agent {
         if (from === to) return;
         // A backend turn in progress takes the new mode now (where the backend can), and so do
         // sub-agents running on Claude Code or Codex, each in its own mode (a read-only one stays read-only).
-        if (this.running && isAgentBackend(this.client)) this.client.setMode(to);
+        const running = this.running && isAgentBackend(this.client) ? this.client : undefined;
+        running?.setMode(to);
+        // So does a CLI kept with no turn of ours: it can start one by itself (a background command ended), also after
+        // the session switched to another model.
+        for (const b of this.backendsUsed) if (b !== running) b.setIdleMode?.();
         // Each in the mode it works out under the new one: a read-only one stays read-only, one whose definition sets a mode keeps it (childMode).
         for (const c of this.children) if (isAgentBackend(c.client)) c.client.setMode(c.o.mode.get());
         this.noteState("mode", from, to, (origin) => modeNote(origin, to, isAgentBackend(this.client)));
