@@ -4528,6 +4528,9 @@ export class Runtime {
         }
     }
 
+    /** Turns the user sent that have ended as they should, since the session was opened. */
+    private turnsDone = 0;
+
     /** A sign-in one of Cavvy's own features needs for this session: the same card, with no tool call behind it. */
     askSignIn(req: SignInRequest, then?: (signedIn: boolean) => void): Promise<"signed-in" | "later" | "cannot"> {
         return this.signIns.ask(req, then);
@@ -4543,7 +4546,9 @@ export class Runtime {
         const name = findRecipe(out.target, signInRecipes(this.settings().signIns))?.name ?? out.target;
         // Dismissed instead: nothing to carry on with, and the user knows.
         const why = unasked ? "Something you ran earlier needed it" : "A turn of yours stopped because it wasn't signed in";
-        const carryOn = (signedIn: boolean) => signedIn && this.toolState.wakes?.push({ source: "sign-in", key: `sign-in-carry:${out.target}`, label: `Signed in to ${name}`, text: `The user has now signed in to ${name}. ${why}: carry on with what they asked.` });
+        // A turn that has worked since: the user went on by themselves, and there's nothing left to carry on with.
+        const worked = this.turnsDone;
+        const carryOn = (signedIn: boolean) => signedIn && (unasked || this.turnsDone === worked) && this.toolState.wakes?.push({ source: "sign-in", key: `sign-in-carry:${out.target}`, label: `Signed in to ${name}`, text: `The user has now signed in to ${name}. ${why}: carry on with what they asked.` });
         void this.signIns.ask({ targets: [{ target: out.target }], account: out.account || undefined }, carryOn, { unlessListed: unasked }).then((r) => {
             if (this.closed) return;
             if (r === "signed-in") carryOn(true);
@@ -5340,6 +5345,7 @@ export class Runtime {
         };
         // While a goal keeps going its turns don't each notify: the goal says when it stops (GoalHost.alert).
         if (!(this.goal.active && this.goal.view()?.state !== "paused")) notify();
+        if (reason === "done" && opts.kind !== "wake") this.turnsDone++;
         if (reason && !this.closed) this.schedules.turnEnded(reason, agent.limitStop);
         if (reason === "error" && agent.signedOutStop && !this.closed) this.offerSignIn(agent.signedOutStop);
         // A command in the turn said something isn't signed in, and the agent didn't ask: the user is asked all the same.

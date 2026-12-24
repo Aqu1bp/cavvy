@@ -3283,7 +3283,7 @@ export class Agent {
 
     /** After compaction, as in Claude Code: SessionStart (source compact) and the memory files' InstructionsLoaded; their context goes with the next prompt. */
     private compacted(): Promise<void> {
-        return sessionStartHooks(this.o.settings(), this.session, "compact", this.state.cwd, (msg, level = "warn") => this.emit({ type: "notice", level, message: msg }), this.hookServices());
+        return sessionStartHooks(this.o.settings(), this.session, "compact", this.state.cwd, (msg, level = "warn") => this.emit({ type: "notice", level, message: msg }), this.hookServices(), { model: modelRef(this.model) });
     }
 
     /** When each sign-in was last pointed to, so a command run again and again doesn't bring the same news each time. */

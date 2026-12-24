@@ -295,7 +295,8 @@ describe("PreCompact and PostCompact", () => {
         await run(agent, "hello");
         await agent.compact({ auto: true, signal: new AbortController().signal });
         await until(() => lines(out).length > 0);
-        expect(lines(out)).toEqual([expect.objectContaining({ hook_event_name: "SessionStart", source: "compact" })]);
+        // The model that runs, whatever the session has saved.
+        expect(lines(out)).toEqual([expect.objectContaining({ hook_event_name: "SessionStart", source: "compact", model: "test:test" })]);
         await Bun.sleep(50);
         await run(agent, "next");
         expect(JSON.stringify(requests.at(-1)!.messages)).toContain("Re-read TODO.md");
