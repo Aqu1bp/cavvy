@@ -57,7 +57,7 @@ async function setup(name: string, remote = true) {
 }
 
 describe("archive worktree RPCs without sockets", () => {
-    test("clean pushed worktree is removed, branch retained, Undo cannot reopen its missing folder", async () => {
+    test("clean pushed worktree is removed, branch retained, and after Undo the session is there to read", async () => {
         const s = await setup("clean");
         try {
             expect(await s.call<ArchiveOffer>("session.archiveOffer")).toMatchObject({ removable: true });
@@ -67,7 +67,8 @@ describe("archive worktree RPCs without sockets", () => {
             expect(existsSync(s.wt)).toBe(false);
             expect(git(s.main, "branch", "--list", s.branch)).toContain(s.branch);
             await s.call("session.archive", { archived: false });
-            await expect(s.call("session.open")).rejects.toMatchObject({ code: "folder_missing" });
+            expect(JSON.stringify(await s.call("session.open"))).toContain("is gone. Put it back to go on.");
+            await expect(s.call("session.send", { text: "hello" })).rejects.toMatchObject({ code: "folder_missing" });
         } finally { await s.engine.stop(); }
     });
 

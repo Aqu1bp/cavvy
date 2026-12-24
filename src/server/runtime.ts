@@ -82,7 +82,7 @@ import { expandMentions } from "../ui/mentions";
 import { expandMcpMentions } from "../mcp/mentions";
 import type { McpAsker } from "../mcp/elicitation";
 import { notifyAfterMs } from "../ui/notify";
-import { displayPath, isInside, noRoom } from "../util/files";
+import { displayPath, isInside, noRoom, tildePath } from "../util/files";
 import { gitBranch, headBranch } from "../util/git";
 import { pathSettling } from "../util/env";
 import { redact, redactPrefix, lineRedactor } from "../util/redact";
@@ -1012,18 +1012,37 @@ export class Runtime {
         void this.ready.then(() => !this.closed && this.schedules.restore(), () => undefined);
         const warn = (msg: string, level: "info" | "warn" = "warn") => this.notice(msg, level);
         const services = sessionHookServices({ session: () => this.session, warn, complete: (s, p, sig) => this.complete(s, p, sig), mcpTools: () => this.ws.mcp.tools() });
-        // The plugins' own wait for the model: on Claude Code, it runs them itself.
         const source = opts.resumed ? "resume" : "startup";
-        void sessionStartHooks(withoutPluginHooks(this.settings()), session, source, this.toolState.cwd, warn, services);
-        void this.ready.then(() => {
-            if (this.closed || loadsPluginsNatively(this.agent?.model.provider)) return;
-            const plugins = onlyPluginHooks(this.settings());
-            if (!plugins.hooks?.SessionStart?.length && !plugins.hooks?.InstructionsLoaded?.length) return;
-            // The first prompt waits for these too.
-            const before = session.hooksStarting;
-            void sessionStartHooks(plugins, session, source, this.toolState.cwd, warn, services);
-            if (before) session.hooksStarting = Promise.all([before, session.hooksStarting]).then(() => {});
-        }, () => undefined);
+        this.startHooks = () => {
+            this.startHooks = undefined;
+            void sessionStartHooks(withoutPluginHooks(this.settings()), session, source, this.toolState.cwd, warn, services);
+            // The plugins' own wait for the model: on Claude Code, it runs them itself.
+            void this.ready.then(() => {
+                if (this.closed || loadsPluginsNatively(this.agent?.model.provider)) return;
+                const plugins = onlyPluginHooks(this.settings());
+                if (!plugins.hooks?.SessionStart?.length && !plugins.hooks?.InstructionsLoaded?.length) return;
+                // The first prompt waits for these too.
+                const before = session.hooksStarting;
+                void sessionStartHooks(plugins, session, source, this.toolState.cwd, warn, services);
+                if (before) session.hooksStarting = Promise.all([before, session.hooksStarting]).then(() => {});
+            }, () => undefined);
+        };
+        if (!ws.absent) this.startHooks();
+    }
+
+    /** Its SessionStart hooks, not run yet: its folder is gone (folderGone). */
+    private startHooks?: () => void;
+
+    /**
+     * Why nothing can run in it: opened with its folder gone, and that's still so. There again, it's set up as one
+     * opened now, which can need the user's trust first (thrown).
+     */
+    folderGone(): RpcError | undefined {
+        if (!this.ws.absent && !this.startHooks) return undefined;
+        this.engine.workspaceFor(this.ws.cwd);
+        if (this.ws.absent) return new RpcError(`This session's folder, ${tildePath(this.ws.cwd)}, is gone. Put it back to go on.`, "folder_missing");
+        this.startHooks?.();
+        return undefined;
     }
 
     get id(): string {
@@ -1481,7 +1500,7 @@ export class Runtime {
         // Nor while the session's CLI account is gone (#410): they run once the user picks another.
         // A sign-in's card left up for the user isn't a turn waiting on them: as a wake does, a scheduled prompt runs beside it.
         const asking = [...this.pending.keys()].some((id) => !this.signIns.kept(id));
-        return !this.closed && (!this.busy || this.idleCompacting) && !asking && !this.switching && !this.committing && !this.queued.length && !this.goal.pending() && Boolean(this.agent) && !this.needsAccount();
+        return !this.closed && !this.ws.absent && (!this.busy || this.idleCompacting) && !asking && !this.switching && !this.committing && !this.queued.length && !this.goal.pending() && Boolean(this.agent) && !this.needsAccount();
     }
 
     private runScheduled(prompt: string, job: ScheduledJob, label: string): Promise<unknown> {
@@ -4997,6 +5016,7 @@ export class Runtime {
         while (this.switching) await this.switching.catch(() => undefined);
         this.checkCommitting();
         if (this.closed) throw new Error("This session was closed.");
+        this.checkFolder();
         // No await between this check and queueing/dispatch: a switch must not change the model we checked.
         this.checkPdfs(attachments);
         const trimmed = text.trim();
@@ -5171,6 +5191,7 @@ export class Runtime {
             return this.notice(removedAccountNote(getProvider(gone.provider)?.name ?? gone.provider, gone.id, false), "warn");
         }
         this.checkCommitting();
+        this.checkFolder();
         const agent = this.agent;
         this.busy = true;
         // A CLI's goal shows as waiting for the user while no turn runs: a turn starting (the goal's next, Codex's
@@ -5499,6 +5520,7 @@ export class Runtime {
             // What send() checks, before it leaves the queue: a refused one stays there.
             this.checkCommitting();
             if (this.closed) throw new Error("This session was closed.");
+            this.checkFolder();
             this.checkPdfs(q.attachments);
             // The session's CLI account was removed (#410): it stays, held for one, and the user is told why.
             const gone = this.runsHere(q) ? undefined : this.needsAccount();
@@ -5559,7 +5581,8 @@ export class Runtime {
         // a restart) don't hold up a CLI's own turn: it's running already, whatever the user sends next.
         if (this.closed || this.busy || (this.adopts.length ? this.nextQueued() : this.queued.length)) return;
         // The session's CLI account was removed (#410): nothing runs until the user picks another (releaseForAccount looks again).
-        if (this.needsAccount()) return;
+        // Nor without its folder: the turn that runs once it's back looks again.
+        if (this.needsAccount() || this.ws.absent) return;
         // A model switch, a commit, the agent still starting, a goal between its turns (it goes first, as with
         // scheduled prompts; wakes join its turns): look again in a moment.
         if (this.switching || this.commitDone || !this.agent || this.goal.pending()) {
@@ -6237,6 +6260,11 @@ export class Runtime {
     /** Its sub-agents, as the GUI has them. */
     get agentRuns(): readonly AgentRun[] {
         return this.view.agents;
+    }
+
+    private checkFolder() {
+        const gone = this.folderGone();
+        if (gone) throw gone;
     }
 
     private checkCommitting() {

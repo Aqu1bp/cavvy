@@ -481,6 +481,8 @@ export class Workspace {
         private engine: Engine,
         readonly cwd: string,
         public trusted: boolean,
+        /** Its folder isn't there: opened to read a session of it (Engine.openSession). Its servers start once it is (arrived). */
+        public absent = false,
     ) {
         this.settings = loadSettings(cwd, { trusted });
         this.mcp = this.startMcp();
@@ -493,7 +495,7 @@ export class Workspace {
         const mcp = new McpManager(this.cwd, () => this.settings, this.trusted, () => (this.settings = loadSettings(this.cwd, { trusted: this.trusted })), true);
         mcp.onChange = () => this.engine.workspaceChanged(this);
         mcp.load();
-        void mcp.startAll();
+        if (!this.absent) void mcp.startAll();
         return mcp;
     }
 
@@ -533,11 +535,21 @@ export class Workspace {
             this.engine.workspaceChanged(this);
             return;
         }
-        this.trusted = true;
+        await this.readAgain(true);
+    }
+
+    /** Its folder is there again: set up as one opened now. */
+    arrived(trusted: boolean): Promise<void> {
+        this.absent = false;
+        return this.readAgain(trusted);
+    }
+
+    private async readAgain(trusted: boolean) {
+        this.trusted = trusted;
         const old = this.mcp;
-        this.settings = loadSettings(this.cwd, { trusted: true });
-        this.commands = loadCustomCommands(this.cwd, true);
-        this.skills = loadSkills(this.cwd, true);
+        this.settings = loadSettings(this.cwd, { trusted });
+        this.commands = loadCustomCommands(this.cwd, trusted);
+        this.skills = loadSkills(this.cwd, trusted);
         this.mcp = this.startMcp();
         await old.closeAll().catch(() => undefined);
         this.engine.workspaceChanged(this);
@@ -1536,13 +1548,24 @@ export class Engine {
         const p = resolve(cwd);
         if ([...this.removing].some((dir) => within(dir)(p))) throw new RpcError(`${p} is being removed.`, "busy");
         const existing = this.workspaces.get(p);
-        if (existing) return existing;
+        const absent = (!existing || existing.absent) && !isDir(p);
+        if (existing && (absent || !existing.absent)) return existing;
         let trusted = isTrusted(p);
+        // Not trusted for having nothing in it: what comes back there is asked about then.
+        if (absent) {
+            const ws = new Workspace(this, p, trusted, true);
+            this.workspaces.set(p, ws);
+            return ws;
+        }
         const found = this.checkTrust(p);
         if (!trusted && !found.length) {
             // Nothing to protect yet; rules the user adds later this run come from them.
             trustForSession(p);
             trusted = true;
+        }
+        if (existing) {
+            void existing.arrived(trusted);
+            return existing;
         }
         const ws = new Workspace(this, p, trusted);
         this.workspaces.set(p, ws);
@@ -1878,6 +1901,9 @@ export class Engine {
                 const loaded = this.runtimes.has(id);
                 const rt = this.openSession(id);
                 if (!loaded) await rt.ready.catch(() => undefined);
+                // Nothing sent to it would run.
+                const gone = rt.folderGone();
+                if (gone) throw gone;
                 return rt;
             },
             create: (cwd, o) => {
@@ -2226,10 +2252,11 @@ export class Engine {
         const session = this.loadSession(id);
         let rt: Runtime;
         try {
-            // Its worktree removed, say: its tools, shells and hooks would all fail there.
-            if (!isDir(session.meta.cwd)) throw new RpcError(`This session's folder, ${session.meta.cwd}, no longer exists. The conversation is saved, but it can't be opened without its folder.`, "folder_missing");
             const ws = this.workspaceFor(session.meta.cwd);
             rt = new Runtime(this, ws, session, { mode: this.defaultMode(ws), resumed: true });
+            // Its worktree removed, say: there to be read, and it goes on once the folder is back.
+            const gone = rt.folderGone();
+            if (gone) rt.notice(gone.message, "warn");
         } catch (e) {
             // A folder still to be trusted, say: the terminal may open it meanwhile.
             session.release();
@@ -5211,6 +5238,8 @@ export class Engine {
                 const putting = loaded ? undefined : this.putBackWorktree(id);
                 const back = putting && (await putting);
                 const rt = this.openSession(id);
+                // Its folder back since it was opened without it: the trust that can need is asked for as it's opened.
+                rt.folderGone();
                 if (back) {
                     // Its own again (#395's records): the worktree made again is a new entry of Git's.
                     if (back.at !== undefined && rt.session.made.some((m) => m.path === back.path)) {

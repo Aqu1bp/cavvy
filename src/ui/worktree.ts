@@ -4,8 +4,7 @@
 // terminal side: the questions, and what's printed.
 
 import { realpathSync } from "fs";
-import { homedir } from "os";
-import { relative, sep } from "path";
+import { relative } from "path";
 import { APP_NAME } from "../config/paths";
 import { forgetTrustInside, projectConfigSummary, trustedByUser, trustFolder, trustUntilExit } from "../config/trust";
 import { askOnce } from "./ask";
@@ -13,7 +12,7 @@ import type { CleanupMode, SessionWorktree, WorktreeMarker, WorktreeWork } from 
 import { enterSessionWorktree, isPristine, markPresent, othersPresent, readMarker, removeSessionWorktree, worktreeWork, type BaseRef } from "../server/worktrees";
 import { RpcError } from "../server/rpc-error";
 import { heldSessionFolders } from "../agent/session";
-import { isInside } from "../util/files";
+import { isInside, tildePath } from "../util/files";
 import { redact } from "../util/redact";
 import { bold, theme } from "./ansi";
 import type { SelectItem } from "./components";
@@ -23,20 +22,6 @@ import type { SelectItem } from "./components";
 export function shortPath(wt: { main: string; path: string }): string {
     const rel = relative(wt.main, wt.path);
     return rel && !rel.startsWith("..") ? rel : wt.path;
-}
-
-/** ~/code/x rather than /Users/me/code/x, also when HOME is reached through a symlink (macOS's /var is /private/var). */
-function tildePath(path: string): string {
-    const home = homedir();
-    if (!home || home === "/") return path;
-    let real = home;
-    try {
-        real = realpathSync(home);
-    } catch {
-        // A HOME that doesn't exist is compared as it's written.
-    }
-    for (const h of new Set([home, real])) if (isInside(path, h) && path !== h) return `~${sep}${relative(h, path)}`;
-    return path;
 }
 
 /** The welcome box's line: where, on which branch, from what. */
