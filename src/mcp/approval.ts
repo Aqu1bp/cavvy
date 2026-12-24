@@ -271,6 +271,9 @@ function maskWith(text: string, secrets: [string, string][]): string {
     return text.replace(re, (m) => `[REDACTED ${labels.get(m)}]`);
 }
 
+/** The values maskConfigValues() masks: a cut must not leave part of one. */
+export const configValues = (config: McpServerConfig): string[] => configSecrets(config).map(([v]) => v);
+
 /** Config secrets, wherever they show up in `text`, masked; then redact(). */
 export function maskConfigValues(text: string, config: McpServerConfig): string {
     return redact(maskWith(text, configSecrets(config)));

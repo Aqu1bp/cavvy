@@ -7,7 +7,7 @@ import { basename, delimiter, isAbsolute, join } from "path";
 import { homedir } from "os";
 import type { Subprocess } from "bun";
 import { childEnv } from "../util/env";
-import { keepEnd, redact } from "../util/redact";
+import { endOf, keepEnd, redact } from "../util/redact";
 import { SESSION_VAR } from "../util/session-processes";
 import { ProviderError } from "../providers/types";
 import { readAgentConfig } from "../providers/registry";
@@ -240,7 +240,7 @@ export class JsonLinesProcess {
                 const lines = (partial + text).split("\n");
                 partial = lines.pop()!;
                 for (const l of lines) {
-                    if (!inLog && !LOG_LINE.test(l)) this.keep(l);
+                    if (!inLog && !LOG_LINE.test(l)) this.err = keepEnd(`${this.err}${l}\n`, STDERR_TAIL);
                     inLog = false;
                     this.onStderrLine?.(l);
                 }
@@ -254,12 +254,6 @@ export class JsonLinesProcess {
         }
     }
 
-    /** Keeps a line for stderr(). Cut only once there's twice as much, so a chatty CLI doesn't have it read again for each line. */
-    private keep(line: string) {
-        this.err += `${line}\n`;
-        if (this.err.length > 2 * STDERR_TAIL) this.err = keepEnd(this.err, STDERR_TAIL);
-    }
-
     /** Whether the process has exited: nothing more can be sent to it. */
     get hasExited(): boolean {
         return this.gone;
@@ -267,7 +261,7 @@ export class JsonLinesProcess {
 
     /** What the CLI wrote to stderr (the end of it), redacted; its log, if it writes one there, left out. */
     stderr(): string {
-        return redact(keepEnd(this.err + this.errPartial, STDERR_TAIL));
+        return redact(endOf(this.err + this.errPartial, STDERR_TAIL));
     }
 
     /**
@@ -373,7 +367,7 @@ export class JsonLinesProcess {
                     try {
                         msg = JSON.parse(line);
                     } catch {
-                        this.keep(line);
+                        this.err = keepEnd(`${this.err}${line}\n`, STDERR_TAIL);
                         continue;
                     }
                     if (msg && typeof msg === "object" && !Array.isArray(msg)) yield msg as Record<string, any>;

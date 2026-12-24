@@ -114,18 +114,29 @@ export function redactPrefix(text: string, sourceLimit: number): string {
     return redactThrough(text, Math.max(0, Math.min(text.length, Math.floor(sourceLimit))));
 }
 
-/**
- * About the last `max` characters of output that's kept only at its end, to redact and show later. A key cut at its
- * start isn't known for one any more, so it's cut between lines, or, in a long line, never inside a key: one the cut
- * falls in is left out whole.
- */
+/** How much more than what's shown of a program's output is kept, so a key the cut falls in is still whole when it's made. No key is longer. */
+const CUT_ROOM = 8192;
+
+/** The end of output as it comes, to show at most `max` characters of later: endOf() makes that cut, once. */
 export function keepEnd(text: string, max: number): string {
+    return text.length > max + CUT_ROOM ? text.slice(-(max + CUT_ROOM)) : text;
+}
+
+/**
+ * The last `max` characters of output, still to redact. Never cut inside a key, which redact() wouldn't know from a
+ * part of it: one the cut falls in is left out whole. `also`: values to treat as keys that redact() doesn't know.
+ */
+export function endOf(text: string, max: number, also: string[] = []): string {
     let at = text.length - max;
     if (at <= 0) return text;
-    if (text[at - 1] === "\n") return text.slice(at);
-    const line = text.indexOf("\n", at) + 1;
-    if (line && line - at <= max / 2) return text.slice(line);
-    redactThrough(text, at, (end) => (at = end));
+    for (let from = -1; from !== at; ) {
+        from = at;
+        redactThrough(text, at, (end) => (at = end));
+        for (const value of also) {
+            const start = value ? text.lastIndexOf(value, at - 1) : -1;
+            if (start >= 0 && start + value.length > at) at = start + value.length;
+        }
+    }
     return text.slice(at);
 }
 
