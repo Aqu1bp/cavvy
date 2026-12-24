@@ -1,7 +1,8 @@
 // The Simulator pane's arithmetic (gui/src/lib/simulator.ts): where the screen is drawn, where a pointer lands on it,
 // and what the pane says in place of the screen; and when the agent's use of it is news (gui/src/state/simulator.ts).
 import { expect, test } from "bun:test";
-import { cornerRadius, deviceDetail, paneNote, placeScreen, SCREEN_MARGIN, screenFraction, takenNote, wheelDrags, wheelPaced, wheelStart, wheelSwipesAgain, wheelTurn } from "../gui/src/lib/simulator";
+import { cornerRadius, deviceDetail, paneNote, placeScreen, SCREEN_MARGIN, screenFraction, takenNote } from "../gui/src/lib/simulator";
+import { wheelDrags, wheelPaced, wheelStart, wheelSwipesAgain, wheelTurn } from "../gui/src/lib/simulator-wheel";
 import { adoptSimulatorState, setSimulatorShown, simulatorUnseen } from "../gui/src/state/simulator";
 import type { SimulatorDevice, SimulatorState } from "../src/server/protocol";
 
