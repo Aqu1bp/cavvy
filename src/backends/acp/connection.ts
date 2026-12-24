@@ -77,8 +77,10 @@ interface ToolState {
     call?: { name: string; input: Record<string, unknown>; title: string; started: number };
     /** The tripwire has noted it already. */
     noted?: boolean;
-    /** What the user answered its question (AcpAgent.elicits), one line per question. */
+    /** What the user answered its question (AcpAgent.elicits, userAsks), one line per question. */
     answered?: string;
+    /** How its row ends, whatever the agent says of the call: a plan's answer (AcpAgent.userAsks). */
+    ends?: { isError: boolean; content: string };
 }
 
 interface Turn {
@@ -863,7 +865,7 @@ export class AcpConnection implements CliConnection {
         }
         if (t.status === "completed" || t.status === "failed") {
             turn.gated.delete(gateKey(this.sessionId!, id));
-            this.endTool(turn, t, t.status === "failed");
+            this.endTool(turn, t, t.ends?.isError ?? t.status === "failed", t.ends?.content);
             for (const x of turn.untaken) if (!x.pending) x.after = true;
         }
         if (wasAsking) this.askingEnded(turn);
@@ -1072,6 +1074,8 @@ export class AcpConnection implements CliConnection {
 
     private async onRequest(method: string, p: any): Promise<unknown> {
         if (this.agent.gate && method === this.agent.gate.method) return this.gateRequest(p);
+        if (method === this.agent.userAsks?.plan.method) return this.planRequest(p);
+        if (method === this.agent.userAsks?.questions.method) return this.questionRequest(p);
         switch (method) {
             case "session/request_permission":
                 return this.permission(p);
@@ -1208,6 +1212,68 @@ export class AcpConnection implements CliConnection {
             const t = str(p?.toolCallId) ? turn.tools.get(p.toolCallId) : undefined;
             if (t) t.answered = form.length === 1 ? (answers[0] ?? []).join(", ") : form.map((f, i) => `${f.question}: ${(answers[i] ?? []).join(", ")}`).join("; ");
             return { action: "accept", content };
+        } finally {
+            turn.waiting.delete(settle);
+            this.askingEnded(turn);
+        }
+    }
+
+    /** The row of a call that waits for the user (AcpAgent.userAsks), as Cavvy's tool that does the same. */
+    private userAsk(turn: Turn, p: any, as: OwnTool): ToolState | undefined {
+        const id = str(p?.toolCallId);
+        if (!id) return undefined;
+        const t = turn.tools.get(id) ?? { id };
+        turn.tools.set(id, t);
+        this.startTool(turn, t, as);
+        return t;
+    }
+
+    /** A plan it presents (AcpAgent.userAsks): Cavvy's plan card. A no without a word stops the turn, as one to a call does. */
+    private async planRequest(p: any): Promise<unknown> {
+        const asks = this.agent.userAsks!.plan;
+        const turn = this.turn;
+        const no = asks.answer({ approved: false });
+        if (!turn || turn.ended || turn.cancelling) return no;
+        // Without its text, what it said before asking.
+        const plan = asks.text(p) ?? (turn.text.trim() || `${this.def.name} sent no text with its plan.`);
+        const t = this.userAsk(turn, p, { name: "ExitPlanMode", input: { plan } });
+        let settle!: (outcome: Record<string, unknown>) => void;
+        const stopped = new Promise<undefined>((r) => (settle = () => r(undefined)));
+        turn.waiting.add(settle);
+        try {
+            const a = await Promise.race([this.host.approvePlan(plan), stopped]);
+            if (!a || turn.ended || turn.cancelling) return no;
+            if (a.approved) {
+                const mode = a.mode ?? "default";
+                this.host.setMode(mode);
+                if (t) t.ends = { isError: false, content: `The user approved the plan (permission mode: ${MODE_INFO[mode].label}).` };
+                return asks.answer({ approved: true });
+            }
+            const feedback = a.feedback?.trim();
+            if (t) t.ends = { isError: true, content: a.handoff ? "The user is carrying out this plan in another session instead." : feedback ? `The user wants changes to the plan:\n${feedback}` : "The user rejected the plan." };
+            if (!feedback) this.stopAtNo(turn, settle);
+            return asks.answer({ approved: false, feedback });
+        } finally {
+            turn.waiting.delete(settle);
+            this.askingEnded(turn);
+        }
+    }
+
+    /** What it asks the user (AcpAgent.userAsks): Cavvy's question card. Dismissed, it goes on without an answer. */
+    private async questionRequest(p: any): Promise<unknown> {
+        const asks = this.agent.userAsks!.questions;
+        const turn = this.turn;
+        const qs = asks.read(p);
+        if (!turn || turn.ended || turn.cancelling || !qs.length) return asks.answer(qs);
+        const t = this.userAsk(turn, p, { name: "AskUserQuestion", input: { question: qs.map((q) => q.question).join("; "), questions: qs.map(({ attach: _, ...q }) => q) }, title: qs[0]!.question });
+        let settle!: (outcome: Record<string, unknown>) => void;
+        const stopped = new Promise<undefined>((r) => (settle = () => r(undefined)));
+        turn.waiting.add(settle);
+        try {
+            const answers = await Promise.race([this.host.askQuestions(qs), stopped]);
+            if (!answers || turn.ended || turn.cancelling) return asks.answer(qs);
+            if (t) t.answered = qs.length === 1 ? (answers[0] ?? []).join(", ") : qs.map((q, i) => `${q.question}: ${(answers[i] ?? []).join(", ")}`).join("; ");
+            return asks.answer(qs, answers);
         } finally {
             turn.waiting.delete(settle);
             this.askingEnded(turn);

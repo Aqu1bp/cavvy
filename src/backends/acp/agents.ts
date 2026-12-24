@@ -15,6 +15,7 @@ import { baseCli } from "../defs";
 import { parseAgyUsage } from "../limits";
 import type { PlanLimits } from "../../server/protocol";
 import type { SpawnConfig } from "../live/types";
+import type { BackendQuestion } from "../types";
 
 export interface AcpAgent {
     /** Arguments after the def's acpArgs, and environment, for a process: only what's fixed for its life. */
@@ -116,6 +117,15 @@ export interface AcpAgent {
      * question card. Otherwise it writes them out and ends its turn (Antigravity 1.5.21).
      */
     elicits?: boolean;
+    /**
+     * Its own requests that wait for the user (Grok's): a plan to approve, questions to answer. They're Cavvy's plan
+     * card and question card, answered in its words. Refused, it takes the client for gone and cancels its turn.
+     */
+    userAsks?: {
+        plan: { method: string; text(p: any): string | undefined; answer(a: { approved: boolean; feedback?: string }): Record<string, unknown> };
+        /** `answers`: one list per question; none when the user dismissed them. */
+        questions: { method: string; read(p: any): BackendQuestion[]; answer(qs: BackendQuestion[], answers?: string[][]): Record<string, unknown> };
+    };
     /**
      * It refuses a prompt while one of its calls waits for an answer, which it says by that call's status, pending
      * (Antigravity 1.5.21): a message steering the turn waits until it has the answer.
@@ -571,6 +581,29 @@ const GROK: AcpAgent = {
     // session/set_mode plan and default (grok-1.0.70-controls.jsonl). Plan mode lasts across session/resume
     // (grok-1.0.70-plan-resume.jsonl), so it's set on every session opened.
     planMode: { plan: "plan", normal: "default" },
+    // In plan mode it writes its plan file, then asks for a yes to it; approved, it leaves plan mode itself and goes on.
+    // A no with words has it change the plan and ask again; `answers` goes by the question's text, each a list
+    // (grok 1.0.112: test/fixtures/fake-acp.ts speaks as it did).
+    userAsks: {
+        plan: {
+            method: "_x.ai/exit_plan_mode",
+            text: (p) => str(p?.planContent),
+            answer: (a) => (a.approved ? { outcome: "approved" } : { outcome: "rejected", ...(a.feedback ? { feedback: a.feedback } : {}) }),
+        },
+        questions: {
+            method: "_x.ai/ask_user_question",
+            read: (p) =>
+                (Array.isArray(p?.questions) ? p.questions : [])
+                    .filter((q: any) => str(q?.question))
+                    .map((q: any) => ({
+                        question: q.question,
+                        options: (Array.isArray(q.options) ? q.options : []).filter((o: any) => str(o?.label)).map((o: any) => ({ label: o.label, ...(str(o.description) ? { description: o.description } : {}) })),
+                        multiSelect: q.multiSelect === true,
+                        attach: true,
+                    })),
+            answer: (qs, answers) => (answers ? { outcome: "accepted", answers: Object.fromEntries(qs.map((q, i) => [q.question, answers[i] ?? []])) } : { outcome: "cancelled" }),
+        },
+    },
     // Its auto reviewer, only when a session is opened: session/new or session/resume with _meta.autoMode
     // (grok-1.0.70-auto-new.jsonl, -auto-on-resume.jsonl). It doesn't last: a session resumed without it asks again
     // (-auto-off-resume.jsonl). set_mode "auto" does nothing (-plan-resume.jsonl). Cavvy's gate with every open, in
