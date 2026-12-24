@@ -1,6 +1,6 @@
 // The simulator's screen as text: its accessibility tree (read by the helper) as an indented outline, with a ref
-// like [e12] on each element the agent can tap, which stands for the element's center. Text read from the picture
-// that the tree doesn't have (a web page's: its elements live in another process the tree doesn't reach) follows,
+// like [e12] on each element the agent can tap, which stands for where it's pressed: its center, as a rule. Text read
+// from the picture that the tree doesn't have (a web page's: its elements live in another process the tree doesn't reach) follows,
 // as `seen` lines with refs of their own. The picture also says whether the tree is the screen's: one read as the
 // screen changes, or before it has (the front app changes a second or more after the picture does), has text the
 // picture hasn't got.
@@ -15,6 +15,8 @@ export interface AxNode {
     identifier?: string;
     placeholder?: string;
     frame?: number[];
+    /** Where iOS presses it, when that's told (helper.swift). */
+    press?: number[];
     disabled?: boolean;
     selected?: boolean;
     /** A field's selection: where it starts and how long it is (0: a caret). */
@@ -179,7 +181,7 @@ export function outline(root: AxNode, screen: { width: number; height: number },
             if (n.selected) line += " (selected)";
             if (f) {
                 const partly = f[0] < 0 || f[1] < 0 || f[0] + f[2] > screen.width || f[1] + f[3] > screen.height;
-                // The center of what's on screen, so a tap lands on the element.
+                // Where iOS presses it, or the center of what's on screen, so a tap lands on the element.
                 const x0 = Math.max(f[0], 0);
                 const y0 = Math.max(f[1], 0);
                 const x1 = Math.min(f[0] + f[2], screen.width);
@@ -187,9 +189,11 @@ export function outline(root: AxNode, screen: { width: number; height: number },
                 const ref = `e${++seq}`;
                 // A button over the whole screen is what's around something (a menu's "Dismiss"): its center may be the thing.
                 const around = role === "button" && x1 - x0 >= screen.width * 0.9 && y1 - y0 >= screen.height * 0.9;
+                const [px = -1, py = -1] = n.press ?? [];
+                const press = px > x0 && px < x1 && py > y0 && py < y1;
                 refs.set(ref, {
-                    x: around ? x0 + 10 : Math.round(((x0 + x1) / 2) * 10) / 10,
-                    y: around ? statusBar(screen) + 10 : Math.round(((y0 + y1) / 2) * 10) / 10,
+                    x: around ? x0 + 10 : press ? px : Math.round(((x0 + x1) / 2) * 10) / 10,
+                    y: around ? statusBar(screen) + 10 : press ? py : Math.round(((y0 + y1) / 2) * 10) / 10,
                     frame: f,
                     name: label || value || role,
                     ...(role === "securefield" ? { secure: true } : {}),
