@@ -261,7 +261,7 @@ function queueSink(events: AgentEvent[], o: { holdMs?: number; liveAfterHold?: b
             return () => listeners.delete(l);
         },
         // Hooks run first (holdMs), then whether the turn still takes them; `liveAfterHold: false`: checked first.
-        drainQueued: async (_progress, live) => {
+        drainQueued: async (progress, live) => {
             if (!queue.length) return [];
             if (o.liveAfterHold === false && live && !live()) return [];
             if (o.liveAfterHold === false && queue.length) {
@@ -272,6 +272,8 @@ function queueSink(events: AgentEvent[], o: { holdMs?: number; liveAfterHold?: b
             }
             if (o.holdMs) await Bun.sleep(o.holdMs);
             if (live && !live()) return [];
+            // What the turn said so far is recorded before them, as the Agent does.
+            progress?.();
             const out = queue.splice(0);
             taken.push(...out.map((m) => m.text));
             return out;
