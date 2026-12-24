@@ -51,7 +51,7 @@ struct Home: View {
                     } label: { Image(systemName: "line.3.horizontal") }.accessibilityLabel("Menu")
                 }
             }
-            ToolbarItem(placement: .principal) { if picked == nil, !store.machines.isEmpty { machines } else { title(picked.map { $0.isEmpty ? "Select sessions" : "\($0.count) selected" } ?? "All sessions").accessibilityAddTraits(.isHeader) } }
+            ToolbarItem(placement: .principal) { if picked == nil, !store.machines.isEmpty { machines } else if picked != nil || !v.exists { title(picked.map { $0.isEmpty ? "Select sessions" : "\($0.count) selected" } ?? "All sessions").accessibilityAddTraits(.isHeader) } }
             if picked != nil { ToolbarItem(placement: .topBarTrailing) { let all = l.map(\.id.str); Button(picked == Set(all) ? "None" : "All") { picked = picked == Set(all) ? [] : Set(all) } } }
             else if !store.machines.isEmpty { ToolbarItem(placement: .topBarTrailing) { Button("Search", systemImage: "magnifyingglass") { store.sheet("find") } } }
         }
