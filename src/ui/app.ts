@@ -70,7 +70,8 @@ import { attachmentsNote } from "../providers/files";
 import { configuredProviders, storageDescription } from "../auth/credentials";
 import { findCli } from "../backends/cli";
 import { AGENT_CLIS, agentCli, baseCli } from "../backends/defs";
-import { cliRuns, commandList, commandRefusesImages, openInBrowser, runCommand, type Command } from "../commands/index";
+import { isAgentBackend } from "../backends/types";
+import { commandList, commandRefusesImages, openInBrowser, runCommand, type Command } from "../commands/index";
 import { loadCustomCommands, slashCommand, type CustomCommand } from "../commands/custom";
 import { sessionCompactAt } from "../backends/compact-at";
 import { loadSkills, skillMentions, withSkills, type Skill } from "../agent/skills";
@@ -191,15 +192,24 @@ export class App {
     compactAt(): number | undefined {
         const m = this.model;
         if (!m) return undefined;
-        return sessionCompactAt({ model: m, accountId: this.session.accountId(m.provider), project: () => ({ cwd: this.agent?.cliCwd ?? this.cwd, trusted: this.agent?.cliProjectTrusted() ?? false }), served: this.servedModel(), settings: this.settings });
+        const project = () => {
+            let trusted = false;
+            try {
+                trusted = this.agent?.cliProjectTrusted() ?? false;
+            } catch {
+                // Can't be checked: its turns run without the project's settings too (Agent.backendTurn).
+            }
+            return { cwd: this.agent?.cliCwd ?? this.cwd, trusted };
+        };
+        return sessionCompactAt({ model: m, accountId: this.session.accountId(m.provider), project, served: this.servedModel(), settings: this.settings });
     }
     /** What a full context is, as the window's meter has it: where it compacts, else the model's window. */
     contextFull(): number | undefined {
         const m = this.model, win = m?.contextWindow;
         if (!m || !win) return undefined;
-        const key = [this.servedKey(m), this.servedModel(), win, this.agent?.contextTokens, this.settings.autoCompact, this.settings.autoCompactThreshold].join("|");
+        const key = [this.servedKey(m), this.servedModel(), win, this.agent?.cliCwd, this.agent?.contextTokens, this.settings.autoCompact, this.settings.autoCompactThreshold].join("|");
         if (this.compactFull?.key !== key) this.compactFull = { key, at: this.compactAt() };
-        return Math.min(this.compactFull.at ?? win, win);
+        return Math.min(this.compactFull.at || win, win);
     }
     /** The task running is an idle compaction: a message sent meanwhile cancels it and runs. */
     idleCompacting = false;
@@ -377,6 +387,7 @@ export class App {
      * apply from now on. True if anything changed.
      */
     projectTrusted(): boolean {
+        this.compactFull = undefined;
         if (this.init.trusted) return false;
         this.init.trusted = true;
         this.reloadSettings();
@@ -2802,8 +2813,9 @@ export class App {
                 notices.push(...res.notices);
                 for (const n of notices) this.notice(n, "warn");
                 if (attached.length) this.notice(`Attached ${attached.join(", ")}`);
-                const command = (opts.kind ?? "prompt") === "prompt" ? slashCommand(text) : undefined;
-                reason = await agent.run(parts, { signal: ac.signal, display: opts.display ?? text, kind: opts.kind, ...(command && cliRuns(this, command.name) ? { cliCommand: true } : {}), ...(opts.adopt ? { adopt: opts.adopt } : {}) });
+                // Typed as a command, and not taken by one of Cavvy's (runCommand): the agent CLI runs it.
+                const cliCommand = (opts.kind ?? "prompt") === "prompt" && text.startsWith("/") && isAgentBackend(this.client) && slashCommand(text) !== undefined;
+                reason = await agent.run(parts, { signal: ac.signal, display: opts.display ?? text, kind: opts.kind, ...(cliCommand ? { cliCommand: true } : {}), ...(opts.adopt ? { adopt: opts.adopt } : {}) });
             }
         } catch (e) {
             this.notice(`Unexpected error: ${redact((e as Error).message)}`, "error");

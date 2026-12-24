@@ -422,12 +422,36 @@ describe("an agent CLI's session in the terminal", () => {
         expect(share()).toBe("100");
     });
 
+    test("trust counts at once, and trust that can't be checked reads as none", () => {
+        const { app } = cliApp();
+        let trusted = () => false;
+        app.agent = { contextTokens: 100_000, cliCwd: app.cwd, cliProjectTrusted: () => trusted() } as any;
+        mkdirSync(join(app.cwd, ".claude"), { recursive: true });
+        writeFileSync(join(app.cwd, ".claude", "settings.json"), JSON.stringify({ autoCompactWindow: 300_000 }));
+        noteCompactAt({ provider: "claude-code", accountId: "default", model: "opus", at: 367_000 });
+        expect(app.contextFull()).toBe(367_000);
+        trusted = () => true;
+        app.projectTrusted();
+        expect(app.contextFull()).toBe(267_000);
+        trusted = () => {
+            throw new Error("trusted.json can't be read");
+        };
+        app.agent!.contextTokens = 100_001;
+        expect(app.contextFull()).toBe(367_000);
+    });
+
     test("a command the CLI runs is stored as one, so the desktop app draws it so; words and paths aren't", async () => {
         const { app } = cliApp();
         const sent: [string, unknown][] = [];
+        app.client = { agentBackend: true } as any;
         app.agent = { model: app.model, contextTokens: 0, run: async (parts: any, o: any) => (sent.push([parts[0].text, o.cliCommand]), "done") } as any;
         app.cliCommands = { provider: "claude-code", names: new Set(["code-review"]) };
-        for (const t of ["/code-review 12", "/tmp is full", "/usr/bin/x fails", "look at /code-review"]) await app.startTurn(t);
-        expect(sent).toEqual([["/code-review 12", true], ["/tmp is full", undefined], ["/usr/bin/x fails", undefined], ["look at /code-review", undefined]]);
+        // Claude Code's own goal, which isn't in its list; one it has no command for isn't sent.
+        for (const t of ["/code-review 12", "/goal the docs build", "/tmp is full", "/usr/bin/x fails", "  /code-review is what I mean"]) await app.submitText(t);
+        expect(sent).toEqual([["/code-review 12", true], ["/goal the docs build", true], ["/usr/bin/x fails", undefined], ["  /code-review is what I mean", undefined]]);
+        // Cavvy's own prompts are commands by their kind already.
+        sent.length = 0;
+        await app.startTurn("Review the changes", { display: "/review", kind: "command" });
+        expect(sent).toEqual([["Review the changes", undefined]]);
     });
 });
