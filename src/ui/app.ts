@@ -81,7 +81,7 @@ import { pluginsFor } from "../plugins/loader";
 import { loadsPluginsNatively, onlyPluginHooks, sessionHookSettings, withoutPluginHooks } from "../plugins/native";
 import { displayPath } from "../util/files";
 import { HIDDEN_CHANGE, hidesChange } from "../util/hidden-change";
-import { redact, redactValues } from "../util/redact";
+import { keepEnd, redact, redactEnd, redactValues } from "../util/redact";
 import { retryWords } from "../agent/retry-words";
 import { SESSION_VAR } from "../util/session-processes";
 import { SecretStore, secretValueError } from "../agent/secrets";
@@ -1593,7 +1593,7 @@ export class App {
                 break;
             case "tool_progress": {
                 const a = this.active.get(e.id);
-                if (a) a.progress = (a.progress + e.text).slice(-8000);
+                if (a) a.progress = keepEnd(a.progress + e.text, PROGRESS_TAIL);
                 break;
             }
             case "tool_approved": {
@@ -1771,7 +1771,6 @@ export class App {
                 out.push(theme.muted(`  ⎿  ${d.summary ?? "Updated"}`));
                 const body = before ? renderDiff(path, before, after, cols - 6, { maxLines: verbose ? 400 : 24 }) : renderFilePreview(path, after, cols - 6, verbose ? 400 : 10);
                 out.push(...body.map((l) => "     " + l));
-                if (d.hidesChange) out.push(theme.warning(`     ${HIDDEN_CHANGE}`));
                 if (d.diagnostics) out.push(...renderDiagnostics(d.diagnostics, cols, verbose ? 40 : 3));
             } else if (d?.body !== undefined || call.name === "Bash" || call.name === "BashOutput") {
                 // With a display, its body is what to show (none: the summary says it all).
@@ -1886,7 +1885,7 @@ export class App {
                 const body = diff.before ? renderDiff(diff.path, diff.before, diff.after, cols - 8, { maxLines: room }) : renderFilePreview(diff.path, diff.after, cols - 8, room);
                 header.push("", ...body);
             }
-            if (preview?.hidesChange) header.push("", theme.warning(HIDDEN_CHANGE));
+            if (diff && hidesChange(req.preview!.diff!.before, req.preview!.diff!.after)) header.push("", theme.warning(HIDDEN_CHANGE));
             if (decision.offerAcceptEdits) items.push({ label: `Yes, allow all edits during this session ${theme.muted("(shift+tab)")}`, value: "session-edits" });
             else if (suggestions.length) items.push({ label: `Yes, and allow edits in ${bold(redact(suggestions[0]!).replace(/^Edit\(\/?(.*?)\/\*\*\)$/, "$1"))} this session`, value: "always" });
         } else if (tool.category === "read") {
@@ -3406,7 +3405,7 @@ export class App {
                 const more = a.sub.count - a.sub.tools.length;
                 lines.push(theme.subtle(`     ${more > 0 ? `+${more} more tool uses · ` : ""}${formatTokens(a.sub.tokens)} tokens · ${formatDuration(Date.now() - a.sub.startedAt)}`));
             } else if (a.progress.trim()) {
-                const pl = redact(a.progress).replace(/\x1b\[[0-9;]*m/g, "").trimEnd().split("\n").slice(-progressLines);
+                const pl = redactEnd(a.progress.replace(/\x1b\[[0-9;]*m/g, ""), PROGRESS_TAIL).trimEnd().split("\n").slice(-progressLines);
                 pl.forEach((l, i) => lines.push(theme.muted((i === 0 ? "  ⎿  " : "     ") + truncate(l, cols - 8))));
             } else if (Date.now() - a.startedAt > 3000) lines.push(theme.subtle(`  ⎿  running… ${formatDuration(Date.now() - a.startedAt)}`));
             block(lines);
@@ -3580,11 +3579,10 @@ function shortModel(m: ModelInfo): string {
     return m.name ?? m.id.replace(/^claude-/, "").replace(/^(anthropic|openai|google|meta-llama|mistralai|x-ai|deepseek|qwen)\//, "");
 }
 
-/** A call's display without the secrets in it: a diff's file text, a preview. `hidesChange`: the diff leaves out a change to a secret. */
-function shownDisplay(d: ToolDisplay): ToolDisplay & { hidesChange?: boolean } {
+/** A call's display without the secrets in it: a diff's file text, a preview. */
+function shownDisplay(d: ToolDisplay): ToolDisplay {
     return {
         ...d,
-        ...(d.diff && hidesChange(d.diff.before, d.diff.after) ? { hidesChange: true } : {}),
         ...(d.summary !== undefined ? { summary: redact(d.summary) } : {}),
         ...(d.body !== undefined ? { body: redact(d.body) } : {}),
         ...(d.diff ? { diff: { path: d.diff.path, before: redact(d.diff.before), after: redact(d.diff.after) } } : {}),
@@ -3600,11 +3598,11 @@ function displayTitle(title: string, tool?: Tool<any>): string {
 
 export function renderTodos(todos: TodoItem[], cols: number): string[] {
     return todos.map((todo, i) => {
-        const t = { status: todo.status, content: redact(todo.content), activeForm: todo.activeForm && redact(todo.activeForm) };
+        const t = { status: todo.status, text: redact((todo.status === "in_progress" ? todo.activeForm : undefined) ?? todo.content) };
         const prefix = i === 0 ? "  ⎿  " : "     ";
-        if (t.status === "completed") return theme.muted(prefix) + theme.success("☒ ") + strike(theme.muted(truncate(t.content, cols - 10)));
-        if (t.status === "in_progress") return theme.muted(prefix) + theme.accent("◼ ") + bold(truncate(t.activeForm ?? t.content, cols - 10));
-        return theme.muted(prefix) + "☐ " + truncate(t.content, cols - 10);
+        if (t.status === "completed") return theme.muted(prefix) + theme.success("☒ ") + strike(theme.muted(truncate(t.text, cols - 10)));
+        if (t.status === "in_progress") return theme.muted(prefix) + theme.accent("◼ ") + bold(truncate(t.text, cols - 10));
+        return theme.muted(prefix) + "☐ " + truncate(t.text, cols - 10);
     });
 }
 
@@ -3615,6 +3613,8 @@ export interface QueuedDraft extends Draft {
 
 /** How long a startup hook waits for MCP servers to connect, as headless mode does. */
 const MCP_START_WAIT_MS = 15_000;
+/** How much of the end of a running command's output its live view takes its lines from. */
+const PROGRESS_TAIL = 8000;
 const otherFollowUp = (m: FollowUp): FollowUp => (m === "steer" ? "queue" : "steer");
 
 /** One the running turn can take: not a command (it runs after), and without images (they get a turn of their own). */

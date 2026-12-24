@@ -68,6 +68,8 @@ test("who asks, a confirmation's title, a to-do list, output so far and why it w
     hidden(confirm.text());
     const todos = renderTodos([{ content: `Use ${KEY}`, status: "pending" }, { content: "a", activeForm: `Using ${KEY}`, status: "in_progress" }] as any, 100).join("\n");
     hidden(todos);
+    // What a model left out or got wrong of a row that doesn't show it changes nothing.
+    expect(renderTodos([{ content: "Review", status: "pending", activeForm: true }] as any, 100).join("")).toContain("Review");
     const { app, text } = testApp();
     const call = { type: "tool_call", id: "1", name: "Bash", input: {} };
     app.onAgentEvent({ type: "tool_start", call, title: "Bash(x)" });
@@ -76,21 +78,31 @@ test("who asks, a confirmation's title, a to-do list, output so far and why it w
     hidden(text());
 });
 
-test("an edit that changes the secret itself says so, on its approval and once it's made", async () => {
+test("an edit that changes the secret itself says so, on its approval", async () => {
     const diff = { path: "a.txt", before: `key=${KEY}\n`, after: "key=[REDACTED demo]\n" };
     const { app, text } = testApp(() => "yes");
     await app.askPermission(request("Edit", "edit", { file_path: "a.txt" }, { req: { preview: { summary: "", diff } } }));
     expect(text()).toContain("This changes a secret, hidden here");
-    const done = testApp();
-    const call = { type: "tool_call", id: "2", name: "Edit", input: {} };
-    done.app.onAgentEvent({ type: "tool_start", call, title: "Edit(a.txt)" });
-    done.app.onAgentEvent({ type: "tool_end", call, result: { content: "ok", display: { diff } }, durationMs: 1 });
-    expect(done.text()).toContain("This changes a secret, hidden here");
     // Beside another change too; not where the secret stays as it is, or its line changes on screen anyway.
     expect(hidesChange(`a\nkey=${KEY}\n`, "b\nkey=[REDACTED demo]\n")).toBe(true);
     expect(hidesChange(`a\nkey=${KEY}\n`, `b\nkey=${KEY}\n`)).toBe(false);
     expect(hidesChange(`key=${KEY}\n`, "key=other\n")).toBe(false);
     expect(hidesChange("a\n", "b\n")).toBe(false);
+    // Nor where its line only moves, but where it moves and changes.
+    expect(hidesChange(`mode=test\nkey=${KEY}\n`, `key=${KEY}\nmode=test\n`)).toBe(false);
+    expect(hidesChange(`mode=test\nkey=${KEY}\n`, "key=[REDACTED demo]\nmode=test\n")).toBe(true);
+});
+
+test("a running command's output, in pieces: a key split between them, by colour or by where the end is cut", () => {
+    for (const pieces of [[`${KEY.slice(0, 9)}\x1b[0m`, `${KEY.slice(9)} done`], [KEY.slice(0, 9), `${KEY.slice(9)}${" ".repeat(7980)}.`], [`${"y ".repeat(20_000)}${KEY.slice(0, 9)}`, `${KEY.slice(9)} done`]]) {
+        const { app } = testApp();
+        app.onAgentEvent({ type: "tool_start", call: { type: "tool_call", id: "1", name: "Bash", input: {} }, title: "Bash(x)" });
+        for (const text of pieces) app.onAgentEvent({ type: "tool_progress", id: "1", text });
+        const shown = app.renderActivity(100, 40).flow.join("\n").replace(/\x1b\[[0-9;]*m/g, "");
+        expect(shown).toContain("Bash(x)");
+        expect(shown).not.toContain(KEY.slice(4, 12));
+        expect(shown).not.toContain(KEY.slice(-10));
+    }
 });
 
 test("two arguments named by two secrets both show", () => {
