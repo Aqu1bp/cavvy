@@ -6507,6 +6507,7 @@ export class Runtime {
     private syncBackground() {
         const bg = this.toolState.background;
         if (!bg || this.closed) return;
+        this.engine.holdAwake(this);
         const src = { delegated: this.agent?.delegatedTasks, shells: this.toolState.shells };
         // One that ended on its own is news, in this window or as a notification (the GUI decides which). Not with
         // the agentCli.liveSessions kill switch off: a delegated task's end is a transcript line then, as before.
@@ -6585,7 +6586,7 @@ export class Runtime {
     /** Watching something (a pull request): kept loaded so the watch goes on with no window open. */
     get watching(): boolean {
         // Or news from one is still to be told: closing would drop it.
-        return Boolean(this.toolState.watchers?.size || this.toolState.wakes?.size);
+        return Boolean(this.toolState.watchers?.size || this.toolState.wakes?.holding);
     }
 
     async killShell(shellId: string) {
@@ -6632,7 +6633,13 @@ export class Runtime {
         if ([...this.toolState.shells.values()].some((s) => s.exitCode === null && (monitors || !s.monitor))) return false;
         // What an agent CLI runs in the background (Claude Code's sub-agents, shells, monitors): closing the session would stop it.
         if ((this.agent?.backgroundTasks() ?? []).some((t) => t.status === "running" && (monitors || t.kind !== "monitor"))) return false;
-        return !(this.agent?.delegatedTasks ?? []).some((t) => t.status === "running" || !t.delivered);
+        // One that ended with its report still to be told doesn't count: the session's log keeps that (Session.heldReports).
+        return !this.delegating;
+    }
+
+    /** Tasks it delegated are running, whether or not a turn is. */
+    get delegating(): boolean {
+        return (this.agent?.delegatedTasks ?? []).some((t) => t.status === "running");
     }
 
     /** Schedules run only while it's loaded: one that will run keeps it open with no window on it (it isn't busy, though). */

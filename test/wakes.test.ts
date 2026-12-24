@@ -38,6 +38,55 @@ describe("WakeQueue", () => {
         q.dispose();
     });
 
+    test("a wake that isn't held to the hourly limit starts a turn at the limit, and doesn't count toward it; the rest wait", () => {
+        const q = new WakeQueue({ coalesceMs: 60_000, maxPerHour: 1 });
+        const task = { source: "task", label: "Review finished", text: "R", unlimited: true } as const;
+        q.push(task);
+        expect(q.takeForTurn()).toHaveLength(1);
+        expect(q.full()).toBe(false);
+        q.push({ source: "pull-request", label: "a", text: "A" });
+        expect(q.takeForTurn()).toHaveLength(1);
+        expect(q.full()).toBe(true);
+        q.push({ source: "pull-request", label: "b", text: "B" });
+        q.push(task);
+        const taken = q.takeForTurn();
+        expect(taken.map((w) => w.label)).toEqual(["Review finished"]);
+        expect(q.pending().map((w) => w.label)).toEqual(["b"]);
+        // Its turn never started: back in line, with the count as it was.
+        q.requeue(taken);
+        expect(q.full()).toBe(true);
+        expect(q.pending().map((w) => w.label)).toEqual(["Review finished", "b"]);
+        q.dispose();
+    });
+
+    test("a wake is told when a turn takes it, and when that turn never got it", () => {
+        const q = new WakeQueue({ coalesceMs: 60_000 });
+        const said: boolean[] = [];
+        q.push({ source: "task", label: "a", text: "A", taken: (yes) => said.push(yes) });
+        const first = q.takeForTurn();
+        q.requeue(first);
+        const second = q.drainRunning();
+        q.putBack(second);
+        expect(said).toEqual([true, false, true, false]);
+        q.dispose();
+        // Closing: nothing takes it any more, and it's still told it wasn't taken.
+        q.requeue(first);
+        expect(said.at(-1)).toBe(false);
+        expect(said).toHaveLength(5);
+    });
+
+    test("a saved wake held by an interrupt doesn't keep the session open; any other does", () => {
+        const q = new WakeQueue({ coalesceMs: 60_000 });
+        expect(q.holding).toBe(false);
+        q.push({ source: "task", label: "a", text: "A", saved: true });
+        expect(q.holding).toBe(true);
+        q.pause();
+        expect(q.holding).toBe(false);
+        q.push({ source: "pull-request", label: "b", text: "B" });
+        expect(q.holding).toBe(true);
+        q.dispose();
+    });
+
     test("after an interrupt nothing starts until the user sends something", async () => {
         const q = new WakeQueue({ coalesceMs: 5 });
         let fired = 0;

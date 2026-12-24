@@ -1203,10 +1203,14 @@ export class Engine {
         void fireHooks(rt.settings(), "Notification", { session_id: rt.id, message, kind, notification_type: kind }, rt.ws.cwd, () => {});
     }
 
+    /** Working (a turn, or a task it delegated, and not waiting for the user): the computer stays awake (src/agent/keep-awake.ts). */
+    holdAwake(rt: Runtime) {
+        keepAwake.set(rt, rt.status === "running" || (rt.status !== "waiting" && rt.delegating));
+    }
+
     /** `listed`: its row is in the windows whatever it holds now (a rewind emptied it). */
     sessionChanged(rt: Runtime, listed = false) {
-        // Working (a turn running, not waiting for the user): the computer stays awake (src/agent/keep-awake.ts).
-        keepAwake.set(rt, rt.status === "running");
+        this.holdAwake(rt);
         if (this.decidingTasks.has(rt.id)) return;
         // One that lends to a session on a server is never listed: what it asks shows in that session (lentChanged).
         if (rt.guest) return this.lentChanged(rt);

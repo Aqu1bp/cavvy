@@ -148,6 +148,8 @@ export type Line =
     | { t: "worked"; at: number }
     /** A background task as it is now (the last line for its id wins): started, or ended. Older versions skip these lines. */
     | { t: "bgtask"; task: BackgroundTaskInfo }
+    /** A background task's report the agent hasn't been given yet (its id and start), or that it now has. Older versions skip these lines. */
+    | { t: "report"; id: string; at: number; text?: string; told?: true }
     /** `model` refused a request for the images of the messages at `indexes` (see refuseImages). Older versions skip these lines. */
     | { t: "imagesRefused"; model: string; indexes: number[] }
     /** The other worktree of its repository the agent works in now (it entered one); null when it's back in the session's folder. Older versions skip these lines. */
@@ -432,6 +434,8 @@ export class Session {
     private savedSchedules = "[]";
     /** Its background tasks as the log has them, by id (src/agent/background.ts). A fork doesn't take them. */
     readonly backgroundTasks = new Map<string, BackgroundTaskInfo>();
+    /** Background tasks' reports the agent hasn't been given, by reportKey. A fork doesn't take them. */
+    readonly heldReports = new Map<string, string>();
     /** The /goal still set when the session was last written (src/agent/goal.ts). */
     goal?: GoalRecord;
     /**
@@ -652,6 +656,20 @@ export class Session {
     recordBackgroundTask(task: BackgroundTaskInfo) {
         this.backgroundTasks.set(task.id, { ...task });
         this.write({ t: "bgtask", task });
+    }
+
+    /** Keep a background task's report until the agent has it: it outlives the agent, the session's closing and Cavvy's. */
+    holdReport(task: { id: string; startedAt: number }, text: string) {
+        text = redact(text);
+        this.heldReports.set(reportKey(task), text);
+        this.write({ t: "report", id: task.id, at: task.startedAt, text });
+    }
+
+    /** The agent has the report (reportKey). */
+    reportTold(key: string) {
+        if (!this.heldReports.delete(key)) return;
+        const i = key.lastIndexOf("@");
+        this.write({ t: "report", id: key.slice(0, i), at: Number(key.slice(i + 1)), told: true });
     }
 
     setSystem(system: string) {
@@ -1145,6 +1163,7 @@ export class Session {
             costUnknown: this.costUnknown,
             usageByModel: [...this.usageByModel],
             backgroundTasks: [...this.backgroundTasks],
+            heldReports: [...this.heldReports],
             schedules: this.savedSchedules,
             accounts: this.accounts,
             workedAt: this.workedAt,
@@ -1180,6 +1199,8 @@ export class Session {
         this.costUnknown = st.costUnknown;
         this.usageByModel = new Map(st.usageByModel);
         for (const [k, v] of st.backgroundTasks) this.backgroundTasks.set(k, v);
+        // Missing from checkpoints written before reports were kept.
+        for (const [k, v] of st.heldReports ?? []) this.heldReports.set(k, v);
         this.savedSchedules = st.schedules;
         this.schedules = JSON.parse(st.schedules) as ScheduledJob[];
         this.accounts = st.accounts;
@@ -1368,6 +1389,11 @@ export class Session {
                 const task = validTask(l.task);
                 if (task) s.backgroundTasks.set(task.id, task);
             }
+            else if (l.t === "report" && typeof l.id === "string" && typeof l.at === "number") {
+                const key = reportKey({ id: l.id, startedAt: l.at });
+                if (typeof l.text === "string") s.heldReports.set(key, l.text);
+                else s.heldReports.delete(key);
+            }
             else if (l.t === "schedules" && Array.isArray(l.jobs)) {
                 s.schedules = l.jobs.map(validJob).filter((j): j is ScheduledJob => Boolean(j));
                 s.savedSchedules = JSON.stringify(s.schedules);
@@ -1395,6 +1421,11 @@ const TASK_KINDS = ["agent", "shell", "monitor", "workflow", "other"];
 const TASK_STATUSES = ["running", "done", "failed", "stopped"];
 
 /** A background task as read from disk, or undefined if it isn't one. */
+/** A background task's report, by the task's id and start: ids start again with each Agent. */
+export function reportKey(t: { id: string; startedAt: number }): string {
+    return `${t.id}@${t.startedAt}`;
+}
+
 function validTask(t: unknown): BackgroundTaskInfo | undefined {
     const v = t as Partial<BackgroundTaskInfo> | undefined;
     if (!v || typeof v.id !== "string" || !v.id || typeof v.provider !== "string" || typeof v.label !== "string" || typeof v.startedAt !== "number") return undefined;
@@ -1461,6 +1492,7 @@ interface SessionState {
     costUnknown: boolean;
     usageByModel: [string, { usage: Usage; cost: number; unknown?: boolean }][];
     backgroundTasks: [string, BackgroundTaskInfo][];
+    heldReports?: [string, string][];
     /** As saved (JSON). */
     schedules: string;
     accounts: Record<string, string>;

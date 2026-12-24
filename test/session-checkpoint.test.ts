@@ -63,6 +63,9 @@ function work(s: InstanceType<typeof Session>, n: number) {
     s.addPlanLink({ role: "to", session: `other-${n}`, folder: "/project", path: `/plans/${n}.md`, branch: "main", at: n } as never);
     s.setSuggestion({ id: `call-${n}`, title: `Task ${n}`, prompt: "Fix it.", why: "Saw it.", at: n, state: n % 2 ? "dismissed" : "pending", ...s.suggestionAt() });
     s.recordBackgroundTask({ id: `task-${n}`, provider: "cavvy", kind: "shell", label: `job ${n}`, startedAt: n, status: "done" } as never);
+    s.holdReport({ id: `task-${n}`, startedAt: n }, `report ${n}`);
+    // An earlier one, given since.
+    s.reportTold(`task-${n - 1}@${n - 1}`);
     s.setSchedules([{ id: `a${n}`, kind: "loop", prompt: "again", everyMs: 3_600_000, recurring: true, durable: true, createdAt: n, runs: 0 } as never]);
     s.refuseImages([s.messages[0]!], "mock:m");
 }

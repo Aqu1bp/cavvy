@@ -1099,11 +1099,13 @@ export class App {
             this.backgroundTimer = undefined;
         }
         const delegated = this.agent?.delegatedTasks;
+        // The computer stays awake while it works, or a task it delegated does (src/agent/keep-awake.ts).
+        keepAwake.set(this, !this.exiting && (this.busy || Boolean(delegated?.some((t) => t.status === "running"))));
         const ended = this.toolState.background?.sync({ delegated, shells: this.toolState.shells }) ?? [];
-        // A delegated task's end is said already, with where its result goes (Agent.deliverTasks). None with the
-        // agentCli.liveSessions kill switch off, as before.
+        // A delegated task's end is said by the turn it wakes the agent for, unless the user stopped the session: it waits
+        // for their next message then. None with the agentCli.liveSessions kill switch off, as before.
         if (this.settings.agentCli?.liveSessions === false) return;
-        for (const t of ended) if (!delegated?.some((d) => d.id === t.id)) this.notice(redact(endedText(t)), t.status === "failed" ? "warn" : "info");
+        for (const t of ended) if (this.toolState.wakes?.isPaused || !delegated?.some((d) => d.id === t.id)) this.notice(redact(endedText(t)), t.status === "failed" ? "warn" : "info");
     }
 
     /** Turns agent CLIs started by themselves, waiting for the session to be free to adopt them (wake). */
@@ -2767,7 +2769,6 @@ export class App {
             reason = "error";
         } finally {
             this.busy = false;
-            keepAwake.set(this, false);
             this.persistBackground();
             this.takeBackBlockedAt = 0;
             this.abort = undefined;
