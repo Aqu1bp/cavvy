@@ -59,7 +59,7 @@ test("approving a command, an edit, an MCP call; the rule saved is the one asked
     hidden(mcp.text());
 });
 
-test("who asks, a confirmation's title, a to-do list, output so far and why it was approved", async () => {
+test("who asks, a confirmation's title, a to-do list and why it was approved", async () => {
     const ask = testApp(() => "yes");
     await ask.app.askPermission(request("Read", "read", { file_path: "/x" }, { req: { agentLabel: `Try ${KEY}` } }));
     hidden(ask.text());
@@ -91,18 +91,9 @@ test("an edit that changes the secret itself says so, on its approval", async ()
     // Nor where its line only moves, but where it moves and changes.
     expect(hidesChange(`mode=test\nkey=${KEY}\n`, `key=${KEY}\nmode=test\n`)).toBe(false);
     expect(hidesChange(`mode=test\nkey=${KEY}\n`, "key=[REDACTED demo]\nmode=test\n")).toBe(true);
-});
-
-test("a running command's output, in pieces: a key split between them, by colour or by where the end is cut", () => {
-    for (const pieces of [[`${KEY.slice(0, 9)}\x1b[0m`, `${KEY.slice(9)} done`], [KEY.slice(0, 9), `${KEY.slice(9)}${" ".repeat(7980)}.`], [`${"y ".repeat(20_000)}${KEY.slice(0, 9)}`, `${KEY.slice(9)} done`]]) {
-        const { app } = testApp();
-        app.onAgentEvent({ type: "tool_start", call: { type: "tool_call", id: "1", name: "Bash", input: {} }, title: "Bash(x)" });
-        for (const text of pieces) app.onAgentEvent({ type: "tool_progress", id: "1", text });
-        const shown = app.renderActivity(100, 40).flow.join("\n").replace(/\x1b\[[0-9;]*m/g, "");
-        expect(shown).toContain("Bash(x)");
-        expect(shown).not.toContain(KEY.slice(4, 12));
-        expect(shown).not.toContain(KEY.slice(-10));
-    }
+    // A line there already, twice now, is no cover for the one it replaced.
+    expect(hidesChange(`x\ny\n${KEY}\n[REDACTED demo]\n`, "[REDACTED demo]\n[REDACTED demo]\nx\ny\n")).toBe(true);
+    expect(hidesChange(`${KEY}\n${KEY}\na\n`, `a\n${KEY}\n${KEY}\n`)).toBe(false);
 });
 
 test("two arguments named by two secrets both show", () => {

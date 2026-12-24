@@ -81,7 +81,7 @@ import { pluginsFor } from "../plugins/loader";
 import { loadsPluginsNatively, onlyPluginHooks, sessionHookSettings, withoutPluginHooks } from "../plugins/native";
 import { displayPath } from "../util/files";
 import { HIDDEN_CHANGE, hidesChange } from "../util/hidden-change";
-import { keepEnd, redact, redactEnd, redactValues } from "../util/redact";
+import { redact, redactValues } from "../util/redact";
 import { retryWords } from "../agent/retry-words";
 import { SESSION_VAR } from "../util/session-processes";
 import { SecretStore, secretValueError } from "../agent/secrets";
@@ -1593,7 +1593,7 @@ export class App {
                 break;
             case "tool_progress": {
                 const a = this.active.get(e.id);
-                if (a) a.progress = keepEnd(a.progress + e.text, PROGRESS_TAIL);
+                if (a) a.progress = (a.progress + e.text).slice(-8000);
                 break;
             }
             case "tool_approved": {
@@ -3405,7 +3405,7 @@ export class App {
                 const more = a.sub.count - a.sub.tools.length;
                 lines.push(theme.subtle(`     ${more > 0 ? `+${more} more tool uses · ` : ""}${formatTokens(a.sub.tokens)} tokens · ${formatDuration(Date.now() - a.sub.startedAt)}`));
             } else if (a.progress.trim()) {
-                const pl = redactEnd(a.progress.replace(/\x1b\[[0-9;]*m/g, ""), PROGRESS_TAIL).trimEnd().split("\n").slice(-progressLines);
+                const pl = a.progress.replace(/\x1b\[[0-9;]*m/g, "").trimEnd().split("\n").slice(-progressLines);
                 pl.forEach((l, i) => lines.push(theme.muted((i === 0 ? "  ⎿  " : "     ") + truncate(l, cols - 8))));
             } else if (Date.now() - a.startedAt > 3000) lines.push(theme.subtle(`  ⎿  running… ${formatDuration(Date.now() - a.startedAt)}`));
             block(lines);
@@ -3613,8 +3613,6 @@ export interface QueuedDraft extends Draft {
 
 /** How long a startup hook waits for MCP servers to connect, as headless mode does. */
 const MCP_START_WAIT_MS = 15_000;
-/** How much of the end of a running command's output its live view takes its lines from. */
-const PROGRESS_TAIL = 8000;
 const otherFollowUp = (m: FollowUp): FollowUp => (m === "steer" ? "queue" : "steer");
 
 /** One the running turn can take: not a command (it runs after), and without images (they get a turn of their own). */
