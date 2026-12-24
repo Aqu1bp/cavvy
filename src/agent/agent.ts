@@ -3476,18 +3476,21 @@ export class Agent {
     }
 
     /**
-     * What becomes of a run_with_secrets command, before its CLI's mode comes in: refused (why), run (an allow rule, or
-     * Bypass), or asked about (an ask rule of the user's). None of them: the mode decides.
+     * What becomes of a run_with_secrets call, before its CLI's mode comes in: refused (why), run (an allow rule, or
+     * Bypass), or asked about (an ask rule of the user's). None of them: the mode decides. A rule can name the command
+     * (Bash) or the tool as it's served.
      */
-    private secretsRule(command: string): { decision: Decision; refused?: string; runs?: boolean; asks?: boolean } {
+    private secretsRule(input: Record<string, unknown>): { decision: Decision; refused?: string; runs?: boolean; asks?: boolean } {
         const mode = this.o.mode.get();
         // As in the default mode: it runs outside any sandbox (so auto mode's sandbox rules don't fit it), and modes don't approve it.
-        const decision = this.o.checker.check(BashTool, { command }, "default", this.state.cwd);
+        const decision = this.o.checker.check(BashTool, { command: String(input.command ?? "") }, "default", this.state.cwd);
+        const named = this.o.checker.check(backendTool(`mcp__${MCP_SERVER_NAME}__run_with_secrets`), input, "default", this.state.cwd);
         if (this.o.readOnly) return { decision, refused: readOnlyRefusal("run_with_secrets") };
         if (mode === "plan") return { decision, refused: "Plan mode is active: run_with_secrets runs nothing until the user approves a plan." };
-        if (decision.behavior === "deny") return { decision, refused: decision.reason ?? "Denied by a permission rule." };
-        if (mode === "bypassPermissions" || (decision.behavior === "allow" && decision.rule)) return { decision, runs: true };
-        return { decision, asks: decision.behavior === "ask" && Boolean(decision.rule) };
+        for (const d of [named, decision]) if (d.behavior === "deny") return { decision, refused: d.reason ?? "Denied by a permission rule." };
+        if (mode === "bypassPermissions") return { decision, runs: true };
+        if ([named, decision].some((d) => d.behavior === "ask" && d.rule)) return { decision, asks: true };
+        return { decision, runs: decision.behavior === "allow" && Boolean(decision.rule) };
     }
 
     /** The user's answer to a run_with_secrets command: undefined for yes, else what the model hears (and whether it's their own words). The card shows the command as written, and the secrets' names. */
@@ -3520,11 +3523,8 @@ export class Agent {
     private async secretsPermission(req: BackendPermission, signal: AbortSignal, declined?: Declined): Promise<PermissionAnswer> {
         const { command, secrets, description, timeout } = req.input as { command: string; secrets: string[]; description?: string; timeout?: number };
         if (!this.state.secrets || secretCallError(req.input, this.state.secrets)) return { allow: true };
-        // A rule can name the tool too (authorizeServedTool).
-        const named = this.o.checker.check(backendTool(req.toolName), req.input, "default", this.state.cwd);
-        const r = this.secretsRule(command);
-        if (named.behavior === "deny" || r.refused) return { allow: true };
-        if (r.asks || (named.behavior === "ask" && named.rule && !this.inBypass())) return { allow: true };
+        const r = this.secretsRule(req.input);
+        if (r.refused || r.asks) return { allow: true };
         // A hook of the user's that says ask is theirs to answer, in Bypass too, as is a rule there (usersOwnAsk).
         if ((r.runs && !req.ownBypassAsk && req.hookDecision !== "ask") || req.hookDecision === "allow") return { allow: true };
         const no = await this.askSecrets({ command, description, timeout }, [...new Set(secrets)], r.decision, signal, declined, {
@@ -3547,7 +3547,7 @@ export class Agent {
         const store = this.state.secrets;
         if (!store) return refuse("This session holds no secrets.");
         const input = { command: o.command, description: o.description, timeout: o.timeoutMs };
-        const r = this.secretsRule(o.command);
+        const r = this.secretsRule({ ...input, secrets: o.names });
         if (r.refused) return refuse(r.refused);
         if (r.asks || (!r.runs && !decidesOnSecrets(o.cli) && this.o.mode.get() !== "auto")) {
             // The signal withdraws the prompt if the CLI cancels the call.

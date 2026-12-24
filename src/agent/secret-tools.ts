@@ -16,7 +16,7 @@ const MAX_TIMEOUT_MS = 600_000;
 export interface SecretToolHost {
     store: SecretStore;
     ask: SecretAsk;
-    /** Enforces the MCP tool's own rules before its side effects. */
+    /** Enforces request_secret's own rules before its side effects; run checks run_with_secrets's. */
     authorize?(name: string, input: Record<string, unknown>, signal: AbortSignal): Promise<ServerToolResult | undefined>;
     /** Checks the command (rules, mode, the user), then runs it with those secrets. `cli`: whose call it is. */
     run(o: { command: string; names: string[]; description?: string; timeoutMs?: number; cli?: string }, signal: AbortSignal): Promise<ServerToolResult>;
@@ -90,8 +90,6 @@ export function secretTools(h: SecretToolHost): ServerTool[] {
                 const bad = secretCallError(args, h.store);
                 if (bad) return fail(bad);
                 const timeoutMs = args.timeout === undefined ? undefined : Math.min(MAX_TIMEOUT_MS, args.timeout as number);
-                const denied = await h.authorize?.("run_with_secrets", args, ctx.signal);
-                if (denied) return denied;
                 const r = await h.run({ command: args.command as string, names: [...new Set(args.secrets as string[])], description: args.description as string | undefined, timeoutMs, cli: ctx.cli }, ctx.signal);
                 return { text: redact(r.text), isError: r.isError };
             },

@@ -2387,7 +2387,8 @@ describe("secrets in Claude Code and Codex sessions (request_secret, run_with_se
             await t.run("go");
             expect(mcpResults().at(-1)?.isError).toBe(true);
             expect(t.asked).toHaveLength(1);
-            expect(t.asked[0]!.tool.name).toBe(`mcp__cavvy__${tool}`);
+            // The command's own card, which shows all of it.
+            expect(t.asked[0]!.tool.name).toBe(tool === "request_secret" ? `mcp__cavvy__${tool}` : "Bash");
             expect(t.asked[0]!.decision.suggestions).toEqual([]);
             expect(t.asked[0]!.signal).toBeInstanceOf(AbortSignal);
             expect(secretPrompts).toBe(0);
@@ -2460,7 +2461,7 @@ describe("secrets in Claude Code and Codex sessions (request_secret, run_with_se
         }
 
         for (const provider of ["claude-code", "codex"]) {
-            for (const [who, settings] of [["the CLI asks", {}], ["a rule asks", { permissions: { ask: ["Bash(echo:*)"] } }]] as const) {
+            for (const [who, settings] of [["the CLI asks", {}], ["a rule asks", { permissions: { ask: ["Bash(echo:*)"] } }], ["a rule naming the tool asks", { permissions: { ask: ["mcp__cavvy__run_with_secrets"] } }]] as const) {
                 test(`${provider}, ${who}: a no and what the user said reach the CLI, and the next model, once`, async () => {
                     const secrets = new SecretStore();
                     secrets.set("API_X_TOKEN", VALUE);
@@ -2499,6 +2500,17 @@ describe("secrets in Claude Code and Codex sessions (request_secret, run_with_se
                 expect(await run(provider, { mode: "default", settings: { permissions: { ask: [name] } } })).toMatchObject({ asked: 1, ran: false });
             });
         }
+
+        test("asked about for a rule naming the tool, the card has the whole command, and its secrets", async () => {
+            const command = `${curl}; ${"true; ".repeat(1200)}echo the end`;
+            const secrets = new SecretStore();
+            secrets.set("API_X_TOKEN", VALUE);
+            const t = await makeAgent({ provider: "claude-code", secrets, ui: { requestSecret: async () => undefined }, settings: { permissions: { ask: ["mcp__cavvy__run_with_secrets"], allow: ["Bash"] } }, ask: () => ({ allow: false }) });
+            const r = await (t.agent as any).runWithSecrets({ command, names: ["API_X_TOKEN"], cli: "claude-code" }, new AbortController().signal);
+            expect(r.isError).toBe(true);
+            expect(t.asked).toHaveLength(1);
+            expect(t.asked[0]).toMatchObject({ tool: { name: "Bash" }, input: { command }, secrets: ["API_X_TOKEN"] });
+        });
 
         test("a sub-agent's call of the user's own server by that name is checked as any MCP tool's", async () => {
             const name = "mcp__cavvy__run_with_secrets";
