@@ -96,10 +96,13 @@ function agentActed(before: BrowserState | undefined, after: BrowserState): bool
 }
 
 function changed(id: string, state: BrowserState) {
+    // Read before the store takes the new state: its old object then reads the new values.
     const before = states[id];
-    if (agentActed(before, state)) setActivity(id, Date.now());
+    const acted = agentActed(before, state);
+    const opened = agentOpened(before, state);
+    if (acted) setActivity(id, Date.now());
     setStates(id, reconcile(state));
-    if (!agentOpened(before, state) || shown().has(id)) return;
+    if (!opened || shown().has(id)) return;
     setUnseen(id, true);
     // Told of where it happens, only in the session on screen: not pulled to it.
     if (app.activeId === id) toast("The agent opened a page", "info", { label: "Show", run: showBrowser });

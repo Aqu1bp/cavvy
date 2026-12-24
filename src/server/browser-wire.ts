@@ -41,6 +41,8 @@ export interface SimulatorImageFrame {
     frameId: string;
     width: number;
     height: number;
+    /** One of a video's (protocol.ts simulator.frame), for a window that asked for it. */
+    video?: { key: boolean; sets?: string[] };
     data: Uint8Array<ArrayBuffer>;
 }
 

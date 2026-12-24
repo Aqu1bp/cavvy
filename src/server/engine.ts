@@ -179,7 +179,7 @@ import { PermissionChecker } from "../permissions/checker";
 import { BrowserError } from "../browser/page";
 import { askForAccess, computerAccess, helperLikely } from "../computer/helper";
 import { SimulatorError } from "../simulator/simctl";
-import { simulatorOutlook } from "../simulator/session";
+import { simulatorOutlook, type ScreenFrame } from "../simulator/session";
 import { TitleQueue } from "./title-queue";
 import { autoSettleDays, AUTO_SETTLE_DAYS, forgetPlay, notePlay, settleable, settleDue, type SettleStore } from "./auto-settle";
 import { Alarm, checkSnoozeUntil, dueWakes, forget, nextWake, woken, type SnoozeEntry, type SnoozeStore } from "./snooze";
@@ -610,6 +610,7 @@ export class Engine {
         // The user's own only: a project's settings can't add or change a sign-in.
         recipes: () => signInRecipes(loadSettings(homedir(), { trusted: false }).signIns),
         host: () => localSignInHost({ away: Boolean(this.o.away) }),
+        far: (client) => Boolean(client.far),
         send: (client, ev) => this.clients.has(client) && client.send({ type: "providers.signIn", ...ev }),
         signedIn: async (provider) => {
             await this.connectCli(provider);
@@ -1751,7 +1752,7 @@ export class Engine {
     /** Search's files being read ahead (sessions.searchWarm). */
     private searchWarming?: Promise<unknown>;
 
-    async searchSessions(client: EngineClient, query: string, limit = 50, archived?: boolean, rest?: boolean, others?: string): Promise<SessionSearchResult> {
+    async searchSessions(client: EngineClient, query: string, limit = 50, archived?: boolean, rest?: boolean, others?: string, alone = false): Promise<SessionSearchResult> {
         if (query.length > 200) throw new RpcError("The search is longer than 200 characters.");
         const seq = (this.searches.get(client) ?? 0) + 1;
         this.searches.set(client, seq);
@@ -1761,11 +1762,11 @@ export class Engine {
         // For a window that's on one of them (`others`, its name): the rest of them, that one searching itself.
         // Asked once for a search: the window asking for the rest of it (`rest`, after an answer the servers' weren't
         // in yet) waits on the same asking. Any other asking is a search of its own.
-        const key = JSON.stringify([query, most, archived, others]);
+        const key = JSON.stringify([query, most, archived, others, alone]);
         let far = rest ? this.farSearches.get(client) : undefined;
         const again = far?.key === key;
         if (!far || !again) {
-            far = { key, there: !this.o.away && (!client.machine || others) ? searchServers(new Map([...(this.serverLinks?.connectedServers() ?? [])].filter(([name]) => name !== others)), { query, limit: most, archived }) : Promise.resolve([]) };
+            far = { key, there: !alone && !this.o.away && (!client.machine || others) ? searchServers(new Map([...(this.serverLinks?.connectedServers() ?? [])].filter(([name]) => name !== others)), { query, limit: most, archived }) : Promise.resolve([]) };
             this.farSearches.set(client, far);
         }
         const arch = new Set(readStore().archived ?? []);
@@ -2519,6 +2520,7 @@ export class Engine {
         for (const key of [...this.forwards.keys()]) this.unforward(client, key);
         for (const c of [...this.mcpCallbacks.values()]) if (c.client === client) c.stop();
         if (this.lenders.has(client) || [...this.lentCalls.values()].some((c) => c.client === client)) this.setLender(client, [], true);
+        if (this.codeShownBy === client) this.phones?.hideCode();
         this.dropHub(client);
         for (const [name, asker] of this.serverAskers) if (asker === client) this.serverAskers.delete(name);
         this.terminals.drop(client);
@@ -4561,6 +4563,72 @@ export class Engine {
      * the server whose progress this window is to be told. A server's own Cavvy offers none of this: what it may
      * reach is decided where its user sits.
      */
+    /** The user's phones and this machine's end of the connection from them (src/link/link.ts): the server's, which has the port. */
+    phones?: import("../link/link").PhoneLink;
+    private phoneLink() {
+        if (!this.phones) throw new RpcError("Phones can't connect to this Cavvy.", "unsupported");
+        return this.phones;
+    }
+
+    /** The user's servers let `phone` in too (introduce.ts); on a server, none. */
+    async introducePhone(phone: import("../link/store").Phone): Promise<import("../link/introduce").Introductions> {
+        if (this.o.away) return { machines: [], names: [], waiting: [] };
+        const known = (await import("../servers/store")).listServers().map((s) => s.name);
+        if (!known.length) return { machines: [], names: [], waiting: [] };
+        const links = await this.servers();
+        links.watchAll();
+        // One this computer hasn't reached yet (Cavvy just opened): given a moment.
+        await Promise.race([Promise.all(known.map((n) => links.reached(n))), new Promise((r) => setTimeout(r, 6000))]);
+        const { introduce } = await import("../link/introduce");
+        // As it's on the list now, after that wait: one removed meanwhile isn't let in anywhere.
+        const now = this.phones?.phone(phone.id);
+        return now ? introduce(now, known, links.connectedServers()) : { machines: [], names: known, waiting: [] };
+    }
+
+    /** Off this machine's list, and written down for the servers before it's said to be done: each hears it now, or once it can. */
+    private async removePhone(id: string) {
+        const link = this.phoneLink();
+        if (this.o.away) return link.remove(id);
+        const [{ forget }, { listServers }] = await Promise.all([import("../link/introduce"), import("../servers/store")]);
+        let known: string[] = [];
+        let untold: Error | undefined;
+        // What the servers are to hear is written first, once it's sure this Cavvy may change the list: quitting between
+        // the two never leaves the phone in on them with nothing to say so.
+        link.remove(id, () => {
+            try {
+                known = listServers().map(whereIs);
+                if (known.length) forget(id, known);
+            } catch (e) {
+                untold = e as Error;
+            }
+        });
+        if (untold) throw new RpcError(`It's removed here, but your servers can't be told: ${untold.message}`, "failed");
+        if (!known.length) return;
+        const links = await this.servers();
+        links.watchAll();
+        for (const name of links.connectedServers().keys()) void this.phonesSettle(name);
+    }
+
+    /** The window whose Phone page asked for the code there is. */
+    private codeShownBy?: EngineClient;
+    private phonesSettling = new Set<string>();
+    private async phonesSettle(name: string) {
+        if (this.phonesSettling.has(name)) return;
+        this.phonesSettling.add(name);
+        try {
+            const [{ settle, owed }, { getServer }] = await Promise.all([import("../link/introduce"), import("../servers/store")]);
+            const entry = getServer(name);
+            if (!entry || !owed(whereIs(entry))) return;
+            const server = this.serverLinks?.connectedServers().get(name);
+            // Connected, and too busy to hear it: told again. One that isn't is told once it is (onOverview).
+            if (server && !(await settle(whereIs(entry), server))) (setTimeout(() => void this.phonesSettle(name), 15_000) as { unref?: () => void }).unref?.();
+        } catch (e) {
+            this.o.log?.(`phones: ${(e as Error).message}`);
+        } finally {
+            this.phonesSettling.delete(name);
+        }
+    }
+
     private async servers(client?: EngineClient, asking?: string) {
         if (this.o.away) throw new RpcError("Servers are managed from your own machine.", "unsupported");
         if (!this.serverLinks) {
@@ -4570,6 +4638,7 @@ export class Engine {
                 onProgress: (e) => this.serverAskers.get(e.name)?.send({ type: "servers.progress", ...e }),
                 onLink: (e) => this.broadcast({ type: "servers.link", ...e }),
                 onOverview: (machine) => {
+                    if (machine.state === "connected") void this.phonesSettle(machine.name);
                     const ev = this.numbered({ type: "servers.overview", machine });
                     for (const c of this.clients) if (c.watching) c.send(ev);
                 },
@@ -4629,10 +4698,10 @@ export class Engine {
         };
     }
 
-    /** An agent added or removed a server: windows hear how many there are now (the first one changes what a window shows). */
-    private async serversChanged() {
+    /** An agent added or removed a server: windows hear how many there are now (the first one changes what a window shows). `phones`: a window did, and only the phones are told. */
+    private async serversChanged(phones = false) {
         const count = await import("../servers/store").then((m) => m.listServers().length, () => 0);
-        for (const c of this.clients) if (!c.machine) c.send({ type: "servers.changed", count });
+        for (const c of this.clients) if (!c.machine && (!phones || c.far)) c.send({ type: "servers.changed", count });
     }
 
     /** The window that says what another machine's session has to tell: one on this computer if there is one, else the first that shows them. */
@@ -5232,7 +5301,7 @@ export class Engine {
                     if (!managed && (!agentCli(provider) || accountId !== "default")) throw new RpcError("Invalid login selector", "invalid");
                     const release = managed ? holdLogin(provider, accountId) : () => {};
                     try {
-                        const command = loginCommand(provider, accountId, { away: this.o.away });
+                        const command = loginCommand(provider, accountId, { away: this.o.away || client.far });
                         const name = managed ? account(provider, accountId).name : agentCli(provider)!.name;
                         return this.terminals.open(client, str(p.id, "id"), homedir(), p.cols, p.rows, { command, login: { provider, accountId, name }, onExit: () => {
                                 release();
@@ -5256,9 +5325,10 @@ export class Engine {
                 if (p.signIn !== undefined) {
                     if (!p.signIn || typeof p.signIn !== "object") throw new RpcError("Invalid sign-in", "invalid");
                     const input = this.runtimes.get(str(p.signIn.session, "session"))?.signInTyped(str(p.signIn.interaction, "interaction"));
-                    return this.terminals.open(client, str(p.id, "id"), str(p.cwd, "cwd"), p.cols, p.rows, input ? { input } : {});
+                    return this.terminals.open(client, str(p.id, "id"), str(p.cwd, "cwd"), p.cols, p.rows, { ...(input ? { input } : {}), far: client.far });
                 }
-                return this.terminals.open(client, str(p.id, "id"), str(p.cwd, "cwd"), p.cols, p.rows);
+                // Typed at a phone: what a command would open in the browser here, it prints.
+                return this.terminals.open(client, str(p.id, "id"), str(p.cwd, "cwd"), p.cols, p.rows, { far: client.far });
             case "terminal.write":
                 this.terminals.write(client, str(p.id, "id"), str(p.data, "data"));
                 return null;
@@ -5293,7 +5363,8 @@ export class Engine {
             case "simulator.watch": {
                 const rt = this.runtime(p.id);
                 const side = typeof p.side === "number" && Number.isFinite(p.side) ? p.side : undefined;
-                return await simulatorCall(() => rt.simulator.watch(client, (f, frameId) => client.send({ type: "simulator.frame", sessionId: rt.id, frameId, data: f.data, width: f.width, height: f.height }), side));
+                const send = (f: ScreenFrame, frameId: string, video?: { key: boolean; sets?: string[] }) => client.send({ type: "simulator.frame", sessionId: rt.id, frameId, data: f.data, width: f.width, height: f.height, ...(video ? { video } : {}) });
+                return await simulatorCall(() => rt.simulator.watch(client, send, side, p.video === true ? (v, frameId) => send(v, frameId, { key: v.key, ...(v.sets ? { sets: v.sets } : {}) }) : undefined));
             }
             case "simulator.unwatch":
                 this.runtimes.get(str(p.id, "id"))?.simulator.unwatch(client);
@@ -5327,14 +5398,14 @@ export class Engine {
                         client.send({ type: "browser.state", sessionId: p.id, state: this.browserState(p.id, browser) });
                     }
                     client.send({ type: "browser.frame", sessionId: p.id, frameId, tab: f.tab, data: f.data, width: f.width, height: f.height });
-                }, { width: num(p.width, 0), height: num(p.height, 0), scale: num(p.scale, 1) });
+                }, { width: num(p.width, 0), height: num(p.height, 0), scale: num(p.scale, 1) }, p.adapt === true);
                 return this.browserState(p.id, browser);
             }
             case "browser.unwatch":
                 this.browserFor(client, str(p.id, "id"))?.unwatch(client);
                 return null;
             case "browser.ack":
-                this.browserFor(client, str(p.id, "id"))?.ack(client, str(p.frameId, "frameId"));
+                this.browserFor(client, str(p.id, "id"))?.ack(client, str(p.frameId, "frameId"), Math.min(Math.max(num(p.trip, 0), 0), 10_000));
                 return null;
             case "browser.input": {
                 const browser = this.requireBrowser(client, p.id, true);
@@ -5351,6 +5422,8 @@ export class Engine {
                 await browserCall(() => browser.choose(typeof p.index === "number" ? p.index : undefined, typeof p.tab === "number" ? p.tab : undefined, typeof p.list === "number" ? p.list : undefined));
                 return null;
             }
+            case "browser.typing":
+                return { kind: await this.requireBrowser(client, p.id).typing(p.reveal === true, typeof p.tab === "number" ? p.tab : undefined) };
             case "browser.find":
                 return await browserCall(() => this.requireBrowser(client, p.id).find(str(p.query, "query"), typeof p.step === "number" ? p.step : 0, typeof p.tab === "number" ? p.tab : undefined));
             case "browser.dialog": {
@@ -5493,7 +5566,7 @@ export class Engine {
                 return null;
             case "sessions.search":
                 // Awaited: it can reject before its first await (see providers.setKey below).
-                return await this.searchSessions(client, str(p.query, "query"), num(p.limit, 50), typeof p.archived === "boolean" ? p.archived : undefined, p.rest === true, typeof p.others === "string" && p.others ? p.others.slice(0, 100) : undefined);
+                return await this.searchSessions(client, str(p.query, "query"), num(p.limit, 50), typeof p.archived === "boolean" ? p.archived : undefined, p.rest === true, typeof p.others === "string" && p.others ? p.others.slice(0, 100) : undefined, p.alone === true);
             case "session.create": {
                 const opts = { model: optStr(p.model), mode: p.mode };
                 if (p.worktree !== undefined && (!p.worktree || typeof p.worktree !== "object")) throw new RpcError("worktree must be an object", "invalid");
@@ -5679,7 +5752,7 @@ export class Engine {
                 return null;
             case "session.respond":
                 if (this.implementing.has(p.id)) throw new RpcError("This plan is being taken to a worktree. Wait for that to finish before answering it.", "busy");
-                this.runtime(p.id).respond(str(p.interactionId, "interactionId"), p.response);
+                this.runtime(p.id).respond(str(p.interactionId, "interactionId"), p.response, Boolean(client.far));
                 if (this.runtime(p.id).guestOf !== undefined) this.guestAnswered(this.runtime(p.id).guestOf!);
                 return null;
             case "session.setModel": {
@@ -6016,7 +6089,7 @@ export class Engine {
                 if (!findRecipe(str(p.target, "target"), signInRecipes(this.runtime(p.id).settings().signIns))) throw new RpcError("Cavvy has no sign-in for that.", "invalid");
                 return await this.runtime(p.id).askSignIn({ targets: [{ target: p.target }] });
             case "session.signIn":
-                this.runtime(p.id).reopenSignIn(str(p.watchId, "watchId"));
+                this.runtime(p.id).reopenSignIn(str(p.watchId, "watchId"), Boolean(client.far));
                 return null;
             case "session.stopWatch":
                 this.runtime(p.id).stopWatch(str(p.watchId, "watchId"));
@@ -6337,6 +6410,42 @@ export class Engine {
                 call.done({ content: typeof p.text === "string" ? p.text : "", ...(p.isError === true ? { isError: true } : {}), ...(images.length ? { images } : {}) });
                 return null;
             }
+            case "phones.state":
+                return this.phones?.state() ?? { phones: [] };
+            case "phones.showCode":
+                // Off with the window that shows it.
+                this.codeShownBy = client;
+                try {
+                    await this.phoneLink().showCode();
+                    // Gone while it was made.
+                    if (this.codeShownBy === client && !this.clients.has(client)) this.phones?.hideCode();
+                } catch (e) {
+                    throw e instanceof RpcError ? e : new RpcError((e as Error).message, "failed");
+                }
+                return this.phoneLink().state();
+            case "phones.hideCode":
+                // Another window's stays on its screen.
+                if (this.codeShownBy && this.codeShownBy !== client && this.clients.has(this.codeShownBy)) return null;
+                this.phones?.hideCode();
+                return null;
+            case "phones.remove": {
+                try {
+                    await this.removePhone(str(p.id, "id"));
+                } catch (e) {
+                    throw e instanceof RpcError ? e : new RpcError((e as Error).message, "failed");
+                }
+                return null;
+            }
+            case "phones.allow":
+                try {
+                    const by = client.signedInAs ? { machine: client.signedInAs, pairedAt: Number(p.pairedAt) || 0 } : undefined;
+                    return await this.phoneLink().allow({ id: str(p.id, "id"), name: str(p.name, "name") }, by);
+                } catch (e) {
+                    throw e instanceof RpcError ? e : new RpcError((e as Error).message, (e as { code?: string }).code === "removed" ? "removed" : "failed");
+                }
+            case "phones.leave":
+                if (client.signedInAs) this.phones?.machineGone(client.signedInAs);
+                return null;
             case "servers.list":
                 return { servers: (await this.servers(client)).list() };
             case "servers.relay": {
@@ -6363,7 +6472,7 @@ export class Engine {
                 const name = str(p.name, "name");
                 const draft = { name, destination: str(p.destination, "destination"), ...(typeof p.port === "number" ? { port: p.port } : {}), ...(typeof p.identityFile === "string" && p.identityFile ? { identityFile: p.identityFile } : {}), ...(typeof p.sync === "boolean" ? { sync: p.sync } : {}) };
                 const trust = fingerprints(p.trust);
-                return await servers.add(draft, trust ? servers.trust(name, trust) : undefined);
+                return await servers.add(draft, trust ? servers.trust(name, trust) : undefined).finally(() => void this.serversChanged(true));
             }
             case "servers.copy":
                 return await (await this.servers(client, str(p.name, "name"))).copy(str(p.name, "name"));
@@ -6400,12 +6509,15 @@ export class Engine {
                 return null;
             case "servers.remove": {
                 const name = str(p.name, "name");
-                const out = await (await this.servers(client)).remove(name);
+                const links = await this.servers(client);
+                const out = await links.remove(name);
                 this.dropGuests(name);
+                void this.serversChanged(true);
                 return out;
             }
             case "servers.restore":
                 (await this.servers(client)).restore(str(p.name, "name"));
+                void this.serversChanged(true);
                 return null;
             case "mcp.callback": {
                 // Whole or not at all: a cut one would be another answer.
@@ -6788,9 +6900,10 @@ export class Engine {
                         return own;
                     });
                 // The user's own computer adds its servers' (a subscription is used on all of them); a server answers with its own.
+                // `alone`: a phone asks each machine itself.
                 // No servers reached from here yet (none, or no window has asked about them): this computer's alone.
                 const links = this.serverLinks;
-                if (this.o.away || !links) return readOwn();
+                if (this.o.away || !links || p.alone === true) return readOwn();
                 const names = links.list().map((s) => s.name);
                 if (!names.length) return readOwn();
                 const connected = links.connectedServers();
@@ -6928,6 +7041,9 @@ async function launchEditor(argv: string[]): Promise<void> {
 }
 
 /** The fingerprints a window sends back as the user's yes to an unknown host's key. */
+/** Which server a phone's removal is for: its name can be another's later. (A destination has no space, and can end like a port.) */
+const whereIs = (s: { destination: string; port?: number }) => (s.port ? `${s.destination} ${s.port}` : s.destination);
+
 function fingerprints(v: unknown): string[] | undefined {
     return Array.isArray(v) && v.length > 0 && v.length <= 8 && v.every((x) => typeof x === "string" && x.length <= 200) ? (v as string[]) : undefined;
 }
@@ -6988,7 +7104,7 @@ export function parseSimulatorInput(v: unknown): SimulatorInput | undefined {
     const fraction = (n: unknown) => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= 1;
     switch (i.kind) {
         case "touch":
-            return (i.phase === "down" || i.phase === "move" || i.phase === "up") && fraction(i.x) && fraction(i.y) ? { kind: "touch", phase: i.phase, x: i.x as number, y: i.y as number } : undefined;
+            return (i.phase === "down" || i.phase === "move" || i.phase === "up" || i.phase === "tap") && fraction(i.x) && fraction(i.y) ? { kind: "touch", phase: i.phase, x: i.x as number, y: i.y as number } : undefined;
         case "key":
             return typeof i.code === "string" && i.code.length <= 32 && typeof i.down === "boolean" ? { kind: "key", code: i.code, down: i.down } : undefined;
         case "button":

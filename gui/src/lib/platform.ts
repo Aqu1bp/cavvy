@@ -29,7 +29,7 @@ export interface ElectronBridge {
      * (lib/page-focus.ts): `focused` when a tab's page holds the window's keyboard after something the agent did to
      * it, `person` when the person presses (`press`), types or scrolls in one. Returns how to stop.
      */
-    onBrowser(fn: (e: { type: "create"; key: string; partition: string } | { type: "ready"; key: string; targetId: string } | { type: "destroy"; key: string } | { type: "sleep"; key: string; asleep: boolean } | { type: "canvas"; key: string; color: string } | { type: "focused"; key: string } | { type: "person"; key: string; press: boolean; seq?: number } | { type: "framed"; key: string; framed: boolean } | { type: "left"; key: string } | { type: "refocus"; key: string } | { type: "find"; key: string } | { type: "reload"; key: string }) => void): () => void;
+    onBrowser(fn: (e: { type: "create"; key: string; partition: string } | { type: "ready"; key: string; targetId: string } | { type: "destroy"; key: string } | { type: "sleep"; key: string; asleep: boolean } | { type: "canvas"; key: string; color: string } | { type: "size"; key: string; size?: { width: number; height: number } } | { type: "focused"; key: string } | { type: "person"; key: string; press: boolean; seq?: number } | { type: "framed"; key: string; framed: boolean } | { type: "left"; key: string } | { type: "refocus"; key: string } | { type: "find"; key: string } | { type: "reload"; key: string }) => void): () => void;
     /** Opens a tab's page's DevTools, in a window of their own placed clear of `pane` (the Browser pane's box) where it can be. */
     browserDevTools?(key: string, pane?: { x: number; y: number; width: number; height: number }): void;
     /** The person is back in the window (a press or focus of theirs there): no page is theirs any more. */
@@ -58,6 +58,8 @@ export interface ElectronBridge {
 
 export const electron: ElectronBridge | undefined = typeof window !== "undefined" ? (window as unknown as { cavvyDesktop?: ElectronBridge }).cavvyDesktop : undefined;
 export const isElectron = electron !== undefined;
+/** The phone's app (mobile/), whose sessions are all another machine's. A constant: the window's build leaves out what's only for it. */
+export const isPhone = false;
 
 export const MACHINE_KEY = "cavvy.machine";
 /**
@@ -241,8 +243,9 @@ let notifyAllowed: boolean | undefined;
  * A desktop notification. `tag` names what it's about: a browser replaces an earlier one with the same tag
  * rather than adding another. The desktop app passes it on as the notification's id and thread, which only
  * Linux uses (tauri-plugin-notification 2.7 ignores both on macOS and Windows): callers gather bursts instead.
+ * `id`: the session it is about, for the phone, whose notifications outlive the app.
  */
-export async function notify(title: string, body: string, onClick?: () => void, opts: { tag?: string } = {}) {
+export async function notify(title: string, body: string, onClick?: () => void, opts: { tag?: string; id?: string } = {}) {
     if (isTauri) {
         try {
             const n = await import("@tauri-apps/plugin-notification");

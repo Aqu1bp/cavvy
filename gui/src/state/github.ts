@@ -3,14 +3,14 @@
 // is put right by what GitHub says next.
 import { batch, createMemo, createRoot, createSignal, untrack } from "solid-js";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
-import type { GhAction, GhActed, GhChoices, GhFile, GhFiles, GhGuide, GhIssue, GhIssueRow, GhList, GhPull, GhPullRow, GhView } from "@shared/protocol";
+import type { DiffLine, FileDiff, GhAction, GhActed, GhChoices, GhFile, GhFiles, GhGuide, GhIssue, GhIssueRow, GhLabel, GhList, GhPull, GhPullRow, GhView } from "@shared/protocol";
 import { RpcError } from "../lib/rpc";
-import { app, createSession, homeAt, homeOn, homeProjects, linkedMachine, machineProjectsAgain, refreshProjects, requestTrust, rpc, rpcFor, setApp, toast, type HomeAt } from "./app";
+import { app, createSession, dismissToast, homeAt, homeOn, homeProjects, linkedMachine, machineProjectsAgain, refreshProjects, requestTrust, rpc, rpcFor, setApp, toast, toasts, type HomeAt } from "./app";
 import { chooseProject } from "./actions";
 import { github, gitModule, openGithub, requestComposerFocus, setSettingsTab } from "./ui";
 import { basename, plural } from "../lib/format";
-import { issuePrompt, jobPrompt, OPEN, type Job } from "../lib/github";
-import type { ReviewComment } from "../lib/review-comments";
+import { draftOf, issuePrompt, jobPrompt, landed, OPEN, reviewParts, type Job } from "../lib/github";
+import { buildComment, type ReviewComment } from "../lib/review-comments";
 
 // ---- Whose repository ----
 
@@ -25,7 +25,7 @@ export const placeOf = (cwd: string, at: HomeAt): Place => ({ key: `${at.there?.
 const linkOf = (p: Place) => p.at.there?.link ?? rpc;
 
 /** The project in view: the session's (not the worktree it works in), else Home's. */
-function inView(sessionId = app.activeId): Place | undefined {
+export function inView(sessionId = app.activeId): Place | undefined {
     const s = sessionId ? [...app.sessions, ...app.archived].find((x) => x.id === sessionId) : undefined;
     const cwd = s ? (s.run?.cwd ?? s.from ?? s.cwd) : app.homeCwd;
     if (!cwd) return undefined;
@@ -76,8 +76,8 @@ export interface Entry<T> {
     at: number;
     /** Read again; one already being read is waited on, unless something was changed since it was asked for. */
     load(): Promise<void>;
-    /** A change shown before GitHub says it: what's being read meanwhile is out of date. */
-    set(change: (data: T) => void): void;
+    /** A change shown before GitHub says it: what's being read meanwhile is out of date, and so is all that's read for `hold` ms. */
+    set(change: (data: T) => void, hold?: number): void;
     /** Put in whole (the next page of a list). */
     put(data: T): void;
 }
@@ -100,6 +100,7 @@ function entry<T extends object>(key: string, id: string | undefined, read: () =
     const [s, set] = createStore<{ data?: T; error?: Failure; loading: boolean; at: number }>({ loading: false, at: 0 });
     let running: Promise<void> | undefined;
     let version = 0;
+    let held = 0;
     const load = async (): Promise<void> => {
         if (running) return running;
         // It only fills a gap: GitHub's answer, or a failure to get one, is said over it.
@@ -107,6 +108,7 @@ function entry<T extends object>(key: string, id: string | undefined, read: () =
         running = (async () => {
             set("loading", true);
             for (;;) {
+                for (let left; (left = held - Date.now()) > 0; ) await new Promise((r) => setTimeout(r, left));
                 const asked = version;
                 try {
                     const data = await read();
@@ -132,8 +134,9 @@ function entry<T extends object>(key: string, id: string | undefined, read: () =
         get loading() { return s.loading; },
         get at() { return s.at; },
         load,
-        set(change) {
+        set(change, hold = 0) {
             version++;
+            if (hold) held = Math.max(held, Date.now() + hold);
             if (s.data) set("data", produce(change as (d: any) => void) as any);
         },
         put(data) {
@@ -149,7 +152,27 @@ function entry<T extends object>(key: string, id: string | undefined, read: () =
 }
 
 const at = (p: Place, what: string) => `${p.key}\n${what}`;
-export const listEntry = (p: Place, kind: "pr" | "issue", query: string) => entry<GhList>(at(p, `list:${kind}:${query}`), "number", () => linkOf(p).call("github.list", { cwd: p.cwd, kind, query }), query.trim() === OPEN ? () => linkOf(p).call("github.kept", { cwd: p.cwd, kind }).then((r) => r.list) : undefined);
+/** `pages`: how many of the server's are joined in it, when more than one. */
+type Paged = GhList & { pages?: number };
+/** A page's rows after the ones there are. */
+function withNext(d: Paged, next: GhList): Paged {
+    const join = <R extends { number: number }>(a: readonly R[] | undefined, b: readonly R[] | undefined) => a && [...a, ...(b ?? []).filter((r) => !a.some((x) => x.number === r.number))];
+    return { ...d, pulls: join(d.pulls, next.pulls), issues: join(d.issues, next.issues), next: next.next, pages: (d.pages ?? 1) + 1 } as Paged;
+}
+/** Read again, a list keeps the pages shown so far: the one just looked at can be on the second. */
+async function readList(p: Place, kind: "pr" | "issue", query: string): Promise<Paged> {
+    const pages = (entries.get(at(p, `list:${kind}:${query}`))?.data as Paged | undefined)?.pages ?? 1;
+    const page = (after?: string): Promise<Paged> => linkOf(p).call("github.list", { cwd: p.cwd, kind, query, ...(after ? { after } : {}) });
+    let d = await page();
+    for (let i = 1; i < pages && d.next; i++) {
+        const next = await page(d.next);
+        // The folder is another repository's by now: that one's, from its start.
+        if (next.repo !== d.repo) return page();
+        d = withNext(d, next);
+    }
+    return d;
+}
+export const listEntry = (p: Place, kind: "pr" | "issue", query: string) => entry<Paged>(at(p, `list:${kind}:${query}`), "number", () => readList(p, kind, query), query.trim() === OPEN ? () => linkOf(p).call("github.kept", { cwd: p.cwd, kind }).then((r) => r.list) : undefined);
 export const pullEntry = (p: Place, number: number) => entry<GhPull>(at(p, `pull:${number}`), "id", () => linkOf(p).call("github.pull", { cwd: p.cwd, number }));
 export const issueEntry = (p: Place, number: number) => entry<GhIssue>(at(p, `issue:${number}`), "id", () => linkOf(p).call("github.issue", { cwd: p.cwd, number }));
 const readFiles = (p: Place, number: number) => linkOf(p).call("github.files", { cwd: p.cwd, number, count: (pullEntry(p, number).data ?? rowOf(p, "pr", number))?.files });
@@ -200,13 +223,12 @@ export function ahead(p: Place, kind: "pr" | "issue", number: number) {
 /** The list's next page, after the rows it has. */
 export async function moreOf(p: Place, kind: "pr" | "issue", query: string): Promise<void> {
     const e = listEntry(p, kind, query);
-    const was = e.data;
-    if (!was?.next) return;
-    const next = await linkOf(p).call("github.list", { cwd: p.cwd, kind, query, after: was.next });
-    if (e.data?.next !== was.next) return;
-    const join = <R extends { number: number }>(a: readonly R[] | undefined, b: readonly R[] | undefined) => a && [...a, ...(b ?? []).filter((r) => !a.some((x) => x.number === r.number))];
-    const now = unwrap(e.data) as GhList;
-    e.put({ ...now, pulls: join(now.pulls, next.pulls), issues: join(now.issues, next.issues), next: next.next });
+    // Its value now: the list itself changes in place.
+    const after = e.data?.next;
+    if (!after) return;
+    const next = await linkOf(p).call("github.list", { cwd: p.cwd, kind, query, after });
+    if (e.data?.next !== after) return;
+    e.put(withNext(unwrap(e.data) as Paged, next));
 }
 /** Kept, or without a name forgotten. */
 export async function saveView(p: Place, view: Partial<GhView> & { id: string }): Promise<void> {
@@ -240,18 +262,23 @@ function ended(p: Place, number: number, kind: "pr" | "issue") {
  * One thing done on GitHub. `show`: how it looks at once. Read again after it, whichever way it went; a failure is said
  * and thrown, for what asked to keep what was typed.
  */
-export async function act(p: Place, number: number, action: GhAction, o: { issue?: boolean; show?: (d: any) => void; quiet?: boolean; /** Nothing on the page depends on it but what `show` changed. */ still?: boolean; /** GitHub goes on saying the old for this long (ms) after it's done: `show` waits for a yes, and it's read again after that. */ settles?: number } = {}): Promise<GhActed> {
+export async function act(p: Place, number: number, action: GhAction, o: { issue?: boolean; show?: (d: any) => void; quiet?: boolean; /** The repository it was shown from, for what took a while to write: the folder's can be another one since. */ repo?: string; /** Nothing on the page depends on it but what `show` changed. */ still?: boolean; /** GitHub goes on saying the old for this long (ms) after it's done: `show` waits for a yes, and it's read again after that. */ settles?: number } = {}): Promise<GhActed> {
     const e: Entry<any> = o.issue ? issueEntry(p, number) : pullEntry(p, number);
     if (o.show && !o.settles) e.set(o.show);
     if (action.do === "viewed") (marks++, marking++);
+    const repo = o.repo ?? e.data?.about.repo;
     try {
-        const done = await linkOf(p).call("github.act", { cwd: p.cwd, repo: e.data?.about.repo, number, action });
+        const done = await linkOf(p).call("github.act", { cwd: p.cwd, repo, number, action });
         if (done.note) toast(done.note, "warn");
         if (done.merged || (action.do === "state" && !action.open)) ended(p, number, o.issue ? "issue" : "pr");
         if (o.still) return done;
         // Read before this landed, or while it did: GitHub's answer from after it counts.
-        e.set((o.settles && o.show) || (() => undefined));
-        if (o.settles) setTimeout(() => (e.set(() => undefined), void e.load()), o.settles);
+        e.set((d) => {
+            if (o.settles) o.show?.(d);
+            // The folder moved to another repository meanwhile: this number is another's there.
+            if (d.about.repo === repo) landed(d, action, Date.now());
+        }, o.settles);
+        if (o.settles) setTimeout(() => void e.load(), o.settles);
         else void e.load();
         return done;
     } catch (error) {
@@ -266,9 +293,47 @@ export async function act(p: Place, number: number, action: GhAction, o: { issue
 /** For a click with nothing to keep: a failure has been said already. */
 export const doing = (work: Promise<unknown>) => void work.catch(() => undefined);
 
+/** A merge, or something on the way to one: what came of it is said; `done`: when GitHub says nothing more of it. */
+export async function mergeWith(p: Place, v: GhPull, action: GhAction, done?: string): Promise<void> {
+    try {
+        const r = await act(p, v.number, action);
+        if (r.queued) toast("Added to the merge queue", "success");
+        else if (r.merged) toast(r.moved?.length ? `Merged. ${r.moved.map((n) => `#${n}`).join(", ")} moved to ${v.base}` : `Merged #${v.number}`, "success");
+        else if (done) toast(done, "success");
+    } catch {
+        // Said already.
+    }
+}
+export const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+export function askReview(p: Place, number: number, login: string, on: boolean, team?: boolean) {
+    const id = team ? `team/${login}` : login;
+    doing(act(p, number, { do: "reviewers", ...(on ? { add: [id] } : { remove: [id] }) }, { show: (d: GhPull) => {
+        const r = d.reviewers.find((x) => same(x.login, login));
+        if (on) r ? (r.asked = true) : d.reviewers.push({ login, asked: true });
+        else if (r?.state) delete r.asked;
+        else d.reviewers = d.reviewers.filter((x) => x !== r);
+    } }));
+}
+export const setLabel = (p: Place, number: number, l: GhLabel, add: boolean, issue?: boolean) => doing(act(p, number, { do: "labels", ...(add ? { add: [l.name] } : { remove: [l.name] }) }, { issue, show: (d: GhPull) => { d.labels = add ? [...d.labels, { ...l }] : d.labels.filter((x) => !same(x.name, l.name)); } }));
+export const setAssignee = (p: Place, number: number, login: string, add: boolean, issue?: boolean) => doing(act(p, number, { do: "assignees", ...(add ? { add: [login] } : { remove: [login] }) }, { issue, show: (d: GhPull) => { d.assignees = add ? [...d.assignees, { login }] : d.assignees.filter((x) => !same(x.login, login)); } }));
+export const settle = (p: Place, number: number, thread: string, resolved: boolean) => doing(act(p, number, { do: "resolve", thread, resolved }, { show: (d: GhPull) => { const x = d.threads.find((y) => y.id === thread); if (x) x.resolved = resolved; } }));
+
+/** The runs with a failed job that can go again. */
+export const failedRuns = (v: GhPull) => [...new Set(v.checkRuns.flatMap((c) => (c.status === "failed" && c.run ? [c.run] : [])))];
+/** Runs what failed again. For some seconds after, GitHub lists no checks at all (3 to 4 when measured): till then they're shown as waiting. */
+export const rerun = (p: Place, v: GhPull) => Promise.all(failedRuns(v).map((run) => act(p, v.number, { do: "rerun", run }, { settles: 6000, show: (d: GhPull) => {
+    const again = d.checkRuns.filter((c) => c.run === run && c.status === "failed");
+    for (const c of again) {
+        c.status = "pending";
+        for (const k of ["note", "startedAt", "endedAt", "job"] as const) delete c[k];
+    }
+    if (d.checks) d.checks = { ...d.checks, failed: d.checks.failed - again.length, pending: d.checks.pending + again.length };
+} })));
+
 /** A session on the pull request, in a worktree of its own, with `job` ready to send. */
-export async function workOn(p: Place, pull: GhPull, job: Job): Promise<void> {
+export async function workOn(p: Place, pull: GhPull, job: Job, busy?: (on: boolean) => void): Promise<void> {
     const go = async (): Promise<void> => {
+        busy?.(true);
         try {
             const made = await linkOf(p).call("git.prWorktree", { cwd: p.cwd, pr: pull.url });
             await (await gitModule()).openPrSession(made, p.at, jobPrompt(job, pull));
@@ -277,12 +342,15 @@ export async function workOn(p: Place, pull: GhPull, job: Job): Promise<void> {
             const f = failureOf(e);
             if (f.code === "needs_trust") return requestTrust(f.folder ?? p.cwd, () => void go(), undefined, undefined, linkOf(p), p.at.there?.on);
             toast(f.text, "error");
+        } finally {
+            busy?.(false);
         }
     };
     await go();
 }
 /** A session on an issue, in a worktree of its own where the project can have one. */
-export async function startIssue(p: Place, issue: GhIssue): Promise<void> {
+export async function startIssue(p: Place, issue: GhIssue, busy?: (on: boolean) => void): Promise<void> {
+    busy?.(true);
     try {
         const h = await createSession(p.cwd, p.at, { about: `#${issue.number} ${issue.title}` });
         setApp("activeId", h.id);
@@ -290,8 +358,10 @@ export async function startIssue(p: Place, issue: GhIssue): Promise<void> {
         requestComposerFocus();
     } catch (e) {
         const f = failureOf(e);
-        if (f.code === "needs_trust") return requestTrust(f.folder ?? p.cwd, () => void startIssue(p, issue), undefined, undefined, linkOf(p), p.at.there?.on);
+        if (f.code === "needs_trust") return requestTrust(f.folder ?? p.cwd, () => void startIssue(p, issue, busy), undefined, undefined, linkOf(p), p.at.there?.on);
         toast(f.text, "error");
+    } finally {
+        busy?.(false);
     }
 }
 export const trustPlace = (p: Place, folder: string | undefined, then: () => void) => requestTrust(folder ?? p.cwd, then, undefined, undefined, linkOf(p), p.at.there?.on);
@@ -389,6 +459,94 @@ export async function sendAlone(id: string, work: () => Promise<unknown>) {
         setGoing((s) => new Set([...s].filter((x) => x !== id)));
     }
 }
+
+// ---- Reviewing ----
+
+/** The files read are of another commit, or against another branch, than the pull request is now. */
+export const moved = (f: GhFiles, pull: GhPull) => f.headOid !== pull.headOid || f.base !== pull.base;
+/** Refused because of newer commits: they're read, to be looked at. */
+const again = (e: unknown, p: Place, number: number) => { if (failureOf(e).code === "stale") void filesEntry(p, number).load(); };
+/** What waits for the review: not one on its way by itself. */
+export const waitingFor = (p: Place, of: Of) => reviewDrafts(p, of).filter((c) => !isGoing(c.id));
+
+/** A comment on lines of `diff`, as it was at commit `head`: into the review, or (`now`) sent by itself. */
+export function comment(p: Place, pull: GhPull, diff: FileDiff, head: string, on: { lines: readonly DiffLine[]; before?: readonly DiffLine[]; after?: readonly DiffLine[]; text: string }, now?: boolean) {
+    const c = buildComment({ id: crypto.randomUUID(), path: diff.path, ...on });
+    if (!c) return;
+    setReviewDrafts(p, pull, (all) => [...all, c]);
+    const d = now ? draftOf(c, diff) : undefined;
+    if (!d) return;
+    // It waits with the review until GitHub has it: a failure leaves it there rather than lose it.
+    const of = asOf(pull);
+    void sendAlone(c.id, () => act(p, of.number, { do: "review", verdict: "comment", body: "", head, comments: [d] })).then(() => setReviewDrafts(p, of, (all) => all.filter((x) => x.id !== c.id)), (e) => again(e, p, of.number));
+}
+
+/** Marks a file as viewed or not: shown at once, and put back when it's refused (false). */
+export async function setViewed(p: Place, number: number, path: string, on: boolean): Promise<boolean> {
+    const files = filesEntry(p, number);
+    const show = (v: boolean) => files.set((d) => { const f = d.files.find((x) => x.path === path); if (f) (v ? (f.viewed = true) : delete f.viewed), delete f.changed; });
+    show(on);
+    try {
+        await act(p, number, { do: "viewed", path, viewed: on, head: files.data!.headOid }, { still: true });
+        return true;
+    } catch (e) {
+        show(!on);
+        again(e, p, number);
+        return false;
+    }
+}
+
+/** As the machine says it too (src/server/github/act.ts). */
+const MOVED = "New commits were pushed since you looked. Check them, then try again.";
+export type Verdict = "comment" | "approve" | "changes";
+/** Sends the review: its verdict, what's written for it, and the comments waiting. `seen`: the commit it was begun on. Whether it went; if not, why is said ("moved": there are new commits, and it's of those from now on). */
+export async function sendReview(p: Place, pull: GhPull, said: Verdict, seen = pull.headOid): Promise<boolean | "moved"> {
+    const files = filesEntry(p, pull.number);
+    const drafts = waitingFor(p, pull);
+    const words = reviewBody(p, pull);
+    // Which lines the comments are on is known from the files: without them they'd all go in the text. Not waited for
+    // here: what's sent is what was on screen as this was pressed.
+    if (drafts.length && !files.data) {
+        toast(files.error?.text ?? "Still reading the files", files.error ? "error" : "info");
+        void files.load();
+        return false;
+    }
+    const [of, head] = [asOf(pull), pull.headOid];
+    try {
+        // The files and the page can be of two commits (either is read by itself): one of them hasn't been looked at.
+        if (seen !== head || (files.data && files.data.headOid !== head)) {
+            void files.load();
+            void pullEntry(p, pull.number).load();
+            toast(MOVED, "error");
+            return "moved";
+        }
+        const { comments, body } = reviewParts(drafts, files.data?.files ?? [], words);
+        // Answered: no longer waited for. GitHub says they still are for up to a second.
+        const show = (d: GhPull) => {
+            // The folder moved to another repository meanwhile: this number is another's there.
+            if (d.about.repo !== of.about.repo) return;
+            const me = d.about.me;
+            const r = d.reviewers.find((x) => same(x.login, me));
+            const state = said === "approve" ? "approved" : said === "changes" ? "changes" : (r?.state ?? "commented");
+            if (r) (delete r.asked, (r.state = state));
+            else if (!d.mine) d.reviewers.push({ login: me, state });
+        };
+        await act(p, of.number, { do: "review", verdict: said, body, head, comments }, { quiet: true, show, settles: 1500 });
+        clearReview(p, of, drafts, words);
+        for (const t of toasts.filter((x) => x.message === MOVED)) dismissToast(t.id);
+        toast(said === "approve" ? "Approved" : "Review sent", "success");
+        return true;
+    } catch (e) {
+        again(e, p, of.number);
+        toast(failureOf(e).text, "error");
+        if (failureOf(e).code !== "stale") return false;
+        await pullEntry(p, of.number).load();
+        return "moved";
+    }
+}
+
+// ---- Text ----
+
 export const typed = (p: Place, where: string) => drafts.text[at(p, where)] ?? "";
 export const setTyped = (p: Place, where: string, text: string) => (setDrafts("text", at(p, where), text || undefined!), keep("text", at(p, where)));
 /** It was sent: gone from its box, unless more was typed since. */

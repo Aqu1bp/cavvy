@@ -67,14 +67,17 @@ export function liveTags(text: string, place: TagPlace): Tag[] {
 export const drawTag = (text: string, live?: boolean): JSX.Element =>
     text[1] === '"' ? <span class="hl-tag">@{live && <i>"</i>}{text.slice(2, -1)}{live && <i>"</i>}</span> : <span class="hl-tag">{text}</span>;
 
-/** A message sent or waiting, its tags drawn as such: a quoted one (nothing else is written so), and a file its turn says was attached ("Attached a.ts"). */
-export function sentText(text: string, said: readonly string[]): JSX.Element {
+/** The tags of a message sent or waiting: a quoted one (nothing else is written so), and a file its turn says was attached ("Attached a.ts"). */
+export function sentTags(text: string, said: readonly string[]): Tag[] {
     const attached = said.flatMap((s) => (s.startsWith("Attached ") ? [s.slice(9)] : [])).join(", ").replace(/“[^”]*”/g, "");
     const has = (name: string) => `, ${attached}, `.replaceAll("/, ", ", ").includes(`, ${name.replace(/^\.\//, "").replace(/\/$/, "")}, `);
+    return tagsIn(text).filter((t) => t.quoted || has(t.name));
+}
+/** Such a message, its tags drawn. */
+export function sentText(text: string, said: readonly string[]): JSX.Element {
     const out: (JSX.Element | string)[] = [];
     let from = 0;
-    for (const t of tagsIn(text)) {
-        if (!t.quoted && !has(t.name)) continue;
+    for (const t of sentTags(text, said)) {
         out.push(text.slice(from, t.start), drawTag(text.slice(t.start, t.end)));
         from = t.end;
     }

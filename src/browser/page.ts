@@ -14,6 +14,7 @@ import { ConsoleLog, NetworkLog, type ConsoleLevel } from "./logs";
 import { RefTable } from "./refs";
 import { allowedPage, checkUrl, displayUrl, hostOf, type BrowserApproval } from "./url-policy";
 import { FarStream } from "./far-stream";
+import type { Weight } from "./pace";
 import { frameSize, pictureSize } from "./frame-size";
 
 /** A failure the agent can act on: its message says what to do. */
@@ -80,6 +81,12 @@ const STREAM_QUALITY = 90;
  * a page scrolling in a 549 by 642 pane at scale 2: 25 pictures a second of 146 KB, where it had been 13 of 334 KB.
  */
 const FAR_QUALITY = 45;
+/**
+ * Lighter pictures, for a phone on a slow connection (pace.ts): the stream's quality, drawn at the page's own pixels
+ * (half the browser's each way), and the still's, as WebP. A phone's page of text, measured with Chrome 158: 122 to
+ * 275 KB as it is for a window here; 22 to 51 and 51 to 130 at the first weight, 18 to 41 and 34 to 91 at the second.
+ */
+const LIGHT = { 1: { moving: FAR_QUALITY, still: 80 }, 2: { moving: 30, still: 40 } };
 const SETTLE_MS = 200;
 /** How long after a still a frame may still be the repaint that taking it caused. */
 const STILL_ECHO_MS = 60;
@@ -953,6 +960,20 @@ export class Page {
         await this.applyViewport();
     }
 
+    /**
+     * The size it's streamed at (undefined: the agent's again). One in the desktop app takes it while its window doesn't
+     * show it; one it shows keeps the window's.
+     */
+    async streamedAt(v?: Viewport) {
+        if (!this.o.hosted) return this.setViewport(v ?? AGENT_VIEWPORT);
+        if (!v && !this.sizedAway) return;
+        this.sizedAway = v !== undefined;
+        // An app from before this keeps the size it has.
+        await this.send("Cavvy.setSize", v ? { width: v.width, height: v.height } : {}).catch(() => undefined);
+    }
+    /** In the desktop app, it was asked to take such a size. */
+    sizedAway = false;
+
     /** The page's size as Chrome lays it out: the latest one set, which another call may have set while this one waited. */
     private applyViewport() {
         const v = this.viewport;
@@ -1098,22 +1119,26 @@ export class Page {
      * Frames of the page go to the hooks, at the page's size and scale. `stillScale`: its pane is watched over a
      * network, so they're lighter while the page moves (FAR_QUALITY, and the page drawn at 1x: BrowserSession.drawn),
      * and the still when it stops is the sharp one, drawn again at the pane's scale, or the browser's if that's more
-     * (still).
+     * (still). `weight`: lighter ones still (LIGHT).
      */
-    async startScreencast(stillScale?: number) {
+    async startScreencast(stillScale?: number, weight: Weight = 0) {
+        const light = weight ? LIGHT[weight] : undefined;
+        if (light) stillScale ??= this.viewport.scale;
         const far = stillScale !== undefined;
-        const [width, height] = [this.viewport.width * this.viewport.scale, this.viewport.height * this.viewport.scale];
+        const drawn = light ? 1 : this.viewport.scale;
+        const [width, height] = [this.viewport.width * drawn, this.viewport.height * drawn];
         this.streaming = true;
         this.streamEpoch++;
         this.fullFrames = 0;
         this.far?.stop();
         this.far = far
             ? new FarStream({
+                  ...(weight === 2 ? { stoppedMs: 400 } : {}),
                   show: (frame) => this.streaming && !this.closed && this.o.hooks.frame(this, frame),
                   still: async () => {
                       if (!this.streaming || this.closed) return undefined;
                       const { width, height } = this.viewport;
-                      const data = await this.still(stillScale);
+                      const data = await this.still(stillScale!, light?.still);
                       return { frame: { data, width, height }, key: Bun.hash(data) };
                   },
               })
@@ -1123,7 +1148,7 @@ export class Page {
         await this.send("Runtime.evaluate", { expression: "new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))", awaitPromise: true }, 1000).catch(() => undefined);
         // One size and quality throughout: a stream that changed them while scrolling (restarting it each time) saved a
         // few milliseconds and cost a blur, a stall and a pop on every gesture.
-        await this.send("Page.startScreencast", { format: "jpeg", quality: far ? FAR_QUALITY : STREAM_QUALITY, maxWidth: Math.round(width), maxHeight: Math.round(height), everyNthFrame: 1 });
+        await this.send("Page.startScreencast", { format: "jpeg", quality: light?.moving ?? (far ? FAR_QUALITY : STREAM_QUALITY), maxWidth: Math.round(width), maxHeight: Math.round(height), everyNthFrame: 1 });
         // An idle page doesn't repaint for a new stream: it starts from a still unless a frame beats it.
         if (this.far) this.far.start();
         else this.settleLater();
@@ -1169,7 +1194,7 @@ export class Page {
      * still came back, the page sent none for 24 changes of 32 at scale 1 and at 1.5 (Chrome 158 on Linux); drawn at
      * the browser's scale, none of 32 was lost. The pane draws a picture at the page's size, whatever its pixels.
      */
-    private async still(scale: number): Promise<string> {
+    private async still(scale: number, webp?: number): Promise<string> {
         const at = Math.max(scale, BROWSER_SCALE);
         const { width, height, scale: drawn } = this.viewport;
         // Drawn again at another scale: a clip, which is in the page's coordinates, so where it's scrolled to.
@@ -1178,7 +1203,7 @@ export class Page {
             const { cssVisualViewport: v } = await this.send<{ cssVisualViewport: { pageX: number; pageY: number } }>("Page.getLayoutMetrics");
             clip = { x: v.pageX, y: v.pageY, width, height, scale: at / drawn };
         }
-        const { data } = await this.capture({ format: "jpeg", quality: STREAM_QUALITY, captureBeyondViewport: false, ...(clip ? { clip } : {}) });
+        const { data } = await this.capture({ format: webp ? "webp" : "jpeg", quality: webp ?? STREAM_QUALITY, captureBeyondViewport: false, ...(clip ? { clip } : {}) });
         return data;
     }
 

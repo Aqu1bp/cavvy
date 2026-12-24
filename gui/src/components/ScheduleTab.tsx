@@ -18,7 +18,7 @@ function timeText(ms: number, at: number): string {
     return d.toDateString() === new Date(at).toDateString() ? time : `${d.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
 }
 
-function nextText(s: ScheduleInfo, at: number): string {
+export function nextText(s: ScheduleInfo, at: number): string {
     if (s.paused) return "Paused";
     if (s.due) return "Runs when this turn ends";
     if (s.nextAt === undefined) return "";
@@ -29,7 +29,7 @@ function nextText(s: ScheduleInfo, at: number): string {
  * The resume after a usage limit, in a few words: when it picks up again (its prompt is for the agent, not the user).
  * Listed only where no limit card shows it (lib/notices.ts listedSchedules).
  */
-function resumeText(s: ScheduleInfo, at: number): string {
+export function resumeText(s: ScheduleInfo, at: number): string {
     if (s.due || s.nextAt === undefined) return "Continues when this turn ends";
     return `Continues after the limit resets · ${timeText(s.nextAt, at)}${s.nextAt - at >= 60_000 ? `, in ${until(s.nextAt, at)}` : ""}`;
 }

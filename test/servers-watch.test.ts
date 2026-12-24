@@ -73,6 +73,9 @@ test("a session a server describes is taken apart and put together again: its ow
     });
     // What it waits for, only when it waits, and only a kind there is.
     expect(heardSession({ id: "s1", status: "waiting", waitingKind: "plan" })!.waitingKind).toBe("plan");
+    // That its last turn didn't finish, while nothing runs: it isn't "Done".
+    expect(heardSession({ id: "s1", status: "idle", stopped: true })!.stopped).toBe(true);
+    expect(heardSession({ id: "s1", status: "running", stopped: true })!.stopped).toBeUndefined();
     expect([heardSession({ id: "s1", status: "running", waitingKind: "plan" })!.waitingKind, heardSession({ id: "s1", status: "waiting", waitingKind: "x".repeat(999) })!.waitingKind]).toEqual([undefined, undefined]);
     const odd = heardSession({ id: "s1", title: "x".repeat(5000), cwd: 7, status: "made-up", updatedAt: "now" })!;
     expect([odd.title.length, odd.cwd, odd.status, odd.updatedAt]).toEqual([200, "", "idle", 0]);
