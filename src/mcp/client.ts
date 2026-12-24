@@ -22,8 +22,8 @@ import { parseSse } from "../providers/sse";
 import { APP_NAME, APP_VERSION } from "../config/paths";
 import type { McpServerConfig } from "../config/settings";
 import { childEnv } from "../tools/bash";
-import { endOf, keepEnd } from "../util/redact";
-import { configValues, serverCwd } from "./approval";
+import { keepEnd, redactEnd } from "../util/redact";
+import { configSecrets, serverCwd } from "./approval";
 
 export const MODERN_VERSION = "2026-07-28";
 export const LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -228,6 +228,7 @@ abstract class MessageTransport implements Transport {
     protected ready: Promise<void> = Promise.resolve();
     abstract close(): Promise<void>;
 
+    /** The last lines of its stderr, with secrets and the values from its settings already hidden. */
     stderrTail(): string {
         return "";
     }
@@ -390,7 +391,7 @@ class StdioTransport extends MessageTransport {
     }
 
     override stderrTail(): string {
-        return endOf(this.stderr, STDERR_TAIL, configValues(this.cfg)).trim().split("\n").slice(-5).join("\n");
+        return redactEnd(this.stderr, STDERR_TAIL, configSecrets(this.cfg)).trim().split("\n").slice(-5).join("\n");
     }
 
     private onData(chunk: string) {

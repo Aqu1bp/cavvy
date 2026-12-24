@@ -7,7 +7,7 @@ import { basename, delimiter, isAbsolute, join } from "path";
 import { homedir } from "os";
 import type { Subprocess } from "bun";
 import { childEnv } from "../util/env";
-import { endOf, keepEnd, redact } from "../util/redact";
+import { keepEnd, redact, redactEnd } from "../util/redact";
 import { SESSION_VAR } from "../util/session-processes";
 import { ProviderError } from "../providers/types";
 import { readAgentConfig } from "../providers/registry";
@@ -261,7 +261,7 @@ export class JsonLinesProcess {
 
     /** What the CLI wrote to stderr (the end of it), redacted; its log, if it writes one there, left out. */
     stderr(): string {
-        return redact(endOf(this.err + this.errPartial, STDERR_TAIL));
+        return redactEnd(this.err + this.errPartial, STDERR_TAIL);
     }
 
     /**

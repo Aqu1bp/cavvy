@@ -5,7 +5,7 @@
 
 import { pathToFileURL } from "url";
 import { childEnv } from "../util/env";
-import { endOf, keepEnd } from "../util/redact";
+import { keepEnd, redactEnd } from "../util/redact";
 import { encodeMessage, MessageReader, type RpcMessage } from "./protocol";
 import type { LspServer } from "./config";
 
@@ -110,7 +110,7 @@ export class LspClient {
         void this.proc.exited.then((code) => {
             this.exited = true;
             this.failPending(new Error(`${server.name} exited${code === null ? "" : ` with code ${code}`}`));
-            if (!this.stopping) this.o.onExit(code, endOf(this.stderrTail, STDERR_TAIL).trim());
+            if (!this.stopping) this.o.onExit(code, redactEnd(this.stderrTail, STDERR_TAIL).trim());
         });
         const uri = fileUri(root);
         const init = await this.request(

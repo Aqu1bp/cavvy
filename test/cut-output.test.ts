@@ -4,7 +4,7 @@ import { afterAll, expect, test } from "bun:test";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const { cleanup } = isolate();
-const { endOf, keepEnd, redact, registerSecret, unregisterSecret } = await import("../src/util/redact");
+const { keepEnd, redactEnd, registerSecret, unregisterSecret } = await import("../src/util/redact");
 const { JsonLinesProcess, cliMessage } = await import("../src/backends/cli");
 
 const KEY = "cut-test-secret-ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -23,46 +23,49 @@ test("wherever the cut falls: no part of a key, and what's after it is all there
     for (const key of [KEY, FORMAT]) {
         const text = `${"-".repeat(300)} ${key} the end`;
         for (let max = 1; max <= key.length + 30; max++) {
-            const kept = endOf(text, max);
-            expect(kept.length).toBeLessThanOrEqual(max);
-            none(redact(kept), key);
-            if (max >= " the end".length) expect(kept.endsWith(" the end")).toBe(true);
+            const shown = redactEnd(text, max);
+            none(shown, key);
+            expect(shown).toEndWith(" the end".slice(-max));
+            if (max < key.length) expect(shown.length).toBeLessThanOrEqual(max);
         }
     }
 });
 
 test("nothing else is lost to the cut, a line it falls in included", () => {
-    expect(endOf("short", 10)).toBe("short");
-    expect(endOf("one\ntwo\nthree\n", 9)).toBe("wo\nthree\n".slice(-9));
-    expect(endOf(`xError: No conversation found\n${"w\n".repeat(20)}`, 40 + 29)).toStartWith("Error: No conversation found\n");
+    expect(redactEnd("short", 10)).toBe("short");
+    expect(redactEnd("one\ntwo\nthree\n", 9)).toBe("o\nthree\n".slice(-9).padStart(9, "w"));
+    expect(redactEnd(`xError: No conversation found\n${"w\n".repeat(20)}`, 40 + 29)).toStartWith("Error: No conversation found\n");
+    expect(redactEnd("x".repeat(200), 100)).toBe("x".repeat(100));
 });
 
-test("a key of several lines, one that repeats into the next piece, and one only a server's settings name", () => {
+test("a key of several lines, and one that repeats into the next piece", () => {
     const lines = "first-part\nsecond-part";
     const loop = "abcdefghabcdefgh";
     registerSecret(lines, "lines");
     registerSecret(loop, "loop");
     try {
-        expect(redact(endOf(`x${lines}${" ".repeat(100)}`, 100 + lines.length))).toBe(`[REDACTED lines]${" ".repeat(100)}`);
-        for (let max = 90; max < 130; max++) expect(redact(endOf(`x${lines}${" ".repeat(100)}`, max))).not.toMatch(/part/);
+        for (let max = 90; max < 130; max++) expect(redactEnd(`x${lines}${" ".repeat(100)}`, max)).not.toMatch(/part/);
         // In pieces: what's kept between them holds the whole of a key the cut falls in.
         let kept = "";
         for (const piece of ["abcdefgh".repeat(1601), "abcdefgh", " end"]) kept = keepEnd(kept + piece, 4000);
-        expect(redact(endOf(kept, 4000))).toBe(" end");
-        // `shared` is known everywhere, `own` only from the server's settings, and they overlap.
-        const [own, text] = ["old:private-tail", `${loop}-old:private-tail${" ".repeat(50)}`];
-        for (let max = 50; max < 85; max++) expect(redact(endOf(text, max, [own]).replaceAll(own, "*"))).not.toMatch(/private|tail/);
+        expect(redactEnd(kept, 4000)).toBe(" end");
     } finally {
         unregisterSecret(lines);
         unregisterSecret(loop);
     }
 });
 
+test("values only a server's settings name, short ones and ones that overlap a known key too", () => {
+    const text = `${KEY}-old:private-tail 11 end${" ".repeat(50)}`;
+    for (let max = 50; max < text.length; max++) expect(redactEnd(text, max, [["-old:private-tail", "env A"], ["11", "env PIN"]])).not.toMatch(/priv|tail|11/);
+    expect(redactEnd("PIN 11", 100, [["11", "env PIN"]])).toBe("PIN [REDACTED env PIN]");
+});
+
 test("what's kept as output comes is bounded", () => {
     let kept = "";
     for (let i = 0; i < 100; i++) kept = keepEnd(`${kept}${"x".repeat(999)}\n`, 4000);
     expect(kept.length).toBeLessThanOrEqual(4000 + 8192);
-    expect(endOf(kept, 4000)).toHaveLength(4000);
+    expect(redactEnd(kept, 4000)).toHaveLength(4000);
 });
 
 test("a CLI's stderr, in lines, in one long line and in pieces", async () => {
@@ -105,4 +108,12 @@ test("an MCP server that stops: its error never shows part of a value from its s
         expect(e).toContain("Error: it broke");
         none(e, TOKEN);
     }
+    // Only its last lines are quoted: a value of two lines isn't cut between them.
+    const two = "cut-first-line\ncut-second-line";
+    const m = new McpManager(tempDir(), () => ({ mcpServers: { broken: { command: process.execPath, args: ["-e", `process.stderr.write(process.env.TOKEN + "\\n2\\n3\\n4\\n5", () => process.exit(1))`], env: { TOKEN: two } } } }), true);
+    await m.load();
+    await m.startAll();
+    const error = String(m.servers.get("broken")!.error);
+    await m.closeAll();
+    expect(error).toEndWith("[REDACTED env TOKEN]\n2\n3\n4\n5");
 });
