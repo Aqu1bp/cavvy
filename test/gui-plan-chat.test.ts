@@ -9,11 +9,19 @@ import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
 
+const { cardOf } = await import("../gui/src/lib/cards");
 const lib = await import("../gui/src/lib/plan-chat");
 const { linkOwner, planBody, planCalls, planState, planTitle, stepsKey, stepsLine, stepsStale } = lib;
 
 type Status = "pending" | "in_progress" | "completed";
 const todo = (content: string, status: Status, activeForm?: string) => ({ content, status, activeForm });
+
+test("a plan that was stopped before it was written makes no card", () => {
+    const call = (status: string, plan?: string) => cardOf({ t: "tool", id: "p", name: "ExitPlanMode", title: "ExitPlanMode", category: "agent", status, ...(plan ? { input: { plan } } : {}) } as never);
+    expect(call("streaming")).toBe("plan");
+    expect(call("error")).toBeUndefined();
+    expect(call("error", "# Add a greeting")).toBe("plan");
+});
 
 describe("the Steps line", () => {
     test("counts what's done and names the step under way, in its -ing form", () => {

@@ -512,8 +512,9 @@ interface PendingNote {
     from?: string;
 }
 
-const PLAN_NOTE =
-    "Plan mode is now active. The user wants you to research and plan before changing anything. Do not edit files, run commands that change state, or commit; those tools will be refused. Explore with read-only tools, then present your plan with the ExitPlanMode tool. If the user only asked a question, just answer it.";
+/** `own`: an agent CLI's model, whose CLI has its own way to present a plan and tells it. */
+const planNote = (own: boolean) =>
+    `Plan mode is now active. The user wants you to research and plan before changing anything. Do not edit files, run commands that change state, or commit; those tools will be refused. Explore with read-only tools, then present your plan${own ? "" : " with the ExitPlanMode tool"}. If the user only asked a question, just answer it.`;
 
 /**
  * What a mode means, for a model whose tools Cavvy checks. An agent CLI runs in its own counterpart of the mode
@@ -525,7 +526,7 @@ function modeMeaning(to: PermissionMode, own: boolean): string {
 
 /** What the model hears when the mode went from `from` (as it last heard) to `to`. */
 function modeNote(from: string, to: PermissionMode, own = false): string {
-    if (to === "plan") return PLAN_NOTE;
+    if (to === "plan") return planNote(own);
     if (from === "plan") return `Plan mode has ended. The permission mode is now "${MODE_INFO[to].label}"; you can make changes again.`;
     return `The user switched the permission mode to "${MODE_INFO[to].label}"${modeMeaning(to, own)}`;
 }
@@ -707,7 +708,7 @@ export class Agent {
     noteModeNow() {
         const mode = this.o.mode.get();
         this.pendingReminders = this.pendingReminders.filter((r) => r.kind !== "mode");
-        this.pendingReminders.push({ kind: "mode", from: "", text: mode === "plan" ? modeNote("", "plan") : `The permission mode is "${MODE_INFO[mode].label}"${modeMeaning(mode, isAgentBackend(this.client))}` });
+        this.pendingReminders.push({ kind: "mode", from: "", text: mode === "plan" ? modeNote("", "plan", isAgentBackend(this.client)) : `The permission mode is "${MODE_INFO[mode].label}"${modeMeaning(mode, isAgentBackend(this.client))}` });
     }
 
     /**
@@ -2564,6 +2565,8 @@ export class Agent {
             },
             setMode: (m) => {
                 if (this.o.mode.get() !== m) this.o.mode.set(m);
+                // The CLI's own change: its model knows, and a note of an earlier one not sent yet would say otherwise.
+                this.dropStateNote("mode");
             },
             usage: (u, o) => this.recordBackendUsage(u, o),
             context: (tokens, window) => this.recordBackendContext(tokens, window),
