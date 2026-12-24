@@ -4,6 +4,10 @@ Cavvy can run other coding agents you have installed, over the [Agent Client Pro
 
 Supported: OpenCode and Grok Build, described here, and Antigravity, which has [its own page](antigravity.md).
 
+If a CLI is busy, signed out or stops answering during startup, Cavvy keeps the native conversation for the next attempt. A new conversation with the saved history starts only when the CLI reports the old one is gone, can't resume it in this folder or doesn't support resuming.
+
+When a CLI offers `session/fork` and the fork point matches its saved conversation, Cavvy asks it to make a separate copy for each side before sending any more messages. Otherwise the original keeps its native conversation and the fork starts with the selected history. If the CLI fails to make a distinct copy, Cavvy stops before sending the prompt.
+
 ## OpenCode
 
 ### Setup
@@ -37,7 +41,7 @@ Cavvy never reads, copies or stores OpenCode's sign-in. It starts your installed
 
 - Several accounts, or plan limits: OpenCode runs with its own default sign-in.
 - Cavvy's hooks on the agent's own tool calls (they run on calls of Cavvy's tools).
-- `/compact` (OpenCode keeps its own context, and Cavvy doesn't auto-compact it), forking its session (a fork starts its own with the conversation), importing OpenCode's sessions, and its usage logs.
+- `/compact` (OpenCode keeps its own context, and Cavvy doesn't auto-compact it), importing OpenCode's sessions, and its usage logs.
 - OpenCode's own slash commands, an ACP agent registry, and running another ACP command of your choice.
 - One-off requests (titles, goal checks, summaries): set `smallModel` to another provider's model.
 
@@ -77,7 +81,7 @@ Cavvy never reads, copies or stores OpenCode's sign-in. It starts your installed
 ### Other details
 
 - `esc` stops the turn (`session/cancel`). The process stays for the next one.
-- **Steer** (a message you send while the turn runs) goes to Grok at once, as an interjection (`_x.ai/interject`). It leaves Cavvy's queue then, and shows in the transcript where it joined the turn. Grok adds it at its next step, after the tool running now, or with one more model call after the answer it's writing. The turn ends once, and its tokens cover it. If it reaches Grok just as the turn ends, Grok runs it as a prompt of its own: Cavvy keeps the turn open until that's done, and counts its tokens too. Text only (text files go as text): a message with an image waits for its own turn. `esc` stops the turn, and Grok drops an interjection it hadn't taken yet. Cavvy hands those back for the next turn. It knows which they are from Grok's own record of the session (`updates.jsonl` under `GROK_HOME`, `~/.grok` by default), so `esc` can take up to a second longer while Grok finishes writing it. If the record can't be read, Cavvy guesses from what Grok did after the message went. If the turn has to be ended before Grok answers the stop, Cavvy reads what the record says so far, and a message Grok records later may be sent twice.
+- **Steer** (a message you send while the turn runs) goes to Grok at once, as an interjection (`_x.ai/interject`). It leaves Cavvy's queue then, and shows in the transcript where it joined the turn. Grok adds it at its next step, after the tool running now, or with one more model call after the answer it's writing. The turn ends once, and its tokens cover it. If it reaches Grok just as the turn ends, Grok runs it as a prompt of its own: Cavvy keeps the turn open until that's done, and counts its tokens too. Text only (text files go as text): a message with an image waits for its own turn. `esc` stops the turn, and Grok drops an interjection it hadn't taken yet. Cavvy hands those back for the next turn. It knows which they are from Grok's own record of the session (`updates.jsonl` under `GROK_HOME`, `~/.grok` by default), so `esc` can take up to a second longer while Grok finishes writing it. Even if the record ends early or has a damaged line, Cavvy keeps the evidence for messages Grok took. For other messages it uses what Grok did after they went. If Grok didn't confirm a message and the record is incomplete, Cavvy warns you and doesn't send a second copy. If the turn has to be ended before Grok answers the stop, Cavvy reads what the record says so far, and a message Grok records later may be sent twice.
 - Usage is recorded in tokens only. Grok reports a cost in a unit it doesn't document, so no dollar cost is recorded.
 - An image too small for Grok (under 512 pixels in all) is dropped, and the transcript says so.
 

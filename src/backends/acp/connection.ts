@@ -35,15 +35,20 @@ import type { JsonLinesProcess } from "../cli";
 import { servedToolArgs, servedToolName } from "../served-tools";
 import type { AgentCliDef, CliCapabilities } from "../defs";
 import { liveDebug } from "../live/debug";
-import { PromptRefused } from "../live/session";
+import { PromptRefused, SessionUnavailable } from "../live/session";
+import { ControlStopped, ControlTimeout, requestTiming } from "../live/requests";
 import type { CliConnection, CliEventSink, LiveSettings, TurnInput } from "../live/types";
 import type { BackendPermission, OrchestratorServer, PermissionAnswer, SessionHost, SteerMessage } from "../types";
 import { askForm } from "../../mcp/elicitation";
 import { gateDeadlineMs, type AcpAgent, type GateCall, type GateTool, type OwnTool } from "./agents";
-import { AcpError, AcpGone, AcpRpc, METHOD_NOT_FOUND } from "./rpc";
+import { AcpError, AcpGone, AcpNotSent, AcpRpc, METHOD_NOT_FOUND } from "./rpc";
 
-/** session/resume or session/load failed: the backend starts a new session with the conversation as context. */
-export const RESUME_FAILED = "Couldn't resume the";
+/** Antigravity and OpenCode name the missing session. Grok reports its missing session folder. */
+function missingSession(e: unknown, provider: string, id: string): boolean {
+    if (!(e instanceof AcpError)) return false;
+    if (e.code === -32603) return provider === "grok" && (e.data as any)?.code === "FS_NOT_FOUND";
+    return (e.code === -32002 || e.code === -32602) && /\bsession not found:\s*([^\s;)]+)/i.exec(errorText(e))?.[1] === id;
+}
 
 /** Tool kinds that change something: the agent must have asked about them first (the tripwire). */
 const CHANGES = new Set(["edit", "delete", "move", "execute"]);
@@ -133,15 +138,18 @@ interface Turn {
      * began with them, and `taken` once it has: guessed, where its record (Interject.record) can't say. `back`: handed
      * back (handBack).
      */
-    untaken: { text: string; pending?: boolean; after?: boolean; taken?: boolean; back?: boolean; message?: SteerMessage }[];
+    untaken: { text: string; pending?: boolean; unconfirmed?: boolean; after?: boolean; taken?: boolean; back?: boolean; message?: SteerMessage }[];
     /** Where its record ended as the turn began, and its prompt's id (its answer's): what it took is read from there. */
     since?: number;
     promptId?: string;
-    /** Stopped, what its record says it took (null: unread, guessed), and while it's read: the turn ends after. */
-    decided?: string[] | null;
+    /** Positive evidence still counts if the record ends early. Null means the record couldn't be read. */
+    decided?: { texts: string[]; ended: boolean } | null;
     deciding?: boolean;
     /** Those requests not answered yet: the turn doesn't end before they are. */
     acking: number;
+    /** Once cancellation is confirmed, the CLI's record decides delivery instead of a missing acknowledgement. */
+    interjectionWait?: AbortController;
+    warnedUnconfirmed?: boolean;
     /** What the user said with a no, on its way to the agent as a message (ownAsk): the turn doesn't end before it's sent. */
     replies: number;
     /** Its session/prompt calls sent so far: the last is its own, where a new one ends the one running (AcpAgent.steerReplaces). */
@@ -272,31 +280,58 @@ export class AcpConnection implements CliConnection {
         if (r?.protocolVersion !== 1) throw new Error(`${this.def.name} speaks ACP version ${String(r?.protocolVersion)}, not 1`);
         this.init = r;
         this.caps.images = Boolean(r.agentCapabilities?.promptCapabilities?.image);
+        this.caps.fork = Boolean(r.agentCapabilities?.sessionCapabilities?.fork);
         return r;
     }
 
     async open(o: { resumeId?: string; fork?: boolean; settings: LiveSettings }): Promise<{ sessionId: string }> {
-        if (o.fork) throw new Error(`${this.def.name} sessions can't be forked here`);
         const meta = this.agent.sessionMeta?.(o.settings.mode);
         const params = { cwd: this.cwd, mcpServers: this.mcpServers(), ...(meta ? { _meta: meta } : {}) };
         this.opened = JSON.stringify(meta ?? null);
         if (o.resumeId) {
             const can = this.init.agentCapabilities ?? {};
+            const session = { ...params, sessionId: o.resumeId };
+            const why = `Couldn't ${o.fork ? "fork" : "resume"} the ${this.def.name} session`;
+            if (o.fork && !this.caps.fork) throw new SessionUnavailable(`${why}: native forks aren't supported`, true);
+            if (this.agent.keepsFolder && can.sessionCapabilities?.list && !(await this.listed(o.resumeId))) {
+                throw new SessionUnavailable(`${why}: it isn't in this folder`);
+            }
             let r: any;
             try {
-                if (this.agent.keepsFolder && can.sessionCapabilities?.list && !(await this.listed(o.resumeId))) throw new Error("it was made in another folder");
-                // session/resume doesn't replay the history; session/load does, as updates before its answer.
-                if (can.sessionCapabilities?.resume) r = await this.rpc.request("session/resume", { ...params, sessionId: o.resumeId });
-                else if (can.loadSession) {
+                if (o.fork) {
                     this.replaying = true;
-                    r = await this.rpc.request("session/load", { ...params, sessionId: o.resumeId });
-                } else throw new Error(`${this.def.name} can't resume sessions`);
+                    r = await this.rpc.request("session/fork", session);
+                    if (typeof r?.sessionId !== "string" || !r.sessionId.trim() || r.sessionId.trim() === o.resumeId) throw new Error("the CLI didn't return a separate session");
+                    this.sessionId = r.sessionId;
+                } else {
+                    // Resume skips the history. Antigravity 1.5.31 explicitly asks for load when it can't read
+                    // the session, even for a missing id. Only load then tells us whether the id is gone.
+                    let load = !can.sessionCapabilities?.resume;
+                    if (!load) {
+                        try {
+                            r = await this.rpc.request("session/resume", session);
+                        } catch (e) {
+                            if (!(e instanceof AcpError && can.loadSession && (e.code === METHOD_NOT_FOUND || /load it with session\/load/i.test(e.message)))) throw e;
+                            load = true;
+                        }
+                    }
+                    if (load) {
+                        if (!can.loadSession) throw new SessionUnavailable(`${why}: this CLI can't resume sessions`);
+                        this.replaying = true;
+                        r = await this.rpc.request("session/load", session);
+                    }
+                    this.sessionId = o.resumeId;
+                }
             } catch (e) {
-                throw new Error(`${RESUME_FAILED} ${this.def.name} session: ${errorText(e)}`);
+                if (e instanceof SessionUnavailable) throw e;
+                const error = `${why}: ${errorText(e)}`;
+                if (missingSession(e, this.def.id, o.resumeId)) throw new SessionUnavailable(error);
+                if (o.fork && e instanceof AcpError && e.code === METHOD_NOT_FOUND) throw new SessionUnavailable(error, true);
+                if (e instanceof AcpError && e.code === -32000) throw new Error(this.failure(e));
+                throw new Error(error);
             } finally {
                 this.replaying = false;
             }
-            this.sessionId = o.resumeId;
             this.noteSession(r);
         } else {
             // Signed out, Grok answers -32000 Authentication required here (grok-1.0.70-signed-out.jsonl).
@@ -340,17 +375,22 @@ export class AcpConnection implements CliConnection {
         this.emit({ type: "cli_commands", provider: this.def.id, names: this.commands });
     }
 
-    /** Whether session/list has the session in this folder: yes too when it can't say (it fails, or lists too many). */
+    /** Only a complete listing establishes absence. A failed check mustn't open a session in the wrong folder. */
     private async listed(sessionId: string): Promise<boolean> {
         let cursor: string | undefined;
-        for (let page = 0; page < 20; page++) {
-            const r = await this.rpc.request("session/list", { cwd: this.cwd, ...(cursor ? { cursor } : {}) }).catch(() => undefined);
-            if (!Array.isArray(r?.sessions)) return true;
+        const seen = new Set<string>();
+        const until = Date.now() + requestTiming.controlMs;
+        while (Date.now() < until) {
+            const r = await this.rpc.request("session/list", { cwd: this.cwd, ...(cursor ? { cursor } : {}) });
+            if (!Array.isArray(r?.sessions)) break;
             if (r.sessions.some((s: any) => s?.sessionId === sessionId)) return true;
-            if (typeof r.nextCursor !== "string" || !r.nextCursor) return false;
+            if (r.sessions.some((s: any) => typeof s?.sessionId !== "string" || !s.sessionId.trim())) break;
+            if (r.nextCursor == null || r.nextCursor === "") return false;
+            if (typeof r.nextCursor !== "string" || seen.has(r.nextCursor)) break;
+            seen.add(r.nextCursor);
             cursor = r.nextCursor;
         }
-        return true;
+        throw new Error(`Couldn't check which folder the ${this.def.name} session belongs to`);
     }
 
     /** Cavvy's MCP server, to an agent that takes one over HTTP (ACP's mcpCapabilities, or AcpAgent.mcpHttp). */
@@ -442,12 +482,21 @@ export class AcpConnection implements CliConnection {
         const entry: Turn["untaken"][number] = { text: input.text, pending: true, message };
         turn.untaken.push(entry);
         try {
-            const r = await this.rpc.request(method, params);
+            const wait = (turn.interjectionWait ??= new AbortController());
+            const r = await this.rpc.request(method, params, wait.signal);
             liveDebug("acp", "interject", { ref, status: r?.status });
             // Queued: a tool that ends from now on ends before its next step, which takes it.
             entry.pending = false;
             return true;
         } catch (e) {
+            if (e instanceof ControlTimeout || e instanceof AcpGone || e instanceof ControlStopped) {
+                // A queued interjection may already be in a model call. Keep it for the stop's record check,
+                // never resend it solely because the acknowledgement went missing.
+                entry.pending = false;
+                entry.unconfirmed = true;
+                if (!entry.back && !(e instanceof ControlStopped)) this.warnUnconfirmed(turn);
+                return true;
+            }
             liveDebug("acp", "interject refused", { ref, error: errorText(e) });
             turn.interjected.splice(turn.interjected.lastIndexOf(input.text), 1);
             if (turn.untaken.includes(entry)) turn.untaken.splice(turn.untaken.indexOf(entry), 1);
@@ -459,6 +508,12 @@ export class AcpConnection implements CliConnection {
             if (turn.answered) this.watchOwn(turn);
             this.settleTurn(turn);
         }
+    }
+
+    private warnUnconfirmed(turn: Turn) {
+        if (turn.warnedUnconfirmed) return;
+        turn.warnedUnconfirmed = true;
+        this.emit({ type: "notice", level: "warn", message: `${this.def.name} didn't confirm your steering message. Resend it if it was missed.` });
     }
 
     /** Whether a message can still join the turn: it runs, isn't being stopped, and its prompt hasn't answered. */
@@ -575,20 +630,22 @@ export class AcpConnection implements CliConnection {
     private handBackNow(turn: Turn) {
         const r = this.agent.interject?.record && turn.untaken.length ? this.recorded(turn, turn.promptId) : null;
         turn.deciding = false;
-        this.handBack(turn, r ? { taken: r.texts, exact: r.ended } : undefined);
+        this.handBack(turn, r);
     }
 
     /**
      * Stopped, it drops what it hadn't taken (grok-1.0.70-steer-taken.jsonl): recorded as sent already, those it
      * didn't (Turn.untaken, answered or not) go with the next turn, once, as one taken that never went does. Those its
-     * record says it took (by text, each once) don't; the rest go when it says all it took (`exact`), else as guessed.
+     * record says it took (by text, each once) don't. The rest go when it says all it took (`ended`). With an
+     * incomplete record, only an acknowledged steer can use the agent's later steps as evidence.
      */
-    private handBack(turn: Turn, record?: { taken: string[]; exact: boolean }) {
-        const left = record?.taken.map((t) => t.trim()) ?? [];
+    private handBack(turn: Turn, record?: Turn["decided"]) {
+        const left = record?.texts.map((t) => t.trim()) ?? [];
         const back = turn.untaken.splice(0).filter((x) => {
             const i = left.indexOf(x.text.trim());
             if (i >= 0) left.splice(i, 1);
-            return i < 0 && (record?.exact || !x.taken);
+            else if (x.unconfirmed && !record?.ended) this.warnUnconfirmed(turn);
+            return i < 0 && (record?.ended || (!x.unconfirmed && !x.taken));
         });
         for (const x of back) x.back = true;
         if (back.length) this.steering()?.undelivered(back.map(({ text, message }) => message ?? { text, images: [], documents: [] }));
@@ -609,16 +666,18 @@ export class AcpConnection implements CliConnection {
     private async decide(turn: Turn) {
         turn.deciding = true;
         const until = Date.now() + RECORD_WAIT_MS;
-        let r = turn.promptId ? this.recorded(turn, turn.promptId) : null;
-        while (r && !r.ended && Date.now() < until) {
+        let r = this.recorded(turn, turn.promptId);
+        while (turn.promptId && r && !r.ended && Date.now() < until) {
             await Bun.sleep(RECORD_POLL_MS);
             // Handed back meanwhile (handBackNow): the turn was ended here, or its process went.
             if (!turn.deciding) return this.gone ? undefined : this.settleTurn(turn);
-            r = this.recorded(turn, turn.promptId);
+            const next = this.recorded(turn, turn.promptId);
+            if (!next) break;
+            r = next;
         }
         if (r && !r.ended) liveDebug("acp", "steer record: its prompt's end not there in time, what it took is guessed", { ref: turn.ref });
         if (!turn.promptId) liveDebug("acp", "steer record: no prompt id, what it took is guessed", { ref: turn.ref });
-        turn.decided = r?.ended ? r.texts : null;
+        turn.decided = r;
         turn.deciding = false;
         this.settleTurn(turn);
     }
@@ -890,7 +949,11 @@ export class AcpConnection implements CliConnection {
 
     /** The turn ends once its own prompt and every one steering it have answered, and nothing is still being sent. */
     private settleTurn(turn: Turn) {
-        if (turn.ended || this.turn !== turn || turn.open > 0 || turn.draining || turn.acking > 0 || turn.replies > 0 || turn.own.size || turn.deciding) return;
+        if (turn.ended || this.turn !== turn || turn.open > 0) return;
+        // An interjection can start another prompt after a normal answer. After a confirmed stop it
+        // can't, and waiting for its acknowledgement can run out the stop deadline before we check the record.
+        if (turn.acking && (turn.cancelling || turn.answers.some(({ r }) => r?.stopReason === "cancelled"))) turn.interjectionWait?.abort();
+        if (turn.draining || turn.acking > 0 || turn.replies > 0 || turn.own.size || turn.deciding) return;
         if (!turn.answered && turn.failed === undefined) return;
         if (!turn.cancelling && turn.watchUntil && Date.now() < turn.watchUntil) return;
         if (turn.failed !== undefined) return this.finish(turn, "error", turn.tripped ?? this.failure(turn.failed));
@@ -906,7 +969,7 @@ export class AcpConnection implements CliConnection {
         // What it took, from its own record, before anything ends.
         if (stopped && turn.decided === undefined && this.agent.interject?.record && turn.untaken.length) return void this.decide(turn);
         this.recordAnswers(turn, answers);
-        if (stopped) this.handBack(turn, turn.decided ? { taken: turn.decided, exact: true } : undefined);
+        if (stopped) this.handBack(turn, turn.decided);
         let reason: TurnEndReason = "done";
         let error: string | undefined;
         if (turn.tripped) [reason, error] = ["error", turn.tripped];
@@ -925,6 +988,8 @@ export class AcpConnection implements CliConnection {
     private answerFailed(turn: Turn, e: unknown, own: boolean) {
         // The process went: the session ends the turn with why (its exit and stderr).
         if (turn.ended || e instanceof AcpGone) return;
+        // prompt() handles a failed initial write as a refusal. It didn't try to attach a bad file.
+        if (own && turn.sent === 1 && e instanceof AcpNotSent) return;
         turn.open--;
         if (own) turn.failed = e;
         else turn.answers.push({ r: { error: e } });

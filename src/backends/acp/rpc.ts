@@ -5,6 +5,7 @@
 
 import type { JsonLinesProcess } from "../cli";
 import { EXIT_DRAIN_MS } from "../live/session";
+import { PendingRequests } from "../live/requests";
 
 /** An error answer: the agent's to a request of ours, or ours to one of its. */
 export class AcpError extends Error {
@@ -27,7 +28,7 @@ export const METHOD_NOT_FOUND = -32601;
 
 export class AcpRpc {
     private seq = 0;
-    private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+    private pending = new PendingRequests();
     private ended = false;
     /** Settles once its output has ended; requests still waiting are rejected then. */
     readonly done: Promise<void>;
@@ -42,33 +43,32 @@ export class AcpRpc {
     }
 
     /** A request: its answer, or an AcpError. `sent` settles once it's written (false: it wasn't). */
-    call(method: string, params: unknown): { sent: Promise<boolean>; result: Promise<any> } {
+    call(method: string, params: unknown, signal?: AbortSignal): { sent: Promise<boolean>; result: Promise<any> } {
         const id = ++this.seq;
-        let fail!: (e: Error) => void;
-        const result = new Promise<any>((resolve, reject) => {
-            fail = reject;
-            if (this.ended) return reject(new AcpGone(`${method}: the agent's output had ended`));
-            this.pending.set(id, { resolve, reject });
+        if (this.ended) return { sent: Promise.resolve(false), result: Promise.reject(new AcpGone(`${method}: the agent's output had ended`)) };
+        if (signal?.aborted) return { sent: Promise.resolve(false), result: Promise.reject(new AcpNotSent(`${method}: stopped before sending`)) };
+        // session/prompt's answer is the end of a full turn, including tool calls and time waiting for the user.
+        const result = this.pending.wait(id, method, method === "session/prompt" ? 0 : undefined, signal);
+        const sent = this.proc.send({ jsonrpc: "2.0", id, method, params }, { required: true }).then((ok) => {
+            if (ok) return true;
+            const pending = this.pending.take(id);
+            pending?.reject(new AcpNotSent(`${method}: the agent's input was closed`));
+            // A fast answer can arrive while a large write waits for the pipe. Its answer stands.
+            return !pending && !this.ended;
         });
-        const sent = this.ended
-            ? Promise.resolve(false)
-            : this.proc.send({ jsonrpc: "2.0", id, method, params }).then((ok) => {
-                  if (!ok && this.pending.delete(id)) fail(new AcpNotSent(`${method}: the agent's input was closed`));
-                  return ok;
-              });
         return { sent, result };
     }
 
-    request(method: string, params: unknown): Promise<any> {
-        return this.call(method, params).result;
+    request(method: string, params: unknown, signal?: AbortSignal): Promise<any> {
+        return this.call(method, params, signal).result;
     }
 
     notify(method: string, params: unknown): Promise<boolean> {
-        return this.proc.send({ jsonrpc: "2.0", method, params });
+        return this.proc.send({ jsonrpc: "2.0", method, params }, { required: true });
     }
 
     private respond(id: number | string, answer: { result: unknown } | { error: { code: number; message: string } }): Promise<boolean> {
-        return this.proc.send({ jsonrpc: "2.0", id, ...answer });
+        return this.proc.send({ jsonrpc: "2.0", id, ...answer }, { required: true });
     }
 
     private async read() {
@@ -93,16 +93,14 @@ export class AcpRpc {
                     continue;
                 }
                 if (!hasId) continue;
-                const p = this.pending.get(m.id as number);
+                const p = this.pending.take(m.id as number);
                 if (!p) continue;
-                this.pending.delete(m.id as number);
                 if (m.error) p.reject(new AcpError(String(m.error.message ?? "error"), Number(m.error.code ?? -32603), m.error.data));
                 else p.resolve(m.result);
             }
         } finally {
             this.ended = true;
-            for (const p of this.pending.values()) p.reject(new AcpGone("The agent's output ended before it answered"));
-            this.pending.clear();
+            this.pending.close(new AcpGone("The agent's output ended before it answered"));
         }
     }
 }

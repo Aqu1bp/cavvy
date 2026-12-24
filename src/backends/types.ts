@@ -219,8 +219,8 @@ export interface SessionHost {
     usage(u: Usage, opts: { contextTokens?: number; contextWindow?: number }): void;
     /** The context as the backend works (from its last request), before the turn's usage comes; nothing is counted. `window`: its size, until the usage says it. */
     context?(contextTokens: number, window?: number): void;
-    /** The backend's own session or thread id, for resuming it next turn. */
-    sessionId(id: string): void;
+    /** The backend's own session or thread id, and whether its handshake offered native forks. */
+    sessionId(id: string, canFork?: boolean): void;
     /** The plan's usage limits, as the CLI reported them (`partial`: only some windows; `full`: all of the account's, replacing what was known). */
     limits?(limits: PlanLimits, partial: boolean, full?: boolean): void;
     /** Run Cavvy's hooks for something the backend did (Codex's items). */

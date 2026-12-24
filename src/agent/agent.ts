@@ -2373,9 +2373,11 @@ export class Agent {
         }
         const { text: transcript, shortenedChars } = handoffTranscript(missed, 60_000);
         if (!transcript && !shortenedChars) return text;
-        const intro = resume
-            ? "While another model or account answered in this session, the conversation went on. Here is what happened since your last turn:"
-            : "This conversation started before you joined it (with another model, or before the history was compacted or rewound). Here it is so far:";
+        const intro = !resume
+            ? "This conversation started before you joined it (with another model, or before the history was compacted or rewound). Here it is so far:"
+            : missed.some((m) => m.role === "assistant")
+              ? "While another model or account answered in this session, the conversation went on. Here is what happened since your last turn:"
+              : "These messages went unanswered. Treat interrupted requests as context only.";
         const shortened = shortenedChars ? ` Parts of it were shortened or left out (${shortenedChars} characters); the user's messages are given whole where they fit.` : "";
         return `<conversation-so-far>\n${intro}${shortened}\n\n${transcript}\n</conversation-so-far>\n\n${text}`;
     }
@@ -2558,7 +2560,7 @@ export class Agent {
             usage: (u, o) => this.recordBackendUsage(u, o),
             context: (tokens, window) => this.recordBackendContext(tokens, window),
             // An adopted turn's move of its place carries what it wasn't sent, in the same line (adoptedUnsent).
-            sessionId: (id) => this.session.setBackendSession(provider, id, this.session.messageCount, place, this.adoptedUnsent?.provider === provider ? this.adoptedUnsent.text : undefined),
+            sessionId: (id, canFork) => this.session.setBackendSession(provider, id, this.session.messageCount, place, this.adoptedUnsent?.provider === provider ? this.adoptedUnsent.text : undefined, canFork),
             limits: (limits, partial, full) => this.emitFromBackend({ type: "limits", limits, partial, ...(full ? { full } : {}) }),
             emitSession: (e) => this.sessionEvent(e, hostAccount),
             // Not once disposed: a wake its backend reports late (its label was still being read) isn't the session's
@@ -2791,7 +2793,7 @@ export class Agent {
                         this.session.consumeBackendUnsent(provider, resume.unsent);
                     }
                 }
-                if (result.resumeFailed && !adopting) {
+                if (result.resumeFailed && !adopting && !base.signal.aborted) {
                     // Gone, or made in another folder: start a new one with this conversation as context.
                     this.session.forgetBackendSession(provider);
                     const why = redact(result.error ?? `Couldn't continue the earlier ${name} session`);
@@ -2801,7 +2803,7 @@ export class Agent {
                     const moved = this.cliFolder !== undefined && this.cliFolder !== base.cwd;
                     // An info notice shows its message, on one line (a title and folded text are a warning's).
                     if (moved) this.emit({ type: "notice", level: "info", message: `${name} continues in a new session in ${basename(base.cwd)}, with this conversation as context.`, data: { source: provider } });
-                    // A fork it can't make (OpenCode, Grok, Antigravity): a new session is the fork, so nothing went wrong.
+                    // The CLI no longer supports a native copy: the fork continues from the saved conversation.
                     else if (result.forkUnsupported) this.emit({ type: "notice", level: "info", message: `${name} continues this fork in a new session, with the conversation so far as context.`, data: { source: provider } });
                     else {
                         const title = /no conversation found/i.test(said) ? "Session not found · started a new one" : "Couldn't resume · started a new one";
@@ -2983,7 +2985,7 @@ export class Agent {
             // of this session's, so what it missed (other models' turns, Cavvy's notes) goes with its next ordinary
             // prompt, once and whole. Not into the compaction: Codex's (thread/compact/start) takes no input, and
             // Claude Code's /compact only instructions for its summary, which would keep a summary of them at best.
-            sessionId: (id) => this.session.setBackendSession(provider, id, this.session.backends.get(provider)?.synced ?? resume.synced, place),
+            sessionId: (id, canFork) => this.session.setBackendSession(provider, id, this.session.backends.get(provider)?.synced ?? resume.synced, place, undefined, canFork),
             limits: (limits, partial, full) => this.emit({ type: "limits", limits, partial, ...(full ? { full } : {}) }),
             emitSession: (e) => this.sessionEvent(e, hostAccount),
         };

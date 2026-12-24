@@ -382,8 +382,8 @@ function forkLines(original: Session, o: ForkOptions & { source?: Line[]; id?: s
         ...(model ? [{ t: "model" as const, model }] : []),
         ...(original.fastMode !== undefined ? [{ t: "fastMode" as const, enabled: original.fastMode }] : []),
         ...Object.entries(original.accounts).map(([provider, id]) => ({ t: "account" as const, provider, id })),
-        ...shared.map(([provider, b]) => ({ t: "backend" as const, provider, id: b.id, synced: b.synced, fork: true, ...(b.unsent ? { unsent: b.unsent } : {}), ...placeFields(original.backendPlace(provider)) })),
-        ...parked.map((p) => ({ t: "parked" as const, provider: p.provider, id: p.session.id, synced: p.session.synced, fork: true, ...(p.session.unsent ? { unsent: p.session.unsent } : {}), folder: p.place.folder, ...(p.place.history ? { history: p.place.history } : {}) })),
+        ...shared.map(([provider, b]) => ({ t: "backend" as const, provider, ...b, fork: true, ...placeFields(original.backendPlace(provider)) })),
+        ...parked.map((p) => ({ t: "parked" as const, provider: p.provider, ...p.session, fork: true, folder: p.place.folder, ...(p.place.history ? { history: p.place.history } : {}) })),
     ];
 
     return { file, lines };
