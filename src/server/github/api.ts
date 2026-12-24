@@ -33,7 +33,8 @@ export function ghError(r: { out: string; err: string }): RpcError {
     const all = `${r.err}\n${text}`;
     if (/rate limit|abuse detection|HTTP 429/i.test(all)) return ghFail("GitHub's request limit is reached. Try again in a few minutes.", "rate");
     if (/gh auth login|HTTP 401|bad credentials/i.test(all)) return ghFail("GitHub isn't signed in.", "sign_in");
-    if (/error connecting to|could not resolve host|no such host|dial tcp|network is unreachable|i\/o timeout/i.test(all)) return ghFail("Can't reach GitHub.", "offline");
+    // The last is gh's for any request that got no whole answer (cut off, reset, timed out).
+    if (/error connecting to|could not resolve host|no such host|dial tcp|network is unreachable|i\/o timeout|^(Get|Post|Put|Patch|Delete) "https?:\/\/[^"\s]+": /im.test(all)) return ghFail("Can't reach GitHub.", "offline");
     if (type === "NOT_FOUND" || /HTTP 404|Could not resolve to an? /i.test(all)) return ghFail("GitHub doesn't have it, or your account can't see it.", "not_found");
     if (/head (sha|branch) (was|didn't)|expected_?head_?(oid|sha)|Head branch was modified|HTTP 409/i.test(all)) return ghFail("New commits were pushed since you looked. Check them, then try again.", "stale");
     if (type === "FORBIDDEN" || /HTTP 403|must have (push|admin|write)|Resource not accessible|not have permission/i.test(all)) return ghFail(message ?? "Your GitHub account can't do that here.", "forbidden");
