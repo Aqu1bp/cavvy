@@ -5,7 +5,7 @@ import { all, component, node, renderer, text, type Node } from "../helpers/gui-
 import { AGAIN, anchoredTop, atBottom, FAR, STAGED, onBuildAgain, firstBelow, firstShown, firstWindow, keyed, lazyHeights, MORE_TURNS, placedAgain, restoredShown, positionCache, turnHeight, TURN_PAGE, type TurnKey } from "../../gui/src/lib/transcript-scroll";
 import { GLIDE_MAX, glideFrom, heldTurns, liveLine, specialActivity } from "../../gui/src/lib/live-line";
 import { finishEntrances, finishEntrancesIn } from "../../gui/src/lib/entrances";
-import { ROOM_KEPT, ROOM_WRITTEN_MS, roomFor } from "../../gui/src/lib/follow";
+import { ROOM_KEPT, ROOM_WRITTEN_MS, roomFor, roomLeft } from "../../gui/src/lib/follow";
 import { BuiltFromEnd, DrawnAgain } from "../../gui/src/lib/reveal";
 import { KeyedList } from "../../gui/src/lib/keyed-list";
 
@@ -175,7 +175,7 @@ const scope = {
     renderer: { ...solid, ...renderer, createElement: create },
     AGAIN, anchoredTop, atBottom, FAR, STAGED, onBuildAgain, firstBelow, firstWindow, lazyHeights, MORE_TURNS, restoredShown, turnHeight, window: { innerHeight: 500 }, transcriptPositions: cache, PAGE: TURN_PAGE, prefs, GLIDE_MAX, glideFrom, heldTurns, liveLine, specialActivity, revealing: () => revealingNow, wordsFlowing: flowingNow, finishEntrances, finishEntrancesIn, DrawnAgain, BuiltFromEnd, KeyedList,
     // The glide for each new line, as before (lib/follow.ts); the room it follows in is tried below, on its own.
-    FOLLOW_ROOM: false, roomFor, ROOM_KEPT, ROOM_WRITTEN_MS,
+    FOLLOW_ROOM: false, roomFor, roomLeft, ROOM_KEPT, ROOM_WRITTEN_MS,
     LiveLine: () => node("live-line"), Spinner: () => node("spinner"),
     // A running move draws what it's on shiftNow down; anything else isn't moved.
     getComputedStyle: (el?: any) => ({ transform: `matrix(1, 0, 0, 1, 0, ${glides.some((g) => g.el === el && g.anim.playState === "running") ? shiftNow : 0})`, overflowY: el?.overflowY ?? "visible" }),
@@ -1384,6 +1384,20 @@ for (const mode of ["prose", "tool"] as const) {
         words(true);
         grow(20); grow(full);
         assert.equal(roomOf(), full, "words again, room again");
+        glides.forEach((g) => g.anim.cancel());
+        scroller().props.onScroll();
+        // A long reply taken back, to be written again (its connection dropped): the conversation comes back into view,
+        // not a screen of empty room, whether words were still coming out or not.
+        for (const still of [false, true]) {
+            grow(3000);
+            words(still);
+            grow(-3000);
+            assert.equal(roomOf() <= full, true, "no more room than a reply is ever given");
+            assert.equal(top, bottom(), "the view at the end");
+            words(true);
+            grow(20); grow(full);
+            assert.equal(roomOf(), full, "written again, room again");
+        }
         glides.forEach((g) => g.anim.cancel());
         scroller().props.onScroll();
         // The reply ends: the room stays a moment, for its work to fold (which would take the room with it); what goes
