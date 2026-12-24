@@ -14,6 +14,7 @@ setDefaultTimeout(30_000);
 
 const { CdpClient, CdpError } = await import("../src/browser/cdp");
 const { chromeArgs, chromeIdentity, forgetChromeLookup, launchChrome } = await import("../src/browser/chrome");
+const { loadFailure } = await import("../src/browser/page");
 const { BrowserSession } = await import("../src/browser/session");
 const { BrowserNavigateTool, BrowserSnapshotTool, BrowserActTool, BrowserScreenshotTool, BrowserEvalTool, BrowserLogsTool } = await import("../src/tools/browser-tools");
 const { projectStateDir } = await import("../src/config/paths");
@@ -1126,5 +1127,41 @@ describe("what a page may load", () => {
         await fake.emit("Browser.downloadWillBegin", { frameId: "T1", url: "http://x.test/f.bin", suggestedFilename: "f.bin" });
         await until(() => page.console.entries.some((e) => e.level === "download"), "the note");
         expect(page.console.entries.at(-1)!.text).toContain("f.bin");
+        expect(page.download).toEqual({ id: 1, name: "f.bin" });
+    });
+
+    test("why a page didn't load, in the person's words", () => {
+        const said = (error?: string, url = "https://shop.example:8443/a?b") => loadFailure(url, error);
+        expect(said("net::ERR_CONNECTION_REFUSED")).toBe("Nothing is running at shop.example:8443");
+        expect(said("net::ERR_CONNECTION_TIMED_OUT")).toBe("shop.example:8443 didn't answer");
+        expect(said("net::ERR_CERT_AUTHORITY_INVALID")).toBe("shop.example:8443's certificate isn't trusted (ERR_CERT_AUTHORITY_INVALID)");
+        expect(said("net::ERR_BLOCKED_BY_CLIENT")).toBe("shop.example:8443 can't be opened here");
+        expect(said("net::ERR_EMPTY_RESPONSE")).toBe("shop.example:8443 didn't load (ERR_EMPTY_RESPONSE)");
+        expect(said()).toBe("shop.example:8443 didn't load");
+        expect(said("net::ERR_FILE_NOT_FOUND", "file:///p/a.html")).toBe("file:///p/a.html didn't load (ERR_FILE_NOT_FOUND)");
+    });
+
+    test("a page that didn't load is told with its own address and why, until there's a page", async () => {
+        const { session, fake, page } = await paused();
+        const tab = () => session.state().tabs[0]!;
+        const failed = (unreachableUrl: string, loaderId: string) => fake.emit("Page.frameNavigated", { frame: { id: "T1", url: "chrome-error://chromewebdata/", unreachableUrl, loaderId } }, page.sessionId);
+        // a link the person clicked: no command to say why
+        await fake.emit("Network.loadingFailed", { requestId: "L1", type: "Document", errorText: "net::ERR_CONNECTION_REFUSED" }, page.sessionId);
+        await failed("http://localhost:4997/x?a=1", "L1");
+        await until(() => tab().failed !== undefined, "the failure");
+        expect(tab()).toMatchObject({ url: "http://localhost:4997/x?a=1", failed: "Nothing is running at localhost:4997" });
+        expect(session.tabsText()).toContain("http://localhost:4997/x?a=1 (didn't load)");
+        // the page itself is still the browser's own: what was let be done at the address isn't let be done there
+        expect(page.url).toBe("chrome-error://chromewebdata/");
+        // a frame's document that failed before says nothing of this one, whose own reason comes after
+        await fake.emit("Network.loadingFailed", { requestId: "F9", type: "Document", errorText: "net::ERR_FAILED" }, page.sessionId);
+        await failed("https://gone.example/", "L2");
+        await until(() => tab().url === "https://gone.example/", "the next");
+        expect(tab().failed).toBe("gone.example didn't load");
+        await fake.emit("Network.loadingFailed", { requestId: "L2", type: "Document", errorText: "net::ERR_NAME_NOT_RESOLVED" }, page.sessionId);
+        await until(() => tab().failed === "There's no site at gone.example", "the reason");
+        await fake.emit("Page.frameNavigated", { frame: { id: "T1", url: "http://localhost:3000/", loaderId: "L3" } }, page.sessionId);
+        await until(() => tab().url === "http://localhost:3000/", "a page");
+        expect(tab().failed).toBeUndefined();
     });
 });

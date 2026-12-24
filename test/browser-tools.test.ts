@@ -389,7 +389,7 @@ describe("served to Claude Code and Codex", () => {
 
 /** The tool's own result for a screenshot, from a tab that returns one (`data`, a PNG, of a page `width` CSS pixels wide). */
 async function screenshotResult(data = PNG, width = 1280) {
-    const page = { url: "http://localhost:3000/", exclusive: <T,>(fn: () => Promise<T>) => fn(), screenshot: async () => ({ type: "image" as const, mediaType: "image/png", data, width, height: 800 }) };
+    const page = { address: "http://localhost:3000/", exclusive: <T,>(fn: () => Promise<T>) => fn(), screenshot: async () => ({ type: "image" as const, mediaType: "image/png", data, width, height: 800 }) };
     const browser = { run: <T,>(fn: () => Promise<T>) => fn(), page: async () => page, idOf: () => 2 };
     return BrowserScreenshotTool.run({}, ctx({ projectRoot: root, cwd: root, browser }));
 }

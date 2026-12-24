@@ -1079,6 +1079,8 @@ export class BrowserHost {
             if (tab.agentInputs === 0) this.tabKey(input);
         });
         wc.on("before-mouse-event", (_e, mouse) => person(mouse.type));
+        // "Leave this page?" is answered yes, as a headless browser's is (Page): unanswered, the tab silently stayed.
+        wc.on("will-prevent-unload", (e) => e.preventDefault());
         wc.on("render-process-gone", () => this.event(channel, "Inspector.targetCrashed", {}, tab.sid));
         this.toGui({ type: "ready", key, targetId: tab.targetId });
         if (!openerId) this.announce(tab);

@@ -6,13 +6,13 @@ import { batch, createEffect, createMemo, createResource, createSignal, For, on,
 import { ArrowLeft, ArrowRight, Check, Laptop, Plus, RotateCw, X } from "lucide-solid";
 import type { BrowserCommand, BrowserInput } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, awayMachine, connOn, homeOn, reportError, rpc, rpcFor } from "../state/app";
+import { app, awayMachine, connOn, homeOn, reportError, rpc, rpcFor, toast } from "../state/app";
 import { adoptBrowserState, br, browserState, loadBrowserState, setBrowserShown, type BrowserFrame } from "../state/browser";
 import { handOver } from "../state/actions";
 import { panelHold, settingsTab } from "../state/ui";
 import { electron, machine } from "../lib/platform";
 import type { Follow } from "../lib/follow-box";
-import { addressOf, currentTab, isPasteKey, isReleaseKey, keyInput, mouseInput, pagePoint, paneSize, paneStatus, placeFrame, resized, tabLabel, wheelInput, wheelPixels, type Point, type Size } from "../lib/browser";
+import { addressOf, currentTab, isPasteKey, isReleaseKey, keyInput, mouseInput, noPage, pagePoint, paneSize, paneStatus, placeFrame, resized, tabLabel, wheelInput, wheelPixels, type Point, type Size } from "../lib/browser";
 import type { BrowserImageFrame } from "@shared/browser-wire";
 import { Kbd, Spinner } from "./ui/bits";
 import { pageTarget, type PageView } from "../lib/browser-view";
@@ -120,6 +120,8 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
     const state = () => browserState(id());
     const tab = () => currentTab(state());
     const status = () => paneStatus(state());
+    /** Said where the page would be, when there's none to show. */
+    const missing = createMemo(() => noPage(tab()));
     /** The agent drove the tab last and its turn is still going: what's said beside the tabs. */
     const agentUsing = createMemo(() => status() === "agent" && app.sessions.find((s) => s.id === id())?.status === "running");
     let box: HTMLDivElement | undefined;
@@ -138,6 +140,16 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
     let frame: Size | undefined;
     let sized: Size | undefined;
     const [draft, setDraft] = createSignal<string>();
+    /** Where the tab was last sent from the address bar, until it's somewhere: a slow page isn't there yet. */
+    const [going, setGoing] = createSignal<{ tab?: number; url: string }>();
+    createEffect(on(() => tab()?.url, (url) => url && url !== "about:blank" && setGoing(undefined), { defer: true }));
+    const shownAddress = () => {
+        const to = going();
+        return to && (to.tab === undefined || to.tab === tab()?.id) ? to.url : addressOf(tab()?.url ?? "");
+    };
+    createEffect(on(() => ({ tab: tab()?.id, download: tab()?.download?.id }), (now, was) => {
+        if (was && now.tab === was.tab && now.download !== was.download && tab()?.owner === "human") toast("Downloads are blocked in this browser", "info");
+    }));
     const [movingToMac, setMovingToMac] = createSignal(false);
     const [hasPicture, setHasPicture] = createSignal(false);
     const [dialogText, setDialogText] = createSignal("");
@@ -316,9 +328,9 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
         if (!native()) return;
         let gone = false;
         void import("../lib/page-follow").then((m) => {
-            if (!gone && !disposed) follow = m.followPage(box!, () => (watching() ? tab()?.targetId : undefined), () => !!panelHold()?.slide, () => view()?.device, grow);
+            if (!gone && !disposed) follow = m.followPage(box!, () => (watching() && !missing() ? tab()?.targetId : undefined), () => !!panelHold()?.slide, () => view()?.device, grow);
         }, reportError);
-        createEffect(on([() => panelHold()?.slide, () => tab()?.targetId, watching, view, grow], () => follow?.kick()));
+        createEffect(on([() => panelHold()?.slide, () => tab()?.targetId, watching, missing, view, grow], () => follow?.kick()));
         onCleanup(() => {
             gone = true;
             follow?.stop();
@@ -478,7 +490,11 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
     // The address bar and the tabs
 
     const call = (c: BrowserCommand, extra: { url?: string; tab?: number } = {}) => stream.call("browser.command", { id: id(), command: c, ...extra }).then((s) => adoptBrowserState(id(), s), reportError);
-    const command = (c: BrowserCommand, extra: { url?: string; tab?: number } = {}) => void call(c, extra);
+    const command = (c: BrowserCommand, extra: { url?: string; tab?: number } = {}) => {
+        const to = extra.url ? { tab: extra.tab, url: extra.url.trim() } : undefined;
+        setGoing(to);
+        void call(c, extra).finally(() => to && going() === to && setGoing(undefined));
+    };
     const moveToMac = () => {
         if (movingToMac() || !br.move) return;
         setMovingToMac(true);
@@ -573,7 +589,7 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
                         autocapitalize="off"
                         aria-label="Address"
                         placeholder="Enter an address, like localhost:3000"
-                        value={draft() ?? addressOf(tab()?.url ?? "")}
+                        value={draft() ?? shownAddress()}
                         disabled={status() === "unavailable"}
                         onFocus={(e) => e.currentTarget.select()}
                         onInput={(e) => setDraft(e.currentTarget.value)}
@@ -644,7 +660,7 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
                         }}
                     />
                 </Show>
-                <Show when={!native() && tab() && (!connected() || !hasPicture())}>
+                <Show when={!native() && tab() && !missing() && (!connected() || !hasPicture())}>
                     <div class="br-status" role="status">{connected() ? "Loading page…" : "Reconnecting browser…"}</div>
                 </Show>
                 <Show when={!tab()}>
@@ -656,6 +672,12 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
                         <Show when={!state()?.onMac && (status() === "unavailable" || status() === "crashed") && state()?.error}>
                             {(error) => <p class="br-fix selectable">{error()}</p>}
                         </Show>
+                    </div>
+                </Show>
+                <Show when={missing()}>
+                    <div class="blank br-missing" role="alert">
+                        <p class="blank-title">{missing()}</p>
+                        <button class="btn btn-sm" onClick={() => command("reload", { tab: tab()?.id })}>{tab()?.crashed ? "Reload" : "Try again"}</button>
                     </div>
                 </Show>
                 {/* A dropdown's options: the list the page would open takes no click from here (src/browser/interact.ts).

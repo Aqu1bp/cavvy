@@ -206,7 +206,7 @@ action: goto (default; needs url), back, forward, reload, new_tab (url optional)
                         done = `Opened ${displayUrl(url!)}.`;
                 }
                 const note = loaded ? "" : " The page was still loading after 30 seconds; this is what it shows so far.";
-                return { content: `${done}${note}\n\n${await pageReport(b, page)}`, display: { summary: displayUrl(page.url) } };
+                return { content: `${done}${note}\n\n${await pageReport(b, page)}`, display: { summary: displayUrl(page.address) } };
             });
         }),
 };
@@ -230,9 +230,9 @@ export const BrowserSnapshotTool: Tool<{ tab?: number; screenshot?: boolean }> =
             const page = await b.page(input.tab);
             return page.exclusive(async () => {
                 const content = await pageReport(b, page);
-                if (!input.screenshot || page.crashed || page.dialog) return { content, display: { summary: displayUrl(page.url) } };
+                if (!input.screenshot || page.crashed || page.dialog) return { content, display: { summary: displayUrl(page.address) } };
                 const shot = await page.screenshot();
-                return { content, images: [{ type: "image", mediaType: shot.mediaType, data: shot.data }], display: { summary: displayUrl(page.url) } };
+                return { content, images: [{ type: "image", mediaType: shot.mediaType, data: shot.data }], display: { summary: displayUrl(page.address) } };
             });
         }),
 };
@@ -476,7 +476,7 @@ export const BrowserScreenshotTool: Tool<{ tab?: number; fullPage?: boolean; ref
                 // Taken for a session on another machine: saved there (keptHereBrowser), not on the Mac as well.
                 const file = ctx.state.forAnother ? undefined : await saveScreenshot(shot);
                 const show = file ? ` Saved as ${file}: to show it to the user, put ${imageMarkdown(file)} in your last message.${element ? "" : SMALL_IN_CHAT}` : "";
-                return { content: `Screenshot of ${what} of tab [${b.idOf(page)}] (${shot.width}×${shot.height} CSS pixels) at ${displayUrl(page.url)}.${show}`, images: [{ type: "image", mediaType: shot.mediaType, data: shot.data }], display: { summary: `${shot.width}×${shot.height}` } };
+                return { content: `Screenshot of ${what} of tab [${b.idOf(page)}] (${shot.width}×${shot.height} CSS pixels) at ${displayUrl(page.address)}.${show}`, images: [{ type: "image", mediaType: shot.mediaType, data: shot.data }], display: { summary: `${shot.width}×${shot.height}` } };
             });
         }),
 };

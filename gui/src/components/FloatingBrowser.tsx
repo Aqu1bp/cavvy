@@ -16,7 +16,7 @@ import { setShownBrowser, unshowBrowser } from "../state/browser-host";
 import { followBox } from "../lib/follow-box";
 import { frameDrag } from "../lib/drag";
 import { dockHeight, settingsTab } from "../state/ui";
-import { currentTab, tabLabel } from "../lib/browser";
+import { currentTab, noPage, tabLabel } from "../lib/browser";
 import { clampFloat, dragWidth, floatHost, floatMax, floatShown, keyWidth, FLOAT_DEFAULT, type FloatEdge, type FloatRoom } from "../lib/browser-float";
 import { electron } from "../lib/platform";
 
@@ -88,7 +88,7 @@ export function FloatingBrowser(p: { handle: SessionHandle }) {
     const elsewhere = () => browserPaneShown(id()) || Boolean(settingsTab());
     const visible = () =>
         floatShown({
-            agentTab: br.native(id()) && Boolean(tab()?.targetId) && tab()!.owner === "agent",
+            agentTab: br.native(id()) && Boolean(tab()?.targetId) && tab()!.owner === "agent" && !noPage(tab()),
             closed: dismissed(),
             elsewhere: elsewhere(),
             kept: kept().has(id()),

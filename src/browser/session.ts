@@ -13,7 +13,7 @@ import { FrameFeed } from "./feed";
 import { Pace, type Weight } from "./pace";
 import { forward, parseInput, typingIn, usesTab } from "./interact";
 import { findInPage, type FindResult } from "./find";
-import { AGENT_VIEWPORT, BrowserError, MAX_SIDE, MIN_SIDE, type Frame, type Page, type PageHooks, type Viewport } from "./page";
+import { AGENT_VIEWPORT, BrowserError, loadFailure, MAX_SIDE, MIN_SIDE, type Frame, type Page, type PageHooks, type Viewport } from "./page";
 import { acquirePool, lostBrowser, releasePool, type BrowserPool, type PoolClient, type PoolOptions } from "./pool";
 import type { BrowserProxy } from "../servers/socks";
 import { addressToUrl, checkUrl, hostOf, type BrowserApproval } from "./url-policy";
@@ -102,13 +102,15 @@ export class BrowserSession implements PoolClient {
         return [...this.tabs].map(([id, p]) => ({
             id,
             title: p.title,
-            url: p.url,
+            url: p.address,
             loading: p.loading,
             owner: p.control.owner,
             canGoBack: p.canGoBack,
             canGoForward: p.canGoForward,
             crashed: p.crashed,
             targetId: p.targetId,
+            ...(p.failed ? { failed: loadFailure(p.failed.url, p.failed.error) } : {}),
+            ...(p.download ? { download: p.download } : {}),
             ...(p.dialog ? { dialog: p.dialog } : {}),
             ...(p.choice ? { choice: p.choice } : {}),
         }));
@@ -393,7 +395,7 @@ export class BrowserSession implements PoolClient {
     /** The tabs as the agent reads them. */
     tabsText(): string {
         if (!this.tabs.size) return "No tabs are open.";
-        return `Tabs:\n${[...this.tabs].map(([id, p]) => `  [${id}] ${p.title ? `${JSON.stringify(p.title)} ` : ""}${p.url || "about:blank"}${id === this.active ? " (current)" : ""}`).join("\n")}`;
+        return `Tabs:\n${[...this.tabs].map(([id, p]) => `  [${id}] ${p.title ? `${JSON.stringify(p.title)} ` : ""}${p.address || "about:blank"}${p.failed ? " (didn't load)" : ""}${id === this.active ? " (current)" : ""}`).join("\n")}`;
     }
 
     get tabCount(): number {

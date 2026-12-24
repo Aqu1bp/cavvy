@@ -413,11 +413,29 @@ describe.skipIf(!chromePath)("the browser tools, with Chrome", () => {
         await session.command({ command: "back", tab });
         expect(session.state().tabs.find((t) => t.id === tab)!.url).toBe(`${site.url}/`);
         expect(session.state().tabs.find((t) => t.id === tab)!.canGoForward).toBe(true);
-        // Nothing there: said plainly, with no advice meant for the agent.
+        // Nothing there: the pane says so where the page would be, with the address kept, and it's no error of the command's.
         const gone = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });
         const port = gone.port;
         gone.stop(true);
-        await expect(session.command({ command: "goto", url: `http://127.0.0.1:${port}/`, tab })).rejects.toThrow(/^Nothing is running at \S+\.$/);
+        const shownTab = () => session.state().tabs.find((t) => t.id === tab)!;
+        await session.command({ command: "goto", url: `http://127.0.0.1:${port}/x`, tab });
+        expect(shownTab()).toMatchObject({ url: `http://127.0.0.1:${port}/x`, failed: `Nothing is running at 127.0.0.1:${port}` });
+        await session.command({ command: "reload", tab });
+        expect(shownTab().failed).toBe(`Nothing is running at 127.0.0.1:${port}`);
+        // Started since: Try again (a reload) gets the page.
+        const back = Bun.serve({ port, hostname: "127.0.0.1", fetch: () => new Response("<title>Up</title>up", { headers: { "content-type": "text/html" } }) });
+        try {
+            await session.command({ command: "reload", tab });
+            expect(shownTab()).toMatchObject({ url: `http://127.0.0.1:${port}/x` });
+            expect(shownTab().failed).toBeUndefined();
+        } finally {
+            back.stop(true);
+        }
+        // A download leaves the tab where it is, and is told of.
+        const before = shownTab();
+        await session.command({ command: "goto", url: `${site.url}/download`, tab });
+        await until(() => shownTab().download?.id === (before.download?.id ?? 0) + 1, "the download to be told of");
+        expect(shownTab().url).toBe(before.url);
         await nav({ action: "close_tab", tab });
         // a tab the person opens is theirs to begin with; the agent can still act in it
         await session.command({ command: "new_tab", url: `${site.url}/other` });
@@ -427,6 +445,29 @@ describe.skipIf(!chromePath)("the browser tools, with Chrome", () => {
         expect(session.state().tabs.find((t) => t.id === theirs.id)!.owner).toBe("agent");
         await session.command({ command: "close_tab", tab: theirs.id });
     });
+
+    test("a page that hangs is left all the same: by an address, and by a reload", async () => {
+        const { tab } = await openMain();
+        const page = await session.page(tab);
+        const hang = async () => {
+            await page.send("Runtime.evaluate", { expression: "setTimeout(() => { for (;;); })" });
+            await Bun.sleep(200);
+        };
+        const shown = () => session.state().tabs.find((t) => t.id === tab)!;
+        const crashes: boolean[] = [];
+        const stop = session.onChange(() => crashes.push(shown().crashed));
+        await hang();
+        await session.command({ command: "goto", url: `${site.url}/other`, tab });
+        expect(shown().url).toBe(`${site.url}/other`);
+        expect((await run(BrowserEvalTool, { expression: "1 + 1" })).content).toBe("2");
+        await hang();
+        await session.command({ command: "reload", tab });
+        expect((await run(BrowserEvalTool, { expression: "location.pathname" })).content).toBe('"/other"');
+        stop();
+        // Ended for the next page, it isn't told of as a crash.
+        expect(crashes).not.toContain(true);
+        await nav({ action: "close_tab", tab });
+    }, 20_000);
 
     test("a phone is told which keyboard what was pressed wants, and none where there's nothing to type in", async () => {
         const { tab } = await openMain();
