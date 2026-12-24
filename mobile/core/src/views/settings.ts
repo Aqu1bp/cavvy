@@ -123,13 +123,14 @@ page<{ key: string }>("defaults", ({ key }) => {
     const models = asked<ProviderModels[]>(async () => (await linkFor(key)).call("models.list", {}));
     const providers = asked(async () => (await linkFor(key)).call("providers.list", {}));
     act({ "defaults.set": (p) => {
-        if (p.value === "persistent") setPrefs("effortBefore", "new", s.get()?.effort);
+        const was = s.get()?.effort;
+        if (p.value === "persistent" && was !== "persistent") setPrefs("effortBefore", "new", was);
         return s.update({ [p.name]: p.name === "effort" && !p.value ? "" : p.value } as GuiSettings);
     } });
     return () => {
         const v = s.get();
         const all = models.get() ?? [];
-        const effort = savedEffort(all.flatMap((g) => g.models), v ?? {});
+        const effort = savedEffort(all, v ?? {});
         const api = all.filter((g) => providers.get()?.find((x) => x.id === g.provider.split("@")[0])?.kind !== "agent");
         return {
             title: "New sessions", sub: nameOn(key), loading: !v && !s.error(), error: s.error(),

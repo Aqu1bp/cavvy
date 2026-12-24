@@ -238,7 +238,8 @@ act({
     account: (p) => setAccount(p.provider, p.account, p.id),
     mode: (p) => setMode(p.mode as PermissionModeId, p.id),
     effort: (p) => {
-        if (p.effort === "persistent") setPrefs("effortBefore", p.id ?? "new", p.id ? handleFor(p.id)?.view.state.effort : homeSettings().effort);
+        const was = p.id ? handleFor(p.id)?.view.state.effort : homeSettings().effort;
+        if (p.effort === "persistent" && was !== "persistent") setPrefs("effortBefore", p.id ?? "new", was);
         return setEffort(p.effort as EffortLevel, p.id);
     },
     fast: (p) => setFastMode(p.on, p.id),

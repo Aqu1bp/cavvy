@@ -226,7 +226,7 @@ struct EffortBar: View {
         }.frame(height: 44).sensoryFeedback(.selection, trigger: at).onChange(of: was) { at = nil }
         .accessibilityElement().accessibilityLabel("Effort").accessibilityValue(on ? "Persistent" : now.map { names[$0] } ?? "Default").accessibilityAdjustableAction { pick(max(0, min(top, (now ?? 0) + ($0 == .increment ? 1 : -1)))) }
     }
-    private func pick(_ i: Int) { Task { await set(i); try? await Task.sleep(for: .seconds(0.5)); if at == i { withAnimation(.snappy(duration: 0.22)) { at = nil } } } }
+    private func pick(_ i: Int) { Task { await set(i); try? await Task.sleep(for: .seconds(0.5)); if at == i, again == nil { withAnimation(.snappy(duration: 0.22)) { at = nil } } } }
 }
 
 struct FindSheet: View {

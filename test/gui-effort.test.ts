@@ -87,7 +87,7 @@ test("persistent isn't a step, and turning it off goes back to the one before", 
 });
 
 test("Settings offers persistent, and says it's set, where the default model has it", () => {
-    const models = [{ ref: "codex:astra", effortLevels: ["low", "persistent"] }, { ref: "codex:sol", effortLevels: ["low"] }] as any;
+    const models = [{ provider: "codex", models: [{ ref: "codex:astra", effortLevels: ["low", "persistent"] }, { ref: "codex:sol", effortLevels: ["low"] }] }, { provider: "api", models: [] }] as any;
     const saved = (m: any, s: any) => { const e = savedEffort(m, s); return [e.persistent, e.value]; };
     expect(saved(models, { model: "codex:astra", effort: "persistent" })).toEqual([true, "persistent"]);
     expect(saved(models, { model: "codex:sol", effort: "persistent" })).toEqual([false, undefined]);
@@ -97,6 +97,8 @@ test("Settings offers persistent, and says it's set, where the default model has
     expect(saved(models, { model: "codex:default", autoModel: "codex:astra", effort: "persistent" })).toEqual([false, undefined]);
     // Its provider gone: the automatic one, which a new session starts on.
     expect(saved(models, { model: "gone:x", autoModel: "codex:astra", effort: "persistent" })).toEqual([true, "persistent"]);
+    // Only its models couldn't be listed: still that one's.
+    expect(saved(models, { model: "api:x", autoModel: "codex:astra", effort: "low" })).toEqual([false, "low"]);
     // Not listed yet: as it's set.
     expect(saved([], { model: "codex:sol", effort: "persistent" })).toEqual([true, "persistent"]);
 });

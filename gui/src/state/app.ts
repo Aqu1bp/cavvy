@@ -1529,6 +1529,7 @@ export function homeStartsFrom(): string | undefined {
 export async function createSession(cwd: string, at: HomeAt = homeAt(), own?: { about: string; from?: string }): Promise<SessionHandle> {
     // From Home on another machine: made there, and opened here as one of its sessions is.
     const { there, mode } = at;
+    const before = prefs.effortBefore.new;
     const snap = await (there ? there.link : rpc).call("session.create", { cwd, mode, ...(own ? { worktree: own } : {}) });
     if (there) {
         away.set(snap.state.id, there.link);
@@ -1536,7 +1537,7 @@ export async function createSession(cwd: string, at: HomeAt = homeAt(), own?: { 
         setAwayCount((n) => n + 1);
     }
     // Begun with persistent on: turned off in it, it's at the level new ones had until then.
-    if (snap.state.effort === "persistent") setPrefs("effortBefore", snap.state.id, prefs.effortBefore.new);
+    if (snap.state.effort === "persistent") setPrefs("effortBefore", snap.state.id, before);
     return adopt(snap);
 }
 

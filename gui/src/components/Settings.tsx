@@ -298,7 +298,7 @@ function General() {
         { value: "", label: s().editor ? "None" : "Choose an editor", disabled: !s().editor },
         ...editorChoices().map((e) => ({ value: e.id, label: e.name, note: !e.installed ? "(not found)" : e.lines || e.id === "finder" ? undefined : "(without line numbers)" })),
     ];
-    const effort = createMemo(() => savedEffort(app.models.flatMap((g) => g.models), s()));
+    const effort = createMemo(() => savedEffort(app.models, s()));
     const effortStops = () => [{ id: "", name: "Provider's default" }, ...EFFORTS.filter((e) => e.id !== "persistent" || effort().persistent).map((e) => ({ id: e.id as string, name: e.label }))];
     const setEffort = (v: string) => {
         if (v === "persistent") setPrefs("effortBefore", "new", effort().value);
