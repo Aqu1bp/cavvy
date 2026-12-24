@@ -17,6 +17,8 @@ const { SessionBackground } = await import("../src/agent/background");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { BUILTIN_TOOLS } = await import("../src/tools/index");
 const trust = await import("../src/config/trust");
+const { liveCodexRpcs } = await import("../src/backends/codex");
+const { stopTiming } = await import("../src/backends/cli");
 
 type Mode = import("../src/permissions/modes").PermissionMode;
 type AgentEvent = import("../src/agent/agent").AgentEvent;
@@ -106,7 +108,7 @@ async function makeAgent(start: Mode, live = true, codex?: { wakeOnBackgroundCom
     /** The rows sub-agents show under, and how each of their turns ended. */
     const rows = () => events.flatMap((e) => (e.type === "tool_end" && e.call.name === "Task" ? [e.call.input.description] : []));
     const ends = () => events.flatMap((e) => (e.type === "subagent" && e.event.type === "turn_end" ? [e.event.reason] : []));
-    return { agent, run, setMode, adopt, wakes, asked, rows, ends };
+    return { agent, run, setMode, adopt, wakes, asked, rows, ends, tasks: () => background.list() };
 }
 
 /** Its turn is the thread's now: what a mode change finds. */
@@ -201,6 +203,28 @@ test("a stricter mode just as an earlier turn's is set going, not named yet: sto
     expect(logged("helperRan").map((r) => [r.turn, r.asked])).toEqual([["turn-helper-1", false], ["turn-helper-3", true]]);
 });
 
+test("Codex doesn't stop it, and the user presses Esc: Codex is stopped all the same", async () => {
+    process.env.FAKE_HELPER = "works";
+    process.env.FAKE_IGNORE_INTERRUPT = "helper";
+    const was = stopTiming.interruptMs;
+    stopTiming.interruptMs = 500;
+    try {
+        const a = await makeAgent("bypassPermissions");
+        const stop = new AbortController();
+        const done = a.run("have a helper do it", stop.signal);
+        await working();
+        await Bun.sleep(30);
+        const rpc = [...liveCodexRpcs.values()][0]!.rpc;
+        a.setMode("default");
+        await Bun.sleep(100);
+        stop.abort();
+        await done;
+        await until(() => rpc.closed, "Codex to be stopped");
+    } finally {
+        stopTiming.interruptMs = was;
+    }
+});
+
 test("the main turn fails as it restarts for the mode: its sub-agent isn't gone on with by itself", async () => {
     process.env.FAKE_HELPER = "works";
     process.env.FAKE_FAIL_TURN_START_AT = "2";
@@ -291,6 +315,8 @@ describe("one working in the background, its turn over", () => {
         a.setMode("default");
         await until(() => a.wakes.length > 0, "a wake");
         expect(a.wakes[0]!.label).toBe("Codex goes on with its sub-agent under the new mode");
+        // Its row ends as the one it was.
+        expect(a.tasks().filter((t) => t.id === "thr-helper").map((t) => [t.label, t.status, Boolean(t.toolUseId)])).toEqual([["helper", "stopped", true]]);
         expect(await a.adopt(a.wakes.shift()!)).toBe("done");
         expect(texts("turn/start")[1]).toContain('your sub-agent "helper" was stopped');
         expect(logged("helperRan")).toEqual([{ turn: "turn-helper-2", asked: true, ran: true }]);

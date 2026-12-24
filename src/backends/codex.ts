@@ -945,7 +945,10 @@ export class CodexTurn {
         if (!waiting.length) return undefined;
         await this.reloadSubs();
         const labels = new Set(waiting.flatMap((thread) => this.subsStopped.get(thread) ?? []));
-        for (const thread of waiting) this.subsStopped.delete(thread);
+        for (const thread of waiting) {
+            this.subsStopped.delete(thread);
+            if (!this.subs.get(thread)?.turnId) this.forgetSub(thread);
+        }
         return labels.size ? subsStoppedNote([...labels]) : undefined;
     }
 
@@ -1026,7 +1029,8 @@ export class CodexTurn {
         if (thread) void this.sendInterrupt(thread, turnId);
         const timer = setTimeout(() => {
             this.modeKills.delete(timer);
-            if (this.aborted || (sub ? this.subs.get(sub)?.turnId !== turnId : this.completedTurns.has(turnId))) return;
+            // The user's stop has its own deadline for the main thread's turn, not for a sub-agent's.
+            if (sub ? this.subs.get(sub)?.turnId !== turnId : this.aborted || this.completedTurns.has(turnId)) return;
             this.modeKilled = "Codex didn't stop a turn running under the permission mode from before, so Codex was stopped. Send your message again to go on under the new mode.";
             this.failure = this.modeKilled;
             void this.rpc.proc.kill();
@@ -1998,7 +2002,6 @@ export class CodexTurn {
                 // It finished before the stop for the mode reached it.
                 if (status !== "interrupted") this.subsStopped.delete(thread);
                 this.endSubTurn(sub, status === "completed" ? "done" : status === "interrupted" ? "aborted" : "error", typeof p.turn?.id === "string" ? p.turn.id : undefined);
-                if (sub.stopping) this.forgetSub(thread);
                 break;
             }
             case "error":

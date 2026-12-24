@@ -1231,6 +1231,8 @@ async function handle(m: any) {
         case "turn/interrupt":
             // FAKE_IGNORE_INTERRUPT=1: answers, and the turn goes on.
             if (process.env.FAKE_IGNORE_INTERRUPT === "1") return reply({});
+            // FAKE_IGNORE_INTERRUPT=helper: the helper's goes on.
+            if (process.env.FAKE_IGNORE_INTERRUPT === "helper" && p.threadId === "thr-helper") return reply({});
             // Answered, but not active yet (FAKE_STARTED_LATE_MS): Codex says no, and the turn runs on (#439).
             if (startingTurn !== undefined && p.turnId === startingTurn) {
                 log({ interruptRefused: { threadId: p.threadId, turnId: p.turnId } });
