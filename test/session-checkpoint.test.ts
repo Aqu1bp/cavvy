@@ -14,7 +14,7 @@ const { digestOf, digestToolState, lastCheckpointOf, lastPlanCall, latestCheckpo
 afterAll(() => iso.cleanup());
 
 /** In memory only, or how it's held: not what it is. */
-const RUNTIME = new Set(["file", "persist", "strictWrites", "holding", "released", "started", "pending", "torn", "failing", "loadedLines", "writtenAt", "switchRuns", "subagentRuns", "runsFor", "hookContext", "hookWatchPaths", "hooksStarting", "onSaving", "usageRecords", "loadedMessages", "digest", "digestible", "pushedUnread", "readTo"]);
+const RUNTIME = new Set(["file", "persist", "strictWrites", "holding", "released", "started", "pending", "torn", "failing", "loadedLines", "writtenAt", "switchRuns", "subagentRuns", "runsFor", "hookContext", "hookWatchPaths", "hooksStarting", "onSaving", "takenReports", "usageRecords", "loadedMessages", "digest", "digestible", "pushedUnread", "readTo"]);
 /** Every field of it, as data. */
 function fields(s: InstanceType<typeof Session>): Record<string, unknown> {
     const out: Record<string, unknown> = {};

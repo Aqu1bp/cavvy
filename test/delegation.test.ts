@@ -653,11 +653,28 @@ describe("the delegate tools", () => {
         const pending = call("delegate", { task: "a", description: "A", model: "gemini:gemini-test" });
         await until(() => claimed !== undefined);
         tasks.endWaits();
+        // Another call of the same step comes back first: that's no sign the message was read.
+        tasks.messagesRead();
         claimed();
         expect((await pending).text).toContain("The wait ended early because the user sent a message");
         expect(tasks.running()).toHaveLength(1);
         expect(tasks.get("task-1")!.foreground).toBe(0);
         g.open();
+    });
+
+    test("a task that starts or stops waiting for the user is news to its session", async () => {
+        const seen: (string | undefined)[] = [];
+        let say!: (d: import("../src/agent/delegation").TaskDoing) => void;
+        const g = gate();
+        const tasks: InstanceType<typeof Delegations> = new Delegations(async (_req, _signal, doing) => ((say = doing), await g.wait(), { status: "done", report: "", model: "m", tokens: 0, durationMs: 0 }), undefined, () => seen.push(tasks.list()[0]?.doing?.asking));
+        const t = tasks.start({ description: "A", prompt: "a", agent: "explore", model: "gemini:gemini-test", writes: false }) as import("../src/agent/delegation").DelegatedTask;
+        seen.length = 0;
+        say({ step: { title: "Read(a.ts)", at: 1 } });
+        say({ asking: "Edit(a.ts)" });
+        say({});
+        expect(seen).toEqual(["Edit(a.ts)", undefined]);
+        g.open();
+        await t.settled;
     });
 
     test("a running task says its last step, or what it waits for the user to approve", async () => {
@@ -971,7 +988,37 @@ describe("Claude Code as the main agent", () => {
         expect(first).toContain("The wait ended early because the user sent a message");
         expect(second).toContain("is still running");
         expect(second).not.toContain("ended early");
+        // One sent with no turn running (during a ! command, say) is the next prompt: its first wait is a wait.
+        agent.queueChanged();
+        calls([{ tool: "task_status", args: { task_id: "task-1", wait_seconds: 1 } }]);
+        expect(await run("and now?")).toBe("done");
+        expect(mcpResults().at(-1).text).not.toContain("ended early");
         g.open();
+    });
+
+    test("a report taken by an agent that's then replaced goes once with the turn it starts", async () => {
+        const { g, wakes, session } = await leftReview();
+        g.open();
+        await until(() => wakes.size === 1);
+        calls([]);
+        const b = await makeAgent({ provider: "claude-code", wakes: true, session });
+        const { formatWakes } = await import("../src/agent/wakes");
+        expect(await b.agent.run([{ type: "text", text: formatWakes(wakes.takeForTurn()) }], { signal: new AbortController().signal, kind: "wake" })).toBe("done");
+        expect(userTexts().at(-1)!.split("Looks fine.")).toHaveLength(2);
+        expect(session.heldReports.size).toBe(0);
+    });
+
+    test("a report a Cavvy model asked for is kept until its answer is stored", async () => {
+        const { agent, session } = await makeAgent({ provider: "gemini", client: childClient, wakes: true });
+        const tasks = (agent as any).tasks() as InstanceType<typeof Delegations>;
+        (agent as any).runChild = async () => ({ status: "done", report: "Looks fine.", model: "gemini:gemini-test", tokens: 1, durationMs: 1 });
+        const t = tasks.start({ description: "Review", prompt: "Review", agent: "explore", model: "gemini:gemini-test", writes: false }) as import("../src/agent/delegation").DelegatedTask;
+        await t.settled;
+        tasks.deliver(t);
+        // Another tool of the step still runs: closed now, the answer would never be stored.
+        expect([t.delivered, session.heldReports.size]).toEqual([true, 1]);
+        session.reportsStored();
+        expect(session.heldReports.size).toBe(0);
     });
 
     test("a report whose turn never stored its prompt (the session closed first) is given once it's open again", async () => {

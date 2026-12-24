@@ -669,7 +669,7 @@ export class Agent {
     queueChanged() {
         this.tellQueued();
         // It's read once the call running now returns: one that only waits on a task returns for it.
-        this.delegations?.endWaits();
+        if (this.running && !this.o.isSubagent) this.tasks().endWaits();
     }
 
     private tellQueued() {
@@ -810,7 +810,7 @@ export class Agent {
         if (this.running) throw new Error("Agent is already running");
         this.running = true;
         // A wake's own are the turn's to store.
-        if (opts.kind !== "wake") this.takenReports.clear();
+        if (opts.kind !== "wake") this.session.takenReports.clear();
         const thisRun: { over: boolean } = (this.thisRun = { over: false });
         this.prompted = false;
         this.limitStop = undefined;
@@ -857,7 +857,7 @@ export class Agent {
             this.running = false;
             this.prompted = false;
             // Reports a turn took and never stored (the session closed first) are still the session's to give.
-            this.takenReports.clear();
+            this.session.takenReports.clear();
             this.delegations?.messagesRead();
             if (!this.o.isSubagent) {
                 this.session.worked(Date.now(), true);
@@ -913,7 +913,7 @@ export class Agent {
         const late = keepNotes ? undefined : this.lateDiagnostics();
         if (late) parts.push(late);
         const prompt = this.session.push({ role: "user", content: parts, meta: { kind: opts.kind ?? "prompt", display: opts.display, checkpoint, ...(opts.from ? { from: opts.from } : {}), ...(opts.kind === "wake" && opts.adopt ? { background: true as const } : {}) } });
-        this.reportsStored();
+        this.session.reportsStored();
         this.prompted = true;
 
         // Claude Code, Codex: the backend runs the whole turn with its own tools (the prompt as stored: redacted).
@@ -1104,7 +1104,7 @@ export class Agent {
                 const woke = this.takeWakes(true);
                 if (woke) {
                     this.session.push({ role: "user", content: [reminder(woke.text)], meta: { kind: "reminder", ...(woke.peers ? { peers: woke.peers } : {}) } });
-                    this.reportsStored();
+                    this.session.reportsStored();
                     continue;
                 }
 
@@ -1145,7 +1145,7 @@ export class Agent {
             let joined: PeerNote[] | undefined;
             const record = (checkpoint?: number) => {
                 this.session.push({ role: "user", content: [...results, ...extra], meta: { kind: "tool_results", ...(checkpoint !== undefined ? { checkpoint } : {}), ...(joined ? { peers: joined } : {}) } });
-                this.reportsStored();
+                this.session.reportsStored();
                 recorded = true;
             };
             if (!signal.aborted) {
@@ -2032,33 +2032,21 @@ export class Agent {
 
     private taskSettled(t: DelegatedTask) {
         if (t.delivered || this.disposed) return;
-        // A call waiting on it gives its result, a moment from now: only what none gave comes by itself.
-        if (this.reportsBack) setTimeout(() => this.reportTask(t), 0);
+        if (this.reportsBack) {
+            // Kept with the session at once, until the agent has it: whatever closes meanwhile, it isn't lost.
+            const text = taskEndedNote(t, isAgentBackend(this.client));
+            this.session.holdReport(t, text);
+            // A call waiting on it gives its result, a moment from now: only what none gave comes by itself.
+            setTimeout(() => this.reportTask(t, text), 0);
+        }
         // Finished while nothing was running: its result goes with the next prompt.
         else if (!this.running) this.deliverTasks();
     }
 
-    /** Reports on their way into a message of the history (reportKey): the session keeps each until that's stored (reportsStored). */
-    private takenReports = new Set<string>();
-
-    /** The message with the reports taken for it is in the history: they're told. */
-    private reportsStored() {
-        for (const key of this.takenReports) this.session.reportTold(key);
-        this.takenReports.clear();
-    }
-
-    /** Keep a finished task's report with the session until the agent has it. */
-    private keepReport(t: DelegatedTask): string {
-        const text = taskEndedNote(t, isAgentBackend(this.client));
-        if (!this.session.heldReports.has(reportKey(t))) this.session.holdReport(t, text);
-        return text;
-    }
-
-    /** A task ended and no call has its report: kept with the session until the agent has it, which it's woken for. */
-    private reportTask(t: DelegatedTask) {
+    /** A task ended and no call has its report: the agent is woken for it. */
+    private reportTask(t: DelegatedTask, text: string) {
         if (t.delivered || this.disposed) return;
         const key = reportKey(t);
-        const text = this.keepReport(t);
         // Stopped, by the user or by the agent: no news worth a turn. It's told with the next prompt.
         if (wasStopped(t)) return;
         this.state.wakes?.push({
@@ -2070,9 +2058,9 @@ export class Agent {
             saved: true,
             taken: (yes) => {
                 t.delivered = yes;
-                if (yes) return void this.takenReports.add(key);
-                this.takenReports.delete(key);
-                this.keepReport(t);
+                if (yes) return void this.session.takenReports.add(key);
+                this.session.takenReports.delete(key);
+                if (!this.session.heldReports.has(key)) this.session.holdReport(t, text);
             },
         });
     }
@@ -2082,7 +2070,7 @@ export class Agent {
         this.state.wakes?.drop(reportKey(t));
         // A CLI has its call's answer now; Cavvy's own turn stores it with the round's other results.
         if (isAgentBackend(this.client)) this.session.reportTold(reportKey(t));
-        else this.takenReports.add(reportKey(t));
+        else this.session.takenReports.add(reportKey(t));
     }
 
     /** Results the backend hasn't been given go with the next prompt (at turn end, or when they come in later). */
@@ -2102,10 +2090,10 @@ export class Agent {
         if (this.o.isSubagent) return;
         for (const [key, text] of this.session.heldReports) {
             // The turn's own, or among what goes with it already.
-            if (this.takenReports.has(key)) continue;
+            if (this.session.takenReports.has(key)) continue;
             this.addReminder(text);
             this.state.wakes?.drop(key);
-            this.takenReports.add(key);
+            this.session.takenReports.add(key);
         }
     }
 
@@ -2346,8 +2334,6 @@ export class Agent {
      * CLI processes its backends keep for the session (releaseBackends), and revoke its MCP token.
      */
     async dispose(graceMs = 3000): Promise<void> {
-        // One that ended this moment, its report not kept yet (taskSettled).
-        if (this.reportsBack && !this.disposed) for (const t of this.delegations?.undelivered() ?? []) this.keepReport(t);
         this.disposed = true;
         this.lifetime.abort();
         const released = this.releaseBackends();
@@ -2787,7 +2773,7 @@ export class Agent {
                     // Not a prompt: no checkpoint, and the auto-mode reviewer doesn't read it as the user's request.
                     if (t) record();
                     const m = this.session.push({ role: "user", content: [reminder(woke.text)], meta: { kind: "reminder", ...(woke.peers ? { peers: woke.peers } : {}) } });
-                    this.reportsStored();
+                    this.session.reportsStored();
                     const text = textOf(m);
                     wakeTexts.add(text);
                     const wid = ++this.steerIds;
@@ -4202,7 +4188,7 @@ export class Agent {
     private async taskStatus(id: string | undefined, waitMs: number, signal: AbortSignal): Promise<{ text: string; isError?: boolean }> {
         const none = "No background tasks were started in this session.";
         if (!this.delegations) return { text: none, isError: Boolean(id) };
-        return taskStatusText(this.delegations, id, waitMs, signal, none);
+        return taskStatusText(this.delegations, id, waitMs, signal, this.delegations.mark(), none);
     }
 
     /**

@@ -229,8 +229,9 @@ export class Delegations {
     private closed = false;
     /** The calls waiting on a task now (endWaits). */
     private waits = new Set<() => void>();
-    /** The user sent a message the agent may not have read yet (endWaits): a call it makes meanwhile doesn't wait. */
-    private unread = false;
+    /** Messages the user sent for the running turn (endWaits), and how many of them the agent has read (messagesRead). */
+    private sent = 0;
+    private read = 0;
 
     constructor(
         private run: (req: ChildRequest, signal: AbortSignal, doing: (d: TaskDoing) => void) => Promise<ChildResult>,
@@ -250,13 +251,18 @@ export class Delegations {
 
     /** The user sent a message for the running turn: the calls waiting on a task return, so the agent reads it. The tasks go on. */
     endWaits() {
-        this.unread = true;
+        this.sent++;
         for (const end of [...this.waits]) end();
     }
 
     /** What the user sent so far goes with the agent's next request: calls may wait again. */
     messagesRead() {
-        this.unread = false;
+        this.read = this.sent;
+    }
+
+    /** Taken as a call comes in, for its wait: that ends at once if a message is unread by then, or comes before it. */
+    mark(): number {
+        return this.read === this.sent ? this.sent : -1;
     }
 
     /**
@@ -274,7 +280,13 @@ export class Delegations {
         const t: DelegatedTask = { id: `task-${++this.seq}`, description: req.description, agent: req.agent, model: req.model, effort: req.effort, writes: req.writes, status: "running", startedAt: Date.now(), callId: req.callId, delivered: false, controller, settled: Promise.resolve(), ...(req.foreground ? { foreground: 1 } : {}) };
         // Whether a call waits on it is the session's business, not the child's.
         const { foreground: _foreground, ...child } = req;
-        t.settled = this.run(child, controller.signal, (d) => void (t.doing = d))
+        const doing = (d: TaskDoing) => {
+            const asked = t.doing?.asking;
+            t.doing = d;
+            // Whether the computer has to stay awake for it (it works, or waits for the user) goes by this.
+            if (asked !== d.asking) this.onChange?.();
+        };
+        t.settled = this.run(child, controller.signal, doing)
             .then(
                 (r) => {
                     t.result = r;
@@ -312,13 +324,13 @@ export class Delegations {
     }
 
     /**
-     * Wait until one of these settles (or all, with `all`), the time runs out, or the signal ends. `yields`: or until
-     * the user sends a message (endWaits): true then.
+     * Wait until one of these settles (or all, with `all`), the time runs out, or the signal ends. `mark` (mark()): or
+     * until the user sends a message (endWaits): true then.
      */
-    async wait(tasks: DelegatedTask[], ms: number, signal?: AbortSignal, all = false, yields = false): Promise<boolean> {
+    async wait(tasks: DelegatedTask[], ms: number, signal?: AbortSignal, all = false, mark?: number): Promise<boolean> {
         const open = tasks.filter((t) => t.status === "running");
         if (!open.length || ms <= 0) return false;
-        if (yields && this.unread) return true;
+        if (mark !== undefined && mark !== this.sent) return true;
         let ended = false;
         let end: (() => void) | undefined;
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -334,7 +346,7 @@ export class Delegations {
                 signal.addEventListener("abort", onAbort, { once: true });
             }),
             new Promise<void>((r) => {
-                if (!yields) return;
+                if (mark === undefined) return;
                 end = () => {
                     ended = true;
                     r();
@@ -353,11 +365,11 @@ export class Delegations {
      * wait that runs out, or ends for a message of the user's (true), leaves it in the background, where only an
      * explicit stop ends it.
      */
-    async waitForeground(t: DelegatedTask, ms: number, signal?: AbortSignal, held = false): Promise<boolean> {
+    async waitForeground(t: DelegatedTask, ms: number, signal?: AbortSignal, held = false, mark = this.mark()): Promise<boolean> {
         // `held`: started as the call's (start's `foreground`), so it was never listed as background work.
         if (!held) t.foreground = (t.foreground ?? 0) + 1;
         try {
-            return await this.wait([t], ms, signal, false, true);
+            return await this.wait([t], ms, signal, false, mark);
         } finally {
             t.foreground = Math.max(0, (t.foreground ?? 1) - 1);
             // Background work again, if it runs on (the session's list changed).
@@ -407,7 +419,7 @@ export class Delegations {
  * the running ones). With a result ready that wasn't given yet, asking for all of them doesn't wait. A result shown
  * is given, unless the caller went away.
  */
-export async function taskStatusText(tasks: Delegations, id: string | undefined, ms: number, signal: AbortSignal, none = "No tasks were delegated in this session."): Promise<{ text: string; isError?: boolean }> {
+export async function taskStatusText(tasks: Delegations, id: string | undefined, ms: number, signal: AbortSignal, mark: number, none = "No tasks were delegated in this session."): Promise<{ text: string; isError?: boolean }> {
     const give = (t: DelegatedTask) => {
         if (!signal.aborted) tasks.deliver(t);
         return taskReport(t);
@@ -415,12 +427,12 @@ export async function taskStatusText(tasks: Delegations, id: string | undefined,
     if (id) {
         const t = tasks.get(id);
         if (!t) return { text: `No task ${id}. ${tasks.list().length ? `Tasks: ${tasks.list().map((x) => x.id).join(", ")}.` : none}`, isError: true };
-        const early = await tasks.wait([t], ms, signal, false, true);
+        const early = await tasks.wait([t], ms, signal, false, mark);
         return { text: give(t) + (early && t.status === "running" ? `\n\n${WAIT_ENDED}` : "") };
     }
     const all = tasks.list();
     if (!all.length) return { text: none };
-    const early = !tasks.undelivered().length && (await tasks.wait(tasks.running(), ms, signal, false, true));
+    const early = !tasks.undelivered().length && (await tasks.wait(tasks.running(), ms, signal, false, mark));
     return { text: all.map((t) => (t.status !== "running" && !t.delivered ? give(t) : t.status === "running" ? taskReport(t) : `Task ${t.id} "${t.description}": ${t.status} (result already given).`)).join("\n\n---\n\n") + (early ? `\n\n${WAIT_ENDED}` : "") };
 }
 
@@ -524,6 +536,7 @@ export function orchestratorTools(h: OrchestratorHost): ServerTool[] {
             annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
             call: async (args, ctx) => {
                 const generation = h.tasks.generation;
+                const mark = h.tasks.mark();
                 const prompt = str(args.task);
                 const description = str(args.description) || prompt.slice(0, 40);
                 if (!prompt) return { text: "The task is empty: say what the delegated agent should do.", isError: true };
@@ -549,7 +562,7 @@ export function orchestratorTools(h: OrchestratorHost): ServerTool[] {
                 const t = h.tasks.start({ description, prompt, agent: def.name, model, effort, callId, writes: !def.readOnly && def.isolation !== "worktree", generation, foreground: waits });
                 if (typeof t === "string") return { text: t, isError: true };
                 if (!waits) return { text: `Started task ${t.id} "${t.description}" (${t.agent} on ${t.model}${t.effort ? `, ${t.effort} effort` : ""}). ${later} Cancel it with task_cancel.` };
-                const early = await h.tasks.waitForeground(t, waitMs(args.timeout_minutes, DELEGATION_LIMITS.defaultWaitMs), ctx.signal, true);
+                const early = await h.tasks.waitForeground(t, waitMs(args.timeout_minutes, DELEGATION_LIMITS.defaultWaitMs), ctx.signal, true, mark);
                 if (t.status === "running") return { text: `${taskReport(t)}\n\n${early ? WAIT_ENDED : "It keeps running."} ${later} Cancel it with task_cancel.` };
                 return { text: deliver(t, ctx.signal), isError: t.status === "failed" };
             },
@@ -568,7 +581,7 @@ export function orchestratorTools(h: OrchestratorHost): ServerTool[] {
             annotations: { readOnlyHint: true, openWorldHint: false },
             call: async (args, ctx) => {
                 const ms = Math.min(Math.max(0, Number(args.wait_seconds) || 0) * 1000, DELEGATION_LIMITS.maxWaitMs);
-                return taskStatusText(h.tasks, str(args.task_id) || undefined, ms, ctx.signal);
+                return taskStatusText(h.tasks, str(args.task_id) || undefined, ms, ctx.signal, h.tasks.mark());
             },
         },
         {

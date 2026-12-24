@@ -299,6 +299,7 @@ export class App {
             identity: () => (this.model ? `${modelRef(this.model)}|${this.session.accountId(this.model.provider)}` : ""),
             run: (prompt, job, label) => this.runScheduled(prompt, label, job.kind === "resume"),
             notice: (text, level) => this.notice(text, level),
+            limitLeft: () => this.toolState.wakes?.poke(),
             changed: () => this.renderLive(),
         });
         this.toolState.scheduler = this.schedules.scheduler;
@@ -2677,8 +2678,10 @@ export class App {
             const q: QueuedDraft = { ...draft, mode: this.busy ? (followUp ?? this.followUp()) : "queue" };
             this.queued.push(q);
             this.queueUpdated();
-            this.toolState.wakes?.resume();
-            if (q.mode === "steer" && this.joins(q)) this.agent?.queueChanged?.();
+            if (q.mode === "steer" && this.joins(q)) {
+                this.toolState.wakes?.resume();
+                this.agent?.queueChanged?.();
+            }
             // Back before an idle compaction is done: it stops, and this runs on the cache that's still warm.
             if (this.idleCompacting) this.abort?.abort();
             return;

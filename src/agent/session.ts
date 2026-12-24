@@ -436,6 +436,8 @@ export class Session {
     readonly backgroundTasks = new Map<string, BackgroundTaskInfo>();
     /** Background tasks' reports the agent hasn't been given, by reportKey. A fork doesn't take them. */
     readonly heldReports = new Map<string, string>();
+    /** Those of them on their way into a message of the history: told once it's stored (reportsStored). */
+    readonly takenReports = new Set<string>();
     /** The /goal still set when the session was last written (src/agent/goal.ts). */
     goal?: GoalRecord;
     /**
@@ -663,6 +665,12 @@ export class Session {
         text = redact(text);
         this.heldReports.set(reportKey(task), text);
         this.write({ t: "report", id: task.id, at: task.startedAt, text });
+    }
+
+    /** The message with the reports taken for it is in the history: they're told. */
+    reportsStored() {
+        for (const key of this.takenReports) this.reportTold(key);
+        this.takenReports.clear();
     }
 
     /** The agent has the report (reportKey). */

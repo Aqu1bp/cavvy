@@ -117,9 +117,10 @@ export class WakeQueue {
         this.schedule(this.coalesceMs);
     }
 
-    /** Drop every pending wake (the terminal moved to another session). */
+    /** Drop every pending wake, and a stop's hold with them (the terminal moved to another session). */
     clear() {
         this.items = [];
+        this.memory.paused = false;
     }
 
     /** Drop the pending wakes of one watcher (it was stopped). */

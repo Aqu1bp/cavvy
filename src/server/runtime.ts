@@ -875,6 +875,7 @@ export class Runtime {
             run: (prompt, job, label) => this.runScheduled(prompt, job, label),
             notice: (text, level) => this.notice(text, level),
             resumeShown: true,
+            limitLeft: () => this.toolState.wakes?.poke(),
             changed: () => {
                 if (this.view) this.setState({ schedules: this.schedules.scheduler.info() });
                 this.engine.sessionChanged(this);
@@ -4936,8 +4937,10 @@ export class Runtime {
             const q: Queued = { id: ++this.queueSeq, text, attachments, literal: literal || undefined, mode: mode ?? followUpDefault(this.settings().followUpBehavior) };
             this.queued.push(q);
             this.queueUpdated();
-            this.toolState.wakes?.resume();
-            if (q.mode === "steer" && !this.waits(q)) this.agent?.queueChanged();
+            if (q.mode === "steer" && !this.waits(q)) {
+                this.toolState.wakes?.resume();
+                this.agent?.queueChanged();
+            }
             // Back before an idle compaction is done: it stops, and this runs on the cache that's still warm.
             if (this.idleCompacting) this.abort?.abort();
             return { queued: true };

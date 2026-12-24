@@ -360,3 +360,12 @@ describe("reopening a session", () => {
         expect(turns[1]!.prompt).toEqual({ text: "Background command finished: Run the suite", wake: true, background: true });
     });
 });
+
+test("moving to another session drops what's pending, and a stop's hold with it", async () => {
+    const q = new WakeQueue({ coalesceMs: 5 });
+    q.pause();
+    q.push({ source: "task", label: "a", text: "a" });
+    q.clear();
+    expect([q.size, q.isPaused]).toEqual([0, false]);
+    q.dispose();
+});

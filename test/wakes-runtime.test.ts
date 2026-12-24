@@ -228,10 +228,32 @@ test("stopped at the usage limit with a resume waiting, a report goes with the r
         rt.toolState.wakes!.push(REPORT);
         await Bun.sleep(400);
         expect([rt.busy, rt.toolState.wakes!.size, rt.schedules.resuming]).toEqual([false, 1, true]);
+        // Paused by the user: still theirs to let go on.
+        rt.schedules.scheduler.setPaused(rt.schedules.scheduler.list()[0]!.id, true);
+        rt.toolState.wakes!.poke();
+        await Bun.sleep(100);
+        expect([rt.busy, rt.schedules.resuming]).toEqual([false, true]);
         await (rt as unknown as { runScheduled(prompt: string, job: { kind: string }, label: string): Promise<unknown> }).runScheduled("Continue where you left off.", { kind: "resume" }, "Resuming");
         await until(() => !rt.busy);
         expect(JSON.stringify(rt.session.messages).split("THE-REPORT")).toHaveLength(2);
         expect(rt.session.messages.some((m) => m.meta?.kind === "wake")).toBe(false);
+    } finally {
+        await engine.stop();
+    }
+}, 30_000);
+
+test("a report that waited for the usage limit's resume starts its turn once the session is on another account or model", async () => {
+    const { engine, rt } = await session();
+    try {
+        await rt.ready;
+        expect(rt.schedules.resumeAfter(Date.now() + 3_600_000)).toBeUndefined();
+        rt.toolState.wakes!.push(REPORT);
+        await Bun.sleep(400);
+        expect(rt.busy).toBe(false);
+        // The limit was another model's.
+        (rt.schedules as unknown as { resumeFor: string }).resumeFor = "another";
+        rt.schedules.cancelLimitResume("model");
+        await until(() => rt.session.messages.some((m) => m.meta?.kind === "wake") && !rt.busy);
     } finally {
         await engine.stop();
     }
@@ -267,6 +289,11 @@ test("after a stop, a command that stays here leaves a report waiting", async ()
         rt.toolState.wakes!.pause();
         rt.toolState.wakes!.push(REPORT);
         await engine.handle(c, "session.send", { id, text: "/schedules" });
+        // Queued behind a shell command, too.
+        await engine.handle(c, "session.send", { id, text: "!sleep 0.3" });
+        await until(() => rt.busy);
+        await engine.handle(c, "session.send", { id, text: "/schedules" });
+        await until(() => !rt.busy);
         await Bun.sleep(400);
         expect([rt.busy, rt.toolState.wakes!.isPaused, rt.toolState.wakes!.size]).toEqual([false, true, 1]);
         await engine.handle(c, "session.send", { id, text: "go on" });
