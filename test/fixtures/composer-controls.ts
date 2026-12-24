@@ -675,7 +675,7 @@ setComposerAdd({ text: '@"A task" ', fresh: true });
 assert.equal(ta.props.value, '@"A task" ');
 assert.equal(composerAdd(), undefined);
 input("");
-key("s", { metaKey: true });
+key("s", MOD);
 assert.equal(ta.props.value, "!half a command");
 // Added to what's written, otherwise.
 setComposerAdd({ text: "from the terminal" });

@@ -68,7 +68,7 @@
 :is(.gh.rail-off, [data-rail="overlay"] .gh) .gh-bar-home { display: inline-flex; }
 :is(.gh.rail-off, [data-rail="overlay"] .gh) .gh-bar-back { display: none; }
 :is(.gh.rail-off, [data-rail="overlay"] .gh) .gh-bar { display: flex; padding-left: calc(18 * var(--sp)); }
-:is(.gh.traffic.rail-off, [data-rail="overlay"] .gh.traffic) .gh-bar { padding-left: calc(92px - var(--win-pad, 8px)); }
+.gh.traffic.rail-off .gh-bar, [data-rail="overlay"] .gh.traffic .gh-bar { padding-left: calc(92px - var(--win-pad, 8px)); }
 
 .gh-bar-title {
     display: flex;

@@ -149,7 +149,7 @@ const FRAME_RULES: Record<string, RegExp> = {
     // Settings' bar with the sidebar hidden: its start clears the traffic lights, as the title bar's does.
     "settings.css": /^\.settings-sheet\.traffic(\.rail-off)? \.settings-top$/,
     // The Pull requests screen's bar, the same.
-    "github.css": /^\.gh\.traffic\.rail-off \.gh-bar$/,
+    "github.css": /^(\.gh\.traffic\.rail-off|\[data-rail="overlay"\] \.gh\.traffic) \.gh-bar$/,
     "terminal.css": /^(\.terminal-resizer(::after)?|\.app\.tauri\.os-macos(\.rail-off|\[data-rail="overlay"\]) \.terminal-panel\.max \.terminal-bar)$/,
     "remix-conversation.css": /^\.findbar$/,
     // A theme's stage: 1600 × 1000 units, the coordinates its layers are placed in, scaled whole to cover the window

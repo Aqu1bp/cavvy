@@ -3176,10 +3176,10 @@ export class Engine {
      * `steering`: into a turn that runs, whose CLI was given its tools as the turn began.
      */
     taggedTasks(rt: Runtime, text: string, steering = false): { title: string; text: string }[] {
-        const toolsLater = steering && getProvider(rt.model?.provider ?? "")?.kind === "agent" && !rt.agent?.serves(NOTE_SERVER_TOOL);
         const names = quotedTags(withoutReviewQuotes(text)).filter((n) => !existsSync(resolve(rt.toolState.cwd, n)));
         const known = names.length ? this.suggestedIn(rt.ws.cwd) : [];
         if (!known.length) return [];
+        const toolsLater = steering && getProvider(rt.model?.provider ?? "")?.kind === "agent" && !rt.agent?.serves(NOTE_SERVER_TOOL);
         const notes = readNotes();
         const all = known.map((k) => ({ k, key: `${k.session}#${k.id}`, note: validNote(notes[`${k.session}#${k.id}`]) }));
         // The same words twice: one still waiting, with something left to do, the latest.

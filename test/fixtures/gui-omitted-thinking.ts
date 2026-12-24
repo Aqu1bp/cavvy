@@ -63,7 +63,7 @@ const rows = (p: any) => {
     return n;
 };
 const TurnView = component(grouping + read("components/TurnView.tsx"), "TurnView", {
-    RenderBoundary: boundary(undefined, (e) => console.error(e)), splitComments, ...format, ...live, ...notices, ...cards,
+    RenderBoundary: boundary(undefined, (e) => console.error(e)), tagsFor: () => undefined, splitComments, ...format, ...live, ...notices, ...cards,
     now: () => 10_000, prefs: { showThinking: true, expandActivity: false, motion: "instant" }, findReveal: () => undefined, dwellLeft: () => 0,
     ActivityGroup: rows, Markdown: stub, CopyButton: stub, Spinner: stub, Thinking: stub, Notice: stub, LiveLine: stub, motionMs: () => 0,
     // The drawn tooltips (lib/tip.ts), and the app with no server hello (no home folder to name files from).
