@@ -212,7 +212,7 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
             let w = shown.width * k * zoom, h = shown.height * k * zoom
             shift.x = min(max(shift.x, min(0, bounds.width - w)), 0); shift.y = min(max(shift.y, min(0, bounds.height - h)), 0)
             at = CGRect(x: w <= bounds.width ? (bounds.width - w) / 2 : shift.x, y: h <= bounds.height ? (kind == .page ? 0 : (bounds.height - h) / 2) : shift.y, width: w, height: h)
-            picture.frame = at; picture.cornerRadius = at.width * corner; film.frame = picture.bounds
+            picture.frame = at; picture.cornerRadius = min(at.width, at.height) * corner; film.frame = picture.bounds
         }
         // After a drag of the keyboard or a turn has settled.
         if bounds.size != asked { due?.cancel(); let d = DispatchWorkItem { [weak self] in guard let self else { return }; watch(); if isFirstResponder, kind == .page { pictures.ask("browser.typing", ["reveal": true].merging(tab.map { ["tab": $0] } ?? [:]) { a, _ in a }) { _ in } } }; due = d; DispatchQueue.main.asyncAfter(deadline: .now() + (asked == .zero ? 0 : 0.25), execute: d) }

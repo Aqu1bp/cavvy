@@ -637,7 +637,8 @@ func pumpVideo() {
             guard let scaler = videoScaler, VTPixelTransferSessionTransferImage(scaler, from: from, to: to) == noErr else { return videoBroke() }
         } else {
             // VTPixelTransferSession doesn't turn a picture.
-            ciContext.render(image(s, way, maxSide: videoSide), to: to)
+            let full = pixels(s, way)
+            ciContext.render(picture(s, way).transformed(by: CGAffineTransform(scaleX: Double(CVPixelBufferGetWidth(to)) / Double(full.width), y: Double(CVPixelBufferGetHeight(to)) / Double(full.height))), to: to)
         }
         screenQueue.async { next(true) }
     }
@@ -712,9 +713,10 @@ func registerScreen() {
     typealias Register = @convention(c) (AnyObject, Selector, NSUUID, DispatchQueue, @escaping @convention(block) () -> Void, @escaping @convention(block) () -> Void, @escaping @convention(block) () -> Void) -> Void
     let (register, sel) = imp(screen, "registerScreenCallbacksWithUUID:callbackQueue:frameCallback:surfacesChangedCallback:propertiesChangedCallback:", as: Register.self)
     register(screen, sel, NSUUID(), screenQueue, { frameArrived() }, { frameArrived() }, {
-        // On screenQueue, before the first picture the new way up. Said now: nobody may be watching the pictures.
+        // On screenQueue, before the first picture the new way up. While pictures are sent, the size goes with the next:
+        // one the old way up may still be on its way.
         readWay()
-        if let s = surface() { noteSize(s, way) }
+        if !streaming, let s = surface() { noteSize(s, way) }
         frameArrived()
     })
 }
