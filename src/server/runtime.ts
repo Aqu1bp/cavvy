@@ -758,7 +758,7 @@ export class Runtime {
     private agentsLogged = new Map<string, { head: Map<string, string>; blocks: Map<string, string> }>();
     /** The log's record of the turn running now (where it started): its end goes there, a steering message's turn's too. */
     private uiTurn?: { seg: number; index: number; at: number; prompt?: string };
-    /** The mode it was left in, when that isn't the one it reopened in (bypass, not chosen again): the model is told. */
+    /** The mode it was left in, when that isn't the one it reopened in (Bypass, turned off since): the model is told. */
     private leftIn?: PermissionMode;
 
     constructor(
@@ -798,9 +798,10 @@ export class Runtime {
             this.ui.readAll();
             tailAt = undefined;
         }
-        // A reopened session keeps the mode it was left in (bypass only when chosen again) and the effort chosen for it.
+        // A reopened session keeps the mode it was left in (Bypass while it's still turned on) and the effort chosen for it.
         const left = opts.resumed && this.ui.state.mode && PERMISSION_MODES.includes(this.ui.state.mode) ? this.ui.state.mode : undefined;
-        this.mode = (left !== "bypassPermissions" ? left : undefined) ?? opts.mode ?? ws.settings.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : "default");
+        const kept = left === "bypassPermissions" && !this.bypassAllowed() ? undefined : left;
+        this.mode = kept ?? opts.mode ?? ws.settings.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : "default");
         // Asked only for Bypass: it reads the user's settings.
         if (this.mode === "bypassPermissions") this.mode = modeAllowed(this.mode, this.bypassAllowed());
         if (left && left !== this.mode) this.leftIn = left;
@@ -2863,7 +2864,7 @@ export class Runtime {
             },
         });
         if (this.session.model === undefined && this.model) this.session.setModel(modelRef(this.model));
-        // Left in bypass, it opened in another mode: the model hears of it, as of any switch.
+        // Left in Bypass, turned off since, it opened in another mode: the model hears of it, as of any switch.
         if (this.leftIn) this.agent.noteModeChange(this.leftIn, this.mode);
         // A side chat's model hears what it is with the first question (an agent made again before then too).
         if (this.side && !this.session.messageCount) this.agent.addReminder(sideChatReminder(this.side.context));

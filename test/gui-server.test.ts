@@ -3460,7 +3460,7 @@ describe("reopening a Claude Code session", () => {
         }
     }, 60_000);
 
-    test("the mode it was left in, changed after its turns too; but bypass isn't taken up again without being chosen", async () => {
+    test("the mode it was left in, changed after its turns too; Bypass while it's still allowed", async () => {
         try {
             const { c, id } = await claudeCodeSession("write", "acceptEdits");
             expect((await reopened(id)).state.mode).toBe("acceptEdits");
@@ -3471,8 +3471,9 @@ describe("reopening a Claude Code session", () => {
             const file = findSessionAnywhere(id)!;
             const log = join(dirname(file), "ui", `${id}.jsonl`);
             writeFileSync(log, readFileSync(log, "utf-8") + JSON.stringify({ t: "state", mode: "bypassPermissions" }) + "\n");
-            // Not even where it's allowed.
-            expect((await reopened(id, { allowBypass: true })).state.mode).toBe("default");
+            expect((await reopened(id, { allowBypass: true })).state.mode).toBe("bypassPermissions");
+            // Turned off since: the default, not Bypass.
+            expect((await reopened(id)).state.mode).toBe("default");
         } finally {
             await cleanup();
         }
