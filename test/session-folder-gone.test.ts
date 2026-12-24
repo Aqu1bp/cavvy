@@ -48,7 +48,7 @@ test("it opens to be read, says why nothing can run, and refuses all that would"
             ["session.gitChanges", { scope: "uncommitted" }], ["session.setMode", { mode: "plan" }],
         ] as const) await expect(s.call(method, p)).rejects.toMatchObject(missing);
         await expect(s.engine.peerHost().open(s.id)).rejects.toMatchObject(missing);
-        expect(() => s.engine.workspaceFor(s.dir)).not.toThrow();
+        expect(() => s.engine.workspaceFor(s.dir)).toThrow("no longer exists");
         const rt = s.engine.runtimes.get(s.id)!;
         // Having nothing in it says nothing of what comes back there; and no attachment made the folder again.
         expect([rt.ws.trusted, isTrusted(join(s.dir, "x")), existsSync(s.dir)]).toEqual([false, false, false]);
@@ -71,6 +71,11 @@ test("the folder back, the first thing asked isn't done but has its window open 
         await s.call("session.open");
         const read = s.engine.runtimes.get(s.id)!;
         expect(read.mode).not.toBe("plan");
+        // Where its agent works stays as it was saved.
+        read.session.setWorkdir("/elsewhere");
+        read.branchMoved();
+        expect(read.session.workdir).toBe("/elsewhere");
+        read.session.setWorkdir(undefined);
         s.back();
         // The window hasn't shown the mode the folder's settings give it: nothing is sent in it.
         await expect(s.call("session.send", { text: "hello" })).rejects.toMatchObject({ code: "busy", message: "This session's folder is back. Try again." });
@@ -103,6 +108,24 @@ test("opening it again does too, and tells the other windows", async () => {
     }
 });
 
+test("closed again while the folder is gone, it opens later with the folder's settings as they are then", async () => {
+    const s = await setup();
+    try {
+        mkdirSync(join(s.dir, ".cavvy"));
+        writeFileSync(join(s.dir, ".cavvy", "settings.json"), JSON.stringify({ permissions: { defaultMode: "plan" } }));
+        await s.call("projects.trust", { path: s.dir, trust: true });
+        s.engine.workspaceFor(s.dir);
+        s.away();
+        s.engine.reloadSettings();
+        await s.call("session.open");
+        await s.call("session.close");
+        s.back();
+        expect((await s.call("session.open")).state.mode).toBe("plan");
+    } finally {
+        await s.engine.stop();
+    }
+});
+
 test("what comes back with configuration that runs commands is asked about first; answered, it's opened again", async () => {
     const s = await setup();
     try {
@@ -110,7 +133,7 @@ test("what comes back with configuration that runs commands is asked about first
         s.away();
         await s.call("session.open");
         s.back();
-        await expect(s.call("session.send", { text: "hello" })).rejects.toMatchObject({ code: "needs_trust", folder: s.dir });
+        await expect(s.call("session.send", { text: "hello" })).rejects.toMatchObject({ code: "needs_trust", folder: s.dir, message: expect.stringMatching(/that can run commands\.$/) });
         await expect(s.call("session.open")).rejects.toMatchObject({ code: "needs_trust", folder: undefined });
         expect(s.engine.runtimes.get(s.id)!.ws.absent).toBe(true);
         await s.call("projects.trust", { path: s.dir, trust: true });

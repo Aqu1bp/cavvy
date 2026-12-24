@@ -1615,12 +1615,18 @@ export class Engine {
             // not saved: the folder is gone either way
         }
         for (const [cwd, ws] of idle) {
-            if (this.workspaces.get(cwd) !== ws || [...this.runtimes.values()].some((rt) => rt.ws === ws)) continue;
-            this.workspaces.delete(cwd);
-            ws.files.dispose();
-            void ws.mcp.closeAll().catch(() => undefined);
+            if (this.workspaces.get(cwd) === ws) this.forgetWorkspace(cwd);
         }
         return result;
+    }
+
+    /** Close the workspace of `cwd`, whose folder is gone, unless a session has it. */
+    private forgetWorkspace(cwd: string) {
+        const ws = this.workspaces.get(cwd);
+        if (!ws || [...this.runtimes.values()].some((rt) => rt.ws === ws)) return;
+        this.workspaces.delete(cwd);
+        ws.files.dispose();
+        void ws.mcp.closeAll().catch(() => undefined);
     }
 
     private recentProjects(): ProjectInfo[] {
@@ -1690,7 +1696,7 @@ export class Engine {
             live: true,
             ...(rt.session.meta.from ? { from: rt.session.meta.from } : {}),
             ...(rt.suggestedCount ? { suggested: rt.suggestedCount } : {}),
-            run: run ? { ...run, outcome: runOutcome(rt) } : undefined,
+            run: run ? { ...run, ...(rt.ws.absent ? {} : { outcome: runOutcome(rt) }) } : undefined,
             ...snoozeOf(rt.id, lists),
         };
     }
@@ -2239,6 +2245,8 @@ export class Engine {
         try {
             const gone = isDir(session.meta.cwd) ? undefined : folderGone(session.meta.cwd);
             if (gone && !toRead) throw gone;
+            // Set up again once it's back, not as it was, nor as it reads while it's gone.
+            if (gone) this.forgetWorkspace(resolve(session.meta.cwd));
             const ws = gone ? new Workspace(this, resolve(session.meta.cwd), false, true) : this.workspaceFor(session.meta.cwd);
             rt = new Runtime(this, ws, session, { mode: this.defaultMode(ws), resumed: true });
             if (gone) rt.notice(gone.message, "warn");
@@ -2251,7 +2259,7 @@ export class Engine {
         // A start of one of its suggestions left halfway: started, if a session here took it, or waiting again.
         rt.settleStarting((key) => (this.startingTasks.has(key) ? "running" : this.taskStartedFor(key)));
         // What it suggested, as it is now: for the other sessions in its repository, and for its row while it isn't open.
-        if (!rt.ws.absent) this.suggestionsKept(rt);
+        this.suggestionsKept(rt);
         // Deleted a moment ago and put back: its side chat comes back with it.
         const kept = this.closedSideChats.get(id);
         if (kept?.deleted && this.runtimes.get(kept.rt.id) === kept.rt) {
@@ -2268,8 +2276,6 @@ export class Engine {
      */
     private folderBack(rt: Runtime) {
         const windows = [...this.clients].filter((c) => c.subs.delete(rt.id));
-        // Its settings may have been read while it was gone.
-        this.workspaces.get(rt.ws.cwd)?.reload();
         void this.unload(rt).finally(() => {
             for (const c of windows) c.send({ type: "session.reload", sessionId: rt.id });
         });
@@ -2281,7 +2287,8 @@ export class Engine {
         try {
             this.checkTrust(rt.ws.cwd);
         } catch (e) {
-            return new RpcError((e as Error).message, "needs_trust", rt.ws.cwd);
+            // Sending offers only to trust it; opening the session again, to go without its configuration too.
+            return new RpcError((e as Error).message.replace(/ Trust the folder, or .*$/, ""), "needs_trust", rt.ws.cwd);
         }
         this.folderBack(rt);
         return new RpcError("This session's folder is back. Try again.", "busy");
@@ -2985,7 +2992,8 @@ export class Engine {
      * test failing on the base branch) is one card, not one a session. Written only when they changed.
      */
     suggestionsKept(rt: Runtime) {
-        if (rt.side || rt.guest) return;
+        // Nor with its folder gone: which repository it's of can't be read.
+        if (rt.side || rt.guest || rt.ws.absent) return;
         const had = (readStore().suggested ?? []).filter((k) => k.session === rt.id);
         // Nothing suggested, nothing kept: the usual case, asked before every prompt.
         if (!rt.session.suggestions.size && !had.length) return;
@@ -5279,6 +5287,8 @@ export class Engine {
                     let timer: ReturnType<typeof setTimeout> | undefined;
                     await Promise.race([rt.ready.catch(() => undefined), new Promise((r) => (timer = setTimeout(r, OPEN_MODEL_WAIT_MS)))]);
                     clearTimeout(timer);
+                    // Opened to be read, and its folder came back meanwhile: another window had it opened again.
+                    if (rt.ws.absent && this.runtimes.get(id) !== rt) return await this.dispatch(client, method, p);
                 }
                 // Shown before it was open (a window says what it shows as it goes to it): seen now, for every window.
                 if (this.seenOn(rt.id)) this.noteSeen(rt);

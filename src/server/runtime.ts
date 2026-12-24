@@ -4133,7 +4133,8 @@ export class Runtime {
 
     /** The worktree the agent works in (none: the session's own folder), kept with the session, and the branches the header shows. */
     private showWorkingIn(w: WorkingIn | undefined) {
-        if (this.closed) return;
+        // Its folder gone, where its agent works can't be read: it stays as it was saved.
+        if (this.closed || this.ws.absent) return;
         this.workingIn = w;
         this.session.setWorkdir(w?.path);
         const patch: Partial<SessionState> = {};
@@ -6280,8 +6281,7 @@ export class Runtime {
 
     /** The folder's branch may have moved (engine.branchMoved): the header shows the one it's on now. */
     branchMoved() {
-        // Its folder gone, where its agent works can't be read, and stays as it was saved.
-        if (!this.closed && !this.ws.absent) this.showWorkingIn(this.workingIn);
+        if (!this.closed) this.showWorkingIn(this.workingIn);
     }
 
     async gitCommit(paths: string[], message: string, expectedHead?: GitCommitHead, pathTokens?: string[], newBranch?: string): Promise<GitCommitInfo> {
