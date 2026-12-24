@@ -43,7 +43,7 @@ const fetchGitChanges = async (...args: unknown[]) => {
 };
 const stub = () => node("widget");
 const ChangesCard = component(source, "ChangesCard", {
-    RenderBoundary: boundary(), fetchGitChanges, firstChangedLine, plural, basename, tildify, openReview: (...args: unknown[]) => void reviews.push(args), openInEditor() {},
+    RenderBoundary: boundary(), fetchGitChanges, firstChangedLine, plural, basename, tildify, openReview: (...args: unknown[]) => void reviews.push(args), openInEditor() {}, editorReaches: () => true, openFileLabel: () => "Open in editor",
     openWorktreeReview: (...args: unknown[]) => void worktreeReviews.push(args),
     handleFor: () => { handleVersion(); return { epoch: handleEpoch() }; }, sessionReadReady: () => true, handleVersion, gitRefreshGen, prefs,
     ...turnPlaces, agentProvider, editInFolder, app: { hello: { homeDir: "/home/u" }, sessions: [{ id: "s2", title: "Port the home screen" }], archived: [] },
