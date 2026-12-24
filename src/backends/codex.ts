@@ -1325,7 +1325,6 @@ export class CodexTurn {
         const out = this.output();
         noteMessage(out.answer, String(turn), "final_answer", text);
         out.texts.push(text);
-        out.said.push(text);
     }
 
     private planCall(p: PresentedPlan) {
@@ -1388,8 +1387,6 @@ export class CodexTurn {
             return { text: IMPLEMENT_PLAN };
         }
         this.endPlan(p, { content: feedback ? `The user wants changes to the plan:\n${feedback}` : "The user rejected the plan.", isError: true });
-        // For the session's history, which another model may go on from (the chat has it on the card).
-        if (feedback) this.output().texts.push(`[The user answered the plan: ${feedback}]`);
         return feedback ? { text: feedback, request: feedback } : undefined;
     }
 
