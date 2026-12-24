@@ -182,8 +182,11 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
     }
     required init?(coder _: NSCoder) { nil }
     func gestureRecognizer(_ a: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith b: UIGestureRecognizer) -> Bool { a.numberOfTouches > 1 && b.numberOfTouches > 1 }
-    /// A finger across a page is the page's. Only from the screen's edge is it the way back.
-    func gestureRecognizer(_ a: UIGestureRecognizer, shouldBeRequiredToFailBy b: UIGestureRecognizer) -> Bool { b.view !== self && b is UIPanGestureRecognizer && !(b is UIScreenEdgePanGestureRecognizer) }
+    /// A finger across a page is the page's, though iOS takes one anywhere as the way back. Only one from the screen's edge is that, and there the page waits for it.
+    private var edge = false
+    func gestureRecognizer(_: UIGestureRecognizer, shouldReceive t: UITouch) -> Bool { if t.phase == .began { edge = t.location(in: nil).x < 20 }; return true }
+    func gestureRecognizer(_ a: UIGestureRecognizer, shouldBeRequiredToFailBy b: UIGestureRecognizer) -> Bool { !edge && b.view !== self && b is UIPanGestureRecognizer }
+    func gestureRecognizer(_ a: UIGestureRecognizer, shouldRequireFailureOf b: UIGestureRecognizer) -> Bool { edge && b.view !== self && b is UIPanGestureRecognizer }
 
     override func layoutSubviews() {
         super.layoutSubviews()
