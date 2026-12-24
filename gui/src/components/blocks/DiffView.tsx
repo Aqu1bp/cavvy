@@ -843,8 +843,9 @@ function DiffViewContent(p: DiffProps) {
                 ro.disconnect();
                 cancelAnimationFrame(frame);
             });
-            // The rows' box is a new one when the layout switches: watched again, with its clipping boxes.
-            createEffect(on(() => p.split, () => {
+            // The rows' box is a new one when the layout switches, or the first lines come: watched again, with its clipping boxes.
+            const box = createMemo(() => p.diff.hunks.length ? (p.split ? "split" : "unified") : undefined);
+            createEffect(on(box, () => {
                 spot = undefined;
                 ro.disconnect();
                 leave?.();

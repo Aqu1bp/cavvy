@@ -495,7 +495,10 @@ async function holds(root: HTMLElement, anchor: string) {
     scroller.style.cssText = "display: block; height: 600px; width: 500px; overflow: auto";
     scroller.style.setProperty("overflow-anchor", anchor);
     root.append(scroller);
-    const dispose = render(() => <><DiffView diff={first} windowed oneSide /><p>Then</p><DiffView diff={second} windowed oneSide /></>, scroller);
+    // Its lines come later than it does (whitespace changes shown, say).
+    const [late, setLate] = createSignal<FileDiff>({ ...second, hunks: [] });
+    const dispose = render(() => <><DiffView diff={first} windowed oneSide /><p>Then</p><DiffView diff={late()} windowed oneSide /></>, scroller);
+    setLate(second);
     const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(undefined))));
     const rows = () => [...scroller.querySelectorAll<HTMLElement>(".diff:last-child .dl[data-i]")];
     const row = (i: string) => scroller.querySelector<HTMLElement>(`.diff:last-child .dl[data-i="${i}"]`);

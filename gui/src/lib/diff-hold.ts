@@ -3,7 +3,7 @@
 // diff making up for its own rows alone would miss the diffs above it, and the scroll that the browser itself moves
 // back as the page gets shorter.
 
-/** Something to hold in place: a row, a file's card. How far below the scroller's top it was, and how tall. */
+/** Something to hold in place: a row, or a file by where it starts (no height). How far below the scroller's top it was, and how tall. */
 export interface Spot {
     e: HTMLElement;
     top: number;
@@ -25,9 +25,9 @@ export interface Held {
 
 function diffHold(sc: HTMLElement) {
     const views = new Set<Held>();
+    /** How much of the scroller's top a file's stuck header hides. */
+    const cover = () => sc.querySelector<HTMLElement>(".cfile-head")?.offsetHeight ?? 0;
     const hold = {
-        /** How much of the scroller's top a stuck header hides. */
-        cover: () => 0,
         /** Called once everything is in place. */
         done: () => {},
         add(v: Held): () => void {
@@ -37,12 +37,12 @@ function diffHold(sc: HTMLElement) {
         /** Where on the page reading begins, and the scroller's own top. */
         edge() {
             const top = sc.getBoundingClientRect().top;
-            return { top, read: top + hold.cover() };
+            return { top, read: top + cover() };
         },
         stale: () => [...views].some((v) => v.stale?.()),
         look: () => views.forEach((v) => v.look()),
         refit() {
-            const under = hold.cover();
+            const under = cover();
             const spots = [...views].flatMap((v) => v.spot() ?? []).sort((a, b) => a.top - b.top);
             const at = spots.find((s) => s.top + s.height > under + 1) ?? spots.at(-1);
             // Partly scrolled past, a row keeps the share of it that was: a long line can get shorter than that.

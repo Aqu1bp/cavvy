@@ -332,8 +332,8 @@ function createStack() {
         const y = root.scrollTop;
         const i = cardAt(items.length, (n) => (items[n] as HTMLElement).offsetTop, y - 0.5);
         const e = items[i + 1] as HTMLElement | undefined;
-        // To the fraction of a pixel: rounded, each step of a drag would add to it.
-        if (e && e.offsetTop < y + root.clientHeight) spot = { e, top: e.getBoundingClientRect().top - root.getBoundingClientRect().top, height: e.offsetHeight };
+        // By where it starts, however tall it gets. To the fraction of a pixel: rounded, each step of a drag would add to it.
+        if (e && e.offsetTop < y + root.clientHeight) spot = { e, top: e.getBoundingClientRect().top - root.getBoundingClientRect().top, height: 0 };
     };
     const observe = (el: Element) => {
         near?.observe(el);
@@ -365,7 +365,6 @@ function createStack() {
             root = scroller;
             list = files;
             hold = holdOf(root);
-            hold.cover = () => (list?.firstElementChild?.firstElementChild as HTMLElement | null | undefined)?.offsetHeight ?? 0;
             // The files' heights are the new width's now: nothing left to make up for.
             hold.done = () => {
                 for (const el of cards.keys()) heights.set(el, el.getBoundingClientRect().height);
