@@ -4910,7 +4910,6 @@ export class Runtime {
         this.checkPdfs(attachments);
         const trimmed = text.trim();
         if (!trimmed && !attachments?.length) return { queued: false };
-        this.toolState.wakes?.resume();
         // These answer here and send nothing to the model, so what's attached would be lost: the message stays in the box.
         const bare = literal || !attachments?.length ? undefined : trimmed.match(/^\/(compact|loop|schedules|trust|btw)(?=\s|$)/i)?.[1]?.toLowerCase();
         if (bare) throw new RpcError(`/${bare} doesn't take attachments. Send them in a message of their own.`, "no_attachments");
@@ -4937,6 +4936,7 @@ export class Runtime {
             const q: Queued = { id: ++this.queueSeq, text, attachments, literal: literal || undefined, mode: mode ?? followUpDefault(this.settings().followUpBehavior) };
             this.queued.push(q);
             this.queueUpdated();
+            this.toolState.wakes?.resume();
             if (q.mode === "steer" && !this.waits(q)) this.agent?.queueChanged();
             // Back before an idle compaction is done: it stops, and this runs on the cache that's still warm.
             if (this.idleCompacting) this.abort?.abort();
@@ -5090,6 +5090,8 @@ export class Runtime {
         this.scheduledLabel = undefined;
         // The user's own turn: a resume waiting for the usage limit isn't needed.
         if (!scheduled) this.schedules.userSent();
+        // What a stop held back may start turns again: this one is the user's.
+        if (!scheduled && opts.kind !== "wake") this.toolState.wakes?.resume();
         let settled!: () => void;
         this.turnDone = new Promise<void>((r) => (settled = r));
         const ac = (this.abort = new AbortController());
@@ -5482,6 +5484,8 @@ export class Runtime {
             void this.startTurn(label, { display: label, kind: "wake", adopt }).catch((e) => this.notice(redact((e as Error).message), "error"));
             return;
         }
+        // Stopped at the usage limit until it resets: they go with the resume, or with the user's message if that's first.
+        if (this.schedules.resuming) return;
         const wakes = this.toolState.wakes!.takeForTurn();
         if (!wakes.length) return;
         // Messages from one other session: shown as it wrote them, as from it.
@@ -5522,7 +5526,7 @@ export class Runtime {
     /** Esc, or the stop button. `queueBack`: another stop (the session closes, /goal clear), after which nothing that waits goes on. */
     interrupt(o: { queueBack?: boolean } = {}) {
         // Stopped by the user: what watches wake it again only once they send something.
-        if (this.abort) this.toolState.wakes?.pause();
+        if (this.abort || this.goal.pending()) this.toolState.wakes?.pause();
         // Esc stops the answer: a background sub-agent's prompt isn't the answer's.
         this.cancelInteractions({ keepBackground: true });
         if (this.abort) {
@@ -6640,6 +6644,13 @@ export class Runtime {
     /** Tasks it delegated are running, whether or not a turn is. */
     get delegating(): boolean {
         return (this.agent?.delegatedTasks ?? []).some((t) => t.status === "running");
+    }
+
+    /** Something of it works now, and doesn't wait for the user. */
+    get working(): boolean {
+        if (this.status !== "waiting") return this.status === "running" || this.delegating;
+        // One of its tasks may wait for the user while another goes on.
+        return (this.agent?.delegatedTasks ?? []).some((t) => t.status === "running" && !t.doing?.asking);
     }
 
     /** Schedules run only while it's loaded: one that will run keeps it open with no window on it (it isn't busy, though). */

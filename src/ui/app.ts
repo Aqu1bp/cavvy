@@ -2328,6 +2328,7 @@ export class App {
             return this.interrupt();
         }
         if (this.goal?.pending()) {
+            this.toolState.wakes?.pause();
             this.goal.pause("Stopped with esc. It continues after your next message, or /goal resume.");
             this.notice("Goal paused. Send a message or /goal resume to continue; /goal clear removes it.", "warn");
             return;
@@ -2665,7 +2666,6 @@ export class App {
     async submitText(input: string | Draft, followUp?: FollowUp, drained = false) {
         const draft: Draft = typeof input === "string" ? { text: input, attachments: new Map() } : input;
         const text = plainText(draft.text);
-        this.toolState.wakes?.resume();
         if (this.switching) await this.switching.catch(() => undefined);
         if (text.startsWith("/") && !text.startsWith("//")) {
             const handled = await runCommand(this, text, draft);
@@ -2677,6 +2677,7 @@ export class App {
             const q: QueuedDraft = { ...draft, mode: this.busy ? (followUp ?? this.followUp()) : "queue" };
             this.queued.push(q);
             this.queueUpdated();
+            this.toolState.wakes?.resume();
             if (q.mode === "steer" && this.joins(q)) this.agent?.queueChanged?.();
             // Back before an idle compaction is done: it stops, and this runs on the cache that's still warm.
             if (this.idleCompacting) this.abort?.abort();
@@ -2719,6 +2720,8 @@ export class App {
         this.idleCompact.disarm();
         // The user's own turn: a resume waiting for the usage limit isn't needed.
         if (!this.scheduledTurn) this.schedules.userSent();
+        // What a stop held back may start turns again: this one is the user's.
+        if (!this.scheduledTurn && opts.kind !== "wake") this.toolState.wakes?.resume();
         this.scheduledTurn = false;
         const ac = (this.abort = new AbortController());
         this.turnStart = Date.now();
@@ -2963,6 +2966,8 @@ export class App {
             const label = adopt.label?.trim() || `${getProvider(adopt.provider)?.name ?? adopt.provider} reported back`;
             return void this.startTurn(label, { display: label, kind: "wake", adopt });
         }
+        // Stopped at the usage limit until it resets: they go with the resume, or with the user's message if that's first.
+        if (this.schedules.resuming) return;
         const wakes = this.toolState.wakes!.takeForTurn();
         if (!wakes.length) return;
         void this.startTurn(formatWakes(wakes), { display: wakeDisplay(wakes), kind: "wake", wakes });
@@ -3035,6 +3040,8 @@ export class App {
             this.active.clear();
             this.detached.clear();
             this.renderLive();
+            // A task that ended meanwhile: nothing keeps the computer awake now.
+            this.persistBackground();
             this.afterTask(ac.signal.aborted && !carryOn);
         }
     }

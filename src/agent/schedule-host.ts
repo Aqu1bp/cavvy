@@ -178,6 +178,11 @@ export class SessionSchedules {
         this.scheduler.poke();
     }
 
+    /** A resume waits for the usage limit to reset: a turn an event started before then would only hit it again. */
+    get resuming(): boolean {
+        return this.scheduler.list().some((j) => j.kind === "resume" && !j.paused);
+    }
+
     /** The user sent something themselves: a resume waiting for the limit isn't needed any more. */
     userSent() {
         this.resumes = 0;

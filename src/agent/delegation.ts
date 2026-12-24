@@ -200,6 +200,11 @@ function duration(ms: number): string {
     return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 }
 
+/** Stopped, by the user or by the agent, though it may have finished as it was. */
+export function wasStopped(t: DelegatedTask): boolean {
+    return t.status === "cancelled" || t.controller.signal.aborted;
+}
+
 /** A task's result (or state) for the main agent. */
 export function taskReport(t: DelegatedTask): string {
     const head = `Task ${t.id} "${t.description}" (${t.agent} on ${t.model}${t.effort ? `, ${t.effort} effort` : ""})`;
@@ -224,8 +229,8 @@ export class Delegations {
     private closed = false;
     /** The calls waiting on a task now (endWaits). */
     private waits = new Set<() => void>();
-    /** Messages the user sent (endWaits): one that came while a task was being set up means its call doesn't wait. */
-    messages = 0;
+    /** The user sent a message the agent may not have read yet (endWaits): a call it makes meanwhile doesn't wait. */
+    private unread = false;
 
     constructor(
         private run: (req: ChildRequest, signal: AbortSignal, doing: (d: TaskDoing) => void) => Promise<ChildResult>,
@@ -245,8 +250,13 @@ export class Delegations {
 
     /** The user sent a message for the running turn: the calls waiting on a task return, so the agent reads it. The tasks go on. */
     endWaits() {
-        this.messages++;
+        this.unread = true;
         for (const end of [...this.waits]) end();
+    }
+
+    /** What the user sent so far goes with the agent's next request: calls may wait again. */
+    messagesRead() {
+        this.unread = false;
     }
 
     /**
@@ -308,6 +318,7 @@ export class Delegations {
     async wait(tasks: DelegatedTask[], ms: number, signal?: AbortSignal, all = false, yields = false): Promise<boolean> {
         const open = tasks.filter((t) => t.status === "running");
         if (!open.length || ms <= 0) return false;
+        if (yields && this.unread) return true;
         let ended = false;
         let end: (() => void) | undefined;
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -513,7 +524,6 @@ export function orchestratorTools(h: OrchestratorHost): ServerTool[] {
             annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
             call: async (args, ctx) => {
                 const generation = h.tasks.generation;
-                const messages = h.tasks.messages;
                 const prompt = str(args.task);
                 const description = str(args.description) || prompt.slice(0, 40);
                 if (!prompt) return { text: "The task is empty: say what the delegated agent should do.", isError: true };
@@ -539,8 +549,7 @@ export function orchestratorTools(h: OrchestratorHost): ServerTool[] {
                 const t = h.tasks.start({ description, prompt, agent: def.name, model, effort, callId, writes: !def.readOnly && def.isolation !== "worktree", generation, foreground: waits });
                 if (typeof t === "string") return { text: t, isError: true };
                 if (!waits) return { text: `Started task ${t.id} "${t.description}" (${t.agent} on ${t.model}${t.effort ? `, ${t.effort} effort` : ""}). ${later} Cancel it with task_cancel.` };
-                const said = h.tasks.messages !== messages;
-                const early = (await h.tasks.waitForeground(t, said ? 0 : waitMs(args.timeout_minutes, DELEGATION_LIMITS.defaultWaitMs), ctx.signal, true)) || said;
+                const early = await h.tasks.waitForeground(t, waitMs(args.timeout_minutes, DELEGATION_LIMITS.defaultWaitMs), ctx.signal, true);
                 if (t.status === "running") return { text: `${taskReport(t)}\n\n${early ? WAIT_ENDED : "It keeps running."} ${later} Cancel it with task_cancel.` };
                 return { text: deliver(t, ctx.signal), isError: t.status === "failed" };
             },

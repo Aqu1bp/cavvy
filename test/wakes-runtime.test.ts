@@ -90,6 +90,8 @@ test("after the user interrupts, a wake waits for their next message, and goes w
     }
 });
 
+/** A finished task's report, waiting to wake its session. */
+const REPORT = { source: "task", key: "task-1@1", label: "Background sub-agent finished: Review", text: "THE-REPORT", saved: true, unlimited: true } as const;
 const answers = (rt: { session: { messages: { role: string }[] } }) => rt.session.messages.filter((m) => m.role === "assistant").length;
 const saidByAgent = (rt: { session: { messages: unknown[] } }) => JSON.stringify(rt.session.messages.filter((m: any) => m.role === "assistant"));
 
@@ -177,6 +179,98 @@ test("stopped by the user, a session starts nothing for a report; closed meanwhi
         expect(told).toHaveLength(1);
         expect(JSON.stringify(told[0])).toContain("hello again");
         expect(again.session.heldReports.size).toBe(0);
+    } finally {
+        await engine.stop();
+    }
+}, 30_000);
+
+test("a goal stopped while it waits for a task: the task's report starts nothing", async () => {
+    const { engine, rt } = await session();
+    try {
+        await rt.ready;
+        const goal = rt.goal as unknown as { pending(): boolean; pause(note: string): void };
+        let waiting = true;
+        goal.pending = () => waiting;
+        goal.pause = () => void (waiting = false);
+        rt.interrupt();
+        rt.toolState.wakes!.push(REPORT);
+        await Bun.sleep(400);
+        expect([rt.busy, rt.toolState.wakes!.size]).toEqual([false, 1]);
+    } finally {
+        await engine.stop();
+    }
+});
+
+test("a side chat that's been closed starts no turn for a report; back by Undo, it does", async () => {
+    const { engine, c, id, rt } = await session();
+    try {
+        await rt.ready;
+        const { id: sideId } = (await engine.handle(c, "session.sideChat", { id })) as { id: string };
+        const side = engine.runtimes.get(sideId)!;
+        await side.ready;
+        engine.closeSideChat(rt);
+        side.toolState.wakes!.push(REPORT);
+        await Bun.sleep(400);
+        expect([side.busy, side.toolState.wakes!.size]).toEqual([false, 1]);
+        engine.reopenSideChat(rt);
+        await until(() => side.session.messages.some((m) => m.meta?.kind === "wake"));
+        await until(() => !side.busy);
+    } finally {
+        await engine.stop();
+    }
+}, 30_000);
+
+test("stopped at the usage limit with a resume waiting, a report goes with the resume, which it doesn't call off", async () => {
+    const { engine, rt } = await session();
+    try {
+        await rt.ready;
+        expect(rt.schedules.resumeAfter(Date.now() + 3_600_000)).toBeUndefined();
+        rt.toolState.wakes!.push(REPORT);
+        await Bun.sleep(400);
+        expect([rt.busy, rt.toolState.wakes!.size, rt.schedules.resuming]).toEqual([false, 1, true]);
+        await (rt as unknown as { runScheduled(prompt: string, job: { kind: string }, label: string): Promise<unknown> }).runScheduled("Continue where you left off.", { kind: "resume" }, "Resuming");
+        await until(() => !rt.busy);
+        expect(JSON.stringify(rt.session.messages).split("THE-REPORT")).toHaveLength(2);
+        expect(rt.session.messages.some((m) => m.meta?.kind === "wake")).toBe(false);
+    } finally {
+        await engine.stop();
+    }
+}, 30_000);
+
+test("while one task waits for the user, another that works still counts as working", async () => {
+    const { engine, rt } = await session();
+    try {
+        await rt.ready;
+        const tasks = [{ status: "running", doing: { asking: "Edit(a.ts)" } }, { status: "running", doing: {} }];
+        Object.defineProperty(rt.agent!, "delegatedTasks", { configurable: true, get: () => tasks });
+        const status = (s: string) => Object.defineProperty(rt, "status", { configurable: true, get: () => s });
+        status("waiting");
+        expect(rt.working).toBe(true);
+        tasks[1]!.status = "done";
+        expect(rt.working).toBe(false);
+        // Answered: it goes on, though its own word of that comes a moment later.
+        status("idle");
+        expect(rt.working).toBe(true);
+        tasks[0]!.status = "done";
+        expect(rt.working).toBe(false);
+        delete (rt.agent as unknown as { delegatedTasks?: unknown }).delegatedTasks;
+        delete (rt as unknown as { status?: unknown }).status;
+    } finally {
+        await engine.stop();
+    }
+});
+
+test("after a stop, a command that stays here leaves a report waiting", async () => {
+    const { engine, c, id, rt } = await session();
+    try {
+        await rt.ready;
+        rt.toolState.wakes!.pause();
+        rt.toolState.wakes!.push(REPORT);
+        await engine.handle(c, "session.send", { id, text: "/schedules" });
+        await Bun.sleep(400);
+        expect([rt.busy, rt.toolState.wakes!.isPaused, rt.toolState.wakes!.size]).toEqual([false, true, 1]);
+        await engine.handle(c, "session.send", { id, text: "go on" });
+        await until(() => !rt.busy && JSON.stringify(rt.session.messages).includes("THE-REPORT"));
     } finally {
         await engine.stop();
     }
@@ -560,9 +654,9 @@ describe("an adopted turn's unsent context (#282 review round 3)", () => {
             rt.adoptWake({ provider: "fake-cli", ref: "turn-8", label: "Background task finished: Map auth" });
             await until(() => turns.length === 1 && rt.idle);
             rt.agent!.setModel(realModel, realClient);
-            const before = mock.bodies.length;
+            const before = mock.bodies.at(-1);
             await engine.handle(c, "session.send", { id, text: "and now, api?" });
-            await until(() => rt.idle && mock.bodies.length > before);
+            await until(() => rt.idle && mock.bodies.at(-1) !== before);
             expect(count(lastTurnRequest(), TOKEN)).toBe(1);
         } finally {
             await engine.stop();

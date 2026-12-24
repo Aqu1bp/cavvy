@@ -3,7 +3,7 @@
 // Task tool. Fake CLIs (test/fixtures) and a scripted model stand in for the
 // real ones; nothing here runs the real CLIs or touches the network.
 
-import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
@@ -618,16 +618,32 @@ describe("the delegate tools", () => {
         // Esc stops what the turn waits on: not this any more.
         expect(tasks.cancelForeground()).toBe(0);
         for (const args of [{ task_id: "task-1", wait_seconds: 30 }, { wait_seconds: 30 }]) {
+            tasks.messagesRead();
             const waiting = call("task_status", args);
             await Bun.sleep(20);
             tasks.endWaits();
             expect((await waiting).text).toContain("The wait ended early because the user sent a message");
         }
+        tasks.messagesRead();
         g.open();
         const done = await call("task_status", { task_id: "task-1", wait_seconds: 5 });
         expect(done.text).toContain("did: a");
         expect(done.text).not.toContain("ended early");
-        // task_cancel's own wait for the task to stop isn't one of these.
+    });
+
+    test("a message sent before a call waits: the call doesn't, until the agent has read it", async () => {
+        const g = gate();
+        const { call, tasks } = setup("claude-code", gated(g));
+        await call("delegate", { task: "a", description: "A", model: "gemini:gemini-test", wait: false });
+        tasks.endWaits();
+        for (const args of [{ task_id: "task-1", wait_seconds: 30 }, { wait_seconds: 30 }]) expect((await call("task_status", args)).text).toContain("The wait ended early because the user sent a message");
+        tasks.messagesRead();
+        const waiting = call("task_status", { task_id: "task-1", wait_seconds: 30 });
+        await Bun.sleep(20);
+        g.open();
+        const done = await waiting;
+        expect(done.text).toContain("did: a");
+        expect(done.text).not.toContain("ended early");
     });
 
     test("a message sent while a task is being set up: its call doesn't wait", async () => {
@@ -872,13 +888,15 @@ describe("Claude Code as the main agent", () => {
         // As the app does when the session is idle.
         const taken = wakes.takeForTurn();
         expect(task().delivered).toBe(true);
-        expect(session.heldReports.size).toBe(0);
+        // The session keeps it until the turn's prompt is stored.
+        expect(session.heldReports.size).toBe(1);
         calls([]);
         const { formatWakes } = await import("../src/agent/wakes");
         expect(await agent.run([{ type: "text", text: formatWakes(taken) }], { signal: new AbortController().signal, kind: "wake" })).toBe("done");
         const last = userTexts().at(-1)!;
         expect(last).toContain("A task you delegated (with the cavvy delegate tool) has ended.");
         expect(last.split("Looks fine.")).toHaveLength(2);
+        expect(session.heldReports.size).toBe(0);
         // Once: not again with what the user sends next.
         await agent.run([{ type: "text", text: "thanks" }], { signal: new AbortController().signal });
         expect(userTexts().at(-1)).not.toContain("Looks fine.");
@@ -940,6 +958,73 @@ describe("Claude Code as the main agent", () => {
         expect(again.heldReports.size).toBe(0);
         again.release();
         expect(Session.load(session.path).heldReports.size).toBe(0);
+    });
+
+    test("a message sent while the CLI is on its way to a wait ends that wait; read, the next one waits again", async () => {
+        const { agent, run, g } = await leftReview();
+        const before = mcpResults().length;
+        calls([{ tool: "task_status", args: { task_id: "task-1", wait_seconds: 30 } }, { tool: "task_status", args: { task_id: "task-1", wait_seconds: 1 } }]);
+        const running = run("anything yet?");
+        agent.queueChanged();
+        expect(await running).toBe("done");
+        const [first, second] = mcpResults().slice(before).map((r: { text: string }) => r.text);
+        expect(first).toContain("The wait ended early because the user sent a message");
+        expect(second).toContain("is still running");
+        expect(second).not.toContain("ended early");
+        g.open();
+    });
+
+    test("a report whose turn never stored its prompt (the session closed first) is given once it's open again", async () => {
+        const { agent, g, wakes, session } = await leftReview({ persist: true });
+        g.open();
+        await until(() => wakes.size === 1);
+        expect(wakes.takeForTurn()).toHaveLength(1);
+        wakes.dispose();
+        await agent.dispose();
+        session.release();
+        expect([...Session.load(session.path).heldReports.values()][0]).toContain("Looks fine.");
+    });
+
+    test("a session that closes the moment a task ends keeps its report", async () => {
+        const { agent, g, wakes, session, task } = await leftReview({ persist: true });
+        g.open();
+        await task().settled;
+        expect(wakes.size).toBe(0);
+        await agent.dispose();
+        session.release();
+        expect([...Session.load(session.path).heldReports.values()][0]).toContain("Looks fine.");
+    });
+
+    test("a task the user stopped as it finished (its worktree being cleaned up) wakes nothing", async () => {
+        const { run, agent, wakes } = await leftReview();
+        let finish!: () => void;
+        (agent as any).runChild = async () => (await new Promise<void>((r) => (finish = r)), { status: "done", report: "Did it.", model: "gemini:gemini-test", tokens: 1, durationMs: 1 });
+        agent.stopDelegated("task-1");
+        calls([{ tool: "delegate", args: { task: "Fix it", description: "Fix", model: "gemini:gemini-test", wait: false } }]);
+        expect(await run("fix it")).toBe("done");
+        const fix = agent.delegatedTasks[1]!;
+        expect(agent.stopDelegated(fix.id)).toBe(1);
+        finish();
+        await fix.settled;
+        await Bun.sleep(30);
+        expect([fix.status, wakes.size]).toEqual(["done", 0]);
+        calls([]);
+        expect(await run("go on")).toBe("done");
+        expect(userTexts().at(-1)).toContain("Did it.");
+    });
+
+    test("a key in a task's description isn't shown when its end wakes the agent", async () => {
+        const key = `sk-ant-api03-${"a1B2".repeat(20)}`;
+        process.env.FAKE_SCENARIO = "mcp";
+        calls([{ tool: "delegate", args: { task: "Check it", description: `Try ${key}`, model: "gemini:gemini-test", agent: "explore", wait: false } }]);
+        script = () => say("Works.");
+        const { run, agent } = await makeAgent({ provider: "claude-code", wakes: true });
+        await run("check the key");
+        const said = () => agent.state.wakes!.pending().map((w) => w.label);
+        await until(() => said().length === 1 || agent.delegatedTasks[0]?.delivered === true);
+        const shown = [...said(), ...agent.options.session.notices.map((n) => n.text)].join("\n");
+        expect(shown).toContain("Background sub-agent finished: Try ");
+        expect(shown).not.toContain(key);
     });
 
     test("while a sub-agent waits for the user's approval, its status says so", async () => {
@@ -2321,6 +2406,47 @@ describe("the app", () => {
         } finally {
             backgroundPoll.ms = saved;
             if ((app as any).backgroundTimer) clearInterval((app as any).backgroundTimer);
+        }
+    });
+
+    test("in the terminal, /tasks after esc leaves a report waiting; a message lets it start turns again", async () => {
+        const { app } = tuiApp();
+        const wakes = app.toolState.wakes!;
+        wakes.pause();
+        wakes.push({ source: "task", key: "task-1@1", label: "Background sub-agent finished: Review", text: "THE-REPORT", saved: true, unlimited: true });
+        app.print = () => {};
+        await app.submitText("/tasks");
+        expect([wakes.isPaused, wakes.size]).toEqual([true, 1]);
+        (app as any).busy = true;
+        await app.submitText("go on");
+        expect(wakes.isPaused).toBe(false);
+        wakes.dispose();
+    });
+
+    test("in the terminal, esc on a goal waiting for a task holds back the task's report", async () => {
+        const { app } = tuiApp();
+        let paused = 0;
+        (app as any).goal = { pending: () => paused === 0, pause: () => void paused++ };
+        (app as any).escapeKey();
+        expect([paused, app.toolState.wakes!.isPaused]).toEqual([1, true]);
+    });
+
+    test("in the terminal, a task that ends during a ! command doesn't keep the computer awake after it", async () => {
+        const { keepAwake } = await import("../src/agent/keep-awake");
+        const { app } = tuiApp();
+        const held: boolean[] = [];
+        const set = spyOn(keepAwake, "set").mockImplementation((_who, on) => void held.push(on));
+        try {
+            const task = { id: "task-1", description: "Review", model: "gemini:gemini-test", status: "running", startedAt: Date.now() };
+            (app as any).agent = { delegatedTasks: [task] };
+            await app.runTask("Running", async () => {
+                task.status = "done";
+                (app as any).persistBackground();
+                expect(held.at(-1)).toBe(true);
+            });
+            expect(held.at(-1)).toBe(false);
+        } finally {
+            set.mockRestore();
         }
     });
 
