@@ -7,7 +7,7 @@ import { applySync, forgetSyncedFiles, syncedAnswer } from "../servers/sync";
 import { applyStateFrom, forgetSyncedState, syncedStateFor } from "../servers/sync-merge";
 import type { ApplyStateResult } from "../servers/sync-state";
 import { installState, startInstall } from "../servers/sync-install";
-import { FAR_GRACE_MS, searchServers, withServers, trashOnServers } from "./far-search";
+import { FAR_GRACE_MS, searchServers, suggestionsOnServers, withServers, trashOnServers } from "./far-search";
 import { answerPeers, homeFarPeers, peersDenied, PEERS_WAIT_MS, serverFarPeers } from "./far-peers";
 import { noteScheduleIndex, readScheduleIndex } from "../agent/schedule-host";
 import type { ServerSetup } from "../tools/server-tools";
@@ -25,7 +25,7 @@ import { GUIDE_SYSTEM, guidePrompt, parseGuide } from "./github/guide";
 import { listGithub, OPEN, readCheckLog, readChoices, readFiles, readIssue, readPull } from "./github/read";
 import { dropKept, githubViews, keepGuide, keepList, keptList, readGuide, saveGithubView } from "./github/store";
 import type { GhGuide } from "./github/types";
-import { planLimitKey, type AccountInfo, type BackgroundTaskInfo, type GitBranchNameInfo, type OthersIn, type StartTaskResult, type SuggestedBy, type SuggestionAction, type TurnOther } from "./protocol";
+import { planLimitKey, type AccountInfo, type BackgroundTaskInfo, type GitBranchNameInfo, type OthersIn, type StartTaskResult, type SuggestedBy, type SuggestionAction, type SuggestionCard, type SuggestionList, type TurnOther } from "./protocol";
 import { endedText } from "../agent/background";
 import { FileHistory } from "../agent/checkpoints";
 import { limitAccountLabel, mergeLimits, type MergeHow } from "../backends/limits";
@@ -96,7 +96,8 @@ import { isReadOnly, type ToolResult } from "../tools/types";
 import type { LentCall, LentResult } from "../servers/watch";
 import { askedModel, peerOps, type PeerHost } from "./session-peers";
 import type { TurnEndReason } from "../agent/agent";
-import { knownOf, quotedTitle, SUGGEST_LIMITS, taskSlug, type KnownSuggestion } from "../agent/suggestions";
+import { knownOf, quotedTitle, shownSuggestions, SUGGEST_LIMITS, taskSlug, type KnownSuggestion } from "../agent/suggestions";
+import { readNotes, validNote } from "../agent/suggestion-notes";
 import { checkMessage, narrowerMode, PeerError, projectOf, type FarPeers } from "../agent/peers";
 import { findMatch } from "../permissions/rules";
 import { getServer, listServers, requireServer, SERVER_NAME } from "../servers/store";
@@ -2918,6 +2919,34 @@ export class Engine {
         });
     }
 
+    /** Tasks waiting for the user on this machine, as last kept (suggestionsKept): no session file is read for it. */
+    waitingSuggestions(): SuggestionList["rows"] {
+        const since = Date.now() - SUGGEST_LIMITS.knownMs;
+        const notes = readNotes();
+        return (readStore().suggested ?? [])
+            .filter((k) => k.state === "pending" && k.at >= since && !k.trashed)
+            .map((k) => {
+                const note = validNote(notes[`${k.session}#${k.id}`]);
+                return { session: k.session, id: k.id, title: visible(k.title).text, at: k.at, project: k.project, ...(k.from ? { from: k.from } : {}), ...(note ? { note } : {}) };
+            });
+    }
+
+    /** A waiting task's card and what it starts from: its session's file read, unless it's loaded; it isn't opened for it. */
+    suggestionCard(id: string, suggestionId: string): SuggestionCard {
+        const live = this.runtimes.get(id);
+        const session = live?.session ?? this.loadSession(id);
+        try {
+            const suggestion = shownSuggestions(session.suggestions.values()).find((s) => s.id === suggestionId);
+            if (!suggestion) throw new RpcError("That suggestion is gone.", "not_found");
+            const { cwd: at, from } = session.meta;
+            // Its worktree removed since: the project it was made from.
+            const cwd = !isDir(at) && from && isDir(from) ? from : at;
+            return { suggestion, from: { title: live?.title ?? "", cwd, ...(session.model ? { model: session.model } : {}), git: Boolean(isDir(cwd) && gitRoot(cwd)) } };
+        } finally {
+            if (!live) session.release();
+        }
+    }
+
     /** What's been suggested in `cwd`'s repository and still counts (SUGGEST_LIMITS.knownMs), by any session. */
     suggestedIn(cwd: string): KnownSuggestion[] {
         const all = readStore().suggested;
@@ -3066,8 +3095,8 @@ export class Engine {
         if (before) return { ...before, existing: true };
         if (this.stopping) throw new RpcError("Cavvy server is stopping.", "stopping");
         const title = text(p.title, "title", 200).replace(/\s+/g, " ").trim().slice(0, SUGGEST_LIMITS.title);
-        // The user may have added to the agent's prompt: more than it may write, still bounded.
-        const prompt = text(p.prompt, "prompt", 20_000).trim();
+        // The user may have added to the agent's prompt, or put several tasks' together: more than it may write, still bounded.
+        const prompt = text(p.prompt, "prompt", 100_000).trim();
         if (!title || !prompt) throw new RpcError("Give it a title and a prompt.", "invalid");
         const ref = text(p.model, "model", 300);
         const effort = optText(p.effort, "effort", 20);
@@ -5576,6 +5605,14 @@ export class Engine {
                 return await this.archiveOffer(client, text(p.id, "id", 200));
             case "session.planInfo":
                 return this.planInfo(this.runtime(text(p.id, "id", 200)), optText(p.toolId, "toolId", 200));
+            case "suggestions.list": {
+                const here = this.waitingSuggestions();
+                if (p.servers !== true || this.o.away || client.machine) return { rows: here, silent: [] } satisfies SuggestionList;
+                const there = await suggestionsOnServers(this.serverLinks?.connectedServers() ?? new Map());
+                return { rows: [...here, ...there.rows], silent: there.silent } satisfies SuggestionList;
+            }
+            case "session.suggestionCard":
+                return this.suggestionCard(checkId(p.id), text(p.suggestionId, "suggestionId", 300));
             case "session.suggestion": {
                 const id = str(p.id, "id");
                 const sid = text(p.suggestionId, "suggestionId", 300);

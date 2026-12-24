@@ -5,6 +5,7 @@
 // Requests:  client -> { id, method, params }      server -> { id, result } | { id, error }
 // Events:    server -> { event }                   (session timelines, sidebar updates, notifications)
 
+import type { SuggestionNote } from "../agent/suggestion-notes";
 import type { DiagnosticReport } from "../lsp/diagnostics";
 import type { BackgroundTaskInfo } from "../backends/live/info";
 
@@ -789,6 +790,48 @@ export interface SuggestionState {
     claimedAt?: number;
     /** Where its turn is (as Turn.pos), so a window can go to its card in turns it hasn't fetched. Missing from older servers. */
     pos?: { seg: number; index: number };
+}
+
+export type { SuggestionNote };
+
+/** A task waiting for the user, as the Suggested page lists it: its card (SuggestionCard) is asked for when it's opened. */
+export interface SuggestionRow {
+    /** The session its agent suggested it in, and its id there. */
+    session: string;
+    id: string;
+    title: string;
+    /** When it was suggested, ms. */
+    at: number;
+    /** The repository's main checkout. */
+    project: string;
+    /** Its session's title, shortened. */
+    from?: string;
+    /** The server its session is on; none: the machine asked. */
+    machine?: string;
+    /** What the agent that sorted the list says of it; none: suggested since. */
+    note?: SuggestionNote;
+}
+
+/** What the Suggested page lists. `silent`: the servers that didn't answer: theirs aren't known, which isn't none. */
+export interface SuggestionList {
+    rows: SuggestionRow[];
+    silent: string[];
+}
+
+/** One waiting task with what its card starts from, read without opening its session. */
+export interface SuggestionCard {
+    suggestion: SuggestionState;
+    from: SuggestionFrom;
+}
+
+/** The suggesting session, as a card needs it. */
+export interface SuggestionFrom {
+    title: string;
+    cwd: string;
+    model?: string;
+    effort?: EffortLevel;
+    /** Its folder is in a Git repository: a new worktree can be made there. */
+    git: boolean;
 }
 
 /** Where a suggestion went. */
@@ -3096,6 +3139,10 @@ export interface Methods {
     "session.planInfo": { params: { id: string; toolId?: string }; result: PlanInfo };
     /** A managed worktree on a new branch, and a new session there working on the plan; the plan card is answered so the planning session stops. */
     "session.implementPlan": { params: ImplementPlanParams; result: ImplementPlanResult };
+    /** Tasks waiting for the user on this machine; `servers`: and on the servers it's connected to. */
+    "suggestions.list": { params: { servers?: boolean }; result: SuggestionList };
+    /** One of them, to show its card outside its session. */
+    "session.suggestionCard": { params: { id: string; suggestionId: string }; result: SuggestionCard };
     /** A suggested task's card: claim it to start it, record how the start went, dismiss or restore it (SuggestionAction). */
     "session.suggestion": { params: { id: string; suggestionId: string } & SuggestionAction; result: SuggestionState };
     /**

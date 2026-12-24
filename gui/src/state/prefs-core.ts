@@ -64,6 +64,8 @@ export interface Prefs {
     motion: "instant" | "quick" | "smooth";
     /** Settings → Appearance → Theme: a built-in's id or one of ~/.cavvy/themes; unset, none. */
     themeId?: string;
+    /** When the Suggested page was last looked at, ms: what's come since is new. */
+    suggestedSeen?: number;
     /** A theme's scene moves (the system's reduced motion always stops it). */
     themeMotion: boolean;
 }
