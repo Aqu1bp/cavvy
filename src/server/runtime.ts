@@ -6646,7 +6646,7 @@ export class Runtime {
     private syncBackground() {
         const bg = this.toolState.background;
         if (!bg || this.closed) return;
-        this.engine.holdAwake(this);
+        this.engine.workChanged(this);
         const src = { delegated: this.agent?.delegatedTasks, shells: this.toolState.shells };
         // One that ended on its own is news, in this window or as a notification (the GUI decides which). Not with
         // the agentCli.liveSessions kill switch off: a delegated task's end is a transcript line then, as before.
@@ -6779,6 +6779,11 @@ export class Runtime {
     /** Tasks it delegated are running, whether or not a turn is. */
     get delegating(): boolean {
         return (this.agent?.delegatedTasks ?? []).some((t) => t.status === "running");
+    }
+
+    /** A turn runs, or sub-agents one left in the background, whose reports start the next. */
+    get checking(): boolean {
+        return this.busy || this.delegating || (this.agent?.backgroundTasks() ?? []).some((t) => t.kind === "agent" && t.status === "running");
     }
 
     /** Something of it works now, and doesn't wait for the user. */

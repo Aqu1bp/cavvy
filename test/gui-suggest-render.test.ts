@@ -28,7 +28,7 @@ function createStore<T extends Record<string, any>>(init: T) {
     return [new Proxy({}, { get: (_t, k) => at(String(k))[0]() }), (k: string, v: any) => at(k)[1](() => v)] as const;
 }
 
-function card(o: { machine?: string; cwd?: string; start?: (pick: any) => Promise<any> } = {}) {
+function card(o: { machine?: string; cwd?: string; page?: { title: string; cwd: string; git: boolean }; start?: (pick: any) => Promise<any> } = {}) {
     const nodes: Node[] = [];
     const resolve = (value: any): any => (typeof value === "function" ? resolve(value()) : value);
     const renderer = {
@@ -125,12 +125,13 @@ function card(o: { machine?: string; cwd?: string; start?: (pick: any) => Promis
         },
         Check: icon, ChevronDown: icon, CircleAlert: icon, Folder: icon, Laptop: icon, Server: icon, TriangleAlert: icon, X: icon,
     };
-    const made = new Function(...Object.keys(deps), `${js}; return { SuggestCard, SuggestJump, problemOf };`)(...Object.values(deps));
+    const made = new Function(...Object.keys(deps), `${js}; return { SuggestCard, Pending, SuggestJump, problemOf };`)(...Object.values(deps));
     const suggestion = { id: "call-1", title: "Fix the flaky test", prompt: "It fails", why: "Saw it fail twice", at: 0, state: "pending" };
     let dispose!: () => void;
     solid.createRoot((d: () => void) => {
         dispose = d;
-        made.SuggestCard({ suggestion, sessionId: "s1" });
+        if (o.page) made.Pending({ suggestion, sessionId: "s1", key: "s1#call-1", enter: false, place: { from: o.page, dismiss: { label: "Dismiss", run() {} } } });
+        else made.SuggestCard({ suggestion, sessionId: "s1" });
     });
     const find = (pred: (n: Node) => boolean) => nodes.find(pred);
     const byClass = (c: string) => find((n) => typeof n.props.class === "string" && n.props.class.split(" ").includes(c));
@@ -146,6 +147,18 @@ test("it starts on the suggesting session's machine and folder, and nothing in i
         expect(c.byClass("sg-folder")!.props["data-tip"]).toBe("/srv/repo");
         // Nothing focuses itself.
         expect(c.nodes.some((n) => "autofocus" in n.props || "autoFocus" in n.props)).toBe(false);
+    } finally {
+        c.dispose();
+    }
+});
+
+test("on the Suggested page, with the session's worktree gone and the session open: it starts in the project it was made from", async () => {
+    const c = card({ cwd: "/home/me/repo/.claude/worktrees/gone", page: { title: "Fix the docs", cwd: "/home/me/repo", git: true } });
+    try {
+        expect(c.byClass("sg-folder")!.props["data-tip"]).toBe("~/repo");
+        c.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm btn-primary")!.props.onClick();
+        await Bun.sleep(0);
+        expect(c.starts[0]).toMatchObject({ cwd: "/home/me/repo", worktree: true });
     } finally {
         c.dispose();
     }

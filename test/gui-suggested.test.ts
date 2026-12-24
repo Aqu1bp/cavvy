@@ -164,6 +164,11 @@ test("a session open to be read, its folder gone: a task dismissed there leaves 
         expect(waiting()).toEqual([["r2", cwd]]);
         await engine.handle(client, "session.suggestion", { id, suggestionId: "r1", action: "pending" });
         expect(waiting()).toEqual([["r1", cwd], ["r2", cwd]]);
+        // Rewound past in a terminal: gone, not waiting again.
+        const rt = engine.runtimes.get(id)!;
+        rt.session.setSuggestion({ ...rt.session.suggestions.get("r1")!, state: "withdrawn" });
+        engine.suggestionsKept(rt);
+        expect(waiting()).toEqual([["r2", cwd]]);
     } finally {
         await engine.stop?.();
     }

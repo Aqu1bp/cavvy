@@ -160,6 +160,15 @@ test("a sort session: one a project, with a say in every waiting task and their 
     // Told as it began and as it stopped.
     expect(sent.filter((e) => e.type === "suggestions.changed").length).toBe(2);
     expect((await call<SuggestionList>("suggestions.list", {})).sorting).toEqual([]);
+    // Its turn over with a sub-agent still at work, whose report starts the next: it goes on, and there's no second one.
+    const helper = { id: "bg-1", provider: "fake-cli", kind: "agent" as const, label: "Check two", toolUseId: "toolu_1", startedAt: Date.now(), stoppable: true };
+    rt.toolState.background!.report({ ...helper, status: "running" });
+    await until(() => sent.filter((e) => e.type === "suggestions.changed").length === 3);
+    expect((await call<SuggestionList>("suggestions.list", {})).sorting.map((s) => s.session)).toEqual([rt.id]);
+    expect(await call<{ sessionId: string }>("suggestions.sort", { project, model: "mock:mock-opus" })).toEqual({ sessionId: rt.id });
+    rt.toolState.background!.report({ ...helper, status: "done", endedAt: Date.now() });
+    await until(() => sent.filter((e) => e.type === "suggestions.changed").length === 4);
+    expect((await call<SuggestionList>("suggestions.list", {})).sorting).toEqual([]);
     expect(rt.title).toBe("Sort suggested tasks");
     expect(toolNames(rt)).toEqual(["ReadSuggestions", "NoteSuggestions"]);
 

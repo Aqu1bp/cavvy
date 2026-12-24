@@ -209,7 +209,9 @@ export function Pending(p: { suggestion: SuggestionState; sessionId: string; key
     /** The suggesting session, as it's open here, or as the page read it. */
     const from = (): (SuggestionFrom & { effort?: EffortLevel }) | undefined => {
         const v = handleFor(p.sessionId)?.view.state;
-        return v ? { title: v.title ?? "", cwd: v.cwd, model: v.model?.ref, effort: v.effort, git: Boolean(v.branch) } : p.place?.from;
+        const read = p.place?.from;
+        // The folder as the page read it: with the session's worktree gone, the project it was made from.
+        return v ? { title: v.title ?? "", cwd: read?.cwd ?? v.cwd, model: v.model?.ref, effort: v.effort, git: read?.git ?? Boolean(v.branch) } : read;
     };
     const suggesterOn = () => machineOf(p.sessionId);
 

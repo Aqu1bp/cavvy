@@ -1224,16 +1224,16 @@ export class Engine {
         void fireHooks(rt.settings(), "Notification", { session_id: rt.id, message, kind, notification_type: kind }, rt.ws.cwd, () => {});
     }
 
-    /** The computer stays awake while it works (src/agent/keep-awake.ts). */
-    holdAwake(rt: Runtime) {
+    /** Its work began or stopped, a turn's or what one left running: the computer stays awake for it (src/agent/keep-awake.ts). */
+    workChanged(rt: Runtime) {
         keepAwake.set(rt, rt.working);
+        this.sortingChanged(rt);
     }
 
     /** `listed`: its row is in the windows whatever it holds now (a rewind emptied it). */
     sessionChanged(rt: Runtime, listed = false) {
-        this.holdAwake(rt);
+        this.workChanged(rt);
         if (this.decidingTasks.has(rt.id)) return;
-        this.sortingChanged(rt);
         // One that lends to a session on a server is never listed: what it asks shows in that session (lentChanged).
         if (rt.guest) return this.lentChanged(rt);
         // A side chat isn't listed: its parent's tab shows how it is.
@@ -3030,9 +3030,9 @@ export class Engine {
 
     /** What's kept of a session whose folder can't be read, with what's become of each since. */
     private keepStates(id: string, now: ReadonlyMap<string, SuggestionRecord>) {
-        this.keepKnown(id, (readStore().suggested ?? []).filter((k) => k.session === id).map((k) => {
+        this.keepKnown(id, (readStore().suggested ?? []).filter((k) => k.session === id).flatMap((k) => {
             const state = now.get(k.id)?.state ?? k.state;
-            return { ...k, state: state === "starting" || state === "withdrawn" ? "pending" : state };
+            return state === "withdrawn" ? [] : [{ ...k, state: state === "starting" ? "pending" : state }];
         }));
     }
 
@@ -3222,13 +3222,13 @@ export class Engine {
     private sortingNow = new Set<string>();
 
     private sorting(): SuggestionSort[] {
-        return [...this.runtimes.values()].filter((rt) => rt.session.meta.sorts && rt.busy).map((rt) => ({ session: rt.id, project: projectOf(rt.ws.cwd) }));
+        return [...this.runtimes.values()].filter((rt) => rt.session.meta.sorts && rt.checking).map((rt) => ({ session: rt.id, project: projectOf(rt.ws.cwd) }));
     }
 
     /** The windows' Suggested page is told as a sort begins and as it stops. */
     private sortingChanged(rt: Runtime) {
-        if (!rt.session.meta.sorts || rt.busy === this.sortingNow.has(rt.id)) return;
-        if (rt.busy) this.sortingNow.add(rt.id);
+        if (!rt.session.meta.sorts || rt.checking === this.sortingNow.has(rt.id)) return;
+        if (rt.checking) this.sortingNow.add(rt.id);
         else this.sortingNow.delete(rt.id);
         this.broadcast({ type: "suggestions.changed" });
     }
