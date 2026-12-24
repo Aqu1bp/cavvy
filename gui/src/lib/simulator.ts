@@ -79,7 +79,7 @@ export function wheelPaced(from: Point, to: Point, ms: number, grip: Point): { a
     if (edge.x === at.x && edge.y === at.y) return { at, to };
     const rest = { x: grip.x + to.x - edge.x, y: grip.y + to.y - edge.y };
     const end = onScreen(rest);
-    if (Math.hypot(end.x - grip.x, end.y - grip.y) < WHEEL_ROOM) return { at: edge, to: edge };
+    if ((end.x !== rest.x || end.y !== rest.y) && Math.hypot(end.x - grip.x, end.y - grip.y) < WHEEL_ROOM) return { at: edge, to: edge };
     return { at: grip, to: rest, lifted: edge };
 }
 

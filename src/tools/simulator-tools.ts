@@ -97,6 +97,17 @@ function typedText(text: string, room: number): string {
     return JSON.stringify("…");
 }
 
+/** The element a ref stands for, as the screen the agent last read has it (`button "Save"`); the ref itself when it hasn't. */
+function elementOf(ref: string, screen = ""): string {
+    const line = screen.split("\n").find((l) => /^\s*- /.test(l) && l.replace(/"(?:[^"\\]|\\.)*"/g, "").includes(` [${ref.replace(/^\[|\]$/g, "")}]`));
+    const m = line && /^\s*- (\S+)(?: ("(?:[^"\\]|\\.)*"))?(?:.*? placeholder=("(?:[^"\\]|\\.)*"))?/.exec(line);
+    if (!m) return ref;
+    const name = m[2] ?? m[3];
+    const label = name ? JSON.stringify(short(JSON.parse(name) as string)) : "";
+    // Text read off the picture (a web page's) is no kind of element.
+    return m[1] === "seen" ? label || ref : `${m[1]}${label ? ` ${label}` : ""}`;
+}
+
 /** A path the agent gave, from the session's folder. */
 function pathOf(p: string, ctx: ToolContext): string {
     return isAbsolute(p) ? p : resolve(ctx.state.cwd, p);
@@ -319,17 +330,18 @@ Returns the screen once it's still, as a new outline; it says when the user used
                 return undefined;
         }
     },
-    async preview(input) {
-        // What it does, as one would say it ("Tap e12 on the simulator"): it heads the prompt, and a notification
-        // puts "Wants to" before it.
+    async preview(input, ctx) {
+        // What it does, as one would say it ("Tap button "Save" on the simulator"): it heads the prompt, and a
+        // notification puts "Wants to" before it.
+        const ref = input.ref && elementOf(input.ref, ctx?.state?.simulatorScreen);
         const on = " on the simulator";
         if (input.action === "type") {
             // Nothing to type: it empties the field.
-            if (!input.text && input.clear) return { summary: `Clear ${input.ref ?? "the field"}${on}` };
-            const into = input.ref ? ` into ${input.ref}` : "";
+            if (!input.text && input.clear) return { summary: `Clear ${ref || "the field"}${on}` };
+            const into = ref ? ` into ${ref}` : "";
             return { summary: `Type ${typedText(input.text ?? "", PROMPT_HEADING_MAX - 5 - into.length - on.length)}${into}${on}` };
         }
-        const where = input.ref ? ` ${input.action === "swipe" ? "from " : ""}${input.ref}` : typeof input.x === "number" ? ` at ${Math.round(input.x)},${Math.round(input.y ?? 0)}` : "";
+        const where = ref ? ` ${input.action === "swipe" ? "from " : ""}${ref}` : typeof input.x === "number" ? ` at ${Math.round(input.x)},${Math.round(input.y ?? 0)}` : "";
         const what = input.action === "press" ? ` ${input.key}` : input.action === "button" ? ` the ${input.button} button` : input.direction ? ` ${input.direction}` : "";
         return { summary: `${ACT_VERBS[input.action] ?? input.action}${what}${where}${on}` };
     },
@@ -406,10 +418,11 @@ function lendable(tool: Tool<any>): Tool<any> {
     return {
         ...tool,
         ...(validate ? { validate: (input: any, ctx: ToolContext) => (far(ctx) ? undefined : validate.call(tool, input, ctx)) } : {}),
-        run: (input, ctx) => {
+        run: async (input, ctx) => {
             const there = far(ctx);
-            if (!there) return run.call(tool, input, ctx);
-            return there.call(tool.name, input as Record<string, unknown>, ctx.signal, ctx.lentAs).then(keptHere);
+            const r = there ? await there.call(tool.name, input as Record<string, unknown>, ctx.signal, ctx.lentAs).then(keptHere) : await run.call(tool, input, ctx);
+            if (/^\s*- .*\[e\d+\]/m.test(r.content)) ctx.state.simulatorScreen = r.content;
+            return r;
         },
     };
 }

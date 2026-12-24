@@ -106,6 +106,8 @@ export interface ToolState {
     browser?: BrowserSession;
     /** The session's use of Xcode's simulators (src/simulator); made when it's first needed, closed with the session, shared with its sub-agents. */
     simulator?: SimulatorSession;
+    /** The simulator's screen as the agent last read it, here or on the Mac that lends it: the approval card names a ref's element by it. */
+    simulatorScreen?: string;
     /** The session's use of the apps on the user's Mac (src/computer); made when it's first needed, closed with the session, shared with its sub-agents. */
     computer?: ComputerSession;
     /** The way to a machine that lends this one tools (the user's Mac: simulators and browser: src/tools/lent.ts). */

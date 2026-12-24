@@ -95,6 +95,8 @@ test("many notches take the finger over the screen again and again, all the way"
     }
     expect(gone).toBeCloseTo(2.5, 5);
     expect(lifts).toBe(3);
+    // The last bit of the way, however short.
+    expect(wheelPaced({ x: 0.5, y: 0.01 }, { x: 0.5, y: -0.02 }, 100, grip)).toMatchObject({ at: grip, to: { y: expect.closeTo(0.68, 5) }, lifted: { y: 0 } });
     // With no room to go from where the pointer is, it stops at the edge.
     expect(wheelPaced({ x: 0.5, y: 0.01 }, { x: 0.5, y: -1 }, 100, { x: 0.5, y: 0.01 })).toEqual({ at: { x: 0.5, y: 0 }, to: { x: 0.5, y: 0 } });
 });

@@ -190,7 +190,8 @@ export function outline(root: AxNode, screen: { width: number; height: number },
                 // A button over the whole screen is what's around something (a menu's "Dismiss"): its center may be the thing.
                 const around = role === "button" && x1 - x0 >= screen.width * 0.9 && y1 - y0 >= screen.height * 0.9;
                 const [px = -1, py = -1] = n.press ?? [];
-                const press = px > x0 && px < x1 && py > y0 && py < y1;
+                // Clear of its edges: an element may have moved a little by the time it's tapped (refNow).
+                const press = px >= x0 + 4 && px <= x1 - 4 && py >= y0 + 4 && py <= y1 - 4;
                 refs.set(ref, {
                     x: around ? x0 + 10 : press ? px : Math.round(((x0 + x1) / 2) * 10) / 10,
                     y: around ? statusBar(screen) + 10 : press ? py : Math.round(((y0 + y1) / 2) * 10) / 10,

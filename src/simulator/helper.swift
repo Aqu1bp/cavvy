@@ -720,7 +720,7 @@ func describe(_ element: NSObject, depth: Int, budget: inout Int) -> [String: An
     node["frame"] = [f.origin.x, f.origin.y, f.size.width, f.size.height].map { ($0 * 10).rounded() / 10 }
     // Where iOS itself presses it: a list's switch has the whole row for its frame, and only the switch in it takes a tap.
     let pressSel = NSSelectorFromString("accessibilityActivationPoint")
-    if ["AXButton", "AXCheckBox", "AXLink", "AXRadioButton", "AXSwitch"].contains(node["role"] as? String ?? ""), element.responds(to: pressSel) {
+    if ["AXButton", "AXCell", "AXCheckBox", "AXLink", "AXMenuButton", "AXPopUpButton", "AXRadioButton", "AXSwitch"].contains(node["role"] as? String ?? ""), element.responds(to: pressSel) {
         typealias PointFn = @convention(c) (AnyObject, Selector) -> CGPoint
         let (pressOf, _) = imp(element, "accessibilityActivationPoint", as: PointFn.self)
         let p = pressOf(element, pressSel)
