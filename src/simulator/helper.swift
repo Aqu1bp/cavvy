@@ -28,10 +28,11 @@ import Vision
 let out = FileHandle.standardOutput
 let outLock = NSLock()
 
-func emit(_ type: UInt8, _ payload: Data) {
+func emit(_ type: UInt8, _ payload: Data, behind prefix: Data = Data()) {
     var header = Data([type])
-    var length = UInt32(payload.count).bigEndian
+    var length = UInt32(prefix.count + payload.count).bigEndian
     header.append(Data(bytes: &length, count: 4))
+    header.append(prefix)
     outLock.lock()
     defer { outLock.unlock() }
     out.write(header + payload)
@@ -405,7 +406,7 @@ func settle(quiet: Double, least: Double, timeout: Double) -> Bool {
 /// A picture of the stream, behind the screen's size as it was taken (two 2-byte big-endian numbers): the app may have
 /// turned the screen since.
 func emitFrame(_ jpeg: Data, _ size: (width: Int, height: Int)) {
-    emit(UInt8(ascii: "F"), Data([size.width, size.height].flatMap { [UInt8($0 >> 8 & 255), UInt8($0 & 255)] }) + jpeg)
+    emit(UInt8(ascii: "F"), jpeg, behind: Data([size.width, size.height].flatMap { [UInt8($0 >> 8 & 255), UInt8($0 & 255)] }))
 }
 
 /// On screenQueue: encodes the newest picture if the stream is on, the screen changed and the last one is far enough back.
