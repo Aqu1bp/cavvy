@@ -160,6 +160,8 @@ export interface UiBridge {
     onScreen?(): boolean;
     /** Ask the user a multiple-choice question (AskUserQuestion tool). */
     askQuestion?(question: string, options: { label: string; description?: string }[], multi: boolean): Promise<string[] | undefined>;
+    /** A run nobody watches (-p, the SDK): its askQuestion never gets an answer. */
+    unattended?: boolean;
     /**
      * The same, while the agent goes on working: `whileWorking` aborts once only the answer is waited for. Missing
      * where nobody can answer, or not beside the work (the terminal): the question is then said as text.

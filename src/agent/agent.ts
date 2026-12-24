@@ -2730,6 +2730,7 @@ export class Agent {
                 if (!a.allow && a.stop && !req.agentLabel && !req.signal?.aborted && !own.aborted) declined = true;
                 return a;
             },
+            canAsk: () => Boolean(this.o.host.ui.askQuestion) && !this.o.host.ui.unattended,
             askQuestions: async (qs, shown) => {
                 const ask = this.o.host.ui.askQuestion;
                 if (!ask) return undefined;

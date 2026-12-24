@@ -304,6 +304,7 @@ export function startQuery(params: QueryParams, sink: Sink): RunControl {
                     askPermission: ask ? (req) => askVia(ask, req, turn?.signal ?? closed.signal, emit, (name) => tally?.denials.push(name)) : undefined,
                     ui: {
                         askQuestion: async () => undefined,
+                        unattended: true,
                         approvePlan: async () => ({ approved: false, unattended: true, feedback: "This run can't approve plans. Give the complete plan as your final answer." }),
                     },
                     // Their UserPromptSubmit hooks run while they're still here: stopped meanwhile, they start the next turn.

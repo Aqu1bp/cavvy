@@ -215,6 +215,8 @@ export interface SessionHost {
     permission(req: BackendPermission): Promise<PermissionAnswer>;
     /** One answer list per question; undefined when the user dismissed them. `shown`: gets the answers as the chat shows them. */
     askQuestions(questions: BackendQuestion[], shown?: (answers: AnsweredQuestion[]) => void): Promise<string[][] | undefined>;
+    /** Whether someone can answer a question here (not in a sub-agent or a non-interactive run). Left out: yes. */
+    canAsk?(): boolean;
     approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; handoff?: boolean }>;
     /** The backend changed modes itself (a plan was approved). */
     setMode(m: PermissionMode): void;

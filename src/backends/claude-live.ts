@@ -66,6 +66,7 @@ import {
     DECLINED,
     LAUNCH_END,
     MODES,
+    NOBODY_TO_ASK,
     attachTiming,
     claudeArgs,
     claudeConfigDir,
@@ -333,6 +334,8 @@ export class ClaudeConnection implements CliConnection {
     private answeredBy = new Map<string, string[]>();
     /** Cavvy turns being interrupted. */
     private stopping = new Set<string>();
+    /** The Cavvy turn whose question or plan the user turned down: Claude Code ends it there (aborted_tools). */
+    private turnedDown?: string;
     /**
      * Prompts Esc withdraws or withdrew before Claude Code started them: stopped if it starts one anyway. In from before
      * the withdrawal is asked for until Claude Code says it dropped it (or it starts), with its record, which outlives its
@@ -1238,17 +1241,21 @@ export class ClaudeConnection implements CliConnection {
             return this.endTurn(waiting[1].ref, "error", failure ?? `${this.def.name} ended the turn with ${m.subtype}`);
         }
         const ref = turn.ref;
+        // A question dismissed or a plan turned down ends the turn as error_during_execution: the user's stop, not an error.
+        const turnedDown = this.turnedDown === ref && m.terminal_reason === "aborted_tools" && !this.stopping.has(ref);
+        this.turnedDown = undefined;
+        const stopped = turnedDown || this.stopping.has(ref);
         // Its own calls that never got a result are over (not a background sub-agent's launch: that ends with it), and a
         // sub-agent working under one in the foreground with it: a skill's says nothing more once its turn is stopped.
         for (const [id, p] of this.tools) {
             if (this.launched.has(id)) continue;
-            if (this.liveAgents.has(id) && !this.backgroundAgents.has(id)) this.endAgent(id, this.stopping.has(ref) ? "aborted" : "error");
-            this.endTool(id, p, this.stopping.has(ref) ? "Interrupted by user" : `${this.def.name} stopped before this finished.`, true);
+            if (this.liveAgents.has(id) && !this.backgroundAgents.has(id)) this.endAgent(id, stopped ? "aborted" : "error");
+            this.endTool(id, p, stopped ? "Interrupted by user" : `${this.def.name} stopped before this finished.`, true);
         }
         // Cut by a message of ours written "now" (steerOnce), not stopped: it goes on with that message. Cut before the model
         // said anything, 2.1.316 calls it error_during_execution, with an [ede_diagnostic] error that isn't one.
         const cut = m.terminal_reason === "aborted_streaming" && !this.stopping.has(ref);
-        const reason: TurnEndReason = this.stopping.has(ref) ? "aborted" : m.subtype === "error_max_turns" ? "max_turns" : !cut && (m.subtype !== "success" || m.is_error) ? "error" : "done";
+        const reason: TurnEndReason = stopped ? "aborted" : m.subtype === "error_max_turns" ? "max_turns" : !cut && (m.subtype !== "success" || m.is_error) ? "error" : "done";
         const answered = this.answeredBy.get(ref) ?? [];
         const pending = this.outstanding.get(ref);
         if (pending) {
@@ -1286,12 +1293,14 @@ export class ClaudeConnection implements CliConnection {
             const s = this.prompts.get(id)?.state;
             return s === "sent" || s === "queued";
         });
-        if (left.length && reason !== "aborted" && reason !== "error") {
+        // What was steered in meanwhile Claude Code runs after a turned-down question too: it's the user's next word.
+        const goesOn = turnedDown || (reason !== "aborted" && reason !== "error");
+        if (left.length && goesOn) {
             liveDebug("claude", "turn: result, steering still to come", { ref, left });
             return;
         }
         // Messages to steer it with are being taken from the queue as it ends: they'll continue it, or it ends then (endHeld).
-        if (this.draining.has(ref) && reason !== "aborted" && reason !== "error") {
+        if (this.draining.has(ref) && goesOn) {
             liveDebug("claude", "turn: result while steering is taken", { ref });
             this.heldEnds.set(ref, reason);
             return;
@@ -2076,6 +2085,7 @@ export class ClaudeConnection implements CliConnection {
         this.asks.set(id, ask);
         try {
             const answer = await this.permission(req, ask.signal);
+            if (answer.interrupt && (req.tool_name === "AskUserQuestion" || req.tool_name === "ExitPlanMode")) this.turnedDown = this.cur?.ref;
             if (!ask.signal.aborted) reply({ ...answer, toolUseID: req.tool_use_id });
         } catch (e) {
             if (!ask.signal.aborted) reply({ behavior: "deny", message: `The permission check failed: ${redact((e as Error).message)}`, interrupt: true, toolUseID: req.tool_use_id });
@@ -2099,6 +2109,7 @@ export class ClaudeConnection implements CliConnection {
                 const call = this.tools.get(req.tool_use_id);
                 if (call) call.answered = answered;
             });
+            if (!answers && this.host.canAsk?.() === false) return { behavior: "deny", message: NOBODY_TO_ASK };
             if (!answers) return { behavior: "deny", message: "The user dismissed the question without answering.", interrupt: true };
             return { behavior: "allow", updatedInput: { ...raw, answers: Object.fromEntries(questions.map((q, i) => [q.question, (answers[i] ?? []).join(", ")])) } };
         }

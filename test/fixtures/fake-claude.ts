@@ -398,6 +398,9 @@ let steeringWake: (() => void) | undefined;
 const spentFile = process.env.FAKE_LOG ? `${process.env.FAKE_LOG}.spent-${sessionId}` : undefined;
 let spent = spentFile && existsSync(spentFile) ? Number(readFileSync(spentFile, "utf-8")) : 0;
 
+/** How 2.1.354 ends a turn whose question or plan was denied with `interrupt`. */
+const turnedDown = () => result("error_during_execution", { terminal_reason: "aborted_tools", errors: ["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"] });
+
 function result(subtype: string, extra: Record<string, unknown> = {}) {
     const old = process.env.FAKE_OLD_RESULTS === "1";
     spent += 0.5;
@@ -1374,11 +1377,13 @@ async function turn(content: any[], uuid?: string) {
         toolUse("toolu_q", "AskUserQuestion", input);
         const r = await ask("AskUserQuestion", input, "toolu_q");
         toolResult("toolu_q", JSON.stringify(r), r.behavior !== "allow");
+        if (r.interrupt) return turnedDown();
     } else if (scenario === "plan") {
         const input = { plan: process.env.FAKE_PLAN ?? "1. Do the thing" };
         toolUse("toolu_p", "ExitPlanMode", input);
         const r = await ask("ExitPlanMode", input, "toolu_p");
         toolResult("toolu_p", JSON.stringify(r), r.behavior !== "allow");
+        if (r.interrupt) return turnedDown();
     } else if (scenario === "hang") {
         toolUse("toolu_h", "Bash", { command: "sleep 1000" });
         const fgTask = process.env.FAKE_FG_TASK === "1";
