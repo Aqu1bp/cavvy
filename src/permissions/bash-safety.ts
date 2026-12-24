@@ -860,7 +860,7 @@ function sedScriptSafe(script: string): boolean {
 // sed options that only change how it reads and prints. Any other is refused: BSD's -I and GNU's -i edit in
 // place, -f reads a script we can't see, and -l takes a value to GNU's and none to BSD's, so what
 // follows it could be the script or a file. GNU's also takes any start of a long one (`--in-pl`).
-const SED_SHORT = /^[nErsuz]$/;
+const SED_SHORT = /^[nErsuzH]$/;
 const SED_LONG = new Set(["--quiet", "--silent", "--regexp-extended", "--separate", "--unbuffered", "--null-data", "--zero-terminated", "--posix", "--debug", "--sandbox"]);
 
 function sedReadOnly(args: string[]): boolean {
@@ -876,7 +876,7 @@ function sedReadOnly(args: string[]): boolean {
             } else if (a.startsWith("--expression=")) {
                 scripts.push(a.slice(13));
                 explicit = true;
-            } else if (!SED_LONG.has(a)) return false;
+            } else if (!SED_LONG.has(a) && !/^--line-length=\d+$/.test(a)) return false;
             continue;
         }
         if (!a.startsWith("-") || a === "-") continue;
@@ -981,7 +981,7 @@ function gitReadOnly(args: string[]): boolean {
     if (subArgs.some((a) => /^--(output|ext-diff|open-files-in-pager)(=|$)/.test(a) || (sub === "grep" && (/^-[a-zA-Z0-9]*O/.test(a) || longPrefixOf(a, "open-files-in-pager", 2))))) return false;
     // Only its reading forms: expire, delete, drop and write change the reflogs. A ref without `show` is refused too,
     // as a new subcommand would look like one.
-    if (sub === "help") return subArgs.every((a) => !a.startsWith("-") || a === "-a" || a === "--all"); // -w opens the browser the config names
+    if (sub === "help") return !subArgs.some((a) => /^-[a-z]*w/.test(a) || longPrefixOf(a, "web", 1)); // it opens the browser the config names
     if (sub === "reflog") return subArgs[0] === undefined || subArgs[0].startsWith("-") || ["show", "exists", "list"].includes(subArgs[0]);
     if (GIT_READ_ONLY.has(sub)) return true;
     if (sub === "branch") return gitBranchListsOnly(subArgs);
@@ -1037,11 +1037,13 @@ export function isReadOnlySimple(argv0: string[]): boolean {
     if (base === "tree") return !args.some((a) => /^-[a-zA-Z]*[oR]/.test(a) || a.startsWith("--output")); // -R writes 00Tree.html files
     if (base === "file") return !args.some((a) => /^-[a-zA-Z]*C/.test(a) || longPrefixOf(a, "compile", 1));
     if (base === "man") return args.every((a) => !a.startsWith("-") || ["-k", "-f", "-a", "-w"].includes(a));
-    if (base === "hostname") return args.every((a) => /^-[sfdiIA]+$/.test(a)); // `hostname name` and `-F file` set it
+    if (base === "hostname") return args.every((a) => /^(-[sfdiIA]+|--(short|fqdn|long|domain|ip-address|all-fqdns|all-ip-addresses))$/.test(a)); // `hostname name` and `-F file` set it
     // `date 0101` and `date -s …` set the clock; an operand only reads with BSD's -j, and +FORMAT always does.
     if (base === "date") return !args.some((a) => /^-[a-zA-Z]*s/.test(a) || longPrefixOf(a, "set", 1)) && (args.some((a) => /^-[a-zA-Z]*j/.test(a)) || positional(args).every((a) => a.startsWith("+")));
     if (base === "ls") return true;
     if (base === "git") return gitReadOnly(args);
+    // view of a package by git address clones it, with the git the project's .npmrc names: only by name (`react@18`, `@scope/x`).
+    if (Object.hasOwn(PACKAGE_LOOKUPS, base) && ["view", "info"].includes(args[0] ?? "") && operands(args.slice(1)).some((a) => a.includes(":") || a.replace(/^@[^/]*\//, "").includes("/"))) return false;
     if (Object.hasOwn(PACKAGE_LOOKUPS, base)) return PACKAGE_LOOKUPS[base]!.includes(args[0] ?? "") && !args.some((a) => /^(--)?fix(=|$)/.test(a));
     // tree, and metadata with dependencies, run the compiler the project's .cargo/config.toml names.
     if (base === "cargo") return args[0] === "search" || (args[0] === "metadata" && args.includes("--no-deps"));
@@ -1051,11 +1053,12 @@ export function isReadOnlySimple(argv0: string[]): boolean {
         return ["version", "env", "list", "doc", "vet"].includes(args[0] ?? "");
     }
     if (base === "docker") return ["ps", "images", "logs", "inspect", "version", "info"].includes(args[0] ?? "");
-    // A kubeconfig can name a program to sign in with; the others write files.
-    if (base === "kubectl" && args.some((a) => /^--(kubeconfig|profile|profile-output|cache-dir|log-file|log-dir)(=|$)/.test(a))) return false;
+    // A kubeconfig can name a program to sign in with (`config` only reads it); the others write files.
+    if (base === "kubectl" && args[0] !== "config" && args.some((a) => /^--kubeconfig(=|$)/.test(a))) return false;
+    if (base === "kubectl" && args.some((a) => /^--(profile|profile-output|cache-dir|log-file|log-dir)(=|$)/.test(a))) return false;
     if (base === "kubectl") return ["get", "describe", "logs", "version", "explain", "api-resources", "config"].includes(args[0] ?? "") && !(args[0] === "config" && !["view", "get-contexts", "current-context"].includes(args[1] ?? ""));
     if (base === "gh") return ["status"].includes(args[0] ?? "") || (["pr", "issue", "run", "repo", "release"].includes(args[0] ?? "") && ["list", "view", "status", "diff", "checks"].includes(args[1] ?? ""));
-    if (base === "brew") return ["list", "info", "search", "outdated", "deps", "--prefix", "config"].includes(args[0] ?? "") && !args.some((a) => /\/|\.rb$/.test(a)); // a file, URL or someone's tap is Ruby that runs
+    if (base === "brew") return ["list", "info", "search", "outdated", "deps", "--prefix", "config"].includes(args[0] ?? "") && (args[0] === "search" || !args.some((a) => /\/|\.rb$/.test(a))); // a file, URL or someone's tap is Ruby that runs
     if (base === "pip" || base === "pip3") return ["list", "show", "freeze"].includes(args[0] ?? "") && !args.some((a) => /^--(log|local-log)/.test(a)); // --log writes a file
     if (base === "node" || base === "python" || base === "python3" || base === "ruby") return args.length === 1 && INTERPRETER_VERSION_FLAGS.has(args[0]!) && versionFlag(base, args[0]!);
     // `env CMD` runs CMD; only the bare form just prints.
