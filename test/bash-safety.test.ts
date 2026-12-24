@@ -366,7 +366,7 @@ describe("isReadOnlyCommand: options and words that write or run something", () 
         "sort -rn f", "sort -u --reverse f", "sort --check f", "base64 -d f", "base64 --decode f", "base64 -D -i f",
         "uniq -c", "uniq -c f", "uniq -- f", "xxd -l 16 | cat", "file f", "file --mime-type f", "tree -L 2", "tree -a",
         "hostname", "hostname -f", "date", "date +%s", "date -u +%F",
-        "git help log", "git help -a", "git --no-pager help --guides", "sed -Hn p f", "sed -n --line-length=0 l f", "hostname --short", "brew search /^python@/", "kubectl config current-context --kubeconfig ./k.yaml",
+        "git help log", "git help -a", "git --no-pager help --guides", "sed -Hn p f", "sed -n --line-length=0 l f", "hostname --short", "hostname -a", "brew search /^python@/", "kubectl config current-context --kubeconfig ./k.yaml",
         "npm ls", "npm why x", "npm explain x", "npm outdated", "npm audit", "npm view react version", "npm view react@18 dist.tarball", "npm view @types/node@22 version --json", "pnpm view react", "pnpm --version",
         "bun list", "bun outdated", "bun why x", "bun --version",
         "cargo search serde", "cargo metadata --no-deps --format-version 1", "cargo --version", "rustc --version",

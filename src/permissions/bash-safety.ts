@@ -1037,7 +1037,7 @@ export function isReadOnlySimple(argv0: string[]): boolean {
     if (base === "tree") return !args.some((a) => /^-[a-zA-Z]*[oR]/.test(a) || a.startsWith("--output")); // -R writes 00Tree.html files
     if (base === "file") return !args.some((a) => /^-[a-zA-Z]*C/.test(a) || longPrefixOf(a, "compile", 1));
     if (base === "man") return args.every((a) => !a.startsWith("-") || ["-k", "-f", "-a", "-w"].includes(a));
-    if (base === "hostname") return args.every((a) => /^(-[sfdiIA]+|--(short|fqdn|long|domain|ip-address|all-fqdns|all-ip-addresses))$/.test(a)); // `hostname name` and `-F file` set it
+    if (base === "hostname") return args.every((a) => /^(-[sfdiIAay]+|--(short|fqdn|long|domain|alias|nis|yp|ip-address|all-fqdns|all-ip-addresses))$/.test(a)); // `hostname name` and `-F file` set it
     // `date 0101` and `date -s …` set the clock; an operand only reads with BSD's -j, and +FORMAT always does.
     if (base === "date") return !args.some((a) => /^-[a-zA-Z]*s/.test(a) || longPrefixOf(a, "set", 1)) && (args.some((a) => /^-[a-zA-Z]*j/.test(a)) || positional(args).every((a) => a.startsWith("+")));
     if (base === "ls") return true;
