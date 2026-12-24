@@ -715,6 +715,22 @@ export class AcpConnection implements CliConnection {
         return "applied";
     }
 
+    /** It leaves its plan mode itself once a plan is approved: with Plan picked again, it's set again. */
+    inMode(mode: PermissionMode): boolean {
+        const plan = this.agent.planMode;
+        if (mode !== "plan" || !plan) return true;
+        const at = plan.configId === undefined ? this.modeId : this.config.find((c) => c.id === plan.configId)?.currentValue;
+        return at === undefined || at === plan.plan;
+    }
+
+    /**
+     * In auto, with the agent's own reviewer on: its session was opened with it (AcpAgent.sessionMeta). Into auto during
+     * a turn (a plan approved so), the reviewer comes with the next turn, and Cavvy decides the rest of this one.
+     */
+    private reviewing(): boolean {
+        return this.host.mode() === "auto" && JSON.stringify(this.agent.sessionMeta?.("auto") ?? null) === this.opened;
+    }
+
     /**
      * Its own mode for Cavvy's (AcpAgent.sessionModes), from its next prompt: a read-only agent's its plan mode. One its
      * session doesn't list runs as Manual's, and the user is told with the next turn.
@@ -872,7 +888,7 @@ export class AcpConnection implements CliConnection {
     }
 
     private tripwire(mode: PermissionMode): "stop" | "notice" | undefined {
-        if (this.agent.tripwire) return this.agent.tripwire(mode);
+        if (this.agent.tripwire) return this.agent.tripwire(mode === "auto" && !this.reviewing() ? "default" : mode);
         return mode !== "bypassPermissions" ? "stop" : undefined;
     }
 
@@ -1143,7 +1159,7 @@ export class AcpConnection implements CliConnection {
         const path = typeof req.input.file_path === "string" ? req.input.file_path : undefined;
         const plan = this.host.mode() === "plan" && path && (req.toolName === "Write" || req.toolName === "Edit") && !req.otherPaths?.length && !("operation" in req.input) && this.agent.gate?.planFile?.(path, this.sessionId);
         // In auto, an agent with a gate (Grok) runs its own reviewer, which decided this needs the user (BackendPermission.ownMode).
-        const own = this.host.mode() === "auto" && this.agent.gate ? { ownMode: true } : {};
+        const own = this.agent.gate && this.reviewing() ? { ownMode: true } : {};
         const asked: BackendPermission = { ...req, asksAlways: true, ...own, ...(plan ? { exempt: true, planFile: path } : {}), ...(this.host.mode() === "bypassPermissions" ? { hooksOnly: true } : {}), ...(id ? { callId: id } : {}) };
         let settle!: (outcome: Record<string, unknown>) => void;
         const stopped = new Promise<Record<string, unknown>>((r) => (settle = r));
@@ -1436,10 +1452,10 @@ export class AcpConnection implements CliConnection {
         return gate.allow();
     }
 
-    /** A gated call, decided: let go in auto (the agent's reviewer decides), otherwise as an ask is (permission). */
+    /** A gated call, decided: let go in auto (the agent's reviewer decides, once it's on), otherwise as an ask is (permission). */
     private async gateDecide(turn: Turn, call: GateCall, signal: AbortSignal): Promise<GateDecision> {
         const mode = this.host.mode();
-        if (mode === "auto") return { allow: true, decided: false };
+        if (this.reviewing()) return { allow: true, decided: false };
         const gate = this.agent.gate!;
         const main = call.sessionId === this.sessionId;
         const own = gate.tool(call, this.cwd);

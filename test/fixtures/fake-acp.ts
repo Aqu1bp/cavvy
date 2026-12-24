@@ -75,7 +75,8 @@
 //   [[todo]]          todo_write, its own bookkeeping: never asked about
 //   [[plan]]          exit_plan_mode, as grok 1.0.112: _x.ai/exit_plan_mode {planContent} waits for the user (logs
 //                     {userAnswer}). approved: out of plan mode, "Building"; rejected with feedback: the plan again
-//                     with it; rejected without: "What should change?"; refused (an error): the turn ends cancelled
+//                     with it; rejected without: "What should change?"; refused (an error): the turn ends cancelled.
+//                     [[plan:CMD]] runs CMD once approved
 //   [[ask]]           ask_user_question, as grok 1.0.112: _x.ai/ask_user_question {questions} waits for the user
 //                     (logs {userAnswer}); says what it was answered
 //   [[subagent:PATH]] spawn_subagent, whose subagent (its own session, subagent_spawned first) writes PATH: asked
@@ -673,6 +674,7 @@ async function grokPrompt(id: number, p: any) {
                 }
                 // Told to stop (a no without a word), it does.
                 if (await untilCancel(50)) return end("cancelled");
+                if (r.outcome === "approved" && arg && !(await tool("call-run", "run_terminal_command", "execute", `Execute \`${arg}\``, { variant: "Bash", command: arg, description: "x", is_background: false }, { unasked: s.auto, run: () => `ran ${arg}`, options: GROK_BASH_OPTIONS }))) return;
                 gUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: r.outcome === "approved" ? "Building" : "What should change?" } });
                 return end("end_turn");
             }

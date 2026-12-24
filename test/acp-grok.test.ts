@@ -792,6 +792,30 @@ describe("the backend, on the live pool, against a fake grok", () => {
         expect(received().filter((m) => m.method === "session/set_mode").map((m) => m.params.modeId)).toEqual(["plan"]);
     });
 
+    test("a plan approved, then Plan again: it's put back in its plan mode, in the same process", async () => {
+        let mode: PermissionMode = "plan";
+        const a = turn("[[plan]]", { mode: "plan", now: () => mode, setMode: (m) => (mode = m), plan: async () => ({ approved: true, mode: "default" }) });
+        expect((await a.run).reason).toBe("done");
+        mode = "plan";
+        const b = turn("[[plan]]", { mode: "plan", now: () => mode, setMode: (m) => (mode = m), plan: async () => ({ approved: true, mode: "default" }), resumeId: a.ids[0] });
+        expect((await b.run).reason).toBe("done");
+        expect(received().filter((m) => m.method === "session/set_mode").map((m) => m.params.modeId)).toEqual(["plan", "plan"]);
+        expect(starts()).toHaveLength(1);
+    });
+
+    test("a plan approved into Auto: Cavvy decides the rest of the turn, Grok's own reviewer the next one", async () => {
+        let mode: PermissionMode = "plan";
+        const a = turn("[[plan:make build]]", { mode: "plan", now: () => mode, setMode: (m) => (mode = m), plan: async () => ({ approved: true, mode: "auto" }) });
+        expect(await a.run).toMatchObject({ reason: "done", text: "Building" });
+        // Its reviewer isn't on yet: the gate asks Cavvy, once, and not as what a reviewer left to the user.
+        expect(a.asked).toEqual([expect.objectContaining({ toolName: "Bash", input: { command: "make build", description: "x" } })]);
+        expect(a.asked[0]).not.toHaveProperty("ownMode");
+        const b = turn("[[run:rm -rf build]]", { mode: "auto", resumeId: a.ids[0] });
+        expect((await b.run).reason).toBe("done");
+        expect(b.asked).toEqual([]);
+        expect(received().filter((m) => m.method === "session/resume").map((m) => m.params._meta)).toEqual([{ ...HOOKS, autoMode: true }]);
+    });
+
     test("a no to its plan without a word stops the turn; Esc while the card is up too", async () => {
         const a = turn("[[plan]]", { mode: "plan", plan: async () => ({ approved: false }) });
         const end = await a.run;
