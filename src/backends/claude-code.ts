@@ -83,6 +83,13 @@ const GOAL_POLL_MS = 400;
 /** How long each turn waits for approved MCP servers and delegation before sending the prompt (changeable for tests). */
 export const attachTiming = { timeoutMs: 30_000 };
 
+/** Why it retries (api_retry): the server's status and word, or none when no answer came (its error is then "unknown"). */
+export function claudeRetryReason(m: any): string {
+    const word = typeof m.error === "string" ? m.error : m.error?.message;
+    if (!m.error_status && (!word || word === "unknown")) return "connection error";
+    return [m.error_status, word].filter(Boolean).join(" ");
+}
+
 /** Claude Code 2.1.325 names the missing conversation in its error, before accepting a prompt.
  * An extension or a missing file can also say "session ... not found". Keep the id in those cases. */
 export function claudeSessionGone(id: string | undefined, error: string): boolean {
@@ -1750,8 +1757,7 @@ class ClaudeTurn {
                 break;
             case "api_retry": {
                 const delay = Number(m.retry_delay_ms ?? m.delay_ms ?? 0);
-                const why = [m.error_status, typeof m.error === "string" ? m.error : m.error?.message].filter(Boolean).join(" ");
-                this.sink.emit({ type: "retry", attempt: Number(m.attempt ?? 1), delayMs: delay, reason: why || "Claude Code is retrying the request" });
+                this.sink.emit({ type: "retry", attempt: Number(m.attempt ?? 1), delayMs: delay, reason: claudeRetryReason(m) });
                 break;
             }
             case "compact_boundary":

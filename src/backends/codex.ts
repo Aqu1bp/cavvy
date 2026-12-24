@@ -748,6 +748,8 @@ export class CodexTurn {
     protected aborted = false;
     protected failure?: string;
     protected status?: string;
+    /** Which attempt it last said it was at (codexAttempt): waiting for the network, it says none. */
+    private retries = 1;
     protected billedToPlan = false;
     protected limitNoted = false;
     /** The turn failed on the plan's usage limit (usageLimitExceeded). */
@@ -1645,6 +1647,7 @@ export class CodexTurn {
         if (thread && this.threadId && thread !== this.threadId && !ANY_THREAD.has(method)) return this.onSubThread(method, p, thread);
         switch (method) {
             case "turn/started":
+                this.retries = 1;
                 this.sink.emit({ type: "request_start" });
                 // One Codex started itself, for the goal (it may start as the last ends, before that end is taken in).
                 if (typeof p.turn?.id === "string" && p.turn.id !== this.turnId) {
@@ -1711,13 +1714,13 @@ export class CodexTurn {
                 this.turnDone?.();
                 break;
             case "error":
-                if (p.willRetry) this.sink.emit({ type: "retry", attempt: 1, delayMs: 0, reason: redact(String(p.error?.message ?? "Codex is retrying")) });
+                if (p.willRetry) this.sink.emit({ type: "retry", attempt: (this.retries = codexAttempt(p.error) ?? this.retries), delayMs: 0, reason: redact(codexRetryReason(p.error)) });
                 else this.fail(p.error, "Codex reported an error");
                 break;
             case "warning":
             case "configWarning":
             case "deprecationNotice": {
-                const msg = String(p.message ?? p.summary ?? "").trim();
+                const msg = codexWarning(p);
                 if (msg) this.sink.emit({ type: "notice", level: "info", message: `Codex: ${msg}`, data: cliNotice(this.def.id, "info", msg) });
                 break;
             }
@@ -1879,7 +1882,7 @@ export class CodexTurn {
                 break;
             case "warning":
             case "configWarning": {
-                const msg = String(p.message ?? p.summary ?? "").trim();
+                const msg = codexWarning(p);
                 if (msg) this.subEmit(sub, { type: "notice", level: "info", message: `Codex: ${msg}`, data: cliNotice(this.def.id, "info", msg) });
                 break;
             }
@@ -3077,6 +3080,24 @@ const STEER_END_GRACE_MS = 500;
 const GOAL_TURN_WAIT_MS = 60_000;
 /** With the user's messages to send while the goal is active: how long Codex gets to start its next turn, which takes them. */
 const GOAL_TURN_GRACE_MS = 1500;
+
+/** What a warning of its says; nothing for how it reaches its server once the connection was lost: the retry says what matters. */
+export function codexWarning(p: any): string {
+    const msg = String(p.message ?? p.summary ?? "").trim();
+    return msg.startsWith("Falling back from WebSockets") ? "" : msg;
+}
+
+/** Which attempt an error it retries comes before: "Reconnecting... 2/5", said for a lost connection and a busy server alike. */
+export function codexAttempt(error: any): number | undefined {
+    const n = String(error?.message ?? "").match(/\b(\d+)\/\d+$/)?.[1];
+    return n ? Number(n) : undefined;
+}
+
+/** Why it retries, in its details: "stream disconnected before completion: <why>", or "unexpected status 503 …: <why>, url: …". */
+export function codexRetryReason(error: any): string {
+    const said = String(error?.additionalDetails || error?.message || "Codex is retrying");
+    return said.replace(/^(stream disconnected before completion: |unexpected status (?=\d))/, "").replace(/, url: \S+| \d+\/\d+$/, "");
+}
 
 /** `/goal …` as the prompt, for Codex's own goals; undefined for anything else. */
 export function codexGoalCommand(prompt: string): GoalCommand | undefined {

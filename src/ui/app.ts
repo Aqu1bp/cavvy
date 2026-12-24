@@ -79,6 +79,7 @@ import { pluginsFor } from "../plugins/loader";
 import { loadsPluginsNatively, onlyPluginHooks, sessionHookSettings, withoutPluginHooks } from "../plugins/native";
 import { displayPath } from "../util/files";
 import { redact } from "../util/redact";
+import { retryWords } from "../agent/retry-words";
 import { SESSION_VAR } from "../util/session-processes";
 import { SecretStore, secretValueError } from "../agent/secrets";
 import { SessionSignIns, type SignInAnswer, type SignInRequest } from "../agent/sign-ins";
@@ -1589,7 +1590,7 @@ export class App {
             case "retry":
                 // It waits to ask for the response again (`keep`): what's shown stays until then.
                 if (e.type === "retry" && e.keep) {
-                    this.status = `${e.reason.slice(0, 80)} · retrying (attempt ${e.attempt})`;
+                    this.status = `${retryWords(e.reason).slice(0, 80)} · retrying (attempt ${e.attempt})`;
                     break;
                 }
                 if (this.md?.hasContent || this.mdLines) this.notice("(connection problem; the partial response above was discarded and is being retried)", "warn");
@@ -1610,7 +1611,7 @@ export class App {
                     this.printAssistant(this.md.push(this.mdSource));
                     this.screen.redraw();
                 }
-                this.status = e.type === "starts_over" ? undefined : `${e.reason.slice(0, 80)} · retrying in ${Math.ceil(e.delayMs / 1000)}s (attempt ${e.attempt})`;
+                this.status = e.type === "starts_over" ? undefined : `${retryWords(e.reason).slice(0, 80)} · retrying in ${Math.ceil(e.delayMs / 1000)}s (attempt ${e.attempt})`;
                 break;
             case "goal":
                 // Not from a CLI the session has switched away from (its goal paused there as the switch went through).
