@@ -1,6 +1,6 @@
 // Usage across the machines, and where each plan stands (gui/src/components/UsageView.tsx).
 
-import { createEffect, createSignal, on } from "solid-js";
+import { createEffect, createMemo, createSignal, on, untrack } from "solid-js";
 import { planLimitKey, type PlanLimits, type UsageDays, type UsageSummary } from "@shared/protocol";
 import { creditLabel } from "@shared/plan-credits";
 import { amount, byProvider, costFigure, figure, SHORT } from "../../../../gui/src/components/UsageView";
@@ -15,6 +15,7 @@ import type { ProviderInfo } from "@shared/protocol";
 import { act } from "../act";
 import { machineList } from "../hub";
 import { view } from "../view";
+import { early, reachable } from "./sessions";
 
 /** What was shown last, for the next time the app is opened. */
 function stored<T>(key: string): T | undefined {
@@ -33,12 +34,16 @@ view("usage", () => {
     const [error, setError] = createSignal<string>();
     const [busy, setBusy] = createSignal(false);
     let n = 0;
+    /** The machines there to ask, and whether more are still being reached. */
+    const there = createMemo(() => machineList().filter((m) => !m.removed && reachable(m.key)).map((m) => m.key).join(" "));
     const load = async () => {
         const mine = ++n;
         const d = days();
         if (kept.has(d)) setData(kept.get(d));
         setBusy(true);
         setError(undefined);
+        // Asked as the first one is reached.
+        if (!untrack(there) && untrack(early)) return;
         try {
             const r = await rpc.call("usage.summary", { days: d, brief: true });
             if (mine !== n) return;
@@ -51,13 +56,16 @@ view("usage", () => {
             if (mine === n) setBusy(false);
         }
     };
-    createEffect(on(days, () => void load()));
+    createEffect(on([days, there, early], ([d, up, soon], was) => {
+        // One that's gone takes nothing away; one that's come has its share to add.
+        if (!was || d !== was[0] || (up ? up.split(" ").some((k) => !was[1].split(" ").includes(k)) : was[2] && !soon)) void load();
+    }));
     act({ "usage.days": (p) => void setDays(p.days), "usage.metric": (p) => void setMetric(p.metric), "usage.refresh": load });
     return () => {
         const d = data();
         const m = metric();
         const base = { days: days(), metric: m, busy: busy() || undefined, error: error(), stale: (d && d.days !== days()) || undefined };
-        if (!d || error()) return base;
+        if (!d) return base;
         if (!d.rows.length) return { ...base, empty: emptyText(d) };
         const total = amount(d.totals, m);
         const unpriced = [...new Set(d.rows.filter((r) => r.unknown && !r.unlisted).map((r) => r.model))];

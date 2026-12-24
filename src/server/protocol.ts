@@ -2491,8 +2491,8 @@ export interface MachineOverview {
 /** Why something on a server didn't happen, in words for the user: what, ssh's own line, and what to do. */
 export interface ServerProblem {
     message: string;
-    /** It let nobody in with the keys this computer has. */
-    refused?: true;
+    /** It refused this computer's keys, and says it takes a password too (Cavvy signs in with keys only). */
+    password?: true;
     detail?: string;
     fix?: string;
 }

@@ -128,11 +128,11 @@ page<{ key: string }>("add-server", ({ key }) => {
         },
         /** Its password is asked for once, by ssh itself, in a terminal there: the key goes on the server. */
         "add-server.key": () => {
-            const at = /^(?:ssh:\/\/)?(.*?)(?::(\d+))?$/.exec(to().trim())!;
-            const line = `ssh-copy-id ${file().trim() ? `-i ${quoted(file().trim())} ` : ""}${at[2] ? `-p ${at[2]} ` : ""}${quoted(at[1]!)}`;
+            const line = `ssh-copy-id ${file().trim() ? `-i ${quoted(file().trim())} ` : ""}${quoted(to().trim())}`;
             setStep({ at: "form" });
             return typeOn(key, line);
         },
+        "add-server.fix": (p) => (setStep({ at: "form" }), typeOn(key, p.line)),
         async "add-server.sync"(p) {
             const s = step();
             if (s.at !== "sync") return;
@@ -180,7 +180,9 @@ page<{ key: string }>("add-server", ({ key }) => {
                     title: `Couldn't add ${name().trim() || "the server"}`, sub: here,
                     sections: [{ rows: [{ k: "note", id: "m", label: s.problem.message, tone: "danger" }, Boolean(s.problem.detail) && { k: "code", id: "d", label: "Details", value: s.problem.detail }, Boolean(s.problem.fix) && { k: "code", id: "f", label: "Run this", value: s.problem.fix }] }],
                     buttons: [
-                        s.problem.refused && { k: "button", id: "key", label: "Use its password", do: ["add-server.key"] },
+                        // Typed for them there: it asks for the key's passphrase, or takes an old key away.
+                        Boolean(s.problem.fix) && { k: "button", id: "fix", label: `Open a terminal on ${here}`, do: ["add-server.fix", { line: s.problem.fix }] },
+                        s.problem.password && { k: "button", id: "key", label: "Use its password", do: ["add-server.key"] },
                         { k: "button", id: "back", label: "Back", tone: "accent", do: ["add-server.back"] },
                     ],
                 };

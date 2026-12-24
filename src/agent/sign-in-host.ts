@@ -7,7 +7,7 @@ import { accountEnv } from "../providers/accounts";
 import { extraArgs, findCli } from "../backends/cli";
 import { agentCli } from "../backends/defs";
 import { childEnv } from "../util/env";
-import { noBrowser } from "../util/no-browser";
+import { withoutBrowser } from "../util/no-browser";
 import { runBounded } from "../util/run-bounded";
 import type { SignInHost, SignInProcess } from "./sign-in";
 import type { SignInRecipe } from "./sign-in-recipes";
@@ -52,7 +52,7 @@ export function localSignInHost(o: { away: boolean; account?: string; signedIn?:
             const decoder = new TextDecoder();
             const proc = Bun.spawn(cmd.argv, {
                 cwd: homedir(),
-                env: { ...cmd.env, TERM: "xterm-256color", ...(opts.opens ? {} : { BROWSER: noBrowser() }) },
+                env: { ...(opts.opens ? cmd.env : withoutBrowser(cmd.env)), TERM: "xterm-256color" },
                 terminal: {
                     cols: SIGN_IN_COLS,
                     rows: 50,

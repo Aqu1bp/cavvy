@@ -51,7 +51,7 @@ struct UsageScreen: View {
                 Spacer(); if v.busy.bool { Waiting(text: "Updating", size: 14) }
             }
             if let e = v.error.string { Text(e).font(.ui(15)).foregroundStyle(p.danger); Button("Try again") { store.act("usage.refresh") }.buttonStyle(Press(kind: .quiet, height: 42, wide: false)) }
-            else if let e = v.empty.string { Text(e).font(.ui(16)).foregroundStyle(p.fg3) }
+            if let e = v.empty.string { Text(e).font(.ui(16)).foregroundStyle(p.fg3) }
             else if v.total.exists {
                 VStack(alignment: .leading, spacing: 6) { Text(v.total.str).font(.ui(38, .semibold)).tracking(-1).monospacedDigit().foregroundStyle(p.fg).lineLimit(1).minimumScaleFactor(0.5).contentTransition(.numericText()); Text(v.line.str).font(.ui(15)).lineSpacing(3).foregroundStyle(p.fg3) }
                 chart(v.bars.list, v.ticks)

@@ -39,7 +39,7 @@ export function awayLine(id: string): string | undefined {
 }
 
 /** A machine hasn't answered yet, so what its sessions are doing isn't known. */
-const early = () => (rev(), machineList().some((m) => !m.removed && (overviewOf(m.key) ?? "connecting") === "connecting"));
+export const early = () => (rev(), machineList().some((m) => !m.removed && (overviewOf(m.key) ?? "connecting") === "connecting"));
 
 /** What a machine is, for its symbol: the user's computer, or a server. */
 const kindOf = (platform: string) => (platform === "darwin" || platform === "macos" ? "mac" : "server");

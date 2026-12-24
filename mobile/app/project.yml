@@ -40,6 +40,7 @@ targets:
         NSSupportsLiveActivities: true
         NSCameraUsageDescription: To scan the code your Mac shows.
         NSLocalNetworkUsageDescription: To reach your Mac directly when it's on the same network.
+        NSPhotoLibraryAddUsageDescription: To save a picture you share from here.
         CFBundleURLTypes: [{ CFBundleURLName: dev.cavvy.pair, CFBundleURLSchemes: [cavvy] }]
         UIBackgroundModes: [fetch]
         BGTaskSchedulerPermittedIdentifiers: [dev.cavvy.look, $(PRODUCT_BUNDLE_IDENTIFIER).work.*]
