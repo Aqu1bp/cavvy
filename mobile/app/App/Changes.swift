@@ -10,6 +10,8 @@ struct ChangesScreen: View {
     @State private var shut: Set<String> = []
     @State private var opened: Set<String> = []
     @State private var jumped = -1
+    /// What was left out of a turn's record, listed.
+    @State private var told = false
     var body: some View {
         Watch(name: id.isEmpty ? "folder-changes" : "changes", params: ["id": id]) { v in
             let files = v.files.list, many = files.count > 6
@@ -18,7 +20,11 @@ struct ChangesScreen: View {
                     LazyVStack(spacing: 14, pinnedViews: .sectionHeaders) {
                         if let c = v.commit.subject.string { Text(c).font(.ui(16, .medium)).foregroundStyle(p.fg).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16) }
                         if v.pr.exists { Button { if let n = v.pr.number.int, let c = v.pr.cwd.string, let m = v.pr.on.string { nav.item(["on": m, "cwd": c, "kind": "pr", "number": n, "url": v.pr.url.str]) } else if let u = URL(string: v.pr.url.str) { store.open(u) } } label: { HStack(spacing: 7) { Image(icon: "git.request").accessibilityHidden(true).font(.system(size: 13)).foregroundStyle(p.fg3); if let n = v.pr.num.string { Text(n).foregroundStyle(p.fg3) }; Text(v.pr.text.str).foregroundStyle(v.pr.url.exists ? p.fg : p.fg3).lineLimit(1); Spacer(minLength: 8); if let s = v.pr.state.string { Text(s).foregroundStyle(p.fg3) } }.font(.ui(14.5)).padding(.horizontal, 16).frame(minHeight: 36).contentShape(.rect) }.buttonStyle(.plain).disabled(!v.pr.url.exists) }
-                        ForEach(v.notes.strings + [v.aside.string].compactMap { $0 }, id: \.self) { Text($0).font(.ui(14)).foregroundStyle(p.fg3).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16) }
+                        ForEach(v.notes.strings, id: \.self) { n in
+                            if v.left.strings.isEmpty { aside(n) } else { Button { withAnimation(.smooth(duration: 0.28)) { told.toggle() } } label: { HStack(spacing: 6) { Text(n); Image(systemName: "chevron.right").font(.system(size: 10.5, weight: .semibold)).rotationEffect(.degrees(told ? 90 : 0)).accessibilityHidden(true) }.font(.ui(14)).foregroundStyle(p.fg3).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).contentShape(.rect) }.buttonStyle(.plain) }
+                        }
+                        if told { ForEach(Array(v.left.strings.enumerated()), id: \.offset) { aside($1) } }
+                        if let a = v.aside.string { aside(a) }
                         ForEach(files, id: \.key.str) { f in
                             let k = f["key"].str, on = many ? opened.contains(k) : !shut.contains(k)
                             Section { if on { FileDiff(id: id, key: k, dir: f.dir.str + f.name.str).padding(.top, -14) } } header: {
@@ -59,6 +65,7 @@ struct ChangesScreen: View {
             }
         }.navigationBarTitleDisplayMode(.inline)
     }
+    private func aside(_ t: String) -> some View { Text(t).font(.ui(14)).foregroundStyle(p.fg3).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16) }
     private func note(_ t: String) -> some View { Text(t).font(.ui(16)).foregroundStyle(p.fg3).multilineTextAlignment(.center).padding(40) }
 }
 

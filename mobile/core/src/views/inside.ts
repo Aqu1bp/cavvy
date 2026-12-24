@@ -14,7 +14,7 @@ import { fillGap, handleFor, loadEarlier, loadTurn, rpc } from "../../../../gui/
 import { jumpTarget, setJumpTarget } from "../../../../gui/src/state/ui";
 import { act } from "../act";
 import { plain } from "../md";
-import { setOpen } from "../folds";
+import { isOpen, setOpen } from "../folds";
 import { view } from "../view";
 import { workKey } from "./turn";
 
@@ -60,9 +60,8 @@ function rowOf(session: string, t: Turn, m: FindMatch, query: string): { row: st
         if (at > reads.length) { at -= reads.length + 1; continue; }
         const row = i ? `${m.part}:${i}` : m.part;
         // In what was asked, it's opened to it; in what was answered, that may be all there is to see.
-        const asked = at >= reads.length - a.question.length;
-        if (asked) setOpen(session, row, true);
-        return { row, down: downIn(asked ? reads : reads.slice(0, -a.question.length - 1), at) };
+        if (at >= reads.length - a.question.length) setOpen(session, row, true);
+        return { row, down: downIn(isOpen(session, row, false) ? reads : reads.slice(0, -a.question.length - 1), at) };
     }
     return { row: m.part, down: downIn(all, at) };
 }
