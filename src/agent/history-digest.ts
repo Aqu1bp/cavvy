@@ -6,6 +6,9 @@ import { imageKey } from "./image-key";
 import type { Message } from "../providers/types";
 import type { TodoItem } from "../tools/types";
 
+/** Starts the text of a message the user sent while tools were running, which rides along with their results (agent.ts). */
+export const STEERING = "The user sent this message while you were working:\n";
+
 export interface ToolHistory {
     todos: TodoItem[];
     approvedPlan?: string;

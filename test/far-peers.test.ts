@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { isolate } from "./helpers/isolate";
 
 isolate();
-const { answerPeers, HOME_NAME, homeFarPeers, serverFarPeers } = await import("../src/server/far-peers");
+const { answerPeers, choiceOf, HOME_NAME, homeFarPeers, serverFarPeers } = await import("../src/server/far-peers");
 const { PeerError } = await import("../src/agent/peers");
 type Ops = Parameters<typeof answerPeers>[3];
 
@@ -22,7 +22,7 @@ function machine(rows: ReturnType<typeof row>[]) {
             return { ...row(`new${started.length}`, 99, o.title), cwd: o.cwd, model: o.model ?? "mock:opus", ...(o.effort ? { effort: o.effort as "high" } : {}) };
         },
         list: ({ query, limit }) => rows.filter((r) => !query || r.title.includes(query)).slice(0, limit),
-        read: (id) => (rows.some((r) => r.id === id) ? { text: `turns of ${id}`, title: id, turns: 1 } : undefined),
+        read: (id, o) => (rows.some((r) => r.id === id) ? { text: `turns of ${id}${o.before ? ` before ${o.before}` : ""}`, title: id, turns: 1, first: 1 } : undefined),
         send: async (id, text, from) => {
             if (!rows.some((r) => r.id === id)) throw new PeerError(`No session ${id}.`);
             sent.push({ id, text, from });
@@ -32,7 +32,7 @@ function machine(rows: ReturnType<typeof row>[]) {
     // As a server's Cavvy answers the user's computer over its connection (engine peers.list/read/send).
     const ask = async (method: string, p: any) => {
         if (method === "peers.list") return ops.list(p);
-        if (method === "peers.read") return ops.read(p.id, p.turns) ?? null;
+        if (method === "peers.read") return ops.read(p.id, choiceOf(p)) ?? null;
         if (method === "peers.start") return ops.start({ cwd: p.cwd, prompt: p.prompt, title: p.title, model: p.model, effort: p.effort }, p.from);
         return ops.send(p.id, p.message, p.from);
     };
@@ -57,6 +57,21 @@ test("the user's computer lists each server's sessions by the server's name, and
     // One that isn't connected, or a name that isn't one: said, not sent.
     await expect(far.send("gone/x", "hi", { id: "a", title: "a", mode: "auto" })).rejects.toThrow("gone isn't one of the user's machines, or isn't connected right now");
     await expect(far.read("nope")).rejects.toThrow("is named <machine>/<id>");
+});
+
+test("earlier turns are read on another machine too, whichever asks; one with an older Cavvy, which would answer with the latest, says it can't", async () => {
+    const mac = machine([row("m1", 50)]);
+    const lab = machine([row("l1", 30)]);
+    const servers = new Map([["lab", lab.link]]);
+    const home = homeFarPeers(() => servers);
+    const box = serverFarPeers((op, params) => answerPeers("box", op, params, mac.ops, servers));
+    expect((await home.read("lab/l1", { turns: 2, before: 7 }))?.text).toBe("turns of l1 before 7");
+    expect((await box.read(`${HOME_NAME}/m1`, { before: 4 }))?.text).toBe("turns of m1 before 4");
+    expect((await box.read("lab/l1", { before: 3 }))?.text).toBe("turns of l1 before 3");
+    // Older: it takes no notice of `before`.
+    const old = homeFarPeers(() => new Map([["lab", { ask: async () => ({ text: "the latest", title: "l1", turns: 6 }) }]]));
+    expect((await old.read("lab/l1"))?.text).toBe("the latest");
+    await expect(old.read("lab/l1", { before: 7 })).rejects.toThrow("Earlier turns of lab/l1 can't be read from here");
 });
 
 test("a server asks through the user's computer: its own sessions and the other servers', named as the server names them", async () => {

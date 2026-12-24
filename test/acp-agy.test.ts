@@ -342,9 +342,9 @@ describe("Antigravity 1.5.17 over ACP, recorded", () => {
         expect(end.reason).not.toBe("error");
     });
 
-    test("Cavvy's MCP server over HTTP with its header; asks about a tool of it that checks its calls itself are let go", async () => {
+    for (const version of ["1.5.17", "1.6.4"]) test(`${version}: Cavvy's MCP server over HTTP with its header; asks about a tool of it that checks its calls itself are let go`, async () => {
         const o = { name: "probe", url: "http://127.0.0.1:1/mcp", authorization: "Bearer probe-token", tools: ["probe_echo"], checksItself: ["probe_echo"], inputKeys: { probe_echo: ["word"] } };
-        const r = await replay("mcp-http", { orchestrator: o });
+        const r = await replay("mcp-http", { version, orchestrator: o });
         expect(r.rec.sent.find((m) => m.method === "session/new")?.params.mcpServers).toEqual([{ type: "http", name: "probe", url: o.url, headers: [{ name: "Authorization", value: o.authorization }] }]);
         await r.turn("Call the probe_echo tool");
         expect(r.asked).toEqual([]);
@@ -353,12 +353,16 @@ describe("Antigravity 1.5.17 over ACP, recorded", () => {
         // Its row is the tool's, with the arguments the server got ({"word":"kiwi"}, as recorded), not agy's toolSummary:
         // so a session tool's call is known to be the main agent's (servedSessionCaller).
         const starts = r.agentEvents().filter((e): e is Extract<AgentEvent, { type: "tool_start" }> => e.type === "tool_start");
-        expect(starts.map((e) => [e.call.name, e.call.input])).toEqual([["mcp__probe__probe_echo", { word: "kiwi" }]]);
+        expect(starts.map((e) => [e.call.name, e.call.input]).filter(([name]) => name !== "Read")).toEqual([["mcp__probe__probe_echo", { word: "kiwi" }]]);
         // One that doesn't (delegate, schedules): its ask is the user's, named as Cavvy's tool, with its arguments.
-        const asks = await replay("mcp-http", { orchestrator: { ...o, checksItself: [] } });
+        const asks = await replay("mcp-http", { version, orchestrator: { ...o, checksItself: [] } });
         await asks.turn("Call the probe_echo tool");
         expect(asks.asked).toEqual([expect.objectContaining({ native: true, toolName: "mcp__probe__probe_echo", input: { word: "kiwi" } })]);
         expect(asks.asked[0]!.title).toBeUndefined();
+    });
+
+    test("another MCP server's tool is never taken for one of Cavvy's", async () => {
+        const o = { name: "probe", url: "http://127.0.0.1:1/mcp", authorization: "Bearer probe-token", tools: ["probe_echo"], checksItself: ["probe_echo"], inputKeys: { probe_echo: ["word"] } };
         // Another server's tool is the user's to answer, whatever its input says (another agent's way of naming Cavvy's).
         const theirs = await replay("mcp-http", { orchestrator: { ...o, tools: ["probe_echo", "theme_list"], checksItself: ["theme_list"], inputKeys: { ...o.inputKeys, theme_list: [] } }, answer: () => ({ allow: false, message: "no", stop: false }) });
         const fake = { tools: new Map(), waiting: new Set() };
@@ -367,7 +371,10 @@ describe("Antigravity 1.5.17 over ACP, recorded", () => {
         expect(await (theirs.conn as any).ownAsk(fake, call, options, "")).toEqual({ outcome: { outcome: "selected", optionId: "deny" } });
         expect(theirs.asked).toEqual([expect.objectContaining({ native: true, toolName: "Antigravity" })]);
         const other = acpAgent("antigravity").mcpTool!;
-        expect(other({ kind: "other", title: "Run mcp_probe_probe_ping" }, "probe")).toBe("probe_ping");
+        expect(other({ kind: "other", title: "Run mcp_probe_probe_ping" }, "probe")).toEqual({ tool: "probe_ping", input: {} });
+        const since164 = (ServerName: string) => other({ name: "call_mcp_tool", kind: "execute", title: "MCP Tool probe_ping", rawInput: { ServerName, ToolName: "probe_ping", Arguments: { a: 1 } } }, "probe");
+        expect(since164("probe")).toEqual({ tool: "probe_ping", input: { a: 1 } });
+        expect(since164("github")).toBeUndefined();
         expect(other({ kind: "other", title: "Run mcp_github_create_issue" }, "probe")).toBeUndefined();
         expect(other({ kind: "execute", title: "Run mcp_probe_x" }, "probe")).toBeUndefined();
     });

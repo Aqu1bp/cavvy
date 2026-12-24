@@ -1278,6 +1278,12 @@ pre.cmd-out {
     padding: calc(3 * var(--sp)) 0;
 }
 
+/* Not known what changed: the title says it all. */
+.chg-files:empty,
+.chg-files:empty ~ .chg-note {
+    display: none;
+}
+
 .chg-file {
     display: flex;
     align-items: center;

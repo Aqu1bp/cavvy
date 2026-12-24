@@ -13,6 +13,7 @@ import { SUGGEST_TOOLS } from "../tools/suggest-tools";
 import { applyAction, knownNote, knownRefusal, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestionInput } from "../agent/suggestions";
 import type { SuggestionAction, SuggestionState } from "./protocol";
 import { appPeers } from "./session-peers";
+import type { LiveTurn, PeerStep } from "../agent/peers";
 import type { ScheduledJob } from "../agent/schedule";
 import { GIT_TOOL_HEADINGS } from "../tools/git-tools";
 import { GITHUB_TOOL_HEADINGS } from "../tools/github-tools";
@@ -68,7 +69,7 @@ import { isAgentBackend, type BackendWake, type BackgroundStop } from "../backen
 import { WholeTurnsOnly } from "../backends/one-off";
 import { DECLINED } from "../backends/claude-code";
 import { SessionBackground } from "../agent/background";
-import { askedHeading, askedText } from "../agent/asked";
+import { answersPlan, askedHeading, askedText } from "../agent/asked";
 import { getProvider, providerLabel, resolveBaseUrl } from "../providers/registry";
 import { agentCli, baseCli, steersMidTurn, type AttachmentKind } from "../backends/defs";
 import { IMAGE_KEY, imageKey, keepImages, readKept, toolImagesDir } from "./tool-images";
@@ -149,7 +150,7 @@ import type {
 } from "./protocol";
 import type { PeerBlock, SessionFindMatch } from "./protocol";
 import { applyOp, coalesce, findBlock, findTurn, lastProgress, type SessionView } from "./timeline";
-import { planTitle } from "./plans";
+import { planName } from "./plans";
 import type { Engine, Workspace } from "./engine";
 import { MCP_SERVER_NAME } from "../agent/delegation";
 import { numberedTitles, titlesByNumber } from "./title-queue";
@@ -3012,6 +3013,59 @@ export class Runtime {
         return undefined;
     }
 
+    /**
+     * The turn it's in, for another session's agent to read: a CLI's reply isn't in the history until the turn ends or
+     * a message joins it. A command the user runs themselves (`!command`) isn't a turn of the agent's.
+     */
+    liveTurn(): LiveTurn | undefined {
+        const turn = this.busy && this.turnId ? findTurn(this.view, this.turnId) : undefined;
+        if (!turn?.pos || turn.status !== "running") return undefined;
+        // Compacted since it began: its messages, from the summary on, are all there is.
+        if (turn.pos.seg !== this.segment) return { at: this.session.messageCount, steps: [], waitsFor: this.waitsFor() };
+        // Not in the history yet: its hooks may still refuse it, and it was never said.
+        if (!this.session.messageAt(turn.pos.index)) return undefined;
+        const since = this.session.messages.slice(turn.pos.index);
+        const steps = turn.blocks.flatMap((b): PeerStep[] => {
+            if (b.t === "text") return [{ text: b.text }];
+            if (b.t === "peer") return [{ from: b.from, message: b.text }];
+            // A call still being written hasn't been made.
+            if (b.t !== "tool" || b.status === "streaming") return [];
+            // A plan is something said. Whole once it's kept (its call's input is cut), and not again after a CLI that
+            // wrote it as its reply (Grok), or once it's in the history with the user's answer (asked.ts).
+            const plan = b.name === "ExitPlanMode" ? String(this.session.plans.find((p) => p.id === b.id)?.text ?? b.input?.plan ?? "").trim() : "";
+            return [...(plan && !turn.blocks.some((x) => x.t === "text" && x.text.trim() === plan) && (b.status === "awaiting" || !since.some((m) => answersPlan(m, plan))) ? [{ text: plan }] : []), { tool: b.name }];
+        });
+        const p = turn.prompt;
+        const kind = p?.from || p?.wake ? "wake" : p?.command ? "command" : "prompt";
+        return { at: turn.pos.index, prompt: { role: "user", content: [{ type: "text", text: p?.text ?? "" }], meta: { kind, ...(p?.from ? { from: p.from } : {}) } }, steps, waitsFor: this.waitsFor() };
+    }
+
+    /**
+     * What the card that's up wants of the user (LiveTurn.waitsFor). Not a call's title: one cut short can hold part of a
+     * secret the redactor no longer knows. Nor an MCP server's question, which is between the user and that server
+     * (Agent's askQuestions): it can have a link that signs in whoever opens it.
+     */
+    private waitsFor(): string | undefined {
+        const i = this.asks[0];
+        switch (i?.kind) {
+            case "permission": {
+                const what = isShellTool(i.toolName) ? i.command : i.path;
+                return `to allow ${i.toolName}${what ? `(${redact(what)})` : ""}`;
+            }
+            case "question":
+                return i.attach ? `to answer “${i.question}”` : "to answer a question";
+            case "plan":
+                return "to approve its plan";
+            case "secret":
+                return `to enter ${i.name}`;
+            case "signin":
+                return `to sign in${i.name ? ` to ${i.name}` : ""}`;
+            case "confirm":
+                return `to answer “${i.title}”`;
+        }
+        return undefined;
+    }
+
     /** The turn output goes to: the running one, or a new one without a prompt. */
     private currentTurn(): Turn {
         const t = this.turnId ? findTurn(this.view, this.turnId) : undefined;
@@ -4498,7 +4552,7 @@ export class Runtime {
     }
 
     private planRef(p: { id: string; text: string; at: number } | undefined): PlanRef | undefined {
-        return p && { id: p.id, title: planTitle(p.text) || "Plan", at: p.at };
+        return p && { id: p.id, title: planName(p.text) || "Plan", at: p.at };
     }
 
     /** The plan presented last: one waiting on the card, else the last one recorded, else (older sessions) the last ExitPlanMode call. */

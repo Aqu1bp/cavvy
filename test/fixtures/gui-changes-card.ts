@@ -13,6 +13,8 @@ const source = readFileSync(new URL("../../gui/src/components/TurnView.tsx", imp
 const calls: unknown[][] = [];
 let fail = false;
 let incomplete = false;
+/** The turn was read whole, and couldn't be saved (a full disk). */
+let unsaved = false;
 /** The other worktrees the turn worked in, as the server records them; none unless a test sets them. */
 let places: unknown[] | undefined;
 let ownFiles = true;
@@ -31,16 +33,17 @@ const [gitRefreshGen, setGitRefreshGen] = solid.createSignal(0);
 const [ignoreWs, setIgnoreWs] = solid.createSignal(true);
 const prefs = { get reviewIgnoreWhitespace() { return ignoreWs(); } };
 const worktreeReviews: unknown[][] = [];
+const reviews: unknown[][] = [];
 const hunk = { header: "@@ -1,1 +1,1 @@", oldStart: 1, newStart: 4, lines: [{ kind: "add", text: "x", newLine: 4 }] };
 const fetchGitChanges = async (...args: unknown[]) => {
     calls.push(args);
     await hold;
     if (fail) return { repo: true, turnId: args[4], error: "git failed", files: [] };
-    return { repo: true, turnId: args[4], snapshotAvailable: true, incomplete, notes: extraNotes ?? (incomplete ? ["Couldn't read the snapshot."] : []), setAside, more: 0, places, others: alsoHere, editsSeen, files: fileList ?? (ownFiles ? [{ path: "src/a.ts", status: "modified", added: 3, removed: 1, hunks: [hunk] }] : []) };
+    return { repo: true, turnId: args[4], snapshotAvailable: !incomplete || unsaved, incomplete: incomplete || unsaved, notes: extraNotes ?? (incomplete ? ["Couldn't read the snapshot."] : []), setAside, more: 0, places, others: alsoHere, editsSeen, files: fileList ?? (ownFiles ? [{ path: "src/a.ts", status: "modified", added: 3, removed: 1, hunks: [hunk] }] : []) };
 };
 const stub = () => node("widget");
 const ChangesCard = component(source, "ChangesCard", {
-    RenderBoundary: boundary(), fetchGitChanges, firstChangedLine, plural, basename, tildify, openReview() {}, openInEditor() {},
+    RenderBoundary: boundary(), fetchGitChanges, firstChangedLine, plural, basename, tildify, openReview: (...args: unknown[]) => void reviews.push(args), openInEditor() {},
     openWorktreeReview: (...args: unknown[]) => void worktreeReviews.push(args),
     handleFor: () => { handleVersion(); return { epoch: handleEpoch() }; }, sessionReadReady: () => true, handleVersion, gitRefreshGen, prefs,
     ...turnPlaces, agentProvider, editInFolder, app: { hello: { homeDir: "/home/u" }, sessions: [{ id: "s2", title: "Port the home screen" }], archived: [] },
@@ -51,6 +54,8 @@ const ChangesCard = component(source, "ChangesCard", {
     ExternalLink: stub,
     FileDiff: stub, SquareArrowOutUpRight: stub, Folder: stub, FolderGit2: stub, Info: stub, AlertTriangle: stub, ProviderIcon: stub, SplitPath: (p: { path: string }) => { const n = node("path"); n.text = p.path; return n; },
 });
+/** A command the turn ran: what it changed only a snapshot can say. */
+const ran = { t: "tool", id: "r1", name: "Bash", status: "ok" };
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
 const mount = (turnId: number, sessionId = "s1", o: { busy?: () => boolean; blocks?: unknown[]; branch?: string; cwd?: string } = {}) => {
     const root = node("root");
@@ -98,16 +103,36 @@ test("a failed diff isn't kept: the next card to mount asks again", async () => 
 test("an incomplete read isn't kept either: once the snapshot reads, a reopened card shows it whole", async () => {
     calls.length = 0;
     incomplete = true;
-    const a = mount(30);
+    ownFiles = false;
+    const a = mount(30, "s1", { blocks: [ran] });
     await settle();
-    expect(text(a.root)).toContain("incomplete");
+    expect(text(a.root)).toContain("not recorded");
+    // Its button shows what's uncommitted: of the turn there's no view.
+    button(a.root, "Review changes").props.onClick();
+    expect(reviews.at(-1)).toEqual([undefined, "uncommitted", undefined, undefined]);
     a.dispose();
+    // A turn that ran nothing (a reply alone, a command declined) changed nothing: no card for it.
+    for (const [id, blocks] of [[31, []], [32, [{ ...ran, status: "denied" }]]] as const) {
+        const said = mount(id, "s1", { blocks: [...blocks] });
+        await settle();
+        expect(text(said.root)).toBe("");
+        said.dispose();
+    }
+    // Nor has one that was read whole, and changed nothing, for not being saved.
     incomplete = false;
+    unsaved = true;
+    const whole = mount(33, "s1", { blocks: [ran] });
+    await settle();
+    expect(text(whole.root)).toBe("");
+    whole.dispose();
+    unsaved = false;
+    calls.length = 2;
+    ownFiles = true;
     const b = mount(30);
     await settle();
     // Asked once more while the first was mounted (idle, incomplete), then by the second.
     expect(calls).toHaveLength(3);
-    expect(text(b.root)).not.toContain("incomplete");
+    expect(text(b.root)).not.toContain("not recorded");
     b.dispose();
 });
 
@@ -191,7 +216,7 @@ test("an answer without the turn's closing snapshot is asked for again once the 
     setBusy(false);
     await settle();
     expect(calls).toHaveLength(2);
-    expect(text(card.root)).not.toContain("incomplete");
+    expect(text(card.root)).not.toContain("not recorded");
     card.dispose();
 });
 
@@ -428,7 +453,7 @@ test("a complete snapshot with a warning note (e.g. ambiguous reset) still displ
     const t = text(card.root);
     expect(t).toContain("src/a.ts");
     expect(t).toContain("May include changes from a reset.");
-    expect(t).not.toContain("Snapshot incomplete");
+    expect(t).not.toContain("May be incomplete");
     card.dispose();
     extraNotes = undefined;
 });

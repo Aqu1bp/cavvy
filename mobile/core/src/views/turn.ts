@@ -52,18 +52,22 @@ const split = (path: string, cwd: string) => {
 
 /** The changes card, as the window's: its files, another worktree's, or a row for each place the turn worked in. */
 function changesCard(c: ReturnType<typeof changesOf>, t: Turn, cwd: string, branch?: string): Row | undefined {
-    const [ok, editsOnly, snapshotDiff, filesOf, total, placesOf, own, shapeOf, rowsOf, who, incompleteOf, shared] = c;
+    const [ok, editsOnly, snapshotDiff, filesOf, total, placesOf, own, shapeOf, rowsOf, who, incompleteOf, shared, cutOf] = c;
     const files = filesOf();
     const aside = ok()?.setAside;
     const incomplete = incompleteOf();
-    if (!files.length && !placesOf().length && !incomplete && !aside) return undefined;
+    const cut = cutOf();
+    if (!own() && !placesOf().length && !cut && !aside) return undefined;
     const row: Row = { k: "changes", id: `${t.id}:changes`, notes: [aside, shared(), incomplete?.text].filter(Boolean) };
     const shape = shapeOf();
-    if (shape === "files" && (files.length || ok()?.incomplete)) {
-        row.title = !snapshotDiff() && !files.length ? "Turn snapshot incomplete" : plural(own()?.files ?? 0, "changed file");
+    const scope = { scope: snapshotDiff() ? "turn" : "uncommitted", turn: snapshotDiff() ? t.snapshotId : undefined };
+    if (shape === "files" && (own() || cut)) {
+        row.title = own() ? plural(own()!.files, "changed file") : "Changes not recorded";
+        // Not known what changed: the title says it all.
+        if (!own()) row.notes = [];
         if (files.length) Object.assign(row, { add: total().added, del: total().removed });
         // Nothing to review where only the edits say what changed: a file opens itself.
-        row.review = editsOnly() ? undefined : ok() ? { scope: "turn", turn: t.snapshotId } : { scope: snapshotDiff() ? "turn" : "uncommitted", turn: snapshotDiff() ? t.snapshotId : undefined };
+        row.review = editsOnly() ? undefined : scope;
         row.files = files.map((f) => ({ path: f.path, token: f.pathToken, ...split(f.path, cwd), add: f.added, del: f.removed, line: f.line ?? f.at, tag: f.status === "added" ? "new" : f.status === "deleted" ? "deleted" : f.change === "renamed" && f.from ? "renamed" : undefined, since: f.since === "gone" ? "not in folder" : f.since ? "changed since" : undefined }));
         row.shown = FILES_SHOWN;
     } else if (shape === "worktree") {
@@ -81,7 +85,7 @@ function changesCard(c: ReturnType<typeof changesOf>, t: Turn, cwd: string, bran
         row.places = rows.map((r) => ({
             own: r.own || undefined, name: r.own ? "This folder" : placeName(r.place as TurnPlace), sub: r.own ? branch : placeSub(r.place as TurnPlace), files: r.place.files !== undefined ? plural(r.place.files, "file") : undefined, add: r.place.added, del: r.place.removed,
             who: r.own ? [] : (who().get(r.place.path) ?? []).map((w) => ({ label: w.label, provider: w.provider })),
-            review: r.own ? (editsOnly() ? undefined : { scope: "turn", turn: t.snapshotId }) : reviewable(r.place as TurnPlace) ? { worktree: r.place.path, turn: (r.place as TurnPlace).from ? t.snapshotId : undefined } : undefined,
+            review: r.own ? (editsOnly() ? undefined : scope) : reviewable(r.place as TurnPlace) ? { worktree: r.place.path, turn: (r.place as TurnPlace).from ? t.snapshotId : undefined } : undefined,
         }));
     } else row.title = "No changed files";
     return row;

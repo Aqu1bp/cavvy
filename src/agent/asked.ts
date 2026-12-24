@@ -62,6 +62,8 @@ export function askedQuestions(by: Asker, questions: readonly AskedQuestion[]): 
     return message("question", by, text.join("\n\n"), questions.flatMap((q) => q.files ?? []));
 }
 
+const presented = (plan: string) => `presented this plan:\n${cut(plan.trim(), PLAN_CHARS)}\n\n`;
+
 export function askedPlan(by: Asker, plan: string, r: { approved: boolean; feedback?: string; handoff?: boolean; unanswered?: boolean }): UserMessage {
     const feedback = r.feedback?.trim();
     const verdict = r.approved
@@ -73,8 +75,11 @@ export function askedPlan(by: Asker, plan: string, r: { approved: boolean; feedb
             : r.unanswered
               ? "The user didn't answer."
               : "The user didn't approve this plan.";
-    return message("plan", by, `${by.name} presented this plan:\n${cut(plan.trim(), PLAN_CHARS)}\n\n${verdict}`);
+    return message("plan", by, `${by.name} ${presented(plan)}${verdict}`);
 }
+
+/** Whether `m` has `plan` and what the user said of it. */
+export const answersPlan = (m: Message, plan: string): boolean => askedText(m)?.includes(`${presented(plan)}The user `) ?? false;
 
 /** `reason`: what the user was shown with it. */
 export function askedCall(by: Asker, call: string, words?: string, reason?: string): UserMessage {

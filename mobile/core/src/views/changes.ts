@@ -9,6 +9,7 @@ import { ago, plural } from "../../../../gui/src/lib/format";
 import { buildComment, linesLabel } from "../../../../gui/src/lib/review-comments";
 import { viewLabel, viewMenu } from "../../../../gui/src/lib/review-menu";
 import { pieceDiffs, shownFor, SINCE } from "../../../../gui/src/lib/review-stack";
+import { incompleteLine, unrecorded } from "../../../../gui/src/lib/turn-places";
 import { pickScope, pickWorktree, ownOnScreen, requestWorktree, type ReviewPlace } from "../../../../gui/src/lib/worktree-work";
 import { app, handleFor, homeOn, rpc, rpcFor, toast, type SessionHandle } from "../../../../gui/src/state/app";
 import { changedOutside, commitUnavailable, fetchGitChanges, refreshGitChanges, sessionReadReady, sessionShown, useGitChanges, type ReviewScope } from "../../../../gui/src/state/changes";
@@ -109,7 +110,8 @@ view<{ id: string }>("changes", ({ id }) => {
         const here = ownOnScreen(x.place().worktree, scope, g);
         return {
             title: viewLabel(scope, x.turn(), g?.turns), sub: x.away() ? (g?.head?.branch ?? short(x.place().worktree!)) : g?.head?.branch, away: x.away() || undefined,
-            loading: (!g && !x.plain()) || undefined, busy: x.loading() || undefined, error: g?.error, reason: g?.repo === false ? g.reason : undefined, aside: g?.setAside, notes: g?.notes,
+            loading: (!g && !x.plain()) || undefined, busy: x.loading() || undefined, error: g?.error, reason: g?.repo === false ? g.reason : unrecorded(g, scope) ? "Changes not recorded" : undefined, aside: g?.setAside,
+            notes: g && !unrecorded(g, scope) && (g.incomplete || g.notes?.length) ? [g.incomplete ? incompleteLine(g.notes).text : g.notes![0]!] : undefined,
             add: files.reduce((n, f) => n + f.added, 0), del: files.reduce((n, f) => n + f.removed, 0), more: g?.more || undefined, vs: scope === "branch" ? g?.base?.ref : undefined,
             commit: g?.commit && { sha: g.commit.sha.slice(0, 7), subject: g.commit.subject, author: g.commit.author },
             files: files.map((f) => {

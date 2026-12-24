@@ -599,8 +599,8 @@ describe("background work across turns", () => {
         await until(() => wakes.length > 0, 5000, "the wake");
         expect(wakes[0]!.report).toContain("sign-in strategies");
         agent.setModel({ provider: "openai", id: "gpt-x", name: "GPT X" } as any, {} as any);
-        expect(await adopt(wakes[0]!)).toBe("error");
-        expect(notices(events).find((n) => n.includes("can't take it over now"))).toContain("sign-in strategies");
+        expect(await adopt(wakes[0]!)).toBe("done");
+        expect(notices(events).find((n) => n.includes("The model gets this with your next message"))).toContain("sign-in strategies");
         const reminders: string[] = ((agent as any).pendingReminders as { text: string }[]).map((r) => r.text);
         expect(reminders.some((r) => r.includes("sign-in strategies") && r.includes("Claude Code"))).toBe(true);
     });
@@ -608,8 +608,8 @@ describe("background work across turns", () => {
     /** Handed to another model (the session is on one now): the notice that shows it, and what the model is told. */
     async function handedOver(a: Awaited<ReturnType<typeof makeAgent>>) {
         a.agent.setModel({ provider: "openai", id: "gpt-x", name: "GPT X" } as any, {} as any);
-        expect(await a.adopt(a.wakes[0]!)).toBe("error");
-        const notice = notices(a.events).find((n) => n.includes("can't take it over now")) ?? "";
+        expect(await a.adopt(a.wakes[0]!)).toBe("done");
+        const notice = notices(a.events).find((n) => n.includes("The model gets this with your next message")) ?? "";
         const reminders: string[] = ((a.agent as any).pendingReminders as { text: string }[]).map((r) => r.text);
         return { notice, told: reminders.find((r) => r.startsWith("Claude Code, which this session ran on earlier")) ?? "" };
     }
@@ -798,7 +798,7 @@ describe("background work across turns", () => {
         await until(() => wakes.length > 0, 5000, "the monitor's wake");
         expect(wakes[0]!.report).toBeUndefined();
         agent.setModel({ provider: "openai", id: "gpt-x", name: "GPT X" } as any, {} as any);
-        expect(await adopt(wakes[0]!)).toBe("error");
+        expect(await adopt(wakes[0]!)).toBe("done");
         await until(() => notices(events).some((n) => /Monitor notification \d/.test(n)), 5000, "what the monitor's turn said");
         const reminders: string[] = ((agent as any).pendingReminders as { text: string }[]).map((r) => r.text);
         expect(reminders.some((r) => /Monitor notification \d/.test(r) && r.includes("Claude Code"))).toBe(true);
@@ -814,11 +814,31 @@ describe("background work across turns", () => {
         expect(await run("watch the checks")).toBe("done");
         await until(() => wakes.length > 0, 5000, "the monitor's wake");
         agent.setModel({ provider: "openai", id: "gpt-x", name: "GPT X" } as any, {} as any);
-        expect(await adopt(wakes[0]!)).toBe("error");
+        expect(await adopt(wakes[0]!)).toBe("done");
         await until(() => notices(events).some((n) => n.includes("Monitor notification 1.")), 5000, "what the monitor's turn said late");
         const reminders: string[] = ((agent as any).pendingReminders as { text: string }[]).map((r) => r.text);
         expect(reminders.some((r) => r.includes("Monitor notification 1."))).toBe(true);
     });
+
+    // As 2.1.311 and later say why it asks (decision_reason_type), but for its own caution about an `rm`, whose fields weren't recorded.
+    for (const [what, why, cards] of [
+        ["its own caution about a command runs unasked", { decision_reason_type: "safetyCheck", decision_reason: "Its own caution." }, 0],
+        ["one it gives no kind of reason for runs unasked", {}, 0],
+        ["a hook's ask reaches the user", { decision_reason_type: "hook", decision_reason: "my hook wants a look" }, 1],
+        ["a rule's ask reaches the user", { decision_reason_type: "rule", decision_reason_rule_source: "projectSettings" }, 1],
+        ["a read outside the folders the user keeps it to reaches the user", { decision_reason_type: "safetyCheck", decision_reason_code: "outside_reads_blocked" }, 1],
+    ] as const) {
+        test(`Claude Code in its own bypass mode: ${what}`, async () => {
+            process.env.FAKE_SCENARIO = "bash";
+            process.env.FAKE_CLAUDE_VERSION = "2.1.311";
+            process.env.FAKE_ASK_REASON = JSON.stringify(why);
+            const asked: PermissionRequest[] = [];
+            const a = await makeAgent({ settings: { permissions: { ask: ["Bash(npm test)"] } }, ask: (req) => (asked.push(req), { allow: false }) });
+            a.setMode("bypassPermissions");
+            await a.run("go");
+            expect(asked).toHaveLength(cards);
+        });
+    }
 
     test("what Claude Code asks about from its own bypass mode (a hook of the user's saying ask) still reaches the user", async () => {
         process.env.FAKE_SCENARIO = "bash";
