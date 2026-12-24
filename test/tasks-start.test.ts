@@ -10,6 +10,7 @@ import type { SessionSnapshot, StartTaskResult, SuggestionState } from "../src/s
 
 const iso = isolate();
 const { Engine } = await import("../src/server/engine");
+const { OWN_WORKTREE_NOTE } = await import("../src/server/runtime");
 const { RELAYED_SESSION_METHODS } = await import("../src/server/protocol");
 const { answerPeers } = await import("../src/server/far-peers");
 const { startMockLlm } = await import("../scripts/mock-llm");
@@ -748,6 +749,9 @@ describe("tasks.start", () => {
         expect(a.cwd).toBe(join(a.worktree!.path, "app"));
         const na = engine.runtimes.get(a.sessionId!)!;
         expect(na.ws.cwd).toBe(a.cwd);
+        // Listed under the project, and on the task's branch already.
+        expect(engine.summaryOf(na).from).toBe(join(repo, "app"));
+        expect((na as any).agent.systemPrompt()).not.toContain(OWN_WORKTREE_NOTE);
         // Its agent is told the paths the prompt names in the main checkout are this worktree's.
         await until(() => na.session.messageCount > 0);
         const note = JSON.stringify(na.session.messages.find((m) => m.role === "user")!.content);

@@ -40,7 +40,7 @@ export interface SessionMeta {
     from?: string;
     /** The branch the user picked for that worktree to start from. */
     startedOn?: string;
-    /** Its folder is on a branch already, a pull request's: its agent isn't told to make one. */
+    /** Its folder is on a branch already (a pull request's, a plan's, a suggested task's): its agent isn't told to make one. */
     onBranch?: true;
     /** Started by the user from another session's suggested task (tasks.start). */
     suggestedBy?: SuggestedBy;

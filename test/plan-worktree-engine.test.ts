@@ -396,6 +396,9 @@ for (const sub of ["src", "..app", "nested/..app"]) test(`implementing from ${su
         expect(result.failed).toBeUndefined();
         const next = engine.runtimes.get(result.sessionId!)!;
         expect(next.ws.cwd).toBe(sub === "src" ? result.path : join(result.path, sub));
+        // Listed under the planning session's project, and on the plan's branch already.
+        expect(engine.summaryOf(next).from).toBe(rt.ws.cwd);
+        expect(next.session.meta.onBranch).toBe(true);
         expect(next.mode).toBe("acceptEdits");
         expect(next.settings().effort).toBe("high");
         expect(next.fastModeEnabled()).toBe(true);
