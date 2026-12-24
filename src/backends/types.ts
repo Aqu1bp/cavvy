@@ -138,7 +138,10 @@ export interface BackendQuestion {
     header?: string;
     options: { label: string; description?: string }[];
     multiSelect?: boolean;
-    /** Its answer can carry what the user attached (the agent's own question, not an MCP server's form): named in it as text. */
+    /**
+     * The agent's own question, not an MCP server's form: its answer can carry what the user attached, named in it as
+     * text, and goes in the conversation for the next model (src/agent/asked.ts). A form's goes to its server only.
+     */
     attach?: boolean;
 }
 
