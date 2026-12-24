@@ -19,6 +19,7 @@ import { ONE_OFF_TIMEOUT_MS, oneOffAnswer, oneOffPrompt, oneOffRefusal } from ".
 import { ProviderError } from "../providers/types";
 import type { ProviderDef } from "../providers/registry";
 import type { AnsweredQuestion, PlanLimits } from "../server/protocol";
+import { effortFor } from "../config/settings";
 import { turnDuration } from "../server/duration";
 import { cliNotice } from "./notice-data";
 import { codexReachedType, creditsNote, limitAccountLabel, limitNotice, limitStopOf, limitStopReport, mergeLimits, parseCodexRateLimits, resetSentence } from "./limits";
@@ -764,7 +765,8 @@ export class CodexTurn {
      * persistent is told the model's own: persistent turned off, or a model without it, doesn't run on at it.
      */
     protected effortOf(t: BackendTurn): string | undefined {
-        if (t.effort && (!t.model.effortLevels || t.model.effortLevels.includes(t.effort))) return t.effort;
+        const effort = effortFor(t.model, t.effort);
+        if (effort && (!t.model.effortLevels || t.model.effortLevels.includes(effort))) return effort;
         return this.threadEfforts.get(this.threadId ?? "") === "persistent" ? (t.model.defaultEffort ?? "medium") : undefined;
     }
     /** Threads in Codex's own plan mode. It stays with the thread, after a resume too, until a turn/start says otherwise. */

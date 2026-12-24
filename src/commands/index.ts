@@ -233,8 +233,8 @@ async function modelItems(app: App): Promise<SelectItem<string>[]> {
     return items;
 }
 
-function effortLine(app: App, m = app.model): string {
-    const e = effortFor(m, app.settings.effort);
+function effortLine(m: ModelInfo | undefined, effort: Effort | undefined): string {
+    const e = effortFor(m, effort);
     const levels = m?.effortLevels?.length ? m.effortLevels : EFFORT_LEVELS;
     return `${theme.muted("Effort:")} ${e ? theme.permission(`◀ ${e} ▶`) : theme.permission("◀ model default ▶")}${m?.effortLevels?.length ? theme.subtle(`  (${m.id} supports ${levels.join(", ")})`) : ""}`;
 }
@@ -283,14 +283,15 @@ async function modelCommand(app: App, args: string) {
         return;
     }
     const current = app.model ? modelRef(app.model) : undefined;
-    const initialEffort = app.settings.effort;
+    /** As picked here: nothing runs at it until the dialog closes. */
+    let effort = app.settings.effort;
     let refreshing = false;
     /** The model of the row it's on: that's the one Enter picks. */
     const listed = (ref: string | undefined) => app.listings.flatMap((l) => l.models).find((x) => modelRef(x) === ref) ?? app.model;
     const d: SelectDialog<string> = new SelectDialog<string>({
         title: "Select model",
         header: [theme.muted("All models from every provider you have a key for. Type to filter.")],
-        about: (on) => effortLine(app, listed(on)),
+        about: (on) => effortLine(listed(on), effort),
         items,
         initial: Math.max(0, items.findIndex((i) => i.value === current)),
         searchable: true,
@@ -300,7 +301,7 @@ async function modelCommand(app: App, args: string) {
         onExtraKey: (k, dlg) => {
             if (k.name === "left" || k.name === "right") {
                 const m = listed(dlg.list.current()?.value);
-                app.settings.effort = cycleEffort(m, effortFor(m, app.settings.effort), k.name === "right" ? 1 : -1);
+                effort = cycleEffort(m, effortFor(m, effort), k.name === "right" ? 1 : -1);
                 return true;
             }
             if (k.ctrl && k.name === "r" && !refreshing) {
@@ -330,11 +331,11 @@ async function modelCommand(app: App, args: string) {
         app.renderLive();
     });
     const choice = (await app.showDialog(d)) as string | undefined;
-    // Persistent picked on a row that has it isn't kept for a model that doesn't.
-    if (app.settings.effort !== effortFor(choice ? listed(choice) : app.model, app.settings.effort)) app.settings.effort = initialEffort;
-    const effortChanged = app.settings.effort !== initialEffort;
+    // As the row picked showed it. Closed without picking: as cycled to, if the model it stays on takes it.
+    const e = effortFor(choice ? listed(choice) : app.model, effort);
+    const effortChanged = effort !== app.settings.effort && (e === effort || choice !== undefined) && e !== app.settings.effort;
     if (effortChanged) {
-        const e = app.settings.effort;
+        app.settings.effort = e;
         updateSettings("user", app.cwd, (s) => (s.effort = e));
         app.print(["", `${theme.success("✔")} Effort set to ${bold(e ?? "model default")}`]);
     }

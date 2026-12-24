@@ -172,6 +172,15 @@ test("turned off while a background command runs, the turn its end starts isn't 
     expect(asked()).toEqual(["persistent", "low"]);
 });
 
+test("the turn a command's end starts isn't at it on a model that doesn't say what it takes", async () => {
+    Object.assign(process.env, { FAKE_CODEX_SCENARIOS: "bg,cmd", FAKE_BG_MS: "200" });
+    const a = await makeAgent({ model: { provider: "codex", id: "gpt-other" } });
+    expect(await a.agent.run(say("start it"), { signal: new AbortController().signal })).toBe("done");
+    a.agent.setModel(ASTRA, await clientFor("codex"));
+    await until(() => asked().length === 2, "the turn the command's end starts");
+    expect(asked()).toEqual([undefined, undefined]);
+});
+
 test("Codex's list says which effort a model runs at by itself", async () => {
     const models = await (await clientFor("codex")).listModels();
     expect(models.find((m) => m.id === "gpt-test")).toMatchObject({ effortLevels: ["low", "high", "persistent"], defaultEffort: "low" });
@@ -188,10 +197,12 @@ describe("the terminal app", () => {
         const settings: any = {};
         const printed: string[] = [];
         const picked: string[] = [];
+        let during: unknown[] = [];
         const key = (name: string) => ({ name }) as any;
         /** Opens on gpt-other; `keys` move through it. The effort line after each. */
         const pick = async (...keys: string[]) => {
             const lines: string[] = [];
+            during = [];
             const app: any = {
                 customCommands: [], renderLive() {}, model: OTHER, cwd, settings, mode: "default", busy: false, notice() {}, print: (x: unknown) => printed.push(JSON.stringify(x)),
                 mcp: { servers: new Map(), promptCommands: () => [] }, listings: [{ provider: { id: "codex", name: "Codex" }, models: [OTHER, ASTRA], status: "ok" }], refreshListings: async () => {},
@@ -201,6 +212,7 @@ describe("the terminal app", () => {
                         d.onKey(key(k));
                         lines.push(stripAnsi(d.render(120, 40).find((l: string) => l.includes("Effort:")) ?? "").match(/◀ (.*) ▶/)?.[1] ?? "");
                     }
+                    during = [...new Set([...during, settings.effort])];
                     return d.done;
                 },
             };
@@ -214,6 +226,14 @@ describe("the terminal app", () => {
         expect(settings.effort).toBe("persistent");
         expect(printed.join()).toContain("Effort set to");
         expect(picked).toEqual(["codex:gpt-test"]);
+        // Enter takes what the row says, not what was set before; Esc leaves that alone. Nothing is set while it's open.
+        settings.effort = "low";
+        expect(await pick("down", "left", "left", "up", "enter")).toEqual(["low", "model default", "persistent", "model default", "model default"]);
+        expect(during).toEqual(["low"]);
+        expect(settings.effort).toBeUndefined();
+        settings.effort = "low";
+        await pick("down", "left", "left", "escape");
+        expect(settings.effort).toBe("low");
     });
     test("/status says persistent only where it's in force", async () => {
         expect(await status(ASTRA)).toMatch(/Effort +persistent/);
