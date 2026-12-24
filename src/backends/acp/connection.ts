@@ -43,7 +43,7 @@ import { ControlStopped, ControlTimeout, requestTiming } from "../live/requests"
 import type { CliConnection, CliEventSink, LiveSettings, TurnInput } from "../live/types";
 import type { BackendPermission, OrchestratorServer, PermissionAnswer, SessionHost, SteerMessage } from "../types";
 import { askForm } from "../../mcp/elicitation";
-import { gateDeadlineMs, type AcpAgent, type GateCall, type GateTool, type OwnTool } from "./agents";
+import { CHANGES, gateDeadlineMs, type AcpAgent, type GateCall, type GateTool, type OwnTool, type PlanFile } from "./agents";
 import { AcpError, AcpGone, AcpNotSent, AcpRpc, METHOD_NOT_FOUND } from "./rpc";
 
 /** Antigravity and OpenCode name the missing session. Grok reports its missing session folder. */
@@ -52,9 +52,6 @@ function missingSession(e: unknown, provider: string, id: string): boolean {
     if (e.code === -32603) return provider === "grok" && (e.data as any)?.code === "FS_NOT_FOUND";
     return (e.code === -32002 || e.code === -32602) && /\bsession not found:\s*([^\s;)]+)/i.exec(errorText(e))?.[1] === id;
 }
-
-/** Tool kinds that change something: the agent must have asked about them first (the tripwire). */
-const CHANGES = new Set(["edit", "delete", "move", "execute"]);
 
 interface ConfigOption {
     id: string;
@@ -163,6 +160,8 @@ interface Turn {
     own: Set<string>;
     /** Until then it waits for one to start, after its own prompt answered. */
     watchUntil?: number;
+    /** The plan it left for the user to review (AcpAgent.planForReview). */
+    plan?: PlanFile;
 }
 
 /**
@@ -186,6 +185,13 @@ export interface SteerSource {
     drain(live: () => boolean, flush: () => void): Promise<SteerMessage[]>;
     /** Ones taken that never went (the turn was stopped first): saved for the next turn. */
     undelivered(messages: SteerMessage[]): void;
+}
+
+/** How a plan's row ends, by the user's answer to it. */
+export function planAnswered(a: Awaited<ReturnType<SessionHost["approvePlan"]>>): { isError: boolean; content: string } {
+    if (a.approved) return { isError: false, content: `The user approved the plan (permission mode: ${MODE_INFO[a.mode ?? "default"].label}).` };
+    const feedback = a.feedback?.trim();
+    return { isError: true, content: a.handoff ? "The user is carrying out this plan in another session instead." : feedback ? `The user wants changes to the plan:\n${feedback}` : "The user rejected the plan." };
 }
 
 const CANCELLED = { outcome: { outcome: "cancelled" } };
@@ -233,6 +239,8 @@ export class AcpConnection implements CliConnection {
     private modesListed?: string[];
     /** What to tell the user with the next turn (a mode its session doesn't have), once. */
     private noticeNext?: string;
+    /** The plan the last turn left for the user to review (takePlan). */
+    private planLeft?: PlanFile & { ref: string };
     /** Its own commands and skills (AcpAgent.listsCommands), as it last listed them, and as last reported. */
     private commands?: string[];
     private commandsReported?: string;
@@ -890,6 +898,7 @@ export class AcpConnection implements CliConnection {
             this.emit({ type: "notice", level: "info", message: `${this.def.name} ran \`${what}\` without asking ${APP_TITLE}, as its own settings allow.` });
         }
         if (t.status === "completed" || t.status === "failed") {
+            if (t.status === "completed") turn.plan = this.agent.planForReview?.(t, turn.plan);
             turn.gated.delete(gateKey(this.sessionId!, id));
             this.endTool(turn, t, t.ends?.isError ?? t.status === "failed", t.ends?.content);
             for (const x of turn.untaken) if (!x.pending) x.after = true;
@@ -1065,8 +1074,16 @@ export class AcpConnection implements CliConnection {
         this.flushText(turn);
         // What never ended (the turn was stopped, or it said nothing more of them).
         for (const t of [...turn.tools.values()]) if (t.call) this.endTool(turn, t, true, "Cancelled: the turn ended before it finished.");
+        this.planLeft = reason === "done" && turn.plan ? { ...turn.plan, ref: turn.ref } : undefined;
         this.events({ t: "turn_ended", ref: turn.ref, reason, ...(error ? { error } : {}) });
         if (this.turn === turn) this.turn = undefined;
+    }
+
+    /** The plan the turn `ref` left for the user to review, once. */
+    takePlan(ref: string | undefined): PlanFile | undefined {
+        const p = this.planLeft;
+        this.planLeft = undefined;
+        return p?.ref === ref ? p : undefined;
     }
 
     /** Tokens as it reports them; its cost only as it reports it, in USD (the session's running total, so this turn's is the difference). */
@@ -1275,11 +1292,11 @@ export class AcpConnection implements CliConnection {
             if (a.approved) {
                 const mode = a.mode ?? "default";
                 this.host.setMode(mode);
-                if (t) t.ends = { isError: false, content: `The user approved the plan (permission mode: ${MODE_INFO[mode].label}).` };
+                if (t) t.ends = planAnswered(a);
                 return asks.answer({ approved: true });
             }
             const feedback = a.feedback?.trim();
-            if (t) t.ends = { isError: true, content: a.handoff ? "The user is carrying out this plan in another session instead." : feedback ? `The user wants changes to the plan:\n${feedback}` : "The user rejected the plan." };
+            if (t) t.ends = planAnswered(a);
             if (!feedback) this.stopAtNo(turn, settle);
             return asks.answer({ approved: false, feedback });
         } finally {
