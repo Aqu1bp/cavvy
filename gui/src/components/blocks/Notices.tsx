@@ -14,6 +14,7 @@ import { copyText, openExternal } from "../../lib/platform";
 import { app, handleFor, reportError, rpc, toast } from "../../state/app";
 import { findReveal } from "../../state/ui";
 import { ProviderIcon } from "../ui/ProviderIcon";
+import { Answers } from "./Answers";
 
 const CLI_NAMES: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex" };
 export const cliName = (id: string) => CLI_NAMES[id] ?? app.providers.find((p) => p.id === id)?.name ?? id;
@@ -417,6 +418,7 @@ export function Notice(p: { block: NoticeBlock; state?: SessionState; leaving?: 
     const kind = () => noticeKind(p.block);
     return (
         <Switch fallback={<InfoLine block={p.block} leaving={p.leaving} row={p.row} />}>
+            <Match when={p.block.answered}>{(a) => <Answers answers={[a()]} part={p.block.id} />}</Match>
             <Match when={kind() === "switch"}>
                 <SwitchLine block={p.block} />
             </Match>

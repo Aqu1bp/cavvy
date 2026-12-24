@@ -276,7 +276,10 @@ describe("creating a worktree", () => {
     });
 
     test("an unborn HEAD has no base", async () => {
-        await expect(createWorktree({ path: repo("create unborn", false), branch: "x" })).rejects.toMatchObject({ code: "bad_base" });
+        const main = repo("create unborn", false);
+        await expect(createWorktree({ path: main, branch: "x" })).rejects.toMatchObject({ code: "bad_base" });
+        // The branch it's on, as New worktree… asks for it: a branch, only with nothing on it yet.
+        await expect(createWorktree({ path: main, branch: "x", base: "main" })).rejects.toMatchObject({ code: "bad_base", message: expect.stringContaining("no commits yet") });
     });
 
     test("the folder is one path segment", async () => {

@@ -116,6 +116,8 @@ for (const live of [true, false])
                     await until(() => peerBlocks(h.turns()).length === 1);
                     if (steered === true) await b.send("and the tests too", undefined, false, "steer");
                     await Bun.sleep(200);
+                    // Twice, so what the user steered with doesn't go on after the stop (CliCapabilities.afterStop).
+                    b.interrupt();
                     b.interrupt();
                     await until(() => b.idle && !b.busy);
                     await Bun.sleep(200);

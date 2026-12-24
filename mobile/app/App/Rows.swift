@@ -155,6 +155,7 @@ struct RowView: View, Equatable {
                 if !r.text.str.isEmpty { CodeWell(lang: "Output", code: r.text.str, plain: true) }
             }
         case "warn", "error": NoticeCard(session: session, r: r, toggle: toggle)
+        case "answer": answer
         case "plan": PlanRow(session: session, r: r)
         case "suggest": SuggestCard(session: session, r: r)
         default: EmptyView()
@@ -180,7 +181,6 @@ struct RowView: View, Equatable {
             Button(action: work) {
                 summary.frame(maxWidth: .infinity, minHeight: 28, alignment: .leading).contentShape(.rect)
             }.buttonStyle(.plain)
-            if let a = r.answer.string { Text(a).font(.ui(15)).foregroundStyle(p.fg2) }
             if r.images.exists { ToolThumbs(session: session, v: r.images) }
         }
     }
@@ -217,6 +217,21 @@ struct RowView: View, Equatable {
             if let t = r.tail.string { Text(t).font(.code(12)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.tail) }
             if r.images.exists { ToolThumbs(session: session, v: r.images, size: 58) }
         }.contextMenu { if let t = r.task.string { Button("Stop", systemImage: "stop.fill", role: .destructive) { store.act("stopTasks", ["id": session, "tasks": [t]]) } } }
+    }
+
+    /// What you answered, opening to what was asked.
+    private var answer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: toggle) {
+                HStack(alignment: .firstTextBaseline, spacing: 9) {
+                    Image(systemName: "checkmark.bubble").font(.system(size: 14)).foregroundStyle(p.fg3).accessibilityHidden(true)
+                    Text("\(Text(r.before.str).foregroundStyle(p.fg3)) \(Text(r.said.str).font(.ui(15.5, .medium)).foregroundStyle(p.fg))").font(.ui(15.5)).lineSpacing(3).multilineTextAlignment(.leading)
+                    chevron(r.open.bool)
+                }.frame(minHeight: 28).contentShape(.rect)
+            }.buttonStyle(.plain).accessibilityHint(r.open.bool ? "Hides the question" : "Shows the question")
+            if let q = r.q.string { Text(q).font(.ui(15)).lineSpacing(3).foregroundStyle(p.fg2).padding(.leading, 26).transition(.opacity) }
+            if r.images.exists { ToolThumbs(session: session, v: r.images).padding(.leading, 26) }
+        }
     }
 
     private var agent: some View {

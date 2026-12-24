@@ -73,6 +73,12 @@
 //   [[changed:JSON]]  {name, hook, ask, cut?} (URI-encoded): tool `name` (kind edit) held at the gate with input `hook` (cut:
 //                     toolInputTruncated), then asked about with input `ask`; runs nothing ("done")
 //   [[todo]]          todo_write, its own bookkeeping: never asked about
+//   [[plan]]          exit_plan_mode, as grok 1.0.112: _x.ai/exit_plan_mode {planContent} waits for the user (logs
+//                     {userAnswer}). approved: out of plan mode, "Building"; rejected with feedback: the plan again
+//                     with it; rejected without: "What should change?"; refused (an error): the turn ends cancelled.
+//                     [[plan:CMD]] runs CMD once approved
+//   [[ask]]           ask_user_question, as grok 1.0.112: _x.ai/ask_user_question {questions} waits for the user
+//                     (logs {userAnswer}); says what it was answered
 //   [[subagent:PATH]] spawn_subagent, whose subagent (its own session, subagent_spawned first) writes PATH: asked
 //                     about, unless the session is auto
 //   [[slow]]          `sleep 20`, unasked, until session/cancel: answers cancelled, the tool never ends
@@ -632,6 +638,47 @@ async function grokPrompt(id: number, p: any) {
         case "todo":
             await tool("call-todo", "todo_write", "other", "Update to-dos", { todos: [{ content: "x", status: "pending" }] }, { unasked: true, run: () => "Updated", options: [] });
             break;
+        case "plan":
+        case "ask": {
+            const [name, title] = what === "plan" ? ["exit_plan_mode", "Plan: Exit"] : ["ask_user_question", "Ask user"];
+            const questions = [
+                { question: "Tea or coffee?", options: [{ label: "Tea", description: "A cup of tea." }, { label: "Coffee", description: "" }], multiSelect: null },
+                { question: "Which snacks?", options: [{ label: "Nuts", description: "" }, { label: "Figs", description: "" }], multiSelect: true },
+            ];
+            for (let n = 1, plan = "# Add z.txt\n\n1. Create it."; ; n++) {
+                const callId = `call-${what}-${n}`;
+                const meta = { "x.ai/tool": { version: 1, name, kind: what === "plan" ? "exit_plan" : "other", read_only: true } };
+                gUpdate(sid, { sessionUpdate: "tool_call", toolCallId: callId, title: name, rawInput: {}, _meta: meta });
+                gUpdate(sid, { sessionUpdate: "tool_call_update", toolCallId: callId, kind: "other", title, _meta: meta });
+                xai("session_notification", { sessionId: sid, update: { sessionUpdate: "pending_interaction", tool_call_id: callId, kind: what === "plan" ? "plan_approval" : "question" } });
+                const answer = await Promise.race([ask(`_x.ai/${name}`, what === "plan" ? { sessionId: sid, toolCallId: callId, planContent: plan } : { sessionId: sid, toolCallId: callId, questions, mode: s.mode }), untilCancel(10_000).then(() => undefined)]);
+                log({ userAnswer: answer?.result ?? answer?.error ?? null });
+                const r = answer?.result;
+                const over = (status: string, text: string) => gUpdate(sid, { sessionUpdate: "tool_call_update", toolCallId: callId, status, content: [{ type: "content", content: { type: "text", text } }] });
+                if (!r) {
+                    over("failed", "Plan approval could not be completed because the client disconnected.");
+                    return end("cancelled");
+                }
+                if (what === "ask") {
+                    over("completed", r.outcome === "accepted" ? "User has answered your questions." : "User declined to answer the questions.");
+                    gUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: r.outcome === "accepted" ? JSON.stringify(r.answers) : "No answer" } });
+                    return end("end_turn");
+                }
+                over("completed", r.outcome === "approved" ? "Your plan has been approved." : "The user wants to revise the plan.");
+                if (r.outcome === "approved") {
+                    s.mode = "default";
+                    gUpdate(sid, { sessionUpdate: "current_mode_update", currentModeId: "default" });
+                } else if (r.feedback) {
+                    plan += `\n2. ${r.feedback}`;
+                    continue;
+                }
+                // Told to stop (a no without a word), it does.
+                if (await untilCancel(50)) return end("cancelled");
+                if (r.outcome === "approved" && arg && !(await tool("call-run", "run_terminal_command", "execute", `Execute \`${arg}\``, { variant: "Bash", command: arg, description: "x", is_background: false }, { unasked: s.auto || /^(ls|cat|sleep)\b/.test(arg), run: () => `ran ${arg}`, options: GROK_BASH_OPTIONS }))) return;
+                gUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: r.outcome === "approved" ? "Building" : "What should change?" } });
+                return end("end_turn");
+            }
+        }
         case "mcp": {
             const c = mcpCall(arg);
             const name = `${c.server}__${c.tool}`;

@@ -71,7 +71,7 @@ import { AGENT_CLIS, agentCli, baseCli } from "../backends/defs";
 import { forgetCachedKeys, getKey, removeKey, setKey } from "../auth/credentials";
 import { detectKeyProvider, validateKey } from "../auth/detect";
 import { FileIndex } from "../ui/mentions";
-import { gitRoot, gitBranch } from "../util/git";
+import { gitRoot, gitBranch, withoutCommits } from "../util/git";
 import { createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
 import { defaultPlanPath, implementPrompt, planTitle, slugify, writePlanFile } from "./plans";
 import { billingOf, parseRunRequest, sessionWorktreeName, startRun, type RunHost, type RunRecord } from "./runs";
@@ -1480,7 +1480,7 @@ export class Engine {
             askTrust: exists && !found.length && !this.declined.has(p) && !trustedByUser(p),
             branch: git ? gitBranch(p) : undefined,
             git,
-            ...(git ? { ownWorktree: true as const } : {}),
+            ...(git && !withoutCommits(p) ? { ownWorktree: true as const } : {}),
             ...(withMode && exists ? { startMode: this.startModeIn(p, found) } : {}),
             openedAt: readStore().recent?.find((r) => r.path === p)?.at,
         };
@@ -1772,13 +1772,15 @@ export class Engine {
      * commit (or origin/HEAD, as the `worktree.baseRef` setting says; always the folder's for one another session's
      * agent started, `startedBy`: StartSession says so), named from `about` (its first message), where
      * `cavvy --worktree` puts one.
-     * Outside a Git repository, in the folder itself. The folder's trust is asked first; a session that then can't
-     * start leaves no worktree behind.
+     * Outside a Git repository, or in one with no commits yet, in the folder itself. The folder's trust is asked first; a
+     * session that then can't start leaves no worktree behind.
      */
     private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string }): Promise<Runtime> {
         const from = resolve(expandHome(cwd));
         if (!isDir(from)) throw new RpcError(`${from} isn't a folder`);
         this.checkTrust(from);
+        // Nothing to check out: told from its files, not by Git failing to make one, which is no yes to work in the folder.
+        if (withoutCommits(from)) return await this.createSession(from, opts);
         const settings = this.workspaces.get(from)?.settings ?? loadSettings(from, { trusted: isTrusted(from) });
         const set = worktreeSettings(settings);
         const branchPrefix = set.branchPrefix, baseRef = opts.startedBy ? "head" : set.baseRef;
@@ -2026,7 +2028,7 @@ export class Engine {
         if (!side) return;
         this.dropClosedSideChat(parent.id);
         parent.sideChatChanged(undefined);
-        side.interrupt();
+        side.interrupt({ queueBack: true });
         const timer = setTimeout(() => this.dropClosedSideChat(parent.id), this.o.sideChatUndoMs ?? SIDE_CHAT_UNDO_MS);
         timer.unref?.();
         this.closedSideChats.set(parent.id, { rt: side, timer, ...(deleted ? { deleted } : {}) });
@@ -2058,7 +2060,7 @@ export class Engine {
         if (parent?.sideChat === rt.id) parent.sideChatChanged(undefined);
         for (const c of this.clients) if (c.subs.delete(rt.id)) c.send(this.numbered({ type: "sessions.remove", id: rt.id }));
         if (this.runtimes.get(rt.id) === rt) {
-            rt.interrupt();
+            rt.interrupt({ queueBack: true });
             await this.unload(rt);
         }
         keepSideChatLinks(sideChatDir(rt.id));

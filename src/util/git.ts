@@ -1,5 +1,5 @@
 import { spawnSync } from "bun";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from "fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "fs";
 import { delimiter, dirname, isAbsolute, join } from "path";
 import { childEnv } from "./env";
 import { trustedByUser } from "../config/trust";
@@ -199,12 +199,8 @@ function readSmall(path: string): string | undefined {
     }
 }
 
-/**
- * What `git branch --show-current` says, from the HEAD file: this runs on the server's thread, and a process would stop
- * every session until it returned. "" when HEAD is detached; undefined whenever it takes git to say, as anything not plain
- * does: a reftable repository (its HEAD names nothing), a bare one, a stop to the search, a mount on the way up.
- */
-export function headBranch(cwd: string): string | undefined {
+/** The Git folder of `cwd`'s worktree and the branch its HEAD names: headBranch and withoutCommits say when there's none. */
+function plainHead(cwd: string): { gitDir: string; branch: string } | undefined {
     if (process.env.GIT_CEILING_DIRECTORIES !== undefined || process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM !== undefined) return undefined;
     try {
         let dir = realpathSync(cwd);
@@ -229,12 +225,37 @@ export function headBranch(cwd: string): string | undefined {
         if (!existsSync(`${gitDir}/commondir`) && !(existsSync(`${gitDir}/objects`) && existsSync(`${gitDir}/refs`))) return undefined;
         const head = readSmall(`${gitDir}/HEAD`);
         if (head === undefined) return undefined;
-        if (/^([0-9a-f]{40}|[0-9a-f]{64})\n$/.test(head)) return "";
+        if (/^([0-9a-f]{40}|[0-9a-f]{64})\n$/.test(head)) return { gitDir, branch: "" };
         const name = /^ref: refs\/heads\/(\S+)\n$/.exec(head)?.[1];
         const plain = name && !name.includes("..") && name.split("/").every((part) => /^\w[\w.+-]*$/.test(part) && !part.endsWith(".") && !part.endsWith(".lock"));
-        return plain ? name : undefined;
+        return plain ? { gitDir, branch: name } : undefined;
     } catch {
         return undefined;
+    }
+}
+
+/**
+ * What `git branch --show-current` says, from the HEAD file: this runs on the server's thread, and a process would stop
+ * every session until it returned. "" when HEAD is detached; undefined whenever it takes git to say, as anything not plain
+ * does: a reftable repository (its HEAD names nothing), a bare one, a stop to the search, a mount on the way up.
+ */
+export function headBranch(cwd: string): string | undefined {
+    return plainHead(cwd)?.branch;
+}
+
+/**
+ * A repository nobody has committed to yet (`git init`), so a worktree has nothing to check out. From its files, as
+ * headBranch is and for the same reason: HEAD names a branch, and there are no branches, here, packed or fetched. False
+ * whenever the files don't simply say so.
+ */
+export function withoutCommits(cwd: string): boolean {
+    const head = plainHead(cwd);
+    if (!head?.branch) return false;
+    try {
+        // A linked worktree (commondir) has its branches elsewhere, and was made from a commit.
+        return !["commondir", "reftable", "packed-refs", "refs/remotes"].some((f) => existsSync(`${head.gitDir}/${f}`)) && !readdirSync(`${head.gitDir}/refs/heads`).length;
+    } catch {
+        return false;
     }
 }
 

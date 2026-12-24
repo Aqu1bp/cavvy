@@ -353,6 +353,47 @@ describe("session.create with a worktree of its own", () => {
         }
     });
 
+    test("a repository with no commits yet: nothing to check out, so the folder itself, and no worktree is offered", async () => {
+        const main = join(folders, "unborn");
+        mkdirSync(join(main, "sub"), { recursive: true });
+        git(main, "init", "-b", "main");
+        const engine = new Engine();
+        const offered = (path: string) => engine.inspectProject(path).ownWorktree;
+        try {
+            // The worktree's checkout would ask about this setting first: there's no checkout here.
+            git(main, "config", "diff.algorithm", "histogram");
+            expect(engine.inspectProject(main)).toMatchObject({ git: true, branch: "main" });
+            expect([offered(main), offered(join(main, "sub"))]).toEqual([undefined, undefined]);
+            const snap = (await engine.handle(client(engine), "session.create", { cwd: main, worktree: { about: "start the app" } })) as SessionSnapshot;
+            expect(snap.state.cwd).toBe(main);
+            expect(existsSync(join(main, ".claude"))).toBe(false);
+            // From the first commit on, as any repository: on another branch with none of its own too, and packed.
+            git(main, "commit", "--allow-empty", "-m", "first");
+            expect([offered(main), offered(join(main, "sub"))]).toEqual([true, true]);
+            git(main, "checkout", "--orphan", "fresh");
+            expect(offered(main)).toBe(true);
+            git(main, "pack-refs", "--all");
+            expect(existsSync(join(main, ".git", "refs", "heads", "main"))).toBe(false);
+            expect(offered(main)).toBe(true);
+        } finally {
+            await engine.stop();
+        }
+    });
+
+    test("a repository whose commit Git can't read isn't one without commits: refused, never the folder itself unasked", async () => {
+        const main = repo("unreadable");
+        const oid = git(main, "rev-parse", "HEAD");
+        rmSync(join(main, ".git", "objects", oid.slice(0, 2), oid.slice(2)));
+        const engine = new Engine();
+        try {
+            const err = await engine.handle(client(engine), "session.create", { cwd: main, worktree: { about: "fix the login" } }).catch((e) => e);
+            expect(err).toMatchObject({ code: "worktree_failed", message: "Couldn't make a worktree: Git found no commit on the current branch to start from." });
+            expect(engine.runtimes.size).toBe(0);
+        } finally {
+            await engine.stop();
+        }
+    });
+
     test("a folder whose configuration needs trust is asked about first: no worktree is made", async () => {
         const main = repo("trust", { ".mcp.json": JSON.stringify({ mcpServers: {} }) });
         const engine = new Engine();

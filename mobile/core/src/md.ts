@@ -27,7 +27,7 @@ class Reader {
     pending = new Set<string>();
     answers = new Map<string, string | null | undefined>();
     private refs = 0;
-    constructor(private lookup?: PathLookup) {}
+    constructor(private lookup?: PathLookup, private flow = false) {}
 
     private file(text: string, kind: "prose" | "code" | "target"): { f: string; l?: number } | undefined {
         if (!this.lookup || this.refs >= 200) return undefined;
@@ -86,7 +86,10 @@ class Reader {
                 case "text":
                 case "escape":
                     if ((t as Tokens.Text).tokens) out.push(...this.inline((t as Tokens.Text).tokens, m));
-                    else out.push(...this.text(plain((t as Tokens.Text).text), m));
+                    else {
+                        const text = plain((t as Tokens.Text).text);
+                        out.push(...this.text(this.flow ? text.replace(/\s*\n\s*/g, " ") : text, m));
+                    }
                     break;
                 default: out.push({ t: (t as { text?: string }).text ?? t.raw, ...m });
             }
@@ -142,14 +145,14 @@ const kept = new Map<string, Kept>();
 let chars = 0;
 
 /** One top-level block's text, read once while what's known of its paths stays the same. */
-function read(raw: string, tokens: Token[], lookup: PathLookup | undefined, pending: Set<string>, streaming: boolean, links = ""): Md[] {
-    const key = (lookup ? "f" : "-") + links + raw;
+function read(raw: string, tokens: Token[], lookup: PathLookup | undefined, pending: Set<string>, streaming: boolean, links = "", flow = false): Md[] {
+    const key = (lookup ? "f" : "-") + (flow ? "~" : "") + links + raw;
     const was = streaming ? undefined : kept.get(key);
     if (was && was.answers.every(([p, a]) => lookup?.(p) === a)) {
         for (const [p, a] of was.answers) if (a === undefined) pending.add(p);
         return was.md;
     }
-    const r = new Reader(lookup);
+    const r = new Reader(lookup, flow);
     const out = r.blocks(tokens, streaming);
     for (const p of r.pending) pending.add(p);
     if (!streaming) {
@@ -167,8 +170,8 @@ function read(raw: string, tokens: Token[], lookup: PathLookup | undefined, pend
 /** What each reply still arriving was lexed as: only what follows its last blank line is lexed again. `links`: what "[docs]" stands for so far. */
 const arriving = new Map<string, { text: string; from: number; tokens: Token[]; links: object }>();
 
-/** `id`: the text's block, while it streams. `pending` is given the paths nobody has asked the server about yet. */
-export function markdown(text: string, o: { streaming?: boolean; id?: string; lookup?: PathLookup; pending?: Set<string> } = {}): Md[] {
+/** `id`: the text's block, while it streams. `flow`: a file's, whose single line breaks aren't meant; a reply's are. `pending` is given the paths nobody has asked the server about yet. */
+export function markdown(text: string, o: { streaming?: boolean; id?: string; lookup?: PathLookup; pending?: Set<string>; flow?: boolean } = {}): Md[] {
     const pending = o.pending ?? new Set<string>();
     try {
         let tokens: Token[];
@@ -199,7 +202,7 @@ export function markdown(text: string, o: { streaming?: boolean; id?: string; lo
         }
         // What "[docs]" stands for is this text's own.
         const own = Object.keys(links).length ? JSON.stringify(links) : "";
-        return tokens.flatMap((t, i) => (t.type === "space" || t.type === "def" ? [] : read(`${t.type}\0${t.raw}`, [t], o.lookup, pending, Boolean(o.streaming) && i >= frozen && i === tokens.length - 1, own)));
+        return tokens.flatMap((t, i) => (t.type === "space" || t.type === "def" ? [] : read(`${t.type}\0${t.raw}`, [t], o.lookup, pending, Boolean(o.streaming) && i >= frozen && i === tokens.length - 1, own, o.flow)));
     } catch {
         return [{ k: "p", r: [{ t: text }] }];
     }

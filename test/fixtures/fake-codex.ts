@@ -44,6 +44,12 @@
 // FAKE_CRASH_FILE     exits (code 3) as soon as this file exists (and removes it): a crash on demand
 // FAKE_IDLE_LIMIT_MS  after a turn ends, sends FAKE_LIMIT_UPDATE's account/rateLimits/updated this much later (idle)
 // FAKE_SCENARIO       cmd (default) | rename | perms | slow | mcp | subagent | elicit | web | steps (command, message, command, answer)
+//                     | plan (in Codex's plan mode it writes a plan, FAKE_PLAN its text, as its item of the turn: FAKE_PLAN_MS
+//                     apart from its start; FAKE_PLAN_AGAIN: another one after a steer; FAKE_PLAN_ASKS: a question
+//                     it doesn't wait for, before the first turn's; in the default mode it says "Built it.")
+//                     | async-question (keeps working) | async-finished (ends before the answer): FAKE_ASYNC_TITLES, a JSON
+//                       list, a message each; FAKE_ASYNC_BLOCKING=1, a requestUserInput right after, which it waits for;
+//                       FAKE_ASYNC_AFTER_MS, how long it works before it asks
 //                     | ask (a question for the user, item/tool/requestUserInput; the answer is logged as userInput)
 //                     | edit (a patch, then work until steered; FAKE_EDIT_FILE, FAKE_EDIT_TEXT, FAKE_EDIT_WAIT)
 //                     subagent: Codex's own sub-agent (spawnAgent, then wait): its thread runs a command (which
@@ -71,6 +77,7 @@
 // FAKE_UNIQUE_THREADS=1  each new thread has an id of its own (thr-new-…), as Codex's do; otherwise all are thr-new
 // FAKE_SLOW_RESUME, FAKE_SLOW_TURN_START  milliseconds before answering thread/resume, turn/start
 // FAKE_TURN_MS        how long every turn works before it answers
+// FAKE_SLOW_MS        in "slow" and "async-question", how long it works when nothing ends it (default 5000)
 // FAKE_STEER_MS       turn/steer is answered that many ms late (refused with FAKE_STEER_FAIL)
 // FAKE_STEER_DELAY_MS  milliseconds before answering turn/steer (refused then, with FAKE_STEER_FAIL)
 // FAKE_STEP_MS        in the "cmd" scenario, how long the step after the command takes (an interrupt meanwhile ends the turn)
@@ -313,6 +320,15 @@ function saveJson(file: string, value: unknown) {
 const tierFile = process.env.FAKE_LOG ? process.env.FAKE_LOG + ".tiers.json" : undefined;
 const tiers = new Map<string, string | null>(tierFile && existsSync(tierFile) ? Object.entries(JSON.parse(readFileSync(tierFile, "utf8"))) : []);
 // As 0.163 does: no tier (or null, which clears one) is reported as "default".
+// Threads' collaboration modes and efforts: they stay with the thread, across app-servers too, and start, resume and fork
+// say them (as 0.177's). FAKE_NO_MODES=1: a Codex that doesn't say.
+const modeFile = process.env.FAKE_LOG ? process.env.FAKE_LOG + ".modes.json" : undefined;
+const modes = new Map<string, any>(modeFile && existsSync(modeFile) ? Object.entries(JSON.parse(readFileSync(modeFile, "utf8"))) : []);
+const setMode = (id: string, mode: unknown) => {
+    modes.set(id, mode ?? null);
+    if (modeFile) saveJson(modeFile, Object.fromEntries(modes));
+};
+const modeOf = (id: string) => (process.env.FAKE_NO_MODES === "1" ? {} : { collaborationMode: modes.get(id) ?? null, reasoningEffort: modes.get(id)?.settings?.reasoning_effort ?? process.env.FAKE_THREAD_EFFORT ?? "medium" });
 const setTier = (id: string, tier: unknown) => {
     tiers.set(id, typeof tier === "string" ? tier : "default");
     if (tierFile) saveJson(tierFile, Object.fromEntries(tiers));
@@ -574,13 +590,53 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
         else notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `stream-${turnId}`, text: "more more" } });
         return finish(t.interrupted ? "interrupted" : "completed");
     }
-    if (scenario === "slow" && turnSeq === 1) {
+    if (scenario === "async-question" || scenario === "async-finished") {
+        if (process.env.FAKE_ASYNC_AFTER_MS) await Bun.sleep(Number(process.env.FAKE_ASYNC_AFTER_MS));
+        for (const [i, title] of (JSON.parse(process.env.FAKE_ASYNC_TITLES ?? '["Which color?"]') as string[]).entries()) {
+            const item = { type: "agentMessage", id: `ask-${turnId}-${i}`, delivery: "async", phase: "final_answer", questions: [{ title, options: ["Red", "Blue"] }] };
+            const text = `${title}\n- Red\n- Blue`;
+            notify("item/started", { threadId, turnId, item: { ...item, text: "" } });
+            notify("item/agentMessage/delta", { threadId, turnId, itemId: item.id, delta: text });
+            notify("item/completed", { threadId, turnId, item: { ...item, text } });
+        }
+        if (process.env.FAKE_ASYNC_BLOCKING === "1") log({ userInput: await serverRequest("item/tool/requestUserInput", { threadId, turnId, itemId: `block-${turnId}`, questions: [{ id: "size", header: "Size", question: "Which size?", options: [{ label: "Big" }, { label: "Small" }] }] }) });
+        if (scenario === "async-finished") return finish("completed");
+    }
+    if ((scenario === "slow" && turnSeq === 1) || scenario === "async-question") {
         // The first turn works until interrupted (or a while).
-        await Promise.race([new Promise<void>((r) => (t.wake = r)), Bun.sleep(5000)]);
+        await Promise.race([new Promise<void>((r) => (t.wake = r)), Bun.sleep(Number(process.env.FAKE_SLOW_MS ?? 5000))]);
         // Its next step takes what was steered (FAKE_STEER_PENDING).
         if (!t.interrupted) takePending(t);
         // FAKE_STEER_WAKES=1: a steer ends the wait, and the answer says what it heard.
         if (t.steered?.length && !t.interrupted) notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg-heard-${turnId}`, text: `Heard: ${t.steered.join(" | ")}` } });
+        return finish(t.interrupted ? "interrupted" : "completed");
+    }
+    if (scenario === "plan") {
+        const planning = modes.get(threadId)?.mode === "plan";
+        const item = { type: "plan", id: `${turnId}-plan`, text: "" };
+        const text = process.env.FAKE_PLAN ?? "# Add a greeting\n\n1. Write hello.txt";
+        if (planning && process.env.FAKE_PLAN_ASKS && turnSeq === 1) {
+            const ask = { type: "agentMessage", id: `ask-${turnId}`, delivery: "async", phase: "final_answer", questions: [{ title: process.env.FAKE_PLAN_ASKS, options: ["English", "French"] }] };
+            notify("item/started", { threadId, turnId, item: { ...ask, text: "" } });
+            notify("item/completed", { threadId, turnId, item: { ...ask, text: process.env.FAKE_PLAN_ASKS } });
+        }
+        if (planning) {
+            notify("item/started", { threadId, turnId, item });
+            notify("item/plan/delta", { threadId, turnId, itemId: item.id, delta: text });
+            // A steer or an interrupt ends the wait.
+            if (process.env.FAKE_PLAN_MS) await Promise.race([new Promise<void>((r) => (t.wake = r)), Bun.sleep(Number(process.env.FAKE_PLAN_MS))]);
+            if (t.interrupted) return finish("interrupted");
+            notify("item/completed", { threadId, turnId, item: { ...item, text } });
+        }
+        notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg2-${turnId}`, text: planning ? "\n" : "Built it.", ...phase("final_answer") } });
+        spend(threadId, turnId, tokens(120, 20, 30, 5));
+        // It stays a moment after the plan: a message can still be steered into it.
+        if (process.env.FAKE_PLAN_AFTER_MS) await Promise.race([new Promise<void>((r) => (t.wake = r)), Bun.sleep(Number(process.env.FAKE_PLAN_AFTER_MS))]);
+        // With what was steered, another plan: the same item id, as one turn's plans have.
+        if (process.env.FAKE_PLAN_AGAIN && planning && t.steered?.length && !t.interrupted) {
+            notify("item/started", { threadId, turnId, item });
+            notify("item/completed", { threadId, turnId, item: { ...item, text: process.env.FAKE_PLAN_AGAIN } });
+        }
         return finish(t.interrupted ? "interrupted" : "completed");
     }
     if (scenario === "steps") {
@@ -951,7 +1007,8 @@ async function handle(m: any) {
             // A new thread starts with no usage.
             usageOf.delete(fresh);
             rollout(fresh, true);
-            return reply({ thread: { id: fresh }, model: projectModel() ?? p.model ?? "gpt-test", serviceTier: tiers.get(fresh) ?? "default" });
+            setMode(fresh, null);
+            return reply({ thread: { id: fresh }, model: projectModel() ?? p.model ?? "gpt-test", serviceTier: tiers.get(fresh) ?? "default", ...modeOf(fresh) });
         case "thread/resume":
             if (process.env.FAKE_SLOW_RESUME) await Bun.sleep(Number(process.env.FAKE_SLOW_RESUME));
             if (process.env.FAKE_ROLLOUT_ERROR) {
@@ -965,7 +1022,7 @@ async function handle(m: any) {
             await startMcp(p.config);
             if (!tiers.has(p.threadId)) setTier(p.threadId, process.env.FAKE_THREAD_TIER ?? null);
             if ("serviceTier" in p) setTier(p.threadId, p.serviceTier);
-            reply({ thread: { id: p.threadId }, model: projectModel() ?? p.model ?? "gpt-test", serviceTier: tiers.get(p.threadId) ?? "default" });
+            reply({ thread: { id: p.threadId }, model: projectModel() ?? p.model ?? "gpt-test", serviceTier: tiers.get(p.threadId) ?? "default", ...modeOf(p.threadId) });
             // The thread's last usage again, with that earlier turn's id.
             repeatUsage(p.threadId);
             return;
@@ -987,7 +1044,8 @@ async function handle(m: any) {
                 usageOf.set(id, { ...u });
                 if (usageFile) saveJson(usageFile, Object.fromEntries(usageOf));
             }
-            return reply({ thread: { id }, model: projectModel() ?? p.model ?? "gpt-test", serviceTier: "default" });
+            setMode(id, modes.get(p.threadId));
+            return reply({ thread: { id }, model: projectModel() ?? p.model ?? "gpt-test", serviceTier: "default", ...modeOf(id) });
         }
         case "turn/start": {
             if (p.threadId === "thr-oneoff") {
@@ -1016,6 +1074,10 @@ async function handle(m: any) {
             }
             // Like Codex's: a value (or null) changes the thread's tier from this turn on; leaving it out keeps it.
             if ("serviceTier" in p) setTier(p.threadId, p.serviceTier);
+            if (p.collaborationMode) {
+                if (!experimental) return fail("turn/start.collaborationMode requires experimentalApi capability");
+                setMode(p.threadId, p.collaborationMode);
+            }
             const turnId = `turn-${++turnSeq}`;
             recordSent(String(p.threadId), p.input);
             lastPolicy = p;

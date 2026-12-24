@@ -621,7 +621,7 @@ function branchFor(prompt: string): string {
 
 /** A title asked again from the conversation so far (Regenerate title): named after the user's latest request in it. */
 function latestAsk(prompt: string): string {
-    if (!prompt.startsWith("First request:")) return prompt;
+    if (!prompt.startsWith("First request:")) return /^<request>\n([\s\S]*)\n<\/request>/.exec(prompt)?.[1] ?? prompt;
     return prompt.split("\n").filter((l) => l.startsWith("User: ")).at(-1)?.slice(6) ?? prompt;
 }
 

@@ -3,7 +3,7 @@
 
 import { stoppedText, switchWord, type Block, type NoticeBlock, type NoticeLimit, type ScheduleInfo } from "@shared/protocol";
 import { resetLabel } from "./limits";
-import { staysInTurn } from "./cards";
+import { answerReads, staysInTurn } from "./cards";
 
 /**
  * How a notice is drawn: a switch's line between turns, what a switch stopped on a line of its own (said after a
@@ -110,6 +110,7 @@ export function switchLine(b: NoticeBlock): string {
 
 /** A notice as it reads on the page, everything folded under it included (find.ts counts matches in this). */
 export function noticeReads(b: NoticeBlock, now: number): string {
+    if (b.answered) return answerReads(b.answered);
     switch (noticeKind(b)) {
         case "switch":
             return switchLine(b);
@@ -177,11 +178,12 @@ export function hasErrorCard(blocks: Block[]): boolean {
 /**
  * How many of a turn's first segments are notices from before its first step: they sit above "Worked for", where
  * they happened. A mid-turn one stays in its place, in time order. A compaction or a wake happened to the work (it
- * folds with it, lib/live-line.ts workSegments), so it's under "Worked for" even before the first step.
+ * folds with it, lib/live-line.ts workSegments), so it's under "Worked for" even before the first step. An answered
+ * question's card is one of them.
  */
-export function leadingNotices<S extends { kind: string; item?: { kind: string; block?: { t: string; compacted?: boolean; wake?: boolean } } }>(segs: S[]): number {
+export function leadingNotices<S extends { kind: string; item?: { kind: string; card?: string; block?: { t: string; compacted?: boolean; wake?: boolean } } }>(segs: S[]): number {
     let n = 0;
-    const lead = (s: S) => s.kind === "item" && s.item?.kind === "block" && s.item.block?.t === "notice" && !s.item.block.compacted && !s.item.block.wake;
+    const lead = (s: S) => s.kind === "item" && (s.item?.card === "answer" || (s.item?.kind === "block" && s.item.block?.t === "notice" && !s.item.block.compacted && !s.item.block.wake));
     while (n < segs.length && lead(segs[n]!)) n++;
     return n;
 }

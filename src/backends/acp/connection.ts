@@ -29,6 +29,8 @@ import { stableStringify } from "../../permissions/classifier";
 import { MODE_INFO, type PermissionMode } from "../../permissions/modes";
 import type { PdfPart, Usage } from "../../providers/types";
 import type { ToolDisplay } from "../../tools/types";
+import type { AnsweredQuestion } from "../../server/protocol";
+import { answeredDisplay } from "../../tools/meta-tools";
 import { titleFor } from "../claude-code";
 import { redact } from "../../util/redact";
 import type { JsonLinesProcess } from "../cli";
@@ -77,8 +79,10 @@ interface ToolState {
     call?: { name: string; input: Record<string, unknown>; title: string; started: number };
     /** The tripwire has noted it already. */
     noted?: boolean;
-    /** What the user answered its question (AcpAgent.elicits), one line per question. */
-    answered?: string;
+    /** What the user answered its questions (AcpAgent.elicits, userAsks). */
+    answered?: AnsweredQuestion[];
+    /** How its row ends, whatever the agent says of the call: a plan's answer (AcpAgent.userAsks). */
+    ends?: { isError: boolean; content: string };
 }
 
 interface Turn {
@@ -713,6 +717,28 @@ export class AcpConnection implements CliConnection {
         return "applied";
     }
 
+    /** It leaves its plan mode itself once a plan is approved: with Plan picked again, it's set again. */
+    inMode(mode: PermissionMode): boolean {
+        const plan = this.agent.planMode;
+        if (mode !== "plan" || !plan) return true;
+        const at = plan.configId === undefined ? this.modeId : this.config.find((c) => c.id === plan.configId)?.currentValue;
+        return at === undefined || at === plan.plan;
+    }
+
+    /**
+     * In auto, with the agent's own reviewer on: its session was opened with it (AcpAgent.sessionMeta). Into auto during
+     * a turn (a plan approved so), the reviewer comes with the next turn, and Cavvy decides the rest of this one.
+     */
+    private reviewing(): boolean {
+        return this.host.mode() === "auto" && JSON.stringify(this.agent.sessionMeta?.("auto") ?? null) === this.opened;
+    }
+
+    /** How Cavvy decides what an agent with a gate does in auto: what its reviewer leaves to the user, or without one yet, as Accept edits. */
+    private inAuto(): Pick<BackendPermission, "ownMode" | "asMode"> {
+        if (!this.agent.gate || this.host.mode() !== "auto") return {};
+        return this.reviewing() ? { ownMode: true } : { asMode: "acceptEdits" };
+    }
+
     /**
      * Its own mode for Cavvy's (AcpAgent.sessionModes), from its next prompt: a read-only agent's its plan mode. One its
      * session doesn't list runs as Manual's, and the user is told with the next turn.
@@ -863,14 +889,14 @@ export class AcpConnection implements CliConnection {
         }
         if (t.status === "completed" || t.status === "failed") {
             turn.gated.delete(gateKey(this.sessionId!, id));
-            this.endTool(turn, t, t.status === "failed");
+            this.endTool(turn, t, t.ends?.isError ?? t.status === "failed", t.ends?.content);
             for (const x of turn.untaken) if (!x.pending) x.after = true;
         }
         if (wasAsking) this.askingEnded(turn);
     }
 
     private tripwire(mode: PermissionMode): "stop" | "notice" | undefined {
-        if (this.agent.tripwire) return this.agent.tripwire(mode);
+        if (this.agent.tripwire) return this.agent.tripwire(mode === "auto" && !this.reviewing() ? "default" : mode);
         return mode !== "bypassPermissions" ? "stop" : undefined;
     }
 
@@ -889,7 +915,7 @@ export class AcpConnection implements CliConnection {
         const c = t.call!;
         const out = toolOutput(t, this.cwd);
         const display = out.display ?? (!isError ? ownSummary(c, t.answered) : undefined);
-        const text = out.text || (!isError && t.answered) || "";
+        const text = out.text || (!isError && t.answered && answeredDisplay(t.answered).summary) || "";
         this.emit({ type: "tool_end", call: { type: "tool_call", id: t.id, name: c.name, input: c.input }, result: { content: content ?? (text || (isError ? "Failed" : "Done")), isError, ...(display ? { display } : {}) }, durationMs: Date.now() - c.started });
     }
 
@@ -1072,6 +1098,8 @@ export class AcpConnection implements CliConnection {
 
     private async onRequest(method: string, p: any): Promise<unknown> {
         if (this.agent.gate && method === this.agent.gate.method) return this.gateRequest(p);
+        if (method === this.agent.userAsks?.plan.method) return this.planRequest(p);
+        if (method === this.agent.userAsks?.questions.method) return this.questionRequest(p);
         switch (method) {
             case "session/request_permission":
                 return this.permission(p);
@@ -1139,7 +1167,7 @@ export class AcpConnection implements CliConnection {
         const path = typeof req.input.file_path === "string" ? req.input.file_path : undefined;
         const plan = this.host.mode() === "plan" && path && (req.toolName === "Write" || req.toolName === "Edit") && !req.otherPaths?.length && !("operation" in req.input) && this.agent.gate?.planFile?.(path, this.sessionId);
         // In auto, an agent with a gate (Grok) runs its own reviewer, which decided this needs the user (BackendPermission.ownMode).
-        const own = this.host.mode() === "auto" && this.agent.gate ? { ownMode: true } : {};
+        const own = this.inAuto();
         const asked: BackendPermission = { ...req, asksAlways: true, ...own, ...(plan ? { exempt: true, planFile: path } : {}), ...(this.host.mode() === "bypassPermissions" ? { hooksOnly: true } : {}), ...(id ? { callId: id } : {}) };
         let settle!: (outcome: Record<string, unknown>) => void;
         const stopped = new Promise<Record<string, unknown>>((r) => (settle = r));
@@ -1192,7 +1220,8 @@ export class AcpConnection implements CliConnection {
                 const r = await Promise.race([asked, stopped]);
                 return !r || turn.ended || turn.cancelling ? { action: "cancel" } : r;
             }
-            const answers = await Promise.race([this.host.askQuestions(form.map((f) => ({ question: f.question, options: f.options.map((o) => ({ label: o.label })), multiSelect: f.multi, attach: true }))), stopped]);
+            let answered: AnsweredQuestion[] | undefined;
+            const answers = await Promise.race([this.host.askQuestions(form.map((f) => ({ question: f.question, options: f.options.map((o) => ({ label: o.label })), multiSelect: f.multi, attach: true })), (a) => (answered = a)), stopped]);
             if (turn.ended || turn.cancelling) return { action: "cancel" };
             if (!answers) return { action: "decline" };
             const content: Record<string, unknown> = {};
@@ -1206,8 +1235,71 @@ export class AcpConnection implements CliConnection {
                 else if (typed.length && !values.length) content[f.key] = f.multi ? typed : typed.join("\n");
             }
             const t = str(p?.toolCallId) ? turn.tools.get(p.toolCallId) : undefined;
-            if (t) t.answered = form.length === 1 ? (answers[0] ?? []).join(", ") : form.map((f, i) => `${f.question}: ${(answers[i] ?? []).join(", ")}`).join("; ");
+            if (t) t.answered = answered;
             return { action: "accept", content };
+        } finally {
+            turn.waiting.delete(settle);
+            this.askingEnded(turn);
+        }
+    }
+
+    /** The row of a call that waits for the user (AcpAgent.userAsks), as Cavvy's tool that does the same. */
+    private userAsk(turn: Turn, p: any, as: OwnTool): ToolState | undefined {
+        const id = str(p?.toolCallId);
+        if (!id) return undefined;
+        const t = turn.tools.get(id) ?? { id };
+        turn.tools.set(id, t);
+        this.startTool(turn, t, as);
+        return t;
+    }
+
+    /** A plan it presents (AcpAgent.userAsks): Cavvy's plan card. A no without a word stops the turn, as one to a call does. */
+    private async planRequest(p: any): Promise<unknown> {
+        const asks = this.agent.userAsks!.plan;
+        const turn = this.turn;
+        const no = asks.answer({ approved: false });
+        if (!turn || turn.ended || turn.cancelling) return no;
+        // Without its text, what it said before asking.
+        const plan = asks.text(p) ?? (turn.text.trim() || `${this.def.name} sent no text with its plan.`);
+        const t = this.userAsk(turn, p, { name: "ExitPlanMode", input: { plan } });
+        let settle!: (outcome: Record<string, unknown>) => void;
+        const stopped = new Promise<undefined>((r) => (settle = () => r(undefined)));
+        turn.waiting.add(settle);
+        try {
+            const a = await Promise.race([this.host.approvePlan(plan), stopped]);
+            if (!a || turn.ended || turn.cancelling) return no;
+            if (a.approved) {
+                const mode = a.mode ?? "default";
+                this.host.setMode(mode);
+                if (t) t.ends = { isError: false, content: `The user approved the plan (permission mode: ${MODE_INFO[mode].label}).` };
+                return asks.answer({ approved: true });
+            }
+            const feedback = a.feedback?.trim();
+            if (t) t.ends = { isError: true, content: a.handoff ? "The user is carrying out this plan in another session instead." : feedback ? `The user wants changes to the plan:\n${feedback}` : "The user rejected the plan." };
+            if (!feedback) this.stopAtNo(turn, settle);
+            return asks.answer({ approved: false, feedback });
+        } finally {
+            turn.waiting.delete(settle);
+            this.askingEnded(turn);
+        }
+    }
+
+    /** What it asks the user (AcpAgent.userAsks): Cavvy's question card. Dismissed, it goes on without an answer. */
+    private async questionRequest(p: any): Promise<unknown> {
+        const asks = this.agent.userAsks!.questions;
+        const turn = this.turn;
+        const qs = asks.read(p);
+        if (!turn || turn.ended || turn.cancelling || !qs.length) return asks.answer(qs);
+        const t = this.userAsk(turn, p, { name: "AskUserQuestion", input: { question: qs.map((q) => q.question).join("; "), questions: qs.map(({ attach: _, ...q }) => q) }, title: qs[0]!.question });
+        let settle!: (outcome: Record<string, unknown>) => void;
+        const stopped = new Promise<undefined>((r) => (settle = () => r(undefined)));
+        turn.waiting.add(settle);
+        try {
+            let answered: AnsweredQuestion[] | undefined;
+            const answers = await Promise.race([this.host.askQuestions(qs, (a) => (answered = a)), stopped]);
+            if (!answers || turn.ended || turn.cancelling) return asks.answer(qs);
+            if (t) t.answered = answered;
+            return asks.answer(qs, answers);
         } finally {
             turn.waiting.delete(settle);
             this.askingEnded(turn);
@@ -1370,10 +1462,10 @@ export class AcpConnection implements CliConnection {
         return gate.allow();
     }
 
-    /** A gated call, decided: let go in auto (the agent's reviewer decides), otherwise as an ask is (permission). */
+    /** A gated call, decided: let go in auto (the agent's reviewer decides, once it's on), otherwise as an ask is (permission). */
     private async gateDecide(turn: Turn, call: GateCall, signal: AbortSignal): Promise<GateDecision> {
         const mode = this.host.mode();
-        if (mode === "auto") return { allow: true, decided: false };
+        if (this.reviewing()) return { allow: true, decided: false };
         const gate = this.agent.gate!;
         const main = call.sessionId === this.sessionId;
         const own = gate.tool(call, this.cwd);
@@ -1412,6 +1504,7 @@ export class AcpConnection implements CliConnection {
             ...(req.title ? { title: req.title } : {}),
             ...(req.reason ? { reason: req.reason } : {}),
             asksAlways: true,
+            ...this.inAuto(),
             ...(bypass ? { hooksOnly: true } : {}),
             ...(own?.elsewhere && own.dir ? { elsewhere: own.dir } : {}),
             ...(main && call.toolUseId ? { callId: call.toolUseId } : {}),
@@ -1593,8 +1686,8 @@ function questionForm(schema: any): FormQuestion[] | undefined {
 }
 
 /** The line a finished call of the agent's own shows: its to-dos' progress, what the user answered its question. */
-function ownSummary(c: { name: string; input: Record<string, unknown> }, answered?: string): ToolDisplay | undefined {
-    if (c.name === "AskUserQuestion" && answered) return { summary: answered };
+function ownSummary(c: { name: string; input: Record<string, unknown> }, answered?: AnsweredQuestion[]): ToolDisplay | undefined {
+    if (c.name === "AskUserQuestion" && answered) return answeredDisplay(answered);
     if (c.name === "TodoWrite" && Array.isArray(c.input.todos)) {
         const todos = c.input.todos as { status?: string }[];
         return { summary: `${todos.filter((x) => x.status === "completed").length}/${todos.length} done` };

@@ -61,7 +61,7 @@ export function WorktreePicker(p: { cwd: string; branch?: string }) {
     };
 
     return <>
-        <button ref={anchor} class="select home-select" title={own() ? "A new worktree for this chat" : "Choose a worktree"} aria-label="Choose worktree" aria-haspopup="menu" aria-expanded={open()} onClick={toggle}>
+        <button ref={anchor} class="select home-select" aria-label="Choose worktree" aria-haspopup="menu" aria-expanded={open()} onClick={toggle}>
             <Show when={own() || (current() && !current()!.main)}>
                 <FolderGit2 size={14} />
             </Show>

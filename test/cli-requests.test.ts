@@ -66,7 +66,7 @@ for (const protocol of ["Codex", "ACP", "Claude"]) {
             };
             const quiet = () => {};
             const conn = protocol === "Claude"
-                ? new ClaudeConnection(proc, quiet, { permission } as SessionHost, agentCli("claude-code")!, () => ({ t: { mode: "default" } as BackendTurn }), new Map(), new Map())
+                ? new ClaudeConnection(proc, quiet, { permission, mode: () => "default" } as SessionHost, agentCli("claude-code")!, () => ({ t: { mode: "default" } as BackendTurn }), new Map(), new Map())
                 : protocol === "ACP" ? new AcpRpc(proc, quiet, permission) : new Rpc(proc, quiet, permission);
             await Promise.all([conn.done, proc.exited]);
             expect(asked).toBe(1);

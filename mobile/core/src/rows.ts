@@ -2,20 +2,20 @@
 // says, by its own functions. A row that's closed carries nothing of what it opens to; a step opens in a panel of its
 // own (views/step.ts), so what's read around it never moves.
 
-import type { AgentRun, Block, CompactBlock, FileDiff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, TodoEntry, ToolBlock, Turn } from "@shared/protocol";
+import type { AgentRun, AnsweredQuestion, Block, CompactBlock, FileDiff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, TodoEntry, ToolBlock, Turn } from "@shared/protocol";
 import { switchMeaning, switchWord } from "@shared/protocol";
-import { AGENT_STATUS, agentLine, agentLive, answered, groupBlocks, type Item, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, resultOf, targetKind, toolFile } from "../../../gui/src/components/blocks/Activity";
+import { AGENT_STATUS, agentLine, agentLive, groupBlocks, type Item, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, resultOf, targetKind, toolFile } from "../../../gui/src/components/blocks/Activity";
 import { cliName, GOAL_MARK } from "../../../gui/src/components/blocks/Notices";
 import { agentProvider } from "../../../gui/src/lib/agent-marks";
 import { backgroundOf } from "../../../gui/src/lib/background";
-import { cardOf, SUGGEST_TOOLS } from "../../../gui/src/lib/cards";
+import { answerWords, answersOf, cardOf, SUGGEST_TOOLS } from "../../../gui/src/lib/cards";
 import { commandLabel, commandMeta, exitCode, outputLines, passTally, taskOf } from "../../../gui/src/lib/command-row";
 import { duration, plural, promptTime, stripAnsi } from "../../../gui/src/lib/format";
 import { linePath, lineTone, type LiveLineState } from "../../../gui/src/lib/live-line";
 import { COMPACTED_LABEL, errorParts, hasCompactSummary, isLatestLimitCard, noticeKind, plainOf, quietBlocks, quietWake, shownBlocks, untilLabel, waitingResume, warnParts } from "../../../gui/src/lib/notices";
 import { planBody, planCalls, planState, planTitle, linkOwner } from "../../../gui/src/lib/plan-chat";
 import { summarize } from "../../../gui/src/lib/run-summary";
-import { commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel } from "../../../gui/src/lib/tool-words";
+import { askedOf, commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel } from "../../../gui/src/lib/tool-words";
 import { now } from "../../../gui/src/lib/clock";
 import { app, handleFor, loadBlock } from "../../../gui/src/state/app";
 import { prefs } from "../../../gui/src/state/prefs";
@@ -52,7 +52,7 @@ const open = (w: Where, key: string, otherwise = prefs.expandActivity) => isOpen
 const asking = new Set<string>();
 
 /** Markdown of this session: its paths that are files are links, once the server has said so. */
-export function words(w: Where, text: string, o: { id?: string; streaming?: boolean } = {}): Md[] {
+export function words(w: Where, text: string, o: { id?: string; streaming?: boolean; flow?: boolean } = {}): Md[] {
     linksVersion();
     const pending = new Set<string>();
     const md = markdown(text, { ...o, lookup: paths.lookup(w.session), pending });
@@ -127,8 +127,10 @@ function details(w: Where, t: ToolBlock): Row[] {
         if (t.output && t.status !== "running") part("md", { label: "Report", md: words(w, t.output) });
     } else if (t.name === "TodoWrite") part("todos", { todos: todos((input.todos as TodoEntry[]) ?? []) });
     else if (t.name === "AskUserQuestion") {
-        part("say", { label: "Question", text: String(input.question ?? "") });
-        if (t.summary) part("say", { label: "Answer", text: t.summary });
+        part("say", { label: "Question", text: askedOf(input) ?? "" });
+        // Claude Code's (its input has questions, no one question), from before its answers were kept: its own words for them.
+        const said = t.summary ?? (t.status === "ok" && input.questions && !input.question ? t.output : undefined);
+        if (said) part("say", { label: "Answer", text: said });
     } else if (["Read", "Grep", "Glob", "LS"].includes(t.name)) output();
     else {
         if (Object.keys(input).length) part("code", { label: "Input", lang: "json", text: JSON.stringify(input, null, 2) });
@@ -309,7 +311,7 @@ export function runRows(w: Where, items: Item[], d = 0): Row[] {
     // Opened alone, it brings what was thought around it.
     const thoughts = one && prefs.showThinking ? items.flatMap((it) => (it.kind === "activity" ? it.steps : [it.block])).filter((b) => b.t === "thinking" && b.id !== w.thought) : [];
     const row: Row = {
-        k: "run", id: key, d, title: one ? named(w, one) : summarize(done), step: one && !one.agent && !unshown ? [one.id, ...thoughts.map((b) => b.id)] : undefined, here: here(w.session, key), answer: one && answered(one) ? one.summary : undefined, add: stats.add || undefined, del: stats.del || undefined,
+        k: "run", id: key, d, title: one ? named(w, one) : summarize(done), step: one && !one.agent && !unshown ? [one.id, ...thoughts.map((b) => b.id)] : undefined, here: here(w.session, key), add: stats.add || undefined, del: stats.del || undefined,
         failed: done.filter((t) => t.status === "error").length || undefined, denied: done.filter((t) => t.status === "denied").length || undefined,
         diag: diag && diagnostics(diag), images: looked.length ? { keys: looked.map((x) => x.k), name: looked[0]!.name } : undefined, live: (unshown > 0 && !on) || undefined, open: on || undefined,
     };
@@ -325,10 +327,20 @@ export function itemRows(w: Where, it: Item, d = 0): Row[] {
             const s = w.state?.suggestions?.find((x) => x.id === t.id);
             if (s) return [suggestionRow(w.session, s)];
         }
+        if (it.card === "answer") return answerRows(w, t.id, answersOf(t) ?? [], d, t);
         if (it.card && it.card !== "suggest") return w.hideLive && isLive(t) ? [] : callRow(w, t, [], d);
         return stepRows(w, it, d);
     }
     return blockRows(w, it.block, d);
+}
+
+/** What the user answered, a row for each question, opening to it. `t`: its call, for what was attached to it. */
+function answerRows(w: Where, id: string, answers: readonly AnsweredQuestion[], d: number, t?: ToolBlock): Row[] {
+    return answers.map((a, i) => {
+        const key = i ? `${id}:${i}` : id;
+        const on = open(w, key, false), [before, said] = answerWords(a);
+        return { k: "answer", id: key, d, before, said, q: on ? a.question : undefined, open: on || undefined, images: t?.imageKeys?.length && i === answers.length - 1 ? { keys: t.imageKeys.slice(0, 3), name: "Attached" } : undefined };
+    });
 }
 
 function planRow(w: Where, t: ToolBlock): Row[] {
@@ -386,6 +398,7 @@ function shellRow(b: ShellBlock): Row {
 }
 
 function noticeRow(w: Where, b: NoticeBlock, d: number): Row[] {
+    if (b.answered) return answerRows(w, b.id, [b.answered], d);
     const on = open(w, b.id, false);
     switch (noticeKind(b)) {
         case "switch": {

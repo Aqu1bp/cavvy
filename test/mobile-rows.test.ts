@@ -88,3 +88,13 @@ test("sub-agents under way keep their rows until the last is done", () => {
     expect(one[1]).toMatchObject({ live: true, of: ["x", "y"] });
     expect(of([calls[0]!, calls[1]!, { ...calls[2], status: "ok" }], { agents: [agent("x", "done"), agent("y", "done")] }).run.map((r) => r.k)).toEqual(["run"]);
 });
+
+test("what you answered is a row of its own for each question, opening to it", () => {
+    const ask = { t: "tool", id: "q", name: "AskUserQuestion", input: { questions: [{ question: "Which fruit?" }, { question: "How many?" }] }, title: "Ask", status: "ok", answers: [{ question: "Which fruit?", answer: "Pear" }, { question: "How many?", answer: "", attached: "list.txt" }] };
+    expect(of([ask]).steps).toEqual([{ k: "answer", id: "q", d: 0, before: "You chose", said: "Pear" }, { k: "answer", id: "q:1", d: 0, before: "You attached", said: "list.txt" }]);
+    expect(of([{ ...ask, id: "old", input: { question: "Which fruit?" }, answers: undefined, summary: "Pear" }]).steps).toMatchObject([{ k: "answer", said: "Pear" }]);
+    // Codex's: it has no call for its question.
+    expect(of([{ t: "notice", id: "n", level: "info", text: "You answered: Pear", answered: { question: "Which fruit?", answer: "Pear" } }]).steps).toMatchObject([{ k: "answer", id: "n", said: "Pear" }]);
+    // Skipped, it's a step like any other.
+    expect(of([{ ...ask, id: "no", answers: undefined, summary: "Dismissed", status: "denied" }]).steps.some((r) => r.k === "answer")).toBe(false);
+});

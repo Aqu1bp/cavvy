@@ -6,6 +6,7 @@ import type { CommandInfo, Interaction, InteractionResponse } from "@shared/prot
 import { followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft } from "../../../gui/src/lib/queue";
 import { blockedBy, extensionOf, formatSize, fromBase64, fromWire, isLongPaste, pastedText, readAttachment, tintOf, toWire, type Attachment } from "../../../gui/src/lib/attachments";
 import { plural } from "../../../gui/src/lib/format";
+import { heldPicks, holdPicks } from "../../../gui/src/lib/question-pick";
 import { matchSkills, skillToken } from "../../../gui/src/lib/commands";
 import { composerDrafts, createComposerDraft } from "../../../gui/src/lib/composer-draft";
 import { composerStorage, privateText } from "../../../gui/src/lib/drafts";
@@ -99,7 +100,14 @@ function makeBox(session: string | undefined) {
             }
             setKey(k);
         }));
-        createEffect(on(key, () => (setRev((n) => n + 1), setPicked([]))));
+        const cardIn = (k: string | undefined) => (k?.includes(CARD) ? k.slice(k.indexOf(CARD) + CARD.length) : undefined);
+        createEffect(on(key, (k, was) => {
+            setRev((n) => n + 1);
+            // What the agent waits for takes the place of a question it works beside: what was picked for that is there after.
+            const left = cardIn(was), now = cardIn(k);
+            if (session && left && !gone(was!)) holdPicks(session, left, untrack(picked));
+            setPicked(session && now ? heldPicks(session, now) : []);
+        }));
         /** An answer that didn't get there, its card gone meanwhile: nothing else has it now. */
         const unanswered = (at: ReturnType<typeof draft.capture>) => void (at.key !== due() && gone(at.key) && (hand(at.draft), setRev((n) => n + 1)));
         const writing = () => Boolean(draft.text().trim() || draft.attachments().length);

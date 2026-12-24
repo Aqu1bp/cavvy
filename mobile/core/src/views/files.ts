@@ -207,7 +207,7 @@ view<At & { path: string; line?: number }>("file", ({ id, path: given, line }) =
         // An edit's text is Swift's once it has begun: what's typed there isn't sent back.
         if (d) return { ...base, editing: { original: untrack(() => draft()!.text), saving: d.saving || undefined, error: d.error, unsaved: unsaved(d) || undefined } };
         if (!f) return base;
-        if (f.kind === "text") return { ...base, kind: "text", ...(isMd && !raw() ? { blocks: words({ session: id ?? "" }, f.text) } : { text: f.text }) };
+        if (f.kind === "text") return { ...base, kind: "text", ...(isMd && !raw() ? { blocks: words({ session: id ?? "" }, f.text, { flow: true }) } : { text: f.text }) };
         if (f.kind === "image") return { ...base, kind: "image", type: f.mediaType, data: f.data };
         return { ...base, kind: f.kind, note: f.kind === "large" ? "File too large to display" : "Binary file" };
     };

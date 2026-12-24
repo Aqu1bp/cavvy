@@ -684,8 +684,9 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 stashKey();
                 return;
             case "chat:submitOtherWay":
-                // While a turn runs, with the / and @ menu open too: the message goes the other way, or the first queued one now.
-                if (!busy()) return;
+                // While a turn runs, with the / and @ menu open too: the message goes the other way, or the first queued one
+                // now. With none running (it may have just ended) there's one way: it's sent.
+                if (!busy() && !hasContent()) return;
                 e.preventDefault();
                 if (hasContent()) void submit(true);
                 else sendFirstQueued();

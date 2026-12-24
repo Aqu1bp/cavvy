@@ -155,7 +155,7 @@ export interface UiState {
 export type AgentHead = { [K in keyof Omit<AgentRun, "blocks">]?: AgentRun[K] | null };
 
 export type UiRecord =
-    | { t: "tool"; id: string; summary?: string; diff?: FileDiff; diagnostics?: ToolBlock["diagnostics"]; durationMs?: number; approval?: string; sandboxed?: boolean; images?: number; imageKeys?: string[]; job?: ToolBlock["job"]; at?: number }
+    | { t: "tool"; id: string; summary?: string; diff?: FileDiff; diagnostics?: ToolBlock["diagnostics"]; answers?: ToolBlock["answers"]; durationMs?: number; approval?: string; sandboxed?: boolean; images?: number; imageKeys?: string[]; job?: ToolBlock["job"]; at?: number }
     /** A turn's start (no `end`) begins its record afresh; its end adds to it, and so does its prompt's promptKey once that's in the history. */
     | { t: "turn"; seg: number; index: number; at: number; end?: number; status?: TurnStatus; prompt?: string }
     | { t: "pending-turn"; text: string; at: number }
@@ -900,7 +900,7 @@ export function shownStep(b: Block): Block | undefined {
     // A message from another session that joined the turn: kept as it was shown (and dropped if it was taken back).
     if (b.t === "peer") return b;
     // What happened to the work while it ran (a compaction, a wake that joined it): kept in its place.
-    if (b.t === "notice" && (b.compacted || b.wake)) return b;
+    if (b.t === "notice" && (b.compacted || b.wake || b.answered)) return b;
     return b.t === "text" || b.t === "thinking" || b.t === "tool" ? keptBlock(b) : undefined;
 }
 
@@ -944,7 +944,7 @@ export interface ReplayInput {
 /** A kept notice as the transcript shows it (a live one is built the same way: Runtime.notice). */
 export function noticeBlock(n: Omit<TurnNotice, "index" | "at">, id: string): NoticeBlock {
     const { level, text, details, source, title, link, account, stopped, limit, compacted, wake } = n;
-    return { t: "notice", id, level, text, ...(details ? { details } : {}), ...(source ? { source } : {}), ...(title ? { title } : {}), ...(link ? { link } : {}), ...(account ? { account } : {}), ...(stopped ? { stopped } : {}), ...(limit ? { limit } : {}), ...(compacted ? { compacted } : {}), ...(wake ? { wake } : {}) };
+    return { t: "notice", id, level, text, ...(n.answered ? { answered: n.answered } : {}), ...(details ? { details } : {}), ...(source ? { source } : {}), ...(title ? { title } : {}), ...(link ? { link } : {}), ...(account ? { account } : {}), ...(stopped ? { stopped } : {}), ...(limit ? { limit } : {}), ...(compacted ? { compacted } : {}), ...(wake ? { wake } : {}) };
 }
 
 /** A notice as it happens (an agent's event): its text the data's, if it has one, else the message; redacted. */
@@ -1147,6 +1147,7 @@ function applyResult(b: ToolBlock | undefined, p: ToolResultPart, ui: UiLog) {
     if (keys?.length) b.imageKeys = keys;
     if (rec?.job) b.job = rec.job;
     if (rec?.diagnostics) b.diagnostics = rec.diagnostics;
+    if (rec?.answers) b.answers = rec.answers;
 }
 
 /** A one-line summary for a result the GUI didn't see happen (sessions from the terminal). */

@@ -225,6 +225,14 @@ describe("the core on its own", () => {
     });
 });
 
+test("a reply's lines stay lines, and a file's flow on", async () => {
+    const { markdown } = await import("../mobile/core/src/md");
+    expect(markdown("One\nTwo")).toEqual([{ k: "p", r: [{ t: "One\nTwo" }] }]);
+    expect(markdown("One\nTwo", { flow: true })).toEqual([{ k: "p", r: [{ t: "One Two" }] }]);
+    // Meant: two spaces at the end.
+    expect(markdown("One  \nTwo", { flow: true })[0]).toMatchObject({ r: [{ t: "One" }, { t: "\n" }, { t: "Two" }] });
+});
+
 test("what a link stands for is its own text's", async () => {
     const { markdown } = await import("../mobile/core/src/md");
     const to = (url: string) => JSON.stringify(markdown(`[Guide][docs]\n\n[docs]: ${url}`));
