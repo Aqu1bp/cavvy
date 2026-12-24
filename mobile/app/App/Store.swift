@@ -33,6 +33,8 @@ enum Route: Hashable {
     case terminal(String), page(String, String), settings, appearance, archived, usage
     /// Pull requests or issues ("pr", "issue"), and one of them.
     case github(String), item(String)
+    /// Tasks agents have suggested, and one of them.
+    case suggested, task(String)
     /// A page by the core's name for it: a screen of its own where it has one.
     static func to(_ page: String, _ p: J) -> Route {
         switch page {
@@ -224,7 +226,7 @@ struct Asked: Identifiable, Equatable {
     init() {
         let d = UserDefaults.standard
         d.register(defaults: ["island": true])
-        theme = Theme.all.first { $0.id == d.string(forKey: "theme") } ?? Theme.all[1]
+        theme = Theme.all.first { $0.id == d.string(forKey: "theme") } ?? Theme.all[0]
         scheme = d.string(forKey: "scheme") == "dark" ? .dark : d.string(forKey: "scheme") == "light" ? .light : nil
         island = d.bool(forKey: "island")
     }
