@@ -151,7 +151,8 @@ describe("auto on a machine with Cavvy's sandbox: an agent CLI's command doesn't
     test("one that deletes work still says so", async () => {
         const { ask, asked } = setup("auto", {}, "seatbelt");
         await ask(run("rm -rf build", { ownMode: true }));
-        expect(asked[0].decision.reason).toBe("This command deletes or discards work (rm).");
+        await ask(run("grep rm README.md", { ownMode: true }));
+        expect(asked.map((r) => r.decision.reason)).toEqual(["This command deletes or discards work (rm).", undefined]);
     });
 
     test("what was allowed inside the sandbox for the session doesn't cover the CLI's, and the other way round", async () => {

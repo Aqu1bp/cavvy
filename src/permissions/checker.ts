@@ -633,7 +633,7 @@ export class PermissionChecker {
                         if (opensHosts) return { behavior: "ask", needsClassifier: true, sandbox, ...open, listedHosts: needReview, reason: `This command opens network access to ${needReview.join(", ")}.`, suggestions };
                         return { behavior: "allow", sandbox, ...open, reason: "sandboxed" };
                     }
-                    const discards = cli ? looksDestructive(judged, cwd) : undefined;
+                    const discards = cli && !isReadOnlyCommand(cmd) ? looksDestructive(judged, cwd) : undefined;
                     return { behavior: "ask", needsClassifier: true, ...(discards ? { reason: `This command deletes or discards work (${discards}).` } : {}), suggestions };
                 }
                 // What a page does is the page's: clicking and typing run its scripts and can submit its forms. Hovering,
