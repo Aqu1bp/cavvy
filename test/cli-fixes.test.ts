@@ -389,6 +389,8 @@ describe("--append-system-prompt with -p", () => {
         // What the session file keeps is the prompt without the append.
         const file = listSessions(proj, 1)[0]!.file;
         expect(JSON.parse(readFileSync(file, "utf-8").split("\n")[0]!).system).toBe(base);
+        // And the model it ran on, for the lists that show it.
+        expect(listSessions(proj, 1)[0]!.model).toBe("mock:m1");
 
         expect(await cavvy(["second", "-c", "--append-system-prompt", "Rule two."], proj)).toMatchObject({ code: 0 });
         expect(systems[1]).toBe(`${base}\n\nRule two.`);

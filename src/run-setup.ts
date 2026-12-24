@@ -186,6 +186,8 @@ async function setupWith(o: RunSetupOptions, settings: Settings, resumed: Sessio
         original = resumed;
     } else session = resumed ?? Session.create(o.cwd, { persist: o.persist ?? true });
     if (o.fastMode !== undefined) session.setFastMode(o.fastMode);
+    // Kept with the session, as the app keeps it: the lists show it, and a later run goes on with it.
+    if (session.model === undefined) session.setModel(modelRef(mainModel));
     const toolState: ToolState = { cwd: o.cwd, projectRoot: o.cwd, session: session.meta.id, fileState: new Map(), todos: [], shells: new Map() };
     const checker = new PermissionChecker(() => settings, o.cwd);
     const mcp = new McpManager(o.cwd, () => settings, o.trusted);

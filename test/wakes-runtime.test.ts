@@ -847,6 +847,27 @@ describe("an adopted turn's unsent context: atomic with its place, taken only on
         }
     });
 
+    test("signed in after a turn stopped for it: the agent carries on, unless the user has gone on by themselves", async () => {
+        const s = await setup([{}, {}, {}]);
+        try {
+            const rt = s.rt as any;
+            const pushed: string[] = [];
+            const later: ((signedIn: boolean) => void)[] = [];
+            rt.toolState.wakes.push = (e: { source: string }) => void pushed.push(e.source);
+            rt.signIns.ask = async (_req: unknown, then: (signedIn: boolean) => void) => (later.push(then), "later");
+            const stopped = () => rt.offerSignIn({ target: "claude", account: "", advice: "" });
+            stopped();
+            later[0]!(true);
+            expect(pushed).toEqual(["sign-in"]);
+            stopped();
+            await send(s, "again", 2);
+            later[1]!(true);
+            expect(pushed).toEqual(["sign-in"]);
+        } finally {
+            await s.engine.stop();
+        }
+    });
+
     test("/goal status, answered by the CLI itself with no model turn: what was waiting goes with the next prompt (#282 review round 5, #2)", async () => {
         const s = await setup([{}, {}, { local: true }]);
         try {
