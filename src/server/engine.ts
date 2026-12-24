@@ -2026,7 +2026,7 @@ export class Engine {
         if (!side) return;
         this.dropClosedSideChat(parent.id);
         parent.sideChatChanged(undefined);
-        side.interrupt();
+        side.interrupt({ queueBack: true });
         const timer = setTimeout(() => this.dropClosedSideChat(parent.id), this.o.sideChatUndoMs ?? SIDE_CHAT_UNDO_MS);
         timer.unref?.();
         this.closedSideChats.set(parent.id, { rt: side, timer, ...(deleted ? { deleted } : {}) });
@@ -2058,7 +2058,7 @@ export class Engine {
         if (parent?.sideChat === rt.id) parent.sideChatChanged(undefined);
         for (const c of this.clients) if (c.subs.delete(rt.id)) c.send(this.numbered({ type: "sessions.remove", id: rt.id }));
         if (this.runtimes.get(rt.id) === rt) {
-            rt.interrupt();
+            rt.interrupt({ queueBack: true });
             await this.unload(rt);
         }
         keepSideChatLinks(sideChatDir(rt.id));
