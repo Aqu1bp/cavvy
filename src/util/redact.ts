@@ -30,16 +30,22 @@ export function registerFreshSecret(value: string, label: string) {
 function add(value: string | undefined, label: string): boolean {
     if (!value || value.length < MIN_SECRET) return false;
     if (exact.get(value)?.label === label) return false;
+    exact.set(value, { label, prefix: overlaps(value) });
+    return true;
+}
+
+/**
+ * A proper prefix equal to a suffix means occurrences can overlap. Its failure table is kept then, so repetitive
+ * inputs take linear time even for very long values.
+ */
+function overlaps(value: string): Uint32Array | undefined {
     const prefix = new Uint32Array(value.length);
     for (let i = 1, j = 0; i < value.length; i++) {
         while (j && value[i] !== value[j]) j = prefix[j - 1]!;
         if (value[i] === value[j]) j++;
         prefix[i] = j;
     }
-    // A proper prefix equal to a suffix means occurrences can overlap. Keep its
-    // failure table so repetitive inputs take linear time even for very long values.
-    exact.set(value, { label, prefix: prefix[value.length - 1] ? prefix : undefined });
-    return true;
+    return prefix[value.length - 1] ? prefix : undefined;
 }
 
 export function unregisterSecret(value: string | undefined) {
@@ -273,7 +279,7 @@ function redactThrough(text: string, sourceLimit: number, from = 0, also: [value
         if (secret.length <= text.length && text.includes(secret)) add(exactSpans(text, secret, label, prefix));
     }
     for (const [pattern, label] of PATTERNS) if (text.length >= MIN_PATTERN && matcher(pattern).test(text)) add(patternSpans(text, pattern, label));
-    for (const [value, label] of also) if (value && text.includes(value)) add(exactSpans(text, value, label));
+    for (const [value, label] of also) if (value && text.includes(value)) add(exactSpans(text, value, label, overlaps(value)));
     if (!heap.length) return text.slice(from, sourceLimit);
     const out: string[] = [];
     let parts: string[] = [];
