@@ -13,10 +13,10 @@ import { FrameFeed } from "./feed";
 import { Pace, type Weight } from "./pace";
 import { forward, parseInput, typingIn, usesTab } from "./interact";
 import { findInPage, type FindResult } from "./find";
-import { AGENT_VIEWPORT, BrowserError, MAX_SIDE, MIN_SIDE, type Frame, type Page, type PageHooks, type Viewport } from "./page";
+import { AGENT_VIEWPORT, BrowserError, loadFailure, MAX_SIDE, MIN_SIDE, type Frame, type Page, type PageHooks, type Viewport } from "./page";
 import { acquirePool, lostBrowser, releasePool, type BrowserPool, type PoolClient, type PoolOptions } from "./pool";
 import type { BrowserProxy } from "../servers/socks";
-import { addressToUrl, checkUrl, hostOf, type BrowserApproval } from "./url-policy";
+import { addressToUrl, checkUrl, hostOf, type BrowserApproval, displayUrl } from "./url-policy";
 
 /** A session's tabs at most: each is a page in the browser's memory. */
 export const MAX_TABS = 8;
@@ -102,13 +102,15 @@ export class BrowserSession implements PoolClient {
         return [...this.tabs].map(([id, p]) => ({
             id,
             title: p.title,
-            url: p.url,
+            url: p.address,
             loading: p.loading,
             owner: p.control.owner,
             canGoBack: p.canGoBack,
             canGoForward: p.canGoForward,
             crashed: p.crashed,
             targetId: p.targetId,
+            ...(p.crashed ? { failed: "This page crashed" } : p.failed ? { failed: loadFailure(p.failed.url, p.failed.error) } : {}),
+            ...(p.download ? { download: p.download } : {}),
             ...(p.dialog ? { dialog: p.dialog } : {}),
             ...(p.choice ? { choice: p.choice } : {}),
         }));
@@ -272,6 +274,7 @@ export class BrowserSession implements PoolClient {
             return false;
         }
         this.add(page);
+        page.openedBy(opener);
         // The new page opened in front of the one the agent is working in.
         const current = this.tabs.get(this.active ?? -1);
         if (current) void this.pool?.activate(current);
@@ -393,7 +396,7 @@ export class BrowserSession implements PoolClient {
     /** The tabs as the agent reads them. */
     tabsText(): string {
         if (!this.tabs.size) return "No tabs are open.";
-        return `Tabs:\n${[...this.tabs].map(([id, p]) => `  [${id}] ${p.title ? `${JSON.stringify(p.title)} ` : ""}${p.url || "about:blank"}${id === this.active ? " (current)" : ""}`).join("\n")}`;
+        return `Tabs:\n${[...this.tabs].map(([id, p]) => `  [${id}] ${p.title ? `${JSON.stringify(p.title)} ` : ""}${displayUrl(p.address || "about:blank")}${p.failed ? " (didn't load)" : ""}${id === this.active ? " (current)" : ""}`).join("\n")}`;
     }
 
     get tabCount(): number {

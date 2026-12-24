@@ -874,6 +874,8 @@ export class BrowserHost {
                 if (url) void tab.wc.loadURL(url).catch(() => undefined);
                 return this.answer(channel, cmd.id, {});
             }
+            // A popup window of the person's shares the page's process, and would end with it.
+            if (cmd.method === "Page.crash" && tab.popups.size) return this.fail(channel, cmd.id, "A popup of this page is open");
             await this.wake(tab);
             if (cmd.method === "Cavvy.setSize") {
                 await this.setSize(tab, p.width && p.height ? { width: Number(p.width), height: Number(p.height) } : undefined);
@@ -1079,6 +1081,8 @@ export class BrowserHost {
             if (tab.agentInputs === 0) this.tabKey(input);
         });
         wc.on("before-mouse-event", (_e, mouse) => person(mouse.type));
+        // "Leave this page?" is answered yes, as a headless browser's is (Page): unanswered, the tab silently stayed.
+        wc.on("will-prevent-unload", (e) => e.preventDefault());
         wc.on("render-process-gone", () => this.event(channel, "Inspector.targetCrashed", {}, tab.sid));
         this.toGui({ type: "ready", key, targetId: tab.targetId });
         if (!openerId) this.announce(tab);

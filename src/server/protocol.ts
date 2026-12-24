@@ -2396,6 +2396,10 @@ export interface BrowserTabInfo {
     crashed: boolean;
     /** The browser's own id for the tab: the desktop app shows that view of it in the pane (browser/host.ts). */
     targetId?: string;
+    /** Why there's nothing to show of the page at `url`, in a line: it didn't load, or it crashed. */
+    failed?: string;
+    /** The last download the person started in the tab, refused (all are), counted: another is a new `id`. */
+    download?: { id: number; name: string };
     /** A confirm or prompt waiting for an answer. */
     dialog?: { type: string; message: string; defaultPrompt?: string };
     /** A dropdown the person clicked in the pane: its options, which the pane lists (browser.choose picks one). */

@@ -6,7 +6,7 @@ import { batch, createEffect, createMemo, createResource, createSignal, For, on,
 import { ArrowLeft, ArrowRight, Check, Laptop, Plus, RotateCw, X } from "lucide-solid";
 import type { BrowserCommand, BrowserInput } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, awayMachine, connOn, homeOn, reportError, rpc, rpcFor } from "../state/app";
+import { app, awayMachine, connOn, homeOn, reportError, rpc, rpcFor, toast } from "../state/app";
 import { adoptBrowserState, br, browserState, loadBrowserState, setBrowserShown, type BrowserFrame } from "../state/browser";
 import { handOver } from "../state/actions";
 import { panelHold, settingsTab } from "../state/ui";
@@ -120,6 +120,10 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
     const state = () => browserState(id());
     const tab = () => currentTab(state());
     const status = () => paneStatus(state());
+    /** The way to where the browser is, is gone for now: the desktop app's page is out of sight meanwhile, a streamed one keeps its last picture. */
+    const away = () => (native() ? connOn(its) !== "open" : !connected());
+    /** Said where the page would be, when there's none to show. */
+    const missing = createMemo(() => tab()?.failed);
     /** The agent drove the tab last and its turn is still going: what's said beside the tabs. */
     const agentUsing = createMemo(() => status() === "agent" && app.sessions.find((s) => s.id === id())?.status === "running");
     let box: HTMLDivElement | undefined;
@@ -138,6 +142,21 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
     let frame: Size | undefined;
     let sized: Size | undefined;
     const [draft, setDraft] = createSignal<string>();
+    /** Where tabs were last sent from the address bar, until they're somewhere (a slow page isn't there yet): by tab, and `from` where it was. */
+    const [going, setGoing] = createSignal<{ tab?: number; url: string; from?: string }[]>([]);
+    const shownAddress = () => {
+        const at = tab();
+        const url = addressOf(at?.url ?? "");
+        // Typed with no tab open yet: the one that opened for it is the only one.
+        const to = going().find((g) => at && g.tab === at.id && g.from === at.url) ?? (!url && (state()?.tabs.length ?? 0) < 2 ? going().find((g) => g.tab === undefined) : undefined);
+        return to?.url ?? url;
+    };
+    // In any tab: another may show by the time one is refused.
+    createEffect<Map<number, number> | undefined>((was) => {
+        const now = state() && new Map(state()!.tabs.map((t) => [t.id, t.download?.id ?? 0]));
+        if (was && now && [...now].some(([id, n]) => n > (was.get(id) ?? 0))) toast("Downloads are blocked in this browser", "info");
+        return now;
+    }, undefined);
     const [movingToMac, setMovingToMac] = createSignal(false);
     const [hasPicture, setHasPicture] = createSignal(false);
     const [dialogText, setDialogText] = createSignal("");
@@ -316,9 +335,9 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
         if (!native()) return;
         let gone = false;
         void import("../lib/page-follow").then((m) => {
-            if (!gone && !disposed) follow = m.followPage(box!, () => (watching() ? tab()?.targetId : undefined), () => !!panelHold()?.slide, () => view()?.device, grow);
+            if (!gone && !disposed) follow = m.followPage(box!, () => (watching() && !missing() ? tab()?.targetId : undefined), () => !!panelHold()?.slide, () => view()?.device, grow);
         }, reportError);
-        createEffect(on([() => panelHold()?.slide, () => tab()?.targetId, watching, view, grow], () => follow?.kick()));
+        createEffect(on([() => panelHold()?.slide, () => tab()?.targetId, watching, missing, view, grow], () => follow?.kick()));
         onCleanup(() => {
             gone = true;
             follow?.stop();
@@ -478,7 +497,13 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
     // The address bar and the tabs
 
     const call = (c: BrowserCommand, extra: { url?: string; tab?: number } = {}) => stream.call("browser.command", { id: id(), command: c, ...extra }).then((s) => adoptBrowserState(id(), s), reportError);
-    const command = (c: BrowserCommand, extra: { url?: string; tab?: number } = {}) => void call(c, extra);
+    const command = (c: BrowserCommand, extra: { url?: string; tab?: number } = {}) => {
+        const to = extra.url ? { tab: extra.tab, url: extra.url.trim(), from: tab()?.url } : undefined;
+        // Sent somewhere else, or reloaded: no longer on its way there. Another tab's stays.
+        const rest = (g: { tab?: number }) => g.tab !== extra.tab || c === "switch_tab";
+        setGoing((all) => [...all.filter(rest), ...(to ? [to] : [])]);
+        void call(c, extra).finally(() => to && setGoing((all) => all.filter((g) => g !== to)));
+    };
     const moveToMac = () => {
         if (movingToMac() || !br.move) return;
         setMovingToMac(true);
@@ -573,7 +598,7 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
                         autocapitalize="off"
                         aria-label="Address"
                         placeholder="Enter an address, like localhost:3000"
-                        value={draft() ?? addressOf(tab()?.url ?? "")}
+                        value={draft() ?? shownAddress()}
                         disabled={status() === "unavailable"}
                         onFocus={(e) => e.currentTarget.select()}
                         onInput={(e) => setDraft(e.currentTarget.value)}
@@ -644,8 +669,8 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
                         }}
                     />
                 </Show>
-                <Show when={!native() && tab() && (!connected() || !hasPicture())}>
-                    <div class="br-status" role="status">{connected() ? "Loading page…" : "Reconnecting browser…"}</div>
+                <Show when={tab() && !missing() && (away() || (!native() && !hasPicture()))}>
+                    <div class="br-status" role="status">{away() ? "Reconnecting browser…" : "Loading page…"}</div>
                 </Show>
                 <Show when={!tab()}>
                     <div class="blank">
@@ -656,6 +681,12 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
                         <Show when={!state()?.onMac && (status() === "unavailable" || status() === "crashed") && state()?.error}>
                             {(error) => <p class="br-fix selectable">{error()}</p>}
                         </Show>
+                    </div>
+                </Show>
+                <Show when={missing()}>
+                    <div class="blank br-missing" role="alert">
+                        <p class="blank-title">{missing()}</p>
+                        <button class="btn btn-sm" onClick={() => command("reload", { tab: tab()?.id })}>{tab()?.crashed ? "Reload" : "Try again"}</button>
                     </div>
                 </Show>
                 {/* A dropdown's options: the list the page would open takes no click from here (src/browser/interact.ts).

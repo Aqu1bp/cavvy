@@ -408,6 +408,15 @@
     overflow-wrap: anywhere;
 }
 
+/* Instead of the page: over what's left of its picture. */
+.br-missing {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    background: var(--bg);
+    overflow-wrap: anywhere;
+}
+
 /* A real editable focus target lets the OS deliver IME and dead-key compositions. */
 .br-keyboard {
     position: absolute;
