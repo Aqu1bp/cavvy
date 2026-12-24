@@ -155,8 +155,10 @@ describe("the session list", () => {
         s.rewind(0);
         expect(listed(cwd)).toEqual([]);
         expect(findSession(cwd, s.meta.id)).toBeUndefined();
+        expect(Session.load(s.path, { persist: false }).messages).toEqual([]);
         s.push(prompt("kept"));
         expect(listed(cwd)).toEqual([{ title: "kept", messages: 1 }]);
+        expect(Session.load(s.path, { persist: false }).messages).toEqual([prompt("kept")]);
     });
 
     test("after a compaction it counts what's kept and keeps the opening prompt as the title", () => {
