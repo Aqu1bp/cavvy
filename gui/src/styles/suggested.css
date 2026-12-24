@@ -75,14 +75,20 @@
 .sgd-says li { padding: calc(9 * var(--sp)) 0; border-top: 1px solid var(--line); }
 .sgd-back { display: none; margin: 0 calc(8 * var(--sp)) calc(12 * var(--sp)) calc(-8 * var(--sp)); }
 
-.sg-fold { display: flex; align-items: center; gap: calc(5 * var(--sp)); height: calc(28 * var(--sp)); margin: calc(24 * var(--sp)) 0 0 calc(-3 * var(--sp)); color: var(--fg-2); font-size: calc(13 * var(--sp)); font-weight: 500; }
-.sg-fold:hover { color: var(--fg); }
+/* The prompt it starts with: a line of its own at the end, and all of it once it's opened. */
+.sg-fold { display: flex; align-items: center; justify-content: space-between; width: 100%; height: calc(44 * var(--sp)); margin-top: calc(28 * var(--sp)); border-top: 1px solid var(--line); color: var(--fg-3); font-size: calc(13 * var(--sp)); font-weight: 500; }
+.sg-fold:hover, .sg-fold[aria-expanded="true"] { color: var(--fg); }
 .sg-fold svg { color: var(--fg-3); transition: transform 0.12s; }
 .sg-fold[aria-expanded="true"] svg { transform: rotate(90deg); }
 .sg-text[hidden] { display: none; }
-.sgd-side .sg-text { padding: calc(6 * var(--sp)) 0; }
-.sgd-came { display: flex; min-width: 0; margin: calc(6 * var(--sp)) 0 0; color: var(--fg-3); font-size: calc(13 * var(--sp)); line-height: calc(20 * var(--sp)); white-space: pre; }
-.sgd-from { min-width: 0; overflow: hidden; color: var(--fg-2); text-overflow: ellipsis; }
+.sgd-side .sg-prompt-box { margin: 0 calc(-10 * var(--sp)); }
+.sgd-side .sg-prompt-box:not(:focus-within) { background: none; box-shadow: none; }
+.sgd-side .sg-prompt-box:hover:not(:focus-within) { background: var(--fill-1); }
+.sgd-side .sg-prompt { overflow: hidden; line-height: calc(21 * var(--sp)); }
+.sgd-side .sg-prompt:not(:focus) { color: var(--fg-2); }
+.sgd-says .sgd-came { display: flex; gap: calc(10 * var(--sp)); min-width: 0; }
+.sgd-came span { flex: none; color: var(--fg-3); }
+.sgd-from { min-width: 0; overflow: hidden; color: inherit; text-overflow: ellipsis; white-space: nowrap; }
 .sgd-from:hover { color: var(--fg); text-decoration: underline; text-underline-offset: 2px; }
 
 /* One line at the pane's foot, the same place for every task: what it starts with, and what to do. What stops Start, or

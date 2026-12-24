@@ -67,6 +67,8 @@ function Reading(p: { row: SuggestionRow; onBack: () => void; onGone: () => void
             <Show when={note() ? note()!.text : card()?.suggestion.why}>{(t) => <p>{t()}</p>}</Show>
             <Show when={note()?.when}>{(t) => <><h3>When you'd notice</h3><p>{t()}</p></>}</Show>
             <Show when={note()?.sure}>{(t) => <><h3>How sure we are</h3><p>{t()}</p></>}</Show>
+            <h3>Found in</h3>
+            <p class="sgd-came"><button type="button" class="sgd-from" title="Open session" onClick={() => toSession(p.row)}>{sessionTitle(p.row)}</button><span>{(now(), since(p.row.at))} ago</span></p>
         </div>
     );
     return (
@@ -80,7 +82,6 @@ function Reading(p: { row: SuggestionRow; onBack: () => void; onGone: () => void
                     place={{
                         from: { ...c().from, title: sessionTitle(p.row) },
                         body,
-                        after: <p class="sgd-came">Found in <button type="button" class="sgd-from" title="Open session" onClick={() => toSession(p.row)}>{sessionTitle(p.row)}</button>, {(now(), since(p.row.at))} ago</p>,
                         started: (s) => (startedToast(1, p.row.session, s), p.onGone(), startedFrom([p.row])),
                         dismiss: { label: "Dismiss", run: () => (p.onGone(), void dismiss([p.row])) },
                     }}

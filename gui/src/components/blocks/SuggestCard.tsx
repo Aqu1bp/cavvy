@@ -9,6 +9,7 @@ import type { EffortLevel, SuggestionFrom, SuggestionStarted, SuggestionState, T
 import { app, connOn, handleFor, loadEarlier, machineOf, type SessionHandle } from "../../state/app";
 import { chooseFolder } from "../../state/actions";
 import { setFolderPickerOpen } from "../../state/ui";
+import { sp } from "../../state/prefs";
 import { tildify } from "../../lib/format";
 import { machine as windowMachine } from "../../lib/platform";
 import { awayKey, boxName, chooseEffort, chooseModel, defaultsOf, HERE, START_LIMITS, linkOn, listServers, listsOn, loadMachine, modelsKnownOn, modelsOf, openStarted, setSuggestion, startedOn, startSuggestion, visible, whyLine, windowCalls, type MachineChoice, type StartCalls } from "../../state/suggestions";
@@ -96,6 +97,8 @@ export default function SuggestCard(p: { suggestion: SuggestionState; sessionId:
 const LOADING_MODELS = "Loading models…";
 /** About a dozen lines of the prompt show; a longer one scrolls. */
 const PROMPT_LINES = 12;
+/** Room the model picker wants below the bar, in px at text size 14; with less, it opens up. */
+const MENU_ROOM = 320;
 
 /** The waiting cards in sight now ("session#id"): the rest are a jump away (SuggestJump). */
 const [cardsInView, setCardsInView] = createSignal<ReadonlySet<string>>(new Set());
@@ -185,9 +188,8 @@ export interface CardPlace {
     from: SuggestionFrom;
     /** Its top line, in "Suggested task"'s place. */
     head?: JSX.Element;
-    /** A pane of its own: what's said of it, above its text, which is folded away, and what comes under that. */
+    /** A pane of its own: what's said of it, above its prompt, which is folded away. */
     body?: () => JSX.Element;
-    after?: JSX.Element;
     started: (started: SuggestionStarted) => void;
     /** Dismiss, or for several at once, Cancel. */
     dismiss: { label: string; run: () => void };
@@ -332,6 +334,13 @@ export function Pending(p: { suggestion: SuggestionState; sessionId: string; key
 
     const [pickerOpen, setPickerOpen] = createSignal(false);
     const folds = Boolean(p.place?.body);
+    // The picker's short lists never change side by themselves (ModelPicker.tsx): up where there's little room below.
+    let barEl: HTMLDivElement | undefined;
+    const [side, setSide] = createSignal<"top" | "bottom">("bottom");
+    const openPicker = (v: boolean) => {
+        if (v && barEl) setSide(window.innerHeight - barEl.getBoundingClientRect().bottom < sp(MENU_ROOM) ? "top" : "bottom");
+        setPickerOpen(v);
+    };
     const [unfolded, setUnfolded] = createSignal(false);
     const why = () => {
         const w = whyLine(s());
@@ -402,10 +411,14 @@ export function Pending(p: { suggestion: SuggestionState; sessionId: string; key
     const fit = () => {
         const el = promptEl;
         if (!el || !el.clientWidth) return;
-        const max = parseFloat(getComputedStyle(el).lineHeight) * PROMPT_LINES;
+        // Under a body of its own the whole of it shows, and the page scrolls: held still while it's measured.
+        const max = folds ? Infinity : parseFloat(getComputedStyle(el).lineHeight) * PROMPT_LINES;
+        const page = folds ? el.closest(".sg-scroll") : null;
+        const top = page?.scrollTop ?? 0;
         el.style.height = "auto";
         const full = el.scrollHeight;
         el.style.height = `${Math.min(full, Math.round(max))}px`;
+        if (page) page.scrollTop = top;
         el.toggleAttribute("data-scrolls", full > max + 1);
         measure();
     };
@@ -446,9 +459,11 @@ export function Pending(p: { suggestion: SuggestionState; sessionId: string; key
                 <div class="sg-scroll">
                 <Show when={folds}>
                     {p.place!.body!()}
-                    <button type="button" class="sg-fold" aria-expanded={unfolded()} onClick={() => setUnfolded(!unfolded())}><ChevronRight size={14} />Instructions</button>
+                    <button type="button" class="sg-fold" aria-expanded={unfolded()} onClick={() => setUnfolded(!unfolded())}>Instructions<ChevronRight size={14} /></button>
                 </Show>
                 <div class="sg-text" hidden={folds && !unfolded()}>
+                {/* Under a body of its own, only the prompt: the body has said the rest. */}
+                <Show when={!folds}>
                 <input
                     class="sg-title"
                     aria-label="Title"
@@ -462,6 +477,7 @@ export function Pending(p: { suggestion: SuggestionState; sessionId: string; key
                     onKeyDown={(e) => (e.key === "Enter" ? (e.preventDefault(), e.currentTarget.blur()) : leave(e))}
                 />
                 <Show when={why()}>{(w) => <p class="sg-why" title={w()}>{w()}</p>}</Show>
+                </Show>
                 <div
                     class="sg-prompt-box"
                     data-above={more().above ? "" : undefined}
@@ -483,13 +499,12 @@ export function Pending(p: { suggestion: SuggestionState; sessionId: string; key
                     />
                 </div>
                 </div>
-                {p.place?.after}
                 </div>
-                <div class="sg-bar">
+                <div ref={barEl} class="sg-bar">
                     <ModelPicker
                         open={pickerOpen()}
-                        setOpen={setPickerOpen}
-                        placement="bottom"
+                        setOpen={openPicker}
+                        placement={side()}
                         currentRef={model()}
                         effort={effort()}
                         pickTarget={{
