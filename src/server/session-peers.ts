@@ -75,10 +75,10 @@ const modeName = (m: PermissionMode) => MODE_INFO[m].label;
 /** The session to send to, open here. */
 async function reach(host: PeerHost, id: string): Promise<Runtime> {
     const live = host.get(id);
-    if (live) return live;
+    if (live && !live.ws.absent) return live;
     const file = findSessionAnywhere(id);
     if (!file) throw new PeerError(`No session ${id}. ListSessions shows the ones there are (all: true for other projects').`);
-    if (sessionHolder(file) !== undefined) throw new PeerError(`Session ${id} is open in another Cavvy process (a terminal, say), so it can't be sent to from here. Ask the user to tell it there.`);
+    if (!live && sessionHolder(file) !== undefined) throw new PeerError(`Session ${id} is open in another Cavvy process (a terminal, say), so it can't be sent to from here. Ask the user to tell it there.`);
     try {
         return await host.open(id);
     } catch (e) {

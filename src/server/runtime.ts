@@ -1008,6 +1008,8 @@ export class Runtime {
         this.goalLive = true;
         // The model's found on PATH, and what waits for this (a first turn, saved schedules) works with what's on it.
         this.ready = this.track(pathSettling ? pathSettling.then(() => (this.closed ? undefined : this.initModel())) : this.initModel());
+        // Its folder is gone: it's only read.
+        if (ws.absent) return;
         // Saved schedules come back once there's a model to run them with.
         void this.ready.then(() => !this.closed && this.schedules.restore(), () => undefined);
         const warn = (msg: string, level: "info" | "warn" = "warn") => this.notice(msg, level);
@@ -1431,7 +1433,7 @@ export class Runtime {
 
     private initialState(): SessionState {
         // Where the session's latest work is: read once the view is up, after the worktrees its old calls made (backfillMade).
-        queueMicrotask(() => void this.backfillMade().finally(() => (void this.claimMade(), this.updateWorkedIn())));
+        if (!this.ws.absent) queueMicrotask(() => void this.backfillMade().finally(() => (void this.claimMade(), this.updateWorkedIn())));
         const branch = gitBranch(this.ws.cwd);
         return {
             id: this.id,
@@ -1440,7 +1442,8 @@ export class Runtime {
             title: this.session.title,
             createdAt: this.session.meta.createdAt,
             persisted: existsSync(this.session.path),
-            trusted: this.ws.trusted,
+            // Not said of a folder that is gone: that is what matters.
+            trusted: this.ws.trusted || this.ws.absent,
             branch,
             ...(this.workingIn ? { workingIn: this.workingIn } : {}),
             mode: this.mode,
@@ -2465,6 +2468,12 @@ export class Runtime {
         let info = this.engine.listings.find((l) => l.provider.id === parsed.provider)?.models.find((m) => m.id === parsed.id) ?? resolveModelInfo(ref);
         if (!info) return false;
         if (!info.contextWindow && def.kind !== "anthropic") info = (await lookupModel(ref).catch(() => undefined)) ?? info;
+        // Its folder is gone: the model is shown, and there's no agent to run anything.
+        if (this.ws.absent) {
+            this.model = info;
+            this.setState({ model: modelSummary(info), effort: this.settings().effort });
+            return true;
+        }
         // The model it was on, if the conversation has begun (none to tell of before the first prompt).
         const prev = this.conversationStarted ? this.model : undefined;
         this.model = info;
@@ -4124,7 +4133,8 @@ export class Runtime {
 
     /** The worktree the agent works in (none: the session's own folder), kept with the session, and the branches the header shows. */
     private showWorkingIn(w: WorkingIn | undefined) {
-        if (this.closed) return;
+        // Its folder gone, where its agent works can't be read: it stays as it was saved.
+        if (this.closed || this.ws.absent) return;
         this.workingIn = w;
         this.session.setWorkdir(w?.path);
         const patch: Partial<SessionState> = {};
@@ -6825,7 +6835,7 @@ export class Runtime {
         // Wait for that bounded cleanup, including reconciliation if HEAD advanced.
         const commit = this.commitDone?.catch(() => undefined);
         const ending = Promise.all([
-            this.hook("SessionEnd", { reason: "exit" }, AbortSignal.timeout(5000)),
+            this.ws.absent ? undefined : this.hook("SessionEnd", { reason: "exit" }, AbortSignal.timeout(5000)),
             // Its live CLI processes too, and what they run in the background.
             this.agent?.dispose(),
             killAllShells({ state: this.toolState }),
