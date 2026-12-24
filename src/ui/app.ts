@@ -2092,7 +2092,7 @@ export class App {
     /** The plan was asked about (and so shown), until its call ends. */
     private planAsked = false;
 
-    private async approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string }> {
+    private async approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; unanswered?: boolean }> {
         this.planAsked = true;
         this.screen.print((cols) => ["", `${theme.planMode(BULLET)} ${bold("Plan ready for review")}`, ...renderMarkdown(plan, cols - 4).map((l) => "  " + l)]);
         type C = "accept" | "manual" | "auto" | "no";
@@ -2110,7 +2110,8 @@ export class App {
         });
         void this.notifier.notify("plan");
         const c = (await this.showDialog(d)) as C | undefined;
-        if (!c) return { approved: false };
+        // Esc keeps planning; Ctrl+C on the turn, or quitting, only closes it.
+        if (!c) return { approved: false, ...(this.exiting || this.abort?.signal.aborted ? { unanswered: true } : {}) };
         if (c === "no") {
             const fb = await this.showDialog(new InputDialog({ title: "What should change in the plan?", placeholder: "Feedback for the next revision", color: theme.planMode, multiline: true }));
             return { approved: false, feedback: fb };

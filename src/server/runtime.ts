@@ -4471,7 +4471,7 @@ export class Runtime {
         if (!this.toolState.secrets?.forget(name)) throw new RpcError("This session doesn't hold a secret by that name.", "not_found");
     }
 
-    private async approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; handoff?: boolean }> {
+    private async approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; handoff?: boolean; unanswered?: boolean }> {
         const toolId = this.runningTool("ExitPlanMode");
         if (toolId) this.patchBlock(toolId, { status: "awaiting" });
         const id = this.newId();
@@ -4486,7 +4486,7 @@ export class Runtime {
             this.abort?.abort();
             return { approved: false, feedback: r?.kind === "plan" ? r.feedback : undefined, handoff: true };
         }
-        if (r?.kind !== "plan") return { approved: false };
+        if (r?.kind !== "plan") return { approved: false, unanswered: true };
         return { approved: r.approved, mode: r.mode, feedback: r.feedback };
     }
 

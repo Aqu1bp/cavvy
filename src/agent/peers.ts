@@ -16,6 +16,7 @@ import { modelRef } from "../providers/types";
 import { EFFORT_LEVELS, type Effort } from "../config/settings";
 import type { PermissionMode } from "../permissions/modes";
 import { redact } from "../util/redact";
+import { askedHeading, askedText } from "./asked";
 import { findSessionAnywhere, listAllSessions, Session, sessionHolder } from "./session";
 import type { WakeInput } from "./wakes";
 
@@ -339,6 +340,12 @@ function turnText(msgs: Message[]): string {
         if (m.role === "user") {
             if (m.meta?.peers?.length) flushSaid();
             for (const p of m.meta?.peers ?? []) out.push(`## Message from session ${p.from.id} (“${oneLine(p.from.title, 80)}”)\n${quoted(p.text)}`);
+            // What an agent CLI asked the user, and what they said.
+            const asked = askedText(m);
+            if (asked !== undefined) {
+                flushSaid();
+                out.push(`## ${askedHeading(m)}\n${quoted(asked)}`);
+            }
             continue;
         }
         for (const p of m.content) {
