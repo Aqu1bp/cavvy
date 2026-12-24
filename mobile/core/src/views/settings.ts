@@ -4,7 +4,8 @@
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { MODE_LABELS, type ComputerAccessState, type EditorInfo, type GuiSettings, type HelloResult, type ProviderModels, type TrashedSessionSummary } from "@shared/protocol";
 import { modelName, refLabel } from "../../../../gui/src/components/ModelPicker";
-import { EFFORTS, savedEffort } from "../../../../gui/src/lib/effort";
+import { EFFORTS } from "../../../../gui/src/lib/effort";
+import { savedEffort } from "../../../../gui/src/lib/saved-effort";
 import { ago } from "../../../../gui/src/lib/format";
 import { connOn, linkFor, machineReady, reportError, restoredFrom, rpc } from "../../../../gui/src/state/app";
 import { prefs, setPrefs } from "../../../../gui/src/state/prefs";

@@ -54,7 +54,7 @@ Model ids are `provider:model`. Wire formats: Anthropic Messages (with prompt ca
 
 ## Persistent effort
 
-On a model that offers it (GPT-6.3 Astra on Codex, today), the model picker has a **Persistent** switch under the effort levels. With it on, the model keeps at one long task, resting between checks, and can use much more of your plan. While it rests the chat says **Waiting**, with how long; a message wakes it, and Esc stops it. It takes the place of a level: turning it off, or picking a level, goes back to one. A model without it runs at its own default while Persistent is set.
+On a model that offers it (GPT-6.3 Astra on Codex, today), the effort slider ends in an **∞**: **Persistent**. With it on, the model keeps at one long task, resting between checks, and can use much more of your plan. While it rests the chat says **Waiting**, with how long; a message wakes it, and Esc stops it. Press the ∞ again to go back to the level before, or pick any level. A model without it runs at its own default while Persistent is set.
 
 In the terminal: `/effort persistent`, or `cavvy --effort persistent`. An OpenAI API key doesn't offer it.
 

@@ -163,36 +163,53 @@
     font-weight: 500;
 }
 
-.effort-track,
-.effort-labels {
-    transition: opacity 0.14s var(--ease);
+/* Persistent: an ∞ past the levels. On, the track runs to it in the accent and it's the knob. */
+.effort[data-inf="off"] .effort-track::before {
+    right: 14%;
 }
 
-.effort[data-off] > * {
-    opacity: 0.4;
+.effort-inf {
+    position: absolute;
+    top: calc(-5 * var(--sp));
+    left: calc(100% - 13 * var(--sp));
+    display: grid;
+    place-items: center;
+    width: calc(26 * var(--sp));
+    height: calc(26 * var(--sp));
+    border-radius: 50%;
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+    color: var(--text-2);
 }
 
-.mp-persist {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    width: 100%;
-    margin: calc(12 * var(--sp)) 0 calc(-6 * var(--sp));
-    padding: calc(7 * var(--sp)) calc(8 * var(--sp));
-    border-radius: var(--radius-s);
-    text-align: left;
-    font-weight: 500;
+.effort-inf:hover {
+    color: var(--text);
 }
 
-.mp-persist:hover {
-    background: var(--fill-1);
+.effort[data-inf="on"] .effort-inf {
+    background: var(--accent);
+    box-shadow: none;
+    color: var(--on-accent);
 }
 
-.mp-persist-sub {
-    display: block;
+.effort[data-inf="on"] :is(.effort-fill, .effort-stop) {
+    background: var(--accent);
+    box-shadow: none;
+}
+
+.effort[data-inf="on"] .effort-thumb {
+    display: none;
+}
+
+.effort[data-inf="on"] .effort-labels {
     color: var(--text-3);
     font-size: calc(12 * var(--sp));
-    font-weight: 400;
+    text-align: center;
+}
+
+.effort[data-inf="on"] .effort-track:focus-visible .effort-inf {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
 }
 
 .mp-models {
@@ -525,7 +542,3 @@
     cursor: grabbing;
 }
 
-/* Settings: the track alone, in its row. */
-.effort-sm {
-    margin: 0;
-}

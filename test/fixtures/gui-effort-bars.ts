@@ -3,13 +3,13 @@ import { expect, mock, test } from "bun:test";
 import { readFileSync } from "fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
-import { effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, effortStep, effortSteps, takesEffort } from "../../gui/src/lib/effort";
+import { effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, effortStep, takesEffort } from "../../gui/src/lib/effort";
 
 const key = (k: string) => ({ key: k, metaKey: false, ctrlKey: false, altKey: false });
 const source = () => readFileSync(new URL("../../gui/src/components/ModelPicker.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "");
 
-test("EffortSlider: the knob at the value, a dot per level, hover grows the one a click would pick, applies on click, drag and keys", () => {
-    const Slider = component(source(), "EffortSlider", { effortAt, effortKey, pickerSlot: {} });
+test("EffortSlider: the knob at the value, a dot per level, hover grows the one a click would pick, applies on click and drag", () => {
+    const Slider = component(source(), "EffortSlider", { effortAt, effortKey, InfinityIcon: () => null, pickerSlot: {} });
     const levels = effortLevels({ effortLevels: ["low", "medium", "high", "xhigh"] });
     const [value, setValue] = solid.createSignal<string | undefined>("medium");
     const picked: string[] = [];
@@ -24,11 +24,6 @@ test("EffortSlider: the knob at the value, a dot per level, hover grows the one 
         const lit = () => dots().filter((d: Node) => d.props["data-on"]).length;
         const hovered = () => dots().findIndex((d: Node) => d.props["data-hov"]);
         const outer = () => all(root).find((n) => /^effort\b/.test(n.props.class ?? ""))!;
-        const press = (k: string) => {
-            const e = { ...key(k), prevented: false, preventDefault() { this.prevented = true; }, stopPropagation() {} };
-            slider.props.onKeyDown(e);
-            return e.prevented;
-        };
         const pointer = (type: string, x: number) => slider.props[type]({ clientX: x, button: 0, pointerId: 1, preventDefault() {} });
 
         expect(slider.props["aria-valuenow"]).toBe(2);
@@ -65,14 +60,6 @@ test("EffortSlider: the knob at the value, a dot per level, hover grows the one 
         expect(picked).toEqual(["high", "xhigh", "low"]);
         expect(place()).toBe(0);
 
-        expect(press("ArrowRight")).toBe(true);
-        expect(press("End")).toBe(true);
-        expect(press("End")).toBe(true);
-        expect(press("2")).toBe(true);
-        expect(press("Home")).toBe(true);
-        expect(press("x")).toBe(false);
-        expect(picked).toEqual(["high", "xhigh", "low", "medium", "xhigh", "medium", "low"]);
-
         // A value the model doesn't name (its default): an empty track, and it says so.
         setValue(undefined);
         expect(outer().props["data-unset"]).toBe(true);
@@ -85,8 +72,46 @@ test("EffortSlider: the knob at the value, a dot per level, hover grows the one 
     }
 });
 
+test("EffortSlider: persistent is an ∞ past the levels; pressing it again goes back, dragging off it doesn't", () => {
+    const Slider = component(source(), "EffortSlider", { effortAt, effortKey, InfinityIcon: () => null, pickerSlot: {} });
+    const levels = effortLevels({ effortLevels: ["low", "medium", "high", "max", "persistent"] });
+    const picked: string[] = [];
+    const [value, setValue] = solid.createSignal<string>("medium");
+    const root = node("root");
+    const dispose = renderer.render(() => Slider({ levels, get value() { return value(); }, back: "medium", onChange: (id: string) => (picked.push(id), setValue(id)) }), root);
+    try {
+        const slider = all(root).find((n) => n.props.role === "slider")!;
+        Object.assign(slider, { getBoundingClientRect: () => ({ left: 0, width: 100 }), focus() {}, setPointerCapture() {} });
+        const of = (c: string) => all(root).filter((n) => n.props.class === c);
+        const inf = () => all(root).find((n) => /^effort\b/.test(n.props.class ?? ""))!.props["data-inf"];
+        const pointer = (type: string, x: number) => slider.props[type]({ clientX: x, button: 0, pointerId: 1, preventDefault() {} });
+        expect([inf(), of("effort-inf").length, of("effort-stop").length, of("effort-label").length]).toEqual(["off", 1, 4, 4]);
+        // Where max is, at the end of the levels, is still max.
+        pointer("onPointerDown", 86);
+        pointer("onPointerUp", 86);
+        expect(picked).toEqual(["max"]);
+        pointer("onPointerDown", 99);
+        pointer("onPointerUp", 99);
+        expect([inf(), of("effort-label").length]).toEqual(["on", 0]);
+        expect([slider.props["aria-valuetext"], slider.props["aria-valuenow"], slider.props["aria-valuemax"]]).toEqual(["Persistent", 5, 5]);
+        // Pressed again: back. Not until it's let go, so it can be dragged as a knob too.
+        pointer("onPointerDown", 99);
+        expect(picked).toEqual(["max", "persistent"]);
+        pointer("onPointerUp", 99);
+        expect(picked).toEqual(["max", "persistent", "medium"]);
+        setValue("persistent");
+        pointer("onPointerDown", 99);
+        pointer("onPointerMove", 86);
+        pointer("onPointerMove", 99);
+        pointer("onPointerUp", 99);
+        expect(picked.slice(3)).toEqual(["max", "persistent"]);
+    } finally {
+        dispose();
+    }
+});
+
 test("EffortSlider: a secondary or middle press changes nothing and starts no drag", () => {
-    const Slider = component(source(), "EffortSlider", { effortAt, effortKey, pickerSlot: {} });
+    const Slider = component(source(), "EffortSlider", { effortAt, effortKey, InfinityIcon: () => null, pickerSlot: {} });
     const levels = effortLevels({ effortLevels: ["low", "medium", "high", "xhigh"] });
     const picked: string[] = [];
     const root = node("root");
@@ -142,14 +167,15 @@ test("the model picker's effort: a change the server refuses goes back to the le
     const { setEffort } = await import("../../gui/src/state/actions");
     // The model picker holds the effort now: it opens on the slider, under the model's name, and the level in force
     // follows the name on the button ("Opus 5.5 xhigh").
+    let keys: (e: any) => void;
     const Picker = component(source(), "ModelPicker", {
         pickerSlot: {},
-        app, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: stub, connFor: () => "open", awayMachine: () => undefined, effortAt, effortBeside, effortKey, effortOf, effortOn, effortStep, effortSteps, takesEffort, setEffort, setFastMode: stub, setSettingsTab: stub,
-        Menu: (p: { open: boolean; children: unknown }) => solid.createMemo(() => (p.open ? p.children : null)),
+        app, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: stub, connFor: () => "open", awayMachine: () => undefined, effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, effortStep, takesEffort, setEffort, setFastMode: stub, setSettingsTab: stub,
+        Menu: (p: { open: boolean; children: unknown; onKeyDown: (e: any) => void }) => (keys = p.onKeyDown, solid.createMemo(() => (p.open ? p.children : null))),
         menuIndex: () => 0, menuTypeahead: () => () => -1, comparePicks: () => undefined, setComparePicks: stub, planLimitKey: () => "", meterOf: () => undefined, nearLimit: () => undefined, limitBadge: () => "", planTitle: () => ({ title: "", plan: "" }), limitFor: () => undefined, limitName: () => "", covers: () => false, resolvedOn: () => undefined, servedFor: () => ({}),
         now: () => 0, sendsAccountPick: () => false, setAccount: stub, prefs: { favoriteModels: [], effortBefore: {} }, setPrefs: stub, handleFor: () => undefined, noModel: () => false, refreshModels: stub, setModel: stub,
         setAddAccountFor: stub, toast: stub, isMod: () => false, mod: "Ctrl", withShortcut: (label: string) => label, requestAnimationFrame: () => 0,
-        ...names(["Toggle", "ProviderIcon", "Spinner", "ArrowLeft", "Check", "ChevronDown", "ChevronLeft", "ChevronRight", "CircleAlert", "Layers", "Plus", "RefreshCw", "Search", "Settings2", "Star", "Zap"]),
+        ...names(["InfinityIcon", "ProviderIcon", "Spinner", "ArrowLeft", "Check", "ChevronDown", "ChevronLeft", "ChevronRight", "CircleAlert", "Layers", "Plus", "RefreshCw", "Search", "Settings2", "Star", "Zap"]),
     });
     Object.assign(app, { providers: [], limits: {} });
     const current = { id: "m", ref: "mock:m", name: "M", provider: "mock", supportsReasoning: true, effortLevels: ["low", "medium", "high", "xhigh"] };
@@ -204,6 +230,13 @@ test("the model picker's effort: a change the server refuses goes back to the le
         await settle();
         expect(calls[3]).toEqual(["settings.update", { patch: { effort: "low" } }]);
         expect(label()).toBe("low");
+
+        // The keys, which the panel takes for the slider: along the levels, and no others.
+        const press = (k: string) => { let taken = false; keys({ ...key(k), target: slider(), preventDefault() { taken = true; } }); return taken; };
+        for (const [k, level] of [["ArrowRight", "medium"], ["End", "xhigh"], ["2", "medium"], ["Home", "low"]] as const) {
+            expect(press(k)).toBe(true);
+            expect(label()).toBe(level);
+        }
     } finally {
         dispose();
     }

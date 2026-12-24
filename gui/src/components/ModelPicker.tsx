@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, on, Show } from "solid-js";
-import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, Layers, Plus, RefreshCw, Search, Settings2, Star, Zap } from "lucide-solid";
+import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, Infinity as InfinityIcon, Layers, Plus, RefreshCw, Search, Settings2, Star, Zap } from "lucide-solid";
 import { planLimitKey, type AccountInfo, type EffortLevel, type ModelSummary, type PlanLimits, type ProviderInfo, type ProviderModels } from "@shared/protocol";
 import { app, awayMachine, handleFor, limitsFor, modelsFor, noModel, providersFor, refreshModels, refreshModelsFor, servedFor, toast } from "../state/app";
 import { setEffort, setModel, setFastMode, setAccount } from "../state/actions";
@@ -7,11 +7,10 @@ import { prefs, setPrefs } from "../state/prefs";
 import { comparePicks, setAddAccountFor, setComparePicks, setSettingsTab } from "../state/ui";
 import { isMod, mod } from "../lib/platform";
 import { menuIndex, menuTypeahead } from "../lib/menu";
-import { Toggle } from "./ui/bits";
 import { Menu } from "./ui/Menu";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { withShortcut } from "../state/keybindings";
-import { effortAt, effortBeside, effortKey, effortOf, effortOn, effortStep, effortSteps, takesEffort, type Effort } from "../lib/effort";
+import { effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, effortStep, takesEffort, type Effort } from "../lib/effort";
 import { offeredAccounts, sendsAccountPick } from "../lib/account-pick";
 import { limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, windowShort, type NearLimit } from "../lib/limits";
 import { covers } from "@shared/plan-meter";
@@ -183,7 +182,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     const reasoning = () => takesEffort(currentModel());
     const fastOk = () => !p.pickTarget && Boolean(currentModel()?.supportsFastMode);
     const fastOn = () => fastOk() && Boolean(p.fast);
-    const levels = () => effortSteps(currentModel());
+    const levels = () => effortLevels(currentModel());
     // Shown at once while the server takes it, so stepping through the levels doesn't lag behind the keys.
     const [pickedEffort, setShownEffort] = createSignal(p.effort);
     const effort = () => effortOn(currentModel(), pickedEffort());
@@ -199,9 +198,8 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
             if (!ok && n === effortPicks) setShownEffort(() => p.effort);
         });
     };
-    const persistent = () => effort() === "persistent";
-    /** Where the slider is: with persistent on, the step turning it off goes back to. */
-    const step = () => effortStep(currentModel(), effort(), p.pickTarget ? undefined : prefs.effortBefore[target() ?? "new"] ?? prefs.effortBefore.new);
+    /** Where persistent's button goes back to when it's on. */
+    const back = () => effortStep(currentModel(), effort(), p.pickTarget ? undefined : prefs.effortBefore[target() ?? "new"] ?? prefs.effortBefore.new);
     /** There's something to set besides the model itself: the popover opens on that. */
     const hasEffortView = () => (reasoning() || fastOk()) && !multi();
     /** To the models, in the popover's place; `seed`: what was typed to get there, into the search. */
@@ -391,7 +389,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
             // before the slider sees them, as it keeps focus inside: it moves it here.)
             if (target === sliderEl) {
                 if (e.key === "Enter") return void (e.preventDefault(), p.setOpen(false));
-                const i = effortKey(e, levels().findIndex((l) => l.id === step()), levels().length);
+                const i = effortKey(e, levels().findIndex((l) => l.id === effort()), levels().length);
                 if (i !== undefined) return void (e.preventDefault(), pickEffort(levels()[i]!.id));
             }
             // ↑ ↓ between the model's row and the slider; → on the row, or typing anywhere, goes to the models.
@@ -680,16 +678,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
                             </Show>
                         </div>
                         <Show when={reasoning()}>
-                            <EffortSlider ref={(el) => (sliderEl = el)} levels={levels()} value={step()} off={persistent()} onChange={pickEffort} />
-                            <Show when={effortOn(currentModel(), "persistent")}>
-                                <label class="mp-persist">
-                                    <span>
-                                        Persistent
-                                        <span class="mp-persist-sub">{effortOf("persistent")!.tip}</span>
-                                    </span>
-                                    <Toggle label="Persistent" checked={persistent()} onChange={(on) => pickEffort(on ? "persistent" : step()!)} />
-                                </label>
-                            </Show>
+                            <EffortSlider ref={(el) => (sliderEl = el)} levels={levels()} value={effort()} back={back()} onChange={pickEffort} />
                         </Show>
                     </div>
                 </Show>
@@ -842,29 +831,38 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
 
 /**
  * Effort as a slider, from Quick to Thorough: a knob that stops at a dot per level the model takes, the track filled
- * up to it, each level's name under its dot. Click or drag along it, or use the arrows, Home/End and 1–n; hovering
- * a level's dot marks it, to show where a click would put the knob. It applies as it moves. Settings → General uses
- * it too (`size="sm"`, without the names).
+ * up to it, each level's name under its dot. Click or drag along it, or use the arrows, Home/End and 1–n (the picker's onKey); hovering
+ * a level's dot marks it, to show where a click would put the knob. It applies as it moves.
+ * Persistent, on a model that has it, is a last stop set apart from the levels: an ∞ the track runs on to, which is the
+ * knob while it's on. Pressing it again goes `back`.
  */
-export function EffortSlider(p: { levels: Effort[]; value?: EffortLevel; /** Persistent runs instead: it shows where turning that off goes back to. */ off?: boolean; onChange: (id: EffortLevel) => void; size?: "sm"; label?: string; ref?: (el: HTMLDivElement) => void }) {
+function EffortSlider(p: { levels: Effort[]; value?: EffortLevel; back?: EffortLevel; onChange: (id: EffortLevel) => void; ref?: (el: HTMLDivElement) => void }) {
     let el: HTMLDivElement | undefined;
     const [down, setDown] = createSignal(false);
     const [hover, setHover] = createSignal(-1);
     const at = () => p.levels.findIndex((e) => e.id === p.value);
+    const tip = () => p.levels.at(-1)?.tip;
+    /** The levels, without persistent after them. */
+    const steps = () => (tip() ? p.levels.slice(0, -1) : p.levels);
+    const on = () => p.value === "persistent";
+    /** How much of the track the levels take. */
+    const span = () => (tip() ? 0.86 : 1);
     // Where a stop is along the track, 0 to 100%.
-    const place = (i: number) => `${(p.levels.length > 1 ? Math.max(i, 0) / (p.levels.length - 1) : 0) * 100}%`;
+    const place = (i: number) => `${(i < steps().length ? (Math.max(i, 0) / (steps().length - 1 || 1)) * span() : 1) * 100}%`;
     const go = (i: number) => {
         const l = p.levels[i];
-        if (l && (p.off || l.id !== p.value)) p.onChange(l.id);
+        if (l && l.id !== p.value) p.onChange(l.id);
     };
     // The stops run the track's whole width, the first at its left edge and the last at its right.
     const under = (e: PointerEvent) => {
         const r = el!.getBoundingClientRect();
-        return effortAt(e.clientX, r.left, r.width, p.levels.length, 0);
+        return tip() && e.clientX > r.left + r.width * 0.93 ? steps().length : effortAt(e.clientX, r.left, r.width * span(), steps().length, 0);
     };
+    /** Pressed on the ∞ while it's on, and not dragged off it: letting go turns it off. */
+    let again = false;
     const up = () => setDown(false);
     return (
-        <div class={p.size === "sm" ? "effort effort-sm" : "effort"} data-unset={at() < 0 || undefined} data-off={p.off || undefined}>
+        <div class="effort" data-unset={at() < 0 || undefined} data-inf={tip() ? (on() ? "on" : "off") : undefined}>
             <div
                 ref={(e) => {
                     el = e;
@@ -874,11 +872,11 @@ export function EffortSlider(p: { levels: Effort[]; value?: EffortLevel; /** Per
                 data-drag={down() || undefined}
                 role="slider"
                 tabIndex={0}
-                aria-label={p.label ?? "Reasoning effort"}
+                aria-label="Reasoning effort"
                 aria-valuemin={1}
                 aria-valuemax={p.levels.length}
                 aria-valuenow={at() >= 0 ? at() + 1 : undefined}
-                aria-valuetext={p.off ? "Off" : p.levels[at()]?.label ?? "Default"}
+                aria-valuetext={p.levels[at()]?.label ?? "Default"}
                 onPointerDown={(e) => {
                     // Only the primary button picks; a right- or middle-click leaves the level alone.
                     if (e.button !== 0) return;
@@ -891,38 +889,42 @@ export function EffortSlider(p: { levels: Effort[]; value?: EffortLevel; /** Per
                         // Synthetic events have no pointer to capture.
                     }
                     setDown(true);
+                    again = on() && under(e) === at();
                     go(under(e));
                 }}
-                onPointerMove={(e) => (down() ? go(under(e)) : setHover(under(e)))}
-                onPointerLeave={() => setHover(-1)}
-                onPointerUp={up}
-                onPointerCancel={up}
-                onKeyDown={(e) => {
-                    const i = effortKey(e, at(), p.levels.length);
-                    if (i === undefined) return;
-                    e.preventDefault();
-                    e.stopPropagation();
+                onPointerMove={(e) => {
+                    const i = under(e);
+                    if (!down()) return setHover(i);
+                    if (i !== at()) again = false;
                     go(i);
                 }}
+                onPointerLeave={() => setHover(-1)}
+                onPointerUp={() => {
+                    up();
+                    if (again) p.onChange(p.back!);
+                    again = false;
+                }}
+                onPointerCancel={up}
             >
                 <span class="effort-fill" style={{ width: place(at()) }} aria-hidden="true" />
-                <For each={p.levels}>
+                <For each={steps()}>
                     {(l, i) => <span class="effort-stop" data-on={i() <= at() || undefined} data-hov={(i() === hover() && i() !== at() && !down()) || undefined} title={l.label} style={{ left: place(i()) }} aria-hidden="true" />}
                 </For>
                 <span class="effort-thumb" style={{ left: place(at()) }} aria-hidden="true" />
+                <Show when={tip()}><span class="effort-inf" title={`Persistent: ${tip()}`} aria-hidden="true"><InfinityIcon size={15} /></span></Show>
             </div>
             {/* Each level's name under its stop: a click there picks it, as a click on the track does. */}
-            <Show when={p.size !== "sm"}>
-                <div class="effort-labels" aria-hidden="true">
-                    <For each={p.levels}>
+            <div class="effort-labels" aria-hidden="true">
+                <Show when={!on()} fallback={tip()}>
+                    <For each={steps()}>
                         {(l, i) => (
                             <button class="effort-label" tabIndex={-1} data-on={i() === at() || undefined} style={{ left: place(i()) }} onClick={() => go(i())}>
                                 {l.label}
                             </button>
                         )}
                     </For>
-                </div>
-            </Show>
+                </Show>
+            </div>
         </div>
     );
 }

@@ -379,10 +379,6 @@
     gap: calc(12 * var(--sp));
 }
 
-.stopslider[data-off] {
-    opacity: 0.4;
-}
-
 .stopslider-label {
     color: var(--text-2);
     font-size: calc(12.5 * var(--sp));
@@ -443,6 +439,39 @@
     background: #fff;
     box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.22);
     transition: left 0.14s var(--ease);
+}
+
+/* Persistent, set apart after the levels: an ∞, and the knob while it's on. */
+.stopslider-track[data-inf] {
+    width: calc(156 * var(--sp));
+}
+
+.stopslider-track[data-inf="off"]::before {
+    right: calc(7 * var(--sp) + (100% - 14 * var(--sp)) * 0.18);
+}
+
+.stopslider-inf {
+    position: absolute;
+    top: 0;
+    right: calc(-3 * var(--sp));
+    display: grid;
+    place-items: center;
+    width: calc(20 * var(--sp));
+    height: calc(20 * var(--sp));
+    border-radius: 50%;
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+    color: var(--text-2);
+}
+
+.stopslider-inf:hover {
+    color: var(--text);
+}
+
+[data-inf="on"] > .stopslider-inf {
+    background: var(--accent);
+    box-shadow: none;
+    color: var(--on-accent);
 }
 
 .swatches {

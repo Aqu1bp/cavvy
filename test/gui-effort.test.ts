@@ -2,7 +2,8 @@
 // along them (lib/effort.ts), and the EffortSlider control itself
 // (fixtures/gui-effort-bars.ts, real Solid reactivity in an in-memory DOM).
 import { expect, test } from "bun:test";
-import { EFFORTS, effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, effortStep, effortSteps, savedEffort, takesEffort } from "../gui/src/lib/effort";
+import { EFFORTS, effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, effortStep, effortSteps, takesEffort } from "../gui/src/lib/effort";
+import { savedEffort } from "../gui/src/lib/saved-effort";
 
 const key = (k: string, mods: Partial<Record<"metaKey" | "ctrlKey" | "altKey", boolean>> = {}) => ({ key: k, metaKey: false, ctrlKey: false, altKey: false, ...mods });
 
@@ -72,7 +73,7 @@ test("the pointer: the nearest stop, clamped to the track", () => {
     expect(effortAt(90, 0, 100, 1)).toBe(0);
 });
 
-test("persistent isn't a step: the slider ends at max, and shows where turning it off goes back to", () => {
+test("persistent isn't a step, and turning it off goes back to the one before", () => {
     const astra = { effortLevels: ["low", "medium", "max", "persistent"], defaultEffort: "low" } as any;
     expect(effortSteps(astra).map((e) => e.id)).toEqual(["low", "medium", "max"]);
     expect(effortStep(astra, "max", "low")).toBe("max");
@@ -119,6 +120,7 @@ const fixture = (name: string) =>
         expect(output).toContain(" 1 pass");
     });
 
-fixture("EffortSlider: the knob at the value, a dot per level, hover grows the one a click would pick, applies on click, drag and keys");
+fixture("EffortSlider: the knob at the value, a dot per level, hover grows the one a click would pick, applies on click and drag");
+fixture("EffortSlider: persistent is an ∞ past the levels; pressing it again goes back, dragging off it doesn't");
 fixture("EffortSlider: a secondary or middle press changes nothing and starts no drag");
 fixture("the model picker's effort: a change the server refuses goes back to the level in force, and picking it again sends again (in a session and on Home)");
