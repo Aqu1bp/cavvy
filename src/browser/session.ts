@@ -109,7 +109,7 @@ export class BrowserSession implements PoolClient {
             canGoForward: p.canGoForward,
             crashed: p.crashed,
             targetId: p.targetId,
-            ...(p.failed ? { failed: loadFailure(p.failed.url, p.failed.error) } : {}),
+            ...(p.crashed ? { failed: "This page crashed" } : p.failed ? { failed: loadFailure(p.failed.url, p.failed.error) } : {}),
             ...(p.download ? { download: p.download } : {}),
             ...(p.dialog ? { dialog: p.dialog } : {}),
             ...(p.choice ? { choice: p.choice } : {}),

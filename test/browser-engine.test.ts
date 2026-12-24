@@ -1192,5 +1192,8 @@ describe("what a page may load", () => {
         await fake.emit("Page.frameNavigated", { frame: { id: "T1", url: "http://localhost:3000/", loaderId: "L3" } }, page.sessionId);
         await until(() => tab().url === "http://localhost:3000/", "a page");
         expect(tab().failed).toBeUndefined();
+        // nor is there anything to show of one that crashed
+        await fake.emit("Inspector.targetCrashed", {}, page.sessionId);
+        await until(() => tab().failed === "This page crashed", "the crash");
     });
 });

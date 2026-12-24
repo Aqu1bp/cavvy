@@ -3,7 +3,7 @@
 // canvas, which needs a browser; these are what it feeds with events and sizes.
 import { describe, expect, test } from "bun:test";
 import type { BrowserState, BrowserTabInfo } from "../src/server/protocol";
-import { addressOf, agentOpened, currentTab, isPasteKey, isReleaseKey, keyInput, modifiersOf, mouseInput, noPage, pagePoint, paneSize, paneStatus, placeFrame, resized, tabLabel, wheelInput, wheelPixels } from "../gui/src/lib/browser";
+import { addressOf, agentOpened, currentTab, isPasteKey, isReleaseKey, keyInput, modifiersOf, mouseInput, pagePoint, paneSize, paneStatus, placeFrame, resized, tabLabel, wheelInput, wheelPixels } from "../gui/src/lib/browser";
 import { adoptBrowserState, br, browserUnseen } from "../gui/src/state/browser";
 
 const tab = (over: Partial<BrowserTabInfo> = {}): BrowserTabInfo => ({ id: 1, title: "", url: "http://localhost:3000/", loading: false, owner: "agent", canGoBack: false, canGoForward: false, crashed: false, ...over });
@@ -145,13 +145,6 @@ describe("what the pane says", () => {
         expect(tabLabel({ title: "", url: "about:blank" })).toBe("New tab");
         expect(tabLabel({ title: "", url: "" })).toBe("New tab");
         expect(tabLabel({ title: "", url: "not a url" })).toBe("not a url");
-    });
-
-    test("a page that didn't load, or crashed, is said instead of shown", () => {
-        expect(noPage(undefined)).toBeUndefined();
-        expect(noPage(tab())).toBeUndefined();
-        expect(noPage(tab({ failed: "Nothing is running at localhost:3000" }))).toBe("Nothing is running at localhost:3000");
-        expect(noPage(tab({ crashed: true }))).toBe("This page crashed");
     });
 
     test("the address bar shows the page's address, and nothing for a blank page", () => {

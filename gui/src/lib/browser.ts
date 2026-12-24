@@ -151,11 +151,6 @@ export function paneStatus(state: BrowserState | undefined): PaneStatus {
     return tab.owner === "human" ? "human" : tab.owner === "agent" ? "agent" : "free";
 }
 
-/** Why there's no page to show in a tab, in a line: it didn't load, or it crashed. */
-export function noPage(t: Pick<BrowserTabInfo, "failed" | "crashed"> | undefined): string | undefined {
-    return t?.crashed ? "This page crashed" : t?.failed;
-}
-
 /** The current tab. */
 export function currentTab(state: BrowserState | undefined): BrowserTabInfo | undefined {
     return state?.tabs.find((t) => t.id === state.active);

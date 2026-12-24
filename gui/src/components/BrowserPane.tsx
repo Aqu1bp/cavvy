@@ -12,7 +12,7 @@ import { handOver } from "../state/actions";
 import { panelHold, settingsTab } from "../state/ui";
 import { electron, machine } from "../lib/platform";
 import type { Follow } from "../lib/follow-box";
-import { addressOf, currentTab, isPasteKey, isReleaseKey, keyInput, mouseInput, noPage, pagePoint, paneSize, paneStatus, placeFrame, resized, tabLabel, wheelInput, wheelPixels, type Point, type Size } from "../lib/browser";
+import { addressOf, currentTab, isPasteKey, isReleaseKey, keyInput, mouseInput, pagePoint, paneSize, paneStatus, placeFrame, resized, tabLabel, wheelInput, wheelPixels, type Point, type Size } from "../lib/browser";
 import type { BrowserImageFrame } from "@shared/browser-wire";
 import { Kbd, Spinner } from "./ui/bits";
 import { pageTarget, type PageView } from "../lib/browser-view";
@@ -123,7 +123,7 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
     /** The way to where the browser is, is gone for now: the desktop app's page is out of sight meanwhile, a streamed one keeps its last picture. */
     const away = () => (native() ? connOn(its) !== "open" : !connected());
     /** Said where the page would be, when there's none to show. */
-    const missing = createMemo(() => noPage(tab()));
+    const missing = createMemo(() => tab()?.failed);
     /** The agent drove the tab last and its turn is still going: what's said beside the tabs. */
     const agentUsing = createMemo(() => status() === "agent" && app.sessions.find((s) => s.id === id())?.status === "running");
     let box: HTMLDivElement | undefined;

@@ -88,7 +88,7 @@ export function FloatingBrowser(p: { handle: SessionHandle }) {
     const elsewhere = () => browserPaneShown(id()) || Boolean(settingsTab());
     const visible = () =>
         floatShown({
-            agentTab: br.native(id()) && Boolean(tab()?.targetId) && tab()!.owner === "agent" && !tab()!.failed && !tab()!.crashed && addressOf(tab()!.url) !== "",
+            agentTab: br.native(id()) && Boolean(tab()?.targetId) && tab()!.owner === "agent" && !tab()!.failed && Boolean(addressOf(tab()!.url)),
             closed: dismissed(),
             elsewhere: elsewhere(),
             kept: kept().has(id()),
