@@ -15,7 +15,7 @@ beforeAll(async () => {
     const from = (p: string) => JSON.stringify(join(import.meta.dir, "..", p));
     writeFileSync(entry, `import ${from("mobile/core/src/shims.ts")};
 import { boxFor, moveOn, stash, unstash } from ${from("mobile/core/src/composer.ts")};
-Object.assign(globalThis, { boxFor, moveOn, stash, unstash });`);
+Object.assign(globalThis, { boxFor, moveOn, stash, unstash, home: boxFor(undefined) });`);
     const script = readFileSync((await buildCore({ entry, outdir: dir, name: "box.js" })).path, "utf8");
     const native = new Proxy({} as Record<string, unknown>, { get: () => () => {} });
     const ctx = createContext({ native, boot: { storage: {}, name: "Phone", locale: "en-US" } });
@@ -24,7 +24,7 @@ Object.assign(globalThis, { boxFor, moveOn, stash, unstash });`);
 }, 30_000);
 
 test("a new session's message, typed on: the rest goes to the chat it made", () => {
-    run(`home = boxFor(); home.setText("say fig"); at = home.draft.capture(); home.setText("say fig and plum"); moveOn(home, at, "made")`);
+    run(`home.setText("say fig"); at = home.draft.capture(); home.setText("say fig and plum"); moveOn(home, at, "made")`);
     expect(run(`[home.draft.text(), boxFor("made").draft.text()].join("|")`)).toBe("| and plum");
 });
 
