@@ -338,6 +338,8 @@ export async function submit(session: string | undefined, o: { text?: string; op
                   accepted: (id) => {
                       made = id;
                       if (!wasDeleted(id) && text.trim()) composerStorage.remember(id, text);
+                      // Typed on while it was on its way: that stays, in the box of the chat it went to.
+                      if (!quick && b.sending()) b.draft.moveTyped(at, session ? at.key : id), b.setRev((n) => n + 1);
                       if (comments.length) reviewComments.removeSent(id, comments);
                   },
               });
