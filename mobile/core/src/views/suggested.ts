@@ -32,7 +32,7 @@ const KINDS: Record<SuggestionNote["kind"], { label: string; icon: string; tone?
 const [query, setQuery] = createSignal("");
 /** The project it was left on, so coming back finds it. */
 const [project, setProject] = createSignal<string>();
-/** A sort was asked for, and its session isn't listed yet. */
+/** A sort was asked for: a moment longer than that takes, for its session to be listed. */
 const [sortOn, setSortOn] = createSignal(false);
 
 const rowOf = (key: string) => waiting()?.find((r) => keyOf(r) === key);
@@ -106,8 +106,10 @@ view<{ key: string }>("suggested-task", (p) => {
     const [problem, setProblem] = createSignal<string>();
     const [why, setWhy] = createSignal<string>();
     const [left, setLeft] = createSignal(false);
+    // Its machine has to be there to say so.
+    const off = createMemo(() => Boolean(waiting()) && !rowOf(p.key) && reachable(row()?.machine));
     createEffect(() => {
-        if (rowOf(p.key) || !waiting()) return void setLeft(false);
+        if (!off()) return void setLeft(false);
         const t = setTimeout(() => setLeft(true), 1000);
         onCleanup(() => clearTimeout(t));
     });
@@ -173,6 +175,6 @@ act({
         const rows = rowsOf(p.keys);
         if (!rows.length || sortOn()) return;
         setSortOn(true);
-        setTimeout(() => void sortTasks(rows, p.model, p.effort).catch(reportError).finally(() => loadSuggested().finally(() => setSortOn(false))), 400);
+        setTimeout(() => void sortTasks(rows, p.model, p.effort).catch(reportError).finally(() => setTimeout(() => setSortOn(false), 1000)), 400);
     },
 });

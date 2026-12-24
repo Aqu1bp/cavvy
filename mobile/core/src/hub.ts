@@ -9,6 +9,7 @@ import { machineSummary, withMachines } from "../../../src/server/usage-machines
 import { relayedCall } from "../../../src/servers/relay";
 import { MachineWatch } from "../../../src/servers/watch";
 import { ask, AskError, own } from "./shims";
+import { ofItsMachine } from "./whose";
 
 /** One of the user's machines, as the phone keeps it. */
 export interface Machine {
@@ -344,7 +345,8 @@ async function handle(method: string, p: Record<string, unknown>): Promise<unkno
             const r = await suggestionsOnServers(up);
             // One still being connected to isn't away: what it has comes once it's there.
             const away = machines.filter((m) => !up.has(m.key) && !m.removed && !m.old && overviewOf(m.key) !== "connecting").map((m) => m.key);
-            return { ...r, silent: [...r.silent, ...away].sort() };
+            const listed = () => [...watches].flatMap(([k, w]) => w.overview().sessions.map((s) => [s.id, k] as const));
+            return { rows: ofItsMachine(r.rows, listed()), sorting: ofItsMachine(r.sorting ?? [], listed()), silent: [...r.silent, ...away].sort() };
         }
         case "usage.summary":
             return usage(p.days as UsageDays, p);

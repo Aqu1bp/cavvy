@@ -16,9 +16,9 @@ struct SuggestedScreen: View {
         Watch(name: "suggested") { v in
             let groups = v.groups.list, sight = groups.filter { open($0, v.searching.bool) }.flatMap(\.rows.list)
             List {
-                if !v.sorting.list.isEmpty, picked == nil { sorting(v.sorting.list).plainRow() }
+                if !v.sorting.list.isEmpty, picked == nil, !v.searching.bool { sorting(v.sorting.list).plainRow() }
                 ForEach(groups, id: \.name.str) { g in
-                    Section { if open(g, v.searching.bool) { ForEach(g.rows.list, id: \.key.str) { row($0, led: picked != nil || g.rows.list.contains { $0.n.exists || $0.fresh.bool || $0.done.bool }) } } } header: { head(g, open(g, v.searching.bool)) }.listSectionSeparator(.hidden)
+                    Section { if open(g, v.searching.bool) { ForEach(g.rows.list, id: \.key.str) { row($0, led: picked != nil || g.rows.list.contains { $0.n.exists || $0.fresh.bool || $0.done.bool }) } } } header: { head(g, open(g, v.searching.bool), fixed: v.searching.bool) }.listSectionSeparator(.hidden)
                 }
                 if let e = v.empty.string { Text(e).font(.ui(16)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).padding(.top, 170).plainRow() }
                 else if !v.loaded.bool, !v.error.exists { Late { Waiting() }.frame(maxWidth: .infinity).padding(.top, 170).plainRow() }
@@ -68,11 +68,11 @@ struct SuggestedScreen: View {
         }
     }
 
-    private func head(_ g: J, _ open: Bool) -> some View {
+    private func head(_ g: J, _ open: Bool, fixed: Bool) -> some View {
         HStack(spacing: 0) {
             Button { withAnimation(.smooth(duration: 0.3)) { _ = turned.remove(g.name.str) ?? { turned.insert(g.name.str); return nil }() } } label: {
-                HStack(spacing: 6) { Text(g.name.str); Text("\(g.rows.list.count)").foregroundStyle(p.fg4).monospacedDigit(); Image(systemName: "chevron.right").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(p.fg4).rotationEffect(.degrees(open ? 90 : 0)); Spacer(minLength: 0) }.font(.ui(14.5, .medium)).foregroundStyle(p.fg3).frame(height: 40).contentShape(.rect)
-            }.buttonStyle(.plain).accessibilityAddTraits(.isHeader).accessibilityValue(open ? "Open" : "Closed")
+                HStack(spacing: 6) { Text(g.name.str); Text("\(g.rows.list.count)").foregroundStyle(p.fg4).monospacedDigit(); if !fixed { Image(systemName: "chevron.right").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(p.fg4).rotationEffect(.degrees(open ? 90 : 0)) }; Spacer(minLength: 0) }.font(.ui(14.5, .medium)).foregroundStyle(p.fg3).frame(height: 40).contentShape(.rect)
+            }.buttonStyle(.plain).allowsHitTesting(!fixed).accessibilityAddTraits(.isHeader).accessibilityValue(open ? "Open" : "Closed")
             if g.done.bool, picked == nil { Button("Dismiss all") { store.act("suggested.dismiss", ["keys": g.rows.list.map(\.key.str)]) }.buttonStyle(.plain).font(.ui(14.5, .medium)).foregroundStyle(p.accentText) }
         }.textCase(nil).padding(.horizontal, 32).padding(.top, 6).listRowInsets(.init())
     }
