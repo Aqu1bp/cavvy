@@ -722,7 +722,7 @@ function TurnViewContent(p: TurnViewProps) {
     const segs = createMemo(() => workSegments(items()));
     // Nothing of it to show (its CLI was stopped by a limit before it did anything): no gap for it either.
     const empty = () => quiet && !running() && !items().length;
-    // Only cards (a limit's): close under the reply before it, as one in that reply's own turn is.
+    // Only what woke it and a line or a card (a limit's): close under the reply before it, as one in that reply's own turn is.
     const attached = () => quiet && !running() && !empty() && !items().some((it) => isWorkRow(it) || (it.kind === "block" && it.block.t === "text"));
     const live = () => running() && p.last && p.state.busy;
     const writing = () => live() && p.state.activity?.label === "Writing";
