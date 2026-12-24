@@ -1330,7 +1330,7 @@ export class AcpConnection implements CliConnection {
         if (this.host.mode() === "bypassPermissions") return yes();
         const known = id ? turn.tools.get(id) : undefined;
         const o = this.orchestrator();
-        const mine = servedCall({ kind: toolCall?.kind ?? known?.kind, title: toolCall?.title ?? known?.title, rawInput: toolCall?.rawInput ?? known?.rawInput }, o, this.agent);
+        const mine = servedCall({ name: str(toolCall?.name) ?? known?.name, kind: toolCall?.kind ?? known?.kind, title: toolCall?.title ?? known?.title, rawInput: toolCall?.rawInput ?? known?.rawInput }, o, this.agent);
         // One of Cavvy's tools that checks the call itself, as it runs (asking the user if it must): asked about once.
         if (mine && o?.checksItself?.includes(mine.tool)) {
             liveDebug("acp", "ask about Cavvy's own tool: yes", { id });
@@ -1581,15 +1581,15 @@ function pathsOf(raw: Record<string, any> | undefined, locations: { path: string
  * use_tool (the tool's name and arguments in its input), OpenCode's is named for the tool, Antigravity's its own way
  * (AcpAgent.mcpTool). Cavvy checks it as it runs, as its own call.
  */
-function servedCall(t: Pick<ToolState, "kind" | "title" | "rawInput">, o: OrchestratorServer | undefined, agent?: Pick<AcpAgent, "mcpTool">): { tool: string; name: string; input: Record<string, unknown> } | undefined {
+function servedCall(t: Pick<ToolState, "name" | "kind" | "title" | "rawInput">, o: OrchestratorServer | undefined, agent?: Pick<AcpAgent, "mcpTool">): { tool: string; name: string; input: Record<string, unknown> } | undefined {
     const raw = t.rawInput ?? {};
     // Named its own way, it's that or none. Its arguments as the server gets them: what else its input has is the
     // agent's own (Antigravity's toolSummary).
     if (agent?.mcpTool) {
         const own = o && agent.mcpTool(t, o.name);
-        if (!own || !o.tools.includes(own)) return undefined;
-        const keys = o.inputKeys?.[own] ?? [];
-        return { tool: own, name: `mcp__${o.name}__${own}`, input: Object.fromEntries(Object.entries(raw).filter(([k]) => keys.includes(k))) };
+        if (!own || !o.tools.includes(own.tool)) return undefined;
+        const keys = o.inputKeys?.[own.tool] ?? [];
+        return { tool: own.tool, name: `mcp__${o.name}__${own.tool}`, input: Object.fromEntries(Object.entries(own.input).filter(([k]) => keys.includes(k))) };
     }
     const viaUse = servedToolName(raw.tool_name, o);
     if (viaUse) {

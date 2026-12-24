@@ -68,6 +68,9 @@
 // FAKE_IGNORE_STOP=1   ignores interrupt requests and SIGTERM
 // FAKE_CRASH_ON_SECOND=1  exits without a result on its second prompt
 // FAKE_MCP_CALLS     the "mcp" scenario's tool calls to servers from mcp_set_servers: [{ server?, tool, args }]
+//                    A tool not always_allow goes by the mode, as 2.1.354 does it: bypass runs it, auto has its reviewer
+//                    judge it (allowed; FAKE_REVIEW_DENY=1: denied; FAKE_REVIEW_ASK=1: the user is asked), the rest ask.
+// FAKE_ASK_REASON    fields added to a permission request, as 2.1.354 says why it asks (JSON: decision_reason_type, …)
 // FAKE_MCP_AS_AGENT=1  the "mcp" scenario's calls are made by a sub-agent (under an Agent call)
 // FAKE_MCP_BATCH=1   the "mcp" scenario's calls are all said first (one response with several), then run one by one
 // FAKE_MCP_REFUSE=1  answers mcp_set_servers with an error; hang leaves it unanswered, exit stops the CLI
@@ -467,7 +470,7 @@ function followUp(textOut: string): void | Promise<void> {
 
 function ask(toolName: string, input: Record<string, unknown>, id: string): Promise<any> {
     const request_id = `req-${++seq}`;
-    out({ type: "control_request", request_id, request: { subtype: "can_use_tool", tool_name: toolName, display_name: toolName, input, tool_use_id: id, permission_suggestions: [] } });
+    out({ type: "control_request", request_id, request: { subtype: "can_use_tool", tool_name: toolName, display_name: toolName, input, tool_use_id: id, permission_suggestions: [], ...JSON.parse(process.env.FAKE_ASK_REASON ?? "{}") } });
     return new Promise((resolve) => pending.set(request_id, resolve));
 }
 
@@ -1313,7 +1316,13 @@ async function turn(content: any[], uuid?: string) {
                 continue;
             }
             // Its policy for the server's tools: always_allow runs without asking.
-            if (!s.allowed.has(c.tool)) {
+            const reviewing = !s.allowed.has(c.tool) && mode === "auto" && process.env.FAKE_REVIEW_ASK !== "1";
+            if (reviewing && process.env.FAKE_REVIEW_DENY === "1") {
+                toolResult(id, "Permission for this action was denied by the Claude Code auto mode classifier.", true);
+                results.push(`(blocked ${tool})`);
+                continue;
+            }
+            if (!s.allowed.has(c.tool) && !reviewing && mode !== "bypassPermissions") {
                 const r = await ask(tool, c.args, id);
                 if (r.behavior !== "allow") {
                     toolResult(id, String(r.message), true);

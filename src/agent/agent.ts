@@ -96,7 +96,7 @@ import { nativeSessionCall, servedSessionName, servedSessionTool, SESSION_TOOL_N
 import { nativeSuggestCall, SERVED_SUGGEST_NAME, servedSuggestName, servedSuggestTool, SUGGEST_INSTRUCTIONS, SUGGEST_TOOL_NAMES, suggestServerTools, SuggestTaskTool } from "../tools/suggest-tools";
 import { offered } from "../tools/index";
 import { lostNote, SessionBackground, type BackgroundTaskInfo } from "./background";
-import { SECRET_INSTRUCTIONS, secretTools, secretToolTitle } from "./secret-tools";
+import { SECRET_INSTRUCTIONS, secretCallError, secretTools, secretToolTitle } from "./secret-tools";
 import { readFile } from "fs/promises";
 import { basename, isAbsolute, join, relative, resolve } from "path";
 import { homedir } from "os";
@@ -472,6 +472,9 @@ export function isImageRejection(e: unknown): boolean {
     if (/\b(tool|function)s?\b[^\n]{0,40}\b(schema|parameters)\b|\b(schema|parameters)\b[^\n]{0,40}\b(tool|function)s?\b|input_schema|\btools\.\d/i.test(msg)) return false;
     return /many-image|(?<![\w-])images?(?![\w-])[^.\n]{0,80}\b(exceeds?|too (large|big|many)|dimensions?|invalid|could not|couldn't|unable to|not supported|unsupported|does not match|not (a )?valid)|\b(invalid|unsupported|could not process|cannot process|can't process)\b[^.\n]{0,30}(?<![\w-])images?(?![\w-])|image_url|image input|image_parse_error/i.test(msg);
 }
+
+/** Whether this CLI's own mode decides on a run_with_secrets call before it comes (OrchestratorServer.cliDecides): seen on Claude Code 2.1.311 to 2.1.358 and Codex 0.177. */
+const decidesOnSecrets = (cli: string | undefined) => cli === "claude-code" || cli === "codex";
 
 /**
  * What a read-only agent hears when it tries to change something. For a
@@ -1968,12 +1971,14 @@ export class Agent {
         );
         return {
             name: MCP_SERVER_NAME,
-            url: this.registration.url,
+            // Which CLI calls, for what that one decides (runWithSecrets): its background work can go on after a switch to another.
+            url: decidesOnSecrets(baseCli(caller)) ? `${this.registration.url}?cli=${baseCli(caller)}` : this.registration.url,
             authorization: this.registration.authorization,
             tools: tools.map((t) => t.name),
             inputKeys: Object.fromEntries(tools.map((t) => [t.name, inputKeysOf(t.inputSchema)])),
             checksItself: [...checksItself],
             readOnly: tools.filter((t) => t.annotations?.readOnlyHint === true).map((t) => t.name),
+            cliDecides: decidesOnSecrets(baseCli(caller)) ? tools.filter((t) => t.name === "run_with_secrets").map((t) => t.name) : [],
             instructions: this.serverInstructions,
             // Above the longest wait, so Cavvy's own timeout is what ends a long call.
             toolTimeoutSec: DELEGATION_LIMITS.maxWaitMs / 1000 + 5 * 60,
@@ -3471,53 +3476,93 @@ export class Agent {
     }
 
     /**
-     * run_with_secrets (Claude Code, Codex): one command with Cavvy's Bash and those secrets. The CLI approves
-     * Cavvy's tools without asking, so the check is here, at least as strict as backendPermission's for a
-     * command: deny rules, plan mode and read-only agents refuse it, and only an allow rule or Bypass runs it without
-     * asking (no other mode or reviewer does: it holds secrets). The prompt shows the command as written, and the secrets' names.
+     * What becomes of a run_with_secrets command, before its CLI's mode comes in: refused (why), run (an allow rule, or
+     * Bypass), or asked about (an ask rule of the user's). None of them: the mode decides.
      */
-    private async runWithSecrets(o: { command: string; names: string[]; description?: string; timeoutMs?: number }, signal: AbortSignal): Promise<ServerToolResult> {
+    private secretsRule(command: string): { decision: Decision; refused?: string; runs?: boolean; asks?: boolean } {
+        const mode = this.o.mode.get();
+        // As in the default mode: it runs outside any sandbox (so auto mode's sandbox rules don't fit it), and modes don't approve it.
+        const decision = this.o.checker.check(BashTool, { command }, "default", this.state.cwd);
+        if (this.o.readOnly) return { decision, refused: readOnlyRefusal("run_with_secrets") };
+        if (mode === "plan") return { decision, refused: "Plan mode is active: run_with_secrets runs nothing until the user approves a plan." };
+        if (decision.behavior === "deny") return { decision, refused: decision.reason ?? "Denied by a permission rule." };
+        if (mode === "bypassPermissions" || (decision.behavior === "allow" && decision.rule)) return { decision, runs: true };
+        return { decision, asks: decision.behavior === "ask" && Boolean(decision.rule) };
+    }
+
+    /** The user's answer to a run_with_secrets command: undefined for yes, else what the model hears (and whether it's their own words). The card shows the command as written, and the secrets' names. */
+    private async askSecrets(input: { command: string; description?: string; timeout?: number }, names: string[], decision: Decision, signal: AbortSignal, declined: Declined | undefined, more: Partial<PermissionRequest>): Promise<{ message: string; fromUser?: boolean } | undefined> {
+        if (!this.o.host.askPermission) return { message: "Permission to run a command with secrets was not granted (non-interactive session)." };
+        const list = names.join(", ");
+        const ask = {
+            ...decision,
+            behavior: "ask" as const,
+            reason: `Runs with ${names.length === 1 ? "the secret" : "the secrets"} ${list} in its environment.${decision.behavior === "ask" && decision.reason ? ` ${decision.reason}` : ""}`,
+            // Once at a time: an "always" here would also let the agent's own shell run such commands unasked.
+            suggestions: [],
+            sandbox: undefined,
+            needsClassifier: undefined,
+        };
+        const title = `RunWithSecrets(${list})`;
+        const answer = await this.o.host.askPermission({ tool: BashTool, input, title, decision: ask, secrets: names, ...more });
+        if (signal.aborted) return { message: "Interrupted by user" };
+        if (answer.allow) return undefined;
+        const fb = answer.feedback?.trim();
+        if (!answer.unanswered) declined?.(declinedCall("RunWithSecrets", title, input), fb);
+        if (fb) return { message: `The user declined this command and said:\n${redact(fb)}`, fromUser: true };
+        return { message: "The user declined this command. Don't retry it; wait for the user to say how to proceed." };
+    }
+
+    /**
+     * Claude Code or Codex asks about its run_with_secrets call: its mode wants the user for it, who gets the command to
+     * answer. What the call is refused, run or asked about for whatever the mode, the tool sees to when it comes (runWithSecrets).
+     */
+    private async secretsPermission(req: BackendPermission, signal: AbortSignal, declined?: Declined): Promise<PermissionAnswer> {
+        const { command, secrets, description, timeout } = req.input as { command: string; secrets: string[]; description?: string; timeout?: number };
+        if (!this.state.secrets || secretCallError(req.input, this.state.secrets)) return { allow: true };
+        // A rule can name the tool too (authorizeServedTool).
+        const named = this.o.checker.check(backendTool(req.toolName), req.input, "default", this.state.cwd);
+        const r = this.secretsRule(command);
+        if (named.behavior === "deny" || r.refused) return { allow: true };
+        if (r.asks || (named.behavior === "ask" && named.rule && !this.inBypass())) return { allow: true };
+        // A hook of the user's that says ask is theirs to answer, in Bypass too, as is a rule there (usersOwnAsk).
+        if ((r.runs && !req.ownBypassAsk && req.hookDecision !== "ask") || req.hookDecision === "allow") return { allow: true };
+        const no = await this.askSecrets({ command, description, timeout }, [...new Set(secrets)], r.decision, signal, declined, {
+            ...(req.agentLabel || req.asker ? { agentLabel: req.agentLabel ?? req.asker } : {}),
+            ...(req.callId ? { callId: req.callId } : {}),
+            ...(req.background ? { background: true } : {}),
+            signal,
+        });
+        return no ? { allow: false, ...no, stop: false } : { allow: true };
+    }
+
+    /**
+     * run_with_secrets: one command with Cavvy's Bash and those secrets. The user typed them in for this, so they're no
+     * reason to ask: it goes by the permission mode, as a command of the CLI's own does. Claude Code's and Codex's mode
+     * decided on the call before it came (cliDecides, secretsPermission), so past the user's rules it runs. For any other
+     * CLI Cavvy asks here where the mode asks about commands: not in Auto or Bypass.
+     */
+    private async runWithSecrets(o: { command: string; names: string[]; description?: string; timeoutMs?: number; cli?: string }, signal: AbortSignal): Promise<ServerToolResult> {
         const refuse = (text: string): ServerToolResult => ({ text, isError: true });
         const store = this.state.secrets;
         if (!store) return refuse("This session holds no secrets.");
         const input = { command: o.command, description: o.description, timeout: o.timeoutMs };
-        const mode = this.o.mode.get();
-        if (this.o.readOnly) return refuse(readOnlyRefusal("run_with_secrets"));
-        if (mode === "plan") return refuse("Plan mode is active: run_with_secrets runs nothing until the user approves a plan.");
-        const cwd = this.state.cwd;
-        // As in the default mode: it runs outside any sandbox (so auto mode's sandbox rules don't fit it), and modes don't approve it.
-        const decision = this.o.checker.check(BashTool, input, "default", cwd);
-        if (decision.behavior === "deny") return refuse(decision.reason ?? "Denied by a permission rule.");
-        const names = o.names.join(", ");
-        if (!(decision.behavior === "allow" && decision.rule) && mode !== "bypassPermissions") {
-            if (!this.o.host.askPermission) return refuse("Permission to run a command with secrets was not granted (non-interactive session).");
-            const ask = {
-                ...decision,
-                behavior: "ask" as const,
-                reason: `Runs with ${o.names.length === 1 ? "the secret" : "the secrets"} ${names} in its environment.${decision.behavior === "ask" && decision.reason ? ` ${decision.reason}` : ""}`,
-                // Once at a time: an "always" here would also let the agent's own shell run such commands unasked.
-                suggestions: [],
-                sandbox: undefined,
-                needsClassifier: undefined,
-            };
+        const r = this.secretsRule(o.command);
+        if (r.refused) return refuse(r.refused);
+        if (r.asks || (!r.runs && !decidesOnSecrets(o.cli) && this.o.mode.get() !== "auto")) {
             // The signal withdraws the prompt if the CLI cancels the call.
-            const answer = await this.o.host.askPermission({ tool: BashTool, input, title: `RunWithSecrets(${names})`, decision: ask, secrets: o.names, signal });
-            if (signal.aborted) return refuse("Interrupted by user");
-            if (!answer.allow) {
-                const fb = answer.feedback?.trim();
-                if (!answer.unanswered) this.servedDeclined?.(declinedCall("RunWithSecrets", `RunWithSecrets(${names})`, input), fb);
-                return refuse(fb ? `The user declined this command and said:\n${redact(fb)}` : "The user declined this command. Don't retry it; wait for the user to say how to proceed.");
-            }
+            const no = await this.askSecrets(input, o.names, r.decision, signal, this.servedDeclined, { signal });
+            if (no) return refuse(no.message);
         }
         // Its own copy of the state: these secrets only, and a cd in it doesn't move the session.
         const state: ToolState = { ...this.state, secrets: store.only(o.names) };
-        let r: ToolResult;
+        let ran: ToolResult;
         try {
-            r = await BashTool.run(input, { ...this.toolContext("", signal), state, onProgress: undefined, signInTool: this.o.host.ui.requestSignIn ? "request_sign_in" : undefined });
+            ran = await BashTool.run(input, { ...this.toolContext("", signal), state, onProgress: undefined, signInTool: this.o.host.ui.requestSignIn ? "request_sign_in" : undefined });
         } catch (e) {
-            r = { content: signal.aborted ? "Interrupted by user" : `Tool error: ${redact((e as Error).message ?? String(e))}`, isError: true };
+            ran = { content: signal.aborted ? "Interrupted by user" : `Tool error: ${redact((e as Error).message ?? String(e))}`, isError: true };
         }
-        return { text: redact(r.content), isError: r.isError };
+        return { text: redact(ran.content), isError: ran.isError };
     }
 
     /**
@@ -3595,6 +3640,8 @@ export class Agent {
      */
     private async backendPermission(req: BackendPermission, signal: AbortSignal, declined?: Declined): Promise<PermissionAnswer> {
         if (req.native) return this.nativePermission(req, signal, declined);
+        // Cavvy's, not a server of the user's by that name (a sub-agent gets none of Cavvy's).
+        if (req.toolName === `mcp__${MCP_SERVER_NAME}__run_with_secrets` && this.serverTools.some((t) => t.name === "run_with_secrets")) return this.secretsPermission(req, signal, declined);
         const tool = this.findTool(req.toolName) ?? backendTool(req.toolName, req.title, req.readOnly);
         // One of Cavvy's agents Claude Code runs: its own permissionMode, as when Cavvy runs it.
         const own = req.agentType ? this.nativeDefs.get(req.agentType) : undefined;
@@ -3635,7 +3682,7 @@ export class Agent {
         }
         // In Bypass nothing is asked about, whatever the backend wanted confirmed: past the deny rules (and, for a read-only
         // agent, the read-only check above), it runs.
-        // Not what Claude Code asks about from its own bypass mode: that's a hook of the user's own saying ask.
+        // Not what Claude Code asks about there because a hook or a rule of the user's says to.
         if (mode === "bypassPermissions" && decision.behavior === "allow" && !req.ownBypassAsk) ruled = true;
         const command = tool.name === "Bash" ? String(input.command ?? "") : "";
         // Allowed as read-only by the checker: no ask rule, nothing with credentials, not left to a sandbox.

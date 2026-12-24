@@ -534,11 +534,10 @@ export class PermissionChecker {
             }
         }
 
-        if (dangerous) {
-            return { behavior: "ask", dangerous: true, reason: `This command ${dangerous}.` };
-        }
-
         const askRule = findMatch(ask, t, this.root, "deny") ?? (resolved && findMatch(ask, resolved, this.root, "deny")) ?? (opened && (findMatch(ask, opened, this.root, "deny") ?? findMatch(ask, { ...opened, path: canonical(opened.path!) }, this.root, "deny")));
+        if (dangerous) {
+            return { behavior: "ask", dangerous: true, reason: `This command ${dangerous}.`, ...(askRule ? { rule: askRule } : {}) };
+        }
         if (askRule && mode !== "bypassPermissions") return { behavior: "ask", rule: askRule, reason: `Rule ${askRule} requires confirmation` };
 
         if (mode === "bypassPermissions") return { behavior: "allow", reason: "bypass mode" };

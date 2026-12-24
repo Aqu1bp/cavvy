@@ -2777,7 +2777,8 @@ export function toolsRejected(e: unknown, name: string): boolean {
 /**
  * Cavvy's MCP server as Codex config for the thread (sent over the
  * app-server's stdin, never in arguments). Its tools run without Codex's
- * approval prompt: what a delegated agent does is checked when it does it, and run_with_secrets checks its command itself.
+ * approval prompt: what a delegated agent does is checked when it does it. But for those its own mode decides on
+ * (cliDecides): "auto" has its reviewer judge them in Auto, asks in Manual and runs them in Bypass (seen on 0.177).
  */
 export function orchestratorConfig(o: OrchestratorServer): Record<string, unknown> {
     return {
@@ -2788,6 +2789,7 @@ export function orchestratorConfig(o: OrchestratorServer): Record<string, unknow
                 tool_timeout_sec: o.toolTimeoutSec,
                 startup_timeout_sec: 30,
                 default_tools_approval_mode: "approve",
+                ...(o.cliDecides?.length ? { tools: Object.fromEntries(o.cliDecides.map((t) => [t, { approval_mode: "auto" }])) } : {}),
                 supports_parallel_tool_calls: true,
             },
         },

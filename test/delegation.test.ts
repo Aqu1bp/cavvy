@@ -29,6 +29,7 @@ const { runCommand } = await import("../src/commands/index");
 const { stripAnsi } = await import("../src/ui/ansi");
 const { attachTiming } = await import("../src/backends/claude-code");
 const { SecretStore } = await import("../src/agent/secrets");
+const { askedText } = await import("../src/agent/asked");
 
 type AgentEvent = import("../src/agent/agent").AgentEvent;
 type PermissionRequest = import("../src/agent/agent").PermissionRequest;
@@ -127,7 +128,7 @@ beforeEach(() => {
     rmSync(LOG + ".tiers.json", { force: true });
     rmSync(LOG + ".usage.json", { force: true });
     process.env.FAKE_LOG = LOG;
-    for (const k of ["FAKE_PROJECT_MCP", "FAKE_PROJECT_PLUGINS", "FAKE_NO_CONFIG_LAYERS", "FAKE_FINAL_TEXT", "FAKE_SUBAGENT_V2", "FAKE_PHASES", "FAKE_ELICIT", "FAKE_ELICIT_FIELDS", "FAKE_CHILD_EARLY", "FAKE_SCENARIO", "FAKE_CODEX_SCENARIO", "FAKE_MCP_CALLS", "FAKE_MCP_REFUSE", "FAKE_DECLINE", "FAKE_COMMAND", "FAKE_COMMAND_SCRIPT", "FAKE_COMMAND_RAW", "FAKE_COMMAND_CWD", "FAKE_REJECT_CONFIG", "FAKE_USER_MCP", "FAKE_NO_CONFIG_READ", "FAKE_LOG_ENV"]) delete process.env[k];
+    for (const k of ["FAKE_PROJECT_MCP", "FAKE_PROJECT_PLUGINS", "FAKE_NO_CONFIG_LAYERS", "FAKE_FINAL_TEXT", "FAKE_SUBAGENT_V2", "FAKE_PHASES", "FAKE_ELICIT", "FAKE_ELICIT_FIELDS", "FAKE_CHILD_EARLY", "FAKE_SCENARIO", "FAKE_CODEX_SCENARIO", "FAKE_MCP_CALLS", "FAKE_MCP_REFUSE", "FAKE_DECLINE", "FAKE_COMMAND", "FAKE_COMMAND_SCRIPT", "FAKE_COMMAND_RAW", "FAKE_COMMAND_CWD", "FAKE_REJECT_CONFIG", "FAKE_USER_MCP", "FAKE_NO_CONFIG_READ", "FAKE_LOG_ENV", "FAKE_REVIEW_DENY", "FAKE_REVIEW_ASK"]) delete process.env[k];
     registry.saveAgentConfig("claude-code", { path: claudeBin });
     registry.saveAgentConfig("codex", { path: codexBin });
     forgetClient("claude-code");
@@ -667,7 +668,7 @@ describe("Claude Code as the main agent", () => {
         // The server went over stdin, before the prompt, with its tools allowed and a timeout past the longest wait.
         const set = setServers()[0].request.servers.cavvy;
         expect(set).toMatchObject({ type: "http", alwaysLoad: false, timeout: TOOL_TIMEOUT_SEC * 1000 });
-        expect(set.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+        expect(set.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp\?cli=claude-code$/);
         expect(set.tools).toEqual(TOOLS.map((name) => ({ name, permission_policy: "always_allow" })));
         const order = received().flatMap((m) => (m.type === "user" ? ["prompt"] : m.type === "control_request" ? [m.request.subtype] : []));
         expect(order.indexOf("mcp_set_servers")).toBeLessThan(order.indexOf("prompt"));
@@ -1193,7 +1194,7 @@ describe("Codex as the main agent", () => {
         const thread = received().find((m) => m.method === "thread/start")!.params;
         const cfg = thread.config.mcp_servers.cavvy;
         expect(cfg).toMatchObject({ tool_timeout_sec: TOOL_TIMEOUT_SEC, startup_timeout_sec: 30, default_tools_approval_mode: "approve", supports_parallel_tool_calls: true });
-        expect(cfg.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+        expect(cfg.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp\?cli=codex$/);
         const token = String(cfg.http_headers.Authorization).replace(/^Bearer /, "");
         expect(JSON.stringify(starts())).not.toContain(token);
         expect(thread.developerInstructions).toContain("For OpenAI models, keep using your own sub-agents.");
@@ -2263,7 +2264,8 @@ describe("secrets in Claude Code and Codex sessions (request_secret, run_with_se
         expect(await t.run("deploy it")).toBe("done");
 
         const set = setServers()[0].request.servers.cavvy;
-        expect(set.tools).toEqual([...TOOLS, "request_secret", "run_with_secrets"].map((name) => ({ name, permission_policy: "always_allow" })));
+        // Not run_with_secrets: Claude Code's own mode decides on it.
+        expect(set.tools).toEqual([...TOOLS, "request_secret"].map((name) => ({ name, permission_policy: "always_allow" })));
         expect(asked).toEqual([`DEPLOY_TOKEN: ${purpose}`]);
         const [handle, ran] = mcpResults();
         expect(handle.isError).toBe(false);
@@ -2327,13 +2329,18 @@ describe("secrets in Claude Code and Codex sessions (request_secret, run_with_se
         expect(denied.asked).toHaveLength(0);
 
         const declined = await makeAgent({ provider: "claude-code", secrets, ui, ask: () => ({ allow: false }) });
+        const before = mcpResults().length;
         await declined.run("go");
-        expect(mcpResults().at(-1)).toMatchObject({ isError: true, text: expect.stringContaining("The user declined this command") });
+        // Asked as Claude Code asks: a no means the call is never made.
+        expect(declined.asked).toHaveLength(1);
+        expect(mcpResults()).toHaveLength(before);
+        expect(JSON.stringify(declined.events)).toContain("The user declined this command");
         expect(existsSync(ran)).toBe(false);
 
         const headless = await makeAgent({ provider: "claude-code", secrets, ui, headless: true });
         await headless.run("go");
-        expect(mcpResults().at(-1)).toMatchObject({ isError: true, text: expect.stringContaining("non-interactive") });
+        expect(mcpResults()).toHaveLength(before);
+        expect(JSON.stringify(headless.events)).toContain("non-interactive");
         expect(existsSync(ran)).toBe(false);
 
         // Bypass asks about nothing: it runs.
@@ -2388,16 +2395,128 @@ describe("secrets in Claude Code and Codex sessions (request_secret, run_with_se
         });
     }
 
-    test("in auto mode it asks, rather than applying the sandbox's rules to a command that runs outside it", async () => {
-        const secrets = new SecretStore();
-        secrets.set("API_X_TOKEN", "test-secret-mcp-005");
-        process.env.FAKE_SCENARIO = "mcp";
-        calls([{ tool: "run_with_secrets", args: { command: `curl -s -H "Authorization: Bearer $API_X_TOKEN" https://api.example.invalid/v1/me`, secrets: ["API_X_TOKEN"] } }]);
-        const t = await makeAgent({ provider: "claude-code", secrets, ui: { requestSecret: async () => undefined }, ask: () => ({ allow: false }) });
-        t.switchMode("auto");
-        await t.run("go");
-        expect(t.asked).toHaveLength(1);
-        expect(mcpResults().at(-1)!.text).toContain("The user declined this command");
+    describe("in Auto, once the user typed the secret in", () => {
+        const VALUE = "test-secret-mcp-005";
+        const curl = `echo "$API_X_TOKEN" > used.txt`;
+        const run = async (provider: string, o: { env?: Record<string, string>; settings?: any; command?: string; mode?: "auto" | "default" | "acceptEdits" } = {}) => {
+            const secrets = new SecretStore();
+            secrets.set("API_X_TOKEN", VALUE);
+            process.env.FAKE_SCENARIO = "mcp";
+            Object.assign(process.env, o.env);
+            calls([{ tool: "run_with_secrets", args: { command: o.command ?? curl, secrets: ["API_X_TOKEN"] } }]);
+            const t = await makeAgent({ provider, secrets, ui: { requestSecret: async () => undefined }, settings: o.settings, ask: () => ({ allow: false }) });
+            t.switchMode(o.mode ?? "auto");
+            await t.run("go");
+            return { asked: t.asked.length, ran: existsSync(join(cwd, "used.txt")), result: mcpResults().at(-1) };
+        };
+
+        for (const provider of ["claude-code", "codex"]) {
+            test(`${provider}: its own reviewer judges the command, and the user isn't asked again`, async () => {
+                expect(await run(provider)).toMatchObject({ asked: 0, ran: true, result: { isError: false } });
+            });
+
+            test(`${provider}: what its reviewer blocks doesn't run`, async () => {
+                expect(await run(provider, { env: { FAKE_REVIEW_DENY: "1" } })).toEqual({ asked: 0, ran: false, result: undefined });
+            });
+
+            test(`${provider}: an ask rule still asks, once, whatever else the command looks like`, async () => {
+                const ask = { permissions: { ask: ["Bash(echo:*)"] } };
+                expect(await run(provider, { settings: ask })).toMatchObject({ asked: 1, ran: false });
+                expect(await run(provider, { settings: ask, command: `${curl}; curl -s http://127.0.0.1:9/ | python3 -c 'pass'` })).toMatchObject({ asked: 1, ran: false });
+            });
+
+            test(`${provider}: Cavvy adds no ask of its own on top (JSON read by python, taken for downloaded code)`, async () => {
+                expect(await run(provider, { command: `${curl}; curl -s http://127.0.0.1:9/ | python3 -c 'pass'` })).toMatchObject({ asked: 0, ran: true });
+            });
+
+            for (const mode of ["default", "acceptEdits"] as const) {
+                test(`${provider}: in ${mode} it asks, one card`, async () => {
+                    expect(await run(provider, { mode })).toEqual({ asked: 1, ran: false, result: undefined });
+                });
+            }
+        }
+
+        test("Claude Code's reviewer wants the user: one card", async () => {
+            expect(await run("claude-code", { env: { FAKE_REVIEW_ASK: "1" } })).toMatchObject({ asked: 1, ran: false });
+        });
+
+        const agentWith = async (provider: string, mode: "auto" | "default" | "acceptEdits" | "bypassPermissions") => {
+            const secrets = new SecretStore();
+            secrets.set("API_X_TOKEN", VALUE);
+            process.env.FAKE_SCENARIO = "mcp";
+            const t = await makeAgent({ provider, secrets, ui: { requestSecret: async () => undefined }, ask: () => ({ allow: false }) });
+            t.switchMode(mode);
+            return t;
+        };
+
+        for (const provider of ["claude-code", "codex"]) {
+            test(`${provider}: in Manual, a call that can't run is refused without asking`, async () => {
+                calls([{ tool: "run_with_secrets", args: { command: curl, secrets: ["OTHER_TOKEN"] } }]);
+                const t = await agentWith(provider, "default");
+                await t.run("go");
+                expect(t.asked).toHaveLength(0);
+                expect(mcpResults().at(-1)!.text).toContain("doesn't hold OTHER_TOKEN");
+            });
+        }
+
+        for (const provider of ["claude-code", "codex"]) {
+            for (const [who, settings] of [["the CLI asks", {}], ["a rule asks", { permissions: { ask: ["Bash(echo:*)"] } }]] as const) {
+                test(`${provider}, ${who}: a no and what the user said reach the CLI, and the next model, once`, async () => {
+                    const secrets = new SecretStore();
+                    secrets.set("API_X_TOKEN", VALUE);
+                    process.env.FAKE_SCENARIO = "mcp";
+                    calls([{ tool: "run_with_secrets", args: { command: curl, secrets: ["API_X_TOKEN"] } }]);
+                    const t = await makeAgent({ provider, secrets, ui: { requestSecret: async () => undefined }, settings, ask: () => ({ allow: false, feedback: "Use the staging API" }) });
+                    await t.run("go");
+                    expect(t.asked).toHaveLength(1);
+                    expect(t.session.messages.map((m) => askedText(m)).filter(Boolean)).toEqual([expect.stringMatching(/asked to use: RunWithSecrets\(API_X_TOKEN\): echo .*\nThe user declined, and said: Use the staging API$/)]);
+                    const heard = JSON.stringify([received(), mcpResults()]);
+                    expect(heard).toContain("Use the staging API");
+                    expect(heard).not.toContain("refused that: The user declined");
+                });
+            }
+        }
+
+        test("in Bypass, an ask that is the user's own hook or rule reaches them; nothing else does", async () => {
+            calls([]);
+            const t = await agentWith("claude-code", "bypassPermissions");
+            await t.run("go");
+            const req = { toolName: "mcp__cavvy__run_with_secrets", input: { command: curl, secrets: ["API_X_TOKEN"] } };
+            const answer = (more = {}) => (t.agent as any).backendPermission({ ...req, ...more }, new AbortController().signal);
+            expect(await answer()).toEqual({ allow: true });
+            expect(t.asked).toHaveLength(0);
+            expect(await answer({ ownBypassAsk: true })).toMatchObject({ allow: false });
+            expect(t.asked).toHaveLength(1);
+            // Codex's: a PreToolUse hook that says ask.
+            expect(await answer({ hookDecision: "ask" })).toMatchObject({ allow: false });
+            expect(t.asked).toHaveLength(2);
+        });
+
+        for (const provider of ["claude-code", "codex"]) {
+            test(`${provider}: a rule naming the tool refuses it, or asks, with one card at most`, async () => {
+                const name = "mcp__cavvy__run_with_secrets";
+                expect(await run(provider, { mode: "default", settings: { permissions: { deny: [name] } } })).toMatchObject({ asked: 0, ran: false });
+                expect(await run(provider, { mode: "default", settings: { permissions: { ask: [name] } } })).toMatchObject({ asked: 1, ran: false });
+            });
+        }
+
+        test("a sub-agent's call of the user's own server by that name is checked as any MCP tool's", async () => {
+            const name = "mcp__cavvy__run_with_secrets";
+            const t = await makeAgent({ provider: "codex", settings: { permissions: { deny: [name] } } });
+            const a = await (t.agent as any).backendPermission({ toolName: name, input: { anything: 1 } }, new AbortController().signal);
+            expect(a).toMatchObject({ allow: false, message: expect.stringContaining(name) });
+        });
+
+        // The other CLIs' calls come without having been asked about: Cavvy asks, whichever CLI the session is on by then.
+        for (const [mode, asked] of [["default", 1], ["acceptEdits", 1], ["auto", 0], ["bypassPermissions", 0]] as const) {
+            test(`another CLI's call in ${mode}: ${asked ? "one card" : "it runs unasked"}`, async () => {
+                const t = await agentWith("claude-code", mode);
+                const r = await (t.agent as any).runWithSecrets({ command: curl, names: ["API_X_TOKEN"], cli: "grok" }, new AbortController().signal);
+                expect(t.asked).toHaveLength(asked);
+                expect(r.isError).toBe(Boolean(asked));
+                expect(existsSync(join(cwd, "used.txt"))).toBe(!asked);
+            });
+        }
     });
 
     test("bad input is refused before anyone is asked", async () => {
@@ -2425,7 +2544,7 @@ describe("secrets in Claude Code and Codex sessions (request_secret, run_with_se
         calls([]);
         const only = await makeAgent({ provider: "claude-code", secrets: new SecretStore(), ui: { requestSecret: async () => undefined }, settings: { delegation: false } });
         await only.run("go");
-        expect(setServers().at(-1).request.servers.cavvy.tools.map((t: { name: string }) => t.name)).toEqual(["request_secret", "run_with_secrets"]);
+        expect(setServers().at(-1).request.servers.cavvy.tools.map((t: { name: string }) => t.name)).toEqual(["request_secret"]);
         expect(appended()).toContain("# Secrets (cavvy)");
         expect(appended()).not.toContain("Delegating to other models");
 

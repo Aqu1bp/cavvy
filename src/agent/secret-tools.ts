@@ -18,15 +18,32 @@ export interface SecretToolHost {
     ask: SecretAsk;
     /** Enforces the MCP tool's own rules before its side effects. */
     authorize?(name: string, input: Record<string, unknown>, signal: AbortSignal): Promise<ServerToolResult | undefined>;
-    /** Checks the command (rules, mode, the user), then runs it with those secrets. */
-    run(o: { command: string; names: string[]; description?: string; timeoutMs?: number }, signal: AbortSignal): Promise<ServerToolResult>;
+    /** Checks the command (rules, mode, the user), then runs it with those secrets. `cli`: whose call it is. */
+    run(o: { command: string; names: string[]; description?: string; timeoutMs?: number; cli?: string }, signal: AbortSignal): Promise<ServerToolResult>;
 }
 
 export const SECRET_INSTRUCTIONS = `# Secrets (${MCP_SERVER_NAME})
 
-When a command needs a credential the user hasn't set up (an API token, a password), don't ask for it in the chat: call request_secret with the environment variable it becomes and what it's for. ${SECRET_NAME_RULE} The user types it into a masked field and you get its name back, never the value. Your own shell doesn't have it: run commands that need it with run_with_secrets, writing $NAME in the command. Each such command is checked like a shell command and usually needs the user's approval. Its output comes back with the value replaced by [REDACTED …]; never try to print, encode or copy the value. Don't write secrets into files: the CLI's own Read or Grep can send those files straight to its model, which Cavvy can't redact. Use secrets only in the command.`;
+When a command needs a credential the user hasn't set up (an API token, a password), don't ask for it in the chat: call request_secret with the environment variable it becomes and what it's for. ${SECRET_NAME_RULE} The user types it into a masked field and you get its name back, never the value. Your own shell doesn't have it: run commands that need it with run_with_secrets, writing $NAME in the command. Each such command goes by the permission mode, as a shell command does. Its output comes back with the value replaced by [REDACTED …]; never try to print, encode or copy the value. Don't write secrets into files: the CLI's own Read or Grep can send those files straight to its model, which Cavvy can't redact. Use secrets only in the command.`;
 
 const fail = (text: string): ServerToolResult => ({ text, isError: true });
+
+/** Why a run_with_secrets call can't run, whatever the user would say to it. */
+export function secretCallError(args: Record<string, unknown>, store: SecretStore): string | undefined {
+    const command = typeof args.command === "string" ? args.command : "";
+    if (!command.trim()) return "command must be a non-empty string.";
+    if (command.length > MAX_COMMAND) return `command must be at most ${MAX_COMMAND} characters.`;
+    const names = args.secrets;
+    if (!Array.isArray(names) || !names.length || names.length > 16) return "secrets must list the secrets the command needs by name (1 to 16 of them).";
+    for (const n of names) {
+        const bad = secretNameError(n);
+        if (bad) return bad;
+        if (!store.has(n)) return `This session doesn't hold ${n}. Ask the user for it with request_secret first.`;
+    }
+    if (args.description !== undefined && typeof args.description !== "string") return "description must be a string.";
+    if (args.timeout !== undefined && (typeof args.timeout !== "number" || !Number.isFinite(args.timeout) || args.timeout <= 0)) return "timeout must be a positive number of milliseconds.";
+    return undefined;
+}
 
 export function secretTools(h: SecretToolHost): ServerTool[] {
     return [
@@ -57,7 +74,7 @@ export function secretTools(h: SecretToolHost): ServerTool[] {
         {
             name: "run_with_secrets",
             title: "Run a command with secrets",
-            description: `Runs one shell command in the session's folder with Cavvy's shell, with the named secrets (from request_secret) in its environment, and returns its output with their values redacted. Write $NAME in the command, never a value. ${SECRET_NAME_RULE} It's checked like any shell command: deny rules and plan mode refuse it, and anything no rule allows asks the user, who sees the command as written. Redaction can't catch a value that's been deliberately transformed (split, reversed, re-encoded), so don't. Don't write secrets into files: the CLI's own Read or Grep can send those files straight to its model, which Cavvy can't redact. Use secrets only in the command. timeout is in milliseconds (default 120000, max ${MAX_TIMEOUT_MS}).`,
+            description: `Runs one shell command in the session's folder with Cavvy's shell, with the named secrets (from request_secret) in its environment, and returns its output with their values redacted. Write $NAME in the command, never a value. ${SECRET_NAME_RULE} It's checked like any shell command: deny rules and plan mode refuse it, and the permission mode decides the rest; when the user is asked, they see the command as written. Redaction can't catch a value that's been deliberately transformed (split, reversed, re-encoded), so don't. Don't write secrets into files: the CLI's own Read or Grep can send those files straight to its model, which Cavvy can't redact. Use secrets only in the command. timeout is in milliseconds (default 120000, max ${MAX_TIMEOUT_MS}).`,
             inputSchema: {
                 type: "object",
                 properties: {
@@ -70,22 +87,12 @@ export function secretTools(h: SecretToolHost): ServerTool[] {
             },
             annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
             async call(args, ctx) {
-                const command = typeof args.command === "string" ? args.command : "";
-                if (!command.trim()) return fail("command must be a non-empty string.");
-                if (command.length > MAX_COMMAND) return fail(`command must be at most ${MAX_COMMAND} characters.`);
-                const names = args.secrets;
-                if (!Array.isArray(names) || !names.length || names.length > 16) return fail("secrets must list the secrets the command needs by name (1 to 16 of them).");
-                for (const n of names) {
-                    const bad = secretNameError(n);
-                    if (bad) return fail(bad);
-                    if (!h.store.has(n)) return fail(`This session doesn't hold ${n}. Ask the user for it with request_secret first.`);
-                }
-                if (args.description !== undefined && typeof args.description !== "string") return fail("description must be a string.");
-                if (args.timeout !== undefined && (typeof args.timeout !== "number" || !Number.isFinite(args.timeout) || args.timeout <= 0)) return fail("timeout must be a positive number of milliseconds.");
+                const bad = secretCallError(args, h.store);
+                if (bad) return fail(bad);
                 const timeoutMs = args.timeout === undefined ? undefined : Math.min(MAX_TIMEOUT_MS, args.timeout as number);
                 const denied = await h.authorize?.("run_with_secrets", args, ctx.signal);
                 if (denied) return denied;
-                const r = await h.run({ command, names: [...new Set(names as string[])], description: args.description as string | undefined, timeoutMs }, ctx.signal);
+                const r = await h.run({ command: args.command as string, names: [...new Set(args.secrets as string[])], description: args.description as string | undefined, timeoutMs, cli: ctx.cli }, ctx.signal);
                 return { text: redact(r.text), isError: r.isError };
             },
         },
