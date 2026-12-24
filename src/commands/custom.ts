@@ -105,6 +105,15 @@ export function slashCommand(text: string): { name: string; args: string } | und
 }
 
 /**
+ * `text` as words to an agent CLI, which may read any that starts with "/" as a command of its own (OpenCode and Grok
+ * trim it first; one they don't have gets no answer from the model). A zero-width space, which trimming leaves, goes
+ * before it, and a space so it isn't part of a path.
+ */
+export function asWords(text: string): string {
+    return /^\s*\//.test(text) ? `\u200b ${text}` : text;
+}
+
+/**
  * The command names an agent CLI lists as its own (Claude Code's system/init
  * slash_commands: its built-ins, skills and plugins), bounded and checked like
  * custom commands' names.

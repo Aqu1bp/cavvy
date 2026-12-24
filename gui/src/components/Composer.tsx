@@ -347,7 +347,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 commandsLoaded = false;
                 // A reply from the previous project or provider must not replace this menu.
                 const fetch = () => {
-                    if (cwd) void rpcFor(p.sessionId).call("commands.list", { cwd, provider }).then((c) => {
+                    if (cwd) void rpcFor(p.sessionId).call("commands.list", { cwd, provider, home: !p.sessionId }).then((c) => {
                         if (!current) return;
                         commands = c;
                         setKnown(c);
