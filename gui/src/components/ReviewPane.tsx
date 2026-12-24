@@ -978,8 +978,8 @@ function DiffReader(p: { handle: SessionHandle }) {
     };
     const moreLabel = () => (more() ? `${more().toLocaleString()}${git()?.moreAtLeast ? "+" : ""} more not shown` : undefined);
     const branchLabel = () => git()?.head?.branch ?? (git()?.head?.sha ? `HEAD ${git()!.head!.sha!.slice(0, 7)}` : "HEAD");
-    /** Of a turn or the session: there's no record to compare, which the empty view says by itself. */
-    const unrecorded = () => !!git()?.incomplete && git()!.snapshotAvailable === false;
+    /** Of a turn or the session: nothing listed, and not all of it was recorded. The empty view says so, with no note above it. */
+    const unrecorded = () => !!git()?.incomplete && !files().length && !asked()?.file && ["turn", "last-turn", "session"].includes(shownScope());
     const empty = () => {
         const v = view();
         if (!v) return undefined;
