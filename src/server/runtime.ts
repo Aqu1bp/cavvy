@@ -407,7 +407,7 @@ interface Queued {
     admitted?: { context?: string };
     /** Held because the account this session used for this CLI (its provider id) was removed: picking one sends it (#410). */
     account?: string;
-    /** Steered in, but not taken before the stop (unsteered): the steer it was. Those wait before the rest, in order. */
+    /** Steered in, but not taken before the stop (unsteered): the steer it was. Till the turn has stopped, those wait before the rest, in order. */
     steer?: number;
 }
 
@@ -2580,8 +2580,13 @@ export class Runtime {
     private nativeGoal?: NativeGoal;
     /** After the running turn has been stopped: the /goal command that stopped it (clear, pause), sent to the CLI then. */
     private afterStop?: string;
-    /** The turn the user stopped, while it stops (interrupt): what waits goes on after it as its CLI has it (afterStopRule). */
-    private userStop?: AbortSignal;
+    /**
+     * The turn the user stopped, while it stops (interrupt): what waits goes on after it as its CLI has it
+     * (afterStopRule), or goes back to the message box all the same (`back`).
+     */
+    private userStop?: { signal: AbortSignal; back: boolean };
+    /** Turns of messages steered in that the stopped turn never took and that go on after it: out once it has stopped (unsteered). */
+    private leaving: string[] = [];
 
     /** /goal goes to the session's agent CLI (Claude Code, Codex) rather than the loop here. */
     private nativeGoals(): boolean {
@@ -4814,12 +4819,13 @@ export class Runtime {
     private unsteered(steers: { id: number; texts: string[]; attachments: AttachedPart[] }[]): number[] {
         if (this.closed) return [];
         const back = new Set<number>();
+        const waits = this.afterStopRule(this.abort?.signal) === "together";
         for (const { id } of [...steers].reverse()) {
             const turnId = this.steeredTurns.get(id);
             this.steeredTurns.delete(id);
             const at = this.view.turns.findIndex((t) => t.id === turnId);
             const turn = this.view.turns[at];
-            const prev = at > 0 ? this.view.turns[at - 1] : undefined;
+            const prev = this.view.turns.slice(0, Math.max(at, 0)).findLast((t) => !this.leaving.includes(t.id));
             if (!turn) continue;
             back.add(id);
             if (prev) {
@@ -4830,7 +4836,9 @@ export class Runtime {
                 for (const a of this.view.agents) if (a.turnId === turn.id) this.op({ op: "agent.patch", id: a.id, patch: { turnId: prev.id } });
                 this.op({ op: "turn.patch", turnId: prev.id, patch: { status: turn.status, endedAt: turn.endedAt } });
             }
-            this.op({ op: "turn.remove", turnId: turn.id });
+            // It stays in sight until the message it goes on as takes its place, or it's back in the message box (runQueued).
+            if (waits) this.leaving.push(turn.id);
+            else this.op({ op: "turn.remove", turnId: turn.id });
             const rec = prev?.pos && prev.startedAt !== undefined ? { seg: prev.pos.seg, index: prev.pos.index, at: prev.startedAt } : undefined;
             if (this.turnId === turn.id) {
                 this.turnId = prev?.id;
@@ -4838,8 +4846,8 @@ export class Runtime {
             }
         }
         const given = steers.filter((s) => back.has(s.id));
-        if (given.length && this.afterStopRule(this.abort?.signal) === "together") {
-            // They go with what else waits, once the turn has stopped.
+        if (given.length && waits) {
+            // They go (or come back) with what else waits, once the turn has stopped.
             const again = given.map((s): Queued => ({ id: ++this.queueSeq, text: s.texts.filter((t) => t.trim()).join("\n\n"), attachments: s.attachments.length ? s.attachments : undefined, literal: true, mode: "queue", steer: s.id }));
             const before = [...this.queued.filter((q) => q.steer !== undefined), ...again].sort((a, b) => a.steer! - b.steer!);
             this.queued = [...before, ...this.queued.filter((q) => q.steer === undefined)];
@@ -5224,7 +5232,7 @@ export class Runtime {
      * (CliCapabilities.afterStop), when the user stopped it. Undefined: they go back to the message box.
      */
     private afterStopRule(signal: AbortSignal | undefined) {
-        return signal !== undefined && signal === this.userStop ? agentCli(this.agent?.model.provider ?? "")?.caps.afterStop : undefined;
+        return signal !== undefined && signal === this.userStop?.signal ? agentCli(this.agent?.model.provider ?? "")?.caps.afterStop : undefined;
     }
 
     /** The messages next in the queue that go to the model, up to a command, as one message. */
@@ -5243,11 +5251,12 @@ export class Runtime {
     private async runQueued(aborted: boolean, signal?: AbortSignal) {
         if (this.closed) return;
         if (aborted) {
-            const rule = this.afterStopRule(signal);
+            const rule = this.userStop?.back ? undefined : this.afterStopRule(signal);
             this.userStop = undefined;
+            for (const turnId of this.leaving.splice(0)) this.op({ op: "turn.remove", turnId });
             if (!rule) this.returnQueued();
-            // The run is over: nothing is on its way into it any more.
-            for (const q of this.queued) q.sending = undefined;
+            // The run is over: nothing is on its way into it any more, nor still shown in it.
+            for (const q of this.queued) q.sending = q.steer = undefined;
             if (rule === "together") this.joinQueued();
             await this.settleGoal(true);
             // The /goal clear or pause that stopped the turn: now the CLI gets it.
@@ -5299,12 +5308,14 @@ export class Runtime {
     }
 
     private queueState() {
+        // One that goes on after a stop is still shown in the conversation (leaving).
+        const queued = this.queued.filter((q) => q.steer === undefined);
         return {
-            queued: this.queued.map((q) => q.text),
-            queueIds: this.queued.map((q) => q.id),
-            queuedAttached: this.queued.map((q) => attachedLabel(q.attachments)),
-            queuedModes: this.queued.map((q): QueuedMode => (q.held ? "held" : this.waits(q) ? "turn" : q.mode)),
-            queuedWhy: this.queued.map((q) => (q.account ? this.heldWhy(q) : (this.waits(q) ?? ""))),
+            queued: queued.map((q) => q.text),
+            queueIds: queued.map((q) => q.id),
+            queuedAttached: queued.map((q) => attachedLabel(q.attachments)),
+            queuedModes: queued.map((q): QueuedMode => (q.held ? "held" : this.waits(q) ? "turn" : q.mode)),
+            queuedWhy: queued.map((q) => (q.account ? this.heldWhy(q) : (this.waits(q) ?? ""))),
             // Messages wait for an account for the session's CLI (#410): the GUI asks for one.
             // Until one is picked: the account may be back (added again under its id), and picking it sends them.
             accountNeeded: this.queued.find((q) => q.account && q.account === this.model?.provider)?.account,
@@ -5451,7 +5462,7 @@ export class Runtime {
         this.cancelInteractions({ keepBackground: true });
         if (this.abort) {
             // Stopped again before it has stopped: nothing goes on, what waits goes back to the message box.
-            this.userStop = o.queueBack || this.abort.signal.aborted ? undefined : this.abort.signal;
+            this.userStop = { signal: this.abort.signal, back: Boolean(o.queueBack) || this.abort.signal.aborted };
             this.abort.abort();
             this.activity("Interrupting");
         } else {
