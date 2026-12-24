@@ -190,6 +190,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     let effortPicks = 0;
     const pickEffort = (id: EffortLevel) => {
         if (id === effort()) return;
+        if (id === "persistent") setPrefs("effortBefore", kept(), effort());
         setShownEffort(() => id);
         if (p.pickTarget) return p.pickTarget.effort(id);
         const n = ++effortPicks;
@@ -198,8 +199,9 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
             if (!ok && n === effortPicks) setShownEffort(() => p.effort);
         });
     };
-    /** Where persistent's button goes back to when it's on. */
-    const back = () => effortStep(currentModel(), effort(), p.pickTarget ? undefined : prefs.effortBefore[target() ?? "new"] ?? prefs.effortBefore.new);
+    /** Whose level persistent's ∞ goes back to: the session's, new ones', or the task's being picked for. */
+    const kept = () => (p.pickTarget ? "pick" : target() ?? "new");
+    const back = () => effortStep(currentModel(), effort(), prefs.effortBefore[kept()]);
     /** There's something to set besides the model itself: the popover opens on that. */
     const hasEffortView = () => (reasoning() || fastOk()) && !multi();
     /** To the models, in the popover's place; `seed`: what was typed to get there, into the search. */

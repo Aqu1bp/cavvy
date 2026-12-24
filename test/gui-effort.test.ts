@@ -95,6 +95,8 @@ test("Settings offers persistent, and says it's set, where the default model has
     // Automatic is the model it picks; a set one that isn't listed isn't that.
     expect(saved(models, { autoModel: "codex:astra", effort: "low" })).toEqual([true, "low"]);
     expect(saved(models, { model: "codex:default", autoModel: "codex:astra", effort: "persistent" })).toEqual([false, undefined]);
+    // Its provider gone: the automatic one, which a new session starts on.
+    expect(saved(models, { model: "gone:x", autoModel: "codex:astra", effort: "persistent" })).toEqual([true, "persistent"]);
     // Not listed yet: as it's set.
     expect(saved([], { model: "codex:sol", effort: "persistent" })).toEqual([true, "persistent"]);
 });

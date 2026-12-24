@@ -69,7 +69,7 @@ export interface Prefs {
     /** What Sort there was last run on. */
     sortModel?: string;
     sortEffort?: import("@shared/protocol").EffortLevel;
-    /** The effort each session (and "new" ones) had before persistent was turned on: turning it off goes back to it. */
+    /** The effort each session, "new" ones and the one last picked for a task ("pick") had before persistent was turned on: turning it off goes back to it. */
     effortBefore: Record<string, import("@shared/protocol").EffortLevel | undefined>;
     /** A theme's scene moves (the system's reduced motion always stops it). */
     themeMotion: boolean;

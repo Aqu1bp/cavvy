@@ -64,10 +64,10 @@ globalThis.shown = (levels, effort, saved) => { const v = modelView("s", { model
     expect(shown(["low"], "persistent")).toEqual([null, null, null, null, false]);
     expect(shown(["low"], undefined, "persistent")).toEqual([null, null, null, null, false]);
     expect(shown(["low"], "low", "persistent")).toEqual(["low", "Low", null, "low", false]);
-    // Off goes back to this session's level, or the one new sessions had when it began with persistent on.
+    // Off goes back to this session's level, not the one new sessions have.
     const astra = ["low", "medium", "high", "max", "persistent"];
     (ctx.before as (...a: unknown[]) => void)("new", "high");
-    expect(shown(astra, "persistent")[3]).toBe("high");
+    expect(shown(astra, "persistent")[3]).toBe("medium");
     (ctx.before as (...a: unknown[]) => void)("s", "max");
     expect(shown(astra, "persistent")[3]).toBe("max");
 });

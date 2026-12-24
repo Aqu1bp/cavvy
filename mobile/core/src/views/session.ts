@@ -87,7 +87,7 @@ export function modelView(session: string | undefined, state: SessionState | und
     const gone = state?.model?.unavailable || (!m && ref && listed.length > 0 && refLabel(ref, listed).unavailable);
     return {
         ref, provider: m?.provider ?? ref?.split(":")[0], name: gone ? "Unavailable model" : m ? modelName(m).replace(/^claude[- ]/i, "") : ref ? refLabel(ref, listed).name : "No model",
-        efforts: takesEffort(m) ? effortSteps(m).map((e) => ({ id: e.id, name: e.label })) : [], effort, step: effortStep(m, effort, prefs.effortBefore[session ?? "new"] ?? prefs.effortBefore.new), persistent: effortOn(m, "persistent") && { on: effort === "persistent" }, fastOk: m?.supportsFastMode || undefined, fast: state?.fastMode || undefined, effortName: takesEffort(m) ? effortOf(effort)?.label : undefined,
+        efforts: takesEffort(m) ? effortSteps(m).map((e) => ({ id: e.id, name: e.label })) : [], effort, step: effortStep(m, effort, prefs.effortBefore[session ?? "new"]), persistent: effortOn(m, "persistent") && { on: effort === "persistent" }, fastOk: m?.supportsFastMode || undefined, fast: state?.fastMode || undefined, effortName: takesEffort(m) ? effortOf(effort)?.label : undefined,
     };
 }
 export const modeView = (mode: SessionState["mode"], bypass: boolean) => ({ id: mode, name: MODE_LABELS[mode].label, all: MODES.map((m) => ({ id: m, name: MODE_LABELS[m].label, detail: m === "bypassPermissions" && !bypass ? "Turn on “Allow bypass mode” in Settings first." : MODE_LABELS[m].description, off: (m === "bypassPermissions" && !bypass) || undefined })) });

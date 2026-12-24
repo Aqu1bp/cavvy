@@ -168,17 +168,18 @@ test("the model picker's effort: a change the server refuses goes back to the le
     // The model picker holds the effort now: it opens on the slider, under the model's name, and the level in force
     // follows the name on the button ("Opus 5.5 xhigh").
     let keys: (e: any) => void;
+    const kept: unknown[] = [];
     const Picker = component(source(), "ModelPicker", {
         pickerSlot: {},
         app, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: stub, connFor: () => "open", awayMachine: () => undefined, effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, effortStep, takesEffort, setEffort, setFastMode: stub, setSettingsTab: stub,
         Menu: (p: { open: boolean; children: unknown; onKeyDown: (e: any) => void }) => (keys = p.onKeyDown, solid.createMemo(() => (p.open ? p.children : null))),
         menuIndex: () => 0, menuTypeahead: () => () => -1, comparePicks: () => undefined, setComparePicks: stub, planLimitKey: () => "", meterOf: () => undefined, nearLimit: () => undefined, limitBadge: () => "", planTitle: () => ({ title: "", plan: "" }), limitFor: () => undefined, limitName: () => "", covers: () => false, resolvedOn: () => undefined, servedFor: () => ({}),
-        now: () => 0, sendsAccountPick: () => false, setAccount: stub, prefs: { favoriteModels: [], effortBefore: {} }, setPrefs: stub, handleFor: () => undefined, noModel: () => false, refreshModels: stub, setModel: stub,
+        now: () => 0, sendsAccountPick: () => false, setAccount: stub, prefs: { favoriteModels: [], effortBefore: {} }, setPrefs: (...set: unknown[]) => kept.push(set), handleFor: () => undefined, noModel: () => false, refreshModels: stub, setModel: stub,
         setAddAccountFor: stub, toast: stub, isMod: () => false, mod: "Ctrl", withShortcut: (label: string) => label, requestAnimationFrame: () => 0,
         ...names(["InfinityIcon", "ProviderIcon", "Spinner", "ArrowLeft", "Check", "ChevronDown", "ChevronLeft", "ChevronRight", "CircleAlert", "Layers", "Plus", "RefreshCw", "Search", "Settings2", "Star", "Zap"]),
     });
     Object.assign(app, { providers: [], limits: {} });
-    const current = { id: "m", ref: "mock:m", name: "M", provider: "mock", supportsReasoning: true, effortLevels: ["low", "medium", "high", "xhigh"] };
+    const current = { id: "m", ref: "mock:m", name: "M", provider: "mock", supportsReasoning: true, effortLevels: ["low", "medium", "high", "xhigh", "persistent"] };
     const root = node("root");
     const dispose = renderer.render(() => Picker({ current, get effort() { return effort(); }, open: true, setOpen() {} }), root);
     const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -233,10 +234,13 @@ test("the model picker's effort: a change the server refuses goes back to the le
 
         // The keys, which the panel takes for the slider: along the levels, and no others.
         const press = (k: string) => { let taken = false; keys({ ...key(k), target: slider(), preventDefault() { taken = true; } }); return taken; };
-        for (const [k, level] of [["ArrowRight", "medium"], ["End", "xhigh"], ["2", "medium"], ["Home", "low"]] as const) {
+        for (const [k, level] of [["ArrowRight", "medium"], ["2", "medium"], ["Home", "low"], ["4", "xhigh"], ["End", "persistent"]] as const) {
             expect(press(k)).toBe(true);
             expect(label()).toBe(level);
         }
+        // What persistent's ∞ goes back to is the level shown, though the server hasn't answered for it yet.
+        expect(effort()).toBe("low");
+        expect(kept).toEqual([["effortBefore", "new", "xhigh"]]);
     } finally {
         dispose();
     }

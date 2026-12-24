@@ -1535,6 +1535,8 @@ export async function createSession(cwd: string, at: HomeAt = homeAt(), own?: { 
         awayOn.set(snap.state.id, there.on);
         setAwayCount((n) => n + 1);
     }
+    // Begun with persistent on: turned off in it, it's at the level new ones had until then.
+    if (snap.state.effort === "persistent") setPrefs("effortBefore", snap.state.id, prefs.effortBefore.new);
     return adopt(snap);
 }
 

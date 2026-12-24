@@ -122,7 +122,10 @@ page<{ key: string }>("defaults", ({ key }) => {
     const s = settingsOf(key);
     const models = asked<ProviderModels[]>(async () => (await linkFor(key)).call("models.list", {}));
     const providers = asked(async () => (await linkFor(key)).call("providers.list", {}));
-    act({ "defaults.set": (p) => s.update({ [p.name]: p.name === "effort" && !p.value ? "" : p.value } as GuiSettings) });
+    act({ "defaults.set": (p) => {
+        if (p.value === "persistent") setPrefs("effortBefore", "new", s.get()?.effort);
+        return s.update({ [p.name]: p.name === "effort" && !p.value ? "" : p.value } as GuiSettings);
+    } });
     return () => {
         const v = s.get();
         const all = models.get() ?? [];
