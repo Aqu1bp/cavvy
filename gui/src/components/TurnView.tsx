@@ -430,7 +430,8 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     const files = (): (Changed & { at?: number })[] => (snapshotDiff() ? ok()!.files : recorded() || !p.turn.snapshotId ? edits() : []);
     const openFile = (f: Changed & { at?: number }) => void openInEditor(f.path, f.line ?? f.at, { sessionId: p.sessionId, gitToken: f.pathToken });
     const reviewChanges = (path?: string, token?: string) => openReview(path, snapshotDiff() ? "turn" : "uncommitted", snapshotDiff() ? p.turn.snapshotId : undefined, token);
-    const reviewTurn = () => (ok() ? openReview(undefined, "turn", p.turn.snapshotId) : reviewChanges(files()[0]?.path, files()[0]?.pathToken));
+    // Of a turn cut off before its end there's no view: what's uncommitted is what there is to see.
+    const reviewTurn = () => (snapshotDiff() ? openReview(undefined, "turn", p.turn.snapshotId) : reviewChanges(files()[0]?.path, files()[0]?.pathToken));
     const total = () => files().reduce((a, f) => ({ added: a.added + f.added, removed: a.removed + f.removed }), { added: 0, removed: 0 });
     const [all, setAll] = createSignal(false);
     // The other worktrees the turn worked in (sub-agents' own, one it entered): with its own folder, the card's places.
@@ -450,6 +451,8 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
         const r = ok();
         return r && (r.incomplete || r.notes?.length) ? incompleteLine(r.notes, !!r.incomplete) : undefined;
     };
+    /** What it changed isn't known, and it ran something that may have: a reply alone has no card. */
+    const cut = () => ok()?.incomplete && p.turn.blocks.some((b) => b.t === "tool");
     const one = () => places()[0]!;
     // Where others in this app worked too while the turn ran a command there: some of the files may be theirs.
     const shared = () => sharedLine(places(), (id) => app.sessions.find((s) => s.id === id)?.title ?? app.archived.find((s) => s.id === id)?.title, snapshotDiff() ? ok()?.others : undefined);
@@ -458,13 +461,13 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     // Only a place summed up has something to review: one whose summary failed would open its whole branch.
     const reviewable = (place: TurnPlace) => Boolean(place.from || place.base);
     return (
-        <Show when={files().length || places().length || incomplete() || setAside()}>
+        <Show when={own() || places().length || cut() || setAside()}>
             <div class="chg" data-find-skip>
                 <Switch>
                     {/* Its own folder: the files, as before. */}
-                    <Match when={shape() === "files" && (files().length || ok()?.incomplete)}>
+                    <Match when={shape() === "files" && (own() || cut())}>
                         <header class="chg-head">
-                            <span class="chg-title">{!snapshotDiff() && !files().length ? "Turn snapshot incomplete" : plural(own()?.files ?? 0, "changed file")}</span>
+                            <span class="chg-title">{own() ? plural(own()!.files, "changed file") : "Changes not recorded"}</span>
                             <Show when={files().length}>
                                 <Stat {...total()} />
                             </Show>

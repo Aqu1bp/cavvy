@@ -51,6 +51,8 @@ const ChangesCard = component(source, "ChangesCard", {
     ExternalLink: stub,
     FileDiff: stub, SquareArrowOutUpRight: stub, Folder: stub, FolderGit2: stub, Info: stub, AlertTriangle: stub, ProviderIcon: stub, SplitPath: (p: { path: string }) => { const n = node("path"); n.text = p.path; return n; },
 });
+/** A command the turn ran: what it changed only a snapshot can say. */
+const ran = { t: "tool", id: "r1", name: "Bash", status: "ok" };
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
 const mount = (turnId: number, sessionId = "s1", o: { busy?: () => boolean; blocks?: unknown[]; branch?: string; cwd?: string } = {}) => {
     const root = node("root");
@@ -98,16 +100,24 @@ test("a failed diff isn't kept: the next card to mount asks again", async () => 
 test("an incomplete read isn't kept either: once the snapshot reads, a reopened card shows it whole", async () => {
     calls.length = 0;
     incomplete = true;
-    const a = mount(30);
+    ownFiles = false;
+    const a = mount(30, "s1", { blocks: [ran] });
     await settle();
-    expect(text(a.root)).toContain("incomplete");
+    expect(text(a.root)).toContain("not recorded");
     a.dispose();
+    // A turn that ran nothing changed nothing: no card for it.
+    const said = mount(31);
+    await settle();
+    expect(text(said.root)).toBe("");
+    said.dispose();
+    calls.length = 2;
     incomplete = false;
+    ownFiles = true;
     const b = mount(30);
     await settle();
     // Asked once more while the first was mounted (idle, incomplete), then by the second.
     expect(calls).toHaveLength(3);
-    expect(text(b.root)).not.toContain("incomplete");
+    expect(text(b.root)).not.toContain("not recorded");
     b.dispose();
 });
 
@@ -191,7 +201,7 @@ test("an answer without the turn's closing snapshot is asked for again once the 
     setBusy(false);
     await settle();
     expect(calls).toHaveLength(2);
-    expect(text(card.root)).not.toContain("incomplete");
+    expect(text(card.root)).not.toContain("not recorded");
     card.dispose();
 });
 
@@ -428,7 +438,7 @@ test("a complete snapshot with a warning note (e.g. ambiguous reset) still displ
     const t = text(card.root);
     expect(t).toContain("src/a.ts");
     expect(t).toContain("May include changes from a reset.");
-    expect(t).not.toContain("Snapshot incomplete");
+    expect(t).not.toContain("May be incomplete");
     card.dispose();
     extraNotes = undefined;
 });

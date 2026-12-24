@@ -984,8 +984,8 @@ function DiffReader(p: { handle: SessionHandle }) {
         if (shownScope() === "cavvy") return v.tracked === false ? "Not saved yet" : "No changes yet";
         if (shownScope() === "branch") return `No changes vs ${git()?.base?.ref ?? "its base"}`;
         if (shownScope() === "commit") return git()?.repo === false ? undefined : "No changes in this commit";
-        if (shownScope() === "turn" || shownScope() === "last-turn") return git()?.incomplete ? "Snapshot incomplete" : "No changes in this turn";
-        if (shownScope() === "session") return git()?.incomplete ? "Snapshot incomplete" : "No changes in this session";
+        if (shownScope() === "turn" || shownScope() === "last-turn") return git()?.incomplete ? "Changes not recorded" : "No changes in this turn";
+        if (shownScope() === "session") return git()?.incomplete ? "Changes not recorded" : "No changes in this session";
         return "Nothing to commit";
     };
     // The Branch view's base as last read: another view's answer (a commit's) doesn't carry one, and the menu keeps saying it.
