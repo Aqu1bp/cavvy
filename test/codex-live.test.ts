@@ -116,7 +116,13 @@ async function makeAgent(o: { session?: Session; settings?: Record<string, unkno
     const adopt = (w: BackendWake, signal = new AbortController().signal) => agent.run([{ type: "text", text: w.label ?? "" }], { signal, kind: "wake", display: w.label, adopt: w });
     const task = (id: string) => agent.backgroundTasks().find((t) => t.id === id);
     const notices = () => events.flatMap((e) => (e.type === "notice" ? [e.message] : []));
-    return { agent, session, events, run, wakes, nextWake, adopt, task, notices, queue, background, settings };
+    /** As the user switches it: the running turn is told. */
+    const switchMode = (m: typeof mode) => {
+        const from = mode;
+        mode = m;
+        agent.noteModeChange(from, m);
+    };
+    return { agent, session, events, run, wakes, nextWake, adopt, task, notices, queue, background, settings, switchMode };
 }
 
 describe("one app-server per session", () => {
@@ -1593,6 +1599,22 @@ describe("#438: a steer Codex accepted but hadn't taken when Esc came", () => {
                 expect(logLines().some((l) => l.steerTaken)).toBe(false);
                 await until(() => logLines().some((l) => l.steerTaken), "Codex to take it");
                 await until(() => tasks.mark() > 0, "the message read");
+            } finally {
+                stop.abort();
+                await running;
+            }
+        }, 15_000);
+
+        test(`${how}: a turn that starts again for a stricter mode, the steer it dropped in its prompt: calls wait again`, async () => {
+            const { a, stop, running } = await steered(live, "guava");
+            const tasks = (a.agent as any).tasks();
+            try {
+                await until(() => tasks.mark() === -1, "its answer");
+                const before = turnTexts().length;
+                a.switchMode("default");
+                await until(() => turnTexts().length > before, "the turn's restart");
+                expect(count(turnTexts().at(-1), "guava")).toBe(1);
+                expect(tasks.mark()).toBeGreaterThan(0);
             } finally {
                 stop.abort();
                 await running;

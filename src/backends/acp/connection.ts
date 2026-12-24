@@ -595,16 +595,19 @@ export class AcpConnection implements CliConnection {
                     const taken = await source.drain(() => this.steerable(turn), () => this.flushText(turn));
                     for (const m of taken) {
                         // One whose attachment couldn't be written didn't go: handed back as one that didn't.
-                        const ok = await this.deliver(turn, m).catch((e) => {
+                        const sent = await this.deliver(turn, m).catch((e) => {
                             liveDebug("acp", "steer not sent", { ref: turn.ref, error: errorText(e) });
-                            return false;
+                            return false as const;
                         });
-                        if (m.settle) await m.settle(ok);
-                        else if (!ok) unsent.push(m);
-                        if (ok && !turn.untaken.some((x) => x.message === m && x.unconfirmed)) {
-                            turn.unread.push({ message: m, from: source });
+                        // Told before its attachments settle: what the agent does meanwhile says when it's read.
+                        if (sent && !turn.ended && !turn.untaken.some((x) => x.message === m && x.unconfirmed)) {
+                            // As a prompt of its own, whatever comes next has it.
+                            const own = sent === "own";
+                            turn.unread.push({ message: m, from: source, over: own, called: own });
                             source.steered([m]);
                         }
+                        if (m.settle) await m.settle(Boolean(sent));
+                        else if (!sent) unsent.push(m);
                     }
                 } while (turn.again && this.steerable(turn));
             } catch (e) {
@@ -623,17 +626,17 @@ export class AcpConnection implements CliConnection {
      * A message taken to steer with, sent. Its prompt having answered meanwhile (the turn was ending), it goes as a
      * prompt of its own that the turn waits for, never into the next turn's: it's recorded in this one already.
      */
-    private async deliver(turn: Turn, m: SteerMessage): Promise<boolean> {
+    private async deliver(turn: Turn, m: SteerMessage): Promise<"joined" | "own" | false> {
         const input = { text: m.text, images: m.images, documents: m.documents };
         // Refused while it waits for an answer: it goes once it has the answer.
         await this.unasked(turn);
-        if (this.steerable(turn)) return this.steer(turn.ref, input, m);
+        if (this.steerable(turn)) return (await this.steer(turn.ref, input, m)) && "joined";
         if (this.turn !== turn || turn.ended || turn.cancelling || turn.tripped || turn.failed !== undefined) return false;
         liveDebug("acp", "steer after the prompt answered: a prompt of its own", { ref: turn.ref });
         const sent = await this.send(turn, input, false);
         // Where it's the turn's own prompt now (AcpAgent.steerReplaces), it can be steered again: what was queued meanwhile goes.
         if (sent && this.agent.steerReplaces) this.steerQueued();
-        return sent;
+        return sent && "own";
     }
 
     async interrupt(ref: string): Promise<void> {
@@ -1125,6 +1128,8 @@ export class AcpConnection implements CliConnection {
 
     private finish(turn: Turn, reason: TurnEndReason, error?: string) {
         turn.ended = true;
+        // Those it never read go with the next prompt, which may be this run's (a mode it restarts for).
+        this.responseBegun(turn, () => true);
         turn.gated.clear();
         for (const w of [...turn.waiting]) w(CANCELLED);
         for (const r of turn.unasked?.splice(0) ?? []) r();
@@ -1166,6 +1171,7 @@ export class AcpConnection implements CliConnection {
         if (!turn || turn.ended) return;
         // Its record was being waited for: handed back now, while the turn's steering is still there.
         if (turn.deciding) this.handBackNow(turn);
+        this.responseBegun(turn, () => true);
         for (const w of [...turn.waiting]) w(CANCELLED);
         for (const r of turn.unasked?.splice(0) ?? []) r();
         this.flushText(turn);

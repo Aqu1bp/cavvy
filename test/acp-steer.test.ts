@@ -251,6 +251,7 @@ class Hand {
     readonly pid = 0;
     readonly sent: any[] = [];
     private queue: any[] = [];
+    private answered = new Set<number>();
     private wake?: () => void;
     async send(m: any): Promise<boolean> {
         this.sent.push(m);
@@ -261,6 +262,13 @@ class Hand {
     play(m: any) {
         this.queue.push(m);
         this.wake?.();
+    }
+    /** The prompts sent so far, as done. */
+    answerPrompt() {
+        for (const m of this.sent.filter((x) => x.method === "session/prompt" && !this.answered.has(x.id))) {
+            this.answered.add(m.id);
+            this.play({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } });
+        }
     }
     update(update: any, method = "session/update") {
         this.play({ jsonrpc: "2.0", method, params: { sessionId: "s1", update } });
@@ -281,8 +289,9 @@ describe("when its model has read a message: with the first response begun after
         const waiting: SteerMessage[] = [];
         const steered: string[] = [];
         const read: string[] = [];
+        let hold: Promise<void> | undefined;
         const source: SteerSource = {
-            drain: async () => waiting.splice(0),
+            drain: async () => (await hold, waiting.splice(0)),
             undelivered: () => {},
             steered: (m) => steered.push(...m.map((x) => x.text)),
             steersRead: (m) => read.push(...m.map((x) => x.text)),
@@ -290,16 +299,29 @@ describe("when its model has read a message: with the first response begun after
         const conn = new AcpConnection(rec as any, () => {}, host().h, agentCli(cli)!, acpAgent(cli), `/tmp/acp-${cli}`, () => source);
         await conn.initialize();
         await conn.open({ settings: { mode: "default" } });
-        await conn.prompt({ text: "Go", images: [] });
+        const { ref } = await conn.prompt({ text: "Go", images: [] });
         let answers = 0;
         return {
             read,
-            send: async (text: string) => {
+            send: async (text: string, settle?: SteerMessage["settle"]) => {
                 const n = steered.length;
-                waiting.push({ text, images: [], documents: [] });
+                waiting.push({ text, images: [], documents: [], ...(settle ? { settle } : {}) });
                 conn.steerQueued();
                 await until(() => steered.length > n);
             },
+            /** Taken from the queue only once the turn's prompt has answered. */
+            sendLate: async (text: string) => {
+                const go = Promise.withResolvers<void>();
+                hold = go.promise;
+                waiting.push({ text, images: [], documents: [] });
+                conn.steerQueued();
+                rec.answerPrompt();
+                await Bun.sleep(5);
+                go.resolve();
+                await until(() => steered.length > 0);
+            },
+            answerPrompt: () => rec.answerPrompt(),
+            cancel: () => conn.interrupt(ref),
             /** Words of a response, whose id only OpenCode gives. */
             says: async (o: { more?: boolean } = {}) => {
                 if (!o.more) answers++;
@@ -381,6 +403,38 @@ describe("when its model has read a message: with the first response begun after
         await t.call("b", "completed");
         await t.whole();
         await t.call("c", "in_progress");
+        expect(t.read).toEqual(["banana"]);
+    });
+
+    test.each(clis)("%s: one the turn ended before it read goes with the next prompt, so it's unread no more", async (cli) => {
+        const t = await turn(cli);
+        await t.says();
+        await t.send("banana");
+        void t.cancel();
+        t.answerPrompt();
+        await until(() => t.read.length > 0);
+        expect(t.read).toEqual(["banana"]);
+    });
+
+    test.each(["opencode", "antigravity"] as const)("%s: one sent as a prompt of its own is read by the first response after it", async (cli) => {
+        const t = await turn(cli);
+        await t.says();
+        await t.sendLate("banana");
+        await t.whole();
+        await t.call("a", "in_progress");
+        expect(t.read).toEqual(["banana"]);
+    });
+
+    test("antigravity: what it does while a message's attachment settles counts", async () => {
+        const t = await turn("antigravity");
+        await t.whole();
+        await t.call("a", "in_progress");
+        await t.send("banana", async () => {
+            await Bun.sleep(40);
+        });
+        await t.call("a", "completed");
+        await t.whole();
+        await t.call("b", "in_progress");
         expect(t.read).toEqual(["banana"]);
     });
 

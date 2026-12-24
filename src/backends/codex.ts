@@ -2695,6 +2695,9 @@ export class CodexTurn {
         for (const [id, s] of [...this.pendingSteers]) {
             if (turnId !== undefined && s.turnId !== turnId) continue;
             this.pendingSteers.delete(id);
+            // It goes with the next prompt, which may be this run's: neither unread now, nor by a late answer.
+            s.accepted = undefined;
+            s.read?.();
             // When the turn ends while Codex is still answering, let a late refusal or Esc win
             // before starting a replacement turn. No wait once it has answered or the run is over.
             if (s.waiting && turnId !== undefined) s.timer = setTimeout(() => s.waiting?.abort(), STEER_END_GRACE_MS);
