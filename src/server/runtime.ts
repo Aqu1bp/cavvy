@@ -880,6 +880,7 @@ export class Runtime {
             run: (prompt, job, label) => this.runScheduled(prompt, job, label),
             notice: (text, level) => this.notice(text, level),
             resumeShown: true,
+            limitLeft: () => this.toolState.wakes?.poke(),
             changed: () => {
                 if (this.view) this.setState({ schedules: this.schedules.scheduler.info() });
                 this.engine.sessionChanged(this);
@@ -2895,7 +2896,11 @@ export class Runtime {
                 unsteered: (steers) => this.unsteered(steers),
                 placingTurn: () => this.pendingPrompt !== undefined,
                 wake: (w) => this.adoptWake(w),
-                backgroundChanged: () => this.syncBackground(),
+                backgroundChanged: () => {
+                    // Named at once: one that's asking the user sends nothing more until it's answered, and its card outlives the turn.
+                    for (const a of this.view.agents) if (a.status === "running" || a.status === "waiting") this.nameTask(a);
+                    this.syncBackground();
+                },
                 // A task's end is a notice of the window's (notifyBackground), not a line in the transcript too.
                 announcesBackgroundEnds: true,
             },
@@ -3588,6 +3593,13 @@ export class Runtime {
         return this.view.agents.find((x) => x.id === id);
     }
 
+    /** Which delegated task a sub-agent's row is, once it's one: a Task its call waited on is only when a message ends that wait. */
+    private nameTask(a: AgentRun) {
+        if (a.taskId) return;
+        const task = this.agent?.delegatedTasks.find((t) => t.callId === a.id);
+        if (task) this.agentPatch(a.id, { taskId: task.id, effort: task.effort, ...(a.model || !this.model || task.model === modelRef(this.model) ? {} : { model: task.model }) });
+    }
+
     private trackAgent(id: string, label: string, e: AgentEvent, parent?: string) {
         let a = this.view.agents.find((x) => x.id === id);
         if (!a || a.replayed) {
@@ -3595,10 +3607,7 @@ export class Runtime {
             if (!a) return;
         }
         this.agentLabels.set(id, label);
-        if (!a.taskId) {
-            const task = this.agent?.delegatedTasks.find((t) => t.callId === id);
-            if (task) this.agentPatch(id, { taskId: task.id, effort: task.effort, ...(a.model || !this.model || task.model === modelRef(this.model) ? {} : { model: task.model }) });
-        }
+        this.nameTask(a);
         // A new turn of one that had ended (Codex's, messaged after it answered): it's running again, and its next answer is its report.
         if (e.type === "request_start" && a.endedAt !== undefined && a.status !== "running" && a.status !== "waiting") {
             this.agentText.delete(id);
@@ -5011,7 +5020,6 @@ export class Runtime {
         this.checkPdfs(attachments);
         const trimmed = text.trim();
         if (!trimmed && !attachments?.length) return { queued: false };
-        this.toolState.wakes?.resume();
         // These answer here and send nothing to the model, so what's attached would be lost: the message stays in the box.
         const bare = literal || !attachments?.length ? undefined : trimmed.match(/^\/(compact|loop|schedules|trust|btw)(?=\s|$)/i)?.[1]?.toLowerCase();
         if (bare) throw new RpcError(`/${bare} doesn't take attachments. Send them in a message of their own.`, "no_attachments");
@@ -5038,7 +5046,10 @@ export class Runtime {
             const q: Queued = { id: ++this.queueSeq, text, attachments, literal: literal || undefined, mode: mode ?? followUpDefault(this.settings().followUpBehavior) };
             this.queued.push(q);
             this.queueUpdated();
-            if (q.mode === "steer" && !this.waits(q)) this.agent?.queueChanged();
+            if (q.mode === "steer" && !this.waits(q)) {
+                this.toolState.wakes?.resume();
+                this.agent?.queueChanged();
+            }
             // Back before an idle compaction is done: it stops, and this runs on the cache that's still warm.
             if (this.idleCompacting) this.abort?.abort();
             return { queued: true };
@@ -5191,6 +5202,8 @@ export class Runtime {
         this.scheduledLabel = undefined;
         // The user's own turn: a resume waiting for the usage limit isn't needed.
         if (!scheduled) this.schedules.userSent();
+        // What a stop held back may start turns again: this one is the user's.
+        if (!scheduled && opts.kind !== "wake") this.toolState.wakes?.resume();
         let settled!: () => void;
         this.turnDone = new Promise<void>((r) => (settled = r));
         const ac = (this.abort = new AbortController());
@@ -5584,6 +5597,8 @@ export class Runtime {
             void this.startTurn(label, { display: label, kind: "wake", adopt }).catch((e) => this.notice(redact((e as Error).message), "error"));
             return;
         }
+        // Stopped at the usage limit until it resets: they go with the resume, or with the user's message if that's first.
+        if (this.schedules.resuming) return;
         const wakes = this.toolState.wakes!.takeForTurn();
         if (!wakes.length) return;
         // Messages from one other session: shown as it wrote them, as from it.
@@ -5624,7 +5639,7 @@ export class Runtime {
     /** Esc, or the stop button. `queueBack`: another stop (the session closes, /goal clear), after which nothing that waits goes on. */
     interrupt(o: { queueBack?: boolean } = {}) {
         // Stopped by the user: what watches wake it again only once they send something.
-        if (this.abort) this.toolState.wakes?.pause();
+        if (this.abort || this.goal.pending()) this.toolState.wakes?.pause();
         // Esc stops the answer: a background sub-agent's prompt isn't the answer's.
         this.cancelInteractions({ keepBackground: true });
         if (this.abort) {
@@ -6610,6 +6625,7 @@ export class Runtime {
     private syncBackground() {
         const bg = this.toolState.background;
         if (!bg || this.closed) return;
+        this.engine.holdAwake(this);
         const src = { delegated: this.agent?.delegatedTasks, shells: this.toolState.shells };
         // One that ended on its own is news, in this window or as a notification (the GUI decides which). Not with
         // the agentCli.liveSessions kill switch off: a delegated task's end is a transcript line then, as before.
@@ -6688,7 +6704,7 @@ export class Runtime {
     /** Watching something (a pull request): kept loaded so the watch goes on with no window open. */
     get watching(): boolean {
         // Or news from one is still to be told: closing would drop it.
-        return Boolean(this.toolState.watchers?.size || this.toolState.wakes?.size);
+        return Boolean(this.toolState.watchers?.size || this.toolState.wakes?.holding);
     }
 
     async killShell(shellId: string) {
@@ -6735,7 +6751,20 @@ export class Runtime {
         if ([...this.toolState.shells.values()].some((s) => s.exitCode === null && (monitors || !s.monitor))) return false;
         // What an agent CLI runs in the background (Claude Code's sub-agents, shells, monitors): closing the session would stop it.
         if ((this.agent?.backgroundTasks() ?? []).some((t) => t.status === "running" && (monitors || t.kind !== "monitor"))) return false;
-        return !(this.agent?.delegatedTasks ?? []).some((t) => t.status === "running" || !t.delivered);
+        // One that ended with its report still to be told doesn't count: the session's log keeps that (Session.heldReports).
+        return !this.delegating;
+    }
+
+    /** Tasks it delegated are running, whether or not a turn is. */
+    get delegating(): boolean {
+        return (this.agent?.delegatedTasks ?? []).some((t) => t.status === "running");
+    }
+
+    /** Something of it works now, and doesn't wait for the user. */
+    get working(): boolean {
+        if (this.status !== "waiting") return this.status === "running" || this.delegating;
+        // One of its tasks may wait for the user while another goes on.
+        return (this.agent?.delegatedTasks ?? []).some((t) => t.status === "running" && !t.doing?.asking);
     }
 
     /** Schedules run only while it's loaded: one that will run keeps it open with no window on it (it isn't busy, though). */

@@ -643,9 +643,10 @@ export class Engine {
     private unloadTimers = new Map<string, ReturnType<typeof setTimeout>>();
     /**
      * Side chats closed a moment ago, by their parent's id: kept for Undo (closeSideChat). `deleted`: closed as their
-     * parent was deleted, and put back with it when it's opened again after an Undo (openSession).
+     * parent was deleted, and put back with it when it's opened again after an Undo (openSession). `woken`: what it
+     * left running could start its turns, and can again once it's back.
      */
-    private closedSideChats = new Map<string, { rt: Runtime; timer: ReturnType<typeof setTimeout>; deleted?: true }>();
+    private closedSideChats = new Map<string, { rt: Runtime; timer: ReturnType<typeof setTimeout>; woken: boolean; deleted?: true }>();
     /** Sessions being unloaded (their SessionEnd hooks running): opened again once that's done. */
     private closing = new Map<string, Promise<void>>();
     /** Their folders, meanwhile: hooks may still be running there. */
@@ -1219,10 +1220,14 @@ export class Engine {
         void fireHooks(rt.settings(), "Notification", { session_id: rt.id, message, kind, notification_type: kind }, rt.ws.cwd, () => {});
     }
 
+    /** The computer stays awake while it works (src/agent/keep-awake.ts). */
+    holdAwake(rt: Runtime) {
+        keepAwake.set(rt, rt.working);
+    }
+
     /** `listed`: its row is in the windows whatever it holds now (a rewind emptied it). */
     sessionChanged(rt: Runtime, listed = false) {
-        // Working (a turn running, not waiting for the user): the computer stays awake (src/agent/keep-awake.ts).
-        keepAwake.set(rt, rt.status === "running");
+        this.holdAwake(rt);
         if (this.decidingTasks.has(rt.id)) return;
         // One that lends to a session on a server is never listed: what it asks shows in that session (lentChanged).
         if (rt.guest) return this.lentChanged(rt);
@@ -2082,10 +2087,14 @@ export class Engine {
         if (!side) return;
         this.dropClosedSideChat(parent.id);
         parent.sideChatChanged(undefined);
+        // Nothing it left running starts a turn of its own while it's out of its tab.
+        const wakes = side.toolState.wakes;
+        const woken = !side.busy && wakes?.isPaused === false;
         side.interrupt({ queueBack: true });
+        wakes?.pause();
         const timer = setTimeout(() => this.dropClosedSideChat(parent.id), this.o.sideChatUndoMs ?? SIDE_CHAT_UNDO_MS);
         timer.unref?.();
-        this.closedSideChats.set(parent.id, { rt: side, timer, ...(deleted ? { deleted } : {}) });
+        this.closedSideChats.set(parent.id, { rt: side, timer, woken, ...(deleted ? { deleted } : {}) });
     }
 
     /** The side chat closed a moment ago, back in its tab. */
@@ -2094,6 +2103,7 @@ export class Engine {
         if (!closed || parent.sideChat || this.runtimes.get(closed.rt.id) !== closed.rt) throw new RpcError("That side chat is gone.", "not_found");
         clearTimeout(closed.timer);
         this.closedSideChats.delete(parent.id);
+        if (closed.woken) closed.rt.toolState.wakes?.resume();
         parent.sideChatChanged(closed.rt.id, closed.rt.status);
         return closed.rt.id;
     }
