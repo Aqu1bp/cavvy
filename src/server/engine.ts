@@ -4938,16 +4938,18 @@ export class Engine {
         const making = typeof p.id === "string" ? this.forking.get(p.id) : undefined;
         if (making) await making;
         const id = p.id ?? p.sessionId;
-        await this.arriving.get(id);
+        // Not awaited without one: requests are taken in the order they came.
+        const arriving = this.arriving.get(id);
+        if (arriving) await arriving;
         const shown = this.runtimes.get(id)?.mode;
         try {
             return (await this.dispatch(client, method, p)) as Methods[M]["result"];
         } catch (e) {
             // Refused before anything was done (runtime): its folder back, it's done in the session opened again.
             if (!(e instanceof RpcError) || e.code !== "folder_missing") throw e;
-            const rt = this.runtimes.get(id), arriving = this.arriving.get(id);
-            if (!arriving && (!rt?.ws.absent || !isDir(rt.ws.cwd))) throw e;
-            await (arriving ?? this.folderBack(id));
+            const rt = this.runtimes.get(id), begun = this.arriving.get(id);
+            if (!begun && (!rt?.ws.absent || !isDir(rt.ws.cwd))) throw e;
+            await (begun ?? this.folderBack(id));
             // Not in a mode the window didn't show: the folder's own settings can name one.
             const mode = this.runtimes.get(id)?.mode;
             if (method === "session.send" && mode && mode !== shown) throw new RpcError(`The folder is back, and this session is now in ${MODE_INFO[mode].label}. Send again to go on.`, "busy");
@@ -5264,7 +5266,7 @@ export class Engine {
             case "session.open": {
                 const id = str(p.id, "id");
                 while (this.closing.has(id)) await this.afterClosing(id);
-                await this.folderBack(id);
+                if (this.runtimes.get(id)?.ws.absent) await this.folderBack(id);
                 const loaded = this.runtimes.has(id);
                 const putting = loaded ? undefined : this.putBackWorktree(id);
                 const back = putting && (await putting);
