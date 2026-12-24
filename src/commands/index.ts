@@ -73,6 +73,7 @@ import { GoalController, goalClearedNotice, goalSummary, parseGoalCommand } from
 import { checkAgentCli, vendorOf, type AgentCliStatus } from "../backends/index";
 import { findCli } from "../backends/cli";
 import { agentCli, baseCli } from "../backends/defs";
+import { sessionCompactAt } from "../backends/compact-at";
 import { acpAgent } from "../backends/acp/agents";
 import { account, accountSharingWarning, addAccount, holdLogin, listAccounts } from "../providers/accounts";
 import { loginCommand as accountLoginCommand } from "../backends/account-login";
@@ -1234,8 +1235,12 @@ function contextCommand(app: App) {
         bar += theme.subtle("░".repeat(Math.max(0, W - width(bar))));
         lines.push(`  ${bar}  ${bold(`${Math.round((total / win) * 100)}%`)} ${theme.muted(`of ${formatTokens(win)}`)}`);
         for (const p of parts) lines.push(`  ${p.c("█")} ${padEnd(p.label, 18)}${formatTokens(p.n)}`);
-        const threshold = app.settings.autoCompactThreshold ?? 0.92;
-        lines.push(theme.muted(`  Auto-compact ${app.settings.autoCompact === false ? "off" : `at ~${Math.round(threshold * 100)}%`} · /compact to summarize now`));
+        const cli = agentCli(m.provider);
+        const at = sessionCompactAt({ model: m, accountId: app.session.accountId(m.provider), project: () => ({ cwd: app.agent?.cliCwd ?? app.cwd, trusted: app.agent?.cliProjectTrusted() ?? false }), settings: app.settings });
+        // An agent CLI compacts by itself, whatever Cavvy's setting says: where, when that's known.
+        const auto = at !== undefined ? `Auto-compact at ~${formatTokens(at)}` : cli ? undefined : "Auto-compact off";
+        const now = cli?.caps.compact === "none" ? undefined : "/compact to summarize now";
+        if (auto || now) lines.push(theme.muted(`  ${[auto, now].filter(Boolean).join(" · ")}`));
         const due = app.idleCompact.due;
         if (due !== undefined) lines.push(theme.muted(`  Left idle, it compacts in ${Math.max(1, Math.ceil((due - Date.now()) / 60_000))}m, before the prompt cache expires`));
     } else lines.push(kv("Estimated", formatTokens(total)), theme.muted("  (this model's context window is unknown)"));

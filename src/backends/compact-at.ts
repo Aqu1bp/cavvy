@@ -4,7 +4,8 @@
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { listAccounts } from "../providers/accounts";
-import { baseCli } from "./defs";
+import type { Settings } from "../config/settings";
+import { agentCli, baseCli } from "./defs";
 
 /** Each file as last read, by its stamp: it's asked for each session's state, which changes all through a turn. */
 const read = new Map<string, { stamp: string; value: Record<string, unknown> | undefined }>();
@@ -115,6 +116,45 @@ export function claudeCompactAt(contextWindow: number | undefined, configured: n
     return Math.max(0, window - Math.min(maxOutput ?? CLAUDE_OUTPUT_ROOM, CLAUDE_OUTPUT_ROOM) - CLAUDE_MARGIN);
 }
 
+/**
+ * Where Claude Code says it compacts (get_context_usage), when that's its own choice: it may compact well before the
+ * model's window is full (at 367K of 1M, 2.1.354), which no settings file says. Null: its auto-compact is off.
+ * Undefined when it doesn't say, or a setting decides: Cavvy reads that where it is, so a change shows at once.
+ * Until the session's second turn it gives the model's whole window, and the one it's about to take as `autoWindowAhead`.
+ */
+export function claudeReportedCompactAt(r: Record<string, unknown>): number | null | undefined {
+    if (r.isAutoCompactEnabled === false) return null;
+    const at = tokenCount(r.autoCompactThreshold);
+    if (at === undefined || r.autocompactSource === "settings") return undefined;
+    const ahead = tokenCount(r.autoWindowAhead), window = tokenCount(r.rawMaxTokens);
+    return ahead && window && ahead < window && window > at ? Math.max(0, ahead - (window - at)) : at;
+}
+
+/** Where a CLI said it compacts by itself, for a model on an account; null: it doesn't. */
+export interface ReportedCompactAt {
+    provider: string;
+    accountId: string;
+    /** The model id asked for (an alias). */
+    model: string;
+    at: number | null;
+}
+
+/** What the CLIs said, for every session on that account and model. The server keeps it across restarts (limits-store.ts). */
+const reported = new Map<string, ReportedCompactAt>();
+const reportedKey = (r: Omit<ReportedCompactAt, "at">) => JSON.stringify([r.provider, r.accountId, r.model]);
+
+/** Whether it's news. */
+export function noteCompactAt(r: ReportedCompactAt): boolean {
+    const key = reportedKey(r);
+    if (reported.get(key)?.at === r.at) return false;
+    reported.delete(key);
+    reported.set(key, r);
+    if (reported.size > 200) reported.delete(reported.keys().next().value!);
+    return true;
+}
+
+export const reportedCompactAts = (): ReportedCompactAt[] => [...reported.values()];
+
 /** Codex's top-level `model_auto_compact_token_limit` in its config.toml. */
 export function codexCompactLimit(codexHome: string): number | undefined {
     let config: Record<string, unknown>;
@@ -160,9 +200,10 @@ function readSetting(provider: "claude-code" | "codex", accountId: string, proje
     return baseCli(provider) === "claude-code" ? claudeCompactWindow(folder, project, models) : codexCompactLimit(folder);
 }
 
-/** For tests: read the files again. */
+/** For tests: read the files again, with nothing said by a CLI. */
 export function clearCompactCache(): void {
     cache.clear();
+    reported.clear();
 }
 
 /**
@@ -177,4 +218,26 @@ export function outputReserve(window: number, maxOutput?: number): number {
 /** Cavvy's own sessions compact once their context passes this: `threshold` (0.92 unless set) of what the window leaves after the answer's room. */
 export function cavvyCompactAt(window: number, maxOutput: number | undefined, threshold?: number | null): number {
     return (window - outputReserve(window, maxOutput)) * (threshold ?? 0.92);
+}
+
+/**
+ * Where a session compacts on its own, in tokens of context: undefined when it doesn't, or nobody can say.
+ * `served`: the model the CLI said it served. `project`: where the CLI runs, and whether it reads that project's settings.
+ */
+export function sessionCompactAt(o: { model: { id: string; name?: string; provider: string; contextWindow?: number; maxOutput?: number }; accountId: string; project: () => { cwd: string; trusted: boolean }; served?: string; settings: Settings }): number | undefined {
+    const { model: m, accountId } = o;
+    const window = m.contextWindow;
+    // An agent that can't compact, or does by itself and on /compact only (an ACP agent's): never, here.
+    const compact = agentCli(m.provider)?.caps.compact;
+    if (compact === "none" || compact === "command") return undefined;
+    const cli = baseCli(m.provider);
+    if (cli === "claude-code" || cli === "codex") {
+        const said = reported.get(reportedKey({ provider: m.provider, accountId, model: m.id }))?.at;
+        if (said === null) return undefined;
+        const setting = cliCompactSetting(m.provider, accountId, o.project(), modelKeys(m, o.served));
+        if (cli === "claude-code") return setting === undefined && said !== undefined ? Math.min(said, window ?? said) : claudeCompactAt(window, setting, m.maxOutput);
+        return setting && window ? Math.min(setting, window) : setting;
+    }
+    if (o.settings.autoCompact === false || !window) return undefined;
+    return Math.floor(cavvyCompactAt(window, m.maxOutput, o.settings.autoCompactThreshold));
 }

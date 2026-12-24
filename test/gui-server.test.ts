@@ -3416,6 +3416,36 @@ describe("reopening a Claude Code session", () => {
         }
     }, 30_000);
 
+    test("Claude Code compacting by itself says so while it does, then goes on; the context is measured to where it says it compacts", async () => {
+        const { clearCompactCache } = await import("../src/backends/compact-at");
+        const { saveAgentConfig } = await import("../src/providers/registry");
+        clearCompactCache();
+        try {
+            saveAgentConfig("claude-code", { path: fakeClaude() });
+            Object.assign(process.env, { FAKE_SCENARIO: "compact-midway", FAKE_COMPACT_MS: "400", FAKE_AFTER_COMPACT_MS: "400" });
+            process.env.FAKE_CONTEXT_USAGE = JSON.stringify({ rawMaxTokens: 200_000, autocompactSource: "model-default", autoWindowAhead: 150_000, autoCompactThreshold: 167_000, isAutoCompactEnabled: true });
+            const c = await client();
+            await c.call("models.list", { refresh: true });
+            const id = await c.open("session.create", { cwd: project() });
+            await c.call("session.setModel", { id, ref: "claude-code:default", persist: false });
+            await c.call("session.send", { id, text: "map the auth module" });
+            await c.until(id, (v) => v.state.activity?.label === "Compacting conversation", 15_000);
+            await c.until(id, (v) => v.state.activity?.label === "Thinking", 15_000);
+            await c.until(id, done, 15_000);
+            // Asked once the turn is over: 150K less what it keeps free of its window.
+            await c.until(id, (v) => v.state.compactAt === 117_000, 10_000);
+            // Kept for the next start, before any turn of it.
+            clearCompactCache();
+            const { loadCompactAt } = await import("../src/server/limits-store");
+            expect(loadCompactAt()).toEqual([{ provider: "claude-code", accountId: "default", model: "default", at: 117_000 }]);
+            c.close();
+        } finally {
+            for (const k of ["FAKE_COMPACT_MS", "FAKE_AFTER_COMPACT_MS", "FAKE_CONTEXT_USAGE"]) delete process.env[k];
+            clearCompactCache();
+            await cleanup();
+        }
+    }, 45_000);
+
     test("after Claude Code compacts its own context, later turns still come back (the transcript itself wasn't compacted)", async () => {
         try {
             // Its later prompts (the compaction's, the next one's) run the agent scenario.

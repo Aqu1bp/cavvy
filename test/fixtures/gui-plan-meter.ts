@@ -225,7 +225,7 @@ test("context is measured to where it compacts, and the numbers say where that c
         m.setState({ ...m.state(), compactAt: 100_000 });
         expect(text(m.root)).toContain("Context50k / 100k");
         expect(m.trigger().props["aria-label"]).toBe("Context: 50% used");
-        expect(numbers().props.title).toBe("CLI compacts at 100k, your setting. The model holds 200k.");
+        expect(numbers().props.title).toBe("CLI compacts at 100k. The model holds 200k.");
         // A setting past the model's window: the window wins.
         m.setState({ ...m.state(), compactAt: 500_000 });
         expect(text(m.root)).toContain("50k / 200k");

@@ -21,6 +21,7 @@
 // The agentCli.liveSessions setting turns this off: then claude-code.ts runs
 // one process per turn, as before.
 
+import { claudeReportedCompactAt } from "./compact-at";
 import { createHash, randomUUID } from "crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, realpathSync, writeFileSync, type Stats } from "fs";
 import { basename, dirname, isAbsolute, join } from "path";
@@ -388,6 +389,10 @@ export class ClaudeConnection implements CliConnection {
     private billedToPlan = false;
     private resolvedModel?: string;
     private contextTokens?: number;
+    /** It said it's compacting its context, and not yet that it's done. */
+    private compacting = false;
+    /** The model it was last asked about (askCompactAt). */
+    private compactAskedFor?: string;
     private limits?: PlanLimits;
     private fastModeNotice?: string;
     private fastModeObserved = false;
@@ -1185,6 +1190,7 @@ export class ClaudeConnection implements CliConnection {
         const turn = this.cur;
         this.cur = undefined;
         this.inTool.clear();
+        this.compacting = false;
         const ids = [m.user_message_uuid, ...(Array.isArray(m.user_message_uuids) ? m.user_message_uuids : [])].filter((x): x is string => typeof x === "string" && x !== "");
         if (turn?.kind === "hidden") {
             liveDebug("claude", "turn: hidden ended", { ref: turn.ref });
@@ -1197,6 +1203,7 @@ export class ClaudeConnection implements CliConnection {
             return;
         }
         this.recordUsage(m, Boolean(turn && turn.kind === "user"));
+        void this.askCompactAt();
         const failure = this.failureOf(m);
         if (!turn) {
             // A result with no turn: an error before one started (a session it can't resume) ends the prompt waiting.
@@ -1349,6 +1356,18 @@ export class ClaudeConnection implements CliConnection {
         if (served) usage.resolvedModel = `${this.def.id}:${served}`;
         const window = Object.values((m.modelUsage ?? {}) as Record<string, { contextWindow?: number }>).find((x) => typeof x?.contextWindow === "number")?.contextWindow;
         this.host.usage(usage, { contextTokens: this.contextTokens, contextWindow: window });
+    }
+
+    /** Where it compacts by itself: asked once a model has answered, once per process and model (no model call; under a second). */
+    private async askCompactAt() {
+        const { accountId = "default", model } = this.cfg;
+        const { host } = this;
+        // Not in a /compact of its own, whose host takes no such news: at the next turn.
+        if (this.compactAskedFor === model.id || !host.compactsAt) return;
+        this.compactAskedFor = model.id;
+        const r = await this.control({ subtype: "get_context_usage" });
+        const at = r?.subtype === "success" ? claudeReportedCompactAt(r.response ?? {}) : undefined;
+        if (at !== undefined) host.compactsAt({ provider: this.def.id, accountId, model: model.id, at });
     }
 
     private reportFastMode(m: Record<string, any>) {
@@ -1510,6 +1529,18 @@ export class ClaudeConnection implements CliConnection {
                 this.emit({ type: "retry", attempt: Number(m.attempt ?? 1), delayMs: delay, reason: claudeRetryReason(m) });
                 return;
             }
+            case "status":
+                // Its own compaction, at a full context: nothing else comes until it's done (about a minute at 370K).
+                // A sub-agent's isn't said (2.1.354).
+                if (m.status === "compacting") {
+                    this.compacting = true;
+                    this.emit({ type: "activity", text: "Compacting conversation" });
+                } else if (this.compacting) {
+                    // Done, or it couldn't: either way the model's request follows. A stop says so itself.
+                    this.compacting = false;
+                    if (!this.cur || !this.stopping.has(this.cur.ref)) this.emit({ type: "activity", text: "Thinking" });
+                }
+                return;
             case "compact_boundary":
                 this.emit({ type: "notice", level: "info", message: "Claude Code compacted its context.", data: { compacted: true } });
                 return;

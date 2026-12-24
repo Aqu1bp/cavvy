@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { claudeCompactAt, claudeCompactWindow, claudeEnvWindow, claudeSettingsKey, codexCompactLimit, cavvyCompactAt, modelKeys, outputReserve } from "../src/backends/compact-at";
+import { claudeCompactAt, claudeCompactWindow, claudeEnvWindow, claudeReportedCompactAt, claudeSettingsKey, clearCompactCache, codexCompactLimit, cavvyCompactAt, modelKeys, noteCompactAt, outputReserve, sessionCompactAt } from "../src/backends/compact-at";
 
 const dir = () => mkdtempSync(join(tmpdir(), "compact-at-"));
 const json = (file: string, v: unknown) => writeFileSync(file, JSON.stringify(v));
@@ -118,4 +118,40 @@ test("Cavvy's own point: the threshold of the window less the answer's room; a n
     expect(cavvyCompactAt(200_000, undefined)).toBeCloseTo((200_000 - 32_000) * 0.92);
     expect(cavvyCompactAt(200_000, undefined, null)).toBeCloseTo(154_560);
     expect(cavvyCompactAt(200_000, 8_000, 0.8)).toBeCloseTo(192_000 * 0.8);
+});
+
+// The figures as Claude Code 2.1.354 gives them (get_context_usage, Opus 5.6).
+test("Claude Code's own point: as it says it, before and after its default window applies", () => {
+    const first = { rawMaxTokens: 1_000_000, autocompactSource: "model-default", autoWindowAhead: 400_000, autoCompactThreshold: 967_000, isAutoCompactEnabled: true };
+    expect(claudeReportedCompactAt(first)).toBe(367_000);
+    expect(claudeReportedCompactAt({ rawMaxTokens: 400_000, autocompactSource: "experiment", autoCompactThreshold: 367_000, isAutoCompactEnabled: true })).toBe(367_000);
+    expect(claudeReportedCompactAt({ ...first, autoWindowAhead: undefined })).toBe(967_000);
+    // Off: it never does. A setting: Cavvy reads it where it is. An answer without the figures says nothing.
+    expect(claudeReportedCompactAt({ rawMaxTokens: 1_000_000, autocompactSource: "auto", isAutoCompactEnabled: false })).toBeNull();
+    expect(claudeReportedCompactAt({ rawMaxTokens: 600_000, autocompactSource: "settings", autoCompactThreshold: 567_000, isAutoCompactEnabled: true })).toBeUndefined();
+    expect(claudeReportedCompactAt({})).toBeUndefined();
+});
+
+test("a session's point: a setting over what its CLI said, by account and model; Cavvy's setting only for its own models", () => {
+    clearCompactCache();
+    const model = { id: "opus", provider: "claude-code", contextWindow: 1_000_000, maxOutput: 64_000 };
+    const at = (o: { accountId?: string; settings?: object; model?: object } = {}) => sessionCompactAt({ model: { ...model, ...o.model }, accountId: o.accountId ?? "none-such", project: () => ({ cwd: "/", trusted: false }), settings: (o.settings ?? {}) as never });
+    expect(at()).toBe(967_000);
+    expect(noteCompactAt({ provider: "claude-code", accountId: "none-such", model: "opus", at: 367_000 })).toBe(true);
+    expect(noteCompactAt({ provider: "claude-code", accountId: "none-such", model: "opus", at: 367_000 })).toBe(false);
+    expect(at()).toBe(367_000);
+    expect(at({ settings: { autoCompact: false } })).toBe(367_000);
+    expect(at({ accountId: "another" })).toBe(967_000);
+    expect(at({ model: { id: "haiku", contextWindow: 200_000 } })).toBe(167_000);
+    process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "600k";
+    clearCompactCache();
+    noteCompactAt({ provider: "claude-code", accountId: "none-such", model: "opus", at: 367_000 });
+    // No account folder to read here: what the CLI said stands.
+    expect(at()).toBe(367_000);
+    noteCompactAt({ provider: "claude-code", accountId: "none-such", model: "opus", at: null });
+    expect(at()).toBeUndefined();
+    const own = { id: "claude-x", provider: "anthropic", contextWindow: 200_000, maxOutput: 8_000 };
+    expect(at({ model: own })).toBe(Math.floor(192_000 * 0.92));
+    expect(at({ model: own, settings: { autoCompact: false } })).toBeUndefined();
+    clearCompactCache();
 });

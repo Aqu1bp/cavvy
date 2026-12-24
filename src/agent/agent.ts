@@ -132,7 +132,7 @@ import { deniedWithin } from "../permissions/rules";
 import { canonical, expandPath, isInside } from "../util/files";
 import type { AnsweredQuestion, NoticeData, OthersIn, PlanLimits, StoppedTask } from "../server/protocol";
 import type { NativeGoal } from "./goal";
-import { cavvyCompactAt, outputReserve } from "../backends/compact-at";
+import { cavvyCompactAt, noteCompactAt, outputReserve } from "../backends/compact-at";
 import { endLeftRunning, leftNotice } from "../util/session-processes";
 
 // ---------------------------------------------------------------------------
@@ -156,6 +156,8 @@ export type AgentEvent =
     /** The response a retry kept comes again from its start: what streamed of it goes. */
     | { type: "starts_over" }
     | { type: "usage"; usage: Usage; cost: CostEstimate; contextTokens: number; /** Already accounted for by the backend; only updates a sub-agent's display. */ displayOnly?: boolean }
+    /** An agent CLI said where it compacts by itself (compact-at.ts keeps it), and it's news. */
+    | { type: "compacts_at" }
     /** `idle`: compacting a conversation left idle, before its prompt cache expires. */
     | { type: "compact_start"; auto: boolean; idle?: boolean }
     /** `kept`: the message waiting for an answer went on after the summary, the same message (it moved, it wasn't sent again). */
@@ -2762,6 +2764,9 @@ export class Agent {
             },
             usage: (u, o) => this.recordBackendUsage(u, o),
             context: (tokens, window) => this.recordBackendContext(tokens, window),
+            compactsAt: (r) => {
+                if (noteCompactAt(r)) this.emit({ type: "compacts_at" });
+            },
             // An adopted turn's move of its place carries what it wasn't sent, in the same line (adoptedUnsent).
             sessionId: (id, canFork) => {
                 thread = id;

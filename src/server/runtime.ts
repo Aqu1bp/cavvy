@@ -74,7 +74,7 @@ import { answersPlan, askedHeading, askedText } from "../agent/asked";
 import { getProvider, providerLabel, resolveBaseUrl } from "../providers/registry";
 import { agentCli, baseCli, steersMidTurn, type AttachmentKind } from "../backends/defs";
 import { IMAGE_KEY, imageKey, keepImages, readKept, toolImagesDir } from "./tool-images";
-import { claudeCompactAt, cliCompactSetting, cavvyCompactAt, modelKeys } from "../backends/compact-at";
+import { sessionCompactAt } from "../backends/compact-at";
 import { account, accountSwitch, removedAccount, removedAccountNote, switchHow } from "../providers/accounts";
 import { attachmentsNote, readsPdf } from "../providers/files";
 import { continuationGroups, modelRef, parseModelRef, textOf, toolCallsOf, assistantText, type AttachedPart, type ImagePart, type Message, type ModelInfo, type ProviderClient, type ToolCallPart, type UserContent } from "../providers/types";
@@ -2199,18 +2199,7 @@ export class Runtime {
     private compactAt(): number | undefined {
         const m = this.model;
         if (!m) return undefined;
-        const window = m.contextWindow;
-        // An agent that can't compact, or does by itself and on /compact only (an ACP agent's): never, here.
-        const compact = agentCli(m.provider)?.caps.compact;
-        if (compact === "none" || compact === "command") return undefined;
-        if (baseCli(m.provider) === "claude-code" || baseCli(m.provider) === "codex") {
-            const setting = cliCompactSetting(m.provider, this.session.accountId(m.provider), this.cliProject(), modelKeys(m, this.servedModel));
-            if (baseCli(m.provider) === "claude-code") return claudeCompactAt(window, setting, m.maxOutput);
-            return setting && window ? Math.min(setting, window) : setting;
-        }
-        const s = this.settings();
-        if (s.autoCompact === false || !window) return undefined;
-        return Math.floor(cavvyCompactAt(window, m.maxOutput, s.autoCompactThreshold));
+        return sessionCompactAt({ model: m, accountId: this.session.accountId(m.provider), project: () => this.cliProject(), served: this.servedModel, settings: this.settings() });
     }
 
     /** Where an agent CLI's turn runs and whether it reads that project's settings, as its turns do (Agent.backendTurn). */
@@ -3150,8 +3139,14 @@ export class Runtime {
 
     private onEvent(e: AgentEvent) {
         // An idle compaction isn't the user's doing: the session doesn't move up the sidebar for it.
-        if (!this.idleCompacting) this.worked(Date.now());
+        // Nor is a figure its CLI gives once the turn is over.
+        if (!this.idleCompacting && e.type !== "compacts_at") this.worked(Date.now());
         switch (e.type) {
+            case "compacts_at":
+                this.engine.compactAtReported();
+                // Sent along when it's another figure now (setState).
+                this.setState({});
+                break;
             case "activity":
                 if (e.text) this.activity(e.text);
                 else this.setState({ activity: undefined });

@@ -4,6 +4,7 @@
 // sees, reads or stores their credentials; it starts the official program,
 // sends it the prompt, shows what it does and answers its permission prompts.
 
+import type { ReportedCompactAt } from "./compact-at";
 import type { AgentEvent, TurnEndReason } from "../agent/agent";
 import type { NativeGoal } from "../agent/goal";
 import type { ImagePart, ModelInfo, PdfPart, ProviderClient, Usage } from "../providers/types";
@@ -219,6 +220,8 @@ export interface SessionHost {
     usage(u: Usage, opts: { contextTokens?: number; contextWindow?: number }): void;
     /** The context as the backend works (from its last request), before the turn's usage comes; nothing is counted. `window`: its size, until the usage says it. */
     context?(contextTokens: number, window?: number): void;
+    /** Where the CLI says it compacts by itself (compact-at.ts). */
+    compactsAt?(r: ReportedCompactAt): void;
     /** The backend's own session or thread id, and whether its handshake offered native forks. */
     sessionId(id: string, canFork?: boolean): void;
     /** The plan's usage limits, as the CLI reported them (`partial`: only some windows; `full`: all of the account's, replacing what was known). */
