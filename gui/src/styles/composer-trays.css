@@ -118,16 +118,6 @@
     font-size: calc(12.5 * var(--sp));
 }
 
-.goal-mark {
-    display: inline-block;
-    width: calc(16 * var(--sp));
-    color: var(--red);
-}
-
-.goal-checks li[data-ok] .goal-mark {
-    color: var(--green);
-}
-
 /* ---------- review comment chips ---------- */
 
 .cchips {
@@ -609,7 +599,6 @@
     white-space: nowrap;
     text-align: left;
 }
-
 
 /* ---------- Cavvy's own, in the same language ---------- */
 

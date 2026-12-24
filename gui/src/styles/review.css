@@ -32,7 +32,7 @@
 }
 
 /* Let the controls move together to the next line before the pickers lose their labels. */
-.review:not(.fv) .rv-bar {
+.review .rv-bar {
     flex-wrap: wrap;
     height: auto;
     min-height: calc(44 * var(--sp));
@@ -367,7 +367,6 @@
     max-height: none;
 }
 
-.rv-toolong,
 .rv .diff-note {
     padding: calc(9 * var(--sp)) calc(14 * var(--sp));
     border-top: 1px solid var(--line);
