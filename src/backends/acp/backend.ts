@@ -317,12 +317,15 @@ export class AcpBackend implements AgentBackendClient {
             rec.sink.emit({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }], provider: this.def.id, model: model?.id ?? "default" } });
             return undefined;
         }
-        rec.keep(text);
         const call = { type: "tool_call" as const, id: `plan-${randomUUID()}`, name: "ExitPlanMode", input: { plan: text } };
         const started = Date.now();
         rec.sink.emit({ type: "tool_start", call, title: "ExitPlanMode" });
         const end = (result: ToolResult) => rec.sink.emit({ type: "tool_end", call, result, durationMs: Date.now() - started });
-        if (run.mode !== "plan" || session.mode() !== "plan") return void end({ isError: true, content: "Not in Plan mode: the user answers this plan in the conversation." });
+        if (run.mode !== "plan" || session.mode() !== "plan") {
+            // Its reply only names the file. One that's asked about goes in the history with the user's answer (asked.ts).
+            rec.keep(text);
+            return void end({ isError: true, content: "Not in Plan mode: the user answers this plan in the conversation." });
+        }
         let off = () => {};
         const stopped = new Promise<undefined>((resolve) => {
             // An answer that stops the turn itself (the plan taken to another session) comes first.

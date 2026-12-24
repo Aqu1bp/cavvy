@@ -90,8 +90,8 @@ async function makeAgent(o: { mode?: PermissionMode; answers?: (PlanAnswer | (()
         agent.queueChanged();
     };
     const rows = () => events.flatMap((e) => (e.type === "tool_end" && e.call.name === "ExitPlanMode" ? [{ plan: (e.call.input as any).plan as string, isError: e.result.isError, content: e.result.content }] : []));
-    /** What the history has of the last turn. */
-    const history = () => session.messages.flatMap((m) => (m.role === "assistant" ? m.content.flatMap((c) => (c.type === "text" ? [c.text] : [])) : [])).join("\n");
+    /** What the history has for another model: its replies, and what it asked the user and was told (asked.ts). */
+    const history = () => session.messages.flatMap((m) => (m.role === "assistant" || (m.role === "user" && m.meta?.asked) ? m.content.flatMap((c) => (c.type === "text" ? [c.text] : [])) : [])).join("\n");
     return { run, steer, events, shown, rows, history, session, mode: () => mode, setMode: (m: PermissionMode) => (mode = m) };
 }
 const PLAN = "# Add z.txt\n\nWrite z.txt.";
@@ -113,8 +113,10 @@ describe("a plan Antigravity leaves for review", () => {
         expect(a.shown).toEqual([PLAN, `${PLAN}\n\nChanged: to y.txt`]);
         expect(sent()).toEqual(["plan: plan z.txt", "plan: change to y.txt", "default: I approve the plan. Implement it now."]);
         expect(a.rows()[0]).toEqual({ plan: PLAN, isError: true, content: "The user wants changes to the plan:\nchange to y.txt" });
-        // Another model going on from here reads the plan.
-        expect(a.history()).toContain(PLAN);
+        // Another model going on from here reads each plan once, with what the user said of it.
+        expect(a.history().split(PLAN)).toHaveLength(3);
+        expect(a.history()).toContain("The user didn't approve this plan, and said: change to y.txt");
+        expect(a.history()).toContain("The user approved this plan.");
     });
 
     test("words that start with a slash are words, not a command of its", async () => {
@@ -201,6 +203,7 @@ describe("a plan Antigravity leaves for review", () => {
             expect(a.shown).toEqual([]);
             expect(a.mode()).toBe(mode);
             expect(a.rows()).toEqual([{ plan: PLAN, isError: true, content: "Not in Plan mode: the user answers this plan in the conversation." }]);
+            expect(a.history()).toContain(PLAN);
             await ((await clientFor("antigravity")) as any).shutdown?.();
         }
         const left = await makeAgent();
