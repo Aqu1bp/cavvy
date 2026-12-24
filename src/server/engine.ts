@@ -16,7 +16,7 @@ import { localSignInHost } from "../agent/sign-in-host";
 import { ACCOUNT_PROVIDERS, account, accountProvider, cliAccounts, accountSharingWarning, addAccount, defaultAccount, holdLogin, listAccounts, removeAccount, renameAccount, setDefaultAccount, registerAccountRoots, validAccountId } from "../providers/accounts";
 import { loginCommand } from "../backends/account-login";
 import { GitHandles, redactedError } from "./git-handles";
-import { sessionWorktree } from "./session-worktrees";
+import { sameRepository, sessionWorktree } from "./session-worktrees";
 import { gitBranches, gitCreateBranch, gitFetch, gitPull, gitSwitch, gitSyncInfo, worktreeTop } from "./git-sync";
 import { gitPrWorktree, gitPullRequests } from "./git-pr";
 import { github, type Github } from "./github/api";
@@ -1805,7 +1805,7 @@ export class Engine {
     }
 
     /** `unlisted`: its folder isn't one of the user's projects (a session that lends to one on a server: guestFor). */
-    async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string; from?: string; startedOn?: string; suggestedBy?: SuggestedBy; sorts?: boolean } = {}): Promise<Runtime> {
+    async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string; from?: string; startedOn?: string; onBranch?: boolean; suggestedBy?: SuggestedBy; sorts?: boolean } = {}): Promise<Runtime> {
         const p = resolve(expandHome(cwd));
         if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
         const ws = this.workspaceFor(p);
@@ -1814,6 +1814,7 @@ export class Engine {
         if (opts.startedBy) session.meta.startedBy = opts.startedBy;
         if (opts.from) session.meta.from = opts.from;
         if (opts.startedOn) session.meta.startedOn = opts.startedOn;
+        if (opts.onBranch) session.meta.onBranch = true;
         if (opts.suggestedBy) session.meta.suggestedBy = opts.suggestedBy;
         if (opts.sorts) session.meta.sorts = true;
         // Apply inherited selections before Runtime starts model setup; native threads stay fresh.
@@ -2355,7 +2356,7 @@ export class Engine {
         // What follows the close doesn't name `rt`: a function that ran stays within the collector's reach for a
         // while after (a word on the stack it takes for a pointer), and one that held the session kept all of it.
         const file = rt.session.path, cwd = rt.ws.cwd;
-        const own = rt.session.meta.from && !rt.session.messages.length && rt.session.made.some((m) => within(m.path)(cwd));
+        const own = rt.session.meta.from && rt.session.made.some((m) => within(m.path)(cwd)) && !rt.session.messages.length;
         const done: Promise<void> = Promise.all([rt.close().catch(() => undefined), ...sides])
             .then(async () => {
                 if (!own) return;
@@ -5577,7 +5578,8 @@ export class Engine {
                 if (p.worktree !== undefined && (!p.worktree || typeof p.worktree !== "object")) throw new RpcError("worktree must be an object", "invalid");
                 // Redacted before it's cut: a key across the cut can't leave a piece of itself in the name.
                 const about = typeof p.worktree?.about === "string" ? redactPrefix(p.worktree.about, 20_000) : "";
-                const rt = p.worktree ? await this.createInOwnWorktree(str(p.cwd, "cwd"), about, opts, checkStart(p.worktree.from)) : await this.createSession(str(p.cwd, "cwd"), opts);
+                const project = p.worktree ? undefined : await projectFor(str(p.cwd, "cwd"), optStr(p.project));
+                const rt = p.worktree ? await this.createInOwnWorktree(str(p.cwd, "cwd"), about, opts, checkStart(p.worktree.from)) : await this.createSession(str(p.cwd, "cwd"), { ...opts, ...(project ? { from: project, onBranch: true } : {}) });
                 this.watch(client, rt.id);
                 return rt.snapshot() satisfies SessionSnapshot;
             }
@@ -6952,6 +6954,13 @@ export class Engine {
 
 function expandHome(p: string): string {
     return p === "~" ? homedir() : p.startsWith("~/") ? join(homedir(), p.slice(2)) : p;
+}
+
+/** The project a session in `cwd` is listed under: `project`, when it's another folder of the same repository, in any checkout of it. */
+async function projectFor(cwd: string, project: string | undefined): Promise<string | undefined> {
+    if (!project) return undefined;
+    const at = resolve(expandHome(cwd)), folder = resolve(expandHome(project));
+    return isDir(at) && isDir(folder) && realPath(at) !== realPath(folder) && (await sameRepository(at, folder)) ? folder : undefined;
 }
 
 function isDir(p: string): boolean {

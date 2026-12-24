@@ -148,6 +148,7 @@ export function heardSession(v: unknown, kept = false): SessionSummary | undefin
         id: s.id,
         cwd: cut(s.cwd, 400),
         projectName: cut(s.projectName, 100),
+        ...(typeof s.from === "string" && s.from ? { from: cut(s.from, 400) } : {}),
         title: cut(s.title, 200),
         createdAt: num(s.createdAt),
         updatedAt: num(s.updatedAt),

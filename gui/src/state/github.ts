@@ -5,7 +5,7 @@ import { batch, createMemo, createRoot, createSignal, untrack } from "solid-js";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import type { DiffLine, FileDiff, GhAction, GhActed, GhChoices, GhFile, GhFiles, GhGuide, GhIssue, GhIssueRow, GhLabel, GhList, GhPull, GhPullRow, GhView } from "@shared/protocol";
 import { RpcError } from "../lib/rpc";
-import { app, createSession, dismissToast, homeAt, homeOn, homeProjects, linkedMachine, machineProjectsAgain, refreshProjects, requestTrust, rpc, rpcFor, setApp, toast, toasts, type HomeAt } from "./app";
+import { app, createSession, dismissToast, handleFor, homeAt, homeOn, homeProjects, linkedMachine, machineProjectsAgain, refreshProjects, requestTrust, rpc, rpcFor, setApp, toast, toasts, type HomeAt } from "./app";
 import { chooseProject } from "./actions";
 import { github, gitModule, openGithub, requestComposerFocus, setSettingsTab } from "./ui";
 import { basename, plural } from "../lib/format";
@@ -27,7 +27,9 @@ const linkOf = (p: Place) => p.at.there?.link ?? rpc;
 /** The project in view: the session's (not the worktree it works in), else Home's. */
 export function inView(sessionId = app.activeId): Place | undefined {
     const s = sessionId ? [...app.sessions, ...app.archived].find((x) => x.id === sessionId) : undefined;
-    const cwd = s ? (s.run?.cwd ?? s.from ?? s.cwd) : app.homeCwd;
+    // One not sent yet is in no list.
+    const now = s ?? handleFor(sessionId)?.view.state;
+    const cwd = now ? (s?.run?.cwd ?? now.from ?? now.cwd) : app.homeCwd;
     if (!cwd) return undefined;
     return placeOf(cwd, sessionId === undefined ? homeAt() : { ...homeAt(), there: linkedMachine(sessionId) });
 }
@@ -336,7 +338,7 @@ export async function workOn(p: Place, pull: GhPull, job: Job, busy?: (on: boole
         busy?.(true);
         try {
             const made = await linkOf(p).call("git.prWorktree", { cwd: p.cwd, pr: pull.url });
-            await (await gitModule()).openPrSession(made, p.at, jobPrompt(job, pull));
+            await (await gitModule()).openPrSession(made, p.at, p.cwd, jobPrompt(job, pull));
             toast(made.reused ? `Opened #${pull.number} in ${made.branch}` : `Checked out #${pull.number} on ${made.branch}`, "success");
         } catch (e) {
             const f = failureOf(e);

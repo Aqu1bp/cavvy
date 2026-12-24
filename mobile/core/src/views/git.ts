@@ -2,7 +2,7 @@
 
 import { createEffect, createMemo, createSignal, on, untrack } from "solid-js";
 import type { GitChangesInfo, GitFileDiff, GitPrListInfo, GitPublishInfo } from "@shared/protocol";
-import { afterGit, folderAt, openPrSession, prNumber, prRef, syncWords } from "../../../../gui/src/components/GitBranches";
+import { afterGit, folderAt, openPrSession, prNumber, projectAt, prRef, syncWords } from "../../../../gui/src/components/GitBranches";
 import { publishError, remoteAt } from "../../../../gui/src/components/PublishDialog";
 import { ago, plural } from "../../../../gui/src/lib/format";
 import { RpcError } from "../../../../gui/src/lib/rpc";
@@ -228,7 +228,7 @@ page<{ kind?: "branch" | "pr"; cwd?: string; id?: string; query?: string }>("git
     const start = (ref: string) =>
         run(ref, "", () => link.call("git.prWorktree", { ...where, pr: ref }), async (made) => {
             toast(made.reused ? `Opened #${made.pr.number} in ${made.branch}` : `Checked out #${made.pr.number} on ${made.branch}`, "success");
-            await openPrSession(made, at);
+            await openPrSession(made, at, projectAt(p.id, p.cwd));
             return { ...done(), open: app.activeId };
         });
     act({
