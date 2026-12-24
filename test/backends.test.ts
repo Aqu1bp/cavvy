@@ -577,6 +577,17 @@ describe("Claude Code backend", () => {
             expect(notices(p.events).filter((n) => n.startsWith("error"))).toEqual([]);
             expect(p.mode()).toBe("plan");
         });
+
+        test(`a question where nobody can answer (a delegated task, -p): told so, the turn goes on (${live ? "a live session" : "a process per turn"})`, async () => {
+            process.env.FAKE_SCENARIO = "ask";
+            for (const [i, ui] of [{}, { askQuestion: async () => undefined, unattended: true }].entries()) {
+                const { run, events } = await makeAgent({ provider: "claude-code", settings: live ? {} : { agentCli: { liveSessions: false } }, ui });
+                expect(await run("pick")).toBe("done");
+                expect(permissionReplies()[i]).toMatchObject({ behavior: "deny", message: expect.stringContaining("Nobody can answer") });
+                expect(permissionReplies()[i].interrupt).toBeUndefined();
+                expect(notices(events).filter((n) => n.startsWith("error"))).toEqual([]);
+            }
+        });
     }
 
     test("a compaction Claude Code starts itself shows while it lasts, then the turn goes on", async () => {

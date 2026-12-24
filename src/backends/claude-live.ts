@@ -66,6 +66,7 @@ import {
     DECLINED,
     LAUNCH_END,
     MODES,
+    NOBODY_TO_ASK,
     attachTiming,
     claudeArgs,
     claudeConfigDir,
@@ -2108,6 +2109,7 @@ export class ClaudeConnection implements CliConnection {
                 const call = this.tools.get(req.tool_use_id);
                 if (call) call.answered = answered;
             });
+            if (!answers && this.host.canAsk?.() === false) return { behavior: "deny", message: NOBODY_TO_ASK };
             if (!answers) return { behavior: "deny", message: "The user dismissed the question without answering.", interrupt: true };
             return { behavior: "allow", updatedInput: { ...raw, answers: Object.fromEntries(questions.map((q, i) => [q.question, (answers[i] ?? []).join(", ")])) } };
         }

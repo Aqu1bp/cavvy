@@ -195,6 +195,9 @@ export const LAUNCH_END: Record<string, string> = {
     aborted: "The sub-agent was stopped before it reported back.",
 };
 
+/** What its question gets where nobody can answer it (a sub-agent, a non-interactive run). */
+export const NOBODY_TO_ASK = "Nobody can answer questions here. Go on with your best judgment, and say what you assumed.";
+
 /** A sub-agent that ended this way failed or was stopped: its call's row says so, as its chip does. */
 export const endedBadly = (reason: TurnEndReason) => reason !== "done" && reason !== "max_turns";
 
@@ -2252,6 +2255,7 @@ class ClaudeTurn {
                 const call = this.tools.get(req.tool_use_id);
                 if (call) call.answered = answered;
             });
+            if (!answers && this.cliSession.canAsk?.() === false) return { behavior: "deny", message: NOBODY_TO_ASK };
             if (!answers) return { behavior: "deny", message: "The user dismissed the question without answering.", interrupt: true };
             return { behavior: "allow", updatedInput: { ...raw, answers: Object.fromEntries(questions.map((q, i) => [q.question, (answers[i] ?? []).join(", ")])) } };
         }
