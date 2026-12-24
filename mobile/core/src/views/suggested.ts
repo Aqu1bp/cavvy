@@ -15,7 +15,7 @@ import { act } from "../act";
 import { machineList } from "../hub";
 import { readCard, readTogether, setFresh } from "../suggest";
 import { view } from "../view";
-import { nameOn, reachable, sessionRow } from "./sessions";
+import { isAway, nameOn, reachable, sessionRow } from "./sessions";
 
 /** What a task is about, in the window's words (gui/src/components/SuggestedPage.tsx), with its symbol here. */
 const KINDS: Record<SuggestionNote["kind"], { label: string; icon: string; tone?: "danger" | "warning" }> = {
@@ -32,12 +32,14 @@ const KINDS: Record<SuggestionNote["kind"], { label: string; icon: string; tone?
 const [query, setQuery] = createSignal("");
 /** The project it was left on, so coming back finds it. */
 const [project, setProject] = createSignal<string>();
+/** A sort was asked for, and its session isn't listed yet. */
+const [sortOn, setSortOn] = createSignal(false);
 
 const rowOf = (key: string) => waiting()?.find((r) => keyOf(r) === key);
 const rowsOf = (keys: string[]) => keys.flatMap((k) => rowOf(k) ?? []);
 
-/** Changes when what waits may have: a session's count did, or a machine has come (its sessions are listed from last time before that). */
-const heardOf = () => `${waitingSignature()} ${machineList().filter((m) => reachable(m.key)).map((m) => m.key).join()}`;
+/** Changes when what waits may have: a session's count did, or a machine has come or gone (its sessions are listed from last time before that). */
+const heardOf = () => `${waitingSignature()} ${machineList().filter((m) => reachable(m.key) || isAway(m.key)).map((m) => `${m.key}:${reachable(m.key)}`).join()}`;
 
 createRoot(() => {
     // A phone's first look: what agents suggested before it was there isn't news.
@@ -78,10 +80,10 @@ view("suggested", () => {
         const now = sorting().filter((s) => !at() || projectKey(s) === at()!.key);
         const several = projects().length > 1, spread = new Set(projects().map((x) => x.on)).size > 1;
         return {
-            loaded: waiting() !== undefined || undefined, error: failed(), silent: silent().length && !at() ? `${silent().map((k) => nameOn(k)).join(", ")} didn't answer.` : undefined,
+            searching: words.length > 0 || undefined, loaded: waiting() !== undefined || undefined, error: failed(), silent: silent().length && !(at() && several) ? `${silent().map((k) => nameOn(k)).join(", ")} didn't answer.` : undefined,
             projects: several ? projects().map((x) => ({ key: x.key, name: x.name, on: spread ? x.on : undefined, n: x.n })) : [], project: at() && { key: at()!.key, name: at()!.name }, total: waiting()?.length,
             groups: sectioned(rows).map((g) => ({
-                name: g.name, folds: (!words.length && FOLDED.has(g.name as Section)) || undefined, done: g.name === "Nothing left to do" || undefined,
+                name: g.name, folds: FOLDED.has(g.name as Section) || undefined, done: g.name === "Nothing left to do" || undefined,
                 rows: g.items.map((r) => {
                     const kind = r.note && r.note.level !== "done" ? KINDS[r.note.kind] : undefined;
                     return {
@@ -90,7 +92,7 @@ view("suggested", () => {
                     };
                 }),
             })),
-            sort: here().length && !now.length ? true : undefined,
+            sort: here().length && !now.length && !sortOn() ? true : undefined,
             // The sessions doing it, as the sessions list says them: those that wait for the user first.
             sorting: now.map((s) => app.sessions.find((x) => x.id === s.session)).filter((x) => x !== undefined).sort((a, b) => Number(asks(b.id)) - Number(asks(a.id))).map(sessionRow),
             empty: waiting() === undefined || rows.length ? undefined : waiting()!.length ? "Nothing matches" : "No suggested tasks",
@@ -99,10 +101,16 @@ view("suggested", () => {
 });
 
 view<{ key: string }>("suggested-task", (p) => {
-    // As it was, once it's off the list: it's being left.
+    // As it was, once it's off the list: it's being left. Else it went elsewhere, which is said.
     const row = createMemo<SuggestionRow | undefined>((had) => rowOf(p.key) ?? had);
     const [problem, setProblem] = createSignal<string>();
     const [why, setWhy] = createSignal<string>();
+    const [left, setLeft] = createSignal(false);
+    createEffect(() => {
+        if (rowOf(p.key) || !waiting()) return void setLeft(false);
+        const t = setTimeout(() => setLeft(true), 1000);
+        onCleanup(() => clearTimeout(t));
+    });
     let asked = false;
     createEffect(() => {
         const r = row();
@@ -112,7 +120,7 @@ view<{ key: string }>("suggested-task", (p) => {
     });
     return () => {
         const r = row();
-        if (!r) return waiting() ? { gone: true } : null;
+        if (!r || left()) return waiting() ? { gone: true } : null;
         const n = r.note;
         return {
             session: r.session, task: r.id, title: plainTitle(r), kind: n && n.level !== "done" ? KINDS[n.kind] : undefined, done: n?.done && `${n.done}.`,
@@ -146,7 +154,7 @@ view("suggested-sort", () => {
         const { model, effort } = sortsOn(rows);
         return {
             title: unsorted ? `Sort ${plural(rows.length, "task")}?` : `Check ${plural(rows.length, "task")} again?`, yes: unsorted ? "Sort" : "Check", keys: rows.map(keyOf),
-            model: model && modelName(model), effort, effortName: effortOf(effort)?.label,
+            model: model && modelName(model), ref: model?.ref, effort, effortName: effortOf(effort)?.label,
             groups: listsOn(k).models().map((g) => ({ provider: g.provider, name: g.providerName, models: g.models.filter((m) => !m.deprecated).map((m) => ({ ref: m.ref, name: modelName(m), on: m.ref === model?.ref || undefined })) })).filter((g) => g.models.length),
             efforts: model && takesEffort(model) ? effortLevels(model).map((e) => ({ id: e.id, name: e.label, on: e.id === effort || undefined })) : [],
         };
@@ -160,11 +168,11 @@ act({
     "suggested.dismiss": (p) => dismiss(rowsOf(p.keys)),
     "suggested.together": (p) => readTogether(rowsOf(p.keys)),
     "suggested.sortOn": (p) => void (p.model && setPrefs("sortModel", p.model), p.effort && setPrefs("sortEffort", p.effort)),
-    async "suggested.sort"(p) {
+    /** Its sheet goes first: a folder it asks about is asked over the list. */
+    "suggested.sort"(p) {
         const rows = rowsOf(p.keys);
-        const { model, effort } = sortsOn(rows);
-        if (!model) return false;
-        await sortTasks(rows, model.ref, effort);
-        return true;
+        if (!rows.length || sortOn()) return;
+        setSortOn(true);
+        setTimeout(() => void sortTasks(rows, p.model, p.effort).catch(reportError).finally(() => loadSuggested().finally(() => setSortOn(false))), 400);
     },
 });

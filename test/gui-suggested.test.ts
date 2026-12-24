@@ -221,3 +221,16 @@ test("a sent message's tags: every quoted one, and a file only where it was atta
     expect(drawn("see @a.ts, @b.ts and me@x.com", "Attached src/a.ts, b.ts")).toEqual(["@b.ts"]);
     expect(drawn("ask @timeout", "Attached “Session, timeout, ignored”")).toEqual([]);
 });
+
+test("a session two machines have a copy of: its tasks are listed once, from the machine it's on", async () => {
+    const { app, setApp } = await import("../gui/src/state/app");
+    const { fromItsMachine } = await import("../gui/src/state/suggested");
+    const had = app.sessions;
+    try {
+        setApp("sessions", [{ id: "s1", machine: "two" }, { id: "s3" }] as never);
+        const rows = [row("s1", "a", { machine: "one" }), row("s1", "a", { machine: "two" }), row("s2", "b", { machine: "two" }), row("s3", "c")];
+        expect(rows.filter(fromItsMachine).map((r) => `${r.machine}:${r.id}`)).toEqual(["two:a", "two:b", "undefined:c"]);
+    } finally {
+        setApp("sessions", had);
+    }
+});

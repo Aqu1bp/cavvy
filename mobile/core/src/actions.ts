@@ -8,6 +8,7 @@ import { composerDrafts } from "../../../gui/src/lib/composer-draft";
 import { composerStorage } from "../../../gui/src/lib/drafts";
 import { forkAnchor } from "../../../gui/src/lib/fork";
 import { pickOption } from "../../../gui/src/lib/question-pick";
+import { restoreWaits } from "../../../gui/src/lib/queue";
 import { archive, archiveSessions, chooseProject, clearBackground, continueCliSession, deleteSession, deleteSessions, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond, setAccount, setEffort, setFastMode, setMode, setModel, settle, settleSessions, stopAgent, stopBackground, undoRestore } from "../../../gui/src/state/actions";
 import { activate, app, awayMachine, connOn, homeHere, machineOf, machineReady, dismissToast, fillGap, handleFor, homeKey, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, reportError, rpc, runToastChoice, setApp, setHomeDirect, toast } from "../../../gui/src/state/app";
 import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../gui/src/state/images";
@@ -314,7 +315,9 @@ act({
         // A question of its own: what was being written is put away, or kept above it where the stash is full.
         if (b.draft.text().trim() || b.draft.attachments().length) stash(undefined);
         const had = b.draft.text();
-        b.setText(`${had.trim() ? `${had.trimEnd()}\n\n` : ""}${rows.map((r) => tagText(plainTitle(r))).join(" ")} `);
+        const tags = rows.map((r) => tagText(plainTitle(r))).join(" ");
+        // Not after a command, which would take them as its own.
+        b.setText(!had.trim() ? `${tags} ` : restoreWaits(had, false) ? `${tags}\n\n${had}` : `${had.trimEnd()}\n\n${tags} `);
         return { home: true };
     },
     newIn: (p) => newSession(p.cwd, { machine: p.machine }),

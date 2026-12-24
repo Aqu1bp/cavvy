@@ -26,6 +26,9 @@ export { failed, silent, sorting };
 /** What waits, newest first; undefined until it's known. */
 export const waiting = createRoot(() => createMemo(() => list()?.filter((r) => !gone().has(keyOf(r))).sort((a, b) => b.at - a.at)));
 
+/** A session two machines have a copy of is one of them's: everything asked of it goes to that one. */
+export const fromItsMachine = (x: { session: string; machine?: string }) => (knownMachineOf(x.session) ?? x.machine) === x.machine;
+
 let asking = 0;
 export async function loadSuggested(): Promise<void> {
     const n = ++asking;
@@ -34,9 +37,9 @@ export async function loadSuggested(): Promise<void> {
         // The list is this computer's to make: a window on a server lists that server's own.
         const r = await rpc.call("suggestions.list", { servers: true });
         if (n !== asking) return;
-        setList(r.rows.map((x) => ({ ...x, machine: x.machine ?? machine })));
+        setList(r.rows.map((x) => ({ ...x, machine: x.machine ?? machine })).filter(fromItsMachine));
         setSilent(r.silent);
-        setSorting((r.sorting ?? []).map((x) => ({ ...x, machine: x.machine ?? machine })));
+        setSorting((r.sorting ?? []).map((x) => ({ ...x, machine: x.machine ?? machine })).filter(fromItsMachine));
         setFailed(undefined);
         // Hidden when this was asked, and not listed any more: nothing left to hide. One put back since is listed again.
         const listed = new Set(r.rows.map(keyOf));

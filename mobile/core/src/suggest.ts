@@ -123,6 +123,9 @@ export function suggestionRow(session: string, s: SuggestionState, id = s.id): R
 
 const suggestion = (session: string, id: string) => handleFor(session)?.view.state.suggestions?.find((x) => x.id === id) ?? read[keyOf(session, id)]?.card.suggestion;
 
+/** Machine `on` as others know it: a server by its name, a computer as its servers call it (src/server/far-peers.ts HOME_NAME). */
+export const peerOf = (on: string | undefined) => (on !== undefined && /^[a-z0-9][a-z0-9-]{0,39}$/.test(on) ? on : machineOfKey(on)?.platform === "darwin" ? "mac" : "desktop");
+
 /** What can be picked for it, on the machine it would start on. */
 function choices(session: string, s: SuggestionState, id: string) {
     const p = picks(session, s, keyOf(session, id));
@@ -183,7 +186,7 @@ export async function startIt(session: string, id: string, page = false): Promis
     const deadline = setTimeout(() => mine() && forget(key), STALE_CLAIM_MS);
     try {
         const out = await startSuggestion(
-            { sessionId: session, from: { title: p.from, on: p.home }, suggestion: s, on: p.on, cwd: p.cwd, title: p.title.trim(), prompt: p.prompt.trim(), model: p.ref!, effort: p.effort, worktree: p.worktree, resume: p.resume },
+            { sessionId: session, from: { title: p.from, on: p.home, peer: peerOf(p.home) }, suggestion: s, on: p.on, cwd: p.cwd, title: p.title.trim(), prompt: p.prompt.trim(), model: p.ref!, effort: p.effort, worktree: p.worktree, resume: p.resume },
             { ...windowCalls(() => mine() && void startIt(session, id, page)), ...(rows.length > 1 ? togetherCalls(rows) : {}), alive: mine, claimed: () => clearTimeout(deadline) },
         );
         if (!mine()) return;

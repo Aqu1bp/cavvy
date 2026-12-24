@@ -14,11 +14,11 @@ struct SuggestedScreen: View {
     @State private var picked: Set<String>?
     var body: some View {
         Watch(name: "suggested") { v in
-            let groups = v.groups.list, sight = groups.filter { open($0) }.flatMap(\.rows.list)
+            let groups = v.groups.list, sight = groups.filter { open($0, v.searching.bool) }.flatMap(\.rows.list)
             List {
                 if !v.sorting.list.isEmpty, picked == nil { sorting(v.sorting.list).plainRow() }
                 ForEach(groups, id: \.name.str) { g in
-                    Section { if open(g) { ForEach(g.rows.list, id: \.key.str) { row($0, led: picked != nil || g.rows.list.contains { $0.n.exists || $0.fresh.bool || $0.done.bool }) } } } header: { head(g) }.listSectionSeparator(.hidden)
+                    Section { if open(g, v.searching.bool) { ForEach(g.rows.list, id: \.key.str) { row($0, led: picked != nil || g.rows.list.contains { $0.n.exists || $0.fresh.bool || $0.done.bool }) } } } header: { head(g, open(g, v.searching.bool)) }.listSectionSeparator(.hidden)
                 }
                 if let e = v.empty.string { Text(e).font(.ui(16)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).padding(.top, 170).plainRow() }
                 else if !v.loaded.bool, !v.error.exists { Late { Waiting() }.frame(maxWidth: .infinity).padding(.top, 170).plainRow() }
@@ -41,7 +41,7 @@ struct SuggestedScreen: View {
             }
         }.background { Floor() }.navigationBarTitleDisplayMode(.inline)
     }
-    private func open(_ g: J) -> Bool { g.folds.bool == turned.contains(g.name.str) }
+    private func open(_ g: J, _ searching: Bool) -> Bool { searching || g.folds.bool == turned.contains(g.name.str) }
 
     /// The sessions putting them in order, as the sessions list has what's going on.
     private func sorting(_ l: [J]) -> some View {
@@ -68,11 +68,11 @@ struct SuggestedScreen: View {
         }
     }
 
-    private func head(_ g: J) -> some View {
+    private func head(_ g: J, _ open: Bool) -> some View {
         HStack(spacing: 0) {
             Button { withAnimation(.smooth(duration: 0.3)) { _ = turned.remove(g.name.str) ?? { turned.insert(g.name.str); return nil }() } } label: {
-                HStack(spacing: 6) { Text(g.name.str); Text("\(g.rows.list.count)").foregroundStyle(p.fg4).monospacedDigit(); Image(systemName: "chevron.right").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(p.fg4).rotationEffect(.degrees(open(g) ? 90 : 0)); Spacer(minLength: 0) }.font(.ui(14.5, .medium)).foregroundStyle(p.fg3).frame(height: 40).contentShape(.rect)
-            }.buttonStyle(.plain).accessibilityAddTraits(.isHeader).accessibilityValue(open(g) ? "Open" : "Closed")
+                HStack(spacing: 6) { Text(g.name.str); Text("\(g.rows.list.count)").foregroundStyle(p.fg4).monospacedDigit(); Image(systemName: "chevron.right").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(p.fg4).rotationEffect(.degrees(open ? 90 : 0)); Spacer(minLength: 0) }.font(.ui(14.5, .medium)).foregroundStyle(p.fg3).frame(height: 40).contentShape(.rect)
+            }.buttonStyle(.plain).accessibilityAddTraits(.isHeader).accessibilityValue(open ? "Open" : "Closed")
             if g.done.bool, picked == nil { Button("Dismiss all") { store.act("suggested.dismiss", ["keys": g.rows.list.map(\.key.str)]) }.buttonStyle(.plain).font(.ui(14.5, .medium)).foregroundStyle(p.accentText) }
         }.textCase(nil).padding(.horizontal, 32).padding(.top, 6).listRowInsets(.init())
     }
@@ -192,6 +192,7 @@ private struct SuggestionForm<Top: View, More: View>: View {
     @State private var prompt = ""
     @State private var filled = false
     @State private var reading = false
+    @FocusState private var typing: Bool
     private var at: [String: Any] { ["id": session, "task": task] }
     private func edit(_ patch: [String: Any]) { store.tell("suggest.edit", at.merging(["patch": patch]) { a, _ in a }) }
     var body: some View {
@@ -201,21 +202,22 @@ private struct SuggestionForm<Top: View, More: View>: View {
                 top
                 if r.exists {
                     if folded { Button { withAnimation(.smooth(duration: 0.3)) { reading.toggle() } } label: { HStack(spacing: 6) { Text("Instructions"); Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(p.fg3).rotationEffect(.degrees(reading ? 90 : 0)); Spacer(minLength: 0) }.font(.ui(16.5, .medium)).foregroundStyle(p.fg).frame(minHeight: 32).contentShape(.rect) }.buttonStyle(.plain).accessibilityValue(reading ? "Open" : "Closed") }
-                    else { TextField("Title", text: $title.said { edit(["title": $0]) }, axis: .vertical).font(.ui(22, .semibold)).foregroundStyle(p.fg).tint(p.accent) }
-                    if !folded || reading { TextField("What to do", text: $prompt.said { edit(["prompt": $0]) }, axis: .vertical).font(.ui(16.5)).lineSpacing(4).foregroundStyle(p.fg).tint(p.accent).lineLimit(folded ? 4...60 : 4...12).padding(14).background(p.fill, in: .rect(cornerRadius: 18, style: .continuous)) }
-                    options(r)
+                    else { TextField("Title", text: $title.said { edit(["title": $0]) }, axis: .vertical).focused($typing).font(.ui(22, .semibold)).foregroundStyle(p.fg).tint(p.accent) }
+                    if !folded || reading { TextField("What to do", text: $prompt.said { edit(["prompt": $0]) }, axis: .vertical).focused($typing).font(.ui(16.5)).lineSpacing(4).foregroundStyle(p.fg).tint(p.accent).lineLimit(folded ? 4...60 : 4...12).padding(14).background(p.fill, in: .rect(cornerRadius: 18, style: .continuous)) }
+                    options(r).simultaneousGesture(TapGesture().onEnded { typing = false })
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(22).disabled(going) }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(22).background { Color.clear.contentShape(.rect).onTapGesture { typing = false } }.disabled(going) }
                 .scrollDismissesKeyboard(.interactively).scrollEdgeEffectStyle(.soft, for: .all).background { Floor() }
                 .onChange(of: r.title.exists, initial: true) { _, on in if on, !filled { title = r.title.str; prompt = r.prompt.str; filled = true } }
                 .onChange(of: r.state.str) { _, s in if s == "started" || s == "dismissed" { nav.back() } }
                 .safeAreaBar(edge: .bottom) { VStack(spacing: 10) {
                     ToastView()
                     if let m = r.message.string ?? (going ? nil : r.blocked.string) { Text(m).font(.ui(14.5)).foregroundStyle(r.message.exists ? p.danger : p.fg3).multilineTextAlignment(.center) }
-                    HStack(spacing: 8) {
+                    // The keyboard leaves little room: it's for the text.
+                    if !typing { HStack(spacing: 8) {
                         more(going)
                         Button { store.act("suggest.start", at.merging(["page": page]) { a, _ in a }) } label: { Text(going ? "Starting" : r.retry.bool ? "Try again" : "Start").shine(going) }.buttonStyle(Press(kind: .ink, height: 50)).disabled(!r.exists || going || r.blocked.exists)
-                    }
+                    } }
                 }.padding(.horizontal, 16).padding(.bottom, 6).background { if folded { Fade() } } }
         }
     }
@@ -252,7 +254,6 @@ struct SuggestedSort: View {
     @Environment(Store.self) private var store
     @Environment(\.p) private var p
     @Environment(\.nav) private var nav
-    @State private var busy = false
     var body: some View {
         Watch(name: "suggested-sort") { v in
             ScrollView { VStack(alignment: .leading, spacing: 18) {
@@ -261,7 +262,7 @@ struct SuggestedSort: View {
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 22).padding(.top, 8) }.background { Floor() }.navigationTitle(v.title.str)
                 .safeAreaBar(edge: .bottom) { VStack(spacing: 10) {
                     ToastView()
-                    Button { busy = true; Task { let ok = await store.run("suggested.sort", ["keys": v["keys"].strings]).bool; busy = false; if ok { nav.back() } } } label: { Text(v.yes.string ?? "Sort").shine(busy) }.buttonStyle(Press(kind: .ink, height: 50)).disabled(busy || !v.model.exists)
+                    Button { store.act("suggested.sort", ["keys": v["keys"].strings, "model": v.ref.str].merging(v.effort.string.map { ["effort": $0] } ?? [:]) { a, _ in a }); nav.back() } label: { Text(v.yes.string ?? "Sort") }.buttonStyle(Press(kind: .ink, height: 50)).disabled(!v.model.exists)
                 }.padding(.horizontal, 16).padding(.bottom, 6) }
         }
     }

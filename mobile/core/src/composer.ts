@@ -420,14 +420,15 @@ export async function complete(session: string | undefined, text: string, cursor
     const query = said.replace(/^"/, "");
     const start = upto.length - said.length - 1;
     const place = { key: () => "", call: (method: "fs.mentions" | "suggestions.find", q: { query: string; limit?: number }) => rpcFor(session).call(method, { ...q, cwd }) };
-    if (words && noTask?.cwd === cwd && noTask.start === start && words.startsWith(noTask.words)) return [];
+    const on = session ?? homeOn();
+    if (words && noTask && noTask.on === on && noTask.cwd === cwd && noTask.start === start && words.startsWith(noTask.words) && Date.now() - noTask.at < 10_000) return [];
     const mcp = (handleFor(session)?.view.state.mcp ?? []).some((s) => s.status === "connected" && s.resources);
     const [files, tasks, resources] = await Promise.all([
         words ? [] : rpcFor(session).call("fs.mentions", { cwd, query }),
         query.trim() ? findTasks(place, query) : [],
         session && mcp && query && !words ? rpc.call("session.mcpResources", { id: session, query }).catch(() => []) : [],
     ]);
-    if (words && !tasks.length) noTask = { cwd, start, words };
+    if (words && !tasks.length) noTask = { on, cwd, start, words, at: Date.now() };
     const quoted = (p: string) => (/\s/.test(p) ? `@"${p}" ` : `@${p}${p.endsWith("/") ? "" : " "}`);
     // Tasks before files whose names don't have what's typed, after a few that do.
     const lead = files[0]?.split("/").at(-1)?.toLowerCase().includes(query.toLowerCase()) ? 4 : 0;
@@ -439,5 +440,5 @@ export async function complete(session: string | undefined, text: string, cursor
         ...resources.map((r): Pick => ({ kind: "resource", name: r.title ?? r.name, detail: r.server, ...put(start, `@${r.mention} `) })),
     ].slice(0, 12);
 }
-/** Words after an @ that no suggested task's title has: nor has what's typed on from them. */
-let noTask: { cwd: string; start: number; words: string } | undefined;
+/** Words after an @ that no suggested task's title has: nor has what's typed on from them, for a while. */
+let noTask: { on: string | undefined; cwd: string; start: number; words: string; at: number } | undefined;
