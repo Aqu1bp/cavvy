@@ -2512,6 +2512,18 @@ describe("secrets in Claude Code and Codex sessions (request_secret, run_with_se
             expect(t.asked[0]).toMatchObject({ tool: { name: "Bash" }, input: { command }, secrets: ["API_X_TOKEN"] });
         });
 
+        for (const [who, cli, settings] of [["for a rule", "claude-code", { permissions: { ask: ["mcp__cavvy__run_with_secrets"] } }], ["in Manual, on another CLI", "opencode", {}]] as const) {
+            test(`allowed ${who}, after a switch to Plan while the card was open: it doesn't run`, async () => {
+                const secrets = new SecretStore();
+                secrets.set("API_X_TOKEN", VALUE);
+                const t = await makeAgent({ provider: "claude-code", secrets, ui: { requestSecret: async () => undefined }, settings, ask: () => (t.switchMode("plan"), { allow: true }) });
+                const r = await (t.agent as any).runWithSecrets({ command: curl, names: ["API_X_TOKEN"], cli }, new AbortController().signal);
+                expect(t.asked).toHaveLength(1);
+                expect(r).toMatchObject({ isError: true, text: expect.stringContaining("Plan mode is active") });
+                expect(existsSync(join(cwd, "used.txt"))).toBe(false);
+            });
+        }
+
         test("a sub-agent's call of the user's own server by that name is checked as any MCP tool's", async () => {
             const name = "mcp__cavvy__run_with_secrets";
             const t = await makeAgent({ provider: "codex", settings: { permissions: { deny: [name] } } });

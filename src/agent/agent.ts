@@ -3547,12 +3547,16 @@ export class Agent {
         const store = this.state.secrets;
         if (!store) return refuse("This session holds no secrets.");
         const input = { command: o.command, description: o.description, timeout: o.timeoutMs };
-        const r = this.secretsRule({ ...input, secrets: o.names });
+        const rule = () => this.secretsRule({ ...input, secrets: o.names });
+        const r = rule();
         if (r.refused) return refuse(r.refused);
         if (r.asks || (!r.runs && !decidesOnSecrets(o.cli) && this.o.mode.get() !== "auto")) {
             // The signal withdraws the prompt if the CLI cancels the call.
             const no = await this.askSecrets(input, o.names, r.decision, signal, this.servedDeclined, { signal });
             if (no) return refuse(no.message);
+            // The mode or the rules may have changed while it was asked: to Plan, where nothing runs.
+            const now = rule().refused;
+            if (now) return refuse(now);
         }
         // Its own copy of the state: these secrets only, and a cd in it doesn't move the session.
         const state: ToolState = { ...this.state, secrets: store.only(o.names) };
