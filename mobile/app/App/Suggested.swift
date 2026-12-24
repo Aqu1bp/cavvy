@@ -149,9 +149,9 @@ struct SuggestedTask: View {
     @Environment(\.nav) private var nav
     var body: some View {
         Watch(name: "suggested-task", params: ["key": key]) { v in
-            Group { if v.gone.bool { Text("It isn't waiting any more.").font(.ui(16)).foregroundStyle(p.fg3).frame(maxWidth: .infinity, maxHeight: .infinity) } else if v.task.exists { SuggestionForm(session: v.session.str, task: v.task.str, page: true, folded: true) { said(v) } more: { away in
-                Button("Dismiss") { store.act("suggested.dismiss", ["keys": [key]]); nav.back() }.buttonStyle(Press(kind: .quiet, height: 50)).disabled(away)
-                Button("Ask") { store.perform(J(["suggested.ask", ["keys": [key]]]), in: nav) }.buttonStyle(Press(kind: .quiet, height: 50)).disabled(away)
+            Group { if v.gone.bool { Text("It isn't waiting any more.").font(.ui(16)).foregroundStyle(p.fg3).frame(maxWidth: .infinity, maxHeight: .infinity) } else if v.task.exists { SuggestionForm(session: v.session.str, task: v.task.str, page: true, folded: true) { said(v) } more: { going in
+                Button("Dismiss") { store.act("suggested.dismiss", ["keys": [key]]); nav.back() }.buttonStyle(Press(kind: .quiet, height: 50)).disabled(going || v.off.bool)
+                Button("Ask") { store.perform(J(["suggested.ask", ["keys": [key]]]), in: nav) }.buttonStyle(Press(kind: .quiet, height: 50)).disabled(going || v.off.bool)
             } } else { Late { Waiting() }.frame(maxWidth: .infinity, maxHeight: .infinity) } }
         }.background { Floor() }.navigationBarTitleDisplayMode(.inline)
     }

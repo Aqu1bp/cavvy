@@ -32,7 +32,7 @@ const KINDS: Record<SuggestionNote["kind"], { label: string; icon: string; tone?
 const [query, setQuery] = createSignal("");
 /** The project it was left on, so coming back finds it. */
 const [project, setProject] = createSignal<string>();
-/** A sort was asked for: a moment longer than that takes, for its session to be listed. */
+/** A sort was asked for: as long after as machines have to say what they have, its session among it. */
 const [sortOn, setSortOn] = createSignal(false);
 
 const rowOf = (key: string) => waiting()?.find((r) => keyOf(r) === key);
@@ -106,11 +106,14 @@ view<{ key: string }>("suggested-task", (p) => {
     const [problem, setProblem] = createSignal<string>();
     const [why, setWhy] = createSignal<string>();
     const [left, setLeft] = createSignal(false);
-    // Its machine has to be there to say so.
-    const off = createMemo(() => Boolean(waiting()) && !rowOf(p.key) && reachable(row()?.machine));
+    // Its machine has to be there to say so, and to have had the time to since it came back.
+    const there = createMemo(() => { const m = row()?.machine; return reachable(m) && !silent().includes(m ?? ""); });
+    const off = createMemo(() => Boolean(waiting()) && !rowOf(p.key));
+    let back = 0;
+    createEffect(on(there, (is) => void (is && (back = Date.now())), { defer: true }));
     createEffect(() => {
-        if (!off()) return void setLeft(false);
-        const t = setTimeout(() => setLeft(true), 1000);
+        if (!off() || !there()) return void setLeft(false);
+        const t = setTimeout(() => setLeft(true), Math.max(1000, back + 4000 - Date.now()));
         onCleanup(() => clearTimeout(t));
     });
     let asked = false;
@@ -125,7 +128,7 @@ view<{ key: string }>("suggested-task", (p) => {
         if (!r || left()) return waiting() ? { gone: true } : null;
         const n = r.note;
         return {
-            session: r.session, task: r.id, title: plainTitle(r), kind: n && n.level !== "done" ? KINDS[n.kind] : undefined, done: n?.done && `${n.done}.`,
+            session: r.session, task: r.id, off: off() || undefined, title: plainTitle(r), kind: n && n.level !== "done" ? KINDS[n.kind] : undefined, done: n?.done && `${n.done}.`,
             // Not sorted yet: what its own agent said it saw.
             text: n ? n.text : why(), when: n?.when, sure: n?.sure, from: sessionTitle(r) || "Session", at: r.at, problem: problem(),
         };
@@ -175,6 +178,9 @@ act({
         const rows = rowsOf(p.keys);
         if (!rows.length || sortOn()) return;
         setSortOn(true);
-        setTimeout(() => void sortTasks(rows, p.model, p.effort).catch(reportError).finally(() => setTimeout(() => setSortOn(false), 1000)), 400);
+        setTimeout(() => void sortTasks(rows, p.model, p.effort).then(
+            () => setTimeout(() => setSortOn(false), 4000),
+            (e) => (setSortOn(false), reportError(e)),
+        ), 400);
     },
 });
