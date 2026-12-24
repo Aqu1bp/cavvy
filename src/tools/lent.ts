@@ -24,6 +24,8 @@ export function lendKind(tool: string): Lendable | undefined {
 export interface Lends {
     /** `decided`: the lender's mode the call was decided under here (lentAs), sent with it; none, it isn't sent. */
     call(tool: string, input: Record<string, unknown>, signal: AbortSignal, decided?: PermissionMode): Promise<ToolResult>;
+    /** Which machine a call of `kind` goes to now, to compare: one that left and came back is another. */
+    lender(kind: Lendable): unknown;
 }
 
 let lentNow: ReadonlySet<Lendable> = new Set();

@@ -34,6 +34,8 @@ export interface SeenLine {
 export interface RefTarget {
     x: number;
     y: number;
+    /** Its middle, when it's pressed elsewhere: a swipe goes across the whole of it. */
+    middle?: { x: number; y: number };
     frame: [number, number, number, number];
     name: string;
     /** A password field: what's typed in it isn't said back. */
@@ -191,10 +193,10 @@ export function outline(root: AxNode, screen: { width: number; height: number },
                 const around = role === "button" && x1 - x0 >= screen.width * 0.9 && y1 - y0 >= screen.height * 0.9;
                 const [px = -1, py = -1] = n.press ?? [];
                 // Clear of its edges: an element may have moved a little by the time it's tapped (refNow).
-                const press = px >= x0 + 4 && px <= x1 - 4 && py >= y0 + 4 && py <= y1 - 4;
+                const press = px >= x0 + 5 && px <= x1 - 5 && py >= y0 + 5 && py <= y1 - 5;
+                const middle = { x: around ? x0 + 10 : Math.round(((x0 + x1) / 2) * 10) / 10, y: around ? statusBar(screen) + 10 : Math.round(((y0 + y1) / 2) * 10) / 10 };
                 refs.set(ref, {
-                    x: around ? x0 + 10 : press ? px : Math.round(((x0 + x1) / 2) * 10) / 10,
-                    y: around ? statusBar(screen) + 10 : press ? py : Math.round(((y0 + y1) / 2) * 10) / 10,
+                    ...(press && !around ? { x: px, y: py, middle } : middle),
                     frame: f,
                     name: label || value || role,
                     ...(role === "securefield" ? { secure: true } : {}),

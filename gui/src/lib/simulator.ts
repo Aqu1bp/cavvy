@@ -52,8 +52,12 @@ export function wheelTurn(s: WheelSwipe, size: number, atEdge: boolean): WheelSw
 const WHEEL_PACE = 10;
 const WHEEL_PACE_LEAST = 0.08;
 const WHEEL_PACE_MOST = 3;
-/** Less room than this between where the finger goes down and the screen's edge moves nothing. */
+/** Less than this left to go once the finger has lifted at the edge is left out: a drag that short is a tap. */
 const WHEEL_ROOM = 0.03;
+/** Points a finger moves before the device takes it for a drag, and some: one lifted before is a tap on what's under it. */
+const WHEEL_DRAG = 14;
+/** Turns this far apart add up to a drag: a mouse's slow notches are a few pixels each. */
+export const WHEEL_ADDS_MS = 600;
 /** A turn this long after the last is on its own; closer, the turns are a series, a trackpad's, which come as they are. */
 export const WHEEL_SERIES_MS = 20;
 /** A turn moving the finger this far (a share of the screen) goes at the pace when it's on its own. */
@@ -79,8 +83,14 @@ export function wheelPaced(from: Point, to: Point, ms: number, grip: Point): { a
     if (edge.x === at.x && edge.y === at.y) return { at, to };
     const rest = { x: grip.x + to.x - edge.x, y: grip.y + to.y - edge.y };
     const end = onScreen(rest);
-    if ((end.x !== rest.x || end.y !== rest.y) && Math.hypot(end.x - grip.x, end.y - grip.y) < WHEEL_ROOM) return { at: edge, to: edge };
+    if (Math.hypot(end.x - grip.x, end.y - grip.y) < WHEEL_ROOM) return { at: edge, to: edge };
     return { at: grip, to: rest, lifted: edge };
+}
+
+/** Whether a finger put down at `from` for the turns so far (`by`) drags, on a screen of `size` points: less moves nothing. */
+export function wheelDrags(from: Point, by: Point, size: Size): boolean {
+    const to = onScreen({ x: from.x - by.x, y: from.y - by.y });
+    return Math.hypot((to.x - from.x) * size.width, (to.y - from.y) * size.height) >= WHEEL_DRAG;
 }
 
 /** A turn much larger than the one before while coasting: the fingers are back, and this is a new swipe. */

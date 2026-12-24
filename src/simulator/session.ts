@@ -1196,7 +1196,7 @@ export class SimulatorSession {
         else {
             const r = start.target;
             // Across most of the element (or the screen), centered on it: a row's middle, not the switch at its end.
-            if (r) start = { ...start, x: clamp((r.frame[0] + r.frame[2] / 2) / screen.width), y: clamp((r.frame[1] + r.frame[3] / 2) / screen.height) };
+            if (r?.middle) start = { ...start, x: r.middle.x / screen.width, y: r.middle.y / screen.height };
             const spanX = r ? (r.frame[2] * 0.7) / screen.width : 0.6;
             const spanY = r ? (r.frame[3] * 0.7) / screen.height : 0.5;
             const dir = o.direction ?? "up";

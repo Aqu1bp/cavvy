@@ -333,7 +333,7 @@ Returns the screen once it's still, as a new outline; it says when the user used
     async preview(input, ctx) {
         // What it does, as one would say it ("Tap button "Save" on the simulator"): it heads the prompt, and a
         // notification puts "Wants to" before it.
-        const ref = input.ref && elementOf(input.ref, ctx?.state?.simulatorScreen);
+        const ref = input.ref && elementOf(input.ref, ctx?.state?.simulatorScreen?.text);
         const on = " on the simulator";
         if (input.action === "type") {
             // Nothing to type: it empties the field.
@@ -420,8 +420,16 @@ function lendable(tool: Tool<any>): Tool<any> {
         ...(validate ? { validate: (input: any, ctx: ToolContext) => (far(ctx) ? undefined : validate.call(tool, input, ctx)) } : {}),
         run: async (input, ctx) => {
             const there = far(ctx);
+            const lender = there?.lender("simulator");
+            // Another Mac's refs, or this one's from before it left: not what the card named, or the agent read.
+            if (there && lender && (input as { ref?: string }).ref !== undefined && ctx.state.simulatorScreen?.lender !== lender) return { content: "Your Mac's Cavvy has connected again since you last read the screen. Take a new snapshot with SimulatorSnapshot.", isError: true };
             const r = there ? await there.call(tool.name, input as Record<string, unknown>, ctx.signal, ctx.lentAs).then(keptHere) : await run.call(tool, input, ctx);
-            if (/^\s*- .*\[e\d+\]/m.test(r.content)) ctx.state.simulatorScreen = r.content;
+            if (!r.isError || r.content.startsWith("Not done: ")) {
+                // The outline is what follows the line naming the device: what comes before can repeat what the agent wrote.
+                const outline = r.content.split(/^.* \(i(?:Pad)?OS[^)\n]*\), \d+×\d+ points\.$/m).slice(1).at(-1);
+                const kept = ctx.state.simulatorScreen;
+                ctx.state.simulatorScreen = { text: outline ?? (kept?.lender === lender ? kept?.text : undefined) ?? "", lender };
+            }
             return r;
         },
     };

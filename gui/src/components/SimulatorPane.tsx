@@ -10,7 +10,7 @@ import type { SessionHandle } from "../state/app";
 import { app, reportError } from "../state/app";
 import { adoptSimulatorState, loadSimulatorState, setSimulatorShown, sim, simulatorState } from "../state/simulator";
 import { settingsTab } from "../state/ui";
-import { AGENT_ACTIVE_MS, cornerRadius, deviceDetail, onScreen, paneNote, placeScreen, screenFraction, takenNote, WHEEL_JUMP, wheelPaced, WHEEL_SERIES_MS, wheelStart, wheelSwipesAgain, wheelTurn, type Rect, type Size, type WheelSwipe } from "../lib/simulator";
+import { AGENT_ACTIVE_MS, cornerRadius, deviceDetail, onScreen, paneNote, placeScreen, screenFraction, takenNote, WHEEL_ADDS_MS, WHEEL_JUMP, wheelDrags, wheelPaced, WHEEL_SERIES_MS, wheelStart, wheelSwipesAgain, wheelTurn, type Rect, type Size, type WheelSwipe } from "../lib/simulator";
 import { Menu } from "./ui/Menu";
 import { Spinner } from "./ui/bits";
 import "../styles/browser-pane.css";
@@ -227,6 +227,8 @@ export function SimulatorPane(p: { handle: SessionHandle }) {
               frame?: number;
           }
         | undefined;
+    /** Turns too small so far for a drag (wheelDrags). */
+    let turned: { x: number; y: number; at: number } | undefined;
     let moving = 0;
     let move: { x: number; y: number } | undefined;
 
@@ -313,12 +315,23 @@ export function SimulatorPane(p: { handle: SessionHandle }) {
         const r = at();
         const pxY = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
         const pxX = e.deltaMode === 1 ? e.deltaX * 16 : e.deltaX;
-        const dy = pxY / r.height;
-        const dx = pxX / r.width;
+        let dy = pxY / r.height;
+        let dx = pxX / r.width;
         const size = Math.abs(pxX) + Math.abs(pxY);
         if (wheel && p0 && wheelSwipesAgain(wheel.swipe, size)) endWheel();
-        const alone = !wheel || e.timeStamp - wheel.at >= WHEEL_SERIES_MS;
+        const last = wheel ?? turned;
+        const alone = !last || e.timeStamp - last.at >= WHEEL_SERIES_MS;
         if (!wheel) {
+            // No finger until it's a drag: down and up again on the spot, it would press what's under the pointer.
+            const before = turned && e.timeStamp - turned.at < WHEEL_ADDS_MS ? turned : { x: 0, y: 0 };
+            dx += before.x;
+            dy += before.y;
+            const s = state()?.screen;
+            if (!s || !wheelDrags(p0!, { x: dx, y: dy }, { width: s.width / scale(), height: s.height / scale() })) {
+                turned = { x: dx, y: dy, at: e.timeStamp };
+                return;
+            }
+            turned = undefined;
             wheel = { ...p0!, grip: p0!, timer: 0 as unknown as ReturnType<typeof setTimeout>, swipe: wheelStart(size), at: e.timeStamp };
             send({ kind: "touch", phase: "down", x: wheel.x, y: wheel.y });
         }

@@ -1,7 +1,7 @@
 // The Simulator pane's arithmetic (gui/src/lib/simulator.ts): where the screen is drawn, where a pointer lands on it,
 // and what the pane says in place of the screen; and when the agent's use of it is news (gui/src/state/simulator.ts).
 import { expect, test } from "bun:test";
-import { cornerRadius, deviceDetail, paneNote, placeScreen, SCREEN_MARGIN, screenFraction, takenNote, wheelPaced, wheelStart, wheelSwipesAgain, wheelTurn } from "../gui/src/lib/simulator";
+import { cornerRadius, deviceDetail, paneNote, placeScreen, SCREEN_MARGIN, screenFraction, takenNote, wheelDrags, wheelPaced, wheelStart, wheelSwipesAgain, wheelTurn } from "../gui/src/lib/simulator";
 import { adoptSimulatorState, setSimulatorShown, simulatorUnseen } from "../gui/src/state/simulator";
 import type { SimulatorDevice, SimulatorState } from "../src/server/protocol";
 
@@ -80,6 +80,16 @@ test("a wheel's notch moves the finger at a pace, slower as it gets near, and st
     expect(wheelPaced(grip, { x: 0.5, y: -4 }, 100, grip).at.y).toBeCloseTo(0.2, 5);
 });
 
+test("turns too small for a drag, or with no room for one, put no finger down", () => {
+    const phone = { width: 402, height: 874 };
+    const at = { x: 0.5, y: 0.5 };
+    expect(wheelDrags(at, { x: 0, y: 4 / 874 }, phone)).toBe(false);
+    expect(wheelDrags(at, { x: 0, y: 15 / 874 }, phone)).toBe(true);
+    expect(wheelDrags(at, { x: -15 / 402, y: 0 }, phone)).toBe(true);
+    // Over the bar at the bottom, turning up.
+    expect(wheelDrags({ x: 0.5, y: 0.995 }, { x: 0, y: -0.2 }, phone)).toBe(false);
+});
+
 test("many notches take the finger over the screen again and again, all the way", () => {
     const grip = { x: 0.5, y: 0.7 };
     let at = grip;
@@ -95,8 +105,8 @@ test("many notches take the finger over the screen again and again, all the way"
     }
     expect(gone).toBeCloseTo(2.5, 5);
     expect(lifts).toBe(3);
-    // The last bit of the way, however short.
-    expect(wheelPaced({ x: 0.5, y: 0.01 }, { x: 0.5, y: -0.02 }, 100, grip)).toMatchObject({ at: grip, to: { y: expect.closeTo(0.68, 5) }, lifted: { y: 0 } });
+    // The last bit of the way isn't worth another finger: a drag that short is a tap.
+    for (const rest of [-0.02, -3e-17]) expect(wheelPaced({ x: 0.5, y: 0.01 }, { x: 0.5, y: rest }, 100, grip)).toEqual({ at: { x: 0.5, y: 0 }, to: { x: 0.5, y: 0 } });
     // With no room to go from where the pointer is, it stops at the edge.
     expect(wheelPaced({ x: 0.5, y: 0.01 }, { x: 0.5, y: -1 }, 100, { x: 0.5, y: 0.01 })).toEqual({ at: { x: 0.5, y: 0 }, to: { x: 0.5, y: 0 } });
 });
