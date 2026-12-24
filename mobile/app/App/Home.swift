@@ -5,7 +5,6 @@ struct Home: View {
     @Environment(\.p) private var p
     @State private var renaming: J?
     @State private var name = ""
-    @State private var sift = Sift.all
     /// Those picked, while several are being chosen to act on at once.
     @State private var picked: Set<String>?
 
@@ -14,28 +13,25 @@ struct Home: View {
     /// The machines shown here that can't be reached.
     private var away: String? {
         let off = store.machines.filter { $0.note.str == "Offline" && (store.machine == nil || $0["key"].str == store.machine) }
-        return off.isEmpty ? nil : off.count > 2 ? "\(off.count) machines are offline" : "\(off.map(\.name.str).joined(separator: " and ")) \(off.count == 1 ? "is" : "are") offline"
+        return off.isEmpty ? nil : off.count > 1 ? "\(off.count) machines are offline" : store.machine != nil || store.machines.count < 2 ? "Offline" : "\(off[0].name.str) is offline"
     }
 
     var body: some View {
-        let v = store.sessions.v, all = mine(v.rows), l = all.filter(sift.has), one = store.machines.count < 2
+        let v = store.sessions.v, l = mine(v.rows)
+        // One machine's sessions don't each say it.
+        let one = store.machines.count < 2 || store.machine != nil
+        let live = l.filter(\.live.bool), days = l.filter { !$0.live.bool }.reduce(into: [(name: String, rows: [J])]()) { a, s in if a.last?.name == s.day.str { a[a.count - 1].rows.append(s) } else { a.append((s.day.str, [s])) } }
         Group {
         // Each its own: a list that gains its bars while it's covered keeps the room it had without them.
         if store.machines.isEmpty { ScrollView { if v.exists { Pairing() } }.scrollBounceBehavior(.basedOnSize) } else {
         List {
-            ForEach(l, id: \.id.str) { row($0, one) }
-            if l.isEmpty { Text(v.loaded.bool ? sift.none : "Connecting").font(.ui(16)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).padding(.top, 180).plainRow() }
-            if sift == .all { more("Snoozed", mine(v.snoozed), one); more("Settled", mine(v.settled), one) }
+            if !live.isEmpty { Section { ForEach(live, id: \.id.str) { s in row(s, one, card: true, first: s.id.str == live[0].id.str) } } }
+            ForEach(days, id: \.name) { d in Section { ForEach(d.rows, id: \.id.str) { row($0, one) } } header: { Text(d.name).font(.ui(14.5, .medium)).foregroundStyle(p.fg3).textCase(nil).padding(.leading, 32).padding(.bottom, 4).listRowInsets(.init()) }.listSectionMargins(.horizontal, 0) }
+            if l.isEmpty { Text(v.loaded.bool ? "No sessions yet" : "Connecting").font(.ui(16)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).padding(.top, 180).plainRow() }
+            more("Snoozed", mine(v.snoozed), one); more("Settled", mine(v.settled), one)
         }
-        .listStyle(.plain).scrollContentBackground(.hidden).scrollEdgeEffectStyle(.soft, for: .all).environment(\.defaultMinListRowHeight, 0)
-        .animation(.smooth(duration: 0.45), value: l.map { $0.id.str + $0.status.str })
-        .safeAreaBar(edge: .top) {
-            VStack(alignment: .leading, spacing: 0) {
-                FilterPills(on: $sift, rows: all)
-                // Their rows are as they were left: said once, not on each. In the bar: a list keeps its place as a row comes in over its first, out of sight.
-                if let away { Text(away).font(.ui(14)).foregroundStyle(p.fg3).lineLimit(1).padding(.horizontal, 18).padding(.vertical, 6).transition(.opacity) }
-            }.animation(.smooth, value: away)
-        }
+        .listStyle(.insetGrouped).listSectionSpacing(18).contentMargins(.top, 8, for: .scrollContent).scrollContentBackground(.hidden).scrollEdgeEffectStyle(.soft, for: .all).environment(\.defaultMinListRowHeight, 0).environment(\.defaultMinListHeaderHeight, 0)
+        .animation(.smooth(duration: 0.45), value: l.map { $0.id.str + $0.status.str + ($0.live.bool ? "+" : "") })
         .refreshable { await store.run("refresh") }
         .safeAreaBar(edge: .bottom) {
             VStack(spacing: 10) { ToastView(); if let picked { several(picked) } else { start } }.padding(.horizontal, 16).padding(.bottom, 4).background { Fade() }
@@ -44,15 +40,17 @@ struct Home: View {
         }
         .background { Ground(veil: .home) }
         .toolbar {
-            if !store.machines.isEmpty { ToolbarItem(placement: .topBarLeading) { if picked != nil { Button("Cancel") { withAnimation(.smooth) { picked = nil } } } else { machines } } }
-            ToolbarItem(placement: .principal) { Text(picked.map { $0.isEmpty ? "Select sessions" : "\($0.count) selected" } ?? store.machines.first { $0["key"].str == store.machine }?.name.str ?? "Sessions").font(.ui(17, .semibold)).foregroundStyle(p.fg).lineLimit(1).truncationMode(.middle).frame(maxWidth: 190).contentTransition(.opacity).accessibilityAddTraits(.isHeader) }
-            if picked == nil { ToolbarItemGroup(placement: .topBarTrailing) {
-                if !store.machines.isEmpty { Button("Search", systemImage: "magnifyingglass") { store.sheet("find") } }
-                Menu {
-                    if !store.machines.isEmpty { Button("Pull requests", systemImage: "arrow.triangle.pull") { store.github("pr", in: store.nav) }; Button("Issues", systemImage: "smallcircle.filled.circle") { store.github("issue", in: store.nav) } }
-                    Section { Button("Settings", systemImage: "gearshape") { store.nav.go(.settings) } }
-                } label: { Image(systemName: "ellipsis") }.accessibilityLabel("More")
-            } } else { ToolbarItem(placement: .topBarTrailing) { let all = l.map(\.id.str); Button(picked == Set(all) ? "None" : "All") { picked = picked == Set(all) ? [] : Set(all) } } }
+            ToolbarItem(placement: .topBarLeading) {
+                if picked != nil { Button("Cancel") { withAnimation(.smooth) { picked = nil } } } else {
+                    Menu {
+                        if !store.machines.isEmpty { Button("Pull requests", systemImage: "arrow.triangle.pull") { store.github("pr", in: store.nav) }; Button("Issues", systemImage: "smallcircle.filled.circle") { store.github("issue", in: store.nav) } }
+                        Section { Button("Settings", systemImage: "gearshape") { store.nav.go(.settings) } }
+                    } label: { Image(systemName: "line.3.horizontal") }.accessibilityLabel("Menu")
+                }
+            }
+            ToolbarItem(placement: .principal) { if picked == nil, !store.machines.isEmpty { machines } else { title(picked.map { $0.isEmpty ? "Select sessions" : "\($0.count) selected" } ?? "Sessions").accessibilityAddTraits(.isHeader) } }
+            if picked != nil { ToolbarItem(placement: .topBarTrailing) { let all = l.map(\.id.str); Button(picked == Set(all) ? "None" : "All") { picked = picked == Set(all) ? [] : Set(all) } } }
+            else if !store.machines.isEmpty { ToolbarItem(placement: .topBarTrailing) { Button("Search", systemImage: "magnifyingglass") { store.sheet("find") } } }
         }
         .navigationBarTitleDisplayMode(.inline)
         .alert("Rename session", isPresented: .init(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -60,6 +58,7 @@ struct Home: View {
             TextField("Name", text: $name); Button("Cancel", role: .cancel) {}; Button("Suggest one") { store.act("regenerateTitle", ["id": id]) }; Button("Rename") { store.act("rename", ["id": id, "text": name]) }
         }
     }
+    private func title(_ t: String) -> some View { Text(t).font(.ui(17, .semibold)).foregroundStyle(p.fg).lineLimit(1).truncationMode(.middle).contentTransition(.opacity) }
 
     /// What can be done with those picked: what the desktop's selection offers.
     private func several(_ ids: Set<String>) -> some View {
@@ -70,9 +69,10 @@ struct Home: View {
             .disabled(ids.isEmpty).padding(.horizontal, 10).pane()
     }
 
+    /// Whose sessions these are, and the way to another machine's.
     private var machines: some View {
         @Bindable var store = store
-        let off = store.machines.contains { !$0.up.bool }
+        let on = store.machines.first { $0["key"].str == store.machine }?.name.str
         return Menu {
             Picker("Machine", selection: $store.machine.animation(.smooth)) {
                 Label("All machines", systemImage: "square.stack.3d.up").tag(String?.none)
@@ -80,8 +80,12 @@ struct Home: View {
             }
             Button("Add a machine", systemImage: "plus") { store.sheet("pair") }
         } label: {
-            HStack(spacing: 8) { Mark(size: 19, c: p.fg, dot: off ? p.fg4 : p.accent); Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(p.fg3) }.padding(.horizontal, 4)
-        }.accessibilityLabel(store.machine == nil ? "All machines" : "One machine")
+            // Their rows are as they were left: said once, here, not on each.
+            VStack(spacing: 1) {
+                HStack(spacing: 5) { title(on ?? "Sessions"); Image(systemName: "chevron.down").font(.system(size: 10.5, weight: .bold)).foregroundStyle(p.fg3) }
+                if let away { Text(away).font(.ui(12.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.middle).transition(.opacity) }
+            }.frame(maxWidth: 240).contentShape(.rect).animation(.smooth, value: away)
+        }.accessibilityLabel(on ?? "Sessions, all machines").accessibilityValue(away ?? "").accessibilityAddTraits(.isHeader)
     }
 
     /// The message box, where it is in every session: here it starts one.
@@ -97,16 +101,17 @@ struct Home: View {
     }
 
     @ViewBuilder private func more(_ t: String, _ l: [J], _ one: Bool) -> some View {
-        if !l.isEmpty {
-            Folded(title: t, count: l.count) { ForEach(l, id: \.id.str) { row($0, one) } }
-        }
+        if !l.isEmpty { Section { Folded(title: t, count: l.count) { ForEach(l, id: \.id.str) { row($0, one) } } }.listSectionMargins(.horizontal, 0) }
     }
 
-    private func row(_ s: J, _ one: Bool) -> some View {
+    /// `card`: among what's going on, on a surface of its own.
+    private func row(_ s: J, _ one: Bool, card: Bool = false, first: Bool = true) -> some View {
         let running = ["working", "needs"].contains(s.status.str)
         let id = s.id.str, chosen = picked?.contains(id)
-        return Button { if let chosen { if chosen { picked?.remove(id) } else { picked?.insert(id) } } else { store.nav.go(.session(id)) } } label: { SessionRow(s: s, one: one, chosen: chosen).equatable() }
-            .buttonStyle(RowPress()).plainRow(insets: 10)
+        return Button { if let chosen { if chosen { picked?.remove(id) } else { picked?.insert(id) } } else { store.nav.go(.session(id)) } } label: { SessionRow(s: s, one: one, card: card, chosen: chosen).equatable().padding(.horizontal, card ? 0 : 16) }
+            .buttonStyle(RowPress(inset: card ? 5 : 0, sides: card ? 0 : 16)).listRowInsets(.init()).listRowBackground(card ? p.card : .clear).listRowSeparator(.hidden)
+            // Not the list's own: that one keeps its colour when the look changes.
+            .overlay(alignment: .top) { if !first { Rectangle().fill(p.line).frame(height: 0.7).padding(.horizontal, 16).allowsHitTesting(false) } }
             .swipeActions(edge: .trailing, allowsFullSwipe: !running) {
                 if !running { Button("Archive", systemImage: "archivebox") { store.act("archive", ["id": s.id.str]) }.tint(p.lineStrong); Button("Snooze", systemImage: "moon") { store.sheet("snooze", ["id": s.id.str]) }.tint(p.lineStrong) }
                 else { Button("Stop", systemImage: "stop.fill") { store.act("stopRow", ["id": s.id.str]) }.tint(p.danger) }
@@ -151,7 +156,7 @@ private struct Folded<C: View>: View {
     @State private var open = false
     @Environment(\.p) private var p
     var body: some View {
-        Button { withAnimation(.smooth(duration: 0.3)) { open.toggle() } } label: { HStack(spacing: 7) { Text(title); Text("\(count)").monospacedDigit(); Image(systemName: "chevron.right").font(.system(size: 10.5, weight: .semibold)).rotationEffect(.degrees(open ? 90 : 0)); Spacer() }.font(.ui(15)).foregroundStyle(p.fg3).padding(.horizontal, 18).frame(height: 46).contentShape(.rect) }.buttonStyle(.plain).plainRow()
+        Button { withAnimation(.smooth(duration: 0.3)) { open.toggle() } } label: { HStack(spacing: 6) { Text(title); Text("\(count)").monospacedDigit(); Image(systemName: "chevron.right").font(.system(size: 10.5, weight: .semibold)).rotationEffect(.degrees(open ? 90 : 0)); Spacer() }.font(.ui(14.5, .medium)).foregroundStyle(p.fg3).padding(.horizontal, 32).frame(height: 40).contentShape(.rect) }.buttonStyle(.plain).plainRow()
         if open { content }
     }
 }
@@ -160,80 +165,52 @@ extension View {
     func plainRow(insets: CGFloat = 0) -> some View { listRowInsets(.init(top: 0, leading: insets, bottom: 0, trailing: insets)).listRowSeparator(.hidden).listRowBackground(Color.clear) }
 }
 
-enum Sift: CaseIterable, Identifiable {
-    case all, needs, working, done
-    var id: Self { self }
-    var name: String { switch self { case .all: "All"; case .needs: "Needs you"; case .working: "Working"; case .done: "Finished" } }
-    var none: String { switch self { case .all: "No sessions yet"; case .needs: "Nothing needs you"; case .working: "Nothing is working"; case .done: "Nothing new has finished" } }
-    /// Which of these it's under is the core's to say.
-    func has(_ s: J) -> Bool { switch self { case .all: true; case .needs: s["in"].str == "needs"; case .working: s["in"].str == "working"; case .done: s["in"].str == "done" } }
-}
-
-struct FilterPills: View {
-    @Binding var on: Sift
-    var rows: [J]
-    @Environment(\.p) private var p
-    /// Not a row that scrolls: in a bar at the top, iOS 27.2 pushes one down by the bar over it.
-    var body: some View {
-        ViewThatFits(in: .horizontal) { pills(Sift.allCases); VStack(alignment: .leading, spacing: 7) { pills([.all, .needs]); pills([.working, .done]) }; VStack(alignment: .leading, spacing: 7) { ForEach(Sift.allCases) { pills([$0]) } } }
-            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 10)
-    }
-    private func pills(_ l: [Sift]) -> some View {
-            HStack(spacing: 7) { ForEach(l) { f in
-                let n = rows.count { f.has($0) }
-                Button { withAnimation(.smooth(duration: 0.3)) { on = f } } label: {
-                    HStack(spacing: 5) {
-                        Text(f.name).foregroundStyle(on == f ? p.inkFg : p.fg)
-                        if f != .all, n > 0 { Text("\(n)").monospacedDigit().foregroundStyle(on == f ? p.inkFg.opacity(0.65) : f == .needs ? p.warn : p.fg3).contentTransition(.numericText()) }
-                    }.lineLimit(1).fixedSize().font(.ui(14.5, .medium)).padding(.horizontal, 12).padding(.vertical, 5).frame(minHeight: 36).background(on == f ? p.ink : .clear, in: .capsule).contentShape(.capsule)
-                }.buttonStyle(.plain).pane(when: on != f).accessibilityAddTraits(on == f ? .isSelected : [])
-            } }
-    }
-}
-
-/// Whose it is, what it is, and where: the folder and the machine. The ring says how it stands; with Differentiate Without Color on, a mark does too.
+/// What it is, how it's doing when that's news (else when it last moved), then whose it is and where: the folder and the machine.
 struct SessionRow: View, Equatable {
     var s: J; var one = false
+    /// It's among what's going on.
+    var card = false
     /// Picked or not, while several are being chosen.
     var chosen: Bool?
     @Environment(\.p) private var p
     @Environment(\.dynamicTypeSize) private var big
-    @Environment(\.accessibilityDifferentiateWithoutColor) private var shapes
-    nonisolated static func == (a: SessionRow, b: SessionRow) -> Bool { a.s == b.s && a.one == b.one && a.chosen == b.chosen }
+    nonisolated static func == (a: SessionRow, b: SessionRow) -> Bool { a.s == b.s && a.one == b.one && a.card == b.card && a.chosen == b.chosen }
     private var st: String { s.status.str }
-    private var fresh: Bool { s.fresh.bool }
-    private var ring: Color { if s.off.exists { return .clear }; return switch st { case "needs": p.warn; case "working": p.working.opacity(0.7); case "failed": p.danger; default: fresh ? p.ok : .clear } }
-    private var stands: String { switch st { case "needs": "Needs you. \(s.ask.str)"; case "working": "Working"; case "failed": "Failed"; default: fresh ? "Finished" : "" } }
-    private var quiet: Bool { ring == .clear }
-    private var place: String { [s.project.string, one ? nil : s.on.string, s.off.string].compactMap { $0 }.joined(separator: " · ") }
     var body: some View {
+        let huge = big.isAccessibilitySize
         HStack(spacing: 13) {
             if let chosen { Image(systemName: chosen ? "checkmark.circle.fill" : "circle").font(.system(size: 22)).foregroundStyle(chosen ? p.accent : p.fg4).transition(.move(edge: .leading).combined(with: .opacity)) }
-            AgentMark(agent: s.provider.str, size: 21, named: true).opacity(quiet ? 0.6 : 1).frame(width: 44, height: 44).background(p.fill, in: .circle)
-                .overlay { Circle().strokeBorder(ring, lineWidth: 1.75) }
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(s.title.str).font(.ui(17, quiet ? .regular : .medium)).foregroundStyle(quiet ? p.fg2 : p.fg).lineLimit(big.isAccessibilitySize ? 2 : 1)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(s.title.str).font(.ui(17, card ? .medium : .regular)).foregroundStyle(p.fg).lineLimit(huge ? 2 : 1)
                     Spacer(minLength: 0)
-                    if s.pinned.bool { Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(p.fg3).accessibilityLabel("Pinned") }
-                    if shapes { mark.alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + 6 } }
-                    if let z = s.snoozed.string { Text(z).font(.ui(14)).foregroundStyle(p.fg3) }
-                    else if let d = s.at.date { TimelineView(.periodic(from: .now, by: 20)) { t in Text(ago(d, t.date)).font(.ui(14)).monospacedDigit().foregroundStyle(p.fg3) } }
+                    if !huge { stands }
                 }
-                HStack(spacing: 8) { Text(s.making.bool ? "Making its worktree" : place).lineLimit(1); if let n = s.suggested.string { Text(n).foregroundStyle(p.accentText).lineLimit(1).fixedSize() } }.font(.ui(15)).foregroundStyle(p.fg3)
+                if huge { stands }
+                HStack(spacing: 7) {
+                    AgentMark(agent: s.provider.str, size: 14, named: true)
+                    Text(s.making.bool ? "Making its worktree" : [s.project.string, one ? nil : s.short.string].compactMap { $0 }.joined(separator: " · ")).lineLimit(1)
+                    if let n = s.suggested.string { Text(n).foregroundStyle(p.accentText).lineLimit(1).fixedSize() }
+                }.font(.ui(15)).foregroundStyle(p.fg3)
             }
         }
-        .padding(.horizontal, 8).padding(.vertical, 11).frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine).accessibilityValue(stands).accessibilityAddTraits(chosen == true ? .isSelected : [])
+        .padding(.horizontal, 16).padding(.vertical, card ? 13 : 10).frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine).accessibilityAddTraits(chosen == true ? .isSelected : [])
     }
-    @ViewBuilder private var mark: some View {
-        switch st {
-        case "needs": Image(systemName: "exclamationmark").font(.system(size: 12, weight: .bold)).foregroundStyle(p.warn)
-        case "working": Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(p.working)
-        case "failed": Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).foregroundStyle(p.danger)
-        default: if fresh { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(p.ok) }
-        }
+    private var stands: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            // Elsewhere its heading says so.
+            if s.pinned.bool, card { Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(p.fg3).accessibilityLabel("Pinned") }
+            if let z = s.snoozed.string { Text(z).foregroundStyle(p.fg3) }
+            else if let o = s.off.string { Text(o).foregroundStyle(p.fg3) }
+            else if let w = s.word.string { Text(w).foregroundStyle(st == "needs" ? p.warn : st == "failed" ? p.danger : w == "Stopped" ? p.fg2 : p.ok) }
+            else if let d = s.at.date { TimelineView(.periodic(from: .now, by: 20)) { t in
+                if st == "working" { Text(worked(d, t.date)).foregroundStyle(p.accentText).shine() } else { Text(ago(d, t.date)).foregroundStyle(p.fg3) }
+            } }
+        }.font(.ui(14.5)).monospacedDigit().lineLimit(1).fixedSize()
     }
+    /// By the minute, as the window's row has it.
+    private func worked(_ d: Date, _ now: Date) -> String { let m = Int(now.timeIntervalSince(d)) / 60; return m < 1 ? "Working" : "Working \(m < 60 ? "\(m)m" : "\(m / 60)h \(m % 60)m")" }
 }
 
 struct ArchivedScreen: View {
@@ -245,7 +222,7 @@ struct ArchivedScreen: View {
             let l = v.rows.list.filter { q.isEmpty || $0.title.str.localizedCaseInsensitiveContains(q) || $0.project.str.localizedCaseInsensitiveContains(q) }
             List {
                 ForEach(l, id: \.id.str) { s in
-                    Button { store.nav.go(.session(s.id.str)) } label: { SessionRow(s: s).equatable() }.buttonStyle(RowPress()).plainRow(insets: 10)
+                    Button { store.nav.go(.session(s.id.str)) } label: { SessionRow(s: s).equatable() }.buttonStyle(RowPress()).plainRow(insets: 4)
                         .swipeActions(edge: .trailing) { Button("Restore", systemImage: "tray.and.arrow.up") { store.act("archive", ["id": s.id.str, "on": false]) }.tint(p.lineStrong) }
                         .contextMenu { Button("Restore", systemImage: "tray.and.arrow.up") { store.act("archive", ["id": s.id.str, "on": false]) }; Button("Delete", systemImage: "trash", role: .destructive) { store.act("delete", ["id": s.id.str]) } }
                 }

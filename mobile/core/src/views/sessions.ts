@@ -4,13 +4,14 @@ import { createSignal } from "solid-js";
 import type { SessionSummary } from "@shared/protocol";
 import { AWAY_WORDS, away, branchOf, modelOf, rowStatus, suggestedLabel, usualBranch } from "../../../../gui/src/components/Sidebar";
 import { asking } from "../../../../gui/src/lib/rail";
-import { DAYS, dayOf, isSnoozed, orderSessions } from "../../../../gui/src/lib/session-order";
+import { dayOf, isSnoozed, orderSessions } from "../../../../gui/src/lib/session-order";
 import { wakeTime } from "../../../../gui/src/lib/format";
 import { snoozeChoices } from "../../../../gui/src/lib/snooze";
 import { app, connFor, connOn, isUnread, problemFor } from "../../../../gui/src/state/app";
 import { machineList, machineOfKey, onMachines, overviewOf, waitingAt } from "../hub";
 import { prefs } from "../../../../gui/src/state/prefs";
 import { act } from "../act";
+import { isLive, shortName, standingOrder, wordOf } from "../standing";
 import { view } from "../view";
 
 const [rev, setRev] = createSignal(0);
@@ -60,18 +61,15 @@ export function sessionRow(s: SessionSummary) {
     const status = rowStatus(s, unread);
     const off = away(s);
     const branch = branchOf(s);
+    const name = nameOn(s.machine);
     return {
-        id: s.id, title: s.title, project: s.projectName, machine: s.machine, on: nameOn(s.machine), branch: usualBranch(branch) ? undefined : branch,
+        id: s.id, title: s.title, project: s.projectName, machine: s.machine, on: name, short: name && shortName(name, machineList().map((m) => m.name)), branch: usualBranch(branch) ? undefined : branch,
         status, off: off && AWAY_WORDS[off], ask: status === "needs" ? asking(s) : undefined, allows: (status === "needs" && s.waitingKind === "permission") || undefined,
-        // Which of the list's filters it's under.
-        in: status === "needs" ? "needs" : status === "working" ? "working" : unread || status === "failed" ? "done" : undefined,
+        word: wordOf(s, status, unread), live: isLive(s, status, unread) || undefined,
         fresh: unread || undefined, provider: modelOf(s)?.split(":")[0], model: modelOf(s), pinned: s.pinned || undefined, settled: s.settled || undefined, neverSettle: s.neverSettle || undefined, making: s.making || undefined,
         at: status === "working" && s.turnStartedAt ? s.turnStartedAt : s.updatedAt, suggested: off ? undefined : suggestedLabel(s), snoozed: isSnoozed(s) ? wakeTime(s.snoozedUntil!, Date.now()) : undefined, run: s.run && { id: s.run.id, model: s.run.modelName, label: s.run.label },
     };
 }
-
-/** Needs you, then what's working, then the rest by day, each as the window orders them. */
-const rank = (r: ReturnType<typeof sessionRow>) => (r.status === "needs" ? 0 : r.status === "working" ? 1 : 2);
 
 /** Left while a session works, the app stays running to hear that it's needed: iOS shows a banner as long. This phone's own. */
 const STAYS = "phone.stays";
@@ -84,7 +82,7 @@ view("sessions", () => () => {
     const now = Date.now();
     const ordered = orderSessions(app.sessions);
     const shown = ordered.filter((s) => !s.settled && !isSnoozed(s));
-    const rows = shown.map((s) => ({ ...sessionRow(s), day: dayOf(s, now) })).sort((a, b) => rank(a) - rank(b) || (rank(a) === 2 ? DAYS.indexOf(a.day) - DAYS.indexOf(b.day) : 0));
+    const rows = standingOrder(shown.map((s) => ({ s, row: { ...sessionRow(s), day: dayOf(s, now) } })));
     return {
         conn: app.conn, loaded: app.sessionsLoaded, early: early() || undefined, quiet: !prefs.notifications || undefined, stays: (prefs.notifications && stays()) || undefined, machines: machineRows(), rows,
         settled: ordered.filter((s) => s.settled && !isSnoozed(s)).map(sessionRow), snoozed: ordered.filter(isSnoozed).map(sessionRow), archived: app.archived.length,

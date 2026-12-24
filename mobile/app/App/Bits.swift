@@ -58,8 +58,12 @@ struct Press: ButtonStyle {
     }
 }
 struct RowPress: ButtonStyle {
+    /// On a surface with corners of its own, it keeps off its edge.
+    var inset: CGFloat = 0
+    /// Room at its sides that isn't lit.
+    var sides: CGFloat = 0
     @Environment(\.p) private var p
-    func makeBody(configuration c: Configuration) -> some View { c.label.contentShape(.rect).background(p.fg.opacity(c.isPressed ? 0.06 : 0), in: .rect(cornerRadius: 14)).animation(.easeOut(duration: 0.15), value: c.isPressed) }
+    func makeBody(configuration c: Configuration) -> some View { c.label.contentShape(.rect).background { RoundedRectangle(cornerRadius: inset > 0 ? 20 : 14, style: .continuous).fill(p.fg.opacity(c.isPressed ? 0.06 : 0)).padding(inset).padding(.horizontal, sides) }.animation(.easeOut(duration: 0.15), value: c.isPressed) }
 }
 
 /// What floats at the bottom sits on the ground's own colour, faded in, so what scrolls under it never fights its words.

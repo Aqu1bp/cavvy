@@ -259,7 +259,7 @@ struct FindSheet: View {
                 let named = v.sessions.list, hits = v.hits.list
                 if named.isEmpty, hits.isEmpty { Spacer(); if !v.query.str.isEmpty, !v.busy.bool { Text("No matches").font(.ui(16)).foregroundStyle(p.fg3) }; Spacer(); Spacer() }
                 else { ScrollView { LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(named, id: \.id.str) { s in Button { store.show(s.id.str) } label: { SessionRow(s: s) }.buttonStyle(RowPress()) }
+                    ForEach(named, id: \.id.str) { s in Button { store.show(s.id.str) } label: { SessionRow(s: s) }.buttonStyle(RowPress()).padding(.horizontal, -6) }
                     ForEach(hits, id: \.key.str) { h in Button { let a = ["id": h.id, "seg": h.seg, "index": h.index, "role": h.role, "machine": h.machine, "cwd": h.cwd].compactMapValues(\.v); store.act("find.open", a); store.show(h.id.str) } label: {
                         VStack(alignment: .leading, spacing: 5) { HStack(spacing: 8) { Text(h.title.str).font(.ui(16, .medium)).foregroundStyle(p.fg).lineLimit(1); Spacer(minLength: 4); Text(h.ago.str).font(.ui(14)).foregroundStyle(p.fg3) }
                             Text(snippet(h)).font(.ui(15)).foregroundStyle(p.fg3).lineLimit(2).multilineTextAlignment(.leading) }.padding(.horizontal, 10).padding(.vertical, 11).frame(maxWidth: .infinity, alignment: .leading)
