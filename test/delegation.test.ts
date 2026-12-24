@@ -977,22 +977,34 @@ describe("Claude Code as the main agent", () => {
         expect(Session.load(session.path).heldReports.size).toBe(0);
     });
 
-    test("a message sent while the CLI is on its way to a wait ends that wait; read, the next one waits again", async () => {
+    test("a message a CLI read before it calls doesn't end that call's wait", async () => {
         const { agent, run, g } = await leftReview();
-        const before = mcpResults().length;
-        calls([{ tool: "task_status", args: { task_id: "task-1", wait_seconds: 30 } }, { tool: "task_status", args: { task_id: "task-1", wait_seconds: 1 } }]);
+        calls([{ tool: "task_status", args: { task_id: "task-1", wait_seconds: 1 } }]);
         const running = run("anything yet?");
+        // Claude Code takes one sent while no call runs at once: what it calls next is its answer to it.
         agent.queueChanged();
         expect(await running).toBe("done");
-        const [first, second] = mcpResults().slice(before).map((r: { text: string }) => r.text);
-        expect(first).toContain("The wait ended early because the user sent a message");
-        expect(second).toContain("is still running");
-        expect(second).not.toContain("ended early");
-        // One sent with no turn running (during a ! command, say) is the next prompt: its first wait is a wait.
-        agent.queueChanged();
-        calls([{ tool: "task_status", args: { task_id: "task-1", wait_seconds: 1 } }]);
-        expect(await run("and now?")).toBe("done");
+        expect(mcpResults().at(-1).text).toContain("is still running");
         expect(mcpResults().at(-1).text).not.toContain("ended early");
+        g.open();
+    });
+
+    test("a message sent while a Cavvy model writes its call ends the call's wait; read, the next one waits", async () => {
+        const answers: string[] = [];
+        const { agent, run } = await makeAgent({ provider: "gemini", client: childClient, wakes: true });
+        const g = gate();
+        (agent as any).runChild = async () => (await g.wait(), { status: "done", report: "Looks fine.", model: "gemini:gemini-test", tokens: 1, durationMs: 1 });
+        (agent as any).tasks().start({ description: "Review", prompt: "Review", agent: "explore", model: "gemini:gemini-test", writes: false });
+        script = (req, n) => {
+            const last = JSON.stringify(req.messages.at(-1));
+            if (n > 1) answers.push(last);
+            if (n === 1) agent.queueChanged();
+            return n < 3 ? use(`s${n}`, "TaskStatus", { task_id: "task-1", wait_seconds: n === 1 ? 30 : 1 }) : say("Still on it.");
+        };
+        expect(await run("anything yet?")).toBe("done");
+        expect(answers[0]).toContain("The wait ended early because the user sent a message");
+        expect(answers[1]).toContain("is still running");
+        expect(answers[1]).not.toContain("ended early");
         g.open();
     });
 

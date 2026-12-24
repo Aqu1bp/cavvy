@@ -669,7 +669,11 @@ export class Agent {
     queueChanged() {
         this.tellQueued();
         // It's read once the call running now returns: one that only waits on a task returns for it.
-        if (this.running && !this.o.isSubagent) this.tasks().endWaits();
+        if (!this.running || this.o.isSubagent) return;
+        this.tasks().endWaits();
+        // When a CLI reads it is the CLI's own matter (Claude Code does at once while no call runs, cutting its reply): it
+        // ends the waits under way, not those still to come. A turn of Cavvy's own hands it over itself (drainSteering).
+        if (isAgentBackend(this.client)) this.tasks().messagesRead();
     }
 
     private tellQueued() {
@@ -3176,10 +3180,7 @@ export class Agent {
     private emitFromBackend(e: AgentEvent) {
         if (e.type === "text" || e.type === "thinking" || e.type === "tool_call_start" || e.type === "tool_start") this.modelTookPrompt = true;
         // Tools' results go back to the model in its next request: the cache is read from about now.
-        if (e.type === "tool_end") {
-            this.backendRequestAt = Date.now();
-            this.delegations?.messagesRead();
-        }
+        if (e.type === "tool_end") this.backendRequestAt = Date.now();
         e = redactBackendEvent(e);
         this.noteServedCall(e, this.servedMain);
         // The CLI's own to-do list (Claude Code's TodoWrite, Antigravity's steps): the session's steps, as Cavvy's own TodoWrite's are.
