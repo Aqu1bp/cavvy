@@ -884,7 +884,7 @@ export class Runtime {
         this.toolState.simulator = new SimulatorSession({ settings: () => this.settings() });
         // On a server: tools it hasn't got and another of the user's machines lends it (its Mac's simulators). Kept for
         // as long as the session, so a call made after the Mac has left is told that, not that there are no simulators.
-        if (engine.away) this.toolState.lends = { call: (tool, input, signal, decided) => engine.borrow(this, tool, input, signal, decided), lender: (kind) => engine.lenderOf(kind)?.[0] };
+        if (engine.away) this.toolState.lends = { call: (tool, input, signal, decided) => engine.borrow(this, tool, input, signal, decided) };
         this.toolState.simulator.onChange(() => this.engine.sendSimulator(this.id, this.simulator.state()));
         this.toolState.secrets!.onChange(() => this.setState({ secrets: this.toolState.secrets!.names() }));
         // The user's servers, for an agent to set one up or add one: from their own machine only (a server reaches no other machine of theirs).

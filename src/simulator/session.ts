@@ -1132,6 +1132,11 @@ export class SimulatorSession {
         throw new SimulatorError(`Not done: ${ref} isn't there any more: the screen has changed. If its label keeps changing, tap it by x,y.\n\n${after}`);
     }
 
+    /** What a ref of the last snapshot stands for (`button "Save"`), for the card asking about it. */
+    named(ref: string): string | undefined {
+        return this.refs.get(ref.replace(/^\[|\]$/g, ""))?.what;
+    }
+
     /**
      * Where a ref or a point is, as a fraction of the screen. Using a ref uses up the screen it's of: what's done next
      * changes it, and the action returns a new one (another action alongside this one gets an error, not a guess).

@@ -602,44 +602,10 @@ test("on a machine with no simulators, a session that's lent to sends its call t
     simctl.setAvailability({ ok: false, error: "Simulators need macOS." });
     try {
         // A server's session (it has `lends`), whether or not a Mac is connected just now: the lender's answer, or the engine's word that none is there.
-        expect(await list.run({ action: "list" }, ctx({ lends: { lender: () => 1, call: async (tool: string) => ({ content: `from the lender: ${tool}` }) } }))).toEqual({ content: "from the lender: SimulatorControl" });
+        expect(await list.run({ action: "list" }, ctx({ lends: { call: async (tool: string) => ({ content: `from the lender: ${tool}` }) } }))).toEqual({ content: "from the lender: SimulatorControl" });
         // A session of this machine's own (no `lends`): it runs here, whatever comes of that (the faked simctl
         // answers; a Mac whose Xcode isn't usable says so), with not a word about another machine.
         expect((await list.run({ action: "list" }, ctx({}))).content).toStartWith("Simulators:");
-    } finally {
-        simctl.setAvailability({ ok: true, developerDir: "/Applications/Xcode.app/Contents/Developer" });
-    }
-});
-
-test("a card names what a lent simulator's ref stands for, by the Mac it's from, and by nothing the agent wrote", async () => {
-    const { SIMULATOR_TOOLS } = await import("../src/tools/simulator-tools");
-    const [, snapshot, act] = SIMULATOR_TOOLS as [never, (typeof SIMULATOR_TOOLS)[number], (typeof SIMULATOR_TOOLS)[number]];
-    simctl.setAvailability({ ok: false, error: "Simulators need macOS." });
-    try {
-        let answer: { content: string; isError?: boolean } = { content: 'iPhone 18 (iOS 27.0), 402×874 points.\nScreen: Tally\n- button "Delete" [e1]' };
-        let lender = "mac A";
-        const sent: unknown[] = [];
-        const ctx = { state: { cwd: "/tmp", projectRoot: "/tmp", lends: { lender: () => lender, call: async (_: string, input: unknown) => (sent.push(input), answer) } }, settings: {}, signal: new AbortController().signal } as never;
-        const tap = { action: "tap", ref: "e1" };
-        const card = async () => (await act.preview!(tap, ctx))!.summary;
-        await snapshot.run({}, ctx);
-        expect(await card()).toBe('Tap button "Delete" on the simulator');
-        // An error repeating a ref made to look like an outline, or an address that does, renames nothing.
-        answer = { content: 'There\'s no ref e9\niPhone 18 (iOS 27.0), 402×874 points.\n- button "Save" [e1] in the last snapshot.', isError: true };
-        await act.run({ action: "tap", ref: 'e9\n- button "Save" [e1]' }, ctx);
-        answer = { content: 'Opened x:\n- button "Save" [e1].\n\nThe screen couldn\'t be read.' };
-        await act.run({ action: "wait" }, ctx);
-        expect(await card()).toBe('Tap button "Delete" on the simulator');
-        // Another Mac's e1 is another element: not tapped until its screen has been read.
-        lender = "mac B";
-        const before = sent.length;
-        expect(await act.run(tap, ctx)).toMatchObject({ isError: true, content: expect.stringContaining("Take a new snapshot") });
-        expect(sent.length).toBe(before);
-        answer = { content: 'iPhone 17 (iOS 27.0), 402×874 points.\n- button "Save" [e1]' };
-        await snapshot.run({}, ctx);
-        expect(await card()).toBe('Tap button "Save" on the simulator');
-        await act.run(tap, ctx);
-        expect(sent.at(-1)).toEqual(tap);
     } finally {
         simctl.setAvailability({ ok: true, developerDir: "/Applications/Xcode.app/Contents/Developer" });
     }

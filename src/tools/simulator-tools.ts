@@ -97,17 +97,6 @@ function typedText(text: string, room: number): string {
     return JSON.stringify("…");
 }
 
-/** The element a ref stands for, as the screen the agent last read has it (`button "Save"`); the ref itself when it hasn't. */
-function elementOf(ref: string, screen = ""): string {
-    const line = screen.split("\n").find((l) => /^\s*- /.test(l) && l.replace(/"(?:[^"\\]|\\.)*"/g, "").includes(` [${ref.replace(/^\[|\]$/g, "")}]`));
-    const m = line && /^\s*- (\S+)(?: ("(?:[^"\\]|\\.)*"))?(?:.*? placeholder=("(?:[^"\\]|\\.)*"))?/.exec(line);
-    if (!m) return ref;
-    const name = m[2] ?? m[3];
-    const label = name ? JSON.stringify(short(JSON.parse(name) as string)) : "";
-    // Text read off the picture (a web page's) is no kind of element.
-    return m[1] === "seen" ? label || ref : `${m[1]}${label ? ` ${label}` : ""}`;
-}
-
 /** A path the agent gave, from the session's folder. */
 function pathOf(p: string, ctx: ToolContext): string {
     return isAbsolute(p) ? p : resolve(ctx.state.cwd, p);
@@ -332,8 +321,8 @@ Returns the screen once it's still, as a new outline; it says when the user used
     },
     async preview(input, ctx) {
         // What it does, as one would say it ("Tap button "Save" on the simulator"): it heads the prompt, and a
-        // notification puts "Wants to" before it.
-        const ref = input.ref && elementOf(input.ref, ctx?.state?.simulatorScreen?.text);
+        // notification puts "Wants to" before it. A simulator on another machine (a server's session) has only the ref.
+        const ref = input.ref && redact(ctx?.state?.simulator?.named(input.ref) ?? input.ref);
         const on = " on the simulator";
         if (input.action === "type") {
             // Nothing to type: it empties the field.
@@ -418,19 +407,10 @@ function lendable(tool: Tool<any>): Tool<any> {
     return {
         ...tool,
         ...(validate ? { validate: (input: any, ctx: ToolContext) => (far(ctx) ? undefined : validate.call(tool, input, ctx)) } : {}),
-        run: async (input, ctx) => {
+        run: (input, ctx) => {
             const there = far(ctx);
-            const lender = there?.lender("simulator");
-            // Another Mac's refs, or this one's from before it left: not what the card named, or the agent read.
-            if (there && lender && (input as { ref?: string }).ref !== undefined && ctx.state.simulatorScreen?.lender !== lender) return { content: "Your Mac's Cavvy has connected again since you last read the screen. Take a new snapshot with SimulatorSnapshot.", isError: true };
-            const r = there ? await there.call(tool.name, input as Record<string, unknown>, ctx.signal, ctx.lentAs).then(keptHere) : await run.call(tool, input, ctx);
-            if (!r.isError || r.content.startsWith("Not done: ")) {
-                // The outline is what follows the line naming the device: what comes before can repeat what the agent wrote.
-                const outline = r.content.split(/^.* \(i(?:Pad)?OS[^)\n]*\), \d+×\d+ points\.$/m).slice(1).at(-1);
-                const kept = ctx.state.simulatorScreen;
-                ctx.state.simulatorScreen = { text: outline ?? (kept?.lender === lender ? kept?.text : undefined) ?? "", lender };
-            }
-            return r;
+            if (!there) return run.call(tool, input, ctx);
+            return there.call(tool.name, input as Record<string, unknown>, ctx.signal, ctx.lentAs).then(keptHere);
         },
     };
 }

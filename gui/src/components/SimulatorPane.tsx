@@ -249,6 +249,7 @@ export function SimulatorPane(p: { handle: SessionHandle }) {
         move = undefined;
         lift();
         endWheel();
+        turned = undefined;
         for (const code of heldKeys) send({ kind: "key", code, down: false });
         heldKeys.clear();
     };
@@ -327,8 +328,10 @@ export function SimulatorPane(p: { handle: SessionHandle }) {
             dx += before.x;
             dy += before.y;
             const s = state()?.screen;
-            if (!s || !wheelDrags(p0!, { x: dx, y: dy }, { width: s.width / scale(), height: s.height / scale() })) {
-                turned = { x: dx, y: dy, at: e.timeStamp };
+            if (!s) return;
+            const { by, drags } = wheelDrags(p0!, { x: dx, y: dy }, { width: s.width / scale(), height: s.height / scale() });
+            if (!drags) {
+                turned = { ...by, at: e.timeStamp };
                 return;
             }
             turned = undefined;

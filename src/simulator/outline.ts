@@ -38,6 +38,8 @@ export interface RefTarget {
     middle?: { x: number; y: number };
     frame: [number, number, number, number];
     name: string;
+    /** What it is, as one would say it: `button "Save"`. */
+    what: string;
     /** A password field: what's typed in it isn't said back. */
     secure?: boolean;
     /** What it is in the tree, to find it there again (a `seen` line has none). */
@@ -199,6 +201,7 @@ export function outline(root: AxNode, screen: { width: number; height: number },
                     ...(press && !around ? { x: px, y: py, middle } : middle),
                     frame: f,
                     name: label || value || role,
+                    what: label || placeholder ? `${role} ${quoted(label || placeholder, 60)}` : role,
                     ...(role === "securefield" ? { secure: true } : {}),
                     element: { role: n.role, label },
                 });
@@ -222,7 +225,7 @@ export function outline(root: AxNode, screen: { width: number; height: number },
         const ref = `e${++seq}`;
         if (!add(`- seen ${quoted(l.text)} [${ref}]`)) break;
         const [x, y, w, h] = l.frame;
-        refs.set(ref, { x: Math.round((x + w / 2) * 10) / 10, y: Math.round((y + h / 2) * 10) / 10, frame: l.frame, name: l.text });
+        refs.set(ref, { x: Math.round((x + w / 2) * 10) / 10, y: Math.round((y + h / 2) * 10) / 10, frame: l.frame, name: l.text, what: quoted(l.text, 60) });
         texts.push(l.text);
     }
     // A phrase that wraps is on two lines.

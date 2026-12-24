@@ -83,11 +83,12 @@ test("a wheel's notch moves the finger at a pace, slower as it gets near, and st
 test("turns too small for a drag, or with no room for one, put no finger down", () => {
     const phone = { width: 402, height: 874 };
     const at = { x: 0.5, y: 0.5 };
-    expect(wheelDrags(at, { x: 0, y: 4 / 874 }, phone)).toBe(false);
-    expect(wheelDrags(at, { x: 0, y: 15 / 874 }, phone)).toBe(true);
-    expect(wheelDrags(at, { x: -15 / 402, y: 0 }, phone)).toBe(true);
-    // Over the bar at the bottom, turning up.
-    expect(wheelDrags({ x: 0.5, y: 0.995 }, { x: 0, y: -0.2 }, phone)).toBe(false);
+    expect(wheelDrags(at, { x: 0, y: 4 / 874 }, phone).drags).toBe(false);
+    expect(wheelDrags(at, { x: 0, y: 15 / 874 }, phone).drags).toBe(true);
+    expect(wheelDrags(at, { x: -15 / 402, y: 0 }, phone).drags).toBe(true);
+    // Over the bar at the bottom, turning up: and what had no room isn't owed when the wheel turns back.
+    expect(wheelDrags({ x: 0.5, y: 0.995 }, { x: 0, y: -0.2 }, phone).by.y).toBeCloseTo(-0.005, 5);
+    expect(wheelDrags({ x: 0.5, y: 0.995 }, { x: 0, y: -0.2 }, phone).drags).toBe(false);
 });
 
 test("many notches take the finger over the screen again and again, all the way", () => {

@@ -100,7 +100,7 @@ describe("text read from the picture", () => {
             '- seen "Learn more" [e5]',
             '- seen "Privacy" [e6]',
         ]);
-        expect(o.refs.get("e5")).toEqual({ x: 60, y: 349, frame: [20, 340, 80, 18], name: "Learn more" });
+        expect(o.refs.get("e5")).toEqual({ x: 60, y: 349, frame: [20, 340, 80, 18], name: "Learn more", what: '"Learn more"' });
         expect(o.texts).toContain("Example Domain");
     });
 

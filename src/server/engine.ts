@@ -4245,10 +4245,6 @@ export class Engine {
     private lenders = new Map<EngineClient, { kinds: Lendable[]; mode: PermissionMode }>();
     private lentCalls = new Map<string, { client: EngineClient; kind: Lendable; rt: Runtime; done: (r: ToolResult) => void }>();
 
-    lenderOf(kind: Lendable) {
-        return [...this.lenders].reverse().find(([, l]) => l.kinds.includes(kind));
-    }
-
     /**
      * A session here calls a tool another of the user's machines lends (src/tools/lent.ts): sent to that machine,
      * which runs it through its own checks. Answers when it does, when the call is given up here, or when that
@@ -4256,7 +4252,7 @@ export class Engine {
      */
     borrow(rt: Runtime, tool: string, input: Record<string, unknown>, signal: AbortSignal, decided?: PermissionMode): Promise<ToolResult> {
         const kind = lendKind(tool);
-        const [client, lender] = (kind && this.lenderOf(kind)) ?? [];
+        const [client, lender] = [...this.lenders].reverse().find(([, l]) => kind !== undefined && l.kinds.includes(kind)) ?? [];
         if (!client || !lender || !kind) {
             if (kind === "browser") return Promise.resolve({ content: macBrowserGoneMessage(rt.toolState.lentBrowser?.lastUrl), isError: true });
             return Promise.resolve({ content: "This runs on your Mac, and Cavvy there isn't connected to this machine right now. Ask the user to open Cavvy on their Mac, then try again.", isError: true });

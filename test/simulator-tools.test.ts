@@ -12,6 +12,7 @@ isolate();
 const { SIMULATOR_TOOLS, SimulatorActTool, SimulatorControlTool, SimulatorSnapshotTool, nativeSimulatorCall, servedSimulatorName, servedSimulatorTool, simulatorAvailable, simulatorServerTools } = await import("../src/tools/simulator-tools");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { SimulatorSession, resetSimulators } = await import("../src/simulator/session");
+const { outline } = await import("../src/simulator/outline");
 const simctl = await import("../src/simulator/simctl");
 const { parseSimulatorInput } = await import("../src/server/engine");
 const { loadSettings, simulatorEnabled } = await import("../src/config/settings");
@@ -1537,12 +1538,14 @@ test("what a tap, a key or a button asks is said as one would say it, so a notif
     expect(await said({ action: "type", text: "hi" })).toBe('Type "hi" on the simulator');
     expect(await said({ action: "type", ref: "e3", clear: true })).toBe("Clear e3 on the simulator");
     expect(await said({ action: "type", clear: true })).toBe("Clear the field on the simulator");
-    // By the screen the agent read, a ref is the element it stands for.
-    const simulatorScreen = ['Tapped "Tally" [e1].', "", "Screen: Tally", '- textfield value="x [e4]" placeholder="New \\"item\\"" [e3]', '  - button "Save" id="save" [e4] (partly off screen)', '- seen "Learn more" [e5]', "- switch [e6]"].join("\n");
-    const named = async (input: Record<string, unknown>) => (await SimulatorActTool.preview!(input as never, { state: { simulatorScreen: { text: simulatorScreen } } } as never))!.summary;
-    expect(await named({ action: "tap", ref: "e4" })).toBe('Tap button "Save" on the simulator');
-    expect(await named({ action: "tap", ref: "[e5]" })).toBe('Tap "Learn more" on the simulator');
-    expect(await named({ action: "swipe", direction: "left", ref: "e6" })).toBe("Swipe left from switch on the simulator");
-    expect(await named({ action: "type", ref: "e3", text: "Eggs" })).toBe('Type "Eggs" into textfield "New \\"item\\"" on the simulator');
-    expect(await named({ action: "tap", ref: "e1" })).toBe("Tap e1 on the simulator");
+    // By the session's last snapshot, a ref is the element it stands for.
+    const { refs } = outline({ role: "AXApplication", children: [{ role: "AXTextField", value: "x", placeholder: 'New "item"', frame: [16, 100, 370, 44] }, { role: "AXButton", label: "Save", frame: [16, 200, 370, 44] }, { role: "AXCheckBox", frame: [16, 300, 370, 44] }] }, { width: 402, height: 874 }, [{ text: "Learn more", confidence: 1, frame: [16, 400, 100, 20] }]);
+    const simulator = new SimulatorSession({ settings: () => ({}) });
+    (simulator as unknown as { refs: typeof refs }).refs = refs;
+    const named = async (input: Record<string, unknown>) => (await SimulatorActTool.preview!(input as never, { state: { simulator } } as never))!.summary;
+    expect(await named({ action: "type", ref: "e1", text: "Eggs" })).toBe('Type "Eggs" into textfield "New \\"item\\"" on the simulator');
+    expect(await named({ action: "tap", ref: "[e2]" })).toBe('Tap button "Save" on the simulator');
+    expect(await named({ action: "swipe", direction: "left", ref: "e3" })).toBe("Swipe left from switch on the simulator");
+    expect(await named({ action: "tap", ref: "e4" })).toBe('Tap "Learn more" on the simulator');
+    expect(await named({ action: "tap", ref: "e9" })).toBe("Tap e9 on the simulator");
 });
