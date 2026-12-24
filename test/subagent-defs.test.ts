@@ -668,6 +668,82 @@ describe("background", () => {
         expect(agent.delegatedTasks[0]!.delivered).toBe(true);
     });
 
+    test("a message sent while a Task is waited on ends the wait: it goes on in the background, and its result comes once", async () => {
+        const g = gate();
+        childScript = async () => (await g.opened, say("the late report"));
+        mainSteps = [
+            () => use("t1", "Task", task("general-purpose"), "main"),
+            async () => {
+                g.open();
+                await until(() => agent.delegatedTasks[0]?.status === "done");
+                return use("g1", "Glob", { pattern: "*.x" }, "main");
+            },
+            () => say("ok", "main"),
+        ];
+        const { run, result, agent } = await makeAgent();
+        const turn = run("go");
+        await until(() => childRequests.length === 1);
+        // Waited on, it's the call's own work: not one of the session's tasks.
+        expect(agent.delegatedTasks).toHaveLength(0);
+        agent.queueChanged();
+        expect(await turn).toBe("done");
+        expect(result("t1")!.isError).toBeFalsy();
+        expect(result("t1")!.content).toContain('Task task-1 "Test task" (general-purpose on gemini:gemini-test) is still running');
+        expect(result("t1")!.content).toContain("The wait ended early because the user sent a message");
+        expect(result("t1")!.content).not.toContain("the late report");
+        expect(childRequests).toHaveLength(1);
+        expect(mainSent.map((t) => t.split("the late report").length - 1)).toEqual([0, 0, 1]);
+    });
+
+    test("one the model asked for before it had read a message doesn't wait; without one it gives its result as ever", async () => {
+        const g = gate();
+        childScript = async (_req, n) => (n === 1 ? (await g.opened, say("first report")) : say("second report"));
+        mainSteps = [
+            () => (agent.queueChanged(), use("t1", "Task", task("explore"), "main")),
+            () => use("t2", "Task", task("explore"), "main"),
+            () => (g.open(), say("ok", "main")),
+        ];
+        const { run, result, agent } = await makeAgent();
+        expect(await run("go")).toBe("done");
+        expect(result("t1")!.content).toContain("is still running");
+        expect(result("t2")!.content).toBe("second report");
+        expect(agent.delegatedTasks.map((t) => t.id)).toEqual(["task-1"]);
+        await agent.delegatedTasks[0]!.settled;
+    });
+
+    test("esc stops a Task that's waited on, and not one a message moved to the background", async () => {
+        const g = gate();
+        let stopped = 0;
+        childScript = async (_req, _n, signal) => {
+            const aborted = new Promise<void>((r) => signal!.addEventListener("abort", () => (stopped++, r()), { once: true }));
+            await Promise.race([g.opened, aborted]);
+            return say("made it");
+        };
+        const { run, agent } = await makeAgent();
+        mainCalls(["t1", "Task", task("general-purpose")]);
+        const first = new AbortController();
+        const waited = run("go", first.signal);
+        await until(() => childRequests.length === 1);
+        first.abort();
+        expect(await waited).toBe("aborted");
+        expect([stopped, agent.delegatedTasks.length]).toEqual([1, 0]);
+
+        const second = new AbortController();
+        let asked = false;
+        mainRequests = [];
+        mainSteps = [() => use("t2", "Task", task("general-purpose"), "main"), () => ((asked = true), new Promise((r) => second.signal.addEventListener("abort", () => r(say("never", "main")))))];
+        const moved = run("again", second.signal);
+        await until(() => childRequests.length === 2);
+        agent.queueChanged();
+        await until(() => asked);
+        second.abort();
+        expect(await moved).toBe("aborted");
+        expect([stopped, agent.delegatedTasks[0]!.status]).toEqual([1, "running"]);
+        g.open();
+        await agent.delegatedTasks[0]!.settled;
+        expect(agent.delegatedTasks[0]!.result!.report).toBe("made it");
+    });
+
     test("an agent type with background: true always runs there; TaskStatus waits for it", async () => {
         defineAgent("bg", "background: true");
         const g = gate();

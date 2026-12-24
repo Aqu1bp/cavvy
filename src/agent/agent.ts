@@ -118,6 +118,7 @@ import {
     orchestrationInstructions,
     orchestratorTitle,
     orchestratorTools,
+    WAIT_ENDED,
     taskReport,
     taskStatusText,
     wasStopped,
@@ -398,6 +399,8 @@ const MAX_RETRIES = 10;
 const MAX_RETRY_AFTER_MS = 5 * 60_000;
 /** Requests that got nothing back for minutes (sse.ts) are tried this many more times. */
 const MAX_STALL_RETRIES = 2;
+/** How a Task's result reaches the model once it's in the background. */
+const TASK_REPORTS = "Its result comes to you automatically when it finishes; TaskStatus shows how it's going, or waits for it.";
 /** After the results of tools a turn was stopped in. */
 const TOOL_INTERRUPT = "[Request interrupted by user for tool use]";
 
@@ -4357,10 +4360,24 @@ export class Agent {
         const req: ChildRequest = { description: opts.description, prompt: opts.prompt, agent, model: opts.model, callId, def };
         // A one-shot run (-p) ends with this turn: nothing would be there to take a background result.
         if (def && (opts.background || def.background) && !this.oneShot) return this.startBackground(req, def, signal);
-        const r = await this.runChild(callId, req, signal);
+        const r = def && !this.oneShot ? await this.runWaited(req, def, signal) : await this.runChild(callId, req, signal);
+        if ("id" in r) return { report: `${taskReport(r)}\n\n${WAIT_ENDED} ${TASK_REPORTS}`, model: r.model, background: true };
         if (r.status === "cancelled") return { report: "The sub-agent was interrupted by the user.", model: r.model };
         if (r.status === "failed") return { report: r.report, isError: true, model: r.model };
         return { report: r.report || "(The sub-agent finished without a report.)", model: r.model };
+    }
+
+    /** A Task the model waits on: its result, or the task it became when the user sent a message meanwhile (the model reads that first). */
+    private async runWaited(req: ChildRequest, def: AgentDef, signal: AbortSignal): Promise<ChildResult | DelegatedTask> {
+        // Taken before anything is awaited: a message that comes while it's being set up counts.
+        const mark = this.tasks().mark();
+        return this.tasks().runHeld({ ...req, model: await this.taskModel(req, def), writes: !def.readOnly && def.isolation !== "worktree" }, signal, mark);
+    }
+
+    /** The model a task runs on, for its row and report: one asked for must be set up; the agent type's falls back to this one. */
+    private async taskModel(req: ChildRequest, def: AgentDef): Promise<string> {
+        const own = !req.model && def.model !== modelRef(this.model) ? def.model : undefined;
+        return req.model ?? (own && (await this.o.helpers?.resolveModel?.(own)) ? own : modelRef(this.model));
     }
 
     /** Times every background task was stopped (stopBackground): a Task being set up meanwhile doesn't start. */
@@ -4371,15 +4388,12 @@ export class Agent {
         // Taken before anything is awaited: a Stop (Esc, /tasks stop) while it's being set up means it doesn't start (#259).
         const generation = this.tasks().generation;
         const stops = this.backgroundStops;
-        // The model it runs on, for its row and report: one asked for must be set up; the agent type's falls back to this one.
-        let model = req.model;
-        if (!model && def.model && def.model !== modelRef(this.model)) model = (await this.o.helpers?.resolveModel?.(def.model)) ? def.model : undefined;
-        model ??= modelRef(this.model);
+        const model = await this.taskModel(req, def);
         if (signal.aborted) return { report: "The user stopped this turn while the background task was being set up, so it wasn't started.", isError: true, model };
         if (stops !== this.backgroundStops) return { report: "The user stopped the background tasks while this one was being set up, so it wasn't started.", isError: true, model };
         const t = this.tasks().start({ ...req, model, generation, writes: !def.readOnly && def.isolation !== "worktree" }, { status: "TaskStatus", cancel: "/tasks stop (the user's)" });
         if (typeof t === "string") return { report: t, isError: true, model };
-        return { report: `Started background task ${t.id} "${t.description}" (${t.agent} on ${t.model}). Its result comes to you automatically when it finishes; TaskStatus shows how it's going, or waits for it.`, model, background: true };
+        return { report: `Started background task ${t.id} "${t.description}" (${t.agent} on ${t.model}). ${TASK_REPORTS}`, model, background: true };
     }
 
     /** The TaskStatus tool: a background task's result or state, or all of them. */

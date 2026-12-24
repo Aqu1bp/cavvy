@@ -279,24 +279,36 @@ export class Delegations {
         const writer = req.writes && running.find((t) => t.writes);
         if (writer) return `Task ${writer.id} "${writer.description}" can change files in this folder, and only one such task runs at a time. Wait for it with ${tools.status}, or use agent "explore" for read-only work (or an agent type with isolation: worktree).`;
         const controller = new AbortController();
-        const t: DelegatedTask = { id: `task-${++this.seq}`, description: req.description, agent: req.agent, model: req.model, effort: req.effort, writes: req.writes, status: "running", startedAt: Date.now(), callId: req.callId, delivered: false, controller, settled: Promise.resolve(), ...(req.foreground ? { foreground: 1 } : {}) };
         // Whether a call waits on it is the session's business, not the child's.
-        const { foreground: _foreground, ...child } = req;
-        const doing = (d: TaskDoing) => {
-            const asked = t.doing?.asking;
-            t.doing = d;
-            // Whether the computer has to stay awake for it (it works, or waits for the user) goes by this.
-            if (asked !== d.asking) this.onChange?.();
-        };
-        t.settled = this.run(child, controller.signal, doing)
+        const { foreground, ...child } = req;
+        const t = this.make(child, controller, Date.now());
+        if (foreground) t.foreground = 1;
+        this.track(t, this.run(child, controller.signal, (d) => this.does(t, d)));
+        return t;
+    }
+
+    private make(req: ChildRequest & { model: string; writes: boolean }, controller: AbortController, startedAt: number): DelegatedTask {
+        return { id: `task-${++this.seq}`, description: req.description, agent: req.agent, model: req.model, effort: req.effort, writes: req.writes, status: "running", startedAt, callId: req.callId, delivered: false, controller, settled: Promise.resolve() };
+    }
+
+    private does(t: DelegatedTask, d: TaskDoing) {
+        const asked = t.doing?.asking;
+        t.doing = d;
+        // Whether the computer has to stay awake for it (it works, or waits for the user) goes by this.
+        if (asked !== d.asking) this.onChange?.();
+    }
+
+    private track(t: DelegatedTask, running: Promise<ChildResult>) {
+        const { signal } = t.controller;
+        t.settled = running
             .then(
                 (r) => {
                     t.result = r;
-                    t.status = controller.signal.aborted && r.status !== "done" ? "cancelled" : r.status;
+                    t.status = signal.aborted && r.status !== "done" ? "cancelled" : r.status;
                 },
                 (e) => {
-                    t.status = controller.signal.aborted ? "cancelled" : "failed";
-                    t.result = { status: t.status, report: redact((e as Error).message ?? String(e)), model: req.model, tokens: 0, durationMs: Date.now() - t.startedAt };
+                    t.status = signal.aborted ? "cancelled" : "failed";
+                    t.result = { status: t.status, report: redact((e as Error).message ?? String(e)), model: t.model, tokens: 0, durationMs: Date.now() - t.startedAt };
                 },
             )
             .finally(() => {
@@ -305,7 +317,38 @@ export class Delegations {
             });
         this.tasks.set(t.id, t);
         this.onChange?.();
-        return t;
+    }
+
+    /**
+     * Run one as its call's own work (the Task tool, waiting): its result, and no task of the session's. Unless the user
+     * sends a message meanwhile (endWaits; `mark` as in wait): it's a task in the background from then on, which `signal`
+     * no longer stops. It ran already, so no limit applies to it.
+     */
+    async runHeld(req: ChildRequest & { model: string; writes: boolean }, signal: AbortSignal, mark: number): Promise<ChildResult | DelegatedTask> {
+        const controller = new AbortController();
+        const stop = () => controller.abort();
+        if (signal.aborted) stop();
+        else signal.addEventListener("abort", stop, { once: true });
+        const startedAt = Date.now();
+        let t: DelegatedTask | undefined;
+        let doing: TaskDoing | undefined;
+        const running = this.run(req, controller.signal, (d) => (t ? this.does(t, d) : void (doing = d)));
+        let end!: () => void;
+        const message = new Promise<undefined>((r) => (end = () => r(undefined)));
+        if (mark !== this.sent) end();
+        else this.waits.add(end);
+        try {
+            const r = await Promise.race([running, message]);
+            // Stopped as the message came: it ends with its call.
+            if (r || controller.signal.aborted) return r ?? (await running);
+            t = this.make(req, controller, startedAt);
+            t.doing = doing;
+            this.track(t, running);
+            return t;
+        } finally {
+            this.waits.delete(end);
+            signal.removeEventListener("abort", stop);
+        }
     }
 
     get(id: string): DelegatedTask | undefined {
@@ -441,7 +484,7 @@ export async function taskStatusText(tasks: Delegations, id: string | undefined,
 }
 
 /** Why a wait came back with the task still running. */
-const WAIT_ENDED = "The wait ended early because the user sent a message, which comes with this result or right after it: answer that first. The task goes on.";
+export const WAIT_ENDED = "The wait ended early because the user sent a message, which comes with this result or right after it: answer that first. The task goes on.";
 
 // ---------------------------------------------------------------------------
 // The MCP tools for Claude Code and Codex
