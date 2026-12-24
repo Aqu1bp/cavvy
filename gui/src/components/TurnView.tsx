@@ -23,6 +23,7 @@ import { activate, app, awayMachine, handleFor, handleVersion, loadTurn, restore
 import { machine, os } from "../lib/platform";
 import { Notice } from "./blocks/Notices";
 import { tagsFor } from "../lib/tags-slot";
+import { commandLead } from "../lib/commands";
 import { hasCompactSummary, hasErrorCard, isWorkRow, leadingNotices, onlyLimit, quietBlocks, quietWake, shownBlocks } from "../lib/notices";
 import { LiveLine, motionMs } from "./LiveLine";
 
@@ -141,6 +142,9 @@ export function UserPrompt(p: { turn: Turn; sessionId?: string; onRewind?: (inde
     const text = () => parts().text;
     const long = () => text().split("\n").length > 14 || text().length > 1400;
     const shell = () => text().startsWith("!");
+    /** A command's "/name", drawn as the composer draws it. */
+    const lead = () => (p.turn.prompt?.command ? commandLead(text()) : "");
+    const words = () => text().slice(lead().length);
     createEffect(on(findReveal, (r) => r?.turnId === p.turn.id && r.part === "prompt" && long() && setExpanded(true)));
     // A long prompt or message opens and closes.
     const clamped = () => (long() && !expanded() ? "clamped" : "");
@@ -194,8 +198,8 @@ export function UserPrompt(p: { turn: Turn; sessionId?: string; onRewind?: (inde
             </Show>
             {/* Not for a message that's only attachments (a side chat's answer brought back, say). */}
             <Show when={text().trim()}>
-                <div class={`bubble user-bubble ${p.turn.prompt?.command ? "bubble-command" : ""} ${shell() ? "shell" : ""} ${clamped()} ${shortPrompt(text()) && !parts().comments.length ? "short" : ""}`} data-find="prompt">
-                    <Show when={shell()} fallback={<span class="user-text">{tagsFor(text())?.sentText(text(), p.turn.blocks.flatMap((b) => (b.t === "notice" ? [b.text] : []))) ?? text()}</span>}>
+                <div class={`bubble user-bubble ${shell() ? "shell" : ""} ${clamped()} ${shortPrompt(text()) && !parts().comments.length ? "short" : ""}`} data-find="prompt">
+                    <Show when={shell()} fallback={<span class="user-text"><Show when={lead()}><span class="hl-cmd">{lead()}</span></Show>{tagsFor(words())?.sentText(words(), p.turn.blocks.flatMap((b) => (b.t === "notice" ? [b.text] : []))) ?? words()}</span>}>
                         <span class="user-text mono">
                             <SquareTerminal size={13} /> {text().slice(1)}
                         </span>

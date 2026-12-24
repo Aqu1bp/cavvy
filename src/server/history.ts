@@ -24,6 +24,7 @@ import { eachLine, linesFromEnd } from "../util/lines";
 import { nextSlice } from "../util/slices";
 import { allProviders, getProvider } from "../providers/registry";
 import { agentCli } from "../backends/defs";
+import { slashCommand } from "../commands/custom";
 
 /** Tool output sent inline; longer output is fetched when the row is opened. */
 export const INLINE_OUTPUT = 4000;
@@ -41,6 +42,9 @@ export function promptText(m: UserMessage): string {
     const first = m.content.find((p) => p.type === "text" && !/^<system-reminder>/.test(p.text));
     return (m.meta?.display ?? (first?.type === "text" ? first.text : textOf(m))).replace(REMINDERS, "").trim();
 }
+
+/** A stored prompt's text as it was sent: a /command for the agent CLI starts with its "/", one sent as words doesn't (asWords). */
+const sentText = (m: UserMessage) => m.content.flatMap((p) => (p.type === "text" && !/^<system-reminder>/.test(p.text) ? [p.text] : []))[0] ?? "";
 
 // ---------------------------------------------------------------------------
 // The transcript, all segments
@@ -974,6 +978,8 @@ export function replay(o: ReplayInput): Turn[] {
         const part = i === segs.length - 1 ? o.range : undefined;
         const midway = (part?.start ?? 0) > 0;
         let turn: Turn | undefined;
+        /** The last prompt sent as a /command: one, if an agent CLI answered it. */
+        let toCli: Turn | undefined;
         const tools = new Map<string, ToolBlock>();
         const start = (prompt: Turn["prompt"], at?: number, index?: number) => {
             if (turn && turn.status === "running") turn.status = "done";
@@ -1071,8 +1077,10 @@ export function replay(o: ReplayInput): Turn[] {
                 if (imported) t.imported = true;
                 if (rec?.end) t.endedAt = rec.end;
                 if (rec?.status && rec.status !== "running") t.status = rec.status;
+                if ((kind ?? "prompt") === "prompt" && !m.meta?.steered && slashCommand(sentText(m))) toCli = t;
                 const steps = o.ui.shown(si, index, m);
                 if (steps) {
+                    if (toCli === t) t.prompt!.command = true;
                     t.blocks.push(...steps.map((b) => restoredBlock(b, o)));
                     shown.add(t);
                 }
@@ -1080,6 +1088,7 @@ export function replay(o: ReplayInput): Turn[] {
             }
             const t = ensure(index);
             const backend = isBackend(m.provider ?? "");
+            if (backend && toCli === t) t.prompt!.command = true;
             if (backend && shown.has(t)) return;
             const previous = seg.messages[index - 1];
             const continuing = previous?.role === "user" && previous.meta?.kind === "continuation";

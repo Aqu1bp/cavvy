@@ -1384,6 +1384,21 @@ describe("fork, rewind and compaction across a wake", () => {
         }
     });
 
+    test("where it compacts is asked once, and again after an /autocompact", async () => {
+        process.env.FAKE_CONTEXT_USAGE = JSON.stringify({ rawMaxTokens: 200_000, autocompactSource: "settings", autoCompactThreshold: 167_000, isAutoCompactEnabled: true });
+        try {
+            const { run, events } = await makeAgent();
+            const asked = async (prompt: string) => {
+                await run(prompt);
+                await Bun.sleep(100);
+                return events.filter((e) => e.type === "compacts_at").length;
+            };
+            expect([await asked("hi"), await asked("hi again"), await asked("/autocompact auto"), await asked("bye")]).toEqual([1, 1, 2, 2]);
+        } finally {
+            delete process.env.FAKE_CONTEXT_USAGE;
+        }
+    });
+
     test("a fork while the original's background work runs gets a session of its own; the original's work goes on", async () => {
         process.env.FAKE_SCENARIO = "two-shells";
         process.env.FAKE_SHELL_MS = "60000";

@@ -499,6 +499,8 @@ export class ClaudeConnection implements CliConnection {
         const context = this.turn().context;
         // The text goes last: Claude Code reads a /command only from the last block (what's before it goes along with it).
         const content = [...mediaBlocks(input.images, input.documents ?? []), ...(context ? [{ type: "text", text: context }] : []), { type: "text", text: input.text }];
+        // It changes where Claude Code compacts: asked again once it has answered.
+        if (/^\s*\/autocompact\b/i.test(input.text)) this.compactAsked.clear();
         this.prompts.set(uuid, { ref: uuid, kind: "prompt", state: "sent" });
         this.outstanding.set(uuid, new Set([uuid]));
         this.answeredBy.set(uuid, []);
@@ -1365,7 +1367,7 @@ export class ClaudeConnection implements CliConnection {
         this.host.usage(usage, { contextTokens: this.contextTokens, contextWindow: window });
     }
 
-    /** Where it compacts by itself: asked once a model has answered, once per process and model (no model call; under a second). */
+    /** Where it compacts by itself: asked once a model has answered, once per process and model, and after an /autocompact (no model call; under a second). */
     private async askCompactAt() {
         const { accountId, model } = this.cliOn;
         // Not in a /compact of Cavvy's, whose host takes no such news: at the next turn.

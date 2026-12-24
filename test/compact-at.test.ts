@@ -152,6 +152,14 @@ test("a session's point: a setting over what its CLI said, by account and model;
         // A setting, maybe another project's, leaves the CLI's own point; after "off", it says only that it's on.
         expect(say("set")).toBe(false);
         expect(at()).toBe(367_000);
+        // An /autocompact counts as soon as the CLI has answered, not once the settings are read anew.
+        const settings = join(process.env.CLAUDE_CONFIG_DIR!, "settings.json");
+        json(settings, { modelSettings: { opus: { autoCompactWindow: 300_000 } } });
+        say("set");
+        expect(at()).toBe(267_000);
+        json(settings, { modelSettings: { opus: { autoCompactWindow: "auto" } } });
+        say(367_000);
+        expect(at()).toBe(367_000);
         say(null);
         expect(at()).toBeUndefined();
         expect(say("set")).toBe(true);

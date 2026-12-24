@@ -157,7 +157,7 @@ export type AgentEvent =
     /** The response a retry kept comes again from its start: what streamed of it goes. */
     | { type: "starts_over" }
     | { type: "usage"; usage: Usage; cost: CostEstimate; contextTokens: number; /** Already accounted for by the backend; only updates a sub-agent's display. */ displayOnly?: boolean }
-    /** An agent CLI said where it compacts by itself (compact-at.ts keeps it), and it's news. */
+    /** An agent CLI said where it compacts by itself (compact-at.ts keeps it). */
     | { type: "compacts_at" }
     /** `idle`: compacting a conversation left idle, before its prompt cache expires. */
     | { type: "compact_start"; auto: boolean; idle?: boolean }
@@ -2774,7 +2774,8 @@ export class Agent {
             usage: (u, o) => this.recordBackendUsage(u, o),
             context: (tokens, window) => this.recordBackendContext(tokens, window),
             compactsAt: (r) => {
-                if (noteCompactAt(r)) this.emit({ type: "compacts_at" });
+                noteCompactAt(r);
+                this.emit({ type: "compacts_at" });
             },
             // An adopted turn's move of its place carries what it wasn't sent, in the same line (adoptedUnsent).
             sessionId: (id, canFork) => {

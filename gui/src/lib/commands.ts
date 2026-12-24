@@ -10,6 +10,9 @@ export function slashName(text: string): string | undefined {
     return name.toLowerCase();
 }
 
+/** The "/name" a sent command starts with, with any space before it; "" when it names none. */
+export const commandLead = (text: string) => (slashName(text) ? text.match(/^\s*\/\S+/)![0] : "");
+
 /** What the GUI does itself for a slash command; the rest go to the server. */
 export type ClientAction = "model" | "mode" | "new" | "rewind" | "fork" | "mcp" | "settings" | "plugins" | "usage" | "context" | "rename" | "export" | "tasks" | "sidechat" | "theme";
 

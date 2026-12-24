@@ -431,7 +431,7 @@ export interface TurnPrompt {
     /** Each image's width and height as shown (0, 0 when unknown): its place is kept while it's fetched. */
     imageSizes?: [number, number][];
     files?: FileChip[];
-    /** Started by a slash command (/init, /review, custom commands). */
+    /** Started by a slash command (/init, /review, custom commands, one its agent CLI runs itself). */
     command?: boolean;
     /** Started by a schedule, not the user: what it is ("Scheduled (every 10m)"). */
     scheduled?: string;

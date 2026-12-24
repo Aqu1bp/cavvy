@@ -158,8 +158,9 @@ function reportedCompactAt(r: Omit<ReportedCompactAt, "at">): number | null | un
     return reported.get(reportedKey(r));
 }
 
-/** Whether it's news. */
+/** Whether it's news. The settings are read again too: an /autocompact may have just changed them. */
 export function noteCompactAt(r: ReportedCompactAt): boolean {
+    cache.clear();
     const file = paths.cliCompactAt();
     const was = reportedCompactAt(r);
     // With what another Cavvy (the terminal's, the app's) wrote meanwhile.
