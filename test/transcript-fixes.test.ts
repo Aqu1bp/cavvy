@@ -219,6 +219,12 @@ describe("output token limit continuation", () => {
             sub({ type: "starts_over" });
             sub({ type: "text", text: "Before after" });
             expect(said()).toEqual(["Before after"]);
+            // Another response, asked for with no tool between (a hook had it go on): only what came of that one goes.
+            sub({ type: "request_start" });
+            sub({ type: "text", text: " More" });
+            sub({ type: "starts_over" });
+            sub({ type: "text", text: " More to say" });
+            expect(said()).toEqual(["Before after More to say"]);
         } finally {
             await engine.stop();
         }

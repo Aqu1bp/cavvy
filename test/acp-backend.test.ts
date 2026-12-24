@@ -394,6 +394,42 @@ describe("the server's lists", () => {
     });
 });
 
+describe("a reply that breaks off, in the app", () => {
+    test("steered while it's waited for: the whole reply shows once, below the steer, and so when the session is reopened", async () => {
+        const { Engine } = await import("../src/server/engine");
+        const engine = new Engine({ startCwd: cwd, listModels: async () => [] });
+        const client = { subs: new Set<string>(), send() {} };
+        engine.clients.add(client);
+        const shown = (view: any) => view.turns.map((t: any) => [t.prompt?.text, ...t.blocks.flatMap((b: any) => (b.t === "text" ? [b.text] : []))]);
+        const until = async (f: () => boolean) => {
+            for (let i = 0; i < 400 && !f(); i++) await Bun.sleep(20);
+            expect(f()).toBe(true);
+        };
+        const want = [["[[stall:resume]]"], ["banana", "Before after"]];
+        try {
+            const { state } = await engine.handle(client, "session.create", { cwd });
+            const rt = engine.runtimes.get(state.id)!;
+            await engine.handle(client, "session.setModel", { id: state.id, ref: "opencode:opencode/big-pickle", persist: false });
+            await engine.handle(client, "session.send", { id: state.id, text: "[[stall:resume]]" });
+            await until(() => /^Retrying/.test(rt.snapshot().state.activity?.label ?? ""));
+            expect(shown(rt.snapshot())).toEqual([["[[stall:resume]]", "Before"]]);
+            await engine.handle(client, "session.send", { id: state.id, text: "banana", mode: "steer" });
+            await until(() => !rt.busy);
+            expect(shown(rt.snapshot())).toEqual(want);
+            await engine.stop();
+            const again = new Engine({ startCwd: cwd, listModels: async () => [] });
+            again.clients.add(client);
+            try {
+                expect(shown(await again.handle(client, "session.open", { id: state.id }))).toEqual(want);
+            } finally {
+                await again.stop();
+            }
+        } finally {
+            await engine.stop();
+        }
+    });
+});
+
 describe("Cavvy's browser tools, which OpenCode has none of", () => {
     const { fakeChromeProgram } = require("./helpers/fake-chrome") as typeof import("./helpers/fake-chrome");
     const { forgetChromeLookup } = require("../src/browser/chrome") as typeof import("../src/browser/chrome");
