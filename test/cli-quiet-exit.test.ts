@@ -43,8 +43,9 @@ test("a log a CLI writes to /dev/stderr is read line by line, and isn't taken fo
 
 // Linux only in use; bash does the same on a Mac.
 test("a command given a pipe for its stderr is still the process that's started, and gets its arguments as they are", async () => {
-    const { bin, args } = stderrByName("/bin/sh", ["-c", `echo "{\\"pid\\":$$,\\"args\\":$#}"; echo "said $1" >> /dev/stderr; exec sleep 30`, "sh", "a 'b' $HOME", "c"], "linux")!;
-    const proc = new JsonLinesProcess(bin, args, { cwd: process.cwd(), env: process.env as Record<string, string> });
+    const { bin, args } = stderrByName("/bin/sh", ["-c", `echo "{\\"pid\\":$$,\\"args\\":$#}"; echo "said $1" >> /dev/stderr; exec /bin/sleep 30`, "sh", "a 'b' $HOME", "c"], "linux")!;
+    // Whatever PATH the CLI is given: what passes its stderr on isn't looked for there.
+    const proc = new JsonLinesProcess(bin, args, { cwd: process.cwd(), env: { ...(process.env as Record<string, string>), PATH: "." } });
     const line = new Promise<string>((r) => (proc.onStderrLine = r));
     const it = proc.messages()[Symbol.asyncIterator]();
     expect((await it.next()).value).toEqual({ pid: proc.pid, args: 2 });

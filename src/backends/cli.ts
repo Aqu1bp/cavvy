@@ -190,16 +190,19 @@ export const stopTiming = {
 /** How long after a write that waited on the pipe its process's exit, if that's why it settled, is reported (JsonLinesProcess.send). */
 const EXIT_SEEN_MS = 100;
 
+/** Where stderrByName's own helpers are: the system's, never one found through a PATH, which can name a project's folder. */
+const SYSTEM_BIN = "/usr/bin:/bin:/usr/local/bin:/run/current-system/sw/bin";
+
 /**
  * A command that can open its stderr by name (/dev/stderr). On Linux Bun hands it a socket, which nothing can open, so
- * bash puts a pipe there, then becomes the command. Undefined where there's no bash. What passes the pipe on ends with
- * the command, and isn't marked as something the session left running.
+ * bash puts a pipe there, then becomes the command. Undefined where there's no bash. What passes the pipe on ends once
+ * nothing holds it, and isn't marked as something the session left running.
  */
 export function stderrByName(bin: string, args: string[], platform: string = process.platform): { bin: string; args: string[] } | undefined {
     if (platform !== "linux") return { bin, args };
-    const bash = Bun.which("bash");
-    // -p: no BASH_ENV of the user's is run.
-    return bash ? { bin: bash, args: ["-pc", `exec "$0" "$@" 2> >(exec env -u ${SESSION_VAR} cat >&2)`, bin, ...args] } : undefined;
+    const [bash, cat] = ["bash", "cat"].map((x) => Bun.which(x, { PATH: SYSTEM_BIN }));
+    // -p: no BASH_ENV or functions of the user's are run.
+    return bash && cat ? { bin: bash, args: ["-pc", `exec "$0" "$@" 2> >(unset ${SESSION_VAR}; exec ${cat} >&2)`, bin, ...args] } : undefined;
 }
 
 /** A long-running CLI speaking JSON lines on stdin/stdout. */
