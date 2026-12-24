@@ -189,6 +189,8 @@ export interface DelegatedTask {
     delivered: boolean;
     /** What it's doing while it runs. */
     doing?: TaskDoing;
+    /** The user stopped it, not the agent. */
+    stoppedByUser?: boolean;
     /** Calls waiting on it as their turn's own work (delegate without wait: false): interrupting the turn stops it. */
     foreground?: number;
     settled: Promise<void>;
@@ -215,7 +217,7 @@ export function taskReport(t: DelegatedTask): string {
     }
     const r = t.result!;
     const spend = [`${formatTokens(r.tokens)} tokens`, r.cost === undefined ? "" : r.cost === 0 ? "on a plan" : formatUsd(r.cost), duration(r.durationMs)].filter(Boolean).join(", ");
-    const what = t.status === "done" ? "finished" : t.status === "cancelled" ? "was cancelled" : "failed";
+    const what = t.status === "done" ? "finished" : t.status !== "cancelled" ? "failed" : t.stoppedByUser ? "was stopped by the user" : "was cancelled";
     return `${head} ${what} (${spend}).${r.report ? `\n\n${r.report}` : ""}`;
 }
 
@@ -389,17 +391,19 @@ export class Delegations {
     }
 
     /** Stop a running task; false if it isn't running or is already stopping. */
-    cancel(id: string): boolean {
+    cancel(id: string, byUser = false): boolean {
         const t = this.tasks.get(id);
         if (!t || t.status !== "running" || t.controller.signal.aborted) return false;
+        t.stoppedByUser = byUser;
         t.controller.abort();
         return true;
     }
 
     /** Stop everything still running; how many weren't already stopping. */
-    cancelAll(): number {
+    cancelAll(byUser = false): number {
         this.generation++;
         const running = this.running().filter((t) => !t.controller.signal.aborted);
+        for (const t of running) t.stoppedByUser = byUser;
         for (const t of running) t.controller.abort();
         return running.length;
     }

@@ -2286,7 +2286,7 @@ export class Agent {
                 // outcome: the stop counts as theirs only when it's what ended the task.
                 const task = this.delegations?.get(id);
                 if (task) {
-                    if (task.status === "running") this.delegations!.cancel(id);
+                    if (task.status === "running") this.delegations!.cancel(id, true);
                     out[id] = task.status === "running" ? "stopped" : "ended";
                     return;
                 }
@@ -2361,10 +2361,10 @@ export class Agent {
             || [...this.children].some((child) => child.session.accountId(provider) === id || child.childUsesAccount(provider, id));
     }
 
-    /** Stop one delegated task, or all of them; how many were running. */
+    /** The user stops one delegated task, or all of them; how many were running. */
     stopDelegated(id?: string): number {
         if (!this.delegations) return 0;
-        return id ? Number(this.delegations.cancel(id)) : this.delegations.cancelAll();
+        return id ? Number(this.delegations.cancel(id, true)) : this.delegations.cancelAll(true);
     }
 
     /** Aborted when the agent is disposed: what a backend asks between turns, and a background sub-agent's prompt (BackendPermission.background), waits until then. */

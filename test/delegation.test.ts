@@ -957,7 +957,7 @@ describe("Claude Code as the main agent", () => {
         expect(wakes.size).toBe(0);
         calls([]);
         expect(await run("go on")).toBe("done");
-        expect(userTexts().at(-1)).toContain('Task task-1 "Review" (explore on gemini:gemini-test) was cancelled');
+        expect(userTexts().at(-1)).toContain('Task task-1 "Review" (explore on gemini:gemini-test) was stopped by the user');
     });
 
     test("a report nobody was given outlives the session's closing: it goes with the first prompt once it's open again", async () => {
