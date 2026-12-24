@@ -62,6 +62,7 @@ function work(s: InstanceType<typeof Session>, n: number) {
     s.setAccount("codex", `work-${n}`);
     s.addPlanLink({ role: "to", session: `other-${n}`, folder: "/project", path: `/plans/${n}.md`, branch: "main", at: n } as never);
     s.setSuggestion({ id: `call-${n}`, title: `Task ${n}`, prompt: "Fix it.", why: "Saw it.", at: n, state: n % 2 ? "dismissed" : "pending", ...s.suggestionAt() });
+    s.addTagged([`other-${n}#call-${n}`]);
     s.recordBackgroundTask({ id: `task-${n}`, provider: "cavvy", kind: "shell", label: `job ${n}`, startedAt: n, status: "done" } as never);
     s.holdReport({ id: `task-${n}`, startedAt: n }, `report ${n}`);
     // An earlier one, given since.
