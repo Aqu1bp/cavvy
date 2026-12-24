@@ -21,6 +21,7 @@
 // The agentCli.liveSessions setting turns this off: then claude-code.ts runs
 // one process per turn, as before.
 
+import { claudeReportedCompactAt } from "./compact-at";
 import { createHash, randomUUID } from "crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, realpathSync, writeFileSync, type Stats } from "fs";
 import { basename, dirname, isAbsolute, join } from "path";
@@ -389,6 +390,14 @@ export class ClaudeConnection implements CliConnection {
     private billedToPlan = false;
     private resolvedModel?: string;
     private contextTokens?: number;
+    /** It said it's compacting its context, and not yet that it's done. */
+    private compacting = false;
+    /** The models it was asked about (askCompactAt). */
+    private compactAsked = new Set<string>();
+    /** The last /autocompact sent: once it's answered, where it compacts is asked again. */
+    private autocompact?: string;
+    /** What the process runs on, which isn't the turn's while a restart waits for its background work. */
+    private cliOn: { accountId: string; model: string };
     private limits?: PlanLimits;
     private fastModeNotice?: string;
     private fastModeObserved = false;
@@ -447,6 +456,7 @@ export class ClaudeConnection implements CliConnection {
         this.resuming = resumed;
         // Started for this turn, in the mode it was then (ClaudeCliAdapter.spawn).
         this.cliMode = MODES[this.host.mode()];
+        this.cliOn = { accountId: this.cfg.accountId ?? "default", model: this.cfg.model.id };
         this.done = this.read();
     }
 
@@ -491,6 +501,7 @@ export class ClaudeConnection implements CliConnection {
         const context = this.turn().context;
         // The text goes last: Claude Code reads a /command only from the last block (what's before it goes along with it).
         const content = [...mediaBlocks(input.images, input.documents ?? []), ...(context ? [{ type: "text", text: context }] : []), { type: "text", text: input.text }];
+        if (/^\s*\/autocompact\b/i.test(input.text)) this.autocompact = uuid;
         this.prompts.set(uuid, { ref: uuid, kind: "prompt", state: "sent" });
         this.outstanding.set(uuid, new Set([uuid]));
         this.answeredBy.set(uuid, []);
@@ -722,7 +733,10 @@ export class ClaudeConnection implements CliConnection {
         const ok = (r: Record<string, any> | undefined) => r?.subtype === "success";
         const model: ModelInfo = s.model ?? this.cfg.model;
         liveDebug("claude", "apply", { model: s.model?.id, effort: s.effort, mode: s.mode, fastMode: s.fastMode });
-        if (s.model && !ok(await this.control({ subtype: "set_model", model: s.model.id }))) return "restart";
+        if (s.model) {
+            if (!ok(await this.control({ subtype: "set_model", model: s.model.id }))) return "restart";
+            this.cliOn.model = s.model.id;
+        }
         const flags: Record<string, unknown> = {};
         if ("effort" in s) {
             // No effort (or one this model doesn't have) can't be set back on a running process.
@@ -1186,6 +1200,7 @@ export class ClaudeConnection implements CliConnection {
         const turn = this.cur;
         this.cur = undefined;
         this.inTool.clear();
+        this.compacting = false;
         const ids = [m.user_message_uuid, ...(Array.isArray(m.user_message_uuids) ? m.user_message_uuids : [])].filter((x): x is string => typeof x === "string" && x !== "");
         if (turn?.kind === "hidden") {
             liveDebug("claude", "turn: hidden ended", { ref: turn.ref });
@@ -1198,6 +1213,11 @@ export class ClaudeConnection implements CliConnection {
             return;
         }
         this.recordUsage(m, Boolean(turn && turn.kind === "user"));
+        if (this.autocompact && [turn?.ref, ...ids].includes(this.autocompact)) {
+            this.autocompact = undefined;
+            this.compactAsked.clear();
+        }
+        void this.askCompactAt();
         const failure = this.failureOf(m);
         if (!turn) {
             // A result with no turn: an error before one started (a session it can't resume) ends the prompt waiting.
@@ -1350,6 +1370,20 @@ export class ClaudeConnection implements CliConnection {
         if (served) usage.resolvedModel = `${this.def.id}:${served}`;
         const window = Object.values((m.modelUsage ?? {}) as Record<string, { contextWindow?: number }>).find((x) => typeof x?.contextWindow === "number")?.contextWindow;
         this.host.usage(usage, { contextTokens: this.contextTokens, contextWindow: window });
+    }
+
+    /** Where it compacts by itself: asked once a model has answered, once per process and model, and after an /autocompact (no model call; under a second). */
+    private async askCompactAt() {
+        const { accountId, model } = this.cliOn;
+        // Not in a /compact of Cavvy's, whose host takes no such news: at the next turn.
+        if (this.compactAsked.has(model) || !this.host.compactsAt) return;
+        this.compactAsked.add(model);
+        const r = await this.control({ subtype: "get_context_usage" });
+        const at = r?.subtype === "success" ? claudeReportedCompactAt(r.response ?? {}) : undefined;
+        if (at === undefined) return;
+        // The turn's host may have changed meanwhile, for a /compact's too.
+        if (this.host.compactsAt) this.host.compactsAt({ provider: this.def.id, accountId, model, at });
+        else this.compactAsked.delete(model);
     }
 
     private reportFastMode(m: Record<string, any>) {
@@ -1511,6 +1545,19 @@ export class ClaudeConnection implements CliConnection {
                 this.emit({ type: "retry", attempt: Number(m.attempt ?? 1), delayMs: delay, reason: claudeRetryReason(m) });
                 return;
             }
+            case "status":
+                // Its own compaction, at a full context: nothing else comes until it's done (about a minute at 370K).
+                // A sub-agent's isn't said (2.1.354).
+                if (m.status === "compacting") {
+                    if (this.cur && this.stopping.has(this.cur.ref)) return;
+                    this.compacting = true;
+                    this.emit({ type: "activity", text: "Compacting conversation" });
+                } else if (this.compacting) {
+                    // Done, or it couldn't: either way the model's request follows. A stop says so itself.
+                    this.compacting = false;
+                    if (!this.cur || !this.stopping.has(this.cur.ref)) this.emit({ type: "activity", text: "Thinking" });
+                }
+                return;
             case "compact_boundary":
                 this.emit({ type: "notice", level: "info", message: "Claude Code compacted its context.", data: { compacted: true } });
                 return;

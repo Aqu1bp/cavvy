@@ -505,11 +505,6 @@ span.tool-target {
     border-radius: calc(14 * var(--sp)) calc(14 * var(--sp)) calc(4 * var(--sp)) calc(14 * var(--sp));
 }
 
-.bubble-command {
-    font-family: var(--font-mono);
-    font-size: calc(var(--chat-size) - 1.5 * var(--sp));
-}
-
 .bubble-more {
     display: block;
     margin-top: calc(4 * var(--sp));

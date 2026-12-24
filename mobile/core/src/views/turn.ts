@@ -9,6 +9,7 @@ import { formatSize } from "../../../../gui/src/lib/attachments";
 import { basename, plural, promptTime, shortPrompt } from "../../../../gui/src/lib/format";
 import { heldTurns, liveLine, stepOf, workedLabel, workSegments } from "../../../../gui/src/lib/live-line";
 import { hasErrorCard, leadingNotices, onlyLimit, quietWake } from "../../../../gui/src/lib/notices";
+import { commandLead } from "../../../../gui/src/lib/commands";
 import { sentTags } from "../../../../gui/src/lib/tags";
 import { linesLabel, splitComments } from "../../../../gui/src/lib/review-comments";
 import { placeName, placesTotal, placeSub } from "../../../../gui/src/lib/turn-places";
@@ -27,11 +28,12 @@ const readingUp = new Set<string>();
 export const setReadingUp = (session: string, on: boolean) => void (on ? readingUp.add(session) : readingUp.delete(session));
 export const workKey = (turn: string) => `work:${turn}`;
 
-/** A message as it reads: its tags without their quotes, and where they are (UTF-16). */
-export function tagged(text: string, said: readonly string[] = []): { text: string; tags?: [number, number][] } {
-    if (!text.includes("@")) return { text };
+/** A message as it reads: its tags without their quotes, and where they are (UTF-16), with the "/name" of one that ran as a command. */
+export function tagged(text: string, said: readonly string[] = [], command?: boolean): { text: string; tags?: [number, number][] } {
+    const lead = command ? commandLead(text).length : 0;
+    if (!lead && !text.includes("@")) return { text };
     let out = "", from = 0;
-    const tags: [number, number][] = [];
+    const tags: [number, number][] = lead ? [[0, lead]] : [];
     for (const t of sentTags(text, said)) {
         out += text.slice(from, t.start);
         tags.push([out.length, out.length + t.name.length + 1]);
@@ -48,9 +50,9 @@ function promptOf(session: string, t: Turn): Record<string, unknown> | undefined
     if (p.wake) return undefined;
     const { text: written, comments } = splitComments(p.text);
     const shell = written.startsWith("!");
-    const { text, tags } = shell ? { text: written, tags: undefined } : tagged(written, t.blocks.flatMap((b) => (b.t === "notice" ? [b.text] : [])));
+    const { text, tags } = shell ? { text: written, tags: undefined } : tagged(written, t.blocks.flatMap((b) => (b.t === "notice" ? [b.text] : [])), p.command);
     return {
-        text: shell ? text.slice(1) : text, tags, copy: tags && written, shell: shell || undefined, command: p.command || undefined, short: (shortPrompt(text) && !comments.length) || undefined,
+        text: shell ? text.slice(1) : text, tags, copy: tags && written, shell: shell || undefined, short: (shortPrompt(text) && !comments.length) || undefined,
         long: text.split("\n").length > 14 || text.length > 1400 || undefined, steered: p.steered || undefined, scheduled: p.scheduled,
         images: p.images ? { n: p.images, key: p.imagesKey, sizes: p.imageSizes, pos: t.pos } : undefined,
         files: p.files?.map((f) => ({ name: f.name, size: f.from === "side-chat" && f.lines !== undefined ? plural(f.lines, "line") : formatSize(f.size) })),
