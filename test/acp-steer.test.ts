@@ -429,10 +429,13 @@ describe("when its model has read a message: with the first response begun after
         const t = await turn("antigravity");
         await t.whole();
         await t.call("a", "in_progress");
-        await t.send("banana", async () => {
-            await Bun.sleep(40);
-        });
+        const settling = Promise.withResolvers<void>();
+        const done = Promise.withResolvers<void>();
+        const sent = t.send("banana", () => (settling.resolve(), done.promise));
+        await settling.promise;
         await t.call("a", "completed");
+        done.resolve();
+        await sent;
         await t.whole();
         await t.call("b", "in_progress");
         expect(t.read).toEqual(["banana"]);

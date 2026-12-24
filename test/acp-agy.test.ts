@@ -77,6 +77,8 @@ class SteerQueue implements SteerSource {
     undelivered(messages: SteerMessage[]) {
         this.back.push(...messages);
     }
+    steered() {}
+    steersRead() {}
 }
 
 interface ReplayOptions {
