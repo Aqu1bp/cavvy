@@ -1258,6 +1258,8 @@ export interface StartRunParams {
     images?: { mediaType: string; data: string }[];
     files?: WireFile[];
     mode?: PermissionModeId;
+    /** The branch every worktree starts from, by its full name (as session.create's `worktree.from`); none: the folder's commit. */
+    from?: string;
     /** The user agreed to more than two paid-API models. */
     confirmPaid?: boolean;
 }
@@ -1364,8 +1366,16 @@ export interface ProjectInfo {
     askTrust?: boolean;
     branch?: string;
     git: boolean;
+    /** The project the folder belongs to: a worktree's is its repository's main checkout, any other folder is its own. An older server doesn't say. */
+    project?: string;
     /** A new session here can have a worktree of its own (session.create's `worktree`). An older server doesn't say. */
     ownWorktree?: true;
+    /**
+     * What that worktree starts from with nothing picked, when it isn't the folder's own commit (worktree.baseRef
+     * "fresh"): origin/main, say. Said with startMode. An older server (no `project`) may start one elsewhere without
+     * saying, and starts none from a branch picked (session.create's `worktree.from`).
+     */
+    worktreeFrom?: string;
     /** The mode a session made here starts in when none is asked for (projects.inspect and projects.trust say; an older server doesn't). */
     startMode?: PermissionModeId;
     openedAt?: number;
@@ -2142,6 +2152,8 @@ export interface GitBranchEntry {
     /** Local: "feature"; remote: "origin/feature". */
     name: string;
     upstream?: string;
+    /** At the commit its upstream is at, as last fetched. */
+    synced?: true;
     /** Last commit, ms. */
     at?: number;
     /** Checked out in this other worktree. */
@@ -2151,6 +2163,8 @@ export interface GitBranchEntry {
 }
 export interface GitBranchList {
     current?: string;
+    /** The remote's main branch (origin/HEAD): "origin/main", say. */
+    main?: string;
     local: GitBranchEntry[];
     remote: GitBranchEntry[];
     /** A new branch's name from the session's title (with the branch prefix), when no branch has it. */
@@ -3010,8 +3024,9 @@ export interface Methods {
     /**
      * `worktree`: in a worktree of its own, on a new branch named from `about` (its first message), where the folder is in
      * a Git repository with a commit; elsewhere in the folder, as without it (an older server ignores it). See ProjectInfo.ownWorktree.
+     * `from`: the branch it starts from, by its full name (refs/heads/…, refs/remotes/…); none: ProjectInfo.worktreeFrom.
      */
-    "session.create": { params: { cwd: string; model?: string; mode?: PermissionModeId; worktree?: { about: string } }; result: SessionSnapshot };
+    "session.create": { params: { cwd: string; model?: string; mode?: PermissionModeId; worktree?: { about: string; from?: string } }; result: SessionSnapshot };
     /** `last`: only the last that many turns (the rest are counted in `earlier`); all without it. */
     /** `last`: no more than this many of its latest turns; `budget`: and no more than fit this many bytes (at least one). */
     /** `since`: what the window had (its snapshot's epoch, the last seq it applied): what it missed, if it can be had. */

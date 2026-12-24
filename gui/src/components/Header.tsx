@@ -7,7 +7,7 @@ import { createEffect, createMemo, createResource, createSignal, For, lazy, on, 
 import { Archive, ChevronDown, ClipboardCopy, Code, Copy, Ellipsis, FileDiff, GitBranch, Hand, History, Minimize2, PanelLeft, Pencil, Search, ShieldAlert, Sparkles, SquarePen, TerminalSquare, Trash2, X } from "lucide-solid";
 import type { SessionSummary } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, homeFolderOf, machineFor, reportError, rpc, toast } from "../state/app";
+import { app, homeFolderOf, homeProject, machineFor, reportError, rpc, toast } from "../state/app";
 import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, toggleSidebar } from "../state/actions";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { prefs } from "../state/prefs";
@@ -284,11 +284,11 @@ export function Header(p: { handle?: SessionHandle; title?: string }) {
                 fallback={
                     <>
                         {/* Home: the project the new session starts in, before its name. */}
-                        <Show when={!p.title && app.homeCwd}>
-                            {(cwd) => (
+                        <Show when={!p.title && homeProject()}>
+                            {(path) => (
                                 <>
                                     {/* Held with Home's first paint (Home.tsx), as the folder's name moves the title. */}
-                                    <span class="main-project" style={{ opacity: homeHeld() ? 0 : undefined }}>{basename(cwd())}</span>
+                                    <span class="main-project" style={{ opacity: homeHeld() ? 0 : undefined }}>{basename(path())}</span>
                                     <CrumbSep held={homeHeld()} />
                                 </>
                             )}

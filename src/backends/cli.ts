@@ -8,6 +8,7 @@ import { homedir } from "os";
 import type { Subprocess } from "bun";
 import { childEnv } from "../util/env";
 import { redact } from "../util/redact";
+import { SESSION_VAR } from "../util/session-processes";
 import { ProviderError } from "../providers/types";
 import { readAgentConfig } from "../providers/registry";
 import { agentCli, baseCli } from "./defs";
@@ -175,6 +176,9 @@ export function cliStatusString(value: unknown): string | undefined {
 
 const STDERR_TAIL = 16_000;
 
+/** A line of a log a CLI writes to its stderr (Antigravity's, asked to: AcpAgent.stalled). A fatal one (F) says why it ended. */
+const LOG_LINE = /^[IWE]\d{4} \d\d:\d\d:\d\d\.\d+ /;
+
 /** How long to wait on a CLI that's asked to stop (changeable for tests). */
 export const stopTiming = {
     /** After an interrupt request, before terminating it. */
@@ -186,10 +190,26 @@ export const stopTiming = {
 /** How long after a write that waited on the pipe its process's exit, if that's why it settled, is reported (JsonLinesProcess.send). */
 const EXIT_SEEN_MS = 100;
 
+/** Where stderrByName's own helpers are: the system's, never one found through a PATH, which can name a project's folder. */
+const SYSTEM_BIN = "/usr/bin:/bin:/usr/local/bin:/run/current-system/sw/bin";
+
+/**
+ * A command that can open its stderr by name (/dev/stderr). On Linux Bun hands it a socket, which nothing can open, so
+ * bash puts a pipe there, then becomes the command. Undefined where there's no bash. What passes the pipe on ends once
+ * nothing holds it, and isn't marked as something the session left running.
+ */
+export function stderrByName(bin: string, args: string[], platform: string = process.platform): { bin: string; args: string[] } | undefined {
+    if (platform !== "linux") return { bin, args };
+    const [bash, cat] = ["bash", "cat"].map((x) => Bun.which(x, { PATH: SYSTEM_BIN }));
+    // -p: no BASH_ENV or functions of the user's are run.
+    return bash && cat ? { bin: bash, args: ["-pc", `exec "$0" "$@" 2> >(unset ${SESSION_VAR}; exec ${cat} >&2)`, bin, ...args] } : undefined;
+}
+
 /** A long-running CLI speaking JSON lines on stdin/stdout. */
 export class JsonLinesProcess {
     private proc: Subprocess<"pipe", "pipe", "pipe">;
     private err = "";
+    private errPartial = "";
     private closed = false;
     private gone = false;
     private killing = false;
@@ -213,14 +233,21 @@ export class JsonLinesProcess {
     private async drainStderr() {
         const d = new TextDecoder();
         let partial = "";
+        let inLog = false;
         try {
             for await (const chunk of this.proc.stderr) {
                 const text = d.decode(chunk, { stream: true });
-                this.err = (this.err + text).slice(-STDERR_TAIL);
-                if (!this.onStderrLine) continue;
                 const lines = (partial + text).split("\n");
-                partial = lines.pop()!.slice(-STDERR_TAIL);
-                for (const l of lines) this.onStderrLine(l);
+                partial = lines.pop()!;
+                for (const l of lines) {
+                    if (!inLog && !LOG_LINE.test(l)) this.err = `${this.err}${l}\n`.slice(-STDERR_TAIL);
+                    inLog = false;
+                    this.onStderrLine?.(l);
+                }
+                // Told by its start, which a long line that goes on loses.
+                inLog ||= LOG_LINE.test(partial);
+                partial = partial.slice(-STDERR_TAIL);
+                this.errPartial = inLog ? "" : partial;
             }
         } catch {
             // the process went away
@@ -232,9 +259,9 @@ export class JsonLinesProcess {
         return this.gone;
     }
 
-    /** What the CLI wrote to stderr (the end of it), redacted. */
+    /** What the CLI wrote to stderr (the end of it), redacted; its log, if it writes one there, left out. */
     stderr(): string {
-        return redact(this.err);
+        return redact((this.err + this.errPartial).slice(-STDERR_TAIL));
     }
 
     /**

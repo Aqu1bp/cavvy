@@ -570,6 +570,8 @@ export function modelSummary(m: ModelInfo): ModelSummary {
 
 /** What a session made in a worktree of its own is told, with every model: the worktree starts on no branch. */
 export const OWN_WORKTREE_NOTE = "This session works in a git worktree made for it, which starts on no branch (a detached HEAD). Before your first commit, create a branch named for what the change does (`git switch -c <name>`), not after the worktree's folder (named from the first message), following the repository's conventions for branch names if it has any.";
+/** And the branch the user picked for it to start from: a pull request goes to that one, say, not the main branch. */
+export const ownWorktreeNote = (startedOn?: string) => (startedOn ? `${OWN_WORKTREE_NOTE} The user chose \`${startedOn}\` as the branch it starts from.` : OWN_WORKTREE_NOTE);
 
 export class Runtime {
     readonly session: Session;
@@ -2839,7 +2841,7 @@ export class Runtime {
         this.agent = new Agent({
             session: this.session,
             // Made in a worktree of its own, on no branch (createInOwnWorktree): its agent names the branch.
-            ...(this.session.meta.from ? { appendSystemPrompt: OWN_WORKTREE_NOTE } : {}),
+            ...(this.session.meta.from ? { appendSystemPrompt: ownWorktreeNote(this.session.meta.startedOn) } : {}),
             ...(this.side ? { context: () => this.side?.context ?? [] } : {}),
             trusted: () => this.ws.trusted,
             skills: () => this.ws.freshSkills(),
