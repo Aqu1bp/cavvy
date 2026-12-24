@@ -31,6 +31,7 @@ import { whereWorks, workingBranch } from "../../../../gui/src/lib/working-in";
 import { activate, app, connFor, handleFor, loadAgent, loadAgentList, modelsFor, openBeside, providersFor, rpc, wasDeleted } from "../../../../gui/src/state/app";
 import { respond } from "../../../../gui/src/state/actions";
 import { act } from "../act";
+import { openExternal } from "../platform";
 import { boxView } from "../composer";
 import { short } from "../paths";
 import { pace } from "../pace";
@@ -118,6 +119,10 @@ view<{ id: string }>("session", (p) => {
             void rpc.call("servers.unforward", { name, port: a.port }).catch(() => undefined);
         });
     }));
+    // Its page opens by itself, once, where Sign in was pressed. One that wants a code first has a button that copies it.
+    let opened: string | undefined;
+    const signInUrl = createMemo(() => { const it = h()?.view.state.interactions[0]; return it?.kind === "signin" && !it.busy && (it.step === "paste" || (it.step === "browser" && it.open)) ? it.url : undefined; });
+    createEffect(on(signInUrl, (url) => { if (url && url !== opened && Date.now() - signInPressed.at < 60_000) void openExternal((opened = url)); }));
     return () => {
         const handle = h();
         const s = handle?.view.state;

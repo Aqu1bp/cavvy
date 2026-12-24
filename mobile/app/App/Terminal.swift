@@ -68,7 +68,7 @@ private struct Shell: UIViewRepresentable {
     }
     func updateUIView(_ v: Terminals.Screen, context _: Context) { paint(v) }
     private func paint(_ v: Terminals.Screen) {
-        if v.nativeForegroundColor != fg { v.nativeForegroundColor = fg; v.nativeBackgroundColor = .clear; v.caretColor = fg; v.selectedTextBackgroundColor = sel }
+        if v.nativeForegroundColor != fg { v.nativeForegroundColor = fg; v.nativeBackgroundColor = .clear; v.caretColor = fg; v.selectedTextBackgroundColor = sel; v.selectedTextForegroundColor = fg }
     }
     static func dismantleUIView(_ v: Terminals.Screen, coordinator _: ()) { v.gone() }
 }
