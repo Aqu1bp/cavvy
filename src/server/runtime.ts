@@ -76,7 +76,7 @@ import { account, accountSwitch, removedAccount, removedAccountNote, switchHow }
 import { attachmentsNote, readsPdf } from "../providers/files";
 import { continuationGroups, modelRef, parseModelRef, textOf, toolCallsOf, assistantText, type AttachedPart, type ImagePart, type Message, type ModelInfo, type ProviderClient, type ToolCallPart, type UserContent } from "../providers/types";
 import { expandMentions } from "../ui/mentions";
-import { expandMcpMentions, findMcpMentions } from "../mcp/mentions";
+import { expandMcpMentions } from "../mcp/mentions";
 import type { McpAsker } from "../mcp/elicitation";
 import { notifyAfterMs } from "../ui/notify";
 import { displayPath, isInside } from "../util/files";
@@ -407,6 +407,8 @@ interface Queued {
     admitted?: { context?: string };
     /** Held because the account this session used for this CLI (its provider id) was removed: picking one sends it (#410). */
     account?: string;
+    /** Steered in, but not taken before the stop (unsteered): still shown in the conversation till the turn has stopped, not in the queue. */
+    steer?: boolean;
 }
 
 const ALL_KINDS: readonly AttachmentKind[] = ["image", "text", "pdf"];
@@ -428,8 +430,7 @@ function waitsFor(q: Queued, kinds: readonly AttachmentKind[], who: string): str
 /** A slash command or `!command`, as dispatch reads it: the server runs it, so it isn't sent as a prompt. */
 function isCommand(q: Queued): boolean {
     if (q.literal) return false;
-    const t = q.text.trim();
-    return (t.startsWith("!") && !q.attachments?.length) || (t.startsWith("/") && !t.startsWith("//"));
+    return (q.text.trim().startsWith("!") && !q.attachments?.length) || slashCommand(q.text) !== undefined;
 }
 
 /** A call whose result is its sub-agent's report: a Task's, or a Skill's that ran (a failed one's says why it didn't). */
@@ -444,6 +445,8 @@ const SERVER_COMMANDS = new Set(["compact", "init", "review", "loop", "schedules
 export function cleanTitle(title: string): string {
     return title.replace(/\s+/g, " ").trim().slice(0, 120);
 }
+
+const NO_MODEL = "No model is selected. Add an API key in Settings → Providers, then pick a model.";
 
 /** What a session's title is asked to be. */
 const TITLE_RULES = "2 to 6 words, sentence case, no quotes, no trailing punctuation. Describe the task, not the user.";
@@ -604,6 +607,8 @@ export class Runtime {
     private abort?: AbortController;
     private queued: Queued[] = [];
     private queueSeq = 0;
+    /** How many messages the queue has sent on (runQueued): whether another took one meanwhile. */
+    private queueTaken = 0;
     /** Compacts a long conversation left idle before its prompt cache expires (src/agent/idle-compact.ts). */
     readonly idleCompact = new IdleCompactTimer({
         plan: (now) => this.agent?.idleCompactPlan(now) ?? null,
@@ -725,10 +730,10 @@ export class Runtime {
     /** The turn each of those is in: a message steered in while the response streamed starts a turn of its own (drainedTurn). */
     private responseTurn = new Map<string, string>();
     /**
-     * The turn each steer of the run started, by the agent's id for it (drainQueued): one the CLI never took comes back
-     * (unsteered) before the run is over (a backend decides first). Let go with the run.
+     * The turn each steer of the run started and the messages it was, by the agent's id for it (drainQueued): one the
+     * CLI never took comes back (unsteered) before the run is over (a backend decides first). Let go with the run.
      */
-    private steeredTurns = new Map<number, string>();
+    private steeredTurns = new Map<number, { turnId: string; messages: Queued[] }>();
     /** Tool call id -> the turn its block is in. */
     private toolTurn = new Map<string, string>();
     /** The start of each call's arguments while they arrive, to name its file or command before they're all in (partialInput). */
@@ -2578,6 +2583,13 @@ export class Runtime {
     private nativeGoal?: NativeGoal;
     /** After the running turn has been stopped: the /goal command that stopped it (clear, pause), sent to the CLI then. */
     private afterStop?: string;
+    /**
+     * The turn the user stopped, while it stops (interrupt): what waits goes on after it as its CLI has it
+     * (afterStopRule), or goes back to the message box all the same (`back`).
+     */
+    private userStop?: { signal: AbortSignal; back: boolean };
+    /** Turns of messages steered in that the stopped turn never took and that go on after it: out once it has stopped (unsteered). */
+    private leaving: string[] = [];
 
     /** /goal goes to the session's agent CLI (Claude Code, Codex) rather than the loop here. */
     private nativeGoals(): boolean {
@@ -2684,7 +2696,7 @@ export class Runtime {
         }
         if (c.kind === "clear" || c.kind === "pause") {
             this.afterStop = text;
-            this.interrupt();
+            this.interrupt({ queueBack: true });
             return true;
         }
         return false;
@@ -2724,7 +2736,7 @@ export class Runtime {
                 return;
             case "set": {
                 if (!this.agent) await this.ready.catch(() => undefined);
-                if (!this.agent) throw new RpcError("No model is selected. Add an API key in Settings → Providers, then pick a model.");
+                if (!this.agent) throw new RpcError(NO_MODEL);
                 const { prompt, display } = this.goal.set(c.condition);
                 if (!this.helperAnswers()) this.notice(`No model besides ${this.model?.name ?? "this one"} can check the goal, so it reports for itself each turn. Set a small model on another provider in Settings for an independent check.`);
                 void this.startTurn(prompt, { display, kind: "command", attachments, goal: true }).catch((e) => this.notice(redact((e as Error).message), "error"));
@@ -4742,7 +4754,7 @@ export class Runtime {
         record?.();
         this.replyStreaming = streaming;
         const turn = this.drainedTurn(take.map((q) => q.text).filter((t) => t.trim()).join("\n\n"), attachments);
-        if (id !== undefined) this.steeredTurns.set(id, turn.id);
+        if (id !== undefined) this.steeredTurns.set(id, { turnId: turn.id, messages: take });
         // Prepared as a sent prompt's are: the user hears what the model may not take (said in their turn).
         this.attachmentWarnings(attachments, (text, level) => this.notice(text, level));
         // An agent CLI's turn: one with attachments that waited for these (it goes alone, after them) can go next.
@@ -4820,28 +4832,37 @@ export class Runtime {
     /**
      * Messages steered in that the agent CLI never took (AgentHost.unsteered; Esc withdrew them): their turns go, what
      * streamed under them back to the turn before (which ends as they did), and they go back to the composer, as
-     * sent, after what's typed there. Those it hands back, by id: only those whose turns it still has.
+     * sent, after what's typed there; or to their place in the queue, when the CLI sends what waits after a stop (afterStop).
+     * Those it hands back, by id: only those whose turns it still has.
      */
     private unsteered(steers: { id: number; texts: string[]; attachments: AttachedPart[] }[]): number[] {
         if (this.closed) return [];
         const back = new Set<number>();
+        const again: Queued[] = [];
+        const waits = this.afterStopRule(this.abort?.signal) !== undefined;
         for (const { id } of [...steers].reverse()) {
-            const turnId = this.steeredTurns.get(id);
+            const steered = this.steeredTurns.get(id);
             this.steeredTurns.delete(id);
-            const at = this.view.turns.findIndex((t) => t.id === turnId);
+            const at = this.view.turns.findIndex((t) => t.id === steered?.turnId);
             const turn = this.view.turns[at];
-            const prev = at > 0 ? this.view.turns[at - 1] : undefined;
+            const prev = this.view.turns.slice(0, Math.max(at, 0)).findLast((t) => !this.leaving.includes(t.id));
             if (!turn) continue;
             back.add(id);
+            again.push(...steered!.messages);
             if (prev) {
-                for (const b of turn.blocks) this.op({ op: "block", turnId: prev.id, block: b });
+                for (const b of [...turn.blocks]) {
+                    if (waits) this.op({ op: "block.remove", turnId: turn.id, blockId: b.id });
+                    this.op({ op: "block", turnId: prev.id, block: b });
+                }
                 for (const m of [this.toolTurn, this.responseTurn]) for (const [k, v] of m) if (v === turn.id) m.set(k, prev.id);
                 // Messages from other sessions shown in it go with its blocks: a withdrawal finds them where they are now.
                 for (const [k, v] of this.peerBlocks) if (v.turnId === turn.id) this.peerBlocks.set(k, { ...v, turnId: prev.id });
                 for (const a of this.view.agents) if (a.turnId === turn.id) this.op({ op: "agent.patch", id: a.id, patch: { turnId: prev.id } });
                 this.op({ op: "turn.patch", turnId: prev.id, patch: { status: turn.status, endedAt: turn.endedAt } });
             }
-            this.op({ op: "turn.remove", turnId: turn.id });
+            // It stays in sight until the message it goes on as takes its place, or it's back in the message box (runQueued).
+            if (waits) this.leaving.push(turn.id);
+            else this.op({ op: "turn.remove", turnId: turn.id });
             const rec = prev?.pos && prev.startedAt !== undefined ? { seg: prev.pos.seg, index: prev.pos.index, at: prev.startedAt } : undefined;
             if (this.turnId === turn.id) {
                 this.turnId = prev?.id;
@@ -4849,7 +4870,15 @@ export class Runtime {
             }
         }
         const given = steers.filter((s) => back.has(s.id));
-        if (given.length) this.engine.draft(this, given.flatMap((s) => s.texts).filter((t) => t.trim()).join("\n\n"), given.flatMap((s) => s.attachments), true);
+        if (given.length && waits) {
+            // They go (or come back) with what else waits, in the order they were sent, once the turn has stopped.
+            for (const q of again) {
+                q.steer = true;
+                const next = this.queued.findIndex((x) => x.id > q.id);
+                this.queued.splice(next < 0 ? this.queued.length : next, 0, q);
+            }
+            this.queueUpdated();
+        } else if (given.length) this.engine.draft(this, given.flatMap((s) => s.texts).filter((t) => t.trim()).join("\n\n"), given.flatMap((s) => s.attachments), true);
         return given.map((s) => s.id);
     }
 
@@ -5023,7 +5052,7 @@ export class Runtime {
             await this.ready.catch(() => undefined);
             if (this.closed) return;
             if (!this.agent) {
-                this.notice("No model is selected. Add an API key in Settings → Providers, then pick a model.", "error");
+                this.notice(NO_MODEL, "error");
                 return;
             }
         }
@@ -5112,6 +5141,7 @@ export class Runtime {
                 // The user's own prompt, sent now (not an event's, nor a turn its CLI began by itself).
                 if (opts.kind !== "wake" && !opts.adopt) this.tellSuggested();
                 reason = await agent.run(parts, { signal: ac.signal, display, kind: opts.kind, ...(opts.adopt ? { adopt: opts.adopt } : {}), admitted: opts.admitted, ...(opts.from ? { from: opts.from } : {}), ...(opts.admission ? { admission: opts.admission } : {}) });
+                this.notStopped(agent);
                 withdraw = opts.ran?.(reason, this.session.messageCount > before) === true;
             }
         } catch (e) {
@@ -5165,7 +5195,7 @@ export class Runtime {
         if (ac.signal.aborted) void this.goal.afterTurn("aborted", index, Boolean(opts.goal));
         // What was queued goes first. If none of it is a turn (a !command, /compact), the goal takes this turn's end after it.
         else if (queued && reason) this.goalOwed = { reason, from: index, goal: Boolean(opts.goal), startedAt: this.turnStartedAt };
-        await this.runQueued(ac.signal.aborted);
+        await this.runQueued(ac.signal.aborted, ac.signal);
         // Nothing the user sent is waiting: the goal decides whether another turn starts.
         if (!ac.signal.aborted && !queued && reason && !this.closed) await this.goal.afterTurn(reason, index, Boolean(opts.goal), this.turnStartedAt);
         this.schedules.poke();
@@ -5211,7 +5241,7 @@ export class Runtime {
     /** The queue ran dry without starting a turn: the goal goes on from the turn that ended before it (or pauses, if it was stopped). */
     private async settleGoal(aborted: boolean) {
         const owed = this.goalOwed;
-        if (!owed || this.busy || this.nextQueued() || this.closed) return;
+        if (!owed || this.busy || (this.nextQueued() && !aborted) || this.closed) return;
         this.goalOwed = undefined;
         if (aborted) return this.goal.afterTurn("aborted", owed.from, owed.goal);
         await this.goal.afterTurn(owed.reason, owed.from, owed.goal, owed.startedAt);
@@ -5224,19 +5254,60 @@ export class Runtime {
         return ["Schedules (pause, run or delete them above the message box):", ...jobs.map((j) => `• ${jobLine(j)}`)].join("\n");
     }
 
-    /** After a turn, a `!command` or a compaction: the next message sent meanwhile, or all of them back to the input box after an interrupt. */
-    private async runQueued(aborted: boolean) {
+    /**
+     * What the messages waiting do once `signal`'s turn has stopped: as the session's CLI does in its own app
+     * (CliCapabilities.afterStop), when the user stopped it. Undefined: they go back to the message box.
+     */
+    private afterStopRule(signal: AbortSignal | undefined) {
+        return signal !== undefined && signal === this.userStop?.signal ? agentCli(this.agent?.model.provider ?? "")?.caps.afterStop : undefined;
+    }
+
+    /** Its CLI didn't answer the user's stop in time: it may still be at it, so nothing that waits goes to it. */
+    private notStopped(agent: Agent) {
+        if (agent.stopUnanswered && this.userStop) this.userStop.back = true;
+    }
+
+    /** The messages next in the queue that go to the model, up to a command, as one message. */
+    private joinQueued() {
+        const first = this.queued.filter((q) => !q.held);
+        const end = first.findIndex(isCommand);
+        const join = end < 0 ? first : first.slice(0, end);
+        if (join.length < 2) return;
+        const attachments = join.flatMap((q) => q.attachments ?? []);
+        const one: Queued = { id: join[0]!.id, text: join.map((q) => q.text).filter((t) => t.trim()).join("\n\n"), attachments: attachments.length ? attachments : undefined, literal: true, mode: "queue" };
+        this.queued = this.queued.flatMap((q) => (q === join[0] ? [one] : join.includes(q) ? [] : [q]));
+        this.queueUpdated();
+    }
+
+    /** After a turn, a `!command` or a compaction (`signal`: its own): the next message sent meanwhile; after a stop, what afterStopRule says. */
+    private async runQueued(aborted: boolean, signal?: AbortSignal): Promise<void> {
         if (this.closed) return;
         if (aborted) {
-            this.returnQueued();
+            const rule = this.userStop?.back ? undefined : this.afterStopRule(signal);
+            this.userStop = undefined;
+            for (const turnId of this.leaving.splice(0)) this.op({ op: "turn.remove", turnId });
+            if (!rule) this.returnQueued();
+            // The run is over: nothing is on its way into it any more, nor still shown in it.
+            // What was to join it waits its turn like the rest, a prompt of its own: its hooks see it as it's sent then, @mentions and all.
+            for (const q of this.queued) {
+                q.sending = q.steer = q.admitted = undefined;
+                q.mode = "queue";
+            }
+            if (rule === "together") this.joinQueued();
             await this.settleGoal(true);
             // The /goal clear or pause that stopped the turn: now the CLI gets it.
             const after = this.afterStop;
             this.afterStop = undefined;
             if (after) await this.dispatch(after).catch((e) => this.notice(redact((e as Error).message), "error"));
-            // A turn its agent CLI started by itself runs whatever the user stopped: it's taken now.
-            if (this.adopts.length) this.wake();
-            return;
+            if (!rule || !this.nextQueued()) {
+                // A turn its agent CLI started by itself runs whatever the user stopped: it's taken now.
+                if (this.adopts.length) this.wake();
+                return;
+            }
+            // Something sent meanwhile runs: what waits goes after it.
+            if (this.busy || this.closed) return;
+            // What the user sent goes on, and so do the events a watch held at the stop.
+            this.toolState.wakes?.resume();
         }
         const next = this.nextQueued();
         // Nothing the user sent is waiting: the goal decides whether another turn starts; then events a watch raised meanwhile can have theirs.
@@ -5251,9 +5322,23 @@ export class Runtime {
             this.holdForAccount(gone);
             return this.settleGoal(false);
         }
+        // No model any more (its only key was removed): what waits goes back to the message box, as nothing can take it.
+        if (!this.agent && !isCommand(next)) {
+            await this.ready.catch(() => undefined);
+            if (this.closed || this.busy) return;
+            if (!this.agent) {
+                this.returnQueued();
+                this.notice(NO_MODEL, "error");
+                return this.settleGoal(false);
+            }
+        }
         this.queued = this.queued.filter((q) => q !== next);
         this.queueUpdated();
+        const taken = ++this.queueTaken;
         await this.dispatch(next.text, next.attachments, next.literal, next.admitted).catch((e) => this.notice(redact((e as Error).message), "error"));
+        // A command that started no turn (/schedules, a /compact that couldn't run): what's behind it goes on, unless
+        // something has taken one since (a turn's or a compaction's end): that goes on itself.
+        if (isCommand(next) && taken === this.queueTaken && !this.busy && this.nextQueued()) return this.runQueued(false);
         // Something that failed before it could hand on to the queue.
         await this.settleGoal(false);
     }
@@ -5273,12 +5358,14 @@ export class Runtime {
     }
 
     private queueState() {
+        // One that goes on after a stop is still shown in the conversation (leaving).
+        const queued = this.queued.filter((q) => !q.steer);
         return {
-            queued: this.queued.map((q) => q.text),
-            queueIds: this.queued.map((q) => q.id),
-            queuedAttached: this.queued.map((q) => attachedLabel(q.attachments)),
-            queuedModes: this.queued.map((q): QueuedMode => (q.held ? "held" : this.waits(q) ? "turn" : q.mode)),
-            queuedWhy: this.queued.map((q) => (q.account ? this.heldWhy(q) : (this.waits(q) ?? ""))),
+            queued: queued.map((q) => q.text),
+            queueIds: queued.map((q) => q.id),
+            queuedAttached: queued.map((q) => attachedLabel(q.attachments)),
+            queuedModes: queued.map((q): QueuedMode => (q.held ? "held" : this.waits(q) ? "turn" : q.mode)),
+            queuedWhy: queued.map((q) => (q.account ? this.heldWhy(q) : (this.waits(q) ?? ""))),
             // Messages wait for an account for the session's CLI (#410): the GUI asks for one.
             // Until one is picked: the account may be back (added again under its id), and picking it sends them.
             accountNeeded: this.queued.find((q) => q.account && q.account === this.model?.provider)?.account,
@@ -5377,8 +5464,7 @@ export class Runtime {
         const adopt = this.adopts.shift();
         if (adopt) {
             const label = adopt.label?.trim() || `${getProvider(adopt.provider)?.name ?? adopt.provider} reported back`;
-            // One answering the user's message (sent at once on Esc) is their prompt; others are wakes.
-            void this.startTurn(label, { display: label, kind: adopt.prompt ? "prompt" : "wake", adopt }).catch((e) => this.notice(redact((e as Error).message), "error"));
+            void this.startTurn(label, { display: label, kind: "wake", adopt }).catch((e) => this.notice(redact((e as Error).message), "error"));
             return;
         }
         const wakes = this.toolState.wakes!.takeForTurn();
@@ -5412,36 +5498,21 @@ export class Runtime {
     /**
      * A turn a CLI started by itself, in the process an account change lets go of (#408): it isn't taken over. What
      * it reported is shown and told to the model (Agent.dropAdopt), as when the session can't take one over (#305).
-     * One answering the user's message, sent at once on Esc, was taken out of the queue then: the message goes back
-     * to the message box, as one an interrupt kept from going does (returnQueued).
      */
     private dropAdopt(w: BackendWake) {
         this.adopts = this.adopts.filter((x) => x !== w);
-        if (!w.prompt) return void this.agent?.dropAdopt(w);
-        if (!w.label?.trim()) return;
-        this.engine.draft(this, w.label, []);
-        const message = `${getProvider(w.provider)?.name ?? w.provider} was restarted for the account change before it answered your message. It's back in the message box, to send again.`;
-        this.session.recordNotice("warn", message);
-        this.notice(message, "warn");
+        this.agent?.dropAdopt(w);
     }
 
-    interrupt() {
+    /** Esc, or the stop button. `queueBack`: another stop (the session closes, /goal clear), after which nothing that waits goes on. */
+    interrupt(o: { queueBack?: boolean } = {}) {
         // Stopped by the user: what watches wake it again only once they send something.
         if (this.abort) this.toolState.wakes?.pause();
         // Esc stops the answer: a background sub-agent's prompt isn't the answer's.
         this.cancelInteractions({ keepBackground: true });
         if (this.abort) {
-            // Esc with a message sent meanwhile: a backend that can sends it at once in place of the turn it stops
-            // (Claude Code's send-now, which spares its background sub-agents); its turn comes back as the user's.
-            // Only with the first Esc: once the stop is under way, nothing would send another.
-            // Not one naming an MCP resource (@server:uri): sent now, it would go as typed, without the resource,
-            // which only a prompt of Cavvy's attaches.
-            const servers = [...this.ws.mcp.servers.keys()];
-            const q = this.abort.signal.aborted ? undefined : this.queued.find((x) => !x.held && !isCommand(x) && !x.attachments?.length && x.text.trim() && !findMcpMentions(x.text, servers).length);
-            if (q && this.agent?.sendNow(q.text)) {
-                this.queued = this.queued.filter((x) => x !== q);
-                this.queueUpdated();
-            }
+            // Stopped again before it has stopped: nothing goes on, what waits goes back to the message box.
+            this.userStop = { signal: this.abort.signal, back: Boolean(o.queueBack) || this.abort.signal.aborted };
             this.abort.abort();
             this.activity("Interrupting");
         } else {
@@ -5602,7 +5673,7 @@ export class Runtime {
             this.setStatus("idle");
             this.flush();
         }
-        await this.runQueued(ac.signal.aborted);
+        await this.runQueued(ac.signal.aborted, ac.signal);
         if (!this.busy && !this.closed) this.idleCompact.arm();
     }
 
@@ -5615,7 +5686,8 @@ export class Runtime {
         // A /compact of the user's own takes over from an idle one.
         if (!idle) await this.yieldIdleCompaction();
         if (this.busy) throw new Error("Wait for the current response to finish, or interrupt it first.");
-        if (!this.agent) throw new Error("No model is selected.");
+        const agent = this.agent;
+        if (!agent) throw new Error("No model is selected.");
         if (this.session.messageCount < 2) throw new Error("Nothing to compact yet.");
         this.idleCompact.disarm();
         this.busy = true;
@@ -5630,7 +5702,7 @@ export class Runtime {
         if (!idle) this.worked(Date.now());
         this.engine.sessionChanged(this);
         try {
-            await this.agent.compact({ auto: idle, signal: ac.signal, instructions, idle });
+            await agent.compact({ auto: idle, signal: ac.signal, instructions, idle });
         } catch (e) {
             if (!ac.signal.aborted) {
                 // An idle one leaves the conversation as it was: worth a word, not an alarm.
@@ -5638,6 +5710,7 @@ export class Runtime {
                 else this.notice(`Compaction failed: ${redact((e as Error).message)}`, "error");
             }
         } finally {
+            this.notStopped(agent);
             this.busy = false;
             this.idleCompacting = false;
             this.abort = undefined;
@@ -5647,7 +5720,7 @@ export class Runtime {
         }
         // Not awaited: session.compact answers once the compaction is done, not after the next turn.
         // An idle compaction a message cancelled runs that message rather than handing it back.
-        void this.runQueued(ac.signal.aborted && !(idle && this.queued.length));
+        void this.runQueued(ac.signal.aborted && !(idle && this.queued.length), ac.signal);
     }
 
     // -----------------------------------------------------------------------

@@ -189,11 +189,6 @@ export interface BackendWake {
     /** What it's about, for the wake's row: "Background task finished: Map auth". */
     label?: string;
     /**
-     * The turn answers a message of the user's (`label`, as they typed it): one that Esc sent at once in place of
-     * the turn it stopped. Recorded as their prompt, not as a wake.
-     */
-    prompt?: boolean;
-    /**
      * What the background work it reports said (a finished command's output, a sub-agent's report), redacted:
      * shown, and told to the session's model, when the session can't take the turn over (it's on another model).
      */
@@ -433,6 +428,8 @@ export interface BackendResult {
     refused?: boolean;
     /** It stopped on the plan's usage limit; `resetsAt` (ms) when the backend said when that lifts. */
     limit?: { resetsAt?: number; /** The window that's reached ("5-hour"), when known. */ window?: string };
+    /** Stopped, but the CLI didn't say so in time (the user is told): it may still be at it, and take no prompt. */
+    unanswered?: boolean;
 }
 
 export interface AgentBackendClient extends ProviderClient {
@@ -454,12 +451,6 @@ export interface AgentBackendClient extends ProviderClient {
      * the task is reported not running (SessionEvent background_task); none here means the backend can't.
      */
     stopBackground?(sessionKey: string, ids?: string[]): Promise<Record<string, BackgroundStop>>;
-    /**
-     * Esc with a message the user sent while the turn ran: the backend sends it at once in place of the turn
-     * the interrupt stops (Claude Code's send_now), and reports its turn as a wake with `prompt`. False when it
-     * can't now: the message stays the caller's. Called just before the turn's signal is aborted.
-     */
-    sendNow?(sessionKey: string, text: string): boolean;
     /** Restart a session's live CLI process (it didn't answer an interrupt): what runs under it stops. */
     restart?(sessionKey: string): Promise<void>;
     /**

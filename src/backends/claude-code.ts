@@ -479,10 +479,6 @@ export class ClaudeCodeBackend implements AgentBackendClient {
         return Object.fromEntries((ids ?? []).map((id) => [id, "unknown" as const]));
     }
 
-    sendNow(sessionKey: string, text: string): boolean {
-        return this._live?.sendNow(sessionKey, text) ?? false;
-    }
-
     async wakeReport(w: BackendWake): Promise<string | undefined> {
         return this._live?.wakeReport(w.ref);
     }

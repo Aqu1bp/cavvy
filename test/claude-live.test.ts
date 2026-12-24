@@ -382,47 +382,6 @@ describe("Esc stops only the answer", () => {
         expect(starts().length).toBe(1);
     });
 
-    test("Esc with a message the user sent meanwhile sends it at once in place of the turn, and its turn comes back as theirs", async () => {
-        process.env.FAKE_SCENARIO = "agent-background-hang";
-        process.env.FAKE_SECOND_SCENARIO = "silent";
-        process.env.FAKE_BACKGROUND_MS = "3000";
-        const { run, events, wakes, adopt, agent } = await makeAgent();
-        const { ac, done } = await startHanging(run, events);
-        expect(agent.sendNow("Use the other branch instead")).toBe(true);
-        ac.abort();
-        expect(await done).toBe("aborted");
-        const req = controls("interrupt");
-        expect(req).toEqual([expect.objectContaining({ send_now: true })]);
-        expect(received().find((m) => m.type === "user" && m.uuid === req[0].message_uuid).message.content[0].text).toBe("Use the other branch instead");
-        await until(() => wakes.length > 0, 5000, "the follow-up's turn");
-        expect(wakes[0]).toMatchObject({ prompt: true, label: "Use the other branch instead" });
-        expect(await adopt(wakes[0]!)).toBe("done");
-        expect(agent.backgroundTasks().find((t) => t.kind === "agent")?.status).toBe("running");
-    });
-
-    test("review #295 P1-2: with UserPromptSubmit hooks, Esc doesn't send a queued message at once (its hooks haven't admitted it)", async () => {
-        process.env.FAKE_SCENARIO = "agent-background-hang";
-        process.env.FAKE_BACKGROUND_MS = "3000";
-        const settings = { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "true" }] }] } };
-        const { run, events, agent } = await makeAgent({ settings });
-        const { ac, done } = await startHanging(run, events);
-        expect(agent.sendNow("Use the other branch instead")).toBe(false);
-        ac.abort();
-        expect(await done).toBe("aborted");
-        expect(userTexts()).not.toContain("Use the other branch instead");
-    });
-
-    test("review #295 P1-3: a second Esc while the first one's stop is under way doesn't take another message (it would never be sent)", async () => {
-        process.env.FAKE_SCENARIO = "agent-background-hang";
-        process.env.FAKE_BACKGROUND_MS = "3000";
-        const { run, events, agent } = await makeAgent();
-        const { ac, done } = await startHanging(run, events);
-        expect(agent.sendNow("first")).toBe(true);
-        ac.abort();
-        expect(agent.sendNow("second")).toBe(false);
-        expect(await done).toBe("aborted");
-    });
-
     test("a skill that runs as its own agent (as /code-review does) ends with its Skill call: done, or stopped when declined, whether or not Claude Code says it ended", async () => {
         const subEnds = (events: AgentEvent[]) => events.flatMap((e) => (e.type === "subagent" && e.event.type === "turn_end" ? [e.event.reason] : []));
         const reports = (events: AgentEvent[]) => events.flatMap((e) => (e.type === "subagent" && e.event.type === "text" ? [e.event.text] : []));
@@ -469,11 +428,13 @@ describe("Esc stops only the answer", () => {
         process.env.FAKE_SCENARIO = "hang";
         process.env.FAKE_IGNORE_INTERRUPT = "1";
         stopTiming.interruptMs = 300;
-        const { run, events, client, session } = await makeAgent();
+        const { agent, run, events, client, session } = await makeAgent();
         const { ac, done } = await startHanging(run, events);
         ac.abort();
         expect(await done).toBe("aborted");
         expect(notices(events).join("\n")).toMatch(/didn't answer the stop in time.*\/tasks restart/);
+        // Nothing that waited goes to it (Runtime.runQueued).
+        expect(agent.stopUnanswered).toBe(true);
         const live = client.live.get(session.meta.id)!;
         expect(live.state).not.toBe("dead");
         expect(live.unresponsive).toBe(true);
@@ -1973,7 +1934,7 @@ describe("steering: a message sent while Claude Code works goes to it at once", 
         expect(wakes).toHaveLength(0);
     }, 15_000);
 
-    test("Esc on a turn that has ended, its message to steer with written while a turn Claude Code started by itself runs, with a message to send now, and Claude Code won't withdraw the steer: its process is stopped, and the message to send now is handed back for a later turn, never written to it (the earlier path's B-1)", async () => {
+    test("Esc on a turn that has ended, its message to steer with written while a turn Claude Code started by itself runs, and Claude Code won't withdraw the steer: its process is stopped, and the next prompt goes to another", async () => {
         process.env.FAKE_SCENARIO = "steer-live";
         process.env.FAKE_TOOL_MS = "1500";
         process.env.FAKE_WRITE_MS = "200";
@@ -1998,39 +1959,30 @@ describe("steering: a message sent while Claude Code works goes to it at once", 
         await until(() => logLines().some((l) => l.liveWake) && wakes.length > 0, 5000, "the turn Claude Code started by itself");
         release!();
         await until(() => Boolean(userSent("and then deploy")), 2000, "the steer written");
-        expect(agent.sendNow("use the other branch")).toBe(true);
         ac.abort();
         expect(await done).toBe("aborted");
         expect(await run("next")).toBe("done");
         expect(await run("after")).toBe("done");
         expect(starts()).toHaveLength(2);
-        // Never written to the process stopped: handed back, and a later turn is told of it, once.
-        expect(userTexts().filter((t) => t === "use the other branch")).toHaveLength(0);
-        const sent = received().filter((m) => m.type === "user").map((m) => JSON.stringify(m.message.content)).join("\n");
-        expect(sent.split("use the other branch")).toHaveLength(2);
-        expect(sent).toContain("your turn ended before it reached you");
     }, 15_000);
 
     for (const ending of ["run", "drop"] as const) {
-        test(`Esc with a message to send now, and one to steer with Claude Code hasn't taken, the turn ending as that's withdrawn (the message ${ending === "run" ? "run as a turn of its own" : "dropped"}): the message to send now goes once, as a turn of its own (B-1)`, async () => {
+        test(`Esc with a message to steer with Claude Code hasn't taken, the turn ending as that's withdrawn (the message ${ending === "run" ? "run as a turn of its own" : "dropped"}): a prompt sent at once goes once, as a turn of its own (B-1)`, async () => {
             process.env.FAKE_SCENARIO = "steer-live";
             process.env.FAKE_TOOL_MS = "5000";
             process.env.FAKE_CANCEL_FOLDED = ending;
-            const { run, events, agent, queued, wakes, adopt } = await makeAgent();
+            const { run, events, agent, queued } = await makeAgent();
             const ac = new AbortController();
             const done = run("start", ac.signal);
             await until(() => events.some((e) => e.type === "tool_start" && e.call.id === "toolu_live"), 5000, "the call");
             steer(agent, queued, "and then deploy");
             await until(() => Boolean(userSent("and then deploy")), 2000, "the steer written");
             await Bun.sleep(100);
-            expect(agent.sendNow("use the other branch")).toBe(true);
             ac.abort();
             expect(await done).toBe("aborted");
-            await until(() => wakes.length > 0, 5000, "the follow-up's turn");
-            expect(wakes[0]).toMatchObject({ prompt: true, label: "use the other branch" });
-            expect(await adopt(wakes[0]!)).toBe("done");
-            expect(userTexts().filter((t) => t === "use the other branch")).toHaveLength(1);
-            expect(texts(events).join("\n")).toContain("Took: use the other branch");
+            expect(await run("use the other branch")).toBe("done");
+            expect(userTexts().filter((t) => t.includes("use the other branch"))).toHaveLength(1);
+            expect(texts(events).join("\n")).toMatch(/Took: [^\0]*use the other branch/);
             expect(texts(events).join("\n")).not.toContain("Took: and then deploy");
         }, 15_000);
     }
