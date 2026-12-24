@@ -71,6 +71,22 @@ for (const live of [true, false]) {
     }, 20000);
 }
 
+test("a message that joins the turn before the answer doesn't leave a turn that says nothing after it as stopped", async () => {
+    await kit.withApp("codex", true, async (h) => {
+        await h.rt.send("Choose a color");
+        await until(() => h.rt.asks.length > 0);
+        await h.rt.send("Be quick", undefined, false, "steer");
+        await until(() => h.received().some((m) => m.method === "turn/steer"));
+        h.rt.respond(h.rt.asks[0]!.id, { kind: "question", answers: ["Blue"] });
+        await until(() => h.received().filter((m) => m.method === "turn/steer").length === 2 && !h.rt.busy);
+        const { id, session } = h.rt;
+        expect(asked(h)).toEqual([BLUE]);
+        await h.reopen();
+        expect(listSessions(session.meta.cwd).filter((s) => s.id === id).map((s) => s.stopped)).toEqual([undefined]);
+        expect(h.turns().at(-1)!.status).toBe("done");
+    }, { env: { FAKE_PHASES: "1", FAKE_CODEX_SCENARIO: "async-question", FAKE_CODEX_SILENT: "1", FAKE_SLOW_MS: "1500" } });
+}, 20000);
+
 for (const skip of [true, false]) {
     test(`the work ends before the question is ${skip ? "skipped" : "answered"}`, async () => {
         await kit.withApp("codex", true, async (h) => {

@@ -2007,8 +2007,15 @@ export class CodexTurn {
     /** What the user answered: Codex has no call for its questions, so the chat's row is a notice. */
     private showAnswer(a: AnsweredQuestion, sub?: SubAgent) {
         const row: AgentEvent = { type: "notice", level: "info", message: `You answered: ${answeredDisplay([a]).summary}`, data: { answered: a } };
-        if (sub) this.subEmit(sub, row);
-        else this.sink.emit(row);
+        if (sub) return this.subEmit(sub, row);
+        this.sink.emit(row);
+        this.noteAsking();
+    }
+
+    /** Lists its question among the turn's actions: when it asks, and when it's answered, as what joined the turn between them took the first (progress). */
+    private noteAsking() {
+        const { actions } = this.output();
+        if (!actions.includes(ASKED)) actions.push(ASKED);
     }
 
     /** An async question is already acknowledged by Codex. Its answer is new user input, not an RPC response. */
@@ -2056,7 +2063,7 @@ export class CodexTurn {
             if (!signal.aborted) sink.emit({ type: "notice", level: "warn", message: "Couldn’t send your answer." });
         }).finally(() => this.questions.delete(work));
         this.questions.set(work, pending);
-        this.output().actions.push(ASKED);
+        this.noteAsking();
         return true;
     }
 
@@ -2469,7 +2476,7 @@ export class CodexTurn {
             }
             case "item/tool/requestUserInput": {
                 const qs: any[] = Array.isArray(p.questions) ? p.questions : [];
-                if (!from?.sub) this.output().actions.push(ASKED);
+                if (!from?.sub) this.noteAsking();
                 const answers = await this.cliSession.askQuestions(
                     qs.map((q) => ({ question: String(q?.question ?? ""), header: typeof q?.header === "string" ? q.header : undefined, options: (Array.isArray(q?.options) ? q.options : []).map((o: any) => ({ label: String(o?.label ?? ""), description: typeof o?.description === "string" ? o.description : undefined })), attach: true })),
                     (all) => all.forEach((a) => this.showAnswer(a, from?.sub)),
