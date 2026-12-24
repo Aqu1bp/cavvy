@@ -27,7 +27,7 @@ async function local(cwd: string, args: string[]): Promise<string> {
 }
 
 /** The remote pull requests come from (the branch's upstream's, else origin, else the only one) and its GitHub repository. */
-async function githubRemote(cwd: string): Promise<{ remote: string; url: string; repo: string }> {
+export async function githubRemote(cwd: string): Promise<{ remote: string; url: string; repo: string }> {
     const branch = await local(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
     const [upstream, names] = await Promise.all([branch ? local(cwd, ["config", "--get", `branch.${branch}.remote`]) : "", local(cwd, ["remote"])]);
     const remotes = names.split("\n").filter(Boolean);
@@ -40,7 +40,7 @@ async function githubRemote(cwd: string): Promise<{ remote: string; url: string;
 }
 
 /** gh here and signed in, or why not: `sign_in` (a sign-in is all that's missing), `gh_missing`. */
-async function needGh(cwd: string) {
+export async function needGh(cwd: string) {
     const state = await ghState(cwd);
     if (state === "signed-out") throw fail("GitHub isn't signed in.", "sign_in");
     if (state === "missing") throw fail("Pull requests need the GitHub CLI (gh).", "gh_missing");

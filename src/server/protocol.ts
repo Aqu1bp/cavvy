@@ -18,6 +18,8 @@ export type BackgroundStopResult = "stopped" | "timeout" | "failed" | "not_stopp
 import type { McpApprovalInfo, McpListInfo, McpServerInfo, McpServerStatus } from "../mcp/info";
 import type { PluginListing, PluginScope } from "../plugins/info";
 import type { Scheme as ThemeScheme, ThemeEntry } from "../themes/format";
+import type { GhActed, GhAction, GhChoices, GhFiles, GhGuide, GhIssue, GhList, GhPull, GhView } from "./github/types";
+export type * from "./github/types";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -1489,6 +1491,8 @@ export interface ProviderInfo {
         path?: string;
         /** The CLI's own sign-in command, for when it isn't signed in. */
         signIn: string;
+        /** Cavvy can run that sign-in itself and show it in the window (providers.signIn); the others' is in a terminal. */
+        signInHere?: true;
         install: string;
         /** Settings can install it, in a terminal (CliInfo.installCommand). */
         installable?: boolean;
@@ -1506,6 +1510,30 @@ export interface ProviderInfo {
         /** Its named instances (src/providers/instances.ts), each a provider of its own in the model picker. */
         instances?: AgentInstanceInfo[];
     };
+}
+
+/** What a window shows of a CLI's sign-in: a sign-in card's steps, without what a session adds. */
+export type CliSignInView = Omit<SignInInteraction, "kind" | "id" | "toolId" | "machine">;
+
+/** A CLI's sign-in started from a window (providers.signIn). */
+export interface CliSignIn {
+    provider: string;
+    /** How it stands now; left out as it ends. */
+    view?: CliSignInView;
+    /** in: signed in, and turned on. later: the user put it off. stopped: no window was left to show it. */
+    end?: "in" | "later" | "stopped";
+    /** It's signed in, but couldn't be turned on: why. */
+    error?: string;
+}
+
+/** A folder the user has worked in with Claude Code or Codex in a terminal, offered as a first project. */
+export interface SuggestedProject {
+    path: string;
+    name: string;
+    /** When it was last used there. */
+    at: number;
+    /** The CLIs whose history has it. */
+    from: string[];
 }
 
 /** A named instance of an agent CLI: "Claude Code · OpenRouter". */
@@ -1671,7 +1699,7 @@ export interface UsageCostTypes { input: number; cacheRead: number; cacheWrite: 
 export interface UsageTotals {
     inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number;
     cost: number; planEquivalent: number; unknown: boolean;
-    /** Part of the cost is at a guessed price: a newer model, priced like its family's latest Cavvy knows. */
+    /** Part of the cost is at an estimated price: a newer model, priced from a public list nobody has checked or like its family's latest. */
     estimated?: boolean;
     costByType: UsageCostTypes; cacheSavings: number;
 }
@@ -2153,6 +2181,8 @@ export interface GuiSettings {
     browser?: boolean;
     /** The Simulator tools and pane (false turns them off; true, the default, is stored as unset). */
     simulator?: boolean;
+    /** Agents may use this Mac's apps (off, the default, is stored as unset). */
+    computerUse?: boolean;
     allowBypass?: boolean;
     /** Bypass can always be chosen here (one of the user's servers): the switch that allows it has nothing to do. */
     bypassAlways?: boolean;
@@ -2202,10 +2232,11 @@ export interface ProjectSearchResult {
 /**
  * A file of the session's, for the file viewer. `path`: absolute, as named; `rel`: from the session's folder. Text
  * comes whole up to a cap (`large` past it), an image as its bytes, anything else that isn't text as `binary`.
+ * `version`: what a save of it names (fs.save); `rev`: what asking for it again names (fs.document's `have`).
  */
 export type FileContent = { path: string; rel: string; size: number } & (
-    | { kind: "text"; text: string }
-    | { kind: "image"; mediaType: string; data: string }
+    | { kind: "text"; text: string; version?: string; rev?: string }
+    | { kind: "image"; mediaType: string; data: string; rev?: string }
     | { kind: "binary" }
     | { kind: "large" }
 );
@@ -2298,6 +2329,13 @@ export interface BrowserState {
 
 /** What the pane's address bar and tab strip can ask for. */
 export type BrowserCommand = "goto" | "back" | "forward" | "reload" | "new_tab" | "switch_tab" | "close_tab";
+
+/** Computer use on this machine: whether it can be offered (the user's own Mac), and which of macOS's permissions its helper has. */
+export interface ComputerAccessState {
+    available: boolean;
+    control?: boolean;
+    screen?: boolean;
+}
 
 // ---------------------------------------------------------------------------
 // The simulator (src/simulator): Xcode's iOS simulators, seen and used from the GUI's Simulator pane.
@@ -2571,6 +2609,8 @@ export type ServerEvent =
     /** `after`: after what's typed in the composer (a steer handed back), not before it. */
     | { type: "draft"; sessionId: string; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[]; after?: true }
     | { type: "models.changed" }
+    /** A CLI's sign-in started with providers.signIn, to the windows that asked: how it stands (`view`), or how it ended. */
+    | ({ type: "providers.signIn" } & CliSignIn)
     /** A project's scripts changed (in any window); `project` is ProjectScripts.project. */
     | { type: "scripts.changed"; project: string }
     /** An agent CLI reported where the user's plan stands. */
@@ -2813,6 +2853,12 @@ export interface Methods {
     "browser.choose": { params: { id: string; index?: number; tab?: number; list?: number }; result: null };
     /** The pane's find bar, in a page of the headless browser: `query` ("" clears what it marked); `step` 0 searches anew, 1 and -1 go to the next and previous match. `active` counts from 1 (0: none). */
     "browser.find": { params: { id: string; query: string; step?: number; tab?: number }; result: { matches: number; active: number } };
+    /**
+     * Whether computer use can be offered here, and with `look` (which starts its helper) what macOS allows it.
+     * `computer.ask` has macOS ask for one, and opens its page in System Settings.
+     */
+    "computer.access": { params: { look?: boolean }; result: ComputerAccessState };
+    "computer.ask": { params: { what: "control" | "screen" }; result: null };
     /** The session's simulator: its device, whether it runs, and the devices there are (looked up again). */
     "simulator.state": { params: { id: string }; result: SimulatorState };
     /**
@@ -2991,6 +3037,27 @@ export interface Methods {
     "git.pullRequests": { params: { cwd: string; sessionId?: string }; result: GitPrListInfo };
     /** Pull request `pr` (#123, 123 or its URL) checked out in a worktree of its own. */
     "git.prWorktree": { params: { cwd: string; sessionId?: string; pr: string }; result: GitPrWorktree };
+    /**
+     * GitHub (src/server/github): the pull requests and issues of `cwd`'s repository, through the person's own gh (codes
+     * not_github, gh_missing, sign_in, needs_trust, offline, rate). `query`: GitHub's search words. `after`: GhList.next.
+     */
+    "github.list": { params: { cwd: string; sessionId?: string; kind: "pr" | "issue"; query: string; after?: string }; result: GhList };
+    /** What was open when it was last looked at, without asking GitHub: to show until it answers. */
+    "github.kept": { params: { cwd: string; sessionId?: string; kind: "pr" | "issue" }; result: { list?: GhList } };
+    "github.pull": { params: { cwd: string; sessionId?: string; number: number }; result: GhPull };
+    /** `count`: how many files it's known to change, so they're asked for side by side. */
+    "github.files": { params: { cwd: string; sessionId?: string; number: number; count?: number }; result: GhFiles };
+    "github.issue": { params: { cwd: string; sessionId?: string; number: number }; result: GhIssue };
+    "github.choices": { params: { cwd: string; sessionId?: string }; result: GhChoices };
+    /** The end of a failed GitHub Actions job's log. */
+    "github.checkLog": { params: { cwd: string; sessionId?: string; job: string }; result: { text: string } };
+    /** One thing done there as the person signed in; `number`: the pull request or issue. `repo`: the one on screen; refused when the folder's is another by now. */
+    "github.act": { params: { cwd: string; sessionId?: string; repo?: string; number: number; action: GhAction }; result: GhActed };
+    "github.createIssue": { params: { cwd: string; sessionId?: string; repo?: string; title: string; body?: string; labels?: string[]; assignees?: string[] }; result: { number: number; url: string } };
+    /** The guide kept for a pull request, and whether one is being written. `write`: write it now (a model's one-off), and answer once it's there. */
+    "github.guide": { params: { cwd: string; sessionId?: string; repo?: string; number: number; write?: boolean }; result: { guide?: GhGuide; writing?: boolean } };
+    /** The views saved for the repository. `save`: keep one first; without a name, forget it. */
+    "github.views": { params: { cwd: string; sessionId?: string; save?: Partial<GhView> & { id: string } }; result: GhView[] };
     "session.gitPublishInfo": { params: { id: string }; result: GitPublishInfo };
     "session.gitPublish": { params: { id: string } & GitPublishRequest; result: { pr?: GitPrInfo; created?: true } };
     "session.gitPrState": { params: { id: string }; result: { pr?: GitPrInfo } };
@@ -3094,6 +3161,19 @@ export interface Methods {
     "providers.removeKey": { params: { provider: string }; result: { reset: ModelSettingName[] } };
     /** Turn on an agent CLI provider after checking (with the CLI) that it's installed and signed in. */
     "providers.connectCli": { params: { provider: string }; result: { description: string; warning?: string; model?: string } };
+    /**
+     * Signs an agent CLI in on this machine, with its own sign-in, and turns it on: Cavvy runs the command and this
+     * window is sent how it stands (the `providers.signIn` event) until it ends, at once when it's signed in already.
+     * Refused ("unsupported") for a CLI whose sign-in Cavvy can't run itself.
+     */
+    "providers.signIn": { params: { provider: string }; result: null };
+    /** A step the user took in one: starting over, putting it off, or the code its page gave. */
+    "providers.signInAct": { params: { provider: string; action: SignInAction }; result: null };
+    /**
+     * Installs an agent CLI on this machine with its own installer, in the background: providers.list says while it
+     * runs (`installing`) and why it failed (`installError`). One that failed before is tried again.
+     */
+    "providers.install": { params: { provider: string }; result: { installed: boolean } };
     /** Set all of an agent CLI's environment variables (those left out are removed). It has to be turned on. */
     "providers.setEnv": { params: { provider: string; vars: AgentEnvVar[] }; result: null };
     /** Add a named instance of an agent CLI (`base`: claude-code, codex, …); its models are listed with its setup. */
@@ -3114,7 +3194,9 @@ export interface Methods {
      * addresses and tab). Null when it had none. `id`: the session here that lends its browser, for a server's.
      */
     "projects.browserMove": { params: { sessionId: string; title?: string }; result: { state: BrowserState; id?: string } | null };
-    "projects.inspect": { params: { path: string }; result: ProjectInfo };
+    "projects.inspect": { params: { path: string; home?: boolean }; result: ProjectInfo };
+    /** Folders the user's Claude Code and Codex history names, newest first: a first project to offer when there are none. */
+    "projects.suggested": { params: Record<string, never>; result: SuggestedProject[] };
     "projects.worktrees": { params: { path: string }; result: WorktreeInfo[] };
     /** `git worktree add -b`, with the repository's hooks off. */
     "projects.createWorktree": { params: CreateWorktreeParams; result: CreateWorktreeResult };
@@ -3131,7 +3213,12 @@ export interface Methods {
     "runs.start": { params: StartRunParams; result: { runId: string; results: RunResult[] } };
     "projects.trust": { params: { path: string; trust: boolean }; result: ProjectInfo };
     "projects.forget": { params: { path: string }; result: null };
-    "fs.mentions": { params: { cwd: string; query: string }; result: string[] };
+    /** Put a folder first among the recent projects, without a session in it. */
+    "projects.remember": { params: { path: string }; result: ProjectInfo };
+    /** `limit`: how many at most (12 unless given, 200 at most). */
+    "fs.mentions": { params: { cwd: string; query: string; limit?: number }; result: string[] };
+    /** Direct children for Add to chat, relative to the project. Folders end in /. */
+    "fs.children": { params: { cwd: string; dir: string }; result: string[] };
     "fs.dirs": { params: { path: string }; result: { path: string; parent?: string; dirs: string[] } };
     /** A new, empty folder `name` in the folder `path` (Open a project folder's New folder): its absolute path. */
     "fs.mkdir": { params: { path: string; name: string }; result: { path: string } };
@@ -3157,6 +3244,10 @@ export interface Methods {
     "fs.search": { params: { sessionId?: string; cwd?: string; query: string; caseSensitive?: boolean; wholeWord?: boolean; regex?: boolean }; result: ProjectSearchResult };
     /** Stop this window's search under way, if any (`sessionId`: the session it was for, so it goes to that session's machine). */
     "fs.searchCancel": { params: { sessionId?: string }; result: null };
+    /** The Files tab works in the inspected project before a session, or the session's own folder. */
+    /** `have`: the `rev` of the copy the asker holds. While the file is that still, the answer is "same" without it. */
+    "fs.document": { params: { cwd: string; sessionId?: string; path: string; have?: string }; result: FileContent | { kind: "same" } };
+    "fs.save": { params: { cwd: string; sessionId?: string; path: string; version: string; text: string }; result: null };
     /** A file inside the session's folders, for the file viewer: refused ("outside") past them, links followed included. */
     "fs.read": { params: { sessionId?: string; cwd?: string; path: string }; result: FileContent };
     /** Uses the cwd's default provider unless given; an optional command name is checked before creating a session. */

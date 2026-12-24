@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup, onMount, Show, type JSX } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, Show, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { menuOf, mountMenu, type MenuBehavior } from "../../lib/menu";
 import { outOfSight, placePopover, type PopoverPlace } from "../../lib/popover";
@@ -89,32 +89,17 @@ export function Popover(p: PopoverProps) {
         requestAnimationFrame(place);
     });
 
+    // The page's pointer, keys and size, heard while it's open (a closed one, a menu for each sidebar row, listens to nothing).
     createEffect(() => {
-        if (open() && el && p.behavior) onCleanup(mountMenu(el, p.behavior));
-    });
-
-    // Settings hides what it covers without unmounting it (App.tsx): a menu there closes as Settings opens, as it did
-    // when that went, and one opened while it's covered (a shortcut, say) closes at once. A dialog is over Settings.
-    createEffect(() => {
-        if (settingsTab() && open() && !p.anchor()?.closest(".settings-sheet, .settings-nav, .dialog")) p.onClose();
-    });
-    // Its session switched away from by a key, kept out of sight (Panes.tsx): closed as it would be with the session gone,
-    // not left over the next one, acting on this one.
-    const pane = usePane();
-    createEffect(() => {
-        if (pane.parked() && open()) p.onClose();
-    });
-
-    onMount(() => {
+        if (!open()) return;
         const onDown = (e: PointerEvent) => {
-            if (!open()) return;
             const t = e.target as Node;
             // A submenu of it is in it too.
             if ((el && menuOf(el, t)) || p.anchor()?.contains(t)) return;
             p.onClose();
         };
         const onKey = (e: KeyboardEvent) => {
-            if (open() && !p.behavior && e.key === "Escape") {
+            if (!p.behavior && e.key === "Escape") {
                 e.stopPropagation();
                 p.onClose();
             }
@@ -122,7 +107,6 @@ export function Popover(p: PopoverProps) {
         // The window resized: it moves with its anchor, or closes when that's gone out of sight (a row the shorter
         // window hides), rather than hang off the window's edge.
         const onResize = () => {
-            if (!open()) return;
             const a = p.anchor();
             if (a && outOfSight(a)) p.onClose();
             else place();
@@ -135,6 +119,22 @@ export function Popover(p: PopoverProps) {
             document.removeEventListener("keydown", onKey, true);
             window.removeEventListener("resize", onResize);
         });
+    });
+
+    createEffect(() => {
+        if (open() && el && p.behavior) onCleanup(mountMenu(el, p.behavior));
+    });
+
+    // Settings and the GitHub screen hide what they cover without unmounting it (App.tsx): a menu there closes as they
+    // open, as it did when that went, and one opened while it's covered (a shortcut, say) closes at once.
+    createEffect(() => {
+        if (settingsTab() && open() && p.anchor()?.closest("[data-covered], .covered")) p.onClose();
+    });
+    // Its session switched away from by a key, kept out of sight (Panes.tsx): closed as it would be with the session gone,
+    // not left over the next one, acting on this one.
+    const pane = usePane();
+    createEffect(() => {
+        if (pane.parked() && open()) p.onClose();
     });
 
     // Tracked while open, for fadeOut.

@@ -4,7 +4,7 @@
 // of run.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
@@ -115,6 +115,18 @@ describe("fs.open", () => {
         launched.length = 0;
         await call("fs.open", { sessionId: id, path: join(extra, "notes.md") });
         expect(launched).toEqual([[join(bin, "code"), "--", join(extra, "notes.md")]]);
+    });
+
+    test("a name with space at an end never opens its neighbour", async () => {
+        launched.length = 0;
+        writeFileSync(join(cwd, " package.json"), "{}");
+        writeFileSync(join(cwd, "package.json "), "{}");
+        await call("fs.open", { sessionId: id, path: " package.json" });
+        expect(launched).toEqual([[join(bin, "code"), "--", join(cwd, " package.json")]]);
+        await rejects(call("fs.open", { sessionId: id, path: "package.json " }), "invalid");
+        expect(launched).toHaveLength(1);
+        rmSync(join(cwd, " package.json"));
+        rmSync(join(cwd, "package.json "));
     });
 
     test("refused: outside the roots, through a symlink, option-like, odd lines, unknown editors, missing files", async () => {
@@ -290,4 +302,37 @@ test("a server says it can't, rather than asking for an editor to be chosen ther
     } finally {
         await away.stop();
     }
+});
+
+describe("fs.open before a session", () => {
+    test("opens a file of the project Home inspected, and only that project's", async () => {
+        const home = realpathSync(tempDir("cavvy-ed-home-"));
+        writeFileSync(join(home, "notes.md"), "x");
+        symlinkSync(join(outside, "secret.txt"), join(home, "leak.txt"));
+        // Its own connection: what another inspected isn't this one's.
+        const mine = { subs: new Set<string>(), send() {} };
+        const ask = (method: string, params: unknown) => engine.handle(mine, method as never, params);
+        launched.length = 0;
+        await rejects(ask("fs.open", { cwd: home, path: "notes.md", editor: "vscode" }), "not_open");
+        await ask("projects.inspect", { path: home, home: true });
+        expect(await ask("fs.open", { cwd: home, path: "notes.md", line: 3, editor: "vscode" })).toEqual({ editor: "VS Code" });
+        expect(launched.at(-1)?.join(" ")).toContain(join(home, "notes.md"));
+        await rejects(ask("fs.open", { cwd: home, path: "leak.txt", editor: "vscode" }), "outside");
+        await rejects(ask("fs.open", { cwd: home, path: join(extra, "notes.md"), editor: "vscode" }), "outside");
+        await rejects(ask("fs.open", { cwd: extra, path: "notes.md", editor: "vscode" }), "not_open");
+        // A name ending in a space would be trimmed to its neighbour's.
+        writeFileSync(join(home, "notes.md "), "x");
+        await rejects(ask("fs.open", { cwd: home, path: "notes.md ", editor: "vscode" }), "invalid");
+        expect(launched).toHaveLength(1);
+        // One starting with a space is the file opened, not its neighbour.
+        writeFileSync(join(home, " notes.md"), "x");
+        await ask("fs.open", { cwd: home, path: " notes.md", editor: "vscode" });
+        expect(launched.at(-1)?.at(-1)).toBe(join(home, " notes.md"));
+        // Space around a name no file has is only untidy input, as ever.
+        await ask("fs.open", { cwd: home, path: "  notes.md  ", editor: "vscode" });
+        expect(launched.at(-1)?.at(-1)).toBe(join(home, "notes.md"));
+        expect(launched).toHaveLength(3);
+        // No workspace was made for it: Home opens none.
+        expect(engine.workspaces.has(home)).toBe(false);
+    });
 });

@@ -10,14 +10,14 @@
 // committing, pushing and opening in the editor stay with the session's own folder. Only the files
 // near the view have their diff drawn (lib/review-stack.ts), so a 300-file view opens like one file.
 
-import { batch, createEffect, createMemo, createResource, createSignal, For, lazy, on, onCleanup, onMount, Show, untrack } from "solid-js";
+import { batch, createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { Check, ChevronDown, ChevronRight, CircleAlert, Columns2, Copy, Ellipsis, FileText, FolderOpen, GitBranch, MessageSquare, Pilcrow, RefreshCw, Rows2, SquareArrowOutUpRight } from "lucide-solid";
 import type { FileDiff, GitFileDiff, GitScope, SessionWorktreeInfo } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { app, reportError, revealsIn, rpc, toast } from "../state/app";
 import { prefs, setPrefs } from "../state/prefs";
 import { panelFull, review, reviewSplit, setCommitRequest, setReviewSplit } from "../state/ui";
-import { viewFile } from "../lib/file-view";
+import { openPanelFile, projectKey } from "../state/file-panel";
 import { changedOutside, commitUnavailable, fetchGitChanges, lastView, readerOpened, refreshGitChanges, sessionReadReady, sessionShown, useGitChanges, type ReviewScope } from "../state/changes";
 import { editorName, openInEditor } from "../state/actions";
 import { copyText, revealPath } from "../lib/platform";
@@ -25,6 +25,7 @@ import { plural, since } from "../lib/format";
 import { incompleteLine } from "../lib/turn-places";
 import { dirOf, nameOf } from "../lib/inspector";
 import { Counts, DiffView, type DiffComments } from "./blocks/DiffView";
+import { CommentBox, CommentCard } from "./blocks/DiffComments";
 import { expand, gaps, shapeOf } from "../lib/diff-expand";
 import { buildComment } from "../lib/review-comments";
 import { findPick, pickGone, pickHeld, pickKey, pickParams, type ReviewPick } from "../lib/review-pick";
@@ -42,8 +43,6 @@ import "../styles/review.css";
 /** Go to file and Search in project come with the reader (App.tsx loads this chunk at idle). */
 export { openFinder } from "./FileFinder";
 
-/** The file viewer (Go to file, Search in project): in the diff reader's place, its own chunk. */
-const FileViewer = lazy(() => import("./FileViewer").then((m) => ({ default: m.FileViewer })));
 
 type Row = FileDiff & Partial<Pick<GitFileDiff, "change" | "from" | "kind" | "deferred" | "filter" | "pathToken" | "lines" | "at" | "since" | "pieces" | "between">>;
 /** A file here: by its handle when its name was shown redacted (two can show the same name), else by name. */
@@ -432,7 +431,7 @@ function FileCard(p: {
     flash: number;
     onToggle: (all: boolean) => void;
     onOpen?: () => void;
-    /** The whole file in the file viewer, at its first change. */
+    /** The whole file in the Files tab, at its first change. */
     onView?: () => void;
     onReveal?: () => void;
     /** Its path to the clipboard: as listed, or (`absolute`) in full. */
@@ -677,15 +676,9 @@ function FileCard(p: {
     );
 }
 
-/** The diff reader, or the file viewer when a file is open in its place (review().file). */
+/** The diff reader, made again for another session. */
 export function ReviewPane(p: { handle: SessionHandle }) {
-    return (
-        <Show when={review()?.file} fallback={
-            <Show when={p.handle} keyed>{(handle) => <DiffReader handle={handle} />}</Show>
-        }>
-            <FileViewer handle={p.handle} />
-        </Show>
-    );
+    return <Show when={p.handle} keyed>{(handle) => <DiffReader handle={handle} />}</Show>;
 }
 
 // Restore a tab without keeping hidden diff cards or their observers mounted.
@@ -953,6 +946,8 @@ function DiffReader(p: { handle: SessionHandle }) {
 
     /** A file's comments: by its handle when its name was shown redacted (another may show the same), else by name. They wait in this session's composer until the next message. */
     const commentsFor = (f: Row): DiffComments => ({
+        card: CommentCard,
+        box: CommentBox,
         get list() {
             return reviewComments.list(id()).filter((c) => (f.pathToken ? c.fileKey === f.pathToken : !c.fileKey && same(c.path, f.path)));
         },
@@ -1128,8 +1123,8 @@ function DiffReader(p: { handle: SessionHandle }) {
             onToggle={(all) => toggle(k, all)}
             // The editor opens files in the session's folders only (fs.open confines it); another worktree's file can be revealed in Finder.
             onOpen={own() && changeOf(f()) !== "deleted" && f().kind !== "repo" && f().kind !== "submodule" ? () => void openInEditor(absolute(f().path), undefined, { gitToken: f().pathToken }) : undefined}
-            // The viewer reads the session's folder as it is now: not another worktree's file, a deleted one, or a commit's.
-            onView={own() && !commitOf() && !f().pathToken && changeOf(f()) !== "deleted" && f().kind !== "repo" && f().kind !== "submodule" ? () => viewFile(f().path, f().hunks[0]?.newStart ?? f().at) : undefined}
+            // The Files tab reads the session's folder as it is now: not another worktree's file, a deleted one, or a commit's.
+            onView={own() && !commitOf() && !f().pathToken && changeOf(f()) !== "deleted" && f().kind !== "repo" && f().kind !== "submodule" ? () => openPanelFile(projectKey(p.handle.view.state.cwd, id()), { path: f().path, line: f().hunks[0]?.newStart ?? f().at }) : undefined}
             onReveal={revealsIn(id()) ? () => void (f().pathToken ? openInEditor("", undefined, { gitToken: f().pathToken, editor: "finder" }) : revealPath(absolute(f().path))).catch(reportError) : undefined}
             full={fetchFull}
             whole={shownScope() !== "cavvy" ? (x) => fetchFull(x, true) : undefined}

@@ -26,7 +26,7 @@ import { terminalTakesKeys, terminalUsed } from "../lib/terminal-keys";
 import { setupTickets, signInTabs, type Tab } from "../lib/terminal-tabs";
 
 /** `link`: the connection to the machine its shell runs on, and `conn` its state (the window's own, unless given). */
-export default function TerminalScreen(p: { tab: Tab; visible: boolean; onEnded?: (ended: boolean) => void; onClose: (terminal: string) => void; onRestart: (terminal: string, previous?: string) => Promise<void>; link?: Rpc; conn?: () => ConnectionState }) {
+export default function TerminalScreen(p: { tab: Tab; visible: boolean; onEnded?: (ended: boolean) => void; onSignedIn?: () => void; onClose: (terminal: string) => void; onRestart: (terminal: string, previous?: string) => Promise<void>; link?: Rpc; conn?: () => ConnectionState }) {
     const link = p.link ?? rpc;
     const conn = () => (p.conn ? p.conn() : app.conn);
     let container!: HTMLDivElement;
@@ -88,7 +88,12 @@ export default function TerminalScreen(p: { tab: Tab; visible: boolean; onEnded?
         // machine's (the user's computer, in a window on a server): what shows it reads it again.
         if (p.tab.login?.server) terminalActions.serverSignedIn?.(p.tab.login.server);
         else if (p.tab.login && link !== rpc) void link.call("accounts.list", { provider: p.tab.login.provider, refresh: true }).then(() => terminalActions.accountsChanged?.()).catch(reportError);
-        else if (p.tab.login) void link.call("accounts.list", { provider: p.tab.login.provider, refresh: true }).then(refreshProviders).catch(reportError);
+        else if (p.tab.login) {
+            // Setting up, its tile says how it went: signed in, the terminal has nothing more to show.
+            const setup = terminalActions.loginEnded?.(p.tab.login.provider, p.tab.login.accountId);
+            if (setup) void setup.then((signedIn) => signedIn && !disposed && p.onSignedIn?.());
+            else void link.call("accounts.list", { provider: p.tab.login.provider, refresh: true }).then(refreshProviders).catch(reportError);
+        }
     };
     /** Disconnected from a shell that's still running: it comes back with the connection. */
     const [away, setAway] = createSignal(false);

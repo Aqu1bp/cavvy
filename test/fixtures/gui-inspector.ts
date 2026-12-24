@@ -103,7 +103,7 @@ test("panel tabs follow external selections, reuse tools, and close to a neighbo
     const Tabs = component(between(panel, "const TITLES:", "const TasksPane =") + between(panel, "const [openTabs,", "export function ReviewTabs"), "PanelTabs", {
         inspectorPane: pane, setInspectorPane: select, simulatorOffered: available, browserUnseen: () => false, simulatorUnseen: () => false,
         setReview() {}, setPrefs() {}, panelFull: () => false, setPanelFull() {}, collapsePanel: () => { hidden = true; }, withShortcut: (s: string) => s,
-        Menu: (p: any) => () => p.open && p.children, PanelPicker, PanelRight: icon, PanelActions: icon,
+        Menu: (p: any) => () => p.open && p.children, PanelPicker, BrowserPane: icon, FilesPane: () => node("files"), PanelRight: icon, PanelActions: icon,
         FileDiff: icon, GalleryVerticalEnd: icon, Folder: icon, SquareTerminal: icon, MessageSquareText: icon, Globe: icon, Smartphone: icon, Plus: icon, Check: icon, X: icon, Maximize2: icon,
         rowLive: () => true, neighborTab, tabName,
         onMount() {}, queueMicrotask() {},
@@ -115,8 +115,14 @@ test("panel tabs follow external selections, reuse tools, and close to a neighbo
     try {
         expect(names("tab")).toEqual([]);
         const choices = all(root).find((n) => n.props.class === "panel-choices insp-body")!;
-        expect(choices.children.map((row) => text(row).trim())).toEqual(["Changes app:toggleReview", "Browser", "Files app:goToFile", "Background tasks", "Terminal app:toggleTerminal"]);
-        choices.children[1]!.props.onClick();
+        expect(choices.children.map((row) => text(row).trim())).toEqual(["Changes app:toggleReview", "Browser", "Files", "Background tasks", "Terminal app:toggleTerminal"]);
+        choices.children[2]!.props.onClick();
+        expect(pane()).toBe("files");
+        expect(all(root).some((n) => n.tag === "files")).toBe(true);
+        expect(names("tab")).toEqual(["Files"]);
+        click("Add tab");
+        click("Browser");
+        click("Close Files tab");
         expect(names("tab")).toEqual(["Browser"]);
         click("Add tab");
         click("Background tasks, 1 running");

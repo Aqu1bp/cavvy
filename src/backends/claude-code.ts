@@ -66,6 +66,7 @@ import { ClaudeLive, liveTiming } from "./claude-live";
 import type { AgentCliStatus } from "./index";
 import { servedBrowserTool } from "../tools/browser-tools";
 import { servedSimulatorTool } from "../tools/simulator-tools";
+import { servedComputerTool } from "../tools/computer-tools";
 import { servedSessionTool } from "../tools/session-tools";
 import { servedSuggestTool, suggestNote } from "../tools/suggest-tools";
 import { SESSION_VAR } from "../util/session-processes";
@@ -2141,7 +2142,7 @@ class ClaudeTurn {
         if (!cb || !this.cliSession.hookHandler) return {};
         const input: Record<string, unknown> = req.input && typeof req.input === "object" ? req.input : {};
         // Cavvy's browser, simulator and session tools run the hooks themselves, as BrowserAct and the rest: this CLI's run would be a second one.
-        if (servedBrowserTool(this.t.orchestrator?.name, input.tool_name) || servedSimulatorTool(this.t.orchestrator?.name, input.tool_name) || servedSessionTool(this.t.orchestrator?.name, input.tool_name) || servedSuggestTool(this.t.orchestrator?.name, input.tool_name)) return {};
+        if (servedBrowserTool(this.t.orchestrator?.name, input.tool_name) || servedSimulatorTool(this.t.orchestrator?.name, input.tool_name) || servedComputerTool(this.t.orchestrator?.name, input.tool_name) || servedSessionTool(this.t.orchestrator?.name, input.tool_name) || servedSuggestTool(this.t.orchestrator?.name, input.tool_name)) return {};
         const r = await this.cliSession.hookHandler(cb.event, cb.hook, input, this.t.signal);
         return claudeCodeHookOutput(cb.event, r);
     }

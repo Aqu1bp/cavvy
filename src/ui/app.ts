@@ -2,8 +2,10 @@
 // permission prompts, and wiring between the agent and the screen.
 
 import { GIT_TOOL_HEADINGS } from "../tools/git-tools";
+import { GITHUB_TOOL_HEADINGS } from "../tools/github-tools";
 import { BROWSER_TOOL_HEADINGS } from "../tools/browser-tools";
 import { SIMULATOR_TOOL_HEADINGS } from "../tools/simulator-tools";
+import { COMPUTER_TOOL_HEADINGS } from "../tools/computer-tools";
 import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, type Wake } from "../agent/wakes";
 import { spawnSync } from "bun";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "fs";
@@ -473,7 +475,7 @@ export class App {
         this.screen.flushNow();
         // SessionEnd hooks get at most 5 seconds; the last turn's closing snapshot, which goes on after the turn, as long.
         const ended = this.sessionHook("SessionEnd", { reason: "exit" }, AbortSignal.timeout(5000));
-        await Promise.all([ended, disposed, this.agent?.turnSnapshots?.stop(), killAllShells({ state: this.toolState }), this.toolState.lsp?.dispose(), this.toolState.browser?.dispose(),this.toolState.simulator?.dispose(), Promise.race([this.mcp.closeAll(), new Promise((r) => setTimeout(r, 1500))])]);
+        await Promise.all([ended, disposed, this.agent?.turnSnapshots?.stop(), killAllShells({ state: this.toolState }), this.toolState.lsp?.dispose(), this.toolState.browser?.dispose(),this.toolState.simulator?.dispose(), this.toolState.computer?.dispose(), Promise.race([this.mcp.closeAll(), new Promise((r) => setTimeout(r, 1500))])]);
         if (finishWorktree) {
             for (const line of await finishWorktree().catch((e: Error) => [theme.error(`Couldn't remove the worktree: ${redact(e.message)}`)])) this.screen.print(line);
             this.screen.flushNow();
@@ -993,8 +995,10 @@ export class App {
         return true;
     }
 
-    /** Another conversation doesn't get the last one's browser tabs: they close, and the next page opens its own. */
+    /** Another conversation doesn't get the last one's browser tabs or app windows: the tabs close, and it looks for itself. */
     private leaveBrowser() {
+        this.toolState.computer?.dispose();
+        this.toolState.computer = undefined;
         const browser = this.toolState.browser;
         this.toolState.browser = undefined;
         void browser?.dispose().catch(() => undefined);
@@ -1853,14 +1857,19 @@ export class App {
         } else if (SIMULATOR_TOOL_HEADINGS[tool.name]) {
             title = SIMULATOR_TOOL_HEADINGS[tool.name]!;
             header.push(bold(req.preview?.summary ?? req.title));
+        } else if (COMPUTER_TOOL_HEADINGS[tool.name]) {
+            title = COMPUTER_TOOL_HEADINGS[tool.name]!;
+            header.push(bold(req.preview?.summary ?? req.title));
+            if (req.preview?.body) header.push("", ...req.preview.body.split("\n").slice(0, 12).map((l) => "  " + l));
+            if (suggestions.length && decision.grant) items.push({ label: `Yes, and don't ask again for ${bold(decision.grant.label)} in ${bold(projectName)}`, value: "always" });
         } else if (BROWSER_TOOL_HEADINGS[tool.name]) {
             title = BROWSER_TOOL_HEADINGS[tool.name]!;
             header.push(bold(tool.name === "BrowserNavigate" ? String(input.url ?? "") : req.title));
             if (req.preview?.summary && tool.name !== "BrowserNavigate") header.push(theme.muted(req.preview.summary));
             if (req.preview?.body) header.push("", ...req.preview.body.split("\n").slice(0, 12).map((l) => "  " + l));
             if (suggestions.length) items.push({ label: tool.name === "BrowserNavigate" ? `Yes, and don't ask again for ${bold(suggestions[0]!.replace(/^WebFetch\(domain:(.*)\)$/, "$1"))}` : `Yes, and don't ask again for ${bold(tool.name)} in ${bold(projectName)}`, value: "always" });
-        } else if (GIT_TOOL_HEADINGS[tool.name]) {
-            title = GIT_TOOL_HEADINGS[tool.name]!;
+        } else if (GIT_TOOL_HEADINGS[tool.name] ?? GITHUB_TOOL_HEADINGS[tool.name]) {
+            title = (GIT_TOOL_HEADINGS[tool.name] ?? GITHUB_TOOL_HEADINGS[tool.name])!;
             if (req.preview?.summary) header.push(theme.muted(req.preview.summary));
             const body = (req.preview?.body ?? "").split("\n");
             if (req.preview?.body) header.push("", ...body.slice(0, 16).map((l) => "  " + l));

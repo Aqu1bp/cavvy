@@ -2,7 +2,7 @@
 
 ## API keys
 
-Run `cavvy` and type `/login`, then paste a key. The provider is recognized from the key's format (you pick from a list when it's ambiguous), the key is checked with one cheap authenticated request, and then stored:
+Run `cavvy` and type `/login`, then paste a key (in the desktop app: the setup a first session starts with, or Settings → Providers). The provider is recognized from the key's format (you pick from a list when it's ambiguous), the key is checked with one cheap authenticated request, and then stored:
 
 - in the OS keychain (macOS Keychain, libsecret, Windows Credential Manager) via `Bun.secrets`, or
 - in `~/.cavvy/credentials.json` with mode 600 when no keychain is available.
@@ -48,7 +48,7 @@ Vertex's model catalog has no context sizes or prices. They're filled in from th
 
 `/model` shows one combined, searchable list of every model from every provider you have a key for (and each [other setup of an agent CLI](subscriptions.md#other-setups-of-the-same-cli), like "Claude Code · OpenRouter"), with context window and price (USD per million input/output tokens; `~` means the price comes from OpenRouter's catalog). Lists are cached for 12 hours; `ctrl+r` in the picker refreshes. Use `←`/`→` in the picker to set reasoning effort. Your choice is remembered.
 
-Shortcuts: `/model gpt-6.1-sol` (unique match), `--model anthropic:claude-opus-5-5`, `cavvy models` for the same list in the shell (`--json` for scripts).
+Shortcuts: `/model gpt-6.1-sol` (unique match), `--model anthropic:claude-opus-5-6`, `cavvy models` for the same list in the shell (`--json` for scripts).
 
 Model ids are `provider:model`. Wire formats: Anthropic Messages (with prompt caching and adaptive thinking), OpenAI Responses (stateless: output items are replayed each turn), and Chat Completions for everything else.
 
@@ -60,7 +60,7 @@ In the terminal, use `/fast`, `/fast on`, `/fast off`, or `/fast status`; the fo
 
 - **Codex:** reads `serviceTiers` from the installed CLI's model catalog (its fast tier is `priority`; older CLIs list `fast` in `additionalSpeedTiers`), and sends the fast tier on thread start/resume and each turn. Standard takes a thread off a fast tier it is on (from an earlier fast turn, or Codex's own config); any other tier from Codex's config, such as `flex`, is left alone.
 - **Claude Code:** requires version 2.1.205+ and the CLI's `supportsFastMode` capability; passes `fastMode` through `--settings`. Standard explicitly overrides external fast preferences. Backend availability or cooldown notices appear in the conversation.
-- **OpenAI / Anthropic APIs:** enabled only for documented first-party models/endpoints (Claude Opus 5.5, Opus 5 and Opus 4.8 on the Claude API), with `service_tier: "fast"` / `speed: "fast"` (and the `fast-mode-2026-02-01` beta). Standard sends neither, so the provider's default applies (for OpenAI, your project's own service tier). Cost estimates use the response's actual speed and fast prices; provider downgrades are surfaced. Custom/proxy endpoints and other providers are not assumed to support fast service.
+- **OpenAI / Anthropic APIs:** enabled only for documented first-party models/endpoints (Claude Fable 5.2, Opus 5.5 and Opus 5 on the Claude API), with `service_tier: "fast"` / `speed: "fast"` (and the `fast-mode-2026-02-01` beta). Standard sends neither, so the provider's default applies (for OpenAI, your project's own service tier). Cost estimates use the response's actual speed and fast prices; provider downgrades are surfaced. Custom/proxy endpoints and other providers are not assumed to support fast service.
 - **Sub-agents** (the Task tool, and tasks Claude Code or Codex delegate to other models) run at the speed their session runs at, fast where their own model has fast mode. A change made while one runs applies from its next request (API models), its next turn (Codex), or the next time Claude Code is started for it (Claude Code takes the speed when it starts). Sub-agents that Claude Code or Codex start on their own are up to the CLI.
 
 Model support does not guarantee account or organization access or available capacity. Refresh the model picker after upgrading a CLI. References: [Codex speed](https://learn.chatgpt.com/docs/agent-configuration/speed), [OpenAI Fast mode](https://developers.openai.com/api/docs/guides/fast-mode), [OpenAI pricing](https://developers.openai.com/api/docs/pricing?latest-pricing=fast), [Claude Code Fast mode](https://code.claude.com/docs/en/fast-mode), [Claude API Fast mode](https://platform.claude.com/docs/en/build-with-claude/fast-mode).

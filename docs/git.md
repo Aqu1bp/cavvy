@@ -89,6 +89,8 @@ The terminal app has no command for these; use `git` there.
 
 ## Working on a pull request
 
+To read, review and merge them in the app, see [Pull requests and issues](github.md).
+
 **Work on a pull request…** (in the command palette, and in Home's worktree menu) lists the open pull requests of the folder's GitHub repository, with their author, branch, and whether they're drafts or from a fork. Pick one, or type its number (`#123`) or URL; typing either in the branch dialog offers the same. Cavvy then:
 
 - fetches it from the remote, as **Fetch** does (the same trust and URL rules): a pull request from this repository by its branch, one from a fork by `refs/pull/<n>/head`;

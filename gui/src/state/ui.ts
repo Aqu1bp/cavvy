@@ -11,7 +11,22 @@ import type { Attachment } from "../lib/attachments";
 export type SettingsTab = "general" | "appearance" | "providers" | "plugins" | "usage" | "shortcuts" | "about";
 
 export const [paletteOpen, setPaletteOpen] = createSignal(false);
-export const [settingsTab, setSettingsTab] = createSignal<SettingsTab | undefined>();
+/** What covers the conversation: a section of Settings, or the GitHub screen ("github"), which leaves the rail in view. */
+export const [settingsTab, setSettingsTab] = createSignal<SettingsTab | "github" | undefined>();
+/** What the GitHub screen (components/github) shows: a list, or one of its items; `cwd`, `sessionId`: whose repository (default: the one in view). */
+export interface GithubTarget { page: "pulls" | "issues"; number?: number; tab?: "files" | "checks" | "guide"; cwd?: string; sessionId?: string; /** The pull request meant, when its repository may not be this project's: it's opened on GitHub then. */ url?: string; /** Named in text: what it is isn't known until it's read. */ either?: boolean; /** Where Back goes. */ from?: GithubTarget }
+export const [github, setGithub] = createSignal<GithubTarget>({ page: "pulls" });
+export const openGithub = (to: GithubTarget) => batch(() => (setGithub(to), setSettingsTab("github")));
+export const onGithub = () => settingsTab() === "github";
+/**
+ * Home shows the ways to connect a model (components/Setup.tsx) in place of its card: from when this computer is
+ * found with none until the user goes on, so connecting the first doesn't take the screen away from the second.
+ */
+export const [setupOpen, setSetupOpen] = createSignal(false);
+/** Setting up fills the window (Setup.tsx): nothing of the user's is in Cavvy yet, so the sidebar has nothing to list. */
+export const [welcome, setWelcome] = createSignal(false);
+/** The sidebar gives way to setting up; but Settings' sections are in it. */
+export const railYields = () => welcome() && !settingsTab();
 /** "Add account…" in the model picker: the CLI provider whose new-account form Settings → Providers opens. */
 export const [addAccountFor, setAddAccountFor] = createSignal<string | undefined>();
 export const [rewindOpen, setRewindOpen] = createSignal(false);
@@ -62,7 +77,7 @@ function carriedPane(): InspectorPane | "picker" {
         const was = sessionStorage.getItem(PANE_KEY);
         sessionStorage.removeItem(PANE_KEY);
         if (was === "agents" || was === "commands") return "tasks";
-        return was === "tasks" || was === "browser" || was === "simulator" ? was : "picker";
+        return was === "files" || was === "tasks" || was === "browser" || was === "simulator" ? was : "picker";
     } catch {
         return "picker";
     }
@@ -74,12 +89,8 @@ export const [agentFocus, setAgentFocus] = createSignal<string | undefined>();
 /** The review pane docked on the right, and the file (and view) it opens on. */
 /** `token`: the file's handle when its name was shown redacted (GitFileDiff.pathToken); `path` stays the name shown. */
 /** `worktree`: another worktree of the session's repository, looked at on its branch (a turn's card naming where it worked). */
-/** `file`: the file viewer in its place instead (components/FileViewer.tsx), on a file of the session's (at `line`). */
-/** `back`: the diff reader the viewer was opened over, shown again when it closes (closeReview). */
 type ReviewTarget = { path?: string; token?: string; scope?: ReviewScope; turnId?: number; worktree?: string };
-export const [review, setReview] = createSignal<(ReviewTarget & { file?: { path: string; line?: number }; back?: ReviewTarget }) | undefined>();
-/** Close the diff reader, or the file viewer: back to the diff reader it was opened over, if it was. */
-export const closeReview = () => setReview((r) => (r?.file ? r.back : undefined));
+export const [review, setReview] = createSignal<ReviewTarget | undefined>();
 /** Bumped to ask the composer to take focus. */
 export const [focusComposer, setFocusComposer] = createSignal(0);
 export const requestComposerFocus = () => setFocusComposer((n) => n + 1);
@@ -140,6 +151,8 @@ export const terminalActions: {
     serverSignedIn?: (server: string) => void;
     /** A sign-in on a machine other than the window's ended: what shows its accounts reads them again (state/servers.ts). */
     accountsChanged?: () => void;
+    /** While setting up shows: a sign-in in a terminal ended, and whether it's signed in now (state/setup.ts). */
+    loginEnded?: (provider: string, accountId: string) => Promise<boolean> | undefined;
     /** In a window on a server: `ask` in a terminal on the user's own computer, its panel made if there's none (App.tsx). */
     loginOnHome?: (ask: HomeLogin) => void;
     /** `server`: the sign-in is that CLI's on one of the user's servers, in a terminal here. */

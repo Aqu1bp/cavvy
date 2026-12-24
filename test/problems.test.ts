@@ -450,12 +450,13 @@ describe("what the window shows that isn't so", () => {
 describe("the desktop app's own process", () => {
     test("its failures, the window's, and the console's word only where the page hasn't told it itself", async () => {
         const home = join(tempDir("cavvy-problems-app-"), "home");
-        const token = "f".repeat(64);
         const was = process.env.CAVVY_HOME;
         process.env.CAVVY_HOME = home;
         const printed: string[] = [];
         const error = console.error;
         console.error = (...a: unknown[]) => void printed.push(a.join(" "));
+        // What the window signs in with: redacted everywhere in this process once the app knows it, so let go of after.
+        const token = "f".repeat(64);
         try {
             const app = await import("../desktop-electron/src/problems");
             const logs = join(home, "logs");

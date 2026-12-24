@@ -2,14 +2,15 @@
 // setting is one row: what it is, what it does, its control, and a reset
 // when it's been changed.
 
-import { createEffect, createMemo, createSignal, For, lazy, Match, on, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
+import { createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
 import { AlertTriangle, ArrowLeft, ChartNoAxesColumn, Check, KeyRound, CircleAlert, Copy, ExternalLink, Info, Keyboard, Minus, Palette, Plus, Puzzle, RotateCcw, SlidersHorizontal, X } from "lucide-solid";
-import { MODE_LABELS, type EffortLevel, type FollowUpMode, type GuiSettings, type PermissionModeId, type ProviderInfo } from "@shared/protocol";
+import { MODE_LABELS, type ComputerAccessState, type EffortLevel, type FollowUpMode, type GuiSettings, type PermissionModeId, type ProviderInfo } from "@shared/protocol";
 import { app, linkFor, refreshModels, refreshProviders, refreshSettings, reportError, rpc, serversUi, setApp, toast } from "../state/app";
 import { createStore, reconcile } from "solid-js/store";
 import { now } from "../lib/clock";
 import { updateView } from "../lib/app-update";
-import { connectCli, editors, refreshEditors } from "../state/actions";
+import { editors, refreshEditors } from "../state/actions";
+import { connectCli } from "../state/connect";
 import { ACCENTS, CHAT_WIDTHS, forcedScheme, prefs, PREF_DEFAULTS, setPrefs, sp, type AccentId } from "../state/prefs";
 import { themeTraits } from "../state/theme-traits";
 
@@ -138,6 +139,35 @@ async function update(patch: GuiSettings) {
     } catch (e) {
         reportError(e);
     }
+}
+
+/** Agents using this Mac's apps: the switch, and while macOS still holds something back, what to turn on there. */
+function ComputerUse() {
+    const [access, setAccess] = createSignal<ComputerAccessState>();
+    const on = () => app.settings?.computerUse === true;
+    // Off, nothing is started to ask macOS.
+    const look = () => rpc.call("computer.access", { look: on() }).then(setAccess, () => undefined);
+    onMount(() => {
+        void look();
+        // Back from System Settings, where the switches are.
+        const back = () => void (on() && look());
+        window.addEventListener("focus", back);
+        onCleanup(() => window.removeEventListener("focus", back));
+    });
+    const Missing = (p: { title: string; what: "control" | "screen" }) => (
+        <Row title={p.title} desc="Turn on “Cavvy Computer Use” in System Settings">
+            <button class="btn btn-sm" aria-label={`${p.title}: open System Settings`} onClick={() => void rpc.call("computer.ask", { what: p.what }).catch(reportError)}>Open</button>
+        </Row>
+    );
+    return (
+        <Show when={access()?.available}>
+            <Row title="Computer use" desc="Agents can use apps on this Mac">
+                <Toggle label="Computer use" checked={on()} onChange={(v) => void update({ computerUse: v }).then(look)} />
+            </Row>
+            <Show when={on() && access()?.control === false}><Missing title="Allow using apps" what="control" /></Show>
+            <Show when={on() && access()?.screen === false}><Missing title="Allow screenshots" what="screen" /></Show>
+        </Show>
+    );
 }
 
 /** The design's select width in Settings. */
@@ -346,6 +376,9 @@ function General() {
                     <Row title="Simulator" desc="Agents can use iOS simulators">
                         <Toggle label="Simulator" checked={s().simulator !== false} onChange={(v) => void update({ simulator: v }).then(() => (app.activeId ? loadSimulatorState(app.activeId) : undefined)).catch(() => undefined)} />
                     </Row>
+                </Show>
+                <Show when={app.hello?.platform === "darwin"}>
+                    <ComputerUse />
                 </Show>
                 <Row title="Expand tool activity" desc="Show every step of a finished turn">
                     <Toggle label="Expand tool activity" checked={prefs.expandActivity} onChange={(v) => setPrefs("expandActivity", v)} />
@@ -559,7 +592,7 @@ function Appearance() {
 const [servers, setServers] = createSignal<typeof import("./Servers")>();
 const serverList = () => servers()?.serverList() ?? [];
 
-/** connectCli (state/actions.ts) for a server shown from here: asked of the Cavvy there, whose providers are read again. */
+/** connectCli (state/connect.ts) for a server shown from here: asked of the Cavvy there, whose providers are read again. */
 async function connectThere(pr: ProviderInfo, at: ProvidersAt, failed: (e: unknown) => void): Promise<boolean> {
     try {
         const r = await at.link.call("providers.connectCli", { provider: pr.id });
@@ -635,7 +668,7 @@ function ProviderRow(p: { pr: ProviderInfo }) {
             });
         }
     };
-    // connectCli's request (state/actions.ts), with its failure kept for the row: "Use my plan", and Check again.
+    // connectCli's request (state/connect.ts), with its failure kept for the row: "Use my plan", and Check again.
     const connect = async () => {
         if (busy()) return;
         setBusy(true);

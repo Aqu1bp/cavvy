@@ -4,6 +4,8 @@ A Claude plan (Pro, Max, Team, Enterprise) or a ChatGPT plan can be used through
 
 ## Setup
 
+In the desktop app, the first new session does all of this for you: it installs the CLI, signs it in and turns it on ([Setting up](desktop.md#setting-up)). By hand:
+
 1. Install [Claude Code](https://code.claude.com/docs/en/setup) or the [Codex CLI](https://developers.openai.com/codex/cli), and sign in there: `claude auth login`, or `codex login`. That's Anthropic's or OpenAI's own sign-in.
 2. In Cavvy, `/login claude-code` or `/login codex` (`cavvy auth add claude-code` from a shell, or **Use my Claude subscription** / **Use my ChatGPT plan** in the desktop app's Settings → Providers). This asks the CLI whether it's signed in (`claude auth status`; Codex's `account/read`) and turns it on. On first run with nothing set up, Cavvy offers each agent CLI it finds installed.
 3. Pick a model in `/model`: `claude-code:default`, `claude-code:sonnet`, `codex:gpt-6.1-sol`, …. The list comes from the CLI.
@@ -54,7 +56,7 @@ A Claude plan (Pro, Max, Team, Enterprise) or a ChatGPT plan can be used through
 
 ## What's different from Cavvy's own models
 
-- Cavvy's tool wrappers and auto-mode sandbox don't apply. The CLI uses its own tools and permissions, and Cavvy only sees the permission prompts it raises. Claude Code receives separate copies of approved MCP servers as described below. Hooks do run: see [which events run where](hooks.md#on-claude-code-and-codex). The exception is the tools Cavvy serves to the CLI itself: delegation ([Sub-agents on other models](sub-agents.md)), the browser, the simulator, secrets, sign-ins, schedules, pull request watches, themes, your other sessions and your servers.
+- Cavvy's tool wrappers and auto-mode sandbox don't apply. The CLI uses its own tools and permissions, and Cavvy only sees the permission prompts it raises. Claude Code receives separate copies of approved MCP servers as described below. Hooks do run: see [which events run where](hooks.md#on-claude-code-and-codex). The exception is the tools Cavvy serves to the CLI itself: delegation ([Sub-agents on other models](sub-agents.md)), the browser, the simulator, secrets, sign-ins, schedules, pull request watches and [work on pull requests](github.md#what-agents-can-do), themes, your other sessions and your servers.
 - `/rewind` rewinds the conversation (the CLI starts a new thread with the conversation as context). In a trusted Git project it restores what the CLI changed in files too ([Rewinding files](git.md#rewinding-files)); elsewhere only files Cavvy's own tools changed, so use git for the CLI's edits.
 - A project's own configuration for the CLIs can run commands: hooks, skills, sub-agents and permission rules in `.claude/`, and config in `.codex/`. `claude -p` shows no trust prompt of its own. The CLIs get project configuration only in a folder you've explicitly told Cavvy you trust; implicit trust because nothing needed protection at startup doesn't count. Otherwise, Claude Code uses `--setting-sources user`, and Codex is told the folder, its git root and the folders above are untrusted, even if you trusted it in Codex itself. While a CLI is on, the startup trust prompt lists that configuration; `/login claude-code` and `/login codex` offer to trust a folder that has some.
 

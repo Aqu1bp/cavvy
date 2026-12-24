@@ -8,7 +8,7 @@ import { tabMachines } from "./lib/terminal";
 import type { Rpc } from "./lib/rpc";
 import { collapsePanel, cycleSession, far, interrupt, newSession, openReview, togglePanel, toggleSidebar } from "./state/actions";
 import { prefs, setPrefs } from "./state/prefs";
-import { agentFocus, closeReview, inspectorPane, setInspectorPane, dockHeight, inspectorDrag, inspectorWidth, paletteOpen, railDrag, railOpen, requestComposerFocus, review, panelFull, setPanelFull, setAgentFocus, setInspectorDrag, setInspectorWidth, setModelPickerOpen, setPaletteOpen, setRailOpen, setReview, setSettingsTab, setShellLayout, settingsTab, shellLayout, panelHold, setPanelHold, inspectorDocking, setInspectorDocking, tracksSliding, setTracksSliding } from "./state/ui";
+import { onGithub, agentFocus, inspectorPane, setInspectorPane, dockHeight, inspectorDrag, inspectorWidth, paletteOpen, railDrag, railOpen, requestComposerFocus, review, panelFull, setPanelFull, setAgentFocus, setInspectorDrag, setInspectorWidth, setModelPickerOpen, setPaletteOpen, setRailOpen, setReview, setSettingsTab, setShellLayout, settingsTab, shellLayout, panelHold, setPanelHold, inspectorDocking, setInspectorDocking, tracksSliding, setTracksSliding, railYields, welcome } from "./state/ui";
 import { electron, isDesktop, isElectron, isTauri, machine, os, windowCommand, type QuitAsk } from "./lib/platform";
 import { installWindowDrag } from "./lib/window-drag";
 
@@ -191,7 +191,7 @@ function LayoutKeeper(p: { panel: boolean; review: boolean }) {
     // A size being dragged shows in place of the saved one until the release saves it.
     const layout = createMemo(() => windowLayout({
         win: win(),
-        rail: prefs.sidebar,
+        rail: prefs.sidebar && !railYields(),
         railOpen: railOpen(),
         railWidth: railDrag() ?? prefs.sidebarWidth,
         panel: p.panel,
@@ -325,6 +325,8 @@ function Reconnecting() {
 const settingsModule = () => import("./components/Settings");
 const SettingsNav = lazy(() => settingsModule().then((m) => ({ default: m.SettingsNav })));
 const SettingsPage = lazy(() => settingsModule().then((m) => ({ default: m.SettingsPage })));
+/** Pull requests and issues: fetched when first opened. */
+const GithubPage = lazy(() => import("./components/github/GithubPage"));
 /** The diff reader: shown when a diff is opened, not with the window. */
 const reviewModule = () => import("./components/ReviewPane");
 const ReviewPane = lazy(() => reviewModule().then((m) => ({ default: m.ReviewPane })));
@@ -520,15 +522,14 @@ export function App() {
         // Bound keys (the keybindings file over the defaults); Esc's ways out stay on Esc.
         const run: Record<string, (e: KeyboardEvent) => boolean | void> = {
             "app:commandPalette": () => void setPaletteOpen(!paletteOpen()),
-            "app:settings": () => void setSettingsTab(settingsTab() ? undefined : "general"),
+            "app:settings": () => void setSettingsTab(settingsTab() && !onGithub() ? undefined : "general"),
             "app:newSession": () => void (setSettingsTab(undefined), newSession(app.homeCwd)),
             "app:toggleSidebar": () => void toggleSidebar(),
             "app:togglePanel": () => void togglePanel(),
-            // The pane opens where the title bar's Changes would: on the worktree the agent works in, if another. Over the
-            // file viewer (in the same place), it shows the diffs.
+            // The pane opens where the title bar's Changes would: on the worktree the agent works in, if another.
             "app:toggleReview": () => {
                 // On the diffs already: the key closes the panel, as it does before a session (and as Esc does there).
-                if (active()) return review() && !review()!.file ? void collapsePanel() : void openReview();
+                if (active()) return review() ? void collapsePanel() : void openReview();
                 if (!app.homeCwd) return false;
                 if (prefs.panel && inspectorPane() === "changes") return togglePanel();
                 setInspectorPane("changes");
@@ -577,7 +578,6 @@ export function App() {
                 if (agent()) return typing ? undefined : (e.preventDefault(), setAgentFocus(agent()!.parentId));
                 // Full screen first, then the reader.
                 if (panelFull() && shellLayout().inspector.open) return e.preventDefault(), setPanelFull(false);
-                if (review()?.file) return e.preventDefault(), closeReview();
                 if (review()) return e.preventDefault(), togglePanel();
             }
             // And otherwise interrupts a working session.
@@ -657,6 +657,7 @@ export function App() {
     // shell.css registers them as not inherited, and nothing takes one with `inherit` (WebKit keeps a
     // stale value there): each element that reads a size has it set here, on itself.
     const railWidth = () => railDrag() ?? prefs.sidebarWidth;
+    const railOn = () => prefs.sidebar && !railYields();
     // The steps of the column's size that its contents' styles read (shell.css .main); none until it's measured.
     // In a split each pane has its own (components/Panes.tsx).
     const narrow = createMemo(() => (layout().sheet.w && !split() ? columnSteps(layout().column.w, COLUMN_NARROW) : undefined));
@@ -664,7 +665,8 @@ export function App() {
 
     return (
         <div
-            class={`app ${isDesktop ? `tauri os-${os}${isElectron ? " electron" : ""}` : "browser"} ${prefs.sidebar ? "" : "rail-off"}`}
+            class={`app ${isDesktop ? `tauri os-${os}${isElectron ? " electron" : ""}` : "browser"} ${railOn() ? "" : "rail-off"}`}
+            data-welcome={welcome() ? "" : undefined}
             data-machine={machine}
             data-rail={layout().railMode === "overlay" ? "overlay" : "docked"}
             data-railopen={layout().railMode === "overlay" && layout().railShown ? "on" : "off"}
@@ -673,7 +675,7 @@ export function App() {
             data-inspshort={layout().inspector.short ? "on" : "off"}
             data-inspfull={layout().inspector.full ? "on" : "off"}
             // Full screen with no sidebar beside it: the panel's top row starts with the sidebar's buttons (shell.css).
-            data-lead={layout().inspector.full && (!prefs.sidebar || layout().railMode === "overlay") ? "" : undefined}
+            data-lead={layout().inspector.full && (!railOn() || layout().railMode === "overlay") ? "" : undefined}
             data-inspdocking={inspectorDocking() ? "on" : undefined}
             data-sliding={tracksSliding() ? "on" : undefined}
             data-settings={settingsTab() ? "on" : "off"}
@@ -687,14 +689,14 @@ export function App() {
                     <div class="rail-scrim" aria-hidden="true" onClick={() => setRailOpen(false)} />
                     {/* The rail sits straight on the window glass; in narrow windows it's a drawer over the sheet. */}
                     <div class="win-rail" inert={!layout().railShown} style={{ "--rail-w": `${railWidth()}px` }}>
-                        <Show when={prefs.sidebar || layout().railMode === "overlay"}>
+                        <Show when={railOn() || layout().railMode === "overlay"}>
                             <div class="settings-host">
-                                <Show when={settingsTab()}>
+                                <Show when={settingsTab() && !onGithub()}>
                                     <SettingsNav />
                                 </Show>
                             </div>
                             {/* Kept under Settings, hidden, so coming back doesn't build the rail again. */}
-                            <div class="keep" classList={{ covered: !!settingsTab() }}>
+                            <div class="keep" classList={{ covered: !!settingsTab() && !onGithub() }}>
                                 <Sidebar />
                             </div>
                         </Show>
@@ -714,7 +716,7 @@ export function App() {
                             <div class="settings-host">
                                 <Show when={settingsTab()}>
                                     <RenderBoundary>
-                                        <SettingsPage />
+                                        <Show when={onGithub()} fallback={<SettingsPage />}><GithubPage /></Show>
                                     </RenderBoundary>
                                     <ErrorCards place="settings" />
                                 </Show>
