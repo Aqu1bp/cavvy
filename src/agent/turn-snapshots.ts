@@ -109,8 +109,11 @@ function stood(start: TurnCapture, end: TurnCapture, path: string): boolean {
     return Object.hasOwn(start.skipped, path) && Object.hasOwn(end.skipped, path) && Boolean(was) && was === own(end.skippedStamps, path);
 }
 
+/** What an unfinished merge or rebase leaves to say of a turn: its captures were taken all the same. */
+const STOP_NOTES: string[] = [NOTE_UNFINISHED_MERGE, NOTE_UNFINISHED_REBASE];
+
 /** The capture itself fell short (out of time, an error), whatever files it left out. */
-const fellShort = (c: TurnCapture) => c.incomplete && (!c.tree || c.notes.length > 0 || !Object.keys(c.skipped).length);
+const fellShort = (c: TurnCapture) => c.incomplete && (!c.tree || !Object.keys(c.skipped).length || c.notes.some((n) => !STOP_NOTES.includes(n) && !isConflictNote(n)));
 
 /** Whether a turn's answer may lack something it did. */
 const partial = (turn: Pick<SnapshotTurn, "start" | "end">) => fellShort(turn.start) || !turn.end || fellShort(turn.end) || leftOut(turn).some((o) => o.gap);
@@ -4981,13 +4984,12 @@ export class TurnSnapshots {
         // What a turn said of a merge or rebase it left stopped is settled once a later one ended it and tells its files (TurnOwn.over).
         const told = overridden(parts.map((p) => ({ id: p.id, over: p.own.over })));
         const settled = new Set([...told.by].filter((i) => parts[i]!.own.over!.whole).flatMap((i) => { const from = parts.findIndex((p) => p.id === parts[i]!.own.over!.since); return parts.slice(from, i).map((p) => p.id); }));
-        const stops: string[] = [NOTE_UNFINISHED_MERGE, NOTE_UNFINISHED_REBASE];
         // (A conflict it named is no longer one once a later turn ended that merge or rebase, however its files are told.)
         // Nor once the last turn ended with none of its files in conflict any more (settled by hand, say).
         const over = new Set(whole.flatMap((t) => (t.concludes ? whole.filter((u) => u.id >= t.concludes!.since && u.id < t.id).map((u) => u.id) : [])));
         const last = whole.at(-1), stuck = new Set(last?.stuck?.paths);
         const gone = (t: SnapshotTurn) => over.has(t.id) || (t !== last && !t.stuck?.paths.some((p) => stuck.has(p)));
-        out.notes!.push(...whole.flatMap((t) => [...t.start.notes, ...t.end!.notes.filter((n) => !(settled.has(t.id) && stops.includes(n)) && !(isConflictNote(n) && gone(t)))]), ...(this.failure ? [this.failure] : []), ...errors);
+        out.notes!.push(...whole.flatMap((t) => [...t.start.notes, ...t.end!.notes.filter((n) => !(settled.has(t.id) && STOP_NOTES.includes(n)) && !(isConflictNote(n) && gone(t)))]), ...(this.failure ? [this.failure] : []), ...errors);
         const omissions = [...new Map(whole.flatMap(leftOut).map((o) => [o.path, o.reason]))];
         for (const [path, reason] of omissions.slice(0, 20)) out.notes!.push(`Not captured: ${path}: ${reason}`);
         if (omissions.length > 20) out.notes!.push(`${omissions.length - 20} other paths were not captured.`);

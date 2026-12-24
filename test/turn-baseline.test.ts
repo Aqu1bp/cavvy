@@ -2378,6 +2378,25 @@ describe("table of cases — all four surfaces agree", () => {
         }
     });
 
+    test("84a. a merge stopped on a conflict beside a large file nobody touched is recorded whole", async () => {
+        const { cwd, snapshots } = setupRepo({ "shared.txt": "original\n" });
+        git(cwd, ["switch", "-q", "-c", "other"]);
+        write(cwd, "shared.txt", "theirs\n");
+        git(cwd, ["commit", "-q", "-am", "Other"]);
+        git(cwd, ["switch", "-q", "main"]);
+        write(cwd, "shared.txt", "ours\n");
+        git(cwd, ["commit", "-q", "-am", "Ours"]);
+        write(cwd, "dump.sql", "x".repeat(11 * 1024 * 1024));
+
+        await snapshots.begin(1, "merge, and stop at the conflict");
+        expect(git(cwd, ["merge", "other"], false).code).not.toBe(0);
+        await snapshots.end();
+        for (const scope of ["turn", "session"] as const) {
+            const view = await snapshots.changes({ scope, ...(scope === "turn" ? { turnId: 1 } : {}) });
+            expect([view.incomplete, view.notes]).toEqual([false, ["shared.txt was left in conflict."]]);
+        }
+    });
+
     test("84. a turn that ends with a merge unfinished says which files are in conflict, and counts none of Git's block; what Git merged by itself isn't the turn's", async () => {
         const { cwd, snapshots } = setupRepo({ "shared.txt": "header\noriginal\nfooter\n" });
         git(cwd, ["switch", "-q", "-c", "other"]);
