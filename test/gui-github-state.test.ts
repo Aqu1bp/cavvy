@@ -8,7 +8,7 @@ import type { GhPull } from "../src/server/github/types";
 const none = { document: { hidden: false, addEventListener() {} }, window: { addEventListener() {} }, localStorage: { getItem: () => null, setItem() {} } };
 const was = Object.keys(none).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)] as const);
 for (const [k, value] of Object.entries(none)) Object.defineProperty(globalThis, k, { configurable: true, value });
-const { act, filesEntry, placeOf, pullEntry, rerun, sendReview, setReviewDrafts } = await import("../gui/src/state/github");
+const { act, filesEntry, listEntry, moreOf, placeOf, pullEntry, rerun, sendReview, setReviewDrafts } = await import("../gui/src/state/github");
 const back = (these: typeof was) => { for (const [k, d] of these) d ? Object.defineProperty(globalThis, k, d) : Reflect.deleteProperty(globalThis, k); };
 back(was.filter(([k]) => k !== "document"));
 afterAll(() => {
@@ -96,5 +96,30 @@ describe("a pull request in the app", () => {
         await act(place, 12, { do: "comment", body: "hi" }, { settles: 1 });
         await new Promise((r) => setTimeout(r, 50));
         expect(of("github.pull").length).toBe(2);
+    });
+});
+
+describe("a list in the app", () => {
+    test("read again, it keeps the pages that were shown", async () => {
+        let all = Array.from({ length: 130 }, (_, i) => ({ number: 200 - i, title: "x" }));
+        const { place, of } = setup({ "github.list": (p) => { const from = Number(p.after ?? 0); return { repo: "me/one", total: all.length, issues: all.slice(from, from + 50), ...(from + 50 < all.length ? { next: String(from + 50) } : {}) }; } });
+        const e = listEntry(place, "issue", "is:open");
+        const numbers = () => e.data!.issues!.map((x) => x.number);
+        await e.load();
+        expect(of("github.list").length).toBe(1);
+        await e.load();
+        expect(of("github.list").length).toBe(2);
+        await moreOf(place, "issue", "is:open");
+        expect(numbers().length).toBe(100);
+        all = [{ number: 201, title: "new" }, ...all];
+        await e.load();
+        expect(numbers()).toEqual(all.slice(0, 100).map((x) => x.number));
+        await moreOf(place, "issue", "is:open");
+        expect(numbers()).toEqual(all.map((x) => x.number));
+        // Fewer now: it ends where they end.
+        all = all.slice(0, 40);
+        await e.load();
+        expect(numbers().length).toBe(40);
+        expect(e.data!.next).toBeUndefined();
     });
 });
