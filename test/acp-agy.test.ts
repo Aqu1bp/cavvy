@@ -199,6 +199,20 @@ describe("Antigravity 1.5.17 over ACP, recorded", () => {
         }
     });
 
+    test("the plan it leaves for review is told apart from its other files, and taken once", async () => {
+        const r = await replay("plan", { mode: "plan" });
+        const first = await r.turn("Add a file hello.txt in this folder containing exactly: hello.");
+        const plan = r.conn.takePlan(first.ref);
+        expect(plan?.path).toEndWith("/implementation_plan.md");
+        expect(plan?.text).toStartWith("# Add `hello.txt`");
+        expect(r.conn.takePlan(first.ref)).toBeUndefined();
+        // Carrying it out, it writes the file, then a walkthrough it asks no feedback on.
+        r.setMode("default");
+        const second = await r.turn("Go ahead and make the change now.");
+        expect(tools(r.agentEvents()).filter((x) => x.startsWith("end Write"))).toHaveLength(3);
+        expect(r.conn.takePlan(second.ref)).toBeUndefined();
+    });
+
     test("a read-only agent of Cavvy's runs in its plan mode, whatever the session's", async () => {
         const r = await replay("mode-plan", { mode: "acceptEdits", readOnly: true });
         expect(r.rec.sent.filter((m) => m.method === "session/set_mode").map((m) => m.params.modeId)).toEqual(["plan"]);
