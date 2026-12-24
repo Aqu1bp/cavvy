@@ -859,10 +859,15 @@ describe("an adopted turn's unsent context: atomic with its place, taken only on
             stopped();
             later[0]!(true);
             expect(pushed).toEqual(["sign-in"]);
+            // A turn its CLI began by itself, before, which this model can't take over: not the user going on.
+            stopped();
+            await rt.startTurn("Codex reported back", { kind: "wake", adopt: { provider: "gone", text: "", label: "Codex reported back" } });
+            later[1]!(true);
+            expect(pushed).toEqual(["sign-in", "sign-in"]);
             stopped();
             await send(s, "again", 2);
-            later[1]!(true);
-            expect(pushed).toEqual(["sign-in"]);
+            later[2]!(true);
+            expect(pushed).toEqual(["sign-in", "sign-in"]);
         } finally {
             await s.engine.stop();
         }

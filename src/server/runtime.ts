@@ -4528,7 +4528,7 @@ export class Runtime {
         }
     }
 
-    /** Turns that have ended as they should, since the session was opened. */
+    /** Turns the user sent that have ended as they should, since the session was opened. */
     private turnsDone = 0;
 
     /** A sign-in one of Cavvy's own features needs for this session: the same card, with no tool call behind it. */
@@ -5345,7 +5345,7 @@ export class Runtime {
         };
         // While a goal keeps going its turns don't each notify: the goal says when it stops (GoalHost.alert).
         if (!(this.goal.active && this.goal.view()?.state !== "paused")) notify();
-        if (reason === "done") this.turnsDone++;
+        if (reason === "done" && opts.kind !== "wake") this.turnsDone++;
         if (reason && !this.closed) this.schedules.turnEnded(reason, agent.limitStop);
         if (reason === "error" && agent.signedOutStop && !this.closed) this.offerSignIn(agent.signedOutStop);
         // A command in the turn said something isn't signed in, and the agent didn't ask: the user is asked all the same.

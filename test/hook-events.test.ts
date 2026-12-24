@@ -406,9 +406,9 @@ describe("SessionStart and SessionEnd", () => {
                 expect(await runHeadless({ ...opts, resumeFile: resumed.path })).toBe(0);
                 process.stdout.write = realWrite;
                 expect(lines(out)).toEqual([
-                    { hook_event_name: "SessionStart", cwd: proj, session_id: id, source: "startup" },
+                    { hook_event_name: "SessionStart", cwd: proj, session_id: id, source: "startup", model: "mock:mock-1" },
                     { hook_event_name: "SessionEnd", cwd: proj, session_id: id, reason: "exit" },
-                    { hook_event_name: "SessionStart", cwd: proj, session_id: resumed.meta.id, source: "resume" },
+                    { hook_event_name: "SessionStart", cwd: proj, session_id: resumed.meta.id, source: "resume", model: "mock:mock-1" },
                     { hook_event_name: "SessionEnd", cwd: proj, session_id: resumed.meta.id, reason: "exit" },
                 ]);
             } finally {

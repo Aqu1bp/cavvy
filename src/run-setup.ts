@@ -147,8 +147,8 @@ async function setupWith(o: RunSetupOptions, settings: Settings, resumed: Sessio
         if (usable) ref = resumed.model;
         else missed = resumed.model;
     }
-    // The saved default names a provider that was removed or turned off: as with none set, not an error.
-    if (!o.modelRef && ref && ref !== resumed?.model && (await unavailableReason(ref))) {
+    // The saved default (which may be the session's model too) names a provider that was removed or turned off: as with none set, not an error.
+    if (!o.modelRef && ref && (await unavailableReason(ref))) {
         missed ??= ref;
         ref = undefined;
     }
@@ -302,7 +302,7 @@ export function createRunAgent(s: RunSetup, o: RunAgentOptions): Agent {
 /** SessionStart hooks; the promise ends when they have. */
 export function startRun(s: RunSetup, warn: HookNotice): Promise<unknown> {
     // Claude Code runs the plugins' own (src/plugins/native.ts).
-    return sessionStartHooks(sessionHookSettings(s.settings, s.model.provider), s.session, s.resumed ? "resume" : "startup", s.cwd, warn, sessionHookServices({ session: () => s.session, warn, complete: s.complete, mcpTools: () => s.mcp.tools() }));
+    return sessionStartHooks(sessionHookSettings(s.settings, s.model.provider), s.session, s.resumed ? "resume" : "startup", s.cwd, warn, sessionHookServices({ session: () => s.session, warn, complete: s.complete, mcpTools: () => s.mcp.tools() }), { model: modelRef(s.model) });
 }
 
 /**

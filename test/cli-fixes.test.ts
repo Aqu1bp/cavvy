@@ -4,7 +4,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
@@ -366,13 +366,16 @@ describe("--append-system-prompt with -p", () => {
                 return new Response(chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
             },
         });
-        writeFileSync(join(CAVVY_HOME, "providers.json"), JSON.stringify({ custom: [{ id: "mock", name: "Mock", baseUrl: `http://127.0.0.1:${server.port}/v1`, kind: "openai", requiresKey: false, models: ["m1"] }] }));
+        providers("mock");
     });
     afterAll(() => server.stop(true));
 
-    async function cavvy(args: string[], cwd: string): Promise<{ code: number; stderr: string }> {
+    const providers = (...ids: string[]) =>
+        writeFileSync(join(CAVVY_HOME, "providers.json"), JSON.stringify({ custom: ids.map((id) => ({ id, name: id, baseUrl: `http://127.0.0.1:${server.port}/v1`, kind: "openai", requiresKey: false, models: ["m1"] })) }));
+
+    async function cavvy(args: string[], cwd: string, model: string | undefined = "mock:m1"): Promise<{ code: number; stderr: string }> {
         const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: CAVVY_HOME, CAVVY_HOME, CAVVY_NO_KEYCHAIN: "1" };
-        const child = spawn(process.execPath, ["--no-env-file", `--config=${join(ROOT, "bunfig.toml")}`, join(ROOT, "src/index.ts"), "-p", ...args, "--model", "mock:m1"], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+        const child = spawn(process.execPath, ["--no-env-file", `--config=${join(ROOT, "bunfig.toml")}`, join(ROOT, "src/index.ts"), "-p", ...args, ...(model ? ["--model", model] : [])], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
         let stderr = "";
         child.stderr.on("data", (b) => (stderr += b));
         const killer = setTimeout(() => child.kill("SIGKILL"), 20_000);
@@ -398,6 +401,29 @@ describe("--append-system-prompt with -p", () => {
         expect(await cavvy(["third", "-c"], proj)).toMatchObject({ code: 0 });
         expect(systems[2]).toBe(base);
         expect(listSessions(proj, 5).length).toBe(1);
+    }, 60_000);
+
+    test("a resumed session whose model is gone goes on with another, though it's the default too; hooks are told the model that runs", async () => {
+        const proj = realpathSync(tempDir());
+        const told = join(proj, "told.jsonl");
+        const settings = join(CAVVY_HOME, "settings.json");
+        const before = existsSync(settings) ? readFileSync(settings, "utf-8") : undefined;
+        try {
+            writeFileSync(settings, JSON.stringify({ model: "mock:m1", hooks: { SessionStart: [{ hooks: [{ type: "command", command: `cat >> '${told}'; echo >> '${told}'` }] }] } }));
+            expect(await cavvy(["first"], proj, "")).toMatchObject({ code: 0 });
+            providers("mock", "other");
+            expect(await cavvy(["second", "-c"], proj, "other:m1")).toMatchObject({ code: 0 });
+            providers("other");
+            const r = await cavvy(["third", "-c"], proj, "");
+            expect(r.stderr).toContain("so this session uses m1 on other");
+            expect(r.code).toBe(0);
+            expect(readFileSync(told, "utf-8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l).model)).toEqual(["mock:m1", "other:m1", "other:m1"]);
+            expect(listSessions(proj, 5).length).toBe(1);
+        } finally {
+            providers("mock");
+            if (before === undefined) rmSync(settings, { force: true });
+            else writeFileSync(settings, before);
+        }
     }, 60_000);
 });
 
