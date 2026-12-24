@@ -102,7 +102,7 @@ export async function runHeadless(o: HeadlessOptions): Promise<number> {
             emit,
             ui: {
                 askQuestion: async () => undefined,
-                approvePlan: async () => ({ approved: false, feedback: "This is a non-interactive run, so the plan can't be approved here. Give the complete plan as your final answer." }),
+                approvePlan: async () => ({ approved: false, unattended: true, feedback: "This is a non-interactive run, so the plan can't be approved here. Give the complete plan as your final answer." }),
             },
         },
     });
