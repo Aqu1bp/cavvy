@@ -393,6 +393,8 @@ const MAX_SEEN = 2000;
 
 /** Runs remembered; an older run's sessions are listed on their own. */
 const MAX_RUNS = 50;
+/** Commands about the session they're sent in: the new-session screen doesn't offer or take them (commands.list). */
+const SESSION_COMMANDS = new Set(["compact", "rewind", "fork", "mcp", "tasks", "rename", "export", "schedules"]);
 
 /** Each session's place in a run. */
 function runMembers(store: GuiStore): Map<string, RunMember> {
@@ -6403,16 +6405,18 @@ export class Engine {
             }
             case "commands.list": {
                 const cwd = resolve(expandHome(str(p.cwd, "cwd")));
+                const command = optStr(p.command);
+                // As a first message it would do nothing: said before a session is made for it.
+                if (command && SESSION_COMMANDS.has(command)) throw new RpcError(`/${command} needs an open session`, "unknown_command");
                 const provider = optStr(p.provider) ?? await this.commandProvider(cwd);
                 const commands = this.commandsFor(cwd, provider);
-                const command = optStr(p.command);
                 // An uninitialized Claude Code workspace resolves its own skills, just as session.send does.
                 // A bare /name may be a plugin's command (/plugin:name) when only one plugin has it.
                 const plugin = () => pluginCommandFor(this.workspaces.get(cwd)?.commands ?? loadCustomCommands(cwd, isTrusted(cwd)), command!);
                 if (command && !commands.some((c) => c.name === command) && !(baseCli(provider) === "claude-code" && this.cliCommands(provider, cwd) === undefined) && !plugin()) {
                     throw new RpcError(`Unknown command /${command}`, "unknown_command");
                 }
-                return commands;
+                return p.home ? commands.filter((c) => !SESSION_COMMANDS.has(c.name)) : commands;
             }
             case "session.mcp": {
                 const rt = this.runtime(p.id);

@@ -148,7 +148,10 @@ export async function undoRestore(sid: string, undo?: string): Promise<boolean> 
     return true;
 }
 
-/** Run a slash command the GUI handles itself. Returns false when it's the server's (or a prompt). */
+/**
+ * Run a slash command the GUI handles itself. Returns false when it's the server's (or a prompt), and on Home for one
+ * that needs an open session: the server says so (commands.list, in send).
+ */
 function clientCommand(id: string | undefined, text: string): boolean {
     const c = clientAction(text);
     if (!c) return false;
@@ -167,17 +170,17 @@ function clientCommand(id: string | undefined, text: string): boolean {
             // `/rewind undo`: the session's last file restore put back, as the toast's Undo does, after the toast has gone too.
             if (id && args.trim() === "undo") void undoRestore(id);
             else if (id) setRewindOpen(true);
-            return true;
+            return Boolean(id);
         case "fork":
             if (id) void fork(id);
-            return true;
+            return Boolean(id);
         case "sidechat":
             // On Home, the server's: in the session made for it (send).
             if (id) void openSideChat(id, args);
             return Boolean(id);
         case "mcp":
             if (id) setMcpOpen({ focus: args.trim() || undefined });
-            return true;
+            return Boolean(id);
         case "settings":
             setSettingsTab("general");
             return true;
@@ -196,17 +199,18 @@ function clientCommand(id: string | undefined, text: string): boolean {
             return true;
         case "rename":
             if (id && args.trim()) void rpc.call("session.rename", { id, title: args.trim() }).catch(reportError);
-            return true;
+            return Boolean(id);
         case "export":
             if (id) void exportSession(id);
-            return true;
+            return Boolean(id);
         case "tasks": {
+            if (!id) return false;
             const [verb, task] = args.trim().split(/\s+/);
-            if (verb === "restart" && id) {
+            if (verb === "restart") {
                 void rpc.call("session.restartCli", { id }).catch(reportError);
                 return true;
             }
-            if (verb === "stop" && id) {
+            if (verb === "stop") {
                 // By task id (task-1, bash_2, a CLI's own), as in the terminal, or every one still running.
                 const listed = backgroundOf(handleFor(id)?.view.state);
                 if (task && task !== "all" && !listed.some((t) => t.id === task && t.status === "running")) toast(`No running background task ${task}`, "error");
@@ -333,10 +337,10 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
     const plain = !attachments.length && !slashName(text);
     const carry = (to: string) => created && cwd && handOver.pages?.(to, cwd, at?.there?.on);
     if (!opts.literal && text.startsWith("/") && clientCommand(id, text)) return "command";
-    const unknown = (name: string) => {
+    const unknown = (said: string) => {
         const to = { id, cwd, at, own };
         // The toast stays, with its action, until the send succeeds.
-        toast(`Unknown command /${name}`, "warn", { label: "Send as message", run: async () => {
+        toast(said, "warn", { label: "Send as message", run: async () => {
             // A failure is shown once, in this toast, with its retry.
             if (!(await send(text, attachments, { literal: true, to, throwErrors: true, accepted: opts.accepted }))) return false;
             void carry(to.id!);
@@ -386,7 +390,7 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
         if (created && stillHome()) setApp("activeId", id);
         return true;
     } catch (e) {
-        if (e instanceof RpcError && e.code === "unknown_command") return unknown(slashName(text) ?? text);
+        if (e instanceof RpcError && e.code === "unknown_command") return unknown(e.message);
         // The folder must be trusted first: the message stays in the box until it is.
         if (e instanceof RpcError && e.code === "needs_trust" && e.folder) {
             requestTrust(e.folder, requestComposerFocus, "agent", agentTrustReason(e.message), rpcFor(id), awayMachine(id));

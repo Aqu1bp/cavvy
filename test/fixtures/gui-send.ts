@@ -268,12 +268,26 @@ assert.equal(await send("/mcp"), "command");
 assert.equal(await send("/mcp server-name"), "command");
 assert.deepEqual(mcpOpenings, [{ focus: undefined }, { focus: "server-name" }]);
 assert.deepEqual(calls, []);
-app.activeId = undefined;
-const beforeMcp = created;
-assert.equal(await send("/mcp"), "command");
-assert.equal(created, beforeMcp);
+
+// On Home there's no session for these to work on: nothing is made, the text stays in the box, and the server's words say why.
+for (const command of ["compact", "rewind", "fork", "mcp", "tasks", "rename", "export", "schedules"]) {
+    app.activeId = undefined;
+    composer = mount("home");
+    composer.setText(`/${command} it`);
+    commandFailure = new RpcError(`/${command} needs an open session`, "unknown_command");
+    calls.length = 0;
+    const before = created;
+    assert.equal(await submit(), false);
+    assert.equal(created, before);
+    assert.deepEqual(calls, [{ method: "commands.list", params: { cwd: "/project", command } }]);
+    assert.equal(notices.at(-1)?.text, `/${command} needs an open session`);
+    assert.equal(composer.text(), `/${command} it`);
+    composer.setText("");
+    composer.dispose();
+    composer = undefined;
+}
+commandFailure = undefined;
 assert.equal(mcpOpenings.length, 2);
-assert.deepEqual(calls, []);
 
 // /context must open the shared composer usage card without a server call.
 app.activeId = "original";

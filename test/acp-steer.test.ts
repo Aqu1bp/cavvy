@@ -114,6 +114,21 @@ class HeldSteer extends Replay {
     }
 }
 
+describe("a message that starts with a slash is words, not a command of the agent's own", () => {
+    test.each([["opencode", "opencode/big-pickle"], ["grok", "grok-4.7"]] as const)("%s", async (cli, model) => {
+        const r = await replay(cli === "grok" ? "grok-1.0.70-steer" : "opencode-1.19.4-steer", cli, model);
+        const { ref } = await r.conn.prompt({ text: "/Users/me/app.ts fails to build", images: [] });
+        if (cli === "grok") await Bun.sleep(50);
+        else await until(() => r.agentEvents().some((e) => e.type === "tool_start"));
+        expect(await r.conn.steer(ref, { text: " /tmp is full", images: [] })).toBe(true);
+        await until(() => Boolean(r.ended()));
+        // Both trim what they're sent, which leaves the zero-width space. Grok takes an interjection as words already.
+        const sent = r.rec.sent.flatMap((m) => (m.method === "session/prompt" ? [m.params.prompt[0].text] : m.method === "_x.ai/interject" ? [m.params.text] : []));
+        expect(sent).toEqual(["\u200b /Users/me/app.ts fails to build", cli === "grok" ? " /tmp is full" : "\u200b  /tmp is full"]);
+        expect(sent[0]!.trim().startsWith("/")).toBe(false);
+    });
+});
+
 describe("recorded: OpenCode 1.19.4", () => {
     test("a steer mid-turn is a second session/prompt; it's folded in, both answer together, the tokens count once", async () => {
         const r = await replay("opencode-1.19.4-steer", "opencode", "opencode/big-pickle");

@@ -32,6 +32,7 @@ import type { ToolDisplay } from "../../tools/types";
 import type { AnsweredQuestion } from "../../server/protocol";
 import { answeredDisplay } from "../../tools/meta-tools";
 import { titleFor } from "../claude-code";
+import { asWords } from "../../commands/custom";
 import { redact } from "../../util/redact";
 import type { JsonLinesProcess } from "../cli";
 import { servedToolArgs, servedToolName } from "../served-tools";
@@ -447,7 +448,8 @@ export class AcpConnection implements CliConnection {
 
     /** A session/prompt of the turn's: its own, or one steering it. Whether it reached the agent. */
     private async send(turn: Turn, input: Pick<TurnInput, "text" | "images" | "documents">, own: boolean): Promise<boolean> {
-        const blocks: Record<string, unknown>[] = [{ type: "text", text: input.text }];
+        // Only one that lists its commands is sent any: to the others a message that starts with a path is words.
+        const blocks: Record<string, unknown>[] = [{ type: "text", text: this.agent.listsCommands ? input.text : asWords(input.text) }];
         if (input.images.length && this.caps.images) for (const i of input.images) blocks.push({ type: "image", mimeType: i.mediaType, data: i.data });
         for (const d of input.documents ?? []) {
             const link = this.agent.pdfAsLink ? this.linkFile(d) : undefined;
@@ -1220,8 +1222,11 @@ export class AcpConnection implements CliConnection {
                 const r = await Promise.race([asked, stopped]);
                 return !r || turn.ended || turn.cancelling ? { action: "cancel" } : r;
             }
+            const t = str(p?.toolCallId) ? turn.tools.get(p.toolCallId) : undefined;
+            // Its own question, by the call it comes from: an MCP server's form can have the same fields, and is between the user and that server.
+            const own = Boolean(t) && cavvyTool(t!, this.cwd, undefined, this.agent).name === "AskUserQuestion";
             let answered: AnsweredQuestion[] | undefined;
-            const answers = await Promise.race([this.host.askQuestions(form.map((f) => ({ question: f.question, options: f.options.map((o) => ({ label: o.label })), multiSelect: f.multi, attach: true })), (a) => (answered = a)), stopped]);
+            const answers = await Promise.race([this.host.askQuestions(form.map((f) => ({ question: f.question, options: f.options.map((o) => ({ label: o.label })), multiSelect: f.multi, ...(own ? { attach: true } : {}) })), (a) => (answered = a)), stopped]);
             if (turn.ended || turn.cancelling) return { action: "cancel" };
             if (!answers) return { action: "decline" };
             const content: Record<string, unknown> = {};
@@ -1234,7 +1239,6 @@ export class AcpConnection implements CliConnection {
                 if (typed.length && f.other) content[f.other] = typed.join("\n");
                 else if (typed.length && !values.length) content[f.key] = f.multi ? typed : typed.join("\n");
             }
-            const t = str(p?.toolCallId) ? turn.tools.get(p.toolCallId) : undefined;
             if (t) t.answered = answered;
             return { action: "accept", content };
         } finally {

@@ -138,7 +138,10 @@ export interface BackendQuestion {
     header?: string;
     options: { label: string; description?: string }[];
     multiSelect?: boolean;
-    /** Its answer can carry what the user attached (the agent's own question, not an MCP server's form): named in it as text. */
+    /**
+     * The agent's own question, not an MCP server's form: its answer can carry what the user attached, named in it as
+     * text, and goes in the conversation for the next model (src/agent/asked.ts). A form's goes to its server only.
+     */
     attach?: boolean;
 }
 
@@ -234,7 +237,7 @@ export interface SessionHost {
 
 /** Where one turn's events go, and what the turn takes in while it runs (messages to steer with). */
 export interface TurnSink {
-    /** Ask alongside the turn. When the work ends, the question alone is waiting. */
+    /** Ask alongside the turn. When the work ends, the question alone is waiting. What's asked and answered goes in the conversation, as askQuestions' does. */
     askWhileWorking?(question: BackendQuestion, whileWorking: AbortSignal): Promise<string[] | undefined>;
     emit(e: AgentEvent): void;
     /** Messages the user typed while the backend was working. If any are drained,
@@ -405,8 +408,6 @@ export interface BackendResult {
     reason: TurnEndReason;
     /** The assistant's text over the whole turn. */
     text: string;
-    /** Its own words alone, when `text` has more for the history (what the user answered it): what hooks are given. */
-    said?: string;
     /** Its answer: what it said last, without the narration on the way (what a sub-agent reports). Text when not given. */
     answer?: string;
     /** What the backend did, e.g. Bash(npm test). */

@@ -901,6 +901,7 @@ test("a delegated task's effective effort is set once and survives agent-head re
             delegatedTasks: [task],
             backgroundTasks: () => [],
             dispose: async () => {},
+            placeAsked() {},
             run: async () => {
                 session.push({ role: "user", content: [{ type: "text", text: "Delegate a review" }] });
                 (runtime as any).onEvent({ type: "tool_start", call, title: "Review" });
@@ -941,6 +942,7 @@ test("a turn a steered message ended has no call left under way once the run is 
             delegatedTasks: [],
             backgroundTasks: () => [],
             dispose: async () => {},
+            placeAsked() {},
             run: async () => {
                 session.push({ role: "user", content: [{ type: "text", text: "first" }] });
                 // One call running and the next still arriving (nothing of it here yet) when a message is steered in.
@@ -981,6 +983,7 @@ test("a reply that's over reads as working while the run goes on", async () => {
             delegatedTasks: [],
             backgroundTasks: () => [],
             dispose: async () => {},
+            placeAsked() {},
             run: async () => {
                 const event = (e: unknown) => (runtime as any).onEvent(e);
                 session.push({ role: "user", content: [{ type: "text", text: "first" }] });

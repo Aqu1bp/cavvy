@@ -457,6 +457,14 @@ describe("Antigravity 1.5.21's own tools over ACP, recorded", () => {
         expect(texts(r.agentEvents())).toContain("You answered: Blue.");
     });
 
+    test("a form with a question's fields from another call (an MCP server's) isn't its own question: nothing attached, nor kept for the next model", async () => {
+        const r = await replay("ask", { version: "1.5.21", ask: () => [["Blue"]] });
+        for (const { frame } of (r.rec as any).frames) if (frame.params?.update?.name === "ask_question") Object.assign(frame.params.update, { name: "mcp_probe_pick", title: "Run mcp_probe_pick" });
+        await r.turn("ask");
+        expect(r.questions).toEqual([[{ question: "Red or blue?", options: [{ label: "Red" }, { label: "Blue" }], multiSelect: false }]]);
+        expect(elicitReplies(r.rec)).toEqual([{ action: "accept", content: { q1: "2" } }]);
+    });
+
     test("a question waiting when the turn stops: the card's answer doesn't go, and the form is cancelled", async () => {
         let release!: (a: string[][]) => void;
         const r = await replay("ask", { version: "1.5.21", ask: () => new Promise((res) => (release = res)) });

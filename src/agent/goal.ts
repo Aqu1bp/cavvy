@@ -19,6 +19,7 @@ import type { Session } from "./session";
 import type { TurnEndReason } from "./agent";
 import type { Message } from "../providers/types";
 import { redact } from "../util/redact";
+import { askedText } from "./asked";
 import { duration } from "../server/duration";
 import { formatTokens } from "../providers/pricing";
 import { ACCOUNT_PROVIDERS } from "../providers/accounts";
@@ -665,6 +666,9 @@ function describe(m: Message): string {
         return out.join("\n");
     }
     if (m.meta?.kind === "interrupt") return "[the user interrupted]";
+    // A question of an agent CLI's and its answer, as an API model's are among its tool results.
+    const asked = askedText(m);
+    if (asked !== undefined) return headTail(asked, 4000);
     const out: string[] = [];
     for (const p of m.content) {
         if (p.type === "tool_result") out.push(`TOOL RESULT ${p.toolName}${p.isError ? " (error)" : ""}:\n${headTail(p.content, RESULT_CHARS)}`);
