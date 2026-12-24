@@ -353,6 +353,32 @@ describe("session.create with a worktree of its own", () => {
         }
     });
 
+    test("a repository with no commits yet: nothing to check out, so the folder itself, and no worktree is offered", async () => {
+        const main = join(folders, "unborn");
+        mkdirSync(join(main, "sub"), { recursive: true });
+        git(main, "init", "-b", "main");
+        const engine = new Engine();
+        const offered = (path: string) => engine.inspectProject(path).ownWorktree;
+        try {
+            expect(engine.inspectProject(main)).toMatchObject({ git: true, branch: "main" });
+            expect([offered(main), offered(join(main, "sub"))]).toEqual([undefined, undefined]);
+            const snap = (await engine.handle(client(engine), "session.create", { cwd: main, worktree: { about: "start the app" } })) as SessionSnapshot;
+            expect(snap.state.cwd).toBe(main);
+            expect(existsSync(join(main, ".claude"))).toBe(false);
+            // From the first commit on, as any repository; packed too, and on a branch with none of its own (Git says then).
+            git(main, "commit", "--allow-empty", "-m", "first");
+            expect([offered(main), offered(join(main, "sub"))]).toEqual([true, true]);
+            git(main, "pack-refs", "--all");
+            expect(existsSync(join(main, ".git", "refs", "heads", "main"))).toBe(false);
+            expect(offered(main)).toBe(true);
+            git(main, "checkout", "--orphan", "fresh");
+            const orphan = (await engine.handle(client(engine), "session.create", { cwd: main, worktree: { about: "start over" } })) as SessionSnapshot;
+            expect(orphan.state.cwd).toBe(main);
+        } finally {
+            await engine.stop();
+        }
+    });
+
     test("a folder whose configuration needs trust is asked about first: no worktree is made", async () => {
         const main = repo("trust", { ".mcp.json": JSON.stringify({ mcpServers: {} }) });
         const engine = new Engine();

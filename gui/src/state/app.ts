@@ -561,6 +561,11 @@ export function withdrawToast(message: string) {
     for (const t of toasts.filter((t) => t.message === message && !isError(t))) dismissToast(t.id);
 }
 
+/** The error saying `message`, once what it says is over: taken away, unless its fix is running. */
+export function withdrawError(message: string) {
+    for (const t of toasts.filter((t) => t.message === message && isError(t) && !t.running)) dismissToast(t.id);
+}
+
 export function dismissToast(id: number) {
     clearTimeout(toastTimers.get(id)?.timer);
     toastTimers.delete(id);

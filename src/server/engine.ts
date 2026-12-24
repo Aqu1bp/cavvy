@@ -71,7 +71,7 @@ import { AGENT_CLIS, agentCli, baseCli } from "../backends/defs";
 import { forgetCachedKeys, getKey, removeKey, setKey } from "../auth/credentials";
 import { detectKeyProvider, validateKey } from "../auth/detect";
 import { FileIndex } from "../ui/mentions";
-import { gitRoot, gitBranch } from "../util/git";
+import { gitRoot, gitBranch, withoutCommits } from "../util/git";
 import { createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
 import { defaultPlanPath, implementPrompt, planTitle, slugify, writePlanFile } from "./plans";
 import { billingOf, parseRunRequest, sessionWorktreeName, startRun, type RunHost, type RunRecord } from "./runs";
@@ -1480,7 +1480,7 @@ export class Engine {
             askTrust: exists && !found.length && !this.declined.has(p) && !trustedByUser(p),
             branch: git ? gitBranch(p) : undefined,
             git,
-            ...(git ? { ownWorktree: true as const } : {}),
+            ...(git && !withoutCommits(p) ? { ownWorktree: true as const } : {}),
             ...(withMode && exists ? { startMode: this.startModeIn(p, found) } : {}),
             openedAt: readStore().recent?.find((r) => r.path === p)?.at,
         };
@@ -1772,7 +1772,7 @@ export class Engine {
      * commit (or origin/HEAD, as the `worktree.baseRef` setting says; always the folder's for one another session's
      * agent started, `startedBy`: StartSession says so), named from `about` (its first message), where
      * `cavvy --worktree` puts one.
-     * Outside a Git repository, in the folder itself. The folder's trust is asked first; a session that then can't
+     * Outside a Git repository, or in one with no commits yet, in the folder itself. The folder's trust is asked first; a session that then can't
      * start leaves no worktree behind.
      */
     private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string }): Promise<Runtime> {
@@ -1790,8 +1790,9 @@ export class Engine {
         } catch (e) {
             // Trust is asked as for the folder itself.
             if (e instanceof RpcError && e.code === "needs_trust") throw e;
-            // Not in a Git repository (as Git says now: one made there since it was looked at counts): the folder itself.
-            if (e instanceof RpcError && e.code === "not_git") return await this.createSession(from, opts);
+            // Not in a Git repository (as Git says now: one made there since it was looked at counts), or in one with no
+            // commits to check out: the folder itself.
+            if (e instanceof RpcError && (e.code === "not_git" || e.code === "no_commits")) return await this.createSession(from, opts);
             // Anything else: the window offers to work in the folder instead.
             throw new RpcError(`Couldn't make a worktree: ${redact((e as Error)?.message ?? String(e))}`, "worktree_failed");
         }

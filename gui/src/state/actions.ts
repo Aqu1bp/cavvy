@@ -1,6 +1,6 @@
 // What the user does, as calls to the server.
 
-import { batch, createSignal } from "solid-js";
+import { batch, createEffect, createRoot, createSignal, untrack } from "solid-js";
 import { onAnother, adjacentSession, sidebarEntries, sidebarIds, SESSION_PAGE } from "../lib/session-order";
 import { sidebarOrder, unselect } from "./sidebar";
 import { sessionCount, sessionNames } from "../lib/rail-select";
@@ -9,7 +9,7 @@ import { RpcError, type Rpc } from "../lib/rpc";
 import { UNDO_DELETE_MS } from "../lib/toasts";
 import { copyText, machine } from "../lib/platform";
 import { toWire, type Attachment } from "../lib/attachments";
-import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, setHomeDirect, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshProjects, refreshProviders, refreshSessions, reportError, requestTrust, rpc, serversUi, setApp, toast } from "./app";
+import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, homeDirect, setHomeDirect, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshProjects, refreshProviders, refreshSessions, reportError, requestTrust, rpc, serversUi, setApp, toast, withdrawError } from "./app";
 import type { ReviewScope } from "./changes";
 import { refreshGitChanges } from "./changes";
 import { basename, plural } from "../lib/format";
@@ -409,8 +409,27 @@ function agentTrustReason(message: string): string {
  */
 export const handOver: { pages?: (sessionId: string, cwd: string, on?: string) => Promise<unknown> } = {};
 
+/** The worktree a chat from Home couldn't get, while its error is up: Home's folder it was for, and what the error says. */
+const [unmade, setUnmade] = createSignal<{ key: string; message: string }>();
+function clearUnmade() {
+    const u = untrack(unmade);
+    if (!u) return;
+    withdrawError(u.message);
+    setUnmade(undefined);
+}
+// It's about the message in Home's box there: gone once the folder itself is picked, or the user leaves that Home (told
+// of it somewhere else, not before they've been there).
+createRoot(() => createEffect<boolean>((was) => {
+    const u = unmade();
+    if (!u) return false;
+    const there = app.activeId === undefined && homeKey(app.homeCwd ?? "", homeOn()) === u.key;
+    if ((was && !there) || homeDirect() === u.key) clearUnmade();
+    return there;
+}, false));
+
 async function createIn(cwd: string, at: HomeAt, own?: { about: string }) {
     const link = at.there?.link ?? rpc;
+    clearUnmade();
     if (own) setHomeMaking(true);
     try {
         return await createSession(cwd, at, own);
@@ -426,6 +445,7 @@ async function createIn(cwd: string, at: HomeAt, own?: { about: string }) {
         if (own && e instanceof RpcError && e.code === "worktree_failed") {
             const key = homeKey(cwd, at.there?.on);
             toast(e.message, "error", { label: `Work in ${basename(cwd)} instead`, run: () => void setHomeDirect(key) });
+            setUnmade({ key, message: e.message });
             return undefined;
         }
         throw e;
