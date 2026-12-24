@@ -700,6 +700,11 @@ export class Agent {
         this.pendingReminders.push({ text });
     }
 
+    /** The mode the model last heard it was in, while a note of another one waits for the next prompt. */
+    get modeHeard(): string | undefined {
+        return this.pendingReminders.find((r) => r.kind === "mode")?.from || undefined;
+    }
+
     /**
      * A note of where the mode or model is now, replacing one of the same kind
      * not sent yet: the model hears the current state once, not each step on

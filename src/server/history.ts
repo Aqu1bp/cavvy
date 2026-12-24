@@ -147,6 +147,10 @@ export interface UiState {
     effort?: EffortLevel;
     contextTokens?: number;
     messages?: number;
+    /** The prompt it was left at (promptPlace). */
+    at?: string;
+    /** The mode its model last heard, while it hasn't been told of this one (null: it has). */
+    told?: PermissionModeId | null;
 }
 
 /** What changed of a sub-agent, its steps aside: null for what it no longer has (a report, once it runs again). */
@@ -842,6 +846,23 @@ export function cutOffPrompt(ui: UiLog, seg: number, messages: readonly Message[
     // Interrupted already (as a stop writes it, for tools too).
     if (last.role === "user" && (last.meta?.kind === "interrupt" || last.content.some((p) => p.type === "text" && p.text.startsWith("[Request interrupted")))) return undefined;
     return rec.index;
+}
+
+/** Its latest prompt: where it is and which (none in its segment: only where). */
+export function promptPlace(seg: number, messages: readonly Message[]): string {
+    const i = messages.findLastIndex(startsTurn);
+    return i < 0 ? `${seg}` : `${seg}:${i}:${promptKey(messages[i] as UserMessage)}`;
+}
+
+/**
+ * Is the session where the GUI left it? A terminal may have gone on with it since, in a mode of its own that this
+ * log doesn't have. By the state's note, or, for a turn cut off before that was written, by the turn's own.
+ */
+export function leftAsLogged(ui: UiLog, seg: number, messages: readonly Message[]): boolean {
+    if (ui.state.at === promptPlace(seg, messages)) return true;
+    const rec = ui.lastStarted ? ui.turns.get(ui.lastStarted) : undefined;
+    const prompt = rec && rec.seg === seg ? messages[rec.index] : undefined;
+    return prompt?.role === "user" && rec!.prompt === promptKey(prompt) && !messages.slice(rec!.index + 1).some(startsTurn);
 }
 
 // ---------------------------------------------------------------------------

@@ -3472,9 +3472,65 @@ describe("reopening a Claude Code session", () => {
             const log = join(dirname(file), "ui", `${id}.jsonl`);
             writeFileSync(log, readFileSync(log, "utf-8") + JSON.stringify({ t: "state", mode: "bypassPermissions" }) + "\n");
             expect((await reopened(id, { allowBypass: true })).state.mode).toBe("bypassPermissions");
-            // Turned off since: the default, not Bypass.
+            // Turned off since: the default, and that's what it was left in from then on.
             expect((await reopened(id)).state.mode).toBe("default");
+            expect((await reopened(id, { allowBypass: true })).state.mode).toBe("default");
         } finally {
+            await cleanup();
+        }
+    }, 60_000);
+
+    test("Bypass isn't taken up again once a terminal has gone on with the session, in a mode of its own", async () => {
+        try {
+            const { c, id } = await claudeCodeSession("write", "acceptEdits");
+            c.close();
+            for (let i = 0; i < 200 && srv.engine.runtimes.has(id); i++) await Bun.sleep(20);
+            const { findSessionAnywhere, Session } = await import("../src/agent/session");
+            const file = findSessionAnywhere(id)!;
+            const log = join(dirname(file), "ui", `${id}.jsonl`);
+            // Cut off part way through its turn: nothing noted of where it was left but the turn's own start.
+            const lines = readFileSync(log, "utf-8").trim().split("\n").filter((l) => !l.startsWith('{"t":"state"'));
+            writeFileSync(log, [...lines, JSON.stringify({ t: "state", mode: "bypassPermissions" })].join("\n") + "\n");
+            expect((await reopened(id, { allowBypass: true })).state.mode).toBe("bypassPermissions");
+            const there = Session.load(file);
+            there.push({ role: "user", content: [{ type: "text", text: "and from the terminal" }], meta: { kind: "prompt" } });
+            there.push({ role: "assistant", content: [{ type: "text", text: "Done." }] } as never);
+            there.release();
+            expect((await reopened(id, { allowBypass: true })).state.mode).toBe("default");
+        } finally {
+            await cleanup();
+        }
+    }, 60_000);
+
+    test("a mode picked just before it was left is still news to its model when it's opened again", async () => {
+        const log = join(tempDir("cavvy-gui-log-"), "claude.log");
+        try {
+            const { c, id } = await claudeCodeSession("write", "plan");
+            await c.call("session.setMode", { id, mode: "acceptEdits" });
+            c.close();
+            for (let i = 0; i < 200 && srv.engine.runtimes.has(id); i++) await Bun.sleep(20);
+            const { clientFor } = await import("../src/providers/models");
+            await ((await clientFor("claude-code")) as { shutdown(): Promise<void> }).shutdown();
+            // Opened and left once more without a word: still not told.
+            expect((await reopened(id)).state.mode).toBe("acceptEdits");
+            process.env.FAKE_LOG = log;
+            const again = await startServer({ token: TOKEN });
+            try {
+                const c2 = new Client(TOKEN, {}, again.port);
+                await c2.opened();
+                await c2.open("session.open", { id });
+                await c2.call("session.send", { id, text: "go on" });
+                await c2.until(id, (v) => done(v) && v.turns.filter((t) => t.prompt).length === 2, 30_000);
+                expect(sentPrompts(log).at(-1)).toContain("Plan mode has ended.");
+                await c2.call("session.send", { id, text: "and again" });
+                await c2.until(id, (v) => done(v) && v.turns.filter((t) => t.prompt).length === 3, 30_000);
+                expect(sentPrompts(log).at(-1)).not.toContain("Plan mode has ended.");
+                c2.close();
+            } finally {
+                await again.stop();
+            }
+        } finally {
+            delete process.env.FAKE_LOG;
             await cleanup();
         }
     }, 60_000);
