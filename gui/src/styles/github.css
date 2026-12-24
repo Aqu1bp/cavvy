@@ -64,10 +64,11 @@
 .gh-bar:not(:has(.gh-bar-back)) { grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr); }
 .gh-bar-home { display: none; }
 
-.gh.rail-off .gh-bar-home { display: inline-flex; }
-.gh.rail-off .gh-bar-back { display: none; }
-.gh.rail-off .gh-bar { display: flex; padding-left: calc(18 * var(--sp)); }
-.gh.traffic.rail-off .gh-bar { padding-left: calc(92px - var(--win-pad, 8px)); }
+/* No sidebar: hidden, or a drawer in a narrow window. */
+:is(.gh.rail-off, [data-rail="overlay"] .gh) .gh-bar-home { display: inline-flex; }
+:is(.gh.rail-off, [data-rail="overlay"] .gh) .gh-bar-back { display: none; }
+:is(.gh.rail-off, [data-rail="overlay"] .gh) .gh-bar { display: flex; padding-left: calc(18 * var(--sp)); }
+:is(.gh.traffic.rail-off, [data-rail="overlay"] .gh.traffic) .gh-bar { padding-left: calc(92px - var(--win-pad, 8px)); }
 
 .gh-bar-title {
     display: flex;
