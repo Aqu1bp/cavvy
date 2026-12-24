@@ -4,7 +4,7 @@ import { join } from "path";
 import { isolate, FAKE } from "./helpers/isolate";
 
 const iso = isolate();
-const { defaultPlanPath, implementPrompt, planTitle, slugify, writePlanFile, SAVE_MAX_BYTES } = await import("../src/server/plans");
+const { defaultPlanPath, implementPrompt, planName, slugify, writePlanFile, SAVE_MAX_BYTES } = await import("../src/server/plans");
 const { Session, PLAN_MAX_CHARS } = await import("../src/agent/session");
 const { registerSecret, unregisterSecret } = await import("../src/util/redact");
 afterAll(() => iso.cleanup());
@@ -72,8 +72,21 @@ describe("plan files without a server", () => {
 });
 
 test("plan titles and implementation context retain the source and worktree mapping", () => {
-    expect(planTitle("Introduction\n# Plan: Add **SSO**\nSteps")).toBe("Add SSO");
+    expect(planName("Introduction\n# Plan: Add **SSO**\nSteps")).toBe("Add SSO");
+    // A first heading that only names a part of the plan: what's under it.
+    expect(planName("## Goal Description\nAdd a file `q2.txt` in the root (`/work/q2.txt`) with the word planned. Nothing else.\n\n## Proposed Changes")).toBe("Add a file q2.txt in the root with the word planned");
+    expect(planName("# Implementation Plan\n\n## Goal\n\nSplit v1.2 of the parser:\n- lexer")).toBe("Split v1.2 of the parser");
+    expect(planName("# Plan\n\n## Add SSO\nSteps")).toBe("Add SSO");
+    // Nothing there to name it by: the heading, as before.
+    expect(planName("# Plan\n1. Read a.ts\n2. Fix it")).toBe("Plan");
+    expect(planName("# Overview\n- Read a.ts")).toBe("Overview");
+    expect(planName("## Goal")).toBe("Goal");
+    expect(planName("")).toBe("");
     expect(slugify("Àdd SSO / authentication")).toBe("add-sso-authentication");
+    // Cut between words, not in one.
+    expect(slugify("Create a new file m1.txt in the workspace root containing the word mango")).toBe("create-a-new-file-m1-txt-in-the-workspace-root");
+    expect(slugify("add single sign on", 10)).toBe("add-single");
+    expect(slugify("x".repeat(60))).toBe("x".repeat(48));
     const prompt = implementPrompt({ plan: "# Add SSO\nDo it", sessionId: "source-id", title: "Planning", from: "/repo/src", fromRoot: "/repo", path: "/repo/.claude/worktrees/sso", branch: "sso", base: "main", commit: "abcdef0123456789" });
     for (const text of ["Implement the plan", "source-id", "/repo/src", "Branch: sso", "main (abcdef012345)", "Paths in the plan under /repo mean the same files under /repo/.claude/worktrees/sso", "Uncommitted changes", "# Add SSO"]) expect(prompt).toContain(text);
 });

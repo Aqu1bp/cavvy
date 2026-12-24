@@ -73,7 +73,7 @@ import { detectKeyProvider, validateKey } from "../auth/detect";
 import { FileIndex } from "../ui/mentions";
 import { gitRoot, gitBranch, withoutCommits } from "../util/git";
 import { createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
-import { defaultPlanPath, implementPrompt, planTitle, slugify, writePlanFile } from "./plans";
+import { defaultPlanPath, implementPrompt, planName, slugify, writePlanFile } from "./plans";
 import { billingOf, parseRunRequest, sessionWorktreeName, startRun, type RunHost, type RunRecord } from "./runs";
 import { gitChanges, readRegular, replyLines } from "./git-changes";
 import { agentsByWorktree } from "./worktree-agents";
@@ -2785,7 +2785,7 @@ export class Engine {
 
     private planInfo(rt: Runtime, toolId?: string): PlanInfo {
         const plan = this.planOf(rt, toolId);
-        const title = planTitle(plan.text);
+        const title = planName(plan.text);
         const cwd = rt.ws.cwd;
         let git: PlanInfo["git"];
         let notGit: string | undefined;
@@ -5600,7 +5600,7 @@ export class Engine {
             case "session.savePlan": {
                 const rt = this.runtime(text(p.id, "id", 200));
                 const plan = this.planOf(rt, optText(p.toolId, "toolId", 200));
-                const input = optText(p.path, "path", 4096) ?? defaultPlanPath({ home: cavvyHome(), cwd: rt.ws.cwd, title: planTitle(plan.text) });
+                const input = optText(p.path, "path", 4096) ?? defaultPlanPath({ home: cavvyHome(), cwd: rt.ws.cwd, title: planName(plan.text) });
                 return { path: writePlanFile({ cwd: rt.ws.cwd, home: cavvyHome(), input, text: plan.text, replace: p.replace === true }) };
             }
             case "session.delete":
