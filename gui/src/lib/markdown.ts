@@ -191,8 +191,9 @@ md.use({
             return `<a href="${escapeHtml(url)}" data-external="1"${title ? ` title="${escapeHtml(title)}"` : ""} rel="noopener noreferrer">${inner}</a>`;
         },
         text(token: Tokens.Text | Tokens.Escape) {
-            if (!ctx || token.type !== "text" || token.tokens || token.escaped) return false;
-            return linkifyText(token.text);
+            if (token.type !== "text" || token.tokens || token.escaped) return false;
+            // A line stays a line, as in the terminal and on GitHub: models put one thing on each. A file's flow on (files.css).
+            return (ctx ? linkifyText(token.text) : esc(token.text)).replace(/\n/g, `<br class="soft">\n`);
         },
         codespan({ text }: Tokens.Codespan) {
             const ref = ctx && !ctx.inLink ? parsePathRef(text.trim(), "code") : undefined;
