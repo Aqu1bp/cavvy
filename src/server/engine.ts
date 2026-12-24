@@ -3069,7 +3069,7 @@ export class Engine {
                 const titled = (title: string, key: string) =>
                     waiting.some((k) => {
                         const note = validNote(notes[keyOf(k)]);
-                        return keyOf(k) !== key && note?.level !== "done" && tagKey(note?.title ?? k.title) === title;
+                        return keyOf(k) !== key && note?.level !== "done" && [note?.title, visible(k.title).text].some((t) => t && tagKey(t) === title);
                     });
                 let last = Math.max(0, ...Object.values(notes).map((n) => validNote(n)?.rank ?? 0));
                 for (const c of changes) {
@@ -5851,7 +5851,7 @@ export class Engine {
                 // A server chooses its sessions' ids: one with the id of a session here, or of another server's, doesn't get to stand in for it.
                 const whose = new Map<string, string | undefined>();
                 const theirs = (r: { session: string; machine?: string }) => {
-                    if (!whose.has(r.session)) whose.set(r.session, findSessionAnywhere(r.session) ? undefined : r.machine);
+                    if (!whose.has(r.session)) whose.set(r.session, this.runtimes.has(r.session) || findSessionAnywhere(r.session) ? undefined : r.machine);
                     return whose.get(r.session) === r.machine;
                 };
                 return { rows: [...here, ...there.rows.filter(theirs)], silent: there.silent, sorting: [...sorting, ...(there.sorting ?? []).filter(theirs)] } satisfies SuggestionList;

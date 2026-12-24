@@ -34,10 +34,10 @@ export const findTasks = (at: TagPlace, query: string) => at.call("suggestions.f
 
 const known = new Map<string, boolean>();
 const [found, setFound] = createSignal(0);
-const at = (place: TagPlace, name: string) => `${place.key()}\n${name}`;
+const at = (place: TagPlace, t: Tag) => `${place.key()}\n${t.quoted ? '"' : ""}${t.name}`;
 
-/** One picked from the menu: it's there. */
-export const picked = (place: TagPlace, name: string) => (known.set(at(place, name), true), setFound((n) => n + 1));
+/** One picked from the menu, as it was put in: it's there. */
+export const picked = (place: TagPlace, tag: string) => (tagsIn(tag).forEach((t) => known.set(at(place, t), true)), setFound((n) => n + 1));
 
 async function look(place: TagPlace, { name, quoted }: Tag): Promise<boolean> {
     const [files, tasks] = await Promise.all([place.call("fs.mentions", { query: name.replace(/^\.\//, ""), limit: 5 }).catch(() => []) as Promise<string[]>, quoted ? findTasks(place, name) : []]);
@@ -49,18 +49,18 @@ async function look(place: TagPlace, { name, quoted }: Tag): Promise<boolean> {
 export function liveTags(text: string, place: TagPlace): Tag[] {
     found();
     const tags = tagsIn(text);
-    const asked = tags.filter((t) => !known.has(at(place, t.name)));
+    const asked = tags.filter((t) => !known.has(at(place, t)));
     clearTimeout(place.timer);
     if (asked.length)
         place.timer = setTimeout(() => {
             for (const t of asked.slice(0, 20)) {
-                const key = at(place, t.name);
+                const key = at(place, t);
                 if (known.has(key)) continue;
                 known.set(key, false);
                 void look(place, t).then((yes) => yes && (known.set(key, true), setFound((n) => n + 1)));
             }
         }, 150);
-    return tags.filter((t) => known.get(at(place, t.name)));
+    return tags.filter((t) => known.get(at(place, t)));
 }
 
 /** One tag as it's drawn. In the box (`live`) its quotes keep their room, unseen: the layer's letters stay under the field's. */
@@ -69,7 +69,7 @@ export const drawTag = (text: string, live?: boolean): JSX.Element =>
 
 /** A message sent or waiting, its tags drawn as such: a quoted one (nothing else is written so), and a file its turn says was attached ("Attached a.ts"). */
 export function sentText(text: string, said: readonly string[]): JSX.Element {
-    const attached = said.flatMap((s) => (s.startsWith("Attached ") ? [s.slice(9)] : [])).join(", ");
+    const attached = said.flatMap((s) => (s.startsWith("Attached ") ? [s.slice(9)] : [])).join(", ").replace(/“[^”]*”/g, "");
     const has = (name: string) => `, ${attached}, `.replaceAll("/, ", ", ").includes(`, ${name.replace(/^\.\//, "").replace(/\/$/, "")}, `);
     const out: (JSX.Element | string)[] = [];
     let from = 0;

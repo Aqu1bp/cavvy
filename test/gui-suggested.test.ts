@@ -190,5 +190,5 @@ test("a sent message's tags: every quoted one, and a file only where it was atta
     };
     expect(drawn('Is @"Flaky" real, and @"No such one"?')).toEqual(["@Flaky", "@No such one"]);
     expect(drawn("see @a.ts, @b.ts and me@x.com", "Attached src/a.ts, b.ts")).toEqual(["@b.ts"]);
-    expect(drawn("ask @timeout", "Attached “Session timeout ignores its setting”")).toEqual([]);
+    expect(drawn("ask @timeout", "Attached “Session, timeout, ignored”")).toEqual([]);
 });

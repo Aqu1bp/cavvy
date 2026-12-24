@@ -70,7 +70,7 @@ function Reading(p: { row: SuggestionRow; onBack: () => void; onGone: () => void
             <Show when={note()?.when}>{(t) => <><h3>When you'd notice</h3><p>{t()}</p></>}</Show>
             <Show when={note()?.sure}>{(t) => <><h3>How sure we are</h3><p>{t()}</p></>}</Show>
             <h3>Found in</h3>
-            <p class="sgd-came"><button type="button" class="sgd-from" title="Open session" onClick={() => toSession(p.row)}>{sessionTitle(p.row)}</button><span>{(now(), since(p.row.at))} ago</span></p>
+            <p class="sgd-came"><button type="button" class="sgd-from" title="Open session" onClick={() => toSession(p.row)}>{sessionTitle(p.row)}</button><span>{(now(), since(p.row.at)) === "now" ? "just now" : `${since(p.row.at)} ago`}</span></p>
         </div>
     );
     return (
@@ -135,7 +135,8 @@ export default function SuggestedPage() {
     let el: HTMLDivElement | undefined;
     let find: HTMLInputElement | undefined;
 
-    createEffect(on(createMemo(waitingSignature), () => void loadSuggested().then(() => failed() ?? sawSuggested())));
+    const load = () => loadSuggested().then(() => failed() ?? sawSuggested());
+    createEffect(on(createMemo(waitingSignature), () => void load()));
     onCleanup(follow());
     // A session picked in the sidebar (the one already open too) or a new one: that's what's wanted now.
     createEffect(on([() => app.activeId, () => app.opening?.id, focusComposer], close, { defer: true }));
@@ -324,10 +325,10 @@ export default function SuggestedPage() {
                     </Show>
                 </Show>
             </Bar>
-            <div class="sgd-panes" data-reading={reading() || undefined} data-picking={chosen().length ? "" : undefined}>
+            <div class="sgd-panes" data-reading={reading() && current() ? "" : undefined} data-picking={chosen().length ? "" : undefined}>
                 <div class="sgd-list">
-                    <Show when={silent().length}><div class="note" data-tone="amber" role="status"><span class="note-body">{silent().map(boxName).join(", ")} didn't answer.</span><button class="link-btn" onClick={() => void loadSuggested()}>Try again</button></div></Show>
-                    <Show when={failed()}>{(why) => <div class="note" data-tone="amber" role="status"><span class="note-body">{why()}</span><button class="link-btn" onClick={() => void loadSuggested()}>Try again</button></div>}</Show>
+                    <Show when={silent().length}><div class="note" data-tone="amber" role="status"><span class="note-body">{silent().map(boxName).join(", ")} didn't answer.</span><button class="link-btn" onClick={() => void load()}>Try again</button></div></Show>
+                    <Show when={failed()}>{(why) => <div class="note" data-tone="amber" role="status"><span class="note-body">{why()}</span><button class="link-btn" onClick={() => void load()}>Try again</button></div>}</Show>
                     <Show when={waiting()} fallback={<Show when={!failed()}><div class="gh-rows"><Waiting rows={8} /></div></Show>}>
                         <Show when={rows().length} fallback={<div class="gh-empty"><Lightbulb size={22} /><p>{waiting()!.length ? "Nothing matches" : "No suggested tasks"}</p></div>}>
                             <Suspense>

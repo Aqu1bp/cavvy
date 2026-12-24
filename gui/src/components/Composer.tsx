@@ -513,7 +513,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
             const end = ta.selectionStart ?? text().length;
             const task = item.kind === "task" && tagText(item.task.title);
             const ins = task ? `${task} ` : item.kind === "resource" ? `@${item.res.mention} ` : item.kind === "file" ? `@${item.path.includes(" ") ? `"${item.path}"` : item.path}${item.path.endsWith("/") ? "" : " "}` : "";
-            tagsFor("@")?.picked(place, ins.trim().replace(/^@"?|"$/g, ""));
+            tagsFor("@")?.picked(place, ins);
             const next = text().slice(0, tok.start) + ins + text().slice(end);
             setText(next);
             const pos = tok.start + ins.length;
