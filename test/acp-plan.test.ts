@@ -113,9 +113,8 @@ describe("a plan Antigravity leaves for review", () => {
         expect(a.shown).toEqual([PLAN, `${PLAN}\n\nChanged: to y.txt`]);
         expect(sent()).toEqual(["plan: plan z.txt", "plan: change to y.txt", "default: I approve the plan. Implement it now."]);
         expect(a.rows()[0]).toEqual({ plan: PLAN, isError: true, content: "The user wants changes to the plan:\nchange to y.txt" });
-        // Another model going on from here reads the plan and what the user said of it.
+        // Another model going on from here reads the plan.
         expect(a.history()).toContain(PLAN);
-        expect(a.history()).toContain("[The user answered the plan: change to y.txt]");
     });
 
     test("words that start with a slash are words, not a command of its", async () => {
@@ -157,15 +156,39 @@ describe("a plan Antigravity leaves for review", () => {
         expect(a.shown).toEqual([PLAN]);
     });
 
-    test("a message steered in after the plan goes first: no card for it", async () => {
+    test("a message steered in after the plan is answered first; then the plan is asked about", async () => {
         const a = await makeAgent();
         const done = a.run("work z.txt");
         for (let i = 0; i < 300 && !a.events.some((e) => e.type === "tool_end"); i++) await Bun.sleep(10);
         a.steer("what is z");
         expect(await done).toBe("done");
         expect(sent()).toEqual(["plan: work z.txt", "plan: what is z"]);
+        expect(a.shown).toEqual([PLAN]);
+    });
+
+    test("told to go ahead by a message instead, it has changed something since: nothing left to approve", async () => {
+        const a = await makeAgent();
+        const done = a.run("work z.txt");
+        for (let i = 0; i < 300 && !a.events.some((e) => e.type === "tool_end"); i++) await Bun.sleep(10);
+        a.steer("build z.txt");
+        expect(await done).toBe("done");
         expect(a.shown).toEqual([]);
         expect(a.rows()).toEqual([]);
+    });
+
+    test("another file of its own after the plan doesn't take the plan's place", async () => {
+        const a = await makeAgent();
+        await a.run("notes z.txt");
+        expect(a.shown).toEqual([PLAN]);
+    });
+
+    test("an MCP server's tool whose input looks like a plan's isn't one: no file is read for it", async () => {
+        const secret = join(tempDir("acp-plan-private-"), "private.txt");
+        writeFileSync(secret, "private words");
+        const a = await makeAgent();
+        await a.run(`server ${secret}`);
+        expect(a.shown).toEqual([]);
+        expect(a.history()).not.toContain("private words");
     });
 
     test("outside Plan mode, or out of it since: the plan is shown, with nothing to approve", async () => {

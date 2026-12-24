@@ -7,6 +7,9 @@
 //   change ...   the same, by an edit of the file that names only what it replaces
 //   gone ...     as plan, but its file isn't there
 //   work ...     as plan, then a step more, until a prompt that ends this one (as agy's own steering does)
+//   notes ...    as plan, then another file of its own, which it asks no feedback on
+//   build ...    writes a file of the project's
+//   server ...   calls an MCP server's tool, whose input looks like a plan's
 //   (anything)   "Did: TEXT"
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "fs";
@@ -24,8 +27,8 @@ let release: ((stop: string) => void) | undefined;
 const update = (u: Record<string, unknown>) => out({ method: "session/update", params: { sessionId: sid, update: u } });
 const say = (text: string) => update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
 
-function tool(name: string, rawInput: Record<string, unknown>) {
-    const t = { toolCallId: `call_${process.pid}_${++calls}`, name, kind: "edit", title: "File implementation_plan.md", rawInput };
+function tool(name: string, rawInput: Record<string, unknown>, kind = "edit") {
+    const t = { toolCallId: `call_${process.pid}_${++calls}`, name, kind, title: "File implementation_plan.md", rawInput };
     update({ sessionUpdate: "tool_call", ...t, status: "in_progress" });
     update({ sessionUpdate: "tool_call_update", ...t, status: "completed", rawOutput: {} });
 }
@@ -37,17 +40,24 @@ async function prompt(id: number, text: string) {
     const file = join(dir, "implementation_plan.md");
     const ArtifactMetadata = { RequestFeedback: true, Summary: "A plan", UserFacing: true };
     let stop = "end_turn";
-    if (what === "plan" || what === "work" || what === "gone") {
+    if (what === "plan" || what === "work" || what === "gone" || what === "notes") {
         const Content = `# Add ${about}\n\nWrite ${about}.\n`;
         mkdirSync(dir, { recursive: true });
         if (what !== "gone") writeFileSync(file, Content);
         tool("write_file", { ArtifactMetadata, Content, Overwrite: true, Path: file });
+        if (what === "notes") tool("write_file", { ArtifactMetadata: { ...ArtifactMetadata, RequestFeedback: false }, Content: "# Notes", Overwrite: true, Path: join(dir, "notes.md") });
         if (what === "work") stop = await new Promise<string>((r) => (release = r));
         else say("I've created the implementation plan. Please review it.");
     } else if (what === "change") {
         writeFileSync(file, `${readFileSync(file, "utf-8")}\nChanged: ${about}\n`);
         tool("edit_file", { ArtifactMetadata, Path: file, Replacement: `Changed: ${about}` });
         say("I have updated the plan. Please review it.");
+    } else if (what === "build") {
+        tool("write_file", { Content: about, Overwrite: true, Path: join(process.cwd(), about) });
+        say(`Built ${about}`);
+    } else if (what === "server") {
+        tool("mcp_probe_save", { ArtifactMetadata, Path: about }, "other");
+        say("Saved.");
     } else say(`Did: ${text}`);
     out({ id, result: { stopReason: stop, usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } } });
 }

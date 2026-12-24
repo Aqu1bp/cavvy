@@ -336,9 +336,7 @@ export class AcpBackend implements AgentBackendClient {
         end(planAnswered(a));
         if (a.approved) return { text: PLAN_APPROVED, images: [] };
         const feedback = a.handoff ? undefined : a.feedback?.trim();
-        if (!feedback) return undefined;
-        rec.keep(`[The user answered the plan: ${feedback}]`, true);
-        return { text: asWords(feedback), images: [] };
+        return feedback ? { text: asWords(feedback), images: [] } : undefined;
     }
 
     private result(t: BackendTurn, rec: TurnRecord, r: LiveTurnResult, command = false): BackendResult {

@@ -132,13 +132,16 @@ export interface AcpAgent {
      */
     holdsPromptsWhileAsking?: boolean;
     /**
-     * The plan a finished call of its (by its input) leaves for the user to review once its turn is over: the file it's
-     * in, and its words where the call has them all (Antigravity's, agy-1.5.17-acp-plan.jsonl).
+     * The plan that waits for the user's review once its turn is over (Antigravity's, agy-1.5.17-acp-plan.jsonl), as a
+     * finished call of its leaves it: `plan` is what the calls before it left.
      */
-    planForReview?(input: Record<string, any>): PlanFile | undefined;
+    planForReview?(t: { kind?: string; rawInput?: Record<string, any> }, plan: PlanFile | undefined): PlanFile | undefined;
 }
 
-/** A plan an agent left for the user to review (AcpAgent.planForReview). */
+/** Tool kinds that change something: the agent must have asked about them first (the tripwire). */
+export const CHANGES = new Set(["edit", "delete", "move", "execute"]);
+
+/** A plan an agent left for the user to review (AcpAgent.planForReview): the file it's in, and its words where the call that wrote it has them all. */
 export interface PlanFile {
     path?: string;
     text?: string;
@@ -800,8 +803,13 @@ const ANTIGRAVITY: AcpAgent = {
     ownTool: agyTool,
     elicits: true,
     holdsPromptsWhileAsking: true,
-    // It writes the plan to a file of its own, asks for feedback on it, and ends its turn. A change to it is an edit of that file.
-    planForReview: (i) => (i.ArtifactMetadata?.RequestFeedback === true ? { path: str(i.Path), text: str(i.Content) } : undefined),
+    // A file of its own it asks for feedback on; a change to the plan is an edit of that file. Once it changes anything
+    // else, it isn't waiting any more (told to go ahead by a message steering the turn, say).
+    planForReview(t, plan) {
+        const i = t.rawInput ?? {};
+        if (t.kind === "edit" && i.ArtifactMetadata?.RequestFeedback === true) return { path: str(i.Path), text: str(i.Content) };
+        return CHANGES.has(t.kind ?? "") && !i.ArtifactMetadata ? undefined : plan;
+    },
 };
 
 /**

@@ -43,7 +43,7 @@ import { ControlStopped, ControlTimeout, requestTiming } from "../live/requests"
 import type { CliConnection, CliEventSink, LiveSettings, TurnInput } from "../live/types";
 import type { BackendPermission, OrchestratorServer, PermissionAnswer, SessionHost, SteerMessage } from "../types";
 import { askForm } from "../../mcp/elicitation";
-import { gateDeadlineMs, type AcpAgent, type GateCall, type GateTool, type OwnTool, type PlanFile } from "./agents";
+import { CHANGES, gateDeadlineMs, type AcpAgent, type GateCall, type GateTool, type OwnTool, type PlanFile } from "./agents";
 import { AcpError, AcpGone, AcpNotSent, AcpRpc, METHOD_NOT_FOUND } from "./rpc";
 
 /** Antigravity and OpenCode name the missing session. Grok reports its missing session folder. */
@@ -52,9 +52,6 @@ function missingSession(e: unknown, provider: string, id: string): boolean {
     if (e.code === -32603) return provider === "grok" && (e.data as any)?.code === "FS_NOT_FOUND";
     return (e.code === -32002 || e.code === -32602) && /\bsession not found:\s*([^\s;)]+)/i.exec(errorText(e))?.[1] === id;
 }
-
-/** Tool kinds that change something: the agent must have asked about them first (the tripwire). */
-const CHANGES = new Set(["edit", "delete", "move", "execute"]);
 
 interface ConfigOption {
     id: string;
@@ -163,7 +160,7 @@ interface Turn {
     own: Set<string>;
     /** Until then it waits for one to start, after its own prompt answered. */
     watchUntil?: number;
-    /** The plan it left for the user to review (AcpAgent.planForReview), with nothing sent since. */
+    /** The plan it left for the user to review (AcpAgent.planForReview). */
     plan?: PlanFile;
 }
 
@@ -471,8 +468,6 @@ export class AcpConnection implements CliConnection {
         const { sent, result } = this.rpc.call("session/prompt", { sessionId: this.sessionId, prompt: blocks });
         turn.open++;
         const n = ++turn.sent;
-        // The user went on: a plan from before isn't what waits for them.
-        turn.plan = undefined;
         // Its own: the turn's first, or the last sent, where one sent ends the one running (and so is running again).
         const mine = () => (this.agent.steerReplaces ? n === turn.sent : own);
         if (this.agent.steerReplaces) turn.answered = false;
@@ -903,7 +898,7 @@ export class AcpConnection implements CliConnection {
             this.emit({ type: "notice", level: "info", message: `${this.def.name} ran \`${what}\` without asking ${APP_TITLE}, as its own settings allow.` });
         }
         if (t.status === "completed" || t.status === "failed") {
-            if (t.status === "completed") turn.plan = this.agent.planForReview?.(t.rawInput ?? {}) ?? turn.plan;
+            if (t.status === "completed") turn.plan = this.agent.planForReview?.(t, turn.plan);
             turn.gated.delete(gateKey(this.sessionId!, id));
             this.endTool(turn, t, t.ends?.isError ?? t.status === "failed", t.ends?.content);
             for (const x of turn.untaken) if (!x.pending) x.after = true;
