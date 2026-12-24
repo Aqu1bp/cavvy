@@ -1906,8 +1906,10 @@ export class App {
         // Withdrawn when its sub-agent is stopped.
         const withdraw = () => d.cancel();
         req.signal?.addEventListener("abort", withdraw, { once: true });
-        const choice = ((await this.showDialog(d).finally(() => req.signal?.removeEventListener("abort", withdraw))) as Choice | undefined) ?? "no";
+        const choice = (await this.showDialog(d).finally(() => req.signal?.removeEventListener("abort", withdraw))) as Choice | undefined;
         if (req.signal?.aborted) return { allow: false };
+        // Ctrl+C on the turn closes every prompt, a background sub-agent's too: that's no answer to it.
+        if (choice === undefined && this.abort?.signal.aborted) return { allow: false, unanswered: true };
         switch (choice) {
             case "yes":
                 return { allow: true };

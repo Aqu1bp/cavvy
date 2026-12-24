@@ -305,6 +305,7 @@ describe("asked after the turn ended", () => {
         const c = {
             turns,
             during: undefined as undefined | ((t: BackendTurn) => Promise<unknown>),
+            ends: {} as Partial<BackendResult>,
             host: () => turns.at(-1)!.session as SessionHost,
             agentBackend: true as const,
             adoptsTurns: true,
@@ -319,7 +320,7 @@ describe("asked after the turn ended", () => {
                 t.session.sessionId(id);
                 await c.during?.(t);
                 t.sink.emit({ type: "text", text: `${id} ok.` });
-                return { reason: "done", text: `${id} ok.`, actions: [] };
+                return { reason: "done", text: `${id} ok.`, actions: [], ...c.ends };
             },
         };
         return c;
@@ -372,9 +373,9 @@ describe("asked after the turn ended", () => {
             expect(saved.findIndex((m) => askedText(m) !== undefined)).toBeGreaterThan(saved.findIndex((m) => text(m) === "go on"));
         });
 
-    const using = async (body: (s: Awaited<ReturnType<typeof setup>>) => Promise<void>) => {
+    const using = async (body: (s: Awaited<ReturnType<typeof setup>>) => Promise<void>, settings = {}) => {
         // The mock is the session's own model here.
-        writeFileSync(join(process.env.CAVVY_HOME!, "settings.json"), JSON.stringify({ model: API, smallModel: "mock:mock-haiku" }));
+        writeFileSync(join(process.env.CAVVY_HOME!, "settings.json"), JSON.stringify({ model: API, smallModel: "mock:mock-haiku", ...settings }));
         const s = await setup();
         try {
             await body(s);
@@ -501,6 +502,54 @@ describe("asked after the turn ended", () => {
             await s.send("map the data");
             expect(s.rt.session.messages.map((m) => askedText(m) ?? text(m))).toEqual(["map the data", s.SAID, "a-1 ok."]);
         }), 30_000);
+
+    test("a move the user declined: the next model is told where it was going too", () =>
+        using(async (s) => {
+            s.on("a");
+            s.a.during = async () => {
+                const said = s.a.host().permission({ toolName: "Edit", input: { file_path: "/w/a.txt", operation: "move" }, native: true, reason: "This change also writes /w/b.txt." });
+                await until(() => s.open().length > 0);
+                s.rt.respond(s.open()[0].id, { kind: "permission", choice: "no", feedback: "Leave it there" } as never);
+                await said;
+            };
+            await s.send("move it");
+            expect(s.asked().map(askedText)).toEqual([expect.stringMatching(/^cli-a asked to use: .*a\.txt.*\nThe request said: This change also writes \/w\/b\.txt\.\nThe user declined, and said: Leave it there$/)]);
+        }), 30_000);
+
+    test("a StopFailure hook is given the reply's own words: not what was asked, nor the list of tools used", async () => {
+        const heard = join(tempDir("asked-failed-"), "heard.json");
+        await using(async (s) => {
+            s.on("a");
+            s.a.during = async () => {
+                const asking = s.ask();
+                await s.answer("SQLite");
+                await asking;
+            };
+            s.a.ends = { reason: "error", error: "It broke", actions: ["Bash(ls)"] };
+            await s.send("map the data");
+            await until(() => existsSync(heard) && readFileSync(heard, "utf8").endsWith("}"));
+            expect(JSON.parse(readFileSync(heard, "utf8")).last_assistant_message).toBe("a-1 ok.");
+            expect(text(s.rt.session.messages.at(-1))).toContain("Bash(ls)");
+        }, { hooks: { StopFailure: [{ command: `cat > '${heard}'` }] } });
+    }, 30_000);
+});
+
+test("in the terminal, Ctrl+C on the turn closes a background sub-agent's prompt without a no; Esc on the prompt is one", async () => {
+    const app = new App({ cwd: realpathSync(tempDir("asked-tui-")) } as never) as any;
+    app.renderLive = () => {};
+    const turn = new AbortController();
+    app.busy = true;
+    app.abort = turn;
+    const ask = () => app.askPermission({ tool: { name: "Bash", category: "execute" }, input: { command: "touch a" }, title: "Bash(touch a)", decision: { behavior: "ask" }, background: true, signal: new AbortController().signal });
+    const first = ask();
+    await until(() => app.dialogs.length > 0);
+    app.onKey({ name: "escape" });
+    expect(await first).toEqual({ allow: false });
+    const second = ask();
+    await until(() => app.dialogs.length > 0);
+    app.onKey({ name: "c", ctrl: true });
+    expect(turn.signal.aborted).toBe(true);
+    expect(await second).toEqual({ allow: false, unanswered: true });
 });
 
 test("Claude Code's background sub-agent asks once its turn is over, on another model by then", async () => {
