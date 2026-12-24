@@ -13,7 +13,7 @@ import { dirname, join, resolve, sep } from "path";
 import type { ProviderListing } from "../providers/models";
 import type { Message, ModelInfo, UserMessage } from "../providers/types";
 import { modelRef } from "../providers/types";
-import { EFFORT_LEVELS, type Effort } from "../config/settings";
+import { EFFORT_LEVELS, isEffort, type Effort } from "../config/settings";
 import type { PermissionMode } from "../permissions/modes";
 import { redact } from "../util/redact";
 import { allProviders } from "../providers/registry";
@@ -144,7 +144,7 @@ const SHOWN_OF_ONE = 200;
 
 /** The efforts a model takes, as Cavvy names them (a listing may name others: Codex's "ultra"); every one when it doesn't say. */
 export function modelEfforts(m: Pick<ModelInfo, "effortLevels">): Effort[] {
-    return m.effortLevels ? m.effortLevels.filter((e) => EFFORT_LEVELS.includes(e)) : EFFORT_LEVELS;
+    return m.effortLevels ? m.effortLevels.filter(isEffort) : EFFORT_LEVELS;
 }
 
 /**

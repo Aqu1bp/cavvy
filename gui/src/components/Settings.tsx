@@ -277,7 +277,13 @@ function General() {
         { value: "", label: s().editor ? "None" : "Choose an editor", disabled: !s().editor },
         ...editorChoices().map((e) => ({ value: e.id, label: e.name, note: !e.installed ? "(not found)" : e.lines || e.id === "finder" ? undefined : "(without line numbers)" })),
     ];
-    const effortStops = [{ id: "", name: "Provider's default" }, ...effortLevels(undefined).map((e) => ({ id: e.id as string, name: e.label }))];
+    // Every step, and persistent where it's what's set or the default model offers it.
+    const effortStops = createMemo(() => {
+        const listed = app.models.flatMap((g) => g.models).find((m) => m.ref === s().model)?.effortLevels;
+        const levels = effortLevels(undefined);
+        if (s().effort === "persistent" || listed?.includes("persistent")) levels.push(effortOf("persistent")!);
+        return [{ id: "", name: "Provider's default" }, ...levels.map((e) => ({ id: e.id as string, name: e.label }))];
+    });
     return (
         <>
             <Section title="Defaults for new sessions">
@@ -301,7 +307,7 @@ function General() {
                 </Row>
                 {/* Every level: it's where new sessions start, whatever their model. */}
                 <Row title="Reasoning effort">
-                    <StopSlider label="Reasoning effort" value={s().effort ?? ""} stops={effortStops} onChange={(v) => void update({ effort: v as EffortLevel })} />
+                    <StopSlider label="Reasoning effort" value={s().effort ?? ""} stops={effortStops()} onChange={(v) => void update({ effort: v as EffortLevel })} />
                 </Row>
             </Section>
             <Section title="Conversation">

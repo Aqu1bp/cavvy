@@ -42,7 +42,7 @@ import { Session, type TurnNotice } from "../agent/session";
 import { buildSystemPrompt } from "../agent/system-prompt";
 import { INIT_PROMPT, reviewPrompt } from "../commands/index";
 import { asWords, expandCommand, pluginCommandFor, slashCommand } from "../commands/custom";
-import { addPermissionRule, loadScopeChecked, updateSettings, worktreeSettings, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
+import { addPermissionRule, loadScopeChecked, updateSettings, worktreeSettings, isEffort, type Effort, type Settings } from "../config/settings";
 import { MODE_INFO, modeAllowed, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
 import { getServer } from "../servers/store";
@@ -845,7 +845,7 @@ export class Runtime {
             if (this.ui.state.at !== "") this.ui.write({ t: "state", ...this.ui.state, at: "" });
         } else if (left) this.opened = true;
         const effort = opts.resumed ? this.ui.state.effort : undefined;
-        if (effort && EFFORT_LEVELS.includes(effort)) this.effort = effort;
+        if (isEffort(effort)) this.effort = effort;
         // Secrets live as long as the session is loaded: unloading it (closed, or idle with no window on it) drops them.
         this.toolState = { cwd: ws.cwd, projectRoot: ws.cwd, session: session.meta.id, fileState: new Map(), todos: [], shells: new Map(), secrets: new SecretStore(), wakes: new WakeQueue({ memory: engine.wakeMemory(session.meta.id) }), watchers: new WatcherMap(), background: new SessionBackground(session) };
         // The worktree the agent moved to, if it's still one.

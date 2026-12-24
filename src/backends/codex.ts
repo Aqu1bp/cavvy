@@ -19,6 +19,7 @@ import { ONE_OFF_TIMEOUT_MS, oneOffAnswer, oneOffPrompt, oneOffRefusal } from ".
 import { ProviderError } from "../providers/types";
 import type { ProviderDef } from "../providers/registry";
 import type { AnsweredQuestion, PlanLimits } from "../server/protocol";
+import { turnDuration } from "../server/duration";
 import { cliNotice } from "./notice-data";
 import { codexReachedType, creditsNote, limitAccountLabel, limitNotice, limitStopOf, limitStopReport, mergeLimits, parseCodexRateLimits, resetSentence } from "./limits";
 import { MODE_INFO, STRICTNESS, type PermissionMode } from "../permissions/modes";
@@ -2102,6 +2103,12 @@ export class CodexTurn {
                 // Its query usually comes only when it's done (item/completed).
                 const query = webQuery(item);
                 open = { name: "WebSearch", input: { query }, title: `WebSearch(${query})`, started: Date.now() };
+                break;
+            }
+            case "sleep": {
+                // It rests between checks (a persistent turn's), for as long as this unless something wakes it.
+                const ms = Number(item.durationMs) || 0;
+                open = { name: "Sleep", input: { duration_ms: ms }, title: `Wait(${turnDuration(ms)})`, started: Date.now() };
                 break;
             }
             case "collabAgentToolCall": {

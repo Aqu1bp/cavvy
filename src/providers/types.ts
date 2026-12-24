@@ -5,7 +5,7 @@
 // Anthropic binds thinking blocks to the exact conversation prefix, and every
 // provider's prompt cache is a prefix match.
 
-import type { Effort } from "../config/settings";
+import type { Effort, EffortDepth } from "../config/settings";
 
 // Lives here, not in tools/types, so the GUI can import the transcript types
 // without pulling the agent's tool code into its typecheck.
@@ -168,7 +168,7 @@ export interface ChatRequest {
     messages: Message[];
     tools: ToolSchema[];
     maxTokens?: number;
-    effort?: Effort;
+    effort?: EffortDepth;
     fastMode?: boolean;
     showThinking?: boolean;
     signal?: AbortSignal;
@@ -236,7 +236,7 @@ export interface ModelInfo {
     /** Effort levels offered by Cavvy, including mapped manual thinking budgets. */
     effortLevels?: Effort[];
     /** Anthropic native output_config.effort support, separate from budget controls. */
-    nativeEffortLevels?: Effort[];
+    nativeEffortLevels?: EffortDepth[];
     /** Anthropic: adaptive thinking supported. */
     adaptiveThinking?: boolean;
     /** Anthropic: budget-style thinking (older models). */

@@ -26,7 +26,7 @@ import {
     type Usage,
 } from "./types";
 import { anthropicPricing, anthropicTraits, ANTHROPIC_FALLBACK_MODELS, ANTHROPIC_THINKING_BUDGETS, ANTHROPIC_BUDGET_EFFORTS } from "./anthropic-models";
-import type { Effort } from "../config/settings";
+import type { EffortDepth } from "../config/settings";
 import { plainErrorText } from "../util/html";
 import { fileAsText, fitRequest, readsPdf } from "./files";
 import { stallError, stallTimer } from "./sse";
@@ -73,7 +73,7 @@ export class AnthropicProvider implements ProviderClient {
             for await (const m of this.client.models.list({ limit: 100 }, { signal })) {
                 const t = anthropicTraits(m.id);
                 const caps = m.capabilities;
-                const effortLevels: Effort[] = [];
+                const effortLevels: EffortDepth[] = [];
                 if (caps?.effort?.supported) {
                     for (const lvl of ["low", "medium", "high", "xhigh", "max"] as const) {
                         if (caps.effort[lvl]?.supported) effortLevels.push(lvl);
@@ -182,7 +182,7 @@ export class AnthropicProvider implements ProviderClient {
         // manual-thinking models may enable it; an explicit denial still wins.
         const budget = !adaptive && t.budget && m.budgetThinking !== false;
         // Manual models expose our budget levels to the UI, not native API effort.
-        const effortLevels = adaptive ? m.effortLevels ?? t.effort : m.nativeEffortLevels ?? t.effort;
+        const effortLevels = adaptive ? (m.effortLevels as EffortDepth[] | undefined) ?? t.effort : m.nativeEffortLevels ?? t.effort;
         const betas: string[] = [];
         const features: string[] = [];
         const use = (f: string) => !disabledFeatures.has(f) && (features.push(f), true);
@@ -383,8 +383,8 @@ function systemBlocks(system: string, cache?: boolean): Anthropic.Beta.Messages.
     return [{ type: "text", text: shared, cache_control: { type: "ephemeral" } }, ...(session ? [{ type: "text" as const, text: session }] : [])];
 }
 
-function nearestEffort(want: Effort, have: Effort[]): Effort {
-    const order: Effort[] = ["low", "medium", "high", "xhigh", "max"];
+function nearestEffort(want: EffortDepth, have: EffortDepth[]): EffortDepth {
+    const order: EffortDepth[] = ["low", "medium", "high", "xhigh", "max"];
     const wi = order.indexOf(want);
     let best = have[0]!;
     let bestDist = Infinity;

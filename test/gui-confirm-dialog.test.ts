@@ -171,7 +171,7 @@ for (const fail of [false, true]) {
         let confirmProps: any;
         const noop = () => ({});
         const c = component(generalSource, "General", {
-            app: { settings: {}, conn: "closed" }, editors: () => [], mod: "Ctrl",
+            app: { settings: {}, models: [], conn: "closed" }, editors: () => [], mod: "Ctrl",
             Section: noop, Row: noop, Toggle: noop, ModelSelect: noop, Select: noop, StopSlider: noop, effortLevels: () => [],
             ConfirmDialog: (p: any) => { confirmProps = p; return {}; },
             rpc: { call: (method: string, params: unknown) => {
@@ -256,7 +256,7 @@ for (const fail of [false, true]) {
         let confirmProps: any;
         const noop = () => ({});
         const c = component(generalSource, "General", {
-            app: { settings: {}, conn: "closed" }, editors: () => [], mod: "Ctrl",
+            app: { settings: {}, models: [], conn: "closed" }, editors: () => [], mod: "Ctrl",
             Section: noop, Row: noop, Toggle: noop, ModelSelect: noop, Select: noop, StopSlider: noop, effortLevels: () => [],
             ConfirmDialog: (p: any) => { confirmProps = p; return {}; },
             rpc: { call: () => { calls++; return request.promise; } },

@@ -66,6 +66,8 @@
 //                     elicit: an MCP tool call Codex asks about (an elicitation of its own, FAKE_ELICIT=approval,
 //                     the default), or an MCP server's form (FAKE_ELICIT=form) or link (FAKE_ELICIT=url)
 //                     web: a web search whose query comes only when it completes
+//                     rest: as a persistent turn, it rests on its clock (FAKE_REST_MS, default 600000) until steered
+//                       (with FAKE_STEER_PENDING=1 and FAKE_STEER_WAKES=1) or interrupted, as 0.177.4 does
 // FAKE_PHASES=1       agent messages say their phase (commentary, final_answer), as current models' do
 // FAKE_CODEX_SCENARIO  overrides FAKE_SCENARIO here (a fake Claude Code and Codex in one test)
 // FAKE_ONE_TURN=1     turn/start is refused while a turn of the thread runs ("a turn is already running")
@@ -702,6 +704,18 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
         notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg2-${turnId}`, text: "Finished.", ...phase("final_answer") } });
         return finish("completed");
     }
+    if (scenario === "rest") {
+        const durationMs = Number(process.env.FAKE_REST_MS ?? 600_000);
+        const rest = { type: "sleep", id: `rest-${turnId}`, durationMs };
+        notify("item/started", { threadId, turnId, item: rest });
+        await Promise.race([new Promise<void>((r) => (t.wake = r)), Bun.sleep(durationMs)]);
+        // Interrupted, the rest never completes: the turn is just over.
+        if (t.interrupted) return finish("interrupted");
+        notify("item/completed", { threadId, turnId, item: rest });
+        takePending(t);
+        notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg-rested-${turnId}`, text: t.steered?.length ? `Heard: ${t.steered.join(" | ")}` : "Rested." } });
+        return finish("completed");
+    }
     if (scenario === "edit") {
         // A patch to FAKE_EDIT_FILE (default a.ts) writing FAKE_EDIT_TEXT; then (FAKE_EDIT_WAIT ms, default 3000)
         // it works on, until steered (with FAKE_STEER_WAKES=1), and its answer repeats what it heard.
@@ -1060,7 +1074,7 @@ async function handle(m: any) {
                     { id: "gpt-hidden", model: "gpt-hidden", displayName: "Hidden", hidden: true, isDefault: false, supportedReasoningEfforts: [], inputModalities: ["text"] },
                     { id: "gpt-other", model: "gpt-other", displayName: "Other", hidden: false, isDefault: false, supportedReasoningEfforts: [{ reasoningEffort: "low" }], inputModalities: ["text"] },
                     // As Codex 0.163 lists it: the tier is "priority", the legacy field still says "fast".
-                    { serviceTiers: [{ id: "priority", name: "Fast", description: "Fast service" }], additionalSpeedTiers: ["fast"], defaultServiceTier: null, id: "gpt-test", model: "gpt-test", displayName: "GPT Test", hidden: false, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }], inputModalities: ["text", "image"] },
+                    { serviceTiers: [{ id: "priority", name: "Fast", description: "Fast service" }], additionalSpeedTiers: ["fast"], defaultServiceTier: null, id: "gpt-test", model: "gpt-test", displayName: "GPT Test", hidden: false, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }, ...(process.env.FAKE_PERSISTENT === "1" ? [{ reasoningEffort: "persistent" }] : [])], inputModalities: ["text", "image"] },
                 ],
                 nextCursor: null,
             });

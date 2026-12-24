@@ -9,7 +9,7 @@ import { createHash } from "crypto";
 import { appendFileSync, chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSync } from "fs";
 import { chmod, mkdir, open, rename, unlink } from "fs/promises";
 import { dirname, join } from "path";
-import { EFFORT_LEVELS, type Effort } from "../config/settings";
+import { isEffort } from "../config/settings";
 import type { Message, ToolCallPart, ToolResultPart, UserMessage } from "../providers/types";
 import { textOf, toolCallsOf } from "../providers/types";
 import { redact, redactedJson } from "../util/redact";
@@ -737,7 +737,7 @@ export function agentFromCall(b: ToolBlock, turnId: string, ownModel?: string): 
         description: text(i.description) ?? (b.name === "Skill" ? text(i.skill) : undefined) ?? b.title,
         agentType: text(i.subagent_type) ?? text(i.agent) ?? "general-purpose",
         model: model && model !== ownModel ? model : undefined,
-        effort: EFFORT_LEVELS.includes(i.effort as Effort) ? i.effort as Effort : undefined,
+        effort: isEffort(i.effort) ? i.effort : undefined,
         prompt: text(i.prompt) ?? text(i.task),
         status: "running",
         startedAt: b.startedAt ?? Date.now(),

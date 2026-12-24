@@ -1,0 +1,136 @@
+// Persistent effort: Codex's, on a model that lists it. It's asked for only there; the rest a persistent turn takes
+// between checks is a row, and a message or a stop ends it. Fake Codex (test/fixtures/fake-codex.ts); no network.
+
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { chmodSync, realpathSync, rmSync, writeFileSync } from "fs";
+import { join } from "path";
+import { isolate, tempDir } from "./helpers/isolate";
+import { fakeLog, stopLiveCodex } from "./helpers/fake-env";
+import type { ChatRequest, ModelInfo } from "../src/providers/types";
+import type { Effort } from "../src/config/settings";
+
+const iso = isolate();
+const registry = await import("../src/providers/registry");
+const { clientFor, forgetClient } = await import("../src/providers/models");
+const { Agent } = await import("../src/agent/agent");
+const { Session } = await import("../src/agent/session");
+const { PermissionChecker } = await import("../src/permissions/checker");
+const { inheritedEffort } = await import("../src/agent/delegation");
+const { modelEfforts } = await import("../src/agent/peers");
+type AgentEvent = import("../src/agent/agent").AgentEvent;
+
+const bin = tempDir("fake-codex-persistent-");
+const LOG = join(bin, "log.jsonl");
+const codexBin = join(bin, "codex");
+writeFileSync(codexBin, `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "fixtures", "fake-codex.ts")}" "$@"\n`);
+chmodSync(codexBin, 0o755);
+const clearFakes = () => {
+    for (const k of Object.keys(process.env)) if (k.startsWith("FAKE_")) delete process.env[k];
+};
+
+const ASTRA: ModelInfo = { provider: "codex", id: "gpt-test", effortLevels: ["low", "high", "persistent"] };
+const OTHER: ModelInfo = { provider: "codex", id: "gpt-other", effortLevels: ["low"] };
+
+let cwd: string;
+const agents: InstanceType<typeof Agent>[] = [];
+beforeEach(() => {
+    cwd = realpathSync(tempDir("persistent-proj-"));
+    rmSync(LOG, { force: true });
+    clearFakes();
+    Object.assign(process.env, { FAKE_LOG: LOG, FAKE_SCENARIO: "rest", FAKE_PERSISTENT: "1", FAKE_STEER_PENDING: "1", FAKE_STEER_WAKES: "1" });
+    registry.saveAgentConfig("codex", { path: codexBin });
+    forgetClient("codex");
+});
+afterEach(async () => {
+    await Promise.all(agents.splice(0).map((a) => a.dispose(500)));
+    await stopLiveCodex();
+});
+afterAll(() => {
+    iso.cleanup();
+    rmSync(bin, { recursive: true, force: true });
+    clearFakes();
+});
+
+async function until(ok: () => boolean, what: string, ms = 5000) {
+    for (const end = Date.now() + ms; !ok(); ) {
+        if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+        await Bun.sleep(5);
+    }
+}
+
+async function makeAgent(o: { model: ModelInfo; client?: any; live?: boolean; effort?: Effort }) {
+    const settings = { effort: o.effort ?? "persistent", agentCli: { liveSessions: o.live !== false } } as any;
+    const events: AgentEvent[] = [];
+    const queue: string[] = [];
+    const agent = new Agent({
+        session: Session.create(cwd, { persist: false }),
+        model: o.model,
+        client: o.client ?? (await clientFor("codex")),
+        settings: () => settings,
+        checker: new PermissionChecker(() => settings, cwd),
+        tools: [],
+        mode: { get: () => "default", set() {} },
+        toolState: { cwd, projectRoot: cwd, fileState: new Map(), todos: [], shells: new Map() },
+        host: { emit: (e) => events.push(e), drainQueued: () => queue.splice(0), ui: {} as any },
+    });
+    agents.push(agent);
+    const rests = (type: "tool_start" | "tool_end") => events.filter((e): e is Extract<AgentEvent, { type: "tool_start" | "tool_end" }> => e.type === type && e.call.name === "Sleep");
+    return { agent, events, queue, rests };
+}
+const asked = () => fakeLog(LOG).flatMap((l: any) => (l.received?.method === "turn/start" ? [l.received.params.effort] : []));
+const say = (text: string) => [{ type: "text" as const, text }];
+
+for (const live of [true, false]) {
+    describe(live ? "live" : "an app-server a turn", () => {
+        test("Codex is asked for it on a model that lists it, and what it rests is a row that ends with it", async () => {
+            process.env.FAKE_REST_MS = "30";
+            const a = await makeAgent({ model: ASTRA, live });
+            expect(await a.agent.run(say("watch the build"), { signal: new AbortController().signal })).toBe("done");
+            expect(asked()).toEqual(["persistent"]);
+            expect(a.rests("tool_start")).toMatchObject([{ title: "Wait(0s)", call: { input: { duration_ms: 30 } } }]);
+            expect(a.rests("tool_end")).toMatchObject([{ result: { isError: false } }]);
+        });
+
+        test("on another model it isn't asked for: that one runs at its default", async () => {
+            process.env.FAKE_REST_MS = "1";
+            const a = await makeAgent({ model: OTHER, live });
+            expect(await a.agent.run(say("hi"), { signal: new AbortController().signal })).toBe("done");
+            expect(asked()).toEqual([undefined]);
+        });
+
+        test("a stop ends the turn while it rests", async () => {
+            const a = await makeAgent({ model: ASTRA, live });
+            const stop = new AbortController();
+            const run = a.agent.run(say("watch the build"), { signal: stop.signal });
+            await until(() => a.rests("tool_start").length === 1, "the rest");
+            expect(a.rests("tool_start")[0]).toMatchObject({ title: "Wait(10m 0s)" });
+            stop.abort();
+            expect(await run).toBe("aborted");
+        });
+    });
+}
+
+test("an API model is never sent it, whatever it lists or doesn't", async () => {
+    const sent: ChatRequest[] = [];
+    const client = { listModels: async () => [], stream: async (r: ChatRequest) => (sent.push(r), { role: "assistant" as const, content: say("ok"), stopReason: "end_turn" as const }) };
+    for (const model of [{ provider: "anthropic", id: "claude-opus-5-6", effortLevels: ["low", "max"] }, { provider: "openai", id: "gpt-6.3-astra" }] as ModelInfo[]) {
+        const a = await makeAgent({ model, client });
+        await a.agent.run(say("hi"), { signal: new AbortController().signal });
+    }
+    expect(sent.length).toBeGreaterThanOrEqual(2);
+    expect(sent.every((r) => r.effort === undefined)).toBe(true);
+    // A step still is.
+    const a = await makeAgent({ model: { provider: "anthropic", id: "claude-opus-5-6" }, client, effort: "max" });
+    await a.agent.run(say("hi"), { signal: new AbortController().signal });
+    expect(sent.at(-1)!.effort).toBe("max");
+});
+
+test("a sub-agent or a session started from this one takes it only on a model that lists it", () => {
+    expect(inheritedEffort(ASTRA, "persistent")).toBe("persistent");
+    expect(inheritedEffort(OTHER, "persistent")).toBeUndefined();
+    // One that doesn't say what it takes takes the steps, not this.
+    expect(inheritedEffort({ provider: "x", id: "y" }, "persistent")).toBeUndefined();
+    expect(inheritedEffort({ provider: "x", id: "y" }, "max")).toBe("max");
+    expect(modelEfforts({ effortLevels: ["low", "ultra", "persistent"] as never })).toEqual(["low", "persistent"]);
+    expect(modelEfforts({})).not.toContain("persistent");
+});

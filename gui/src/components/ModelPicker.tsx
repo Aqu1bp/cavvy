@@ -10,7 +10,7 @@ import { menuIndex, menuTypeahead } from "../lib/menu";
 import { Menu } from "./ui/Menu";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { withShortcut } from "../state/keybindings";
-import { effortAt, effortBeside, effortKey, effortLevels, effortOf, takesEffort, type Effort } from "../lib/effort";
+import { effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, takesEffort, type Effort } from "../lib/effort";
 import { offeredAccounts, sendsAccountPick } from "../lib/account-pick";
 import { limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, windowShort, type NearLimit } from "../lib/limits";
 import { covers } from "@shared/plan-meter";
@@ -184,7 +184,8 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     const fastOn = () => fastOk() && Boolean(p.fast);
     const levels = () => effortLevels(currentModel());
     // Shown at once while the server takes it, so stepping through the levels doesn't lag behind the keys.
-    const [effort, setShownEffort] = createSignal(p.effort);
+    const [pickedEffort, setShownEffort] = createSignal(p.effort);
+    const effort = () => effortOn(currentModel(), pickedEffort());
     createEffect(on(() => p.effort, (e) => setShownEffort(() => e)));
     let effortPicks = 0;
     const pickEffort = (id: EffortLevel) => {
@@ -893,7 +894,7 @@ export function EffortSlider(p: { levels: Effort[]; value?: EffortLevel; onChang
             >
                 <span class="effort-fill" style={{ width: place(at()) }} aria-hidden="true" />
                 <For each={p.levels}>
-                    {(l, i) => <span class="effort-stop" data-on={i() <= at() || undefined} data-hov={(i() === hover() && i() !== at() && !down()) || undefined} title={l.label} style={{ left: place(i()) }} aria-hidden="true" />}
+                    {(l, i) => <span class="effort-stop" data-on={i() <= at() || undefined} data-hov={(i() === hover() && i() !== at() && !down()) || undefined} title={l.tip ?? l.label} style={{ left: place(i()) }} aria-hidden="true" />}
                 </For>
                 <span class="effort-thumb" style={{ left: place(at()) }} aria-hidden="true" />
             </div>
@@ -902,7 +903,7 @@ export function EffortSlider(p: { levels: Effort[]; value?: EffortLevel; onChang
                 <div class="effort-labels" aria-hidden="true">
                     <For each={p.levels}>
                         {(l, i) => (
-                            <button class="effort-label" tabIndex={-1} data-on={i() === at() || undefined} style={{ left: place(i()) }} onClick={() => go(i())}>
+                            <button class="effort-label" tabIndex={-1} title={l.tip} data-on={i() === at() || undefined} style={{ left: place(i()) }} onClick={() => go(i())}>
                                 {l.label}
                             </button>
                         )}

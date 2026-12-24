@@ -52,6 +52,12 @@ Shortcuts: `/model gpt-6.1-sol` (unique match), `--model anthropic:claude-opus-5
 
 Model ids are `provider:model`. Wire formats: Anthropic Messages (with prompt caching and adaptive thinking), OpenAI Responses (stateless: output items are replayed each turn), and Chat Completions for everything else.
 
+## Persistent effort
+
+On a model that offers it (GPT-6.3 Astra on Codex, today), the effort goes one further than Max: **Persistent**. The model keeps at one long task, resting between checks, and can use much more of your plan. While it rests the chat says **Waiting**, with how long; a message wakes it, and Esc stops it. A model without it runs at its own default while Persistent is set.
+
+In the terminal: `/effort persistent`, or `cavvy --effort persistent`. An OpenAI API key doesn't offer it.
+
 ## Fast mode
 
 The composer shows a **Standard / Fast** toggle when the selected model and backend support faster service. It changes the provider's service speed, independently of reasoning effort, and uses higher rates or plan limits. A session's choice survives closing and reopening it; the Home toggle sets the default for new sessions. Change speed while idle (or interrupt the current response first).

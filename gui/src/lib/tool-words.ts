@@ -20,6 +20,8 @@ export const VERBS: Record<string, string> = {
     Monitor: "Monitor",
     WebFetch: "Fetch",
     WebSearch: "Search the web",
+    // Codex resting between checks (its clock's sleep), not a command.
+    Sleep: "Wait",
     Task: "Agent",
     Skill: "Load skill",
     TodoWrite: "Update todos",
@@ -93,6 +95,7 @@ export const RUNNING: Record<string, string> = {
     Monitor: "Starting monitor",
     WebFetch: "Fetching",
     WebSearch: "Searching the web",
+    Sleep: "Waiting",
     Task: "Agent working",
     // Not "Loading": a skill can run as its own agent for minutes (/code-review does).
     Skill: "Using skill",

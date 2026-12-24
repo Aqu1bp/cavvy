@@ -2,13 +2,13 @@
 // along them (lib/effort.ts), and the EffortSlider control itself
 // (fixtures/gui-effort-bars.ts, real Solid reactivity in an in-memory DOM).
 import { expect, test } from "bun:test";
-import { EFFORTS, effortAt, effortBeside, effortKey, effortLevels, effortOf, takesEffort } from "../gui/src/lib/effort";
+import { EFFORTS, effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, takesEffort } from "../gui/src/lib/effort";
 
 const key = (k: string, mods: Partial<Record<"metaKey" | "ctrlKey" | "altKey", boolean>> = {}) => ({ key: k, metaKey: false, ctrlKey: false, altKey: false, ...mods });
 
 test("a model's levels: the ones it names, in order; none named means all five", () => {
     expect(effortLevels(undefined).map((e) => e.id)).toEqual(["low", "medium", "high", "xhigh", "max"]);
-    expect(effortLevels({ effortLevels: [] }).map((e) => e.id)).toEqual(EFFORTS.map((e) => e.id));
+    expect(effortLevels({ effortLevels: [] }).map((e) => e.id)).toEqual(["low", "medium", "high", "xhigh", "max"]);
     expect(effortLevels({ effortLevels: ["max", "low", "high"] }).map((e) => e.id)).toEqual(["low", "high", "max"]);
     expect(takesEffort(undefined)).toBe(false);
     expect(takesEffort({ supportsReasoning: false })).toBe(false);
@@ -17,6 +17,16 @@ test("a model's levels: the ones it names, in order; none named means all five",
     // The glyph fills by the level's place among all five, whatever the model takes.
     expect(effortOf("xhigh")?.lv).toBe(4);
     expect(effortOf(undefined)).toBeUndefined();
+});
+
+test("persistent: only on a model that lists it; elsewhere it's that model's default", () => {
+    const astra = { effortLevels: ["low", "max", "ultra", "persistent"] as never };
+    expect(effortLevels(astra).map((e) => e.id)).toEqual(["low", "max", "persistent"]);
+    expect(effortOn(astra, "persistent")).toBe("persistent");
+    for (const m of [undefined, {}, { effortLevels: [] }, { effortLevels: ["low", "max"] as never }]) expect(effortOn(m, "persistent")).toBeUndefined();
+    // A step is left as it was.
+    expect(effortOn({ effortLevels: ["low"] }, "max")).toBe("max");
+    expect(EFFORTS.at(-1)?.id).toBe("persistent");
 });
 
 test("keys: arrows step and stop at the ends, Home/End jump, 1-n pick, anything else is left alone", () => {
