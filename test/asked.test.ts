@@ -16,6 +16,7 @@ const { askedCall, askedPlan, askedQuestions, askedText } = await import("../src
 const { handoffTranscript } = await import("../src/agent/compact");
 const { Session, listSessions } = await import("../src/agent/session");
 const { uiLogFile } = await import("../src/server/history");
+const { closeTiming } = await import("../src/server/runtime");
 const { App } = await import("../src/ui/app");
 const { runCommand } = await import("../src/commands");
 const { stripAnsi } = await import("../src/ui/ansi");
@@ -76,6 +77,22 @@ describe("the message", () => {
         const r = handoffTranscript([user("plan"), call("1", "ExitPlanMode", { plan }), result("1", "ExitPlanMode", "The user approved your plan."), call("2", "AskUserQuestion", { question: "Why?" }), result("2", "AskUserQuestion", `The user answered: ${long}`)], 60_000).text;
         expect(r).toContain(plan);
         expect(r).toContain(long);
+    });
+
+    test("a long answer that doesn't fit in a hand-off is shortened, and doesn't take what the user steered with", () => {
+        const results: Message = {
+            role: "user",
+            content: [
+                { type: "tool_result", toolCallId: "1", toolName: "AskUserQuestion", content: `The user answered: START ${"because ".repeat(1900)} END` },
+                { type: "text", text: "The user sent this while you were working: use pnpm" },
+            ],
+            meta: { kind: "tool_results" },
+        };
+        const r = handoffTranscript([user("x".repeat(50_000)), results], 60_000).text;
+        expect(r).toContain("use pnpm");
+        expect(r).toContain("The user answered: START because");
+        expect(r).toContain("because  END]");
+        expect(r.length).toBeLessThanOrEqual(60_000);
     });
 });
 
@@ -155,6 +172,26 @@ test("Codex's question and the answer reach Claude Code", async () => {
         await h.send("go on");
         expect(h.prompts("claude-code").at(-1)).toMatch(/Codex asked the user: Which color\?\nOptions: Red \(Warm\); Blue \(Cool\)\nThe user answered: Red/);
     }, { env: { FAKE_CODEX_SCENARIO: "ask" } });
+}, 30_000);
+
+test("access Codex asked for and the user refused: the next model is told what it was", async () => {
+    await withApp("codex", true, async (h) => {
+        h.rt.setMode("default");
+        await answered(h, "write there", { kind: "permission", choice: "no", feedback: "Stay in src" });
+        await switchTo(h, "claude-code:default");
+        await h.send("go on");
+        expect(h.prompts("claude-code").at(-1)).toMatch(/Codex asked to use:\nCodex asks for more permissions\nneeds to write there It wants: write .*secrets\.\nThe user declined, and said: Stay in src/);
+    }, { env: { FAKE_CODEX_SCENARIO: "perms" } });
+}, 30_000);
+
+test("a call of one of Cavvy's own tools, declined: the next model is told, as for the CLI's own", async () => {
+    await withApp("codex", true, async (h) => {
+        h.rt.setMode("default");
+        await answered(h, "watch it", { kind: "permission", choice: "no", feedback: "Read the log instead" });
+        await switchTo(h, "claude-code:default");
+        await h.send("go on");
+        expect(h.prompts("claude-code").at(-1)).toMatch(/Codex asked to use: .*tail -f app\.log.*\nThe user declined, and said: Read the log instead/);
+    }, { env: { FAKE_CODEX_SCENARIO: "mcp", FAKE_MCP_CALLS: JSON.stringify([{ tool: "monitor", args: { command: "touch started; tail -f app.log", description: "errors" } }]) } });
 }, 30_000);
 
 test("an MCP server's form isn't the agent's question: its answer went to that server, and the next model isn't told", async () => {
@@ -270,6 +307,29 @@ describe("asked after the turn ended", () => {
         const SAID = "cli-a asked the user: Which database?\nOptions: Postgres; SQLite\nThe user answered: SQLite";
         return { engine, rt, a, b, on, send, ask, answer, open, SAID, asked: () => rt.session.messages.filter((m) => askedText(m) !== undefined) };
     }
+    /** Quit while `b` works, once `a`'s question is answered (or left open), and what the saved session has of it. */
+    const quit = (o: { answer: boolean; stops: boolean }) =>
+        using(async (s) => {
+            s.on("a");
+            await s.send("map the data");
+            s.on("b");
+            s.b.during = (t) => new Promise<void>((r) => o.stops && t.signal.addEventListener("abort", () => r()));
+            await s.rt.send("go on");
+            await until(() => s.b.turns.length === 1);
+            const asking = s.ask();
+            if (o.answer) {
+                await s.answer("SQLite");
+                await asking;
+            } else await until(() => s.open().length > 0);
+            const { path } = s.rt.session;
+            const ms = closeTiming.turnMs;
+            closeTiming.turnMs = 300;
+            await s.engine.stop().finally(() => (closeTiming.turnMs = ms));
+            const saved = Session.load(path).messages;
+            expect(saved.map((m) => askedText(m)).filter(Boolean)).toEqual([o.answer ? s.SAID : s.SAID.replace("The user answered: SQLite", "The user didn't answer.")]);
+            expect(saved.findIndex((m) => askedText(m) !== undefined)).toBeGreaterThan(saved.findIndex((m) => text(m) === "go on"));
+        });
+
     const using = async (body: (s: Awaited<ReturnType<typeof setup>>) => Promise<void>) => {
         // The mock is the session's own model here.
         writeFileSync(join(process.env.CAVVY_HOME!, "settings.json"), JSON.stringify({ model: API, smallModel: "mock:mock-haiku" }));
@@ -310,6 +370,10 @@ describe("asked after the turn ended", () => {
             await s.send("and now?");
             expect(s.a.turns.at(-1)!.prompt).toBe("and now?");
         }), 30_000);
+
+    test("answered during another turn, and the app quits before that one ends: the answer is saved", () => quit({ answer: true, stops: true }), 30_000);
+    test("the same when that turn doesn't stop in time", () => quit({ answer: true, stops: false }), 30_000);
+    test("still open when the app quits: saved as unanswered", () => quit({ answer: false, stops: true }), 30_000);
 
     test("answered during another CLI's turn: written after it, so that CLI hears of it with its next prompt", () =>
         using(async (s) => {

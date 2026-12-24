@@ -63,10 +63,10 @@ export function handoffTranscript(messages: Message[], maxChars: number): { text
     const blocks = messages.flatMap((m): (Rendered & { user: boolean; words?: Message })[] => {
         if (m.role !== "user") return [{ ...renderForTranscript(m, maxChars), user: false }];
         // The answer to a question of Cavvy's own is what the user said, though it comes as a result.
-        const result = (p: UserContent) => p.type === "tool_result" && !usersAnswer(p);
-        const results = m.content.filter(result);
-        const words = { ...m, content: m.content.filter((p) => !result(p)) };
-        return [{ ...renderForTranscript({ ...m, content: results }, maxChars), user: false }, { ...renderForTranscript(words, maxChars, true), user: true, words }];
+        const answer = (p: UserContent) => p.type === "tool_result" && usersAnswer(p);
+        const results = m.content.filter((p) => p.type === "tool_result" && !usersAnswer(p));
+        const said = [m.content.filter(answer), m.content.filter((p) => p.type !== "tool_result")].map((content) => ({ ...m, content }));
+        return [{ ...renderForTranscript({ ...m, content: results }, maxChars), user: false }, ...said.map((words) => ({ ...renderForTranscript(words, maxChars, true), user: true, words }))];
     });
     const first = blocks.findIndex((b) => b.user && b.text);
     const recent = blocks.map((_, i) => i).reverse();
@@ -101,7 +101,7 @@ interface EntryPart {
     wrap: (text: string) => string;
     /** An attached file's name: past the cap it goes whole. */
     file?: string;
-    /** The user's own words (their text, or a paste): past the cap a handoff cuts it, inside its frame. */
+    /** The user's own words (their text, a paste, or their answer): past the cap a handoff cuts it, inside its frame. */
     words?: boolean;
     gone?: boolean;
 }
@@ -134,7 +134,10 @@ function renderForTranscript(m: Message, cap: number, fit = false): Rendered {
         if (p.type === "text") add(asked ?? p.text, ownWords ? Infinity : 4000, undefined, { words: ownWords });
         else if (p.type === "tool_call" && p.name === "ExitPlanMode" && typeof p.input?.plan === "string") add(p.input.plan, PLAN_CHARS, (t) => `[presented this plan:\n${t}\n]`);
         else if (p.type === "tool_call") add(JSON.stringify(p.input), p.name === "AskUserQuestion" ? 4000 : 600, (t) => `[called ${p.name}: ${t}]`);
-        else if (p.type === "tool_result") add(p.content, ownWords && usersAnswer(p) ? PLAN_CHARS : 1500, (t) => `[${p.isError ? "error from" : "result of"} ${p.toolName}: ${t}]`);
+        else if (p.type === "tool_result") {
+            const words = ownWords && usersAnswer(p);
+            add(p.content, words ? PLAN_CHARS : 1500, (t) => `[${p.isError ? "error from" : "result of"} ${p.toolName}: ${t}]`, { words });
+        }
         else if (p.type === "image") add("[image]", Infinity);
         else if (p.type === "file") {
             if (p.kind === "pdf") add(`[the user attached ${p.name} earlier; its contents aren't included here]`, Infinity);

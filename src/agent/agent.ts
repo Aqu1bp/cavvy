@@ -1334,6 +1334,13 @@ export class Agent {
      * recorded after this.
      */
     noteStopped(): Promise<void> {
+        const stopping = this.noteInterrupt();
+        // The turn they waited for ends here (noteAsked).
+        for (const a of this.askedLater.splice(0)) this.session.push(a.message);
+        return stopping;
+    }
+
+    private noteInterrupt(): Promise<void> {
         this.cutOff = true;
         const stopping = this.turnSnapshots?.stop() ?? Promise.resolve();
         // Not running, or its prompt isn't in yet (then nothing of the turn is).
@@ -2474,8 +2481,8 @@ export class Agent {
 
     /** Write what waited (noteAsked). Called when what it waited on is over. */
     placeAsked() {
-        // The session is closing: nothing more is written to it.
-        if (this.cutOff || this.disposed || this.askedHolds) return;
+        // Cut off, the session's file is let go: noteStopped wrote what waited.
+        if (this.cutOff || this.askedHolds) return;
         const waits = this.running || Boolean(this.o.host.placingTurn?.());
         for (const a of this.askedLater.splice(0)) {
             if (waits && !a.inTurn()) this.askedLater.push(a);
@@ -2811,6 +2818,7 @@ export class Agent {
         sink.drainWaiting = drainWaiting && ((progress, live) => this.holdingAsked(() => drainWaiting(progress, live)));
         // A stop from Cavvy's checks of a tool it serves the backend (a hook, a PermissionRequest interrupt) ends the backend's turn, as a stop on its own call does.
         const stopper = new AbortController();
+        this.servedDeclined = (call, words) => this.noteAsked(askedCall(asker(), call, words), inTurn);
         this.stopServedTurn = () => {
             declined = true;
             stopper.abort();
@@ -3260,7 +3268,10 @@ export class Agent {
         if (!this.o.host.askPermission) return refuse(`Permission to use ${tool.name} was not granted (non-interactive session).`);
         const answer = await this.o.host.askPermission({ tool, input, title: tool.title(input), decision: { ...decision, suggestions: [] }, signal });
         if (signal.aborted) return refuse("Interrupted by user");
-        if (!answer.allow) return refuse("The user declined this tool call. Don't retry it; wait for the user to say how to proceed.");
+        if (!answer.allow) {
+            this.servedDeclined?.(tool.title(input), answer.feedback);
+            return refuse("The user declined this tool call. Don't retry it; wait for the user to say how to proceed.");
+        }
         return undefined;
     }
 
@@ -3359,6 +3370,8 @@ export class Agent {
     }
     /** Ends the backend's running turn: a served call's checks said stop. */
     private stopServedTurn?: () => void;
+    /** The user said no to a call of a tool Cavvy serves the backend: noted as its own calls are (noteAsked). */
+    private servedDeclined?: Declined;
 
     /** Why a call's input can't run (its schema, then the tool's own check), before anything asks about it. */
     private async inputRefusal(tool: Tool<any>, input: any, ctx: ToolContext): Promise<string | undefined> {
@@ -3464,6 +3477,7 @@ export class Agent {
             if (signal.aborted) return refuse("Interrupted by user");
             if (!answer.allow) {
                 const fb = answer.feedback?.trim();
+                this.servedDeclined?.(declinedCall("RunWithSecrets", `RunWithSecrets(${names})`, input), fb);
                 return refuse(fb ? `The user declined this command and said:\n${redact(fb)}` : "The user declined this command. Don't retry it; wait for the user to say how to proceed.");
             }
         }
@@ -3517,7 +3531,7 @@ export class Agent {
         if (signal.aborted) return { allow: false, message: "Interrupted by user", stop: true };
         if (answer.allow) return { allow: true };
         const fb = answer.feedback?.trim();
-        declined?.(tool.name === "Bash" && input.command ? `Bash(${String(input.command)})` : title, fb);
+        declined?.(declinedCall(tool.name, title, input), fb);
         if (fb) return { allow: false, message: `The user declined this tool call and said:\n${redact(fb)}`, stop: false, fromUser: true };
         return { allow: false, message: "The user declined this tool call. Stop and wait for the user to tell you how to proceed; don't retry it.", stop: true };
     }
@@ -3689,7 +3703,8 @@ export class Agent {
             return { allow: true, mode: answer.setMode };
         }
         const fb = answer.feedback?.trim();
-        declined?.(tool.name === "Bash" && input.command ? `Bash(${String(input.command)})` : title, fb);
+        // With what it said it's for: the access Codex asks for is named there alone.
+        declined?.([declinedCall(tool.name, title, input), req.reason].filter(Boolean).join("\n"), fb);
         if (fb) return { allow: false, message: `The user declined this tool call and said:\n${redact(fb)}`, stop: false, fromUser: true };
         return { allow: false, message: "The user declined this tool call. Stop and wait for the user to tell you how to proceed; don't retry it.", stop: true };
     }
@@ -3965,6 +3980,8 @@ export class Agent {
             return { tool, input, sandbox };
         }
         const fb = answer.feedback?.trim();
+        // One of the session's own model is in the history with its result.
+        if (served) this.servedDeclined?.(declinedCall(tool.name, title, input), fb);
         if (fb) {
             return { result: this.errorResult(call, `The user declined this tool call and said:\n${fb}`, undefined, quiet) };
         }
@@ -4414,6 +4431,12 @@ export class Agent {
 
 /** The user said no to a call an agent CLI asked about, with what they said, if anything. */
 type Declined = (call: string, words?: string) => void;
+
+/** The call they declined, with its command whole: a title can leave it out, or cut it. */
+function declinedCall(name: string, title: string, input: Record<string, unknown>): string {
+    const command = typeof input.command === "string" ? input.command : "";
+    return !command ? title : name === "Bash" ? `Bash(${command})` : `${title}: ${command}`;
+}
 
 /** How much of what a backend did its turn's note keeps in the history, and in a sub-agent's report. */
 const ACTIONS_CHARS = 16_000;
