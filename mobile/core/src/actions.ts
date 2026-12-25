@@ -9,7 +9,7 @@ import { composerStorage } from "../../../gui/src/lib/drafts";
 import { forkAnchor } from "../../../gui/src/lib/fork";
 import { pickOption } from "../../../gui/src/lib/question-pick";
 import { restoreWaits } from "../../../gui/src/lib/queue";
-import { archive, archiveSessions, chooseProject, clearBackground, continueCliSession, deleteSession, deleteSessions, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond, setAccount, setEffort, setFastMode, setMode, setModel, settle, settleSessions, stopAgent, stopBackground } from "../../../gui/src/state/actions";
+import { archive, archiveSessions, chooseProject, clearBackground, continueCliSession, deleteSession, deleteSessions, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond as sendResponse, setAccount, setEffort, setFastMode, setMode, setModel, settle, settleSessions, stopAgent, stopBackground } from "../../../gui/src/state/actions";
 import { undoRestore } from "../../../gui/src/state/rewind-undo";
 import { activate, app, awayMachine, connOn, homeHere, machineOf, machineReady, dismissToast, fillGap, handleFor, homeKey, homeSettings, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, reportError, rpc, runToastChoice, setApp, setHomeDirect, toast } from "../../../gui/src/state/app";
 import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../gui/src/state/images";
@@ -20,7 +20,7 @@ import { attach, attachedText, boxFor, complete, detach, forgetCommands, going, 
 import { sendToSeveral } from "./compare";
 import { fetched, setOpen } from "./folds";
 import { bulkPlan } from "../../../gui/src/lib/rail-select";
-import { addMachine, askAgain, forgets, heard, machineList, machineOfKey, onWake, overviewOf, removeMachine, renameMachine } from "./hub";
+import { addMachine, askAgain, cutOff, forgets, heard, machineList, machineOfKey, onWake, overviewOf, removeMachine, renameMachine } from "./hub";
 import { backOn } from "./lane";
 import { sendAnswer } from "./outside";
 import { copyText, openExternal } from "./platform";
@@ -78,6 +78,9 @@ const opened = async (id: string) => handleFor(id) ?? (await openBeside(id));
 
 /** The most of a reply's picture an iPhone draws (Prose.swift FilePicture): 400 by 320 points, at 3 pixels each. */
 const DRAWN = { width: 1200, height: 960 };
+
+/** An answer to what a session waits for. With no connection it's said at once, not once the old one is given up: it never goes later by itself. */
+const respond: typeof sendResponse = (id, it, response) => (cutOff(machineOf(id)) ? (toast("Not sent: not connected"), Promise.resolve(false)) : sendResponse(id, it, response));
 
 act({
     // ---- machines
@@ -179,7 +182,7 @@ act({
     backOn: (p) => backOn(p.session),
 
     // ---- what it waits for
-    respond: async (p) => (await opened(p.id), respond(p.id, p.it, p.response as InteractionResponse)),
+    respond: async (p) => (cutOff(machineOf(p.id)) || (await opened(p.id)), respond(p.id, p.it, p.response as InteractionResponse)),
     /** From the Lock Screen or a notification, with nothing open yet. */
     answer: (p) => sendAnswer(() => opened(p.id), () => rpc.call("session.respond", { id: p.id, interactionId: p.it, response: { kind: "permission", choice: p.allow ? "yes" : "no" } }), p.until),
     pickAnswer(p) {
@@ -194,6 +197,7 @@ act({
     signin(p) {
         const a = p.do as SignInAction;
         const send = () => respond(p.id, p.it, { kind: "signin", ...a });
+        if (cutOff(machineOf(p.id))) return send();
         if (a.action !== "start" && a.action !== "retry" && a.action !== "pick") return (dropCard(p.id, p.it), send());
         signInPressed.at = Date.now();
         const drop = openPageOf(p.id, { card: p.it });

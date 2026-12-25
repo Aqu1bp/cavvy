@@ -71,3 +71,12 @@ test("with no line at all its machine isn't blamed, and it's tried at once when 
     await until(() => s().conn === "open" && !s().problem && mac().up);
     expect(performance.now() - at).toBeLessThan(2500);
 }, 20_000);
+
+test("an answer to a card with no connection says at once that it wasn't sent", async () => {
+    phone.tell("line", [machine.id], true);
+    const at = performance.now();
+    expect(await phone.run("respond", { id: machine.session, it: "a-card", response: { kind: "permission", choice: "yes" } })).toBe(false);
+    expect(performance.now() - at).toBeLessThan(1000);
+    expect([...phone.sockets.values()].some((x) => [...x.asked.values()].includes("session.respond"))).toBe(false);
+    phone.tell("line", [], false);
+});
