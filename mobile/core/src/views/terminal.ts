@@ -5,10 +5,13 @@
 import { batch, createMemo, createSignal, onCleanup, type Accessor, type Setter } from "solid-js";
 import { SCRIPT_ICONS, SCRIPT_LIMITS, type ProjectScript, type ProjectScripts, type ScriptIcon, type ServerEvent, type TerminalLogin } from "@shared/protocol";
 import { isTerminalReply } from "@shared/terminal-reply";
-import { basename } from "../../../../gui/src/lib/format";
+import { basename } from "@words/format";
 import { RpcError, type Rpc } from "../../../../gui/src/lib/rpc";
 import { EarlyInput, loadTabs, restoreTabs, saveTabs, TerminalClosures, terminalInputChunks, type SavedTab } from "../../../../gui/src/lib/terminal";
-import { app, connOn, handleFor, homeOn, linkFor, reportError, toast } from "../../../../gui/src/state/app";
+import { app, homeOn } from "../../../../gui/src/state/app";
+import { connOn, linkFor } from "../../../../gui/src/state/machines";
+import { handleFor } from "../../../../gui/src/state/handles";
+import { reportError, toast } from "../../../../gui/src/state/toasts";
 import { setSettingsTab, terminalActions, type SetupRun } from "../../../../gui/src/state/ui";
 import { act } from "../act";
 import { machineOfKey } from "../hub";

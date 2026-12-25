@@ -3,10 +3,12 @@
 
 import { createEffect, createSignal, on, onCleanup } from "solid-js";
 import type { SessionSearchHit } from "@shared/protocol";
-import { ago } from "../../../../gui/src/lib/format";
+import { ago } from "@words/format";
 import { fuzzy } from "../../../../gui/src/components/ModelPicker";
 import { searchRounds } from "../../../../gui/src/lib/search";
-import { activate, app, restoredFrom, rpc, wasDeleted } from "../../../../gui/src/state/app";
+import { activate } from "../../../../gui/src/state/navigation";
+import { app, restoredFrom, rpc } from "../../../../gui/src/state/app";
+import { wasDeleted } from "../../../../gui/src/state/handles";
 import { setJumpTarget } from "../../../../gui/src/state/ui";
 import { act } from "../act";
 import { view } from "../view";

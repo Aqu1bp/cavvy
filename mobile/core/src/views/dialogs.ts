@@ -5,12 +5,16 @@ import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { IMPLEMENT_MODES, type ImplementMode, type ImplementPlanResult, type PlanInfo, type RewindPlanInfo } from "@shared/protocol";
 import { MODE_CHOICES } from "../../../../gui/src/components/PlanDialogs";
 import { errorOf, type FormError } from "../../../../gui/src/components/WorktreeDialogs";
-import { basename, plural } from "../../../../gui/src/lib/format";
+import { basename, plural } from "@words/format";
 import { RpcError } from "../../../../gui/src/lib/rpc";
 import { customProblem, snoozeChoices } from "../../../../gui/src/lib/snooze";
 import { archivedWithWorktree, trustAndContinue } from "../../../../gui/src/state/actions";
 import { undoRestore } from "../../../../gui/src/state/rewind-undo";
-import { activate, connFor, handleFor, reportError, rpc, rpcFor, sameMachine, setTrustRequest, toast, trustRequest } from "../../../../gui/src/state/app";
+import { activate } from "../../../../gui/src/state/navigation";
+import { connFor } from "../../../../gui/src/state/machines";
+import { handleFor } from "../../../../gui/src/state/handles";
+import { reportError, toast } from "../../../../gui/src/state/toasts";
+import { rpc, rpcFor, sameMachine, setTrustRequest, trustRequest } from "../../../../gui/src/state/app";
 import { archiveRequest, folderPickerOpen, rewindTarget, setArchiveRequest, setFolderPickerOpen, setPlanDialog, setRewindOpen } from "../../../../gui/src/state/ui";
 import { act } from "../act";
 import { words } from "../rows";

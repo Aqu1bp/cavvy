@@ -2,7 +2,8 @@
 // phone's machines are always its "servers", and what one needs from the user is said on its row (views/machines.ts).
 
 import { watchOthers } from "../../../gui/src/components/OtherMachines";
-import { activate, reportError } from "../../../gui/src/state/app";
+import { activate } from "../../../gui/src/state/navigation";
+import { reportError } from "../../../gui/src/state/toasts";
 export { HERE, refreshServerList, serverList, serverTouched, setServerSync } from "../../../gui/src/state/servers";
 
 export const connected = () => watchOthers("This phone");

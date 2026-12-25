@@ -1,8 +1,8 @@
 // Markdown as blocks and runs for Swift to draw: the window's lexer (marked) and its rules for text still arriving
-// (settle), safe links, and paths that are files (gui/src/lib/markdown.ts). A finished block is worked out once.
+// (settle), safe links, and paths that are files (src/words/markdown.ts). A finished block is worked out once.
 
 import { Marked, type Token, type Tokens, type TokensList } from "marked";
-import { numericColumn, openFence, parsePathRef, settle, type PathLookup } from "../../../gui/src/lib/markdown";
+import { numericColumn, openFence, parsePathRef, settle, type PathLookup } from "@words/markdown";
 
 /** Text with its marks: bold, italic, struck, code; a link's address, or a file's path and line. */
 export type Run = { t: string; b?: 1; i?: 1; s?: 1; c?: 1; a?: string; f?: string; l?: number };

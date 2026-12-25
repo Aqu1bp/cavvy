@@ -3,10 +3,14 @@
 
 import { createEffect, createMemo, createSignal, on } from "solid-js";
 import type { McpListInfo, McpServerInfo, PermissionModeId } from "@shared/protocol";
-import { plural } from "../../../../gui/src/lib/format";
+import { plural } from "@words/format";
 import { mergeMcpStatus, statusLabel } from "../../../../gui/src/lib/mcp";
 import { contextView } from "../../../../gui/src/lib/context";
-import { awayMachine, handleFor, homeSettings, homeShownMode, reportError, requestTrust, rpc, rpcFor, toast } from "../../../../gui/src/state/app";
+import { awayMachine, requestTrust, rpc, rpcFor } from "../../../../gui/src/state/app";
+import { handleFor } from "../../../../gui/src/state/handles";
+import { homeSettings } from "../../../../gui/src/state/machines";
+import { homeShownMode } from "../../../../gui/src/state/home";
+import { reportError, toast } from "../../../../gui/src/state/toasts";
 import { sessionReadReady } from "../../../../gui/src/state/changes";
 import { act } from "../act";
 import { asked, page, type PageRow, type Section } from "../page";

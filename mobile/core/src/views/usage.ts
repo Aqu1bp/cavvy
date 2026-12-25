@@ -2,15 +2,16 @@
 
 import { createEffect, createMemo, createSignal, on, untrack } from "solid-js";
 import { planLimitKey, type PlanLimits, type UsageDays, type UsageSummary } from "@shared/protocol";
-import { creditLabel } from "@shared/plan-credits";
+import { creditLabel } from "../../../../src/backends/plan-credits";
 import { amount, byProvider, costFigure, figure, SHORT } from "../../../../gui/src/components/UsageView";
 import { now } from "../../../../gui/src/lib/clock";
-import { plural, tokens } from "../../../../gui/src/lib/format";
-import { meterOf, planTitle, resetsBrief, windowTone } from "../../../../gui/src/lib/limits";
+import { plural, tokens } from "@words/format";
+import { meterOf, planTitle, resetsBrief, windowTone } from "@words/limits";
 import { scopedSummary, windowRow } from "../../../../gui/src/lib/rail-plans";
 import { axisTicks, byAccount, pct, periodName, processed, share, SOURCES, sourceOf } from "../../../../gui/src/lib/usage";
 import { emptyText, liftsAt, rangeLabel, usd } from "../../../../gui/src/lib/usage-limits";
-import { linkFor, rpc } from "../../../../gui/src/state/app";
+import { linkFor } from "../../../../gui/src/state/machines";
+import { rpc } from "../../../../gui/src/state/app";
 import type { ProviderInfo } from "@shared/protocol";
 import { act } from "../act";
 import { forgets, machineList } from "../hub";

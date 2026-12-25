@@ -3,7 +3,7 @@
 import { createEffect, createRoot, onCleanup } from "solid-js";
 import type { SessionState } from "@shared/protocol";
 import { signInCardFor } from "../../../gui/src/lib/card-keys";
-import { handleFor } from "../../../gui/src/state/app";
+import { handleFor } from "../../../gui/src/state/handles";
 import { openExternal } from "./platform";
 import { cardPage } from "./sign-in-page";
 

@@ -5,12 +5,13 @@
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import { foldCase, type SessionFindMatch, type Turn } from "@shared/protocol";
 import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
-import { answerReads, answersOf, cardOf } from "../../../../gui/src/lib/cards";
-import { findParts, setEntityDecoder } from "../../../../gui/src/lib/find-text";
+import { answerReads, answersOf, cardOf } from "@words/cards";
+import { findParts, setEntityDecoder } from "@words/find-text";
 import { allMatches, MAX_MATCHES, turnAt, type FindMatch } from "../../../../gui/src/lib/find";
 import { workSegments } from "../../../../gui/src/lib/live-line";
-import { quietBlocks, quietWake, shownBlocks } from "../../../../gui/src/lib/notices";
-import { fillGap, handleFor, loadEarlier, loadTurn, rpc } from "../../../../gui/src/state/app";
+import { quietBlocks, quietWake, shownBlocks } from "@words/notices";
+import { fillGap, handleFor, loadEarlier, loadTurn } from "../../../../gui/src/state/handles";
+import { rpc } from "../../../../gui/src/state/app";
 import { jumpTarget, setJumpTarget } from "../../../../gui/src/state/ui";
 import { act } from "../act";
 import { plain } from "../md";

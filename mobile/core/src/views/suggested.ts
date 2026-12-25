@@ -6,8 +6,9 @@ import { createEffect, createMemo, createRoot, createSignal, on, onCleanup } fro
 import type { SuggestionNote, SuggestionRow } from "@shared/protocol";
 import { modelName } from "../../../../gui/src/components/ModelPicker";
 import { effortLevels, effortOf, takesEffort } from "../../../../gui/src/lib/effort";
-import { plural } from "../../../../gui/src/lib/format";
-import { app, reportError } from "../../../../gui/src/state/app";
+import { plural } from "@words/format";
+import { app } from "../../../../gui/src/state/app";
+import { reportError } from "../../../../gui/src/state/toasts";
 import { prefs, setPrefs } from "../../../../gui/src/state/prefs";
 import { asks, dismiss, failed, FOLDED, follow, isNew, keyOf, loadSuggested, plainTitle, projectKey, projectName, sawSuggested, sectioned, sessionTitle, silent, sorting, sortTasks, waiting, waitingSignature, type Section } from "../../../../gui/src/state/suggested";
 import { awayKey, chooseEffort, defaultsOf, listsOn, loadMachine, modelsKnownOn, modelsOf } from "../../../../gui/src/state/suggestions";

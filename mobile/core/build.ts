@@ -42,11 +42,12 @@ export async function buildCore(o: { minify?: boolean; outdir?: string; entry?: 
                 name: "phone",
                 setup(b) {
                     b.onResolve({ filter: /^@shared\// }, (a) => ({ path: join(root, "src", "server", `${a.path.slice(8)}.ts`) }));
+                    b.onResolve({ filter: /^@words\// }, (a) => ({ path: join(root, "src", "words", `${a.path.slice(7)}.ts`) }));
                     b.onResolve({ filter: /^solid-js(\/|$)/ }, (a) => (SOLID[a.path] ? { path: SOLID[a.path]! } : undefined));
                     // The other shell's bridges, icons and the terminal's screen: never reached on a phone.
                     b.onResolve({ filter: /^(@tauri-apps\/|lucide-solid|@xterm\/|shiki$)/ }, (a) => ({ path: a.path, namespace: "none" }));
-                    // What the window's own packages give, from its folder.
-                    b.onResolve({ filter: /^marked$/ }, () => ({ path: Bun.resolveSync("marked", gui) }));
+                    // The words' own package, for the phone's Markdown too.
+                    b.onResolve({ filter: /^marked$/ }, () => ({ path: Bun.resolveSync("marked", root) }));
                     b.onResolve({ filter: /\?(worker|url)/ }, (a) => ({ path: a.path, namespace: "none" }));
                     b.onResolve({ filter: /^\.\.?\// }, (a) => {
                         const path = resolve(dirname(a.importer), a.path).replace(/\.tsx?$/, "");

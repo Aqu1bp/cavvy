@@ -5,7 +5,7 @@ import { createEffect, createMemo, createSignal, on, untrack } from "solid-js";
 import type { Block, Turn } from "@shared/protocol";
 import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
 import { workedLabel, workSegments } from "../../../../gui/src/lib/live-line";
-import { handleFor, loadTurn } from "../../../../gui/src/state/app";
+import { handleFor, loadTurn } from "../../../../gui/src/state/handles";
 import { itemRows, opened, runRows, turnItems, workRows, type Where } from "../rows";
 import { view } from "../view";
 

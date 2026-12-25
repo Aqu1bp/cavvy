@@ -6,8 +6,10 @@ import { MODE_LABELS, type ComputerAccessState, type EditorInfo, type GuiSetting
 import { modelName, refLabel } from "../../../../gui/src/components/ModelPicker";
 import { EFFORTS } from "../../../../gui/src/lib/effort";
 import { savedEffort } from "../../../../gui/src/lib/saved-effort";
-import { ago } from "../../../../gui/src/lib/format";
-import { connOn, linkFor, machineReady, reportError, restoredFrom, rpc } from "../../../../gui/src/state/app";
+import { ago } from "@words/format";
+import { connOn, linkFor, machineReady } from "../../../../gui/src/state/machines";
+import { reportError } from "../../../../gui/src/state/toasts";
+import { restoredFrom, rpc } from "../../../../gui/src/state/app";
 import { prefs, setPrefs } from "../../../../gui/src/state/prefs";
 import { setDeletedOpen } from "../../../../gui/src/state/ui";
 import { MODES } from "../../../../gui/src/components/ModePicker";
