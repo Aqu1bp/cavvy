@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { heapStats } from "bun:jsc";
 import { isolate, tempDir } from "./helpers/isolate";
+import { paths } from "./helpers/heap-path";
 
 const iso = isolate();
 const { startMockLlm } = await import("../scripts/mock-llm");
@@ -109,6 +110,20 @@ const heapWithout = async (dropped: WeakRef<object>, what: string) => {
         if (first) waited[what] = (waited[what] ?? 0) + 1;
         if (performance.now() >= until) {
             late[what] = (late[what] ?? 0) + 1;
+            const at = performance.now();
+            await Bun.sleep(1);
+            console.log("LATE", what, JSON.stringify(paths("Runtime")));
+            const tries: Record<string, number | boolean> = {};
+            const go = async (name: string, ms: number, f: () => void) => {
+                const t = performance.now();
+                while (dropped.deref() && performance.now() - t < ms) { f(); Bun.gc(true); await Bun.sleep(10); }
+                tries[name] = dropped.deref() ? false : Math.round(performance.now() - t);
+                await Bun.sleep(1);
+            };
+            await go("finishCompiles", 1500, finishCompiles);
+            if (dropped.deref()) await go("wait", 3000, () => {});
+            if (dropped.deref()) await go("shrink", 1000, () => Bun.shrink());
+            console.log("FREED", JSON.stringify(tries), Math.round(performance.now() - at));
             break;
         }
         // Looked at, it's held until this job is over: out to the event loop and back.
