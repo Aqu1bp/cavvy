@@ -179,7 +179,8 @@ import { PermissionChecker } from "../permissions/checker";
 import { BrowserError } from "../browser/page";
 import { askForAccess, computerAccess, helperLikely } from "../computer/helper";
 import { SimulatorError } from "../simulator/simctl";
-import { simulatorOutlook, type ScreenFrame } from "../simulator/session";
+import { Leftovers } from "../simulator/leftovers";
+import { shutDownDevice, simulatorOutlook, simulatorUsed, type ScreenFrame } from "../simulator/session";
 import { TitleQueue } from "./title-queue";
 import { autoSettleDays, AUTO_SETTLE_DAYS, forgetPlay, notePlay, settleable, settleDue, type SettleStore } from "./auto-settle";
 import { Alarm, checkSnoozeUntil, dueWakes, forget, nextWake, woken, type SnoozeEntry, type SnoozeStore } from "./snooze";
@@ -728,6 +729,10 @@ export class Engine {
     private puttingBack = new Map<string, Promise<{ path: string; at?: number }>>();
     private purgeTimer?: ReturnType<typeof setInterval>;
     private limitTimer?: ReturnType<typeof setInterval>;
+    /** The simulators agents started, shut down once nothing uses them. */
+    private simulators?: Leftovers;
+    /** When sessions no longer in memory last worked, by project, for those. */
+    private workedIn = new Map<string, number>();
     /** Wakes snoozed sessions: the one timer, set for the next one due (snooze.ts). */
     private readonly alarm = new Alarm({ now: () => this.now(), fire: () => this.sweep(), maxDelayMs: ALARM_MAX_MS });
     private now(): number {
@@ -807,6 +812,26 @@ export class Engine {
         // Plans are kept current while a window is there to show them (limitsTick).
         this.limitTimer = setInterval(() => void this.limitsTick(), limitTiming.tickMs);
         this.limitTimer.unref?.();
+        if (process.platform === "darwin")
+            this.simulators = new Leftovers({
+                used: simulatorUsed,
+                worked: (udid, project) => {
+                    let last = this.workedIn.get(project);
+                    for (const rt of this.runtimes.values()) {
+                        if (!rt.simulator.on(udid) && projectOf(rt.ws.cwd) !== project) continue;
+                        // One another machine's session uses this Mac's simulators through (guest) works there: as long as it's here.
+                        if (!rt.idle || rt.guest) return true;
+                        last = Math.max(last ?? 0, rt.lastActive);
+                    }
+                    return last;
+                },
+                shutdown: shutDownDevice,
+            });
+    }
+
+    /** A session's agent started a simulator that was off. */
+    simulatorStarted(udid: string, cwd: string, asked: number) {
+        void this.simulators?.started(udid, projectOf(cwd), asked);
     }
 
     /**
@@ -934,6 +959,7 @@ export class Engine {
         const terminalsStopped = this.terminals.stop();
         clearInterval(this.purgeTimer);
         clearInterval(this.limitTimer);
+        this.simulators?.stop();
         this.alarm.stop();
         clearTimeout(this.shrinkTimer);
         this.stopKeybindings?.();
@@ -2346,6 +2372,10 @@ export class Engine {
         this.unloadTimers.delete(id);
         this.keptSince.delete(id);
         this.runtimes.delete(id);
+        if (this.simulators) {
+            const project = projectOf(rt.ws.cwd);
+            this.workedIn.set(project, Math.max(this.workedIn.get(project) ?? 0, rt.lastActive));
+        }
         keepAwake.set(rt, false);
         this.summarySent.delete(id);
         if (this.turnsRunning.has(id)) this.idleNow(id);
