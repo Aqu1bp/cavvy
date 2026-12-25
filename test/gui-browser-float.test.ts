@@ -2,6 +2,8 @@
 
 import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
+import type { Turn } from "../src/server/protocol";
+import { latestScreen } from "../gui/src/lib/agent-screen";
 import { clampFloat, deviceLong, deviceWidth, dragWidth, floatFront, floatHost, floatMax, floatShown, keyWidth, FLOAT_MIN, PAGE_RATIO } from "../gui/src/lib/browser-float";
 
 const state = { there: true, closed: false, elsewhere: false, kept: false, busy: false, lingering: false, hovered: false, usedThisTurn: true };
@@ -54,6 +56,16 @@ test("a width is kept within its bounds, and never under the least even where th
     expect(clampFloat(1200, 900)).toBe(900);
     expect(clampFloat(100, 900)).toBe(FLOAT_MIN);
     expect(clampFloat(500, 200)).toBe(FLOAT_MIN);
+});
+
+test("the screen the agent used last stays the one shown when a call on it fails, not when it's refused", () => {
+    const turn = (...calls: [name: string, status: string][]) => ({ startedAt: 1, blocks: calls.map(([name, status]) => ({ t: "tool", name, status, startedAt: 2 })) }) as unknown as Turn;
+    expect(latestScreen(turn(["SimulatorAct", "running"]), undefined)).toBe("simulator");
+    expect(latestScreen(turn(["SimulatorAct", "error"]), undefined)).toBe("simulator");
+    expect(latestScreen(turn(["BrowserNavigate", "ok"], ["SimulatorAct", "error"]), undefined)).toBe("simulator");
+    expect(latestScreen(turn(["SimulatorAct", "ok"], ["BrowserAct", "error"]), undefined)).toBe("browser");
+    expect(latestScreen(turn(["SimulatorAct", "denied"]), undefined)).toBeUndefined();
+    expect(latestScreen(turn(["BrowserNavigate", "ok"], ["SimulatorAct", "awaiting"]), undefined)).toBe("browser");
 });
 
 test("dragging: the left edge by its travel left, the bottom by its travel down, the corner whichever went further out", () => {
