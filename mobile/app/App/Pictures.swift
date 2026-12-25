@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// A picture a machine has, as it was asked for: decoded, whether it's all of it, and which bytes of the file it's of.
-struct Got: Sendable { let im: UIImage; let whole: Bool; var version: String? }
+/// A picture a machine has, as it was asked for: decoded (nil: it can't be drawn), whether it's all of it, and which bytes of the file it's of.
+struct Got: Sendable { let im: UIImage?; let whole: Bool; var version: String? }
 
 /// Pictures from the machines. Asked for once however many places draw one, and kept for a while: gone back to, a
 /// conversation has its own at once.
@@ -23,17 +23,17 @@ struct Got: Sendable { let im: UIImage; let whole: Bool; var version: String? }
             let all: [J] = r.data.exists ? [r] : r.string != nil ? [r] : r.list
             var out: [Got] = []
             for x in all {
-                // One that can't be drawn doesn't keep the others back.
-                guard let im = x.string.map(dataImage) ?? picture(x) else { continue }
-                out.append(Got(im: await im.byPreparingForDisplay() ?? im, whole: !x["copy"].bool, version: x.version.string))
+                // One that can't be drawn keeps its place, and the others theirs.
+                let im = x.string.map(dataImage) ?? picture(x)
+                out.append(Got(im: await im?.byPreparingForDisplay() ?? im, whole: !x["copy"].bool, version: x.version.string))
             }
-            if out.isEmpty { throw LinkError(message: "", code: all.isEmpty ? "not_found" : "not_image") }
+            if out.allSatisfy({ $0.im == nil }) { throw LinkError(message: "", code: all.isEmpty ? "not_found" : "not_image") }
             return out
         }
         coming[key] = t
         defer { coming[key] = nil }
         let got = try await t.value
-        if keep { kept.setObject(Kept(got), forKey: key as NSString, cost: got.reduce(0) { $0 + Int($1.im.size.width * $1.im.size.height * $1.im.scale * $1.im.scale) * 4 }) }
+        if keep { kept.setObject(Kept(got), forKey: key as NSString, cost: got.compactMap(\.im).reduce(0) { $0 + Int($1.size.width * $1.size.height * $1.scale * $1.scale) * 4 }) }
         return got
     }
 
@@ -99,8 +99,8 @@ struct FilePicture: View {
     private func key(_ closely: Bool) -> String { "\(session)\n\(reply)\n\(path)\n\(closely)" }
     var body: some View {
         Group {
-            if let got {
-                Button { open(got) } label: { Image(uiImage: got.im).resizable().scaledToFit().clipShape(.rect(cornerRadius: small ? 8 : 12, style: .continuous)).frame(maxWidth: small ? 150 : nil, maxHeight: small ? 200 : 320, alignment: .leading) }
+            if let got, let im = got.im {
+                Button { open(got) } label: { Image(uiImage: im).resizable().scaledToFit().clipShape(.rect(cornerRadius: small ? 8 : 12, style: .continuous)).frame(maxWidth: small ? 150 : nil, maxHeight: small ? 200 : 320, alignment: .leading) }
                     .buttonStyle(.plain).accessibilityLabel(alt.isEmpty ? "Picture" : alt)
             } else {
                 Place(at: at, small: small) { at = .loading; tries += 1 }.accessibilityElement(children: .combine).accessibilityLabel("\(alt.isEmpty ? "Picture" : alt), \(at.words)")
@@ -108,7 +108,7 @@ struct FilePicture: View {
         }.whenNear(tries) { await load() }
     }
     private func open(_ g: Got) {
-        let n = session, k = key(true), file = path, keep = !reply.isEmpty, version = g.version ?? ""
+        let n = session, version = g.version ?? "", k = "\(key(true))\n\(version)", file = path, keep = !reply.isEmpty
         let whole: Viewer.Whole = { waits in try await Shown.bring("fileImage", ["session": n, "path": file, "closely": true, "version": version], session: n, key: k, keep: keep, waits: waits).map(\.im) }
         Viewer.show([g.im], whole: g.whole ? nil : whole)
     }

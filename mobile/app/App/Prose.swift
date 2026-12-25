@@ -144,7 +144,7 @@ struct CodeWell: View {
     var images: [UIImage?] = []; var at = 0
     /// What's here is small: all of each is on its way, held up by the connection, or didn't come.
     private(set) var standing: Standing?
-    typealias Whole = @MainActor (_ waits: (Bool) -> Void) async throws -> [UIImage]
+    typealias Whole = @MainActor (_ waits: (Bool) -> Void) async throws -> [UIImage?]
     @ObservationIgnored private var whole: Whole?
     @ObservationIgnored private var fetching: Task<Void, Never>?
     @ObservationIgnored private weak var screen: UIViewController?
@@ -165,7 +165,8 @@ struct CodeWell: View {
             do {
                 let all = try await whole { [weak self] in if !Task.isCancelled { self?.standing = $0 ? .waiting : .loading } }
                 guard let self, !Task.isCancelled else { return }
-                images = all; at = min(at, all.count - 1); standing = nil
+                // One whose whole can't be drawn stays as it was.
+                images = all.enumerated().map { $1 ?? (self.images.indices.contains($0) ? self.images[$0] : nil) }; at = min(at, all.count - 1); standing = nil
             } catch { if !Task.isCancelled { self?.standing = .failed(why(error)) } }
         }
     }
