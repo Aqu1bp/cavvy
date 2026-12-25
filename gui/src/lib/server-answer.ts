@@ -6,7 +6,7 @@ import { AGENT, BROWSER, LENT, LIMITS, MACHINE, PHONES, RESUMED, ROW, SERVED, SI
 
 const MODELS = { provider: TEXT, models: [{ ref: TEXT, id: TEXT, name: TEXT }] } satisfies ShapeOf<ProviderModels>;
 const BRANCHES = [{ name: TEXT, "worktree?": TEXT }] satisfies ShapeOf<GitBranchEntry[]>;
-const COMMITS = [{ sha: TEXT, subject: TEXT, author: TEXT }] satisfies ShapeOf<GitLogEntry[]>;
+const COMMIT = { sha: TEXT, subject: TEXT, author: TEXT } satisfies ShapeOf<GitLogEntry>;
 const FILES = [{ ...DIFF, "pieces?": [{ label: TEXT, hunks: "number" }] }] satisfies ShapeOf<GitFileDiff[]>;
 const TRASHED = { id: TEXT, title: TEXT } satisfies ShapeOf<TrashedSessionSummary>;
 const FAR_TRASH = { rows: [TRASHED], silent: WORDS } satisfies ShapeOf<ServersTrash>;
@@ -157,7 +157,7 @@ type Unlisted = { [M in Method]: M extends keyof typeof ANSWERS ? never : Same<M
 /** As NAMED, for them: the names of calls whose lists are missing here, or too many. */
 export const LISTED: Same<Unlisted, never> = true;
 /** What the ones of neither text nor things hold, or more of what things there are. */
-const HOLDS: Record<string, Shape> = { commits: COMMITS, local: BRANCHES, remote: BRANCHES, baseTokens: "array", moved: ["number"], types: "array", limits: [LIMITS] };
+const HOLDS: Record<string, Shape> = { commits: [COMMIT], local: BRANCHES, remote: BRANCHES, baseTokens: "array", moved: ["number"], types: "array", limits: [LIMITS] };
 
 const kinds = new Map<string, Shape>([["hello", "object"]]);
 for (const m of OF_THINGS.split(" ")) kinds.set(m, THINGS);
@@ -167,6 +167,8 @@ for (const [of, names] of Object.entries(OBJECT)) for (const n of names.split(" 
 /** An answer (or one of a list of them) with the lists it's to have: one left out, by an older server, is empty. */
 function withLists(o: Fields, names: string): Fields | undefined {
     let out = o;
+    // The commit a diff is of (only a diff's answer has one).
+    if (o.commit && !fits(o.commit, COMMIT)) return undefined;
     for (const n of names.split(" ")) {
         const name = n.replace(/\W/g, "");
         const v = o[name];
