@@ -38,6 +38,9 @@ handOver.pages = (session, cwd, on) => {
 
 const ready = (id: string) => (id.startsWith("project-") ? connOn(folderOf(id)?.on) === "open" : false) || connFor(id) === "open" && Boolean(handleFor(id)?.ready());
 
+/** Said over what was last seen, as the conversation says it: also while its connection only looks open. */
+const away = (id: string) => (ready(id) && folderOf(id) ? undefined : awayLine(id));
+
 /** One picture in chat, of the last screen the agent used (`screen`). `ratio`: its width over its height, so it takes its room before its first picture comes. */
 function chatPreview(screen: ReturnType<typeof latestScreen>, browser?: BrowserState, simulator?: SimulatorState) {
     if (screen === "browser") {
@@ -86,7 +89,7 @@ view<{ id: string }>("browser", ({ id }) => {
         const s = browserState(id);
         const t = currentTab(s);
         return {
-            ready: ready(id), away: ready(id) ? undefined : awayLine(id), status: paneStatus(s), error: s?.error, onMac: s?.onMac || undefined,
+            ready: ready(id), away: away(id), status: paneStatus(s), error: s?.error, onMac: s?.onMac || undefined,
             tabs: (s?.tabs ?? []).map((x) => ({ id: x.id, label: tabLabel(x), url: addressOf(x.url), on: x.id === s!.active || undefined, loading: x.loading || undefined, agent: x.owner === "agent" || undefined })),
             tab: t && { id: t.id, label: tabLabel(t), url: addressOf(t.url), loading: t.loading || undefined, back: t.canGoBack || undefined, forward: t.canGoForward || undefined, crashed: t.crashed || undefined, dialog: t.dialog, choice: t.choice },
         };
@@ -108,7 +111,7 @@ view<{ id: string }>("simulator", ({ id }) => {
     return () => {
         const s = simulatorState(id);
         return {
-            ready: ready(id), away: ready(id) ? undefined : awayLine(id), status: s?.status, note: paneNote(s), device: s?.device && { id: s.device.udid, name: s.device.name, detail: deviceDetail(s.device), kind: s.device.kind }, screen: s?.screen, agent: using() || undefined,
+            ready: ready(id), away: away(id), status: s?.status, note: paneNote(s), device: s?.device && { id: s.device.udid, name: s.device.name, detail: deviceDetail(s.device), kind: s.device.kind }, screen: s?.screen, agent: using() || undefined,
             devices: (s?.devices ?? []).map((d) => ({ id: d.udid, name: d.name, detail: deviceDetail(d), on: d.udid === s!.device?.udid || undefined, up: d.state === "booted" || undefined })),
             taken: takenNote(s?.inputCut, s?.inputUncertain), noButtons: s?.inputCut?.includes("buttons") || undefined,
         };

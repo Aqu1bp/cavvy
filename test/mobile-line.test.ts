@@ -29,6 +29,19 @@ test("one that has gone quiet is said to be waited for, and nothing once it's he
     phone.tell("line", [], false);
 });
 
+test("what's open beside the conversation says so as well, over what it last showed", async () => {
+    await until(() => s()?.conn === "open" && !s().problem);
+    for (const name of ["browser", "simulator"]) phone.tell("open", name, name, JSON.stringify({ id: machine.session }));
+    const said = () => ["browser", "simulator"].map((n) => phone.views.get(n)?.away);
+    await until(() => phone.views.get("browser")?.ready && phone.views.get("simulator")?.ready);
+    expect(said()).toEqual([undefined, undefined]);
+    phone.tell("line", [machine.id], false);
+    expect(said()).toEqual(["Waiting for connection", "Waiting for connection"]);
+    phone.tell("line", [], false);
+    expect(said()).toEqual([undefined, undefined]);
+    for (const name of ["browser", "simulator"]) phone.tell("close", name);
+});
+
 test("off the screen nothing's said of the line: the Lock Screen's answer needs its machine", async () => {
     phone.tell("line", [machine.id], false);
     expect(mac().up).toBe(false);
