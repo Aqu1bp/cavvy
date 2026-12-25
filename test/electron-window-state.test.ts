@@ -1,7 +1,7 @@
 // Where the desktop app's window opens (desktop-electron/src/window-state.ts): where it was, if a display still
 // shows it; otherwise at its size, centred.
 import { expect, test } from "bun:test";
-import { broughtBack, DEFAULT_SIZE, MIN_SIZE, restorable } from "../desktop-electron/src/window-state";
+import { broughtBack, DEFAULT_SIZE, groundColor, MIN_SIZE, restorable, seeThroughAtOpen } from "../desktop-electron/src/window-state";
 
 const laptop = { x: 0, y: 25, width: 1512, height: 920 };
 const external = { x: 1512, y: 0, width: 2560, height: 1415 };
@@ -36,4 +36,19 @@ test("a window with no place of its own that comes up off the screen, in part or
     // All on the other display is fine; a display it's too big for has it at that size.
     expect(broughtBack({ ...at, x: 1600 }, [mac, { x: 1512, y: 0, width: 2560, height: 1415 }])).toBeUndefined();
     expect(broughtBack(at, [{ x: 0, y: 25, width: 1280, height: 775 }])).toEqual({ x: 0, y: 25, width: 1280, height: 775 });
+});
+
+test("see-through only where the desktop shows: not a first window, nor one whose page said it's covered", () => {
+    expect(seeThroughAtOpen(undefined)).toBe(false);
+    expect(seeThroughAtOpen("junk")).toBe(false);
+    expect(seeThroughAtOpen({ width: 1400, height: 900, seeThrough: false })).toBe(false);
+    expect(seeThroughAtOpen({ width: 1400, height: 900, seeThrough: true })).toBe(true);
+    // Saved by a version that didn't say: as it was then, so Glass doesn't go missing with the update.
+    expect(seeThroughAtOpen({ width: 1400, height: 900 })).toBe(true);
+});
+
+test("the window's own colour is one the page can have: a hex or rgb colour", () => {
+    expect(groundColor(" #121110 ")).toBe("#121110");
+    expect(groundColor("rgba(18, 17, 16, 1)")).toBe("rgba(18, 17, 16, 1)");
+    for (const v of ["", "transparent", "url(x)", "#12", 7, undefined]) expect(groundColor(v)).toBeUndefined();
 });

@@ -14,7 +14,7 @@ import { BrowserHost } from "./browser-host";
 import { mark, startMetrics } from "./metrics";
 import { consoleProblem, problem, problemsReady, record as recordProblem, watchProblems, windowProblem } from "./problems";
 import { askInPage, quitQuestion, type PageAsk, type QuitQuestion } from "./quit-ask";
-import { MIN_SIZE, broughtBack, restorable, type WindowState } from "./window-state";
+import { broughtBack, groundColor, MIN_SIZE, restorable, seeThroughAtOpen, type WindowState } from "./window-state";
 
 // The app's folder (desktop-electron, or the packaged app's archive), not __dirname: the bundler fixes that to the
 // source folder. Packaged, the GUI is a resource and the server sits beside the app's executable; in development, the repo's.
@@ -235,6 +235,11 @@ let shown = false;
 const goneAt: number[] = [];
 /** How the window opened (window-state.ts): maximized or full screen once it's shown, as showing it hidden would show it early. */
 let opened: WindowState | undefined;
+/** Whether the window was made see-through (window-state.ts seeThroughAtOpen), and whether its page needs it to be: the next one is. */
+let seeThrough = true;
+let wantsSeeThrough = true;
+/** Saves the window's state in a moment (keepWindowState), once it's shown. */
+let saveState: (() => void) | undefined;
 const host = new BrowserHost(() => win);
 
 /** Whether the screen is locked, the Mac asleep or another user switched in: nothing of the window can be seen. */
@@ -262,8 +267,11 @@ function watchScreenAway() {
 }
 
 function createWindow() {
-    const glass = liquidGlass();
-    const state = restorable(readWindowState(), screen.getAllDisplays().map((d) => d.workArea));
+    const saved = readWindowState();
+    seeThrough = seeThroughAtOpen(saved);
+    wantsSeeThrough = seeThrough;
+    const glass = seeThrough ? liquidGlass() : undefined;
+    const state = restorable(saved, screen.getAllDisplays().map((d) => d.workArea));
     win = new BrowserWindow({
         width: state.width,
         height: state.height,
@@ -275,13 +283,15 @@ function createWindow() {
         titleBarStyle: "hidden",
         // The lights' centre on the GUI's --top-line (26px), as the Tauri shell puts them.
         trafficLightPosition: { x: 18, y: 19 },
-        transparent: true,
-        backgroundColor: "#00000000",
+        transparent: seeThrough,
+        // Opaque, it shows at the edges while the window is being made larger: the page says its own colour (window_ground).
+        backgroundColor: seeThrough ? "#00000000" : nativeTheme.shouldUseDarkColors ? "#121110" : "#f4f2ee",
         // Liquid Glass where macOS has it (added below; Electron's vibrancy would cover it), else the sidebar
         // material, as the Tauri shell does.
-        ...(glass ? {} : { vibrancy: "sidebar" as const, visualEffectState: "followWindow" as const }),
+        ...(glass || !seeThrough ? {} : { vibrancy: "sidebar" as const, visualEffectState: "followWindow" as const }),
         webPreferences: {
             preload: join(APP, "dist/preload.cjs"),
+            additionalArguments: seeThrough ? ["--cavvy-see-through"] : [],
             contextIsolation: true,
             sandbox: true,
             nodeIntegration: false,
@@ -315,7 +325,7 @@ function createWindow() {
         const w = win;
         w.webContents.once("did-finish-load", () => glass.addView(w.getNativeWindowHandle()));
     }
-    console.error(`[cavvy] window material: ${glass ? "Liquid Glass" : "sidebar vibrancy"}`);
+    console.error(`[cavvy] window material: ${!seeThrough ? "none (opaque)" : glass ? "Liquid Glass" : "sidebar vibrancy"}`);
     win.webContents.on("preload-error", (_e, _path, error) => problem("the window's preload script failed", error));
     win.webContents.on("console-message", (e) => {
         if (e.level !== "error" && e.level !== "warning") return;
@@ -394,6 +404,8 @@ function showWindow() {
     if (opened?.maximized) win.maximize();
     if (opened?.fullscreen) win.setFullScreen(true);
     win.focus();
+    // Said before it was shown (window_ground): kept now.
+    if (wantsSeeThrough !== seeThrough) saveState?.();
 }
 
 /** Shows and focuses the window, wherever it is (a second launch, a notification clicked). */
@@ -425,7 +437,7 @@ function keepWindowState(w: BrowserWindow) {
         if (w.isDestroyed() || !shown) return;
         // The size it has when it's neither: what it goes back to.
         const b = w.getNormalBounds();
-        const state: WindowState = { x: b.x, y: b.y, width: b.width, height: b.height, maximized: w.isMaximized(), fullscreen: w.isFullScreen() };
+        const state: WindowState = { x: b.x, y: b.y, width: b.width, height: b.height, maximized: w.isMaximized(), fullscreen: w.isFullScreen(), seeThrough: wantsSeeThrough };
         try {
             mkdirSync(dirname(stateFile()), { recursive: true });
             const tmp = `${stateFile()}.${process.pid}.tmp`;
@@ -441,6 +453,7 @@ function keepWindowState(w: BrowserWindow) {
     };
     for (const e of ["resize", "move", "maximize", "unmaximize", "enter-full-screen", "leave-full-screen"] as const) w.on(e as "resize", later);
     w.on("close", save);
+    saveState = later;
 }
 
 /** The menu bar: the app's, editing (so ⌘C and the rest work in the page), and the window's. Developer tools only from the repo. */
@@ -581,6 +594,19 @@ function bridge() {
     });
     ipcMain.on("set_theme", (e, scheme: string) => {
         if (fromGui(e) && (scheme === "light" || scheme === "dark")) nativeTheme.themeSource = scheme;
+    });
+    // Whether the desktop shows through the page, and the colour it's painted on (preload.ts).
+    ipcMain.on("window_ground", (e, through: unknown, color: unknown) => {
+        if (!fromGui(e) || typeof through !== "boolean") return;
+        const c = groundColor(color);
+        if (!seeThrough && c) win!.setBackgroundColor(c);
+        if (through === wantsSeeThrough) return;
+        wantsSeeThrough = through;
+        saveState?.();
+    });
+    // Settings → Window: Glass asked of an opaque window. Asked first as any quit is.
+    ipcMain.on("restart", (e) => {
+        if (fromGui(e)) void confirmQuit().then((yes) => yes && app.relaunch());
     });
     ipcMain.on("browser_shown", (e, keys: unknown) => {
         if (fromGui(e) && Array.isArray(keys)) host.shown(keys.filter((k): k is string => typeof k === "string"));

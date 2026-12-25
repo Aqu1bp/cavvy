@@ -131,6 +131,33 @@ function showHeld() {
 }
 showHeld();
 
+/**
+ * Tells the app whether the desktop shows through the page (Settings → Window: Glass or Tinted, with no theme's scene
+ * over the window), and the colour the page is on, now and as either changes: only then is the window see-through
+ * (window-state.ts seeThroughAtOpen).
+ */
+function sayGround() {
+    const root = document.documentElement;
+    let said = "";
+    let due: ReturnType<typeof setTimeout> | undefined;
+    const say = () => {
+        due = undefined;
+        const { glass, themed } = root.dataset;
+        if (!glass) return;
+        const scene = themed === "scene";
+        const color = getComputedStyle(root).getPropertyValue(scene ? "--sheet" : "--win-tint").trim();
+        const now = `${!scene && glass !== "solid"} ${color}`;
+        if (now === said) return;
+        said = now;
+        ipcRenderer.send("window_ground", !scene && glass !== "solid", color);
+    };
+    // A moment after: a theme writes its colours beside these.
+    const later = () => (due ??= setTimeout(say, 100));
+    new MutationObserver(later).observe(root, { attributeFilter: ["data-glass", "data-themed", "data-theme"] });
+    later();
+}
+addEventListener("DOMContentLoaded", sayGround);
+
 /** Counts the switches asked for: the last one is the one that loads the window. */
 let leaving = 0;
 
@@ -163,6 +190,10 @@ contextBridge.exposeInMainWorld("cavvyDesktop", {
         ipcRenderer.send("window_ready");
         shown?.();
     },
+    /** Whether the desktop can show through this window: made so, it can't become so later (`restart`). */
+    seeThrough: process.argv.includes("--cavvy-see-through"),
+    /** Quits, asking first as ⌘Q does, and opens again. */
+    restart: () => ipcRenderer.send("restart"),
     focusWindow: () => ipcRenderer.send("focus_window"),
     problem: (p: { message: string; session?: string }) => ipcRenderer.send("problem", p),
     problemsWatched: () => ipcRenderer.send("problems_watched"),

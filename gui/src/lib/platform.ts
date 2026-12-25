@@ -19,6 +19,10 @@ export interface ElectronBridge {
     windowReady(): void;
     /** Loads the window again with its picture kept on screen until the new page is ready (going to another machine). */
     reloadHeld?(): void;
+    /** Whether the desktop can show through this window (Settings → Window): made so, it can't become so later. */
+    seeThrough?: boolean;
+    /** Quits, asking first as ⌘Q does, and opens again. */
+    restart?(): void;
     /** Shows and focuses the window (a notification clicked). */
     focusWindow(): void;
     openExternal(url: string): Promise<void>;

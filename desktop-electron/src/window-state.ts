@@ -17,12 +17,31 @@ export interface WindowState {
     height: number;
     maximized?: boolean;
     fullscreen?: boolean;
+    /** Whether the desktop shows through the page (Settings → Window: Glass, Tinted), as it last said (seeThroughAtOpen). */
+    seeThrough?: boolean;
 }
 
 export const DEFAULT_SIZE = { width: 1360, height: 880 };
 export const MIN_SIZE = { width: 720, height: 480 };
 /** How much of the window's top strip (where it's dragged from) a display must show for the place to be kept. */
 const GRIP = { width: 120, height: 30 };
+
+/**
+ * Whether the window has to be made see-through, which it can't become later. Only where the desktop shows through it:
+ * macOS blends all of a see-through window with what's behind it each time any of it changes, even under a page that
+ * covers it (measured on an M5, a reply streaming: the GPU busy 317 ms a second, 152 with an opaque one; waiting, 143
+ * and 41). A state from before this was kept doesn't say: see-through as it was then, until the page has said.
+ */
+export function seeThroughAtOpen(saved: unknown): boolean {
+    if (!saved || typeof saved !== "object") return false;
+    return (saved as Record<string, unknown>).seeThrough !== false;
+}
+
+/** A colour the page says its ground has, as setBackgroundColor takes it; undefined for anything else. */
+export function groundColor(v: unknown): string | undefined {
+    const s = typeof v === "string" ? v.trim() : "";
+    return /^(#[0-9a-f]{6}|rgba?\([\d.,% ]{5,40}\))$/i.test(s) ? s : undefined;
+}
 
 const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
