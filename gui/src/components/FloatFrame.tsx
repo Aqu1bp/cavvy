@@ -49,8 +49,8 @@ export function FloatFrame(p: {
     /** The width it was given, and a new one (none: the usual one again). */
     width: number;
     onWidth: (w: number | undefined) => void;
-    /** It was drawn at another size or place, during a drag. */
-    onDrag?: () => void;
+    /** It was drawn at another size or place. */
+    onMoved?: () => void;
     children: JSX.Element;
 }) {
     let float!: HTMLDivElement;
@@ -81,6 +81,8 @@ export function FloatFrame(p: {
         onCleanup(() => stage.disconnect());
     });
     createEffect(on(dockHeight, measure, { defer: true }));
+    // Dragged, or its room changed (the composer grew): only its place may have, which no observer tells of.
+    createEffect(on(() => room() && box(), () => p.onMoved?.(), { defer: true }));
 
     /** Ends the drag under way, if any: on release, and when the view goes away in the middle of one. */
     let stop: (() => void) | undefined;
@@ -94,11 +96,10 @@ export function FloatFrame(p: {
         let going = false;
         // Drawn once a frame, the page moved with it in the same frame; saved on release.
         const frames = frameDrag<{ width: number; place: FloatPlace }>({
-            show: (d) => (setDragged(d), p.onDrag?.()),
+            show: setDragged,
             commit: (d) => {
                 if (d) commit(d);
                 setDragged(undefined);
-                p.onDrag?.();
             },
         });
         const move = (ev: PointerEvent) => {

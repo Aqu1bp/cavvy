@@ -57,7 +57,7 @@ export function FloatingBrowser(p: { title: string; host?: string; live: boolean
     });
 
     return (
-        <FloatFrame life={p.life} ref={(el) => (float = el)} name="the agent's browser" picture={() => page} ratio={PAGE_RATIO} most={PAGE_MOST} min={FLOAT_MIN} width={width()} onWidth={saveWidth} onDrag={place}>
+        <FloatFrame life={p.life} ref={(el) => (float = el)} name="the agent's browser" picture={() => page} ratio={PAGE_RATIO} most={PAGE_MOST} min={FLOAT_MIN} width={width()} onWidth={saveWidth} onMoved={place}>
             <div class="br-float-card" role="region" aria-label="The agent's browser">
                 <div class="br-float-head">
                     <span class={`br-live ${p.live ? "on" : ""}`} role="img" aria-label={p.live ? "The agent is using this page" : undefined} title={p.live ? "The agent is using this page" : undefined} />

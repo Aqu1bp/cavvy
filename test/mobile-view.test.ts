@@ -94,7 +94,8 @@ globalThis.start = async () => {
     Object.assign(globalThis, {
         device: (patch) => rpc.hear({ type: "simulator.state", sessionId: id, state: { ...device, ...patch } }),
         page: (patch, changes) => rpc.hear({ type: "browser.state", sessionId: id, state: { ...page, tabs: [{ ...tab, ...changes }], ...patch } }),
-        turn: (patch) => h.set("turns", 0, patch),
+        turn: (patch) => h.set("turns", h.view.turns.length - 1, patch),
+        steer: (turn) => h.set("turns", (ts) => [...ts.map((t) => ({ ...t, status: "done" })), turn]),
         tool: (name, status, input) => h.set("turns", 0, "blocks", (bs) => [...bs, call(name, 150, status, input)]),
         hide: (key) => setOpen(id, key, false),
         connection: (s) => setApp("conn", s),
@@ -122,8 +123,10 @@ globalThis.start = async () => {
     expect(preview('connection("closed")')).toBeUndefined();
     expect(preview('connection("open")').kind).toBe("simulator");
     expect(preview(`hide("${panels.preview.key}"); device({agentAt:160})`)).toBeUndefined();
-    expect(preview('turn({id:"next",startedAt:200,blocks:[]})')).toBeUndefined();
-    expect(preview('device({agentAt:210})').kind).toBe("simulator");
+    // Dismissed, it stays so when a message is steered in, until the next turn uses a screen.
+    expect(preview('steer({id:"more",startedAt:170,status:"running",prompt:{text:"",steered:true},blocks:[]}); device({agentAt:180})')).toBeUndefined();
+    expect(preview('later = Date.now() + 1000; steer({id:"next",startedAt:later,status:"running",blocks:[]})')).toBeUndefined();
+    expect(preview('device({agentAt:later + 10})').kind).toBe("simulator");
     expect(preview('turn({status:"aborted"})')).toBeUndefined();
     expect(preview('turn({status:"done"})')).toBeUndefined();
 });

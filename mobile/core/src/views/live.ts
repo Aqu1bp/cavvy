@@ -2,13 +2,13 @@
 // Swift opens the machine's picture socket itself (`stream`), as the window's panes do (BrowserPane, SimulatorPane).
 
 import { createEffect, createSignal, on, onCleanup } from "solid-js";
-import type { BrowserState, SimulatorState, Turn } from "@shared/protocol";
-import { latestScreen } from "../../../../gui/src/lib/agent-screen";
+import type { BrowserState, SimulatorState } from "@shared/protocol";
+import { latestScreen, workStart } from "../../../../gui/src/lib/agent-screen";
 import { addressOf, currentTab, paneStatus, tabLabel } from "../../../../gui/src/lib/browser";
 import { AGENT_ACTIVE_MS, deviceDetail, paneNote, takenNote } from "../../../../gui/src/lib/simulator";
 import { handOver } from "../../../../gui/src/state/actions";
 import { app, awayMachine, connFor, connOn, handleFor, homeOn, reportError, rpc, rpcFor } from "../../../../gui/src/state/app";
-import { adoptBrowserState, browserState, browserUnseen, loadBrowserState, setBrowserShown } from "../../../../gui/src/state/browser";
+import { adoptBrowserState, browserActivityAt, browserState, browserUnseen, loadBrowserState, setBrowserShown } from "../../../../gui/src/state/browser";
 import { adoptSimulatorState, loadSimulatorState, setSimulatorShown, simulatorOffered, simulatorState, simulatorUnseen } from "../../../../gui/src/state/simulator";
 import { act } from "../act";
 import { isOpen } from "../folds";
@@ -38,9 +38,8 @@ handOver.pages = (session, cwd, on) => {
 
 const ready = (id: string) => (id.startsWith("project-") ? connOn(folderOf(id)?.on) === "open" : false) || connFor(id) === "open" && Boolean(handleFor(id)?.ready());
 
-/** One picture in chat, of the last screen the agent used this turn. `ratio`: its width over its height, so it takes its room before its first picture comes. */
-function chatPreview(turn: Turn, browser?: BrowserState, simulator?: SimulatorState) {
-    const screen = latestScreen(turn, simulator?.agentAt);
+/** One picture in chat, of the last screen the agent used (`screen`). `ratio`: its width over its height, so it takes its room before its first picture comes. */
+function chatPreview(screen: ReturnType<typeof latestScreen>, browser?: BrowserState, simulator?: SimulatorState) {
     if (screen === "browser") {
         const tab = currentTab(browser);
         if (browser?.status === "ready" && !browser.onMac && tab?.owner === "agent" && !tab.failed && !tab.crashed && addressOf(tab.url)) return { kind: screen, tab: tab.id, title: tabLabel(tab) };
@@ -58,11 +57,11 @@ view<{ id: string }>("panels", ({ id }) => {
         void loadSimulatorState(id).catch(() => undefined);
     }));
     const preview = () => {
-        const t = handleFor(id)?.view.turns.at(-1);
-        if (t?.status !== "running" || !ready(id)) return;
-        const picture = chatPreview(t, browserState(id), simulatorState(id));
+        const turns = handleFor(id)?.view.turns;
+        if (turns?.at(-1)?.status !== "running" || !ready(id)) return;
+        const picture = chatPreview(latestScreen(turns, simulatorState(id)?.agentAt, browserActivityAt(id)), browserState(id), simulatorState(id));
         if (!picture) return;
-        const key = `preview:${t.id}:${picture.kind}`;
+        const key = `preview:${turns[workStart(turns)]!.id}:${picture.kind}`;
         if (isOpen(id, key, true)) return { ...picture, key };
     };
     return () => ({

@@ -486,12 +486,12 @@ struct ChatPreview: View {
             }
         }
     }
-    /// It grows from its side, and from its top.
+    /// It grows from its side and its top, and upward once it reaches the bottom.
     private func resize(from box: CGRect, by k: CGFloat, _ room: CGRect) {
         let was = page ? box.width : box.width - 2 * Self.bezel
-        let s = size(fit(was * k, CGSize(width: beside ?? room.width, height: room.maxY - box.minY)))
+        let s = size(fit(was * k, CGSize(width: beside ?? room.width, height: room.height)))
         held = true
-        sizing = CGRect(x: left ? box.minX : box.maxX - s.width, y: box.minY, width: s.width, height: s.height)
+        sizing = CGRect(x: left ? box.minX : box.maxX - s.width, y: min(box.minY, room.maxY - s.height), width: s.width, height: s.height)
     }
     private func keep(_ room: CGRect) {
         guard let b = sizing else { held = false; return }

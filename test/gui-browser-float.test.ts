@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import type { Turn } from "../src/server/protocol";
-import { latestScreen } from "../gui/src/lib/agent-screen";
+import { latestScreen, workStart } from "../gui/src/lib/agent-screen";
 import { clampFloat, deviceLong, deviceWidth, floatBox, floatFront, floatHeight, floatHost, floatMax, floatPlace, floatShown, gripCorner, keyWidth, resizeBox, FLOAT_MIN, FLOAT_PLACE, PAGE_MOST, PAGE_RATIO } from "../gui/src/lib/browser-float";
 
 const state = { there: true, closed: false, elsewhere: false, kept: false, busy: false, lingering: false, hovered: false, usedThisTurn: true };
@@ -61,12 +61,27 @@ test("a width is kept within its bounds, and never under the least even where th
 
 test("the screen the agent used last stays the one shown when a call on it fails, not when it's refused", () => {
     const turn = (...calls: [name: string, status: string][]) => ({ startedAt: 1, blocks: calls.map(([name, status]) => ({ t: "tool", name, status, startedAt: 2 })) }) as unknown as Turn;
-    expect(latestScreen(turn(["SimulatorAct", "running"]), undefined)).toBe("simulator");
-    expect(latestScreen(turn(["SimulatorAct", "error"]), undefined)).toBe("simulator");
-    expect(latestScreen(turn(["BrowserNavigate", "ok"], ["SimulatorAct", "error"]), undefined)).toBe("simulator");
-    expect(latestScreen(turn(["SimulatorAct", "ok"], ["BrowserAct", "error"]), undefined)).toBe("browser");
-    expect(latestScreen(turn(["SimulatorAct", "denied"]), undefined)).toBeUndefined();
-    expect(latestScreen(turn(["BrowserNavigate", "ok"], ["SimulatorAct", "awaiting"]), undefined)).toBe("browser");
+    expect(latestScreen([turn(["SimulatorAct", "running"])])).toBe("simulator");
+    expect(latestScreen([turn(["SimulatorAct", "error"])])).toBe("simulator");
+    expect(latestScreen([turn(["BrowserNavigate", "ok"], ["SimulatorAct", "error"])])).toBe("simulator");
+    expect(latestScreen([turn(["SimulatorAct", "ok"], ["BrowserAct", "error"])])).toBe("browser");
+    expect(latestScreen([turn(["SimulatorAct", "denied"])])).toBeUndefined();
+    expect(latestScreen([turn(["BrowserNavigate", "ok"], ["SimulatorAct", "awaiting"])])).toBe("browser");
+});
+
+test("a message steered in carries the work on; a new turn starts with no screen", () => {
+    const call = (name: string, status = "ok", action?: string) => ({ t: "tool", name, status, startedAt: 20, input: { action } });
+    const turns = (...all: [steered: boolean, startedAt: number, ...blocks: ReturnType<typeof call>[]][]) => all.map(([steered, startedAt, ...blocks]) => ({ startedAt, prompt: { text: "", steered }, blocks })) as unknown as Turn[];
+    expect(latestScreen(turns([false, 10, call("BrowserAct")], [true, 30]))).toBe("browser");
+    expect(latestScreen(turns([false, 10, call("BrowserAct")], [false, 30]))).toBeUndefined();
+    expect(workStart(turns([false, 1], [false, 10], [true, 30], [true, 40]))).toBe(1);
+    // A device being started isn't the session's yet.
+    for (const status of ["running", "error"]) expect(latestScreen(turns([false, 10, call("SimulatorControl", status, "boot")]))).toBeUndefined();
+    expect(latestScreen(turns([false, 10, call("SimulatorControl", "ok", "boot")]))).toBe("simulator");
+    // A sub-agent's use, told by the time alone.
+    expect(latestScreen(turns([false, 10]), undefined, 15)).toBe("browser");
+    expect(latestScreen(turns([false, 10]), 15)).toBe("simulator");
+    expect(latestScreen(turns([false, 10]), 5, 5)).toBeUndefined();
 });
 
 /** A page's card in a room 1000×700, in from each side by the margins the room leaves out. */

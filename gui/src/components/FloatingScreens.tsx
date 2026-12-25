@@ -10,10 +10,11 @@ import { batch, createEffect, createMemo, createSignal, on, onCleanup, Show } fr
 import type { SessionHandle } from "../state/app";
 import { br, browserActivityAt, browserPaneShown, browserState } from "../state/browser";
 import { simulatorPaneShown, simulatorState } from "../state/simulator";
-import { settingsTab } from "../state/ui";
-import { latestScreen } from "../lib/agent-screen";
+import { settingsTab, shellLayout } from "../state/ui";
+import { latestScreen, workStart } from "../lib/agent-screen";
 import { addressOf, currentTab, tabLabel } from "../lib/browser";
 import { floatFront, floatHost, floatShown } from "../lib/browser-float";
+import { coversConversation } from "../lib/layout";
 import { electron } from "../lib/platform";
 import type { FloatLife } from "./FloatFrame";
 import { FloatingBrowser } from "./FloatingBrowser";
@@ -37,19 +38,25 @@ function keep(key: string, on: boolean) {
     });
 }
 
+/** Views closed, by session: the turn each was closed in. It stays closed until the agent's next (a message steered in isn't one). */
+const [closed, setClosed] = createSignal<ReadonlyMap<string, string | undefined>>(new Map());
+
 export function FloatingScreens(p: { handle: SessionHandle }) {
     const id = () => p.handle.id;
-    const busy = () => Boolean(p.handle.view.state.busy);
+    const turns = () => p.handle.view.turns;
+    // Not the session's own: that's also busy compacting, with no turn.
+    const busy = createMemo(() => turns().at(-1)?.status === "running");
+    const turn = () => turns()[workStart(turns())]?.id;
     const tab = () => currentTab(browserState(id()));
     const device = () => simulatorState(id());
-    const [turnStart, setTurnStart] = createSignal(0);
-    const latest = createMemo(() => latestScreen(p.handle.view.turns.at(-1), device()?.agentAt));
+    const latest = createMemo(() => latestScreen(turns(), device()?.agentAt, browserActivityAt(id())));
+    /** Out of sight: Settings, or a panel in full screen, is over the conversation. */
+    const covered = () => Boolean(settingsTab()) || coversConversation(shellLayout());
 
     /** One of the two: whether it would show, and how it comes and goes. */
-    const view = (kind: Kind, o: { there: () => boolean; paneShown: () => boolean; used: () => boolean }) => {
+    const view = (kind: Kind, o: { there: () => boolean; paneShown: () => boolean }) => {
         const key = () => `${kind} ${id()}`;
         const [lingering, setLingering] = createSignal(false);
-        const [dismissed, setDismissed] = createSignal(false);
         const [hovered, setHovered] = createSignal(false);
         let linger: ReturnType<typeof setTimeout> | undefined;
         const lingerFor = (ms: number) => {
@@ -60,10 +67,8 @@ export function FloatingScreens(p: { handle: SessionHandle }) {
         createEffect(
             on(busy, (now, before) => {
                 clearTimeout(linger);
-                if (now && !before) {
-                    setDismissed(false);
-                    setLingering(false);
-                } else if (!now && before) lingerFor(LINGER_MS);
+                if (now && !before) setLingering(false);
+                else if (!now && before) lingerFor(LINGER_MS);
             }),
         );
         onCleanup(() => clearTimeout(linger));
@@ -72,14 +77,14 @@ export function FloatingScreens(p: { handle: SessionHandle }) {
         const wants = createMemo(() =>
             floatShown({
                 there: o.there(),
-                closed: dismissed(),
-                // Where it goes instead (the side panel, or Settings over the conversation).
-                elsewhere: o.paneShown() || Boolean(settingsTab()),
+                closed: closed().has(key()) && closed().get(key()) === turn(),
+                elsewhere: o.paneShown() || covered(),
                 kept: kept().has(key()),
                 busy: busy(),
                 lingering: lingering(),
                 hovered: hovered(),
-                usedThisTurn: o.used(),
+                // Under the pointer it stays, though the agent goes on with the other.
+                usedThisTurn: latest() === kind || hovered(),
             }),
         );
         // Drawn while it shows, and while it fades away after. In the side panel, or with the other in its place, it goes at once.
@@ -100,20 +105,19 @@ export function FloatingScreens(p: { handle: SessionHandle }) {
                 if (!on && !busy()) lingerFor(AFTER_HOVER_MS);
             },
             onKeep: () => keep(key(), true),
-            onHide: () => batch(() => (keep(key(), false), setDismissed(true))),
+            onHide: () => batch(() => (keep(key(), false), setClosed((c) => new Map(c).set(key(), turn())))),
         };
         const follow = (shows: () => boolean) =>
             createEffect(
                 on(shows, (v) => {
                     if (v) return batch(() => (setLeaving(false), setDrawn(true)));
                     if (!drawn()) return;
-                    if (wants() || o.paneShown() || settingsTab() || !o.there()) gone();
+                    if (wants() || o.paneShown() || covered() || !o.there()) gone();
                     else setLeaving(true);
                 }),
             );
         return { wants, hovered, drawn, life, follow };
     };
-    createEffect(on(busy, (now, before) => now && !before && setTurnStart(Date.now())));
 
     const page = view("browser", {
         there: () => {
@@ -121,12 +125,10 @@ export function FloatingScreens(p: { handle: SessionHandle }) {
             return Boolean(electron && br.native(id()) && t?.targetId && t.owner === "agent" && !t.failed && addressOf(t.url));
         },
         paneShown: () => browserPaneShown(id()),
-        used: () => browserActivityAt(id()) >= turnStart(),
     });
     const phone = view("simulator", {
         there: () => device()?.status === "ready" && Boolean(device()!.device),
         paneShown: () => simulatorPaneShown(id()),
-        used: () => latest() === "simulator",
     });
     const front = createMemo(() => floatFront({ browser: page.wants(), simulator: phone.wants(), hovered: page.hovered() ? "browser" : phone.hovered() ? "simulator" : undefined, latest: latest() }));
     page.follow(() => front() === "browser");
