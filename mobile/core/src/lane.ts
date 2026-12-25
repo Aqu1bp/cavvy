@@ -8,7 +8,7 @@ import { linkedMachine, rpc } from "../../../gui/src/state/app";
 import { forgets, laneTo } from "./hub";
 
 /** A picture looked at closely: all of its pixels, in far fewer bytes than the file (src/server/tool-images.ts fitted). */
-const CLOSELY = { width: 4096, height: 4096 };
+const CLOSELY = { width: 16_383, height: 16_383 };
 /** What goes over the second connection, and what it's asked with when the caller says nothing else. */
 const LARGE: Record<string, object> = { "fs.image": { box: CLOSELY }, "session.toolImage": { box: CLOSELY }, "session.promptImages": { box: CLOSELY } };
 /** With nothing to bring for this long, it's let go: made again when it's next needed. */
@@ -59,15 +59,19 @@ rpc.route = (method, params) => {
     return at?.on ? over(at.on, method, { ...LARGE[method], ...p }) : usual?.(method, params);
 };
 
-/** Once the connection `session` is on is there (at once when it is, or when it isn't open here). */
-export function backOn(session: string): Promise<void> {
+/** How long `backOn` waits before it says not yet: who asked may have gone meanwhile. */
+const BACK_MS = 20_000;
+/** Whether the connection `session` is on is there: once it is, or after a while without. (One that isn't open here has none to wait for.) */
+export function backOn(session: string): Promise<boolean> {
     const link = linkedMachine(session)?.link;
-    if (!link || link.state === "open") return Promise.resolve();
+    if (!link || link.state === "open") return Promise.resolve(true);
     return new Promise((done) => {
-        const off = link.onState((s) => {
-            if (s !== "open") return;
+        const end = (back: boolean) => {
             off();
-            done();
-        });
+            clearTimeout(late);
+            done(back);
+        };
+        const off = link.onState((s) => s === "open" && end(true));
+        const late = setTimeout(() => end(false), BACK_MS);
     });
 }

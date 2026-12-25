@@ -165,10 +165,10 @@ act({
     },
     promptThumbs: async (p) => (await promptImages(p.session, p.pos, p.key)).map((i) => i.thumb),
     promptImages: async (p) => (await wholePromptImages(p.session, p.pos, p.key)).map((i) => ({ type: i.mediaType, data: i.data })),
-    /** A reply's picture as large as it's drawn there, or (`closely`) with all of its pixels. */
+    /** A reply's picture as large as it's drawn there, or (`closely`) with all of its pixels: of the same file, by its `version`. */
     async fileImage(p) {
-        const i = await rpc.call("fs.image", { sessionId: p.session, path: p.path, ...(p.closely ? {} : { box: DRAWN }) });
-        return { type: i.mediaType, data: i.data };
+        const i = await rpc.call("fs.image", { sessionId: p.session, path: p.path, ...(p.closely ? { version: p.version || undefined } : { box: DRAWN }) });
+        return { data: i.data, copy: i.copy, version: i.version };
     },
     backOn: (p) => backOn(p.session),
 

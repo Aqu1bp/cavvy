@@ -83,12 +83,16 @@ struct PromptView: View, Equatable {
 private struct PromptImages: View {
     var session: String; var v: J
     @State private var thumbs: [UIImage] = []
+    @State private var lost = false
     @Environment(\.p) private var p
     private var ask: [String: Any] { ["session": session, "pos": v.pos.v ?? 0, "key": v["key"].v ?? ""] }
     var body: some View {
         // More than fit are a row that scrolls.
         ViewThatFits(in: .horizontal) { pictures; ScrollView(.horizontal) { pictures }.scrollIndicators(.hidden).defaultScrollAnchor(.trailing) }
-            .whenNear { if thumbs.isEmpty, let t = try? await Shown.bring("promptThumbs", ask, session: session, key: key("thumbs"), waits: { _ in }) { thumbs = t.map(\.im) } }
+            .whenNear {
+                guard thumbs.isEmpty else { return }
+                do { thumbs = try await Shown.bring("promptThumbs", ask, session: session, key: key("thumbs"), waits: { _ in }).map(\.im); lost = false } catch { lost = !Task.isCancelled }
+            }
     }
     private func key(_ what: String) -> String { "\(session)\n\(jsonText(["pos": v.pos.v ?? 0, "key": v["key"].v ?? ""]))\n\(what)" }
     private func open(_ i: Int) {
@@ -98,7 +102,7 @@ private struct PromptImages: View {
     }
     private var pictures: some View {
         HStack(spacing: 8) { ForEach(0..<(v.n.int ?? 0), id: \.self) { i in
-            ZStack { p.fill; if thumbs.indices.contains(i) { Image(uiImage: thumbs[i]).resizable().scaledToFill() } }
+            ZStack { p.fill; if thumbs.indices.contains(i) { Image(uiImage: thumbs[i]).resizable().scaledToFill() } else if lost || !thumbs.isEmpty { Lost() } }
                 .frame(width: v.n.int == 1 ? 170 : 96, height: v.n.int == 1 ? 170 : 96).clipShape(.rect(cornerRadius: 18, style: .continuous))
                 .onTapGesture { open(i) }
                 .accessibilityLabel("Image \(i + 1)").accessibilityAddTraits(.isButton)
@@ -109,6 +113,7 @@ private struct PromptImages: View {
 struct ToolThumbs: View {
     var session: String; var v: J; var size: CGFloat = 74
     @State private var got: [String: UIImage] = [:]
+    @State private var lost: Set<String> = []
     private func open(_ k: String) {
         let n = session
         let whole: Viewer.Whole = { waits in try await Shown.bring("toolImage", ["session": n, "key": k], session: n, key: "\(n)\n\(k)\nwhole", waits: waits).map(\.im) }
@@ -117,9 +122,12 @@ struct ToolThumbs: View {
     @Environment(\.p) private var p
     var body: some View {
         ScrollView(.horizontal) { HStack(spacing: 8) { ForEach(v.keys.strings, id: \.self) { k in
-            ZStack { p.fill; if let i = got[k] { Image(uiImage: i).resizable().scaledToFill() } }.frame(width: size * 1.35, height: size).clipShape(.rect(cornerRadius: 10, style: .continuous))
+            ZStack { p.fill; if let i = got[k] { Image(uiImage: i).resizable().scaledToFill() } else if lost.contains(k) { Lost() } }.frame(width: size * 1.35, height: size).clipShape(.rect(cornerRadius: 10, style: .continuous))
                 .onTapGesture { open(k) }
-                .whenNear { if got[k] == nil { got[k] = try? await Shown.bring("toolThumb", ["session": session, "key": k], session: session, key: "\(session)\n\(k)", waits: { _ in }).first?.im } }
+                .whenNear {
+                    guard got[k] == nil else { return }
+                    do { got[k] = try await Shown.bring("toolThumb", ["session": session, "key": k], session: session, key: "\(session)\n\(k)", waits: { _ in }).first?.im; lost.remove(k) } catch { if !Task.isCancelled { lost.insert(k) } }
+                }
                 .accessibilityLabel(v.name.str).accessibilityAddTraits(.isButton)
         } } }.scrollIndicators(.hidden).scrollClipDisabled()
     }
@@ -149,7 +157,7 @@ struct RowView: View, Equatable {
     var body: some View {
         switch r.k.str {
         // Its place may move, but its words never fade from what they were to what they are: two copies, one over the other.
-        case "text": Prose(md: r.md).equatable().environment(\.said, r.id.str).transaction { $0.animation = nil }.geometryGroup().contextMenu { said }
+        case "text": Prose(md: r.md).equatable().environment(\.said, whose + r.id.str).transaction { $0.animation = nil }.geometryGroup().contextMenu { said }
         case "run": run
         case "worked": fold(r.label.str)
         case "step": step

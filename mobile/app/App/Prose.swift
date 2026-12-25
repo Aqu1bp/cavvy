@@ -50,7 +50,7 @@ private struct MdBlock: View, Equatable {
             } }
         case "quote": Prose(md: b.md, size: size).opacity(0.8).padding(.leading, 14).overlay(alignment: .leading) { Capsule().fill(p.lineStrong).frame(width: 2.5) }
         case "table": MdTable(b: b, size: size - 1.5)
-        case "img": FilePicture(path: b.f.str, alt: b.alt.str)
+        case "img": FilePicture(path: b.f.str, alt: b.alt.str).id(b.f.str)
         case "hr": Rectangle().fill(p.line).frame(height: 1).padding(.vertical, 5)
         default: EmptyView()
         }
@@ -75,7 +75,7 @@ private struct MdTable: View {
         let right = b.right.list, widest: CGFloat = b.head.list.count < 3 ? 225 : 190
         ScrollView(.horizontal) {
             Grid(alignment: .topLeading, horizontalSpacing: 20, verticalSpacing: 0) {
-                GridRow { ForEach(Array(b.head.list.enumerated()), id: \.offset) { i, c in Text(runs(c, p, size, bold: true).marking(found, p)).padding(.vertical, 8).gridColumnAlignment(right.indices.contains(i) && right[i].bool ? .trailing : .leading) } }
+                GridRow { ForEach(Array(b.head.list.enumerated()), id: \.offset) { i, c in cell(c, bold: true).padding(.vertical, 8).gridColumnAlignment(right.indices.contains(i) && right[i].bool ? .trailing : .leading) } }
                 ForEach(Array(b.rows.list.enumerated()), id: \.offset) { _, r in
                     Rectangle().fill(p.line).frame(height: 1).gridCellUnsizedAxes(.horizontal)
                     GridRow { ForEach(Array(r.list.enumerated()), id: \.offset) { _, c in Upto(width: widest) { cell(c) }.padding(.vertical, 8) } }
@@ -84,13 +84,13 @@ private struct MdTable: View {
         }.scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     }
     /// Its words, then its pictures.
-    @ViewBuilder private func cell(_ c: J) -> some View {
+    @ViewBuilder private func cell(_ c: J, bold: Bool = false) -> some View {
         let pictures = c.list.filter { $0.p.exists }
-        if pictures.isEmpty { Text(runs(c, p, size).marking(found, p)) } else {
+        if pictures.isEmpty { Text(runs(c, p, size, bold: bold).marking(found, p)) } else {
             let words = J(c.list.filter { !$0.p.exists }.map { $0.v ?? [:] })
             VStack(alignment: .leading, spacing: 6) {
-                if words.list.contains(where: { !$0.t.str.trimmingCharacters(in: .whitespaces).isEmpty }) { Text(runs(words, p, size).marking(found, p)) }
-                ForEach(Array(pictures.enumerated()), id: \.offset) { _, x in FilePicture(path: x.p.str, alt: x.t.str, small: true) }
+                if words.list.contains(where: { !$0.t.str.trimmingCharacters(in: .whitespaces).isEmpty }) { Text(runs(words, p, size, bold: bold).marking(found, p)) }
+                ForEach(Array(pictures.enumerated()), id: \.offset) { _, x in FilePicture(path: x.p.str, alt: x.t.str, small: true).id(x.p.str) }
             }
         }
     }
@@ -181,7 +181,7 @@ struct ViewerScreen: View {
             .offset(y: pull).scaleEffect(1 - min(pull, 400) / 2400)
             .background { Color.black.opacity(1 - Double(min(pull, 400)) / 600).ignoresSafeArea() }
             .overlay(alignment: .top) {
-                HStack { button("xmark", "Close") { v.close() }; Spacer(); button("square.and.arrow.up", "Share") { if v.images.indices.contains(v.at), let i = v.images[v.at] { share([i]) } } }.padding(.horizontal, 16).padding(.top, 8).opacity(pull > 0 ? 0 : 1).animation(.smooth(duration: 0.2), value: pull > 0)
+                HStack { button("xmark", "Close") { v.close() }; Spacer(); button("square.and.arrow.up", "Share") { if v.images.indices.contains(v.at), let i = v.images[v.at] { share([i]) } }.disabled(v.standing != nil).opacity(v.standing != nil ? 0.4 : 1) }.padding(.horizontal, 16).padding(.top, 8).opacity(pull > 0 ? 0 : 1).animation(.smooth(duration: 0.2), value: pull > 0)
             }
             .overlay(alignment: .bottom) { if let s = v.standing { standing(s).padding(.bottom, v.images.count > 1 ? 44 : 14).opacity(pull > 0 ? 0 : 1) } }
             .environment(\.colorScheme, .dark)
@@ -190,6 +190,7 @@ struct ViewerScreen: View {
         switch s {
         case .loading: Late { Waiting(text: "Loading full size", size: 14) }
         case .waiting: Text("Waiting for connection").font(.ui(14)).foregroundStyle(.white.opacity(0.6))
+        case .failed(let why) where why == Standing.changed: Text(why).font(.ui(14)).foregroundStyle(.white.opacity(0.6))
         case .failed(let why): Button { v.fetch() } label: { Text("\(why). Tap to retry").font(.ui(14)).foregroundStyle(.white.opacity(0.8)).padding(.horizontal, 16).frame(height: 44).contentShape(.rect) }.buttonStyle(.plain)
         }
     }

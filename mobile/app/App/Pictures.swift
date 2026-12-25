@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// A picture a machine has, as it was asked for: decoded, and whether there's more of it to be had there.
-struct Got: Sendable { let im: UIImage; let whole: Bool }
+/// A picture a machine has, as it was asked for: decoded, whether it's all of it, and which bytes of the file it's of.
+struct Got: Sendable { let im: UIImage; let whole: Bool; var version: String? }
 
 /// Pictures from the machines. Asked for once however many places draw one, and kept for a while: gone back to, a
 /// conversation has its own at once.
@@ -23,10 +23,11 @@ struct Got: Sendable { let im: UIImage; let whole: Bool }
             let all: [J] = r.data.exists ? [r] : r.string != nil ? [r] : r.list
             var out: [Got] = []
             for x in all {
-                guard let im = x.string.map(dataImage) ?? picture(x) else { throw LinkError(message: "", code: "not_image") }
-                out.append(Got(im: await im.byPreparingForDisplay() ?? im, whole: x.type.str != "image/webp"))
+                // One that can't be drawn doesn't keep the others back.
+                guard let im = x.string.map(dataImage) ?? picture(x) else { continue }
+                out.append(Got(im: await im.byPreparingForDisplay() ?? im, whole: !x["copy"].bool, version: x.version.string))
             }
-            if out.isEmpty { throw LinkError(message: "", code: "not_found") }
+            if out.isEmpty { throw LinkError(message: "", code: all.isEmpty ? "not_found" : "not_image") }
             return out
         }
         coming[key] = t
@@ -46,8 +47,11 @@ struct Got: Sendable { let im: UIImage; let whole: Bool }
                 waits(true)
                 // First: the conversation's own connection is known to be gone a moment after this one, and there before it answers.
                 try await Task.sleep(for: .seconds(min(8, 0.5 * pow(2, Double(tries)))))
-                _ = try? await Store.engine.call("backOn", ["session": session])
-                try Task.checkCancellation()
+                while true {
+                    let back = (try? await Store.engine.call("backOn", ["session": session]).bool) ?? true
+                    try Task.checkCancellation()
+                    if back { break }
+                }
                 tries += 1
                 waits(false)
             }
@@ -58,10 +62,11 @@ struct Got: Sendable { let im: UIImage; let whole: Bool }
 /// Where a picture that isn't here yet stands.
 enum Standing: Equatable {
     case loading, waiting, failed(String)
+    static let changed = "The file has changed since"
     var words: String { switch self { case .loading: "Loading"; case .waiting: "Waiting for connection"; case .failed(let why): why } }
 }
 func why(_ e: Error) -> String {
-    switch (e as? LinkError)?.code { case "not_found": "Picture not found"; case "not_image": "Not a picture"; case "limit": "Too large to show"; default: "Couldn’t load" }
+    switch (e as? LinkError)?.code { case "not_found": "Picture not found"; case "not_image": "Not a picture"; case "limit": "Too large to show"; case "changed": Standing.changed; default: "Couldn’t load" }
 }
 
 /// Runs `load` once it's within a screen of being seen, and again when `tries` changes.
@@ -71,8 +76,10 @@ private struct Near: ViewModifier {
     private struct Turn: Equatable { let near: Bool, tries: Int }
     func body(content: Content) -> some View {
         content.onGeometryChange(for: Bool.self) { g in
-            guard let b = g.bounds(of: .scrollView(axis: .vertical)) else { return true }
-            return b.minY - b.height < g.size.height && b.maxY + b.height > 0
+            let down = g.bounds(of: .scrollView(axis: .vertical)).map { $0.minY - $0.height < g.size.height && $0.maxY + $0.height > 0 } ?? true
+            // A wide table's, and a row of them, too.
+            let across = g.bounds(of: .scrollView(axis: .horizontal)).map { $0.minX - $0.width < g.size.width && $0.maxX + $0.width > 0 } ?? true
+            return down && across
         } action: { near = $0 }
             .task(id: Turn(near: near, tries: tries)) { if near { await load() } }
     }
@@ -101,8 +108,8 @@ struct FilePicture: View {
         }.whenNear(tries) { await load() }
     }
     private func open(_ g: Got) {
-        let n = session, k = key(true), file = path, keep = !reply.isEmpty
-        let whole: Viewer.Whole = { waits in try await Shown.bring("fileImage", ["session": n, "path": file, "closely": true], session: n, key: k, keep: keep, waits: waits).map(\.im) }
+        let n = session, k = key(true), file = path, keep = !reply.isEmpty, version = g.version ?? ""
+        let whole: Viewer.Whole = { waits in try await Shown.bring("fileImage", ["session": n, "path": file, "closely": true, "version": version], session: n, key: k, keep: keep, waits: waits).map(\.im) }
         Viewer.show([g.im], whole: g.whole ? nil : whole)
     }
     private func load() async {
@@ -128,6 +135,12 @@ private struct Place: View {
         }.frame(width: small ? 150 : nil, height: small ? 110 : 180).frame(maxWidth: small ? nil : .infinity)
     }
     private func words(_ s: String) -> some View { Text(s).font(.ui(14)).foregroundStyle(p.fg3).multilineTextAlignment(.center) }
+}
+
+/// A small picture that didn't come: opened, it says why.
+struct Lost: View {
+    @Environment(\.p) private var p
+    var body: some View { Image(systemName: "photo.badge.exclamationmark").font(.system(size: 18)).foregroundStyle(p.fg3) }
 }
 
 /// A `data:` address, or plain base64.

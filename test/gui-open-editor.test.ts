@@ -266,7 +266,7 @@ describe("fs.image", () => {
         const file = Buffer.from(await new Bun.Image(png).resize(600, 1200, { fit: "fill" }).png().bytes());
         // One pixel stretched is a few bytes as it is: sent so.
         writeFileSync(join(cwd, "flat.png"), file);
-        expect(await call("fs.image", { sessionId: id, path: "flat.png", box: { width: 300, height: 300 } })).toEqual({ mediaType: "image/png", data: file.toString("base64") });
+        expect(await call("fs.image", { sessionId: id, path: "flat.png", box: { width: 300, height: 300 } })).toEqual({ mediaType: "image/png", data: file.toString("base64"), version: expect.any(String) });
         const shot = readFileSync(join(import.meta.dir, "..", "design", "logo", "preview.png"));
         writeFileSync(join(cwd, "shot.png"), shot);
         const size = async (r: any) => new Bun.Image(Buffer.from(r.data, "base64")).metadata();
