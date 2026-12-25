@@ -209,8 +209,7 @@ function styles(t: string): string[] {
     const out: string[] = [];
     const open = new RegExp(`<${PREFIX}style(?=[\\s>/])`, "gi");
     const close = new RegExp(`<\\/${PREFIX}style\\s*>`, "gi");
-    let m: RegExpExecArray | null;
-    while ((m = open.exec(t))) {
+    while (open.exec(t)) {
         close.lastIndex = open.lastIndex;
         const end = close.exec(t);
         out.push(t.slice(open.lastIndex, end ? end.index : t.length));

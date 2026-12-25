@@ -8,6 +8,7 @@
 // CLI lists, run with its setup: listed only when asked to (when it's added or changed, or the lists are refreshed),
 // and until then its CLI's (models.ts), so it adds no CLI process at startup or in the model picker.
 
+import type { Wire } from "../util/wire";
 import { agentCli, baseCli } from "../backends/defs";
 import { ProviderError } from "./types";
 import { getProvider, INSTANCE_ID, readAgentConfig, rememberRemovedInstance, readProvidersFile, readProvidersFileForUpdate, validModelId, writeProvidersFile, type AgentCliConfig } from "./registry";
@@ -59,7 +60,7 @@ function newId(base: string, name: string): string {
     }
 }
 
-function checked(base: string, input: InstanceInput, id?: string): Pick<AgentCliConfig, "name" | "path" | "args" | "models"> {
+function checked(base: string, input: Wire<InstanceInput>, id?: string): Pick<AgentCliConfig, "name" | "path" | "args" | "models"> {
     const def = agentCli(base);
     if (!def || baseCli(base) !== base) throw new ProviderError(`${base} isn't an agent CLI`);
     const name = typeof input.name === "string" ? input.name.trim() : "";
@@ -81,7 +82,7 @@ function checked(base: string, input: InstanceInput, id?: string): Pick<AgentCli
 export { checked as checkInstance };
 
 /** Add a named instance of `base` (claude-code, codex, …): its provider id. */
-export async function addInstance(base: string, input: InstanceInput): Promise<string> {
+export async function addInstance(base: string, input: Wire<InstanceInput>): Promise<string> {
     const fields = checked(base, input);
     const id = newId(base, fields.name!);
     // Its variables are checked before anything's written.
@@ -101,7 +102,7 @@ export async function addInstance(base: string, input: InstanceInput): Promise<s
 }
 
 /** Change an instance: its name, path, arguments, variables and models (all as given; a secret left blank stays). */
-export async function updateInstance(id: string, input: InstanceInput): Promise<void> {
+export async function updateInstance(id: string, input: Wire<InstanceInput>): Promise<void> {
     if (!isInstance(id) || !readAgentConfig(id)) throw new ProviderError("That instance was removed.");
     const fields = checked(baseCli(id), input, id);
     validateAgentEnv(id, input.env ?? []);

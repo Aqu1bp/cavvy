@@ -633,3 +633,6 @@ export function resolveBaseUrl(p: ProviderDef): string {
     const override = p.baseUrlEnv ? process.env[p.baseUrlEnv] : undefined;
     return (override || p.baseUrl).replace(/\/+$/, "");
 }
+
+/** Anthropic's own endpoint, not one that speaks its protocol. */
+export const isAnthropicItself = (def: ProviderDef): boolean => resolveBaseUrl(def) === "https://api.anthropic.com";

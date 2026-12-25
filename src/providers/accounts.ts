@@ -8,14 +8,19 @@ import { createHash, randomUUID } from "crypto";
 import { paths } from "../config/paths";
 import { canonical } from "../util/files";
 import { readAgentConfig, readProvidersFileForUpdate, writeProvidersFile, type CliAccount, validAccountFolder } from "./registry";
-import { RpcError } from "../server/rpc-error";
-import { catalogSentence, type NoticeAccount } from "../server/protocol";
+import { RpcError } from "../util/rpc-error";
+import { type NoticeAccount } from "../server/protocol";
+import { catalogSentence } from "./account-notice";
 import { ensureSharedLayout, isSharedLink, type SharedLayout } from "./account-layout";
 import { baseCli } from "../backends/defs";
 
 export const ACCOUNT_PROVIDERS = ["claude-code", "codex"] as const;
 export function accountProvider(provider: string): asserts provider is typeof ACCOUNT_PROVIDERS[number] {
     if (!ACCOUNT_PROVIDERS.includes(provider as any)) throw new RpcError("Invalid account provider", "invalid");
+}
+/** Whether a provider is a CLI with accounts (or one of its named instances, which run on them). */
+export function hasAccounts(provider: string | undefined): boolean {
+    return (ACCOUNT_PROVIDERS as readonly (string | undefined)[]).includes(baseCli(provider));
 }
 export function validAccountId(id: unknown): id is string {
     return typeof id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(id);
@@ -49,7 +54,7 @@ export function listAccounts(provider: string): CliAccount[] {
 /** A CLI's accounts: its own folders, or for one without accounts (an ACP agent), only its default sign-in. */
 export function cliAccounts(provider: string): CliAccount[] {
     provider = baseCli(provider);
-    if ((ACCOUNT_PROVIDERS as readonly string[]).includes(provider)) return listAccounts(provider);
+    if (hasAccounts(provider)) return listAccounts(provider);
     return [{ id: "default", name: "Default", folder: "", managed: false }];
 }
 function findAccount(provider: string, id: string): CliAccount {
@@ -93,7 +98,7 @@ export function accountPlace(provider: string, id = "default"): AccountPlace {
  */
 export function removedAccount(provider: string | undefined, id: string): string | undefined {
     provider = baseCli(provider);
-    if (!provider || !(ACCOUNT_PROVIDERS as readonly string[]).includes(provider)) return undefined;
+    if (!provider || !hasAccounts(provider)) return undefined;
     return listAccounts(provider).some((a) => a.id === id) ? undefined : id;
 }
 /** What a session whose CLI account was removed says when it holds a message back (removedAccount). */
@@ -361,6 +366,7 @@ export function addAccount(provider: string, input: { id: string; name: string; 
     return a;
 }
 export function renameAccount(provider: string, id: string, name: string): void {
+    provider = baseCli(provider);
     account(provider, id);
     if (id === "default" || !validAccountName(name)) throw new RpcError("Invalid account name", "invalid");
     const pf = readProvidersFileForUpdate();
@@ -368,6 +374,7 @@ export function renameAccount(provider: string, id: string, name: string): void 
     writeProvidersFile(pf);
 }
 export function setDefaultAccount(provider: string, id: string): void {
+    provider = baseCli(provider);
     account(provider, id);
     const pf = readProvidersFileForUpdate();
     ((pf.agents ??= {})[provider] ??= {}).defaultAccount = id;

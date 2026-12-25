@@ -104,6 +104,8 @@ export interface UserMessage {
 
 export interface AssistantMessage {
     role: "assistant";
+    /** What a user message has: so either's can be asked for. */
+    meta?: undefined;
     content: AssistantContent[];
     provider: string;
     model: string;

@@ -12,7 +12,10 @@
 
 import { isAbsolute, join } from "path";
 import { homedir } from "os";
-import { analyzeCommand, effectiveArgv, shellCommands, onlySafeAssignments, programNames, runLevels, runs, SHELL_WORDS, SHELLS, suggestBashRules, substitutionBodies } from "./bash-safety";
+import { suggestBashRules, substitutionBodies } from "./bash-safety";
+import { SHELLS, effectiveArgv, onlySafeAssignments, programNames, runLevels, runs } from "./command-words";
+import { SHELL_WORDS } from "./read-only";
+import { analyzeCommand, shellCommands } from "./shell-scan";
 import { CASE_FOLDS, canonical, spellings } from "../util/files";
 import { isPrivateApp, isTerminal } from "../computer/apps";
 import { isComputerTool, isShellTool } from "../tools/types";

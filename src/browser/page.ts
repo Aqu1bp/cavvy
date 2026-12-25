@@ -485,15 +485,31 @@ export class Page {
         if (!this.closed) this.o.hooks.changed(this);
     }
 
+    private isMainFrame(p: { frameId?: string }): boolean {
+        return p.frameId === this.targetId;
+    }
+
+    private isOwnSession(sessionId: string | undefined): boolean {
+        return sessionId === this.sessionId || (sessionId !== undefined && (this.frames.has(sessionId) || this.workers.has(sessionId)));
+    }
+
     private listen() {
-        const mainFrame = (p: { frameId?: string }) => p.frameId === this.targetId;
+        this.listenLifecycle();
+        this.listenTargets();
+        this.listenConsole();
+        this.listenNetwork();
+        this.listenView();
+    }
+
+    /** Subscribes to main-frame navigation, loading, dialog, execution-context, and crash events. */
+    private listenLifecycle() {
         this.on("Page.frameStartedLoading", (p) => {
-            if (!mainFrame(p)) return;
+            if (!this.isMainFrame(p)) return;
             this.loading = true;
             this.changed();
         });
         this.on("Page.frameStoppedLoading", (p) => {
-            if (!mainFrame(p)) return;
+            if (!this.isMainFrame(p)) return;
             this.loading = false;
             this.changed();
             void this.refreshHistory();
@@ -507,39 +523,9 @@ export class Page {
         this.on("Runtime.executionContextsCleared", () => {
             this.choiceWorld = undefined;
         });
-        this.on("Page.frameNavigated", (p: { frame: { id: string; parentId?: string; url: string; loaderId?: string; unreachableUrl?: string } }) => {
-            if (p.frame.parentId) return;
-            // Its dropdown, and the world it was looked at in, went with the page before.
-            this.setChoice(undefined);
-            this.choiceWorld = undefined;
-            this.navigations++;
-            this.documents++;
-            this.url = p.frame.url;
-            this.title = "";
-            this.crashed = false;
-            this.ending = undefined;
-            const { unreachableUrl, loaderId } = p.frame;
-            this.failed = unreachableUrl ? { url: unreachableUrl, loaderId, ...(this.lastFailure?.loaderId === loaderId ? { error: this.lastFailure?.error } : {}) } : undefined;
-            this.refs.invalidate();
-            this.network.forgetInflight();
-            this.frameDocuments.clear();
-            this.sentRound.clear();
-            this.lastOutline = undefined;
-            this.documentStatus = this.document && this.document.loaderId === p.frame.loaderId ? this.document.status : undefined;
-            // Where a person goes (the tab's last driver) is theirs to go; otherwise a yes holds only while the tab stays on the host it was for. The
-            // browser's error page for a load refused just before can land while the next yes is on its way, and is no leaving
-            // (no other page can script it; a blank page another opened, it could).
-            const late = this.approving > 0 && this.url.startsWith("chrome-error:");
-            if (this.control.owner === "human") this.approvedHost = hostOf(this.url);
-            else if (this.approvedHost !== undefined && !late && hostOf(this.url) !== this.approvedHost) this.approvedHost = undefined;
-            const why = this.refusal(this.url);
-            if (why) void this.block(this.url, why);
-            this.changed();
-            // Now, not only once it has loaded: a page that never does is one to go back from.
-            void this.refreshHistory();
-        });
+        this.on("Page.frameNavigated", (p) => this.onFrameNavigated(p));
         this.on("Page.navigatedWithinDocument", (p: { frameId: string; url: string }) => {
-            if (!mainFrame(p)) return;
+            if (!this.isMainFrame(p)) return;
             this.navigations++;
             this.url = p.url;
             // Its dropdown went with the page it was on.
@@ -547,17 +533,7 @@ export class Page {
             this.changed();
             void this.refreshHistory();
         });
-        this.on("Page.javascriptDialogOpening", (p: { type: string; message: string; defaultPrompt?: string }) => {
-            // An alert or a leave-the-page prompt has one answer worth giving; only a question needs someone to choose.
-            if (p.type === "alert" || p.type === "beforeunload") {
-                this.console.add("dialog", `${p.type}: ${p.message}`);
-                void this.send("Page.handleJavaScriptDialog", { accept: true }).catch(() => undefined);
-                return;
-            }
-            this.dialog = { type: p.type, message: p.message, ...(p.defaultPrompt ? { defaultPrompt: p.defaultPrompt } : {}) };
-            this.console.add("dialog", `${p.type}: ${p.message}`);
-            this.changed();
-        });
+        this.on("Page.javascriptDialogOpening", (p) => this.onDialogOpening(p));
         this.on("Page.javascriptDialogClosed", () => {
             this.dialog = undefined;
             this.changed();
@@ -570,6 +546,54 @@ export class Page {
             this.loading = false;
             this.changed();
         });
+    }
+
+    private onFrameNavigated(p: { frame: { id: string; parentId?: string; url: string; loaderId?: string; unreachableUrl?: string } }) {
+        if (p.frame.parentId) return;
+        // Its dropdown, and the world it was looked at in, went with the page before.
+        this.setChoice(undefined);
+        this.choiceWorld = undefined;
+        this.navigations++;
+        this.documents++;
+        this.url = p.frame.url;
+        this.title = "";
+        this.crashed = false;
+        this.ending = undefined;
+        const { unreachableUrl, loaderId } = p.frame;
+        this.failed = unreachableUrl ? { url: unreachableUrl, loaderId, ...(this.lastFailure?.loaderId === loaderId ? { error: this.lastFailure?.error } : {}) } : undefined;
+        this.refs.invalidate();
+        this.network.forgetInflight();
+        this.frameDocuments.clear();
+        this.sentRound.clear();
+        this.lastOutline = undefined;
+        this.documentStatus = this.document && this.document.loaderId === p.frame.loaderId ? this.document.status : undefined;
+        // Where a person goes (the tab's last driver) is theirs to go; otherwise a yes holds only while the tab stays on the host it was for. The
+        // browser's error page for a load refused just before can land while the next yes is on its way, and is no leaving
+        // (no other page can script it; a blank page another opened, it could).
+        const late = this.approving > 0 && this.url.startsWith("chrome-error:");
+        if (this.control.owner === "human") this.approvedHost = hostOf(this.url);
+        else if (this.approvedHost !== undefined && !late && hostOf(this.url) !== this.approvedHost) this.approvedHost = undefined;
+        const why = this.refusal(this.url);
+        if (why) void this.block(this.url, why);
+        this.changed();
+        // Now, not only once it has loaded: a page that never does is one to go back from.
+        void this.refreshHistory();
+    }
+
+    private onDialogOpening(p: { type: string; message: string; defaultPrompt?: string }) {
+        // An alert or a leave-the-page prompt has one answer worth giving; only a question needs someone to choose.
+        if (p.type === "alert" || p.type === "beforeunload") {
+            this.console.add("dialog", `${p.type}: ${p.message}`);
+            void this.send("Page.handleJavaScriptDialog", { accept: true }).catch(() => undefined);
+            return;
+        }
+        this.dialog = { type: p.type, message: p.message, ...(p.defaultPrompt ? { defaultPrompt: p.defaultPrompt } : {}) };
+        this.console.add("dialog", `${p.type}: ${p.message}`);
+        this.changed();
+    }
+
+    /** Subscribes to Fetch pauses, service-worker state, and child frame/worker targets. */
+    private listenTargets() {
         this.on("Fetch.requestPaused", (p: Paused) => this.paused(p, this.sessionId));
         this.on("ServiceWorker.workerRegistrationUpdated", (p: { registrations: { registrationId: string; scopeURL: string; isDeleted: boolean }[] }) => {
             for (const w of p.registrations) w.isDeleted ? this.savedWorkers.delete(w.registrationId) : this.savedWorkers.set(w.registrationId, w.scopeURL);
@@ -587,30 +611,37 @@ export class Page {
         });
         this.on("Target.targetDestroyed", (p: { targetId: string }) => this.sharedWorkers.delete(p.targetId));
         // Frames from other sites, and theirs in turn: their loads are checked as the page's are.
-        const ours = (sessionId: string | undefined) => sessionId === this.sessionId || (sessionId !== undefined && (this.frames.has(sessionId) || this.workers.has(sessionId)));
         this.unlisten.push(
             this.cdp.on("Target.attachedToTarget", (p: { sessionId: string; targetInfo: { targetId: string; type: string } }, sessionId) => {
-                if (!ours(sessionId)) return;
+                if (!this.isOwnSession(sessionId)) return;
                 if (p.targetInfo.type === "iframe") void this.watchFrame(p.sessionId, p.targetInfo.targetId);
                 else if (p.targetInfo.type === "worker") void this.watchWorker(p.sessionId, sessionId!);
             }),
             this.cdp.on("Target.detachedFromTarget", (p: { sessionId: string }, sessionId) => {
-                if (!ours(sessionId)) return;
-                // A frame gone before its document came whole says nothing more of it.
-                const frame = this.frames.get(p.sessionId);
-                this.frames.delete(p.sessionId);
-                for (const [id, of] of this.frameDocuments) {
-                    if (of !== frame) continue;
-                    this.frameDocuments.delete(id);
-                    this.network.fail(id, "", true);
-                    this.wake();
-                }
-                this.workerEnded(p.sessionId);
+                if (!this.isOwnSession(sessionId)) return;
+                this.onTargetDetached(p.sessionId);
             }),
             this.cdp.on("Fetch.requestPaused", (p: Paused, sessionId) => {
                 if (sessionId !== undefined && this.frames.has(sessionId)) this.paused(p, sessionId);
             }),
         );
+    }
+
+    private onTargetDetached(sessionId: string) {
+        // A frame gone before its document came whole says nothing more of it.
+        const frame = this.frames.get(sessionId);
+        this.frames.delete(sessionId);
+        for (const [id, of] of this.frameDocuments) {
+            if (of !== frame) continue;
+            this.frameDocuments.delete(id);
+            this.network.fail(id, "", true);
+            this.wake();
+        }
+        this.workerEnded(sessionId);
+    }
+
+    /** Subscribes to page console messages, uncaught exceptions, and browser log entries. */
+    private listenConsole() {
         this.on("Runtime.consoleAPICalled", (p: { type: string; args: RemoteObject[] }) => {
             this.console.add(LEVELS[p.type] ?? "log", p.args.map(shown).join(" "));
             for (const arg of p.args) if (arg.objectId) void this.send("Runtime.releaseObject", { objectId: arg.objectId }).catch(() => undefined);
@@ -628,49 +659,38 @@ export class Page {
             this.console.add(LEVELS[p.entry.level] ?? "log", `${p.entry.text}${p.entry.url ? ` (${displayUrl(p.entry.url)})` : ""}`);
             this.wake();
         });
+    }
+
+    /** Subscribes to a network event across the page, its workers, and (for completion) its frames and shared workers. */
+    private onNetwork(event: string, fn: (params: any, worker?: string) => void) {
         // A worker's requests are in the page's log, and so is its script, whose answer only the worker's session tells.
         // Of a frame from another site, and a shared worker, only how the request the page saw start ended: the log
         // knows no other of theirs.
-        const network = (event: string, fn: (params: any, worker?: string) => void) =>
-            this.unlisten.push(
-                this.cdp.on(event, (params, sessionId) => {
-                    if (sessionId === this.sessionId) fn(params);
-                    else if (sessionId === undefined) return;
-                    else if (this.workers.has(sessionId)) fn(params, sessionId);
-                    else if (event !== "Network.requestWillBeSent" && (this.frames.has(sessionId) || this.sharedSessions.has(sessionId))) fn(params);
-                }),
-            );
-        network("Network.requestWillBeSent", (p: { requestId: string; loaderId?: string; frameId?: string; type?: string; request: { method: string; url: string }; redirectResponse?: { status: number } }, worker) => {
-            // The page's own request, sent round by wakeWorker: the same one still, not a redirect of the site's.
-            const round = this.sentRound.get(p.requestId);
-            if (round?.hopDue && p.redirectResponse) {
-                round.hopDue = false;
-                return;
-            }
-            if (worker) this.workerRequests.set(p.requestId, worker);
-            else if (p.type === "Document" && p.frameId && !mainFrame(p)) this.frameDocuments.set(p.requestId, p.frameId);
-            this.network.start(p.requestId, p.request.method, p.request.url, p.type, p.redirectResponse);
-            this.wake();
-            // A worker's script is no document's request. A shared worker is made known just before its script is asked for.
-            const shared = !worker && p.type === "Script" && !p.loaderId ? [...this.sharedWorkers].findLast(([, w]) => w.url.split("#")[0] === p.request.url && Date.now() - w.at < SHARED_NEW_MS) : undefined;
-            if (!shared) return;
-            // Its one request: a later one for the same script is a dedicated worker's.
-            this.sharedWorkers.delete(shared[0]);
-            void this.sharedScript(p.requestId, shared[0]);
-        });
-        network("Network.responseReceived", (p: { requestId: string; loaderId?: string; type?: string; frameId?: string; response: { status: number } }, worker) => {
+        this.unlisten.push(
+            this.cdp.on(event, (params, sessionId) => {
+                if (sessionId === this.sessionId) fn(params);
+                else if (sessionId === undefined) return;
+                else if (this.workers.has(sessionId)) fn(params, sessionId);
+                else if (event !== "Network.requestWillBeSent" && (this.frames.has(sessionId) || this.sharedSessions.has(sessionId))) fn(params);
+            }),
+        );
+    }
+
+    private listenNetwork() {
+        this.onNetwork("Network.requestWillBeSent", (p, worker) => this.onRequestWillBeSent(p, worker));
+        this.onNetwork("Network.responseReceived", (p: { requestId: string; loaderId?: string; type?: string; frameId?: string; response: { status: number } }, worker) => {
             this.network.response(p.requestId, p.response.status);
             // Its script, asked for by what started it, is the worker's from here.
             if (worker) this.workerRequests.set(p.requestId, worker);
             // The page's own response comes before the navigation it commits: kept until then.
-            if (!worker && p.type === "Document" && mainFrame(p) && p.loaderId) this.document = { loaderId: p.loaderId, status: p.response.status };
+            if (!worker && p.type === "Document" && this.isMainFrame(p) && p.loaderId) this.document = { loaderId: p.loaderId, status: p.response.status };
         });
-        network("Network.loadingFinished", (p: { requestId: string }) => {
+        this.onNetwork("Network.loadingFinished", (p: { requestId: string }) => {
             this.requestEnded(p.requestId);
             this.network.finish(p.requestId);
             this.wake();
         });
-        network("Network.loadingFailed", (p: { requestId: string; errorText: string; canceled?: boolean }) => {
+        this.onNetwork("Network.loadingFailed", (p: { requestId: string; errorText: string; canceled?: boolean }) => {
             this.requestEnded(p.requestId);
             this.network.fail(p.requestId, p.errorText, Boolean(p.canceled));
             this.wake();
@@ -683,6 +703,32 @@ export class Page {
                 this.changed();
             }
         });
+    }
+
+    private onRequestWillBeSent(
+        p: { requestId: string; loaderId?: string; frameId?: string; type?: string; request: { method: string; url: string }; redirectResponse?: { status: number } },
+        worker?: string,
+    ) {
+        // The page's own request, sent round by wakeWorker: the same one still, not a redirect of the site's.
+        const round = this.sentRound.get(p.requestId);
+        if (round?.hopDue && p.redirectResponse) {
+            round.hopDue = false;
+            return;
+        }
+        if (worker) this.workerRequests.set(p.requestId, worker);
+        else if (p.type === "Document" && p.frameId && !this.isMainFrame(p)) this.frameDocuments.set(p.requestId, p.frameId);
+        this.network.start(p.requestId, p.request.method, p.request.url, p.type, p.redirectResponse);
+        this.wake();
+        // A worker's script is no document's request. A shared worker is made known just before its script is asked for.
+        const shared = !worker && p.type === "Script" && !p.loaderId ? [...this.sharedWorkers].findLast(([, w]) => w.url.split("#")[0] === p.request.url && Date.now() - w.at < SHARED_NEW_MS) : undefined;
+        if (!shared) return;
+        // Its one request: a later one for the same script is a dedicated worker's.
+        this.sharedWorkers.delete(shared[0]);
+        void this.sharedScript(p.requestId, shared[0]);
+    }
+
+    /** Subscribes to hosted desktop view size/input notices and screencast frames. */
+    private listenView() {
         // Only from the desktop app's view of the page (host.ts): its real size, and the person using it directly.
         this.on("Cavvy.viewSize", (p: { width: number; height: number; scale: number }) => {
             if (this.o.hosted && p.width > 0 && p.height > 0) this.viewport = { width: p.width, height: p.height, scale: p.scale > 0 ? p.scale : 1 };
@@ -690,19 +736,21 @@ export class Page {
         this.on("Cavvy.humanInput", () => {
             if (this.o.hosted && !this.closed) this.o.hooks.touched?.(this);
         });
-        this.on("Page.screencastFrame", (p: { data: string; sessionId: number; metadata: { deviceWidth: number; deviceHeight: number } }) => {
-            // Acknowledged at once: Chrome sends the next frame when the page changes; the pane's own pace is the feed's (feed.ts).
-            this.send("Page.screencastFrameAck", { sessionId: p.sessionId }).catch(() => undefined);
-            if (!this.streaming) return;
-            this.fullFrames++;
-            // The frame's CSS dimensions: its own label, right for a frame already in flight during a resize, unless its
-            // picture is the current stream's size, which Chrome sometimes mislabels (frame-size.ts).
-            const frame = { data: p.data, ...frameSize(p.metadata, this.viewport, () => pictureSize(p.data)) };
-            // Watched over a network: which frames are shown, and when the still is, is another matter (far-stream.ts).
-            if (this.far) return this.far.frame(frame, Bun.hash(p.data));
-            this.o.hooks.frame(this, frame);
-            this.paced(Date.now());
-        });
+        this.on("Page.screencastFrame", (p) => this.onScreencastFrame(p));
+    }
+
+    private onScreencastFrame(p: { data: string; sessionId: number; metadata: { deviceWidth: number; deviceHeight: number } }) {
+        // Acknowledged at once: Chrome sends the next frame when the page changes; the pane's own pace is the feed's (feed.ts).
+        this.send("Page.screencastFrameAck", { sessionId: p.sessionId }).catch(() => undefined);
+        if (!this.streaming) return;
+        this.fullFrames++;
+        // The frame's CSS dimensions: its own label, right for a frame already in flight during a resize, unless its
+        // picture is the current stream's size, which Chrome sometimes mislabels (frame-size.ts).
+        const frame = { data: p.data, ...frameSize(p.metadata, this.viewport, () => pictureSize(p.data)) };
+        // Watched over a network: which frames are shown, and when the still is, is another matter (far-stream.ts).
+        if (this.far) return this.far.frame(frame, Bun.hash(p.data));
+        this.o.hooks.frame(this, frame);
+        this.paced(Date.now());
     }
 
     /** A document or file request held for checking (Fetch), of the page or one of its frames (`sessionId`): let go, or failed. */

@@ -8,7 +8,7 @@ import { lookup } from "dns/promises";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { join, relative } from "path";
 import { gunzipSync } from "zlib";
-import { localHost } from "../servers/copy";
+import { localHost } from "../util/local-host";
 import { isInside } from "../util/files";
 import { childEnv } from "../util/env";
 

@@ -16,8 +16,10 @@
 import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { basename, dirname, isAbsolute, join, resolve } from "path";
-import { ANALYSIS_LIMIT, commandsWithDirs, gitSubcommand, programNames, readSmallFile, runs, withoutMessages } from "./bash-safety";
-import { CASE_INSENSITIVE_FS, canonical, spellings } from "../util/files";
+import { readSmallFile, canonical, spellings } from "../util/files";
+import { gitSubcommand, programNames, runs } from "./command-words";
+import { withoutMessages } from "./sensitive-paths";
+import { ANALYSIS_LIMIT, commandsWithDirs } from "./located-commands";
 import { accountProtectedPaths } from "../providers/accounts";
 import { antigravityConfigDirs, opencodeConfigDir, paths } from "../config/paths";
 import { homeAliases, LEGACY } from "../config/legacy";

@@ -48,6 +48,11 @@ let counter = 0;
 const USED = "The user has used this window since you last looked.";
 
 export class ComputerSession {
+    /** The session's, made when it's first needed. */
+    static of(state: { computer?: ComputerSession }): ComputerSession {
+        return (state.computer ??= new ComputerSession());
+    }
+
     private readonly id = `s${++counter}-${process.pid}`;
     private seen = new Map<number, Seen>();
     /** How large each window's last screenshot was beside it: places are in its pixels, also once the window is resized or on another screen. */
