@@ -681,14 +681,18 @@ async function decideQuit(forUpdate: boolean): Promise<boolean> {
 
 /** Quitting to open again (Settings → Window's Restart). */
 let reopens = false;
-/** Quitting for an update: what puts it in place opens Cavvy again itself, and the old build opened meanwhile would be in its way. */
-let updating = false;
+/**
+ * When a quit for an update was last asked for: what puts it in place opens Cavvy again itself, and the old build opened
+ * meanwhile would be in its way. It waits ten minutes for the quit (release-update.ts), and the question can be up longer.
+ */
+let updateAsked = -Infinity;
+const UPDATE_WAITS_MS = 10 * 60_000;
 
 async function quitForUpdate() {
     const child = server;
-    updating = true;
+    updateAsked = performance.now();
     if (await confirmQuit(true)) return;
-    updating = false;
+    updateAsked = -Infinity;
     child?.stdin.write("restart-cancelled\n");
 }
 
@@ -720,7 +724,7 @@ else {
         createWindow();
     });
     app.on("window-all-closed", () => app.quit());
-    app.on("will-quit", () => reopens && !updating && app.relaunch());
+    app.on("will-quit", () => reopens && performance.now() - updateAsked > UPDATE_WAITS_MS && app.relaunch());
     app.on("before-quit", (e) => {
         if (quitting) return;
         e.preventDefault();

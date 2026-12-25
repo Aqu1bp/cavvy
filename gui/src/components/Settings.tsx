@@ -479,8 +479,13 @@ function Appearance() {
     const pickAccent = (id: AccentId) => setPrefs("accent", id === "blue" ? undefined : id);
     // What a theme sets, the settings for it step aside for: the window's glass and tint under a scene, the accent it chooses.
     const scened = () => Boolean(themeTraits()?.scened);
+    const reduce = matchMedia("(prefers-reduced-transparency: reduce)");
+    const [reduced, setReduced] = createSignal(reduce.matches);
+    const sync = () => setReduced(reduce.matches);
+    reduce.addEventListener("change", sync);
+    onCleanup(() => reduce.removeEventListener("change", sync));
     /** The window was opened opaque: the desktop shows through the next one. */
-    const glassWaits = () => electron?.seeThrough === false && prefs.glass !== "solid" && !matchMedia("(prefers-reduced-transparency: reduce)").matches;
+    const glassWaits = () => electron?.seeThrough === false && prefs.glass !== "solid" && !reduced();
     const themeAccent = () => Boolean(themeTraits()?.accent);
     return (
         <>
