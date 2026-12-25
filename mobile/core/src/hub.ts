@@ -31,6 +31,8 @@ export interface Machine {
     removed?: true;
     /** Its own Mac says its Cavvy is from before phones. */
     old?: true;
+    /** It takes a sign-in this phone makes itself (src/link/link.ts `brings`): connecting asks for none first. */
+    brings?: true;
 }
 
 const KEY = "phone.machines";
@@ -156,20 +158,37 @@ async function connect(key: string): Promise<ConnectResult> {
     const m = machineOfKey(key);
     if (!m) return { status: "failed", problem: { message: "That machine was removed." } };
     try {
-        const r = await ask<{ port: number; token: string; machine?: MachineCardInfo }>("connect", { id: m.id, relay: m.relay });
-        if (m.removed || (r.machine?.relay && r.machine.relay !== m.relay)) keep(machines.map((x) => (x.key === key ? { ...x, relay: r.machine?.relay ?? x.relay, removed: undefined } : x)));
+        const r = await ask<{ port: number; token: string; brings?: boolean; machine?: MachineCardInfo }>("connect", { id: m.id, relay: m.relay, brings: m.brings });
+        if (r.machine) met(key, r);
+        // Nothing was asked of it on the way in: where it is now is, behind what's waited for.
+        else if (Date.now() - (asked.get(key) ?? 0) > ASK_CARD_MS) asked.set(key, Date.now()), void ask<{ brings?: boolean; machine?: MachineCardInfo }>("card", { id: m.id, relay: m.relay }).then((c) => met(key, c)).catch((e) => lost(key, e));
         return { status: "connected", url: `ws://127.0.0.1:${r.port}/ws`, token: r.token };
     } catch (e) {
-        if (e instanceof AskError && e.code === "removed" && !m.removed) keep(machines.map((x) => (x.key === key ? { ...x, removed: true as const } : x)));
+        lost(key, e);
         return { status: "failed", problem: { message: (e as Error).message } };
     }
+}
+
+/** It couldn't be asked: said of it when that's because this phone isn't let in there any more. */
+function lost(key: string, e: unknown) {
+    if (e instanceof AskError && e.code === "removed" && !machineOfKey(key)?.removed) keep(machines.map((x) => (x.key === key ? { ...x, removed: true as const } : x)));
+}
+/** When each was last asked where it is, connected to without asking. */
+const asked = new Map<string, number>();
+const ASK_CARD_MS = 10 * 60_000;
+/** What a machine said of itself: kept, when it's news. */
+function met(key: string, r: { brings?: boolean; machine?: MachineCardInfo }) {
+    const m = machineOfKey(key);
+    if (!m) return;
+    const now: Machine = { ...m, relay: r.machine?.relay ?? m.relay, removed: undefined, brings: r.brings ? true : undefined };
+    if (JSON.stringify(now) !== JSON.stringify(m)) keep(machines.map((x) => (x.key === key ? now : x)));
 }
 
 /** Where a second connection to one goes, for what's large (lane.ts): what it's sent there gives way to the rest. */
 export async function laneTo(key: string): Promise<{ url: string; token: string }> {
     const m = machineOfKey(key);
     if (!m) throw new Error("That machine was removed.");
-    const r = await ask<{ port: number; token: string }>("lane", { id: m.id, relay: m.relay });
+    const r = await ask<{ port: number; token: string }>("lane", { id: m.id, relay: m.relay, brings: m.brings }).catch((e) => { lost(key, e); throw e; });
     // Only answered there: what happens is told on the first.
     return { url: `ws://127.0.0.1:${r.port}/ws?answers`, token: r.token };
 }
