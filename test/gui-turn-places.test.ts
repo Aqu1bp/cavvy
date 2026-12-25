@@ -66,7 +66,7 @@ test("an incomplete snapshot is one line: how many paths it left out, the reason
     expect(incompleteLine(["Not captured: vendor/sdk/: Submodule or nested repository contents are not captured."])).toEqual({ text: "1 path not captured", detail: "Not captured: vendor/sdk/: Submodule or nested repository contents are not captured." });
     const many = [...Array.from({ length: 20 }, (_, i) => `Not captured: f${i}: Over 10 MB; not captured, change unknown.`), "5 other paths were not captured."];
     expect(incompleteLine(many).text).toBe("25 paths not captured");
-    expect(incompleteLine(["Snapshot exceeded its time budget (2 seconds by default)."])).toEqual({ text: "Snapshot incomplete", detail: "Snapshot exceeded its time budget (2 seconds by default)." });
+    expect(incompleteLine(["Snapshot exceeded its time budget (2 seconds by default)."])).toEqual({ text: "May be incomplete", detail: "Snapshot exceeded its time budget (2 seconds by default)." });
 });
 
 test("a place others worked in too says who, by their session's name now, and where when there are several", async () => {

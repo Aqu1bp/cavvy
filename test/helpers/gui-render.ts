@@ -30,7 +30,7 @@ export function component(source: string, name: string, dependencies: Record<str
     })!.code!;
     const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled)
         .replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;")
-        .replace(/export function /g, "function ");
+        .replace(/^export (?=function|const|async )/gm, "");
     const scope = { ...solid, renderer: { ...solid, ...renderer }, ...dependencies };
     return new Function(...Object.keys(scope), `${js}; return ${name};`)(...Object.values(scope));
 }
@@ -40,8 +40,9 @@ export const text = (n: Node): string => (n.text ?? "") + n.children.map(text).j
 
 /** App.tsx's terminal, one panel per machine (components/TerminalPanel.tsx): closed, on the window's own machine. */
 export const noTerminal = {
-    terminalOpen: () => false, setTerminalOpen() {}, setTerminalShown() {}, terminalLogin: () => false, setTerminalLogin() {}, terminalOpenedEarly() {},
+    inspectorPane: () => "picker", setInspectorPane() {}, terminalOpen: () => false, setTerminalOpen() {}, setTerminalShown() {}, terminalLogin: () => false, setTerminalLogin() {}, terminalOpenedEarly() {},
     homeOn: () => undefined, linkedMachine: () => undefined, awayUnopened: () => false, machineLink: () => new Promise(() => {}), tabMachines: () => [], rpc: {},
+    togglePanel() {}, withShortcut: (label: string) => label,
 };
 
 /** App.tsx's split view (state/split.ts) with no split: for fixtures that render App with one session. */

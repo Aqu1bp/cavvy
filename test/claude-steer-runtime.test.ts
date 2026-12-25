@@ -122,7 +122,7 @@ describe("steering a running Claude Code turn from the app", () => {
 /** The agent's id for the steer whose turn's prompt is `text` (Runtime.steeredTurns). */
 const idOf = (rt: { snapshot(): SessionSnapshot }, text: string): number => {
     const turn = rt.snapshot().turns.find((t) => t.prompt?.text === text)!;
-    return [...((rt as any).steeredTurns as Map<number, string>)].find(([, t]) => t === turn.id)![0];
+    return [...((rt as any).steeredTurns as Map<number, { turnId: string }>)].find(([, t]) => t.turnId === turn.id)![0];
 };
 
 describe("Esc with a steer Claude Code never took", () => {
@@ -142,7 +142,40 @@ describe("Esc with a steer Claude Code never took", () => {
         return out;
     };
 
-    test("it leaves the conversation (live, on disk, reopened) and goes back to the composer, after what's typed; the turn before ends stopped; the next prompt has no note of it", async () => {
+    test("it leaves the turn it was for and goes at once, with what's queued after it, as the user's next message (live, reopened)", async () => {
+        const { engine, c, id, rt } = await claudeSession({ FAKE_TOOL_MS: "3000" });
+        const back = drafts(c);
+        try {
+            expect(await until(() => rt.snapshot().turns.some((t) => t.blocks.some((b) => b.t === "tool" && b.id === "toolu_live")))).toBe(true);
+            await engine.handle(c, "session.send", { id, text: "and then deploy", mode: "steer" });
+            expect(await until(() => Boolean(sent("and then deploy")) && shown(rt).some((t) => t.steered), 2000)).toBe(true);
+            await engine.handle(c, "session.send", { id, text: "to staging", mode: "queue" });
+            const before = log().length;
+            await engine.handle(c, "session.interrupt", { id });
+            const both = [["start", false, "aborted"], ["and then deploy\n\nto staging", false, "done"]];
+            expect(await until(() => !rt.busy && rt.snapshot().turns.length === 2)).toBe(true);
+            expect(rt.snapshot().turns.map((t) => [t.prompt?.text, t.prompt?.steered ?? false, t.status])).toEqual(both as never);
+            expect(log().slice(before).filter((l) => l.received?.type === "user" && JSON.stringify(l.received.message.content).includes("to staging"))).toHaveLength(1);
+            expect(back).toEqual([]);
+            expect(rt.snapshot().state.queued).toEqual([]);
+            await engine.stop();
+            const { Engine } = await import("../src/server/engine");
+            const reopened = new Engine();
+            const next = { subs: new Set<string>(), send() {} };
+            reopened.clients.add(next);
+            try {
+                const view = (await reopened.handle(next, "session.open", { id })) as SessionSnapshot;
+                expect(view.turns.map((t) => [t.prompt?.text, t.prompt?.steered ?? false, t.status])).toEqual(both as never);
+            } finally {
+                await reopened.stop();
+            }
+        } finally {
+            await cleanup(engine);
+        }
+    }, 40_000);
+
+    // From here on, Esc twice: nothing goes on after the stop (CliCapabilities.afterStop), so what comes back shows.
+    test("Esc twice: it leaves the conversation (live, on disk, reopened) and goes back to the composer; the turn before ends stopped; the next prompt has no note of it", async () => {
         const { engine, c, id, rt } = await claudeSession({ FAKE_TOOL_MS: "5000" });
         const back = drafts(c);
         try {
@@ -150,9 +183,10 @@ describe("Esc with a steer Claude Code never took", () => {
             await engine.handle(c, "session.send", { id, text: "and then deploy", mode: "steer" });
             expect(await until(() => Boolean(sent("and then deploy")) && shown(rt).some((t) => t.steered), 2000)).toBe(true);
             await engine.handle(c, "session.interrupt", { id });
+            await engine.handle(c, "session.interrupt", { id });
             expect(await until(() => !rt.busy && back.length > 0)).toBe(true);
             expect(back).toHaveLength(1);
-            expect(back[0]).toMatchObject({ sessionId: id, text: "and then deploy", after: true });
+            expect(back[0]).toMatchObject({ sessionId: id, text: "and then deploy" });
             // Its turn is gone; the one it followed is the one stopped, nothing holding it open.
             expect(rt.snapshot().turns.map((t) => [t.prompt?.text, t.prompt?.steered ?? false, t.status])).toEqual([["start", false, "aborted"]]);
             expect(JSON.stringify(rt.session.messages)).not.toContain("and then deploy");
@@ -177,6 +211,25 @@ describe("Esc with a steer Claude Code never took", () => {
             await cleanup(engine);
         }
     }, 40_000);
+
+    test("Esc twice with one queued after it: both come back, in the order they were sent, and neither goes", async () => {
+        const { engine, c, id, rt } = await claudeSession({ FAKE_TOOL_MS: "5000" });
+        const back = drafts(c);
+        try {
+            expect(await until(() => rt.snapshot().turns.some((t) => t.blocks.some((b) => b.t === "tool" && b.id === "toolu_live")))).toBe(true);
+            await engine.handle(c, "session.send", { id, text: "and then deploy", mode: "steer" });
+            expect(await until(() => Boolean(sent("and then deploy")) && shown(rt).some((t) => t.steered), 2000)).toBe(true);
+            await engine.handle(c, "session.send", { id, text: "to staging", mode: "queue" });
+            await engine.handle(c, "session.interrupt", { id });
+            await engine.handle(c, "session.interrupt", { id });
+            expect(await until(() => !rt.busy && back.length > 0)).toBe(true);
+            expect(back.map((d) => d.text)).toEqual(["and then deploy\n\nto staging"]);
+            expect(rt.snapshot().turns.map((t) => [t.prompt?.text, t.status])).toEqual([["start", "aborted"]]);
+            expect(rt.snapshot().state.queued).toEqual([]);
+        } finally {
+            await cleanup(engine);
+        }
+    }, 30_000);
 
     test("only the one handed back leaves: one the CLI took (not handed back) stays, steered in, and isn't returned", async () => {
         const { engine, c, id, rt } = await claudeSession({ FAKE_TOOL_MS: "5000" });
@@ -214,9 +267,10 @@ describe("Esc with a steer Claude Code never took", () => {
             await engine.handle(c, "session.send", { id, text: "and then deploy", mode: "steer" });
             expect(await until(() => Boolean(sent("and then deploy")) && shown(rt).some((t) => t.steered), 2000)).toBe(true);
             await engine.handle(c, "session.interrupt", { id });
+            await engine.handle(c, "session.interrupt", { id });
             expect(await until(() => !rt.busy)).toBe(true);
-            // Handed back while the turn was still on: before anything else could be sent.
-            expect(back).toEqual([{ text: "and then deploy", busy: true }]);
+            // Back as the turn ends: before anything else could be sent.
+            expect(back).toEqual([{ text: "and then deploy", busy: false }]);
             await engine.handle(c, "session.send", { id, text: "next one" });
             expect(await until(() => Boolean(sent("next one")) && !rt.busy)).toBe(true);
             const said = rt.session.messages.map((m) => (m.role === "user" ? (m.meta?.display ?? (m.content[0] as { text?: string }).text) : m.role));
@@ -261,8 +315,9 @@ describe("Esc with a steer Claude Code never took", () => {
             await engine.handle(c, "session.send", { id, text: "and then deploy", mode: "steer" });
             expect(await until(() => Boolean(sent("and then deploy")) && shown(rt).some((t) => t.steered), 2000)).toBe(true);
             await engine.handle(c, "session.interrupt", { id });
+            await engine.handle(c, "session.interrupt", { id });
             expect(await until(() => !rt.busy)).toBe(true);
-            expect(back).toEqual([{ text: "and then deploy", busy: true }]);
+            expect(back).toEqual([{ text: "and then deploy", busy: false }]);
             const said = rt.snapshot().turns.flatMap((t) => t.blocks.flatMap((b) => (b.t === "notice" ? [b.text] : []))).join("\n");
             expect(said).not.toContain("didn't answer the stop");
             expect(rt.snapshot().turns.map((t) => [t.prompt?.text, t.status])).toEqual([["start", "aborted"]]);
@@ -281,8 +336,9 @@ describe("Esc with a steer Claude Code never took", () => {
             await engine.handle(c, "session.send", { id, text: "look at this", images: [{ mediaType: "image/png", data }], mode: "steer" });
             expect(await until(() => Boolean(sent("look at this")) && !rt.snapshot().state.queued.length, 3000)).toBe(true);
             await engine.handle(c, "session.interrupt", { id });
+            await engine.handle(c, "session.interrupt", { id });
             expect(await until(() => !rt.busy && back.length > 0)).toBe(true);
-            expect(back[0]).toMatchObject({ text: "look at this", images: [{ mediaType: "image/png", data }], after: true });
+            expect(back[0]).toMatchObject({ text: "look at this", images: [{ mediaType: "image/png", data }] });
             expect(rt.snapshot().turns.map((t) => t.prompt?.text)).toEqual(["start"]);
             expect(JSON.stringify(rt.session.messages)).not.toContain("look at this");
         } finally {

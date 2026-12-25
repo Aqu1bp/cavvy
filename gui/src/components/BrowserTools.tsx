@@ -34,6 +34,7 @@ interface Webview extends HTMLElement {
 }
 
 export interface PaneToolsOptions {
+    link?: typeof rpc;
     id: Accessor<string>;
     /** The desktop app's own page, not frames from a headless Chrome (it can become one while the pane is up). */
     native: () => boolean;
@@ -122,7 +123,7 @@ export function paneTools(o: PaneToolsOptions): { menu: () => JSX.Element; bars:
         const tab = o.tab()?.id;
         if (tab === undefined) return;
         try {
-            const r = await rpc.call("browser.find", { id: o.id(), tab, query: text, step });
+            const r = await (o.link ?? rpc).call("browser.find", { id: o.id(), tab, query: text, step });
             if (mine === asked) setFound(r);
         } catch (e) {
             if (mine === asked) setFound(undefined);
@@ -133,7 +134,7 @@ export function paneTools(o: PaneToolsOptions): { menu: () => JSX.Element; bars:
     const clearFound = () => {
         if (o.native()) return webview()?.stopFindInPage("clearSelection");
         const tab = o.tab()?.id;
-        if (tab !== undefined) void rpc.call("browser.find", { id: o.id(), tab, query: "" }).catch(() => undefined);
+        if (tab !== undefined) void (o.link ?? rpc).call("browser.find", { id: o.id(), tab, query: "" }).catch(() => undefined);
     };
     /** The address bar's caret, when the find bar took the keyboard from there: it goes back there as the bar closes. */
     let fromAddress: AddressMark | undefined;

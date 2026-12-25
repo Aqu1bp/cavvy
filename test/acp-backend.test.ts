@@ -107,11 +107,28 @@ describe("OpenCode that waits out a refusal", () => {
         await done;
     });
 
-    test("one that goes on after the wait: what it said before stays, and the wait is over", async () => {
-        const { events, run } = await makeAgent();
+    const seen = (events: AgentEvent[]) =>
+        events.flatMap((e) =>
+            e.type === "retry" ? [e.keep ? "waits" : "retry"] : e.type === "starts_over" ? ["again"] : e.type === "text" || e.type === "thinking" ? [`${e.type}:${e.text}`] : e.type === "request_start" ? ["response"] : e.type === "tool_start" ? [e.title] : e.type === "tool_end" && e.result.isError ? [`failed:${e.call.id}`] : [],
+        );
+
+    const kept = (session: { messages: any[] }) => session.messages.flatMap((m) => (m.role === "assistant" ? m.content.flatMap((c: any) => (c.type === "text" ? [c.text] : [])) : []));
+
+    test("one that goes on after the wait: what it said before stays until it gives the whole reply again", async () => {
+        const { events, run, session } = await makeAgent();
         await run("[[stall:resume]]");
-        const kinds = events.flatMap((e) => (e.type === "retry" ? ["retry"] : e.type === "activity" && !e.text ? ["resumed"] : e.type === "text" ? [`text:${e.text}`] : []));
-        expect(kinds).toEqual(["text:Before", "retry", "resumed", "text: after"]);
+        expect(seen(events).filter((x) => x !== "response")).toEqual(["text:Before", "waits", "again", "text:Before", "text: after"]);
+        expect(kept(session)).toEqual(["Before after"]);
+    });
+
+    test("cut while it writes a file: its finished step stays, and the call that never ran is no failed one", async () => {
+        const { events, run, session } = await makeAgent({ mode: "bypassPermissions" });
+        await run("[[stall:write]]");
+        const all = seen(events);
+        expect(all.slice(all.indexOf("text:Looking."))).toEqual([
+            "text:Looking.", "Bash(ls)", "response", "thinking:Hm", "text:Before", "waits", "again", "thinking:Hm", "text:Before", expect.stringContaining("b.txt"),
+        ]);
+        expect(kept(session)[0]).toBe("Looking.\n\nBefore");
     });
 });
 
@@ -371,6 +388,42 @@ describe("the server's lists", () => {
             expect(accounts).toEqual([expect.objectContaining({ id: "default", name: "Default", signedIn: true, description: "OpenCode, signed in (1 provider)" })]);
             await (engine as any).checkPlans();
             await expect(engine.handle(client, "accounts.add", { provider: "opencode", id: "x", name: "X" })).rejects.toThrow(/Invalid account provider/);
+        } finally {
+            await engine.stop();
+        }
+    });
+});
+
+describe("a reply that breaks off, in the app", () => {
+    test("steered while it's waited for: the whole reply shows once, below the steer, and so when the session is reopened", async () => {
+        const { Engine } = await import("../src/server/engine");
+        const engine = new Engine({ startCwd: cwd, listModels: async () => [] });
+        const client = { subs: new Set<string>(), send() {} };
+        engine.clients.add(client);
+        const shown = (view: any) => view.turns.map((t: any) => [t.prompt?.text, ...t.blocks.flatMap((b: any) => (b.t === "text" ? [b.text] : []))]);
+        const until = async (f: () => boolean) => {
+            for (let i = 0; i < 400 && !f(); i++) await Bun.sleep(20);
+            expect(f()).toBe(true);
+        };
+        const want = [["[[stall:resume]]"], ["banana", "Before after"]];
+        try {
+            const { state } = await engine.handle(client, "session.create", { cwd });
+            const rt = engine.runtimes.get(state.id)!;
+            await engine.handle(client, "session.setModel", { id: state.id, ref: "opencode:opencode/big-pickle", persist: false });
+            await engine.handle(client, "session.send", { id: state.id, text: "[[stall:resume]]" });
+            await until(() => /^Retrying/.test(rt.snapshot().state.activity?.label ?? ""));
+            expect(shown(rt.snapshot())).toEqual([["[[stall:resume]]", "Before"]]);
+            await engine.handle(client, "session.send", { id: state.id, text: "banana", mode: "steer" });
+            await until(() => !rt.busy);
+            expect(shown(rt.snapshot())).toEqual(want);
+            await engine.stop();
+            const again = new Engine({ startCwd: cwd, listModels: async () => [] });
+            again.clients.add(client);
+            try {
+                expect(shown(await again.handle(client, "session.open", { id: state.id }))).toEqual(want);
+            } finally {
+                await again.stop();
+            }
         } finally {
             await engine.stop();
         }

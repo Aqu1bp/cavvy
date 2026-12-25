@@ -4,7 +4,7 @@
 // of run.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
@@ -115,6 +115,18 @@ describe("fs.open", () => {
         launched.length = 0;
         await call("fs.open", { sessionId: id, path: join(extra, "notes.md") });
         expect(launched).toEqual([[join(bin, "code"), "--", join(extra, "notes.md")]]);
+    });
+
+    test("a name with space at an end never opens its neighbour", async () => {
+        launched.length = 0;
+        writeFileSync(join(cwd, " package.json"), "{}");
+        writeFileSync(join(cwd, "package.json "), "{}");
+        await call("fs.open", { sessionId: id, path: " package.json" });
+        expect(launched).toEqual([[join(bin, "code"), "--", join(cwd, " package.json")]]);
+        await rejects(call("fs.open", { sessionId: id, path: "package.json " }), "invalid");
+        expect(launched).toHaveLength(1);
+        rmSync(join(cwd, " package.json"));
+        rmSync(join(cwd, "package.json "));
     });
 
     test("refused: outside the roots, through a symlink, option-like, odd lines, unknown editors, missing files", async () => {
@@ -250,6 +262,30 @@ describe("fs.image", () => {
         expect(await call("fs.image", { sessionId: id, path: "out-link.png" })).toMatchObject({ mediaType: "image/png" });
     });
 
+    test("with a box: a copy that fits it, never enlarged, and never more bytes than the file", async () => {
+        const file = Buffer.from(await new Bun.Image(png).resize(600, 1200, { fit: "fill" }).png().bytes());
+        // One pixel stretched is a few bytes as it is: sent so.
+        writeFileSync(join(cwd, "flat.png"), file);
+        expect(await call("fs.image", { sessionId: id, path: "flat.png", box: { width: 300, height: 300 } })).toEqual({ mediaType: "image/png", data: file.toString("base64"), version: expect.any(String) });
+        const shot = readFileSync(join(import.meta.dir, "..", "design", "logo", "preview.png"));
+        writeFileSync(join(cwd, "shot.png"), shot);
+        const size = async (r: any) => new Bun.Image(Buffer.from(r.data, "base64")).metadata();
+        const whole = await size({ data: shot.toString("base64") });
+        const small: any = await call("fs.image", { sessionId: id, path: "shot.png", box: { width: 300, height: 300 } });
+        expect(small.mediaType).toBe("image/webp");
+        const s = await size(small);
+        expect(Math.max(s.width, s.height)).toBe(300);
+        expect(s.width / s.height).toBeCloseTo(whole.width / whole.height, 1);
+        const all: any = await call("fs.image", { sessionId: id, path: "shot.png", box: { width: 9000, height: 9000 } });
+        expect(await size(all)).toMatchObject({ width: whole.width, height: whole.height });
+        expect(all.data.length).toBeLessThan(shot.toString("base64").length);
+        // What isn't a box isn't one.
+        // Held already: only said to be the same, until the file is another.
+        expect(await call("fs.image", { sessionId: id, path: "shot.png", box: { width: 300, height: 300 }, have: small.version })).toEqual({ mediaType: "image/png", data: "", version: small.version, same: true });
+        expect(await call("fs.image", { sessionId: id, path: "shot.png", box: { width: 300, height: 300 }, have: "0".repeat(24) })).toEqual(small);
+        for (const box of [{ width: 0, height: 9 }, { width: "9", height: 9 }, 4, null]) expect(await call("fs.image", { sessionId: id, path: "shot.png", box })).toMatchObject({ mediaType: "image/png" });
+    });
+
     test("not an image, an SVG, a folder, a device, missing, or no open session: refused", async () => {
         writeFileSync(join(cwd, "fake.png"), "not really");
         writeFileSync(join(cwd, "pic.svg"), `<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`);
@@ -290,4 +326,37 @@ test("a server says it can't, rather than asking for an editor to be chosen ther
     } finally {
         await away.stop();
     }
+});
+
+describe("fs.open before a session", () => {
+    test("opens a file of the project Home inspected, and only that project's", async () => {
+        const home = realpathSync(tempDir("cavvy-ed-home-"));
+        writeFileSync(join(home, "notes.md"), "x");
+        symlinkSync(join(outside, "secret.txt"), join(home, "leak.txt"));
+        // Its own connection: what another inspected isn't this one's.
+        const mine = { subs: new Set<string>(), send() {} };
+        const ask = (method: string, params: unknown) => engine.handle(mine, method as never, params);
+        launched.length = 0;
+        await rejects(ask("fs.open", { cwd: home, path: "notes.md", editor: "vscode" }), "not_open");
+        await ask("projects.inspect", { path: home, home: true });
+        expect(await ask("fs.open", { cwd: home, path: "notes.md", line: 3, editor: "vscode" })).toEqual({ editor: "VS Code" });
+        expect(launched.at(-1)?.join(" ")).toContain(join(home, "notes.md"));
+        await rejects(ask("fs.open", { cwd: home, path: "leak.txt", editor: "vscode" }), "outside");
+        await rejects(ask("fs.open", { cwd: home, path: join(extra, "notes.md"), editor: "vscode" }), "outside");
+        await rejects(ask("fs.open", { cwd: extra, path: "notes.md", editor: "vscode" }), "not_open");
+        // A name ending in a space would be trimmed to its neighbour's.
+        writeFileSync(join(home, "notes.md "), "x");
+        await rejects(ask("fs.open", { cwd: home, path: "notes.md ", editor: "vscode" }), "invalid");
+        expect(launched).toHaveLength(1);
+        // One starting with a space is the file opened, not its neighbour.
+        writeFileSync(join(home, " notes.md"), "x");
+        await ask("fs.open", { cwd: home, path: " notes.md", editor: "vscode" });
+        expect(launched.at(-1)?.at(-1)).toBe(join(home, " notes.md"));
+        // Space around a name no file has is only untidy input, as ever.
+        await ask("fs.open", { cwd: home, path: "  notes.md  ", editor: "vscode" });
+        expect(launched.at(-1)?.at(-1)).toBe(join(home, "notes.md"));
+        expect(launched).toHaveLength(3);
+        // No workspace was made for it: Home opens none.
+        expect(engine.workspaces.has(home)).toBe(false);
+    });
 });

@@ -35,6 +35,11 @@
 //                     FAKE_CHILD_ASK_MS (default 50) in, after its parent's turn is over unless that hangs (as 0.163's
 //                     did, #310); the answer is logged (childAsked), and it ends the sub-agent's turn: completed once
 //                     approved, else interrupted (as Codex does)
+// FAKE_SCENARIO=helper  the turn starts a sub-agent (thread thr-helper; one started before is messaged again), as
+//                     multi_agent_v2 does, and waits for it (FAKE_AGENT_PARENT=done: ends at once). The sub-agent runs a
+//                     command under the policy its thread was loaded with (helper: its turn and policy are logged),
+//                     asking first where that says so, or works on until it's interrupted (FAKE_HELPER=works, read per
+//                     turn). As 0.177: that policy stays until the thread is archived; FAKE_NO_ARCHIVE=1 refuses that
 // FAKE_SCENARIO=hang   the turn runs a foreground command (FAKE_HANG_PHASE=tool, default) or streams text
 //                     (FAKE_HANG_PHASE=stream) until interrupted (or FAKE_HANG_MS, default 10000); FAKE_HANG_ASK=1: it asks
 //                     about the command first, and the command then runs on past its turn, named only by
@@ -44,6 +49,12 @@
 // FAKE_CRASH_FILE     exits (code 3) as soon as this file exists (and removes it): a crash on demand
 // FAKE_IDLE_LIMIT_MS  after a turn ends, sends FAKE_LIMIT_UPDATE's account/rateLimits/updated this much later (idle)
 // FAKE_SCENARIO       cmd (default) | rename | perms | slow | mcp | subagent | elicit | web | steps (command, message, command, answer)
+//                     | plan (in Codex's plan mode it writes a plan, FAKE_PLAN its text, as its item of the turn: FAKE_PLAN_MS
+//                     apart from its start; FAKE_PLAN_AGAIN: another one after a steer; FAKE_PLAN_ASKS: a question
+//                     it doesn't wait for, before the first turn's; in the default mode it says "Built it.")
+//                     | async-question (keeps working) | async-finished (ends before the answer): FAKE_ASYNC_TITLES, a JSON
+//                       list, a message each; FAKE_ASYNC_BLOCKING=1, a requestUserInput right after, which it waits for;
+//                       FAKE_ASYNC_AFTER_MS, how long it works before it asks
 //                     | ask (a question for the user, item/tool/requestUserInput; the answer is logged as userInput)
 //                     | edit (a patch, then work until steered; FAKE_EDIT_FILE, FAKE_EDIT_TEXT, FAKE_EDIT_WAIT)
 //                     subagent: Codex's own sub-agent (spawnAgent, then wait): its thread runs a command (which
@@ -55,6 +66,8 @@
 //                     elicit: an MCP tool call Codex asks about (an elicitation of its own, FAKE_ELICIT=approval,
 //                     the default), or an MCP server's form (FAKE_ELICIT=form) or link (FAKE_ELICIT=url)
 //                     web: a web search whose query comes only when it completes
+//                     rest: as a persistent turn, it rests on its clock (FAKE_REST_MS, default 600000) until steered
+//                       (with FAKE_STEER_PENDING=1 and FAKE_STEER_WAKES=1) or interrupted, as 0.177.4 does
 // FAKE_PHASES=1       agent messages say their phase (commentary, final_answer), as current models' do
 // FAKE_CODEX_SCENARIO  overrides FAKE_SCENARIO here (a fake Claude Code and Codex in one test)
 // FAKE_ONE_TURN=1     turn/start is refused while a turn of the thread runs ("a turn is already running")
@@ -71,6 +84,7 @@
 // FAKE_UNIQUE_THREADS=1  each new thread has an id of its own (thr-new-…), as Codex's do; otherwise all are thr-new
 // FAKE_SLOW_RESUME, FAKE_SLOW_TURN_START  milliseconds before answering thread/resume, turn/start
 // FAKE_TURN_MS        how long every turn works before it answers
+// FAKE_SLOW_MS        in "slow" and "async-question", how long it works when nothing ends it (default 5000)
 // FAKE_STEER_MS       turn/steer is answered that many ms late (refused with FAKE_STEER_FAIL)
 // FAKE_STEER_DELAY_MS  milliseconds before answering turn/steer (refused then, with FAKE_STEER_FAIL)
 // FAKE_STEP_MS        in the "cmd" scenario, how long the step after the command takes (an interrupt meanwhile ends the turn)
@@ -96,12 +110,15 @@
 // FAKE_STEER_WAKES=1  turn/steer is refused unless its expectedTurnId is the turn running now; in the "slow"
 //                     scenario a steer ends the first turn's wait, and its answer repeats what was steered
 // FAKE_MCP_CALLS      the "mcp" scenario's calls to servers from the thread's config: [{ server?, tool, args }]
+//                     A tool whose approval_mode is "auto" goes by the policy, as 0.177 does it: "never" runs it, its
+//                     reviewer (auto_review) approves it or, with FAKE_REVIEW_DENY=1, denies it, and otherwise it asks.
 // FAKE_RATE_LIMITS    a JSON file: account/rateLimits/read's result (without it, the method is unknown, as to an
 //                     older Codex); FAKE_LIMIT_UPDATE a JSON file: an account/rateLimits/updated's params, sent as a
 //                     turn starts (shapes from Codex 0.163.0's schema and a capture, test/fixtures/limits)
 //                     (FAKE_LIMIT_REPEAT=n: n times)
 // FAKE_RATE_LIMITS_RELEASE  hold the read's snapshot and turn until this file exists (cross-session races)
 // FAKE_CODEX_REROUTED_FIRST=1  FAKE_CODEX_REROUTED applies only to the first turn
+// FAKE_CODEX_SILENT=1  a turn doesn't start with "Running it."
 // FAKE_SCENARIO=usage-limit  the turn fails on the plan's limit (codexErrorInfo usageLimitExceeded)
 // FAKE_GOAL_ACTIVATE_FAIL=1  thread/goal/set making a goal active (status only) fails
 // FAKE_GOAL_TURNS     thread goals (thread/goal/get, set, clear): while one is active, each turn that ends (and
@@ -313,6 +330,15 @@ function saveJson(file: string, value: unknown) {
 const tierFile = process.env.FAKE_LOG ? process.env.FAKE_LOG + ".tiers.json" : undefined;
 const tiers = new Map<string, string | null>(tierFile && existsSync(tierFile) ? Object.entries(JSON.parse(readFileSync(tierFile, "utf8"))) : []);
 // As 0.163 does: no tier (or null, which clears one) is reported as "default".
+// Threads' collaboration modes and efforts: they stay with the thread, across app-servers too, and start, resume and fork
+// say them (as 0.177's). FAKE_NO_MODES=1: a Codex that doesn't say.
+const modeFile = process.env.FAKE_LOG ? process.env.FAKE_LOG + ".modes.json" : undefined;
+const modes = new Map<string, any>(modeFile && existsSync(modeFile) ? Object.entries(JSON.parse(readFileSync(modeFile, "utf8"))) : []);
+const setMode = (id: string, mode: unknown) => {
+    modes.set(id, mode ?? null);
+    if (modeFile) saveJson(modeFile, Object.fromEntries(modes));
+};
+const modeOf = (id: string) => (process.env.FAKE_NO_MODES === "1" ? {} : { collaborationMode: modes.get(id) ?? null, reasoningEffort: modes.get(id)?.settings?.reasoning_effort ?? process.env.FAKE_THREAD_EFFORT ?? "medium" });
 const setTier = (id: string, tier: unknown) => {
     tiers.set(id, typeof tier === "string" ? tier : "default");
     if (tierFile) saveJson(tierFile, Object.fromEntries(tiers));
@@ -342,6 +368,8 @@ function dropPending(t: NonNullable<typeof current>) {
     for (const s of (t.pending ?? []).splice(0)) log({ steerDropped: { turnId: t.turnId, text: textOf(s.input) } });
 }
 /** Sub-agents' turns still working (bgagent), by their thread. */
+/** The helper scenario's sub-agent thread, once started: the policy it was loaded with (none: let go, by the archive). */
+const helper = { started: false, turns: 0, loaded: undefined as any };
 const childTurns = new Map<string, { turnId: string; stop: (status: string) => void }>();
 type Tokens = { totalTokens: number; inputTokens: number; cachedInputTokens: number; cacheWriteInputTokens: number; outputTokens: number; reasoningOutputTokens: number };
 /** Each thread's token usage: its running total, its last response's, and the turn that was in. */
@@ -364,12 +392,13 @@ function repeatUsage(threadId: string, turnId?: string) {
 }
 const phase = (p: string) => (process.env.FAKE_PHASES === "1" ? { phase: p } : {});
 /** MCP servers from the thread's config, connected at thread start. */
-const mcpServers = new Map<string, McpServerRef>();
+const mcpServers = new Map<string, McpServerRef & { decides?: Set<string> }>();
 
 async function startMcp(config: any) {
     for (const [name, cfg] of Object.entries<any>(config?.mcp_servers ?? {})) {
         if (!cfg?.url) continue;
-        const s = { url: cfg.url, headers: cfg.http_headers ?? {} };
+        const decides = new Set(Object.entries<any>(cfg.tools ?? {}).flatMap(([tool, t]) => (t.approval_mode === "auto" ? [tool] : [])));
+        const s = { url: cfg.url, headers: cfg.http_headers ?? {}, decides };
         try {
             const c = await connect(s);
             mcpServers.set(name, s);
@@ -462,9 +491,11 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
         }
         return notify("turn/completed", { threadId, turn: { id: turnId, status: "failed", error } });
     }
-    notify("item/started", { threadId, turnId, item: { type: "agentMessage", id: `msg-${turnId}`, text: "", ...phase("commentary") } });
-    notify("item/agentMessage/delta", { threadId, turnId, itemId: `msg-${turnId}`, delta: "Running it." });
-    notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg-${turnId}`, text: "Running it.", ...phase("commentary") } });
+    if (process.env.FAKE_CODEX_SILENT !== "1") {
+        notify("item/started", { threadId, turnId, item: { type: "agentMessage", id: `msg-${turnId}`, text: "", ...phase("commentary") } });
+        notify("item/agentMessage/delta", { threadId, turnId, itemId: `msg-${turnId}`, delta: "Running it." });
+        notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg-${turnId}`, text: "Running it.", ...phase("commentary") } });
+    }
     if (process.env.FAKE_CODEX_LIMIT_UPDATE) notify("account/rateLimits/updated", JSON.parse(process.env.FAKE_CODEX_LIMIT_UPDATE));
     if (process.env.FAKE_LIMIT_ERROR === "1") {
         notify("turn/completed", { threadId, turn: { id: turnId, status: "failed", error: { message: "Usage cap", codexErrorInfo: "usageLimitExceeded" } } });
@@ -484,6 +515,42 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
         }
         notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg2-${turnId}`, text: "Started it in the background.", ...phase("final_answer") } });
         spend(threadId, turnId, tokens(120, 20, 30, 5));
+        return finish(t.interrupted ? "interrupted" : "completed");
+    }
+    if (scenario === "helper") {
+        const child = "thr-helper";
+        const childTurn = `turn-helper-${++helper.turns}`;
+        const item = { type: "subAgentActivity", id: `act-${turnId}`, kind: helper.started ? "interacted" : "started", agentThreadId: child, agentPath: "/root/helper", model: "gpt-test", reasoningEffort: "medium" };
+        helper.started = true;
+        const under = (helper.loaded ??= { approvalPolicy: policy.approvalPolicy, sandbox: policy.sandboxPolicy?.type });
+        // FAKE_HELPER_EARLY=1: its turn starts (and works) before the main thread says it messaged it.
+        const early = process.env.FAKE_HELPER_EARLY === "1";
+        const named = () => (notify("item/started", { threadId, turnId, item }), notify("item/completed", { threadId, turnId, item }));
+        if (!early) named();
+        else setTimeout(named, 200);
+        log({ helper: { turn: childTurn, ...under } });
+        const over = new Promise<void>((resolve) => {
+            const stop = (status: string) => {
+                if (!childTurns.delete(child)) return;
+                notify("turn/completed", { threadId: child, turn: { id: childTurn, rootTurnId: turnId, status, error: null } });
+                if (status === "completed") resolve();
+            };
+            childTurns.set(child, { turnId: childTurn, stop });
+        });
+        notify("turn/started", { threadId: child, turn: { id: childTurn, rootTurnId: turnId, status: "inProgress" } });
+        if (process.env.FAKE_HELPER !== "works")
+            setTimeout(async () => {
+                if (childTurns.get(child)?.turnId !== childTurn) return;
+                const command = "touch from-helper";
+                const cmd = { type: "commandExecution", id: `h-${childTurn}`, command: `/bin/zsh -lc '${command}'`, cwd, status: "inProgress", commandActions: [{ type: "unknown", command }], aggregatedOutput: null, exitCode: null };
+                notify("item/started", { threadId: child, turnId: childTurn, item: cmd });
+                const d = under.approvalPolicy === "never" ? "accept" : (await serverRequest("item/commandExecution/requestApproval", { threadId: child, turnId: childTurn, itemId: cmd.id, command: cmd.command, cwd, commandActions: cmd.commandActions, availableDecisions: ["accept", "decline", "cancel"] }))?.decision;
+                log({ helperRan: { turn: childTurn, asked: under.approvalPolicy !== "never", ran: d === "accept" } });
+                notify("item/completed", { threadId: child, turnId: childTurn, item: { ...cmd, status: d === "accept" ? "completed" : "declined", exitCode: d === "accept" ? 0 : null, aggregatedOutput: "" } });
+                childTurns.get(child)?.stop("completed");
+            }, 80);
+        if (process.env.FAKE_AGENT_PARENT !== "done") await Promise.race([over, new Promise<void>((r) => (t.wake = r))]);
+        notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg2-${turnId}`, text: "That's what it did.", ...phase("final_answer") } });
         return finish(t.interrupted ? "interrupted" : "completed");
     }
     if (scenario === "bgagent") {
@@ -574,13 +641,53 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
         else notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `stream-${turnId}`, text: "more more" } });
         return finish(t.interrupted ? "interrupted" : "completed");
     }
-    if (scenario === "slow" && turnSeq === 1) {
+    if (scenario === "async-question" || scenario === "async-finished") {
+        if (process.env.FAKE_ASYNC_AFTER_MS) await Bun.sleep(Number(process.env.FAKE_ASYNC_AFTER_MS));
+        for (const [i, title] of (JSON.parse(process.env.FAKE_ASYNC_TITLES ?? '["Which color?"]') as string[]).entries()) {
+            const item = { type: "agentMessage", id: `ask-${turnId}-${i}`, delivery: "async", phase: "final_answer", questions: [{ title, options: ["Red", "Blue"] }] };
+            const text = `${title}\n- Red\n- Blue`;
+            notify("item/started", { threadId, turnId, item: { ...item, text: "" } });
+            notify("item/agentMessage/delta", { threadId, turnId, itemId: item.id, delta: text });
+            notify("item/completed", { threadId, turnId, item: { ...item, text } });
+        }
+        if (process.env.FAKE_ASYNC_BLOCKING === "1") log({ userInput: await serverRequest("item/tool/requestUserInput", { threadId, turnId, itemId: `block-${turnId}`, questions: [{ id: "size", header: "Size", question: "Which size?", options: [{ label: "Big" }, { label: "Small" }] }] }) });
+        if (scenario === "async-finished") return finish("completed");
+    }
+    if ((scenario === "slow" && turnSeq === 1) || scenario === "async-question") {
         // The first turn works until interrupted (or a while).
-        await Promise.race([new Promise<void>((r) => (t.wake = r)), Bun.sleep(5000)]);
+        await Promise.race([new Promise<void>((r) => (t.wake = r)), Bun.sleep(Number(process.env.FAKE_SLOW_MS ?? 5000))]);
         // Its next step takes what was steered (FAKE_STEER_PENDING).
         if (!t.interrupted) takePending(t);
         // FAKE_STEER_WAKES=1: a steer ends the wait, and the answer says what it heard.
         if (t.steered?.length && !t.interrupted) notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg-heard-${turnId}`, text: `Heard: ${t.steered.join(" | ")}` } });
+        return finish(t.interrupted ? "interrupted" : "completed");
+    }
+    if (scenario === "plan") {
+        const planning = modes.get(threadId)?.mode === "plan";
+        const item = { type: "plan", id: `${turnId}-plan`, text: "" };
+        const text = process.env.FAKE_PLAN ?? "# Add a greeting\n\n1. Write hello.txt";
+        if (planning && process.env.FAKE_PLAN_ASKS && turnSeq === 1) {
+            const ask = { type: "agentMessage", id: `ask-${turnId}`, delivery: "async", phase: "final_answer", questions: [{ title: process.env.FAKE_PLAN_ASKS, options: ["English", "French"] }] };
+            notify("item/started", { threadId, turnId, item: { ...ask, text: "" } });
+            notify("item/completed", { threadId, turnId, item: { ...ask, text: process.env.FAKE_PLAN_ASKS } });
+        }
+        if (planning) {
+            notify("item/started", { threadId, turnId, item });
+            notify("item/plan/delta", { threadId, turnId, itemId: item.id, delta: text });
+            // A steer or an interrupt ends the wait.
+            if (process.env.FAKE_PLAN_MS) await Promise.race([new Promise<void>((r) => (t.wake = r)), Bun.sleep(Number(process.env.FAKE_PLAN_MS))]);
+            if (t.interrupted) return finish("interrupted");
+            notify("item/completed", { threadId, turnId, item: { ...item, text } });
+        }
+        notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg2-${turnId}`, text: planning ? "\n" : "Built it.", ...phase("final_answer") } });
+        spend(threadId, turnId, tokens(120, 20, 30, 5));
+        // It stays a moment after the plan: a message can still be steered into it.
+        if (process.env.FAKE_PLAN_AFTER_MS) await Promise.race([new Promise<void>((r) => (t.wake = r)), Bun.sleep(Number(process.env.FAKE_PLAN_AFTER_MS))]);
+        // With what was steered, another plan: the same item id, as one turn's plans have.
+        if (process.env.FAKE_PLAN_AGAIN && planning && t.steered?.length && !t.interrupted) {
+            notify("item/started", { threadId, turnId, item });
+            notify("item/completed", { threadId, turnId, item: { ...item, text: process.env.FAKE_PLAN_AGAIN } });
+        }
         return finish(t.interrupted ? "interrupted" : "completed");
     }
     if (scenario === "steps") {
@@ -595,6 +702,18 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
         ran(2);
         spend(threadId, turnId, tokens(120, 20, 30, 5));
         notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg2-${turnId}`, text: "Finished.", ...phase("final_answer") } });
+        return finish("completed");
+    }
+    if (scenario === "rest") {
+        const durationMs = Number(process.env.FAKE_REST_MS ?? 600_000);
+        const rest = { type: "sleep", id: `rest-${turnId}`, durationMs };
+        notify("item/started", { threadId, turnId, item: rest });
+        await Promise.race([new Promise<void>((r) => (t.wake = r)), Bun.sleep(durationMs)]);
+        // Interrupted, the rest never completes: the turn is just over.
+        if (t.interrupted) return finish("interrupted");
+        notify("item/completed", { threadId, turnId, item: rest });
+        takePending(t);
+        notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg-rested-${turnId}`, text: t.steered?.length ? `Heard: ${t.steered.join(" | ")}` : "Rested." } });
         return finish("completed");
     }
     if (scenario === "edit") {
@@ -631,6 +750,29 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
                 notify("item/completed", { threadId, turnId, item: { ...item, status: "failed", error: { message: hooked.deny } } });
                 results.push(`(denied: ${hooked.deny})`);
                 continue;
+            }
+            if (s.decides?.has(c.tool) && policy.approvalPolicy !== "never") {
+                const refused = (message: string) => {
+                    notify("item/completed", { threadId, turnId, item: { ...item, status: "failed", error: { message } } });
+                    results.push(`(${message})`);
+                };
+                if (policy.approvalsReviewer === "auto_review") {
+                    const review = { threadId, turnId, reviewId: `rev-${item.id}`, targetItemId: item.id, action: { type: "mcpToolCall", server, toolName: c.tool, connectorId: null, connectorName: null, toolTitle: null } };
+                    const denied = process.env.FAKE_REVIEW_DENY === "1";
+                    notify("item/autoApprovalReview/started", { ...review, review: { status: "inProgress" } });
+                    notify("item/autoApprovalReview/completed", { ...review, decisionSource: "agent", review: { status: denied ? "denied" : "approved", riskLevel: denied ? "high" : "low", userAuthorization: "high", rationale: "Judged." } });
+                    if (denied) {
+                        refused("rejected by the reviewer");
+                        continue;
+                    }
+                } else {
+                    const e = await serverRequest("mcpServer/elicitation/request", { threadId, turnId, serverName: server, mode: "form", _meta: { codex_approval_kind: "mcp_tool_call", persist: ["session", "always"], tool_name: c.tool, tool_params: c.args }, message: `Allow the ${server} MCP server to run tool "${c.tool}"?`, requestedSchema: { type: "object", properties: {} } });
+                    log({ elicitation: e });
+                    if (e?.action !== "accept") {
+                        refused("user rejected MCP tool call");
+                        continue;
+                    }
+                }
             }
             // Codex sends the call's id in the request's _meta.
             const r = await callTool(s, c.tool, c.args, { callId: item.id });
@@ -881,6 +1023,10 @@ async function handle(m: any) {
     const reply = (result: unknown) => out({ id: m.id, result });
     const fail = (message: string) => out({ id: m.id, error: { code: -32600, message } });
     const p = m.params ?? {};
+    if (process.env.FAKE_CODEX_SILENT === m.method && m.method) return;
+    // A Codex from before thread/fork: its answer to a method it doesn't know (0.177.4's words).
+    if (process.env.FAKE_NO_FORK === "1" && m.method === "thread/fork") return fail("Invalid request: unknown variant `thread/fork`, expected one of `initialize`, `thread/start`, `thread/resume`");
+    if (process.env.FAKE_THREAD_ERROR && ["thread/start", "thread/resume", "thread/fork"].includes(m.method)) return fail(process.env.FAKE_THREAD_ERROR);
     if ((m.method === "thread/start" || m.method === "thread/resume") && p.config?.mcp_servers?.cavvy?.url && process.env.FAKE_REJECT_CONFIG === "1") return fail("invalid config: unknown field `default_tools_approval_mode`");
     switch (m.method) {
         case "initialize":
@@ -908,6 +1054,13 @@ async function handle(m: any) {
             });
         case "initialized":
             return;
+        case "getAuthStatus": {
+            if (process.env.FAKE_AUTH_STATUS === "unsupported") return out({ id: m.id, error: { code: -32601, message: "Method not found" } });
+            if (process.env.FAKE_AUTH_STATUS === "malformed") return reply({});
+            if (process.env.FAKE_AUTH_STATUS === "busy") return fail("server busy");
+            const a = process.env.FAKE_ACCOUNT ?? "chatgpt";
+            return reply({ authMethod: a === "none" ? null : a === "apikey" ? "apiKey" : "chatgpt", requiresOpenaiAuth: true });
+        }
         case "account/read": {
             const a = process.env.FAKE_ACCOUNT ?? "chatgpt";
             return reply(a === "none" ? { account: null, requiresOpenaiAuth: true } : a === "apikey" ? { account: { type: "apiKey" }, requiresOpenaiAuth: true } : { account: { type: "chatgpt", email: process.env.FAKE_EMAIL ?? "me@example.com", planType: process.env.FAKE_PLAN ?? "plus" }, requiresOpenaiAuth: true });
@@ -921,7 +1074,7 @@ async function handle(m: any) {
                     { id: "gpt-hidden", model: "gpt-hidden", displayName: "Hidden", hidden: true, isDefault: false, supportedReasoningEfforts: [], inputModalities: ["text"] },
                     { id: "gpt-other", model: "gpt-other", displayName: "Other", hidden: false, isDefault: false, supportedReasoningEfforts: [{ reasoningEffort: "low" }], inputModalities: ["text"] },
                     // As Codex 0.163 lists it: the tier is "priority", the legacy field still says "fast".
-                    { serviceTiers: [{ id: "priority", name: "Fast", description: "Fast service" }], additionalSpeedTiers: ["fast"], defaultServiceTier: null, id: "gpt-test", model: "gpt-test", displayName: "GPT Test", hidden: false, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }], inputModalities: ["text", "image"] },
+                    { serviceTiers: [{ id: "priority", name: "Fast", description: "Fast service" }], additionalSpeedTiers: ["fast"], defaultServiceTier: null, id: "gpt-test", model: "gpt-test", displayName: "GPT Test", hidden: false, isDefault: true, ...(process.env.FAKE_PERSISTENT === "1" ? { defaultReasoningEffort: "low" } : {}), supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }, ...(process.env.FAKE_PERSISTENT === "1" ? [{ reasoningEffort: "persistent" }] : [])], inputModalities: ["text", "image"] },
                 ],
                 nextCursor: null,
             });
@@ -940,16 +1093,22 @@ async function handle(m: any) {
             // A new thread starts with no usage.
             usageOf.delete(fresh);
             rollout(fresh, true);
-            return reply({ thread: { id: fresh }, model: projectModel() ?? p.model ?? "gpt-test", serviceTier: tiers.get(fresh) ?? "default" });
+            setMode(fresh, null);
+            return reply({ thread: { id: fresh }, model: projectModel() ?? p.model ?? "gpt-test", serviceTier: tiers.get(fresh) ?? "default", ...modeOf(fresh) });
         case "thread/resume":
             if (process.env.FAKE_SLOW_RESUME) await Bun.sleep(Number(process.env.FAKE_SLOW_RESUME));
+            if (process.env.FAKE_ROLLOUT_ERROR) {
+                const path = `/folder with spaces/${"nested/".repeat(28)}rollout-2026-01-01T00-00-00-${p.threadId}.jsonl`;
+                const message = `failed to read thread: thread-store internal error: failed to read session metadata ${path}: rollout at ${path} ${process.env.FAKE_ROLLOUT_ERROR}`;
+                return out({ id: m.id, error: { code: -32603, message } });
+            }
             if (String(p.threadId).startsWith("gone") || p.threadId === process.env.FAKE_GONE_ID) return fail(`thread not found: ${p.threadId}`);
             if (!rollout(String(p.threadId))) return fail(`no rollout found for thread id ${p.threadId}`);
             threadPolicy(p);
             await startMcp(p.config);
             if (!tiers.has(p.threadId)) setTier(p.threadId, process.env.FAKE_THREAD_TIER ?? null);
             if ("serviceTier" in p) setTier(p.threadId, p.serviceTier);
-            reply({ thread: { id: p.threadId }, model: projectModel() ?? p.model ?? "gpt-test", serviceTier: tiers.get(p.threadId) ?? "default" });
+            reply({ thread: { id: p.threadId }, model: projectModel() ?? p.model ?? "gpt-test", serviceTier: tiers.get(p.threadId) ?? "default", ...modeOf(p.threadId) });
             // The thread's last usage again, with that earlier turn's id.
             repeatUsage(p.threadId);
             return;
@@ -971,7 +1130,8 @@ async function handle(m: any) {
                 usageOf.set(id, { ...u });
                 if (usageFile) saveJson(usageFile, Object.fromEntries(usageOf));
             }
-            return reply({ thread: { id }, model: projectModel() ?? p.model ?? "gpt-test", serviceTier: "default" });
+            setMode(id, modes.get(p.threadId));
+            return reply({ thread: { id }, model: projectModel() ?? p.model ?? "gpt-test", serviceTier: "default", ...modeOf(id) });
         }
         case "turn/start": {
             if (p.threadId === "thr-oneoff") {
@@ -1000,6 +1160,10 @@ async function handle(m: any) {
             }
             // Like Codex's: a value (or null) changes the thread's tier from this turn on; leaving it out keeps it.
             if ("serviceTier" in p) setTier(p.threadId, p.serviceTier);
+            if (p.collaborationMode) {
+                if (!experimental) return fail("turn/start.collaborationMode requires experimentalApi capability");
+                setMode(p.threadId, p.collaborationMode);
+            }
             const turnId = `turn-${++turnSeq}`;
             recordSent(String(p.threadId), p.input);
             lastPolicy = p;
@@ -1021,7 +1185,7 @@ async function handle(m: any) {
                 await runTurn(p.threadId, turnId, p, p.input, typeof p.clientUserMessageId === "string" ? p.clientUserMessageId : null);
                 return reply({ turn: { id: turnId, status: "inProgress" } });
             }
-            reply({ turn: { id: turnId, status: "inProgress" } });
+            if (!process.env.FAKE_PROMPT_NO_ACK) reply({ turn: { id: turnId, status: "inProgress" } });
             // FAKE_STARTED_LATE_MS=n: as Codex 0.163 does, the turn is active only n ms after turn/start answered (#439).
             const late = Number(process.env.FAKE_STARTED_LATE_MS ?? 0);
             if (late > 0 && !startedEarly.has(turnId)) {
@@ -1081,6 +1245,8 @@ async function handle(m: any) {
         case "turn/interrupt":
             // FAKE_IGNORE_INTERRUPT=1: answers, and the turn goes on.
             if (process.env.FAKE_IGNORE_INTERRUPT === "1") return reply({});
+            // FAKE_IGNORE_INTERRUPT=helper: the helper's goes on.
+            if (process.env.FAKE_IGNORE_INTERRUPT === "helper" && p.threadId === "thr-helper") return reply({});
             // Answered, but not active yet (FAKE_STARTED_LATE_MS): Codex says no, and the turn runs on (#439).
             if (startingTurn !== undefined && p.turnId === startingTurn) {
                 log({ interruptRefused: { threadId: p.threadId, turnId: p.turnId } });
@@ -1109,14 +1275,14 @@ async function handle(m: any) {
                     if (!t) return fail("no active turn to steer");
                     (t.pending ??= []).push({ input: p.input, clientId });
                     log({ steerPending: { turnId: t.turnId, text: textOf(p.input) } });
-                    reply({ turnId: p.expectedTurnId });
+                    if (!process.env.FAKE_STEER_NO_ACK) reply({ turnId: p.expectedTurnId });
                     if (process.env.FAKE_STEER_WAKES === "1") t.wake?.();
                     // FAKE_STEER_TAKE_MS=n: taken n ms after it was accepted, whatever the turn is doing.
                     if (process.env.FAKE_STEER_TAKE_MS) setTimeout(() => !t.done && !t.interrupted && takePending(t), Number(process.env.FAKE_STEER_TAKE_MS));
                     return;
                 }
                 recordSent(String(p.threadId), p.input);
-                reply({ turnId: p.expectedTurnId });
+                if (!process.env.FAKE_STEER_NO_ACK) reply({ turnId: p.expectedTurnId });
                 if (t) userMessage(t.threadId, t.turnId, p.input, clientId);
             };
             // FAKE_STEER_MS: answered that late (as FAKE_STEER_FAIL says), and other requests go on meanwhile.
@@ -1138,6 +1304,13 @@ async function handle(m: any) {
             }
             return accept();
         }
+        case "thread/archive":
+        case "thread/unarchive":
+            if (process.env.FAKE_NO_ARCHIVE === "1") return fail(`unknown method ${m.method}`);
+            if (p.threadId === "thr-helper" && m.method === "thread/archive") helper.loaded = undefined;
+            return reply({});
+        case "thread/loaded/list":
+            return reply({ data: ["thr-new", ...(helper.loaded ? ["thr-helper"] : [])], nextCursor: null });
         case "thread/compact/start": {
             reply({});
             // As 0.163 runs it: a turn, which first reports the usage as it was, then the compaction's.

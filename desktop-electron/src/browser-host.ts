@@ -6,7 +6,8 @@
 //   - the few browser-wide ones the pool uses are answered here: making a tab (Target.createTarget), closing and
 //     fronting one, the browser's version, and what the pool turns on (auto-attach, discovery, downloads);
 //   - Cavvy.viewSize tells a page its real size and scale (it is never emulated), Cavvy.humanInput that the person
-//     used it directly (as a click in the streamed pane does: the agent is told, not kept out).
+//     used it directly (as a click in the streamed pane does: the agent is told, not kept out);
+//   - Cavvy.setSize asks for the size a page is streamed at, for a phone: it gets it while the window doesn't show it.
 // No DevTools port is opened: only the server, with its token, reaches these pages.
 //
 // A popup the person opens (a page's sign-in window, say: window.open asking for a window, within moments of their
@@ -29,6 +30,8 @@ import { nextRest } from "./tab-rest";
 import { problem } from "./problems";
 import { frontFor, isFrontCert, type FrontLease } from "./lent-front";
 
+/** Chrome's canvas for a page that asks for a dark colour scheme. */
+const DARK_CANVAS = "rgb(18, 18, 18)";
 /**
  * The colour a browser paints a page's canvas: its root's background, else its body's, else the canvas of the colour
  * scheme it asks for (Chrome's dark one, or white). Read in a world of its own, so the page neither sees nor changes it.
@@ -41,12 +44,29 @@ const CANVAS_JS = `(() => {
     if (seen(body)) return body;
     const asks = (root.colorScheme + " " + (document.querySelector('meta[name="color-scheme"]')?.content ?? "")).toLowerCase();
     const dark = asks.includes("dark") && (!asks.includes("light") || matchMedia("(prefers-color-scheme: dark)").matches);
-    return dark ? "rgb(18, 18, 18)" : "rgb(255, 255, 255)";
+    return dark ? "${DARK_CANVAS}" : "rgb(255, 255, 255)";
 })()`;
+/**
+ * A streamed page's canvas, behind everything in it: a page here is see-through where it paints nothing (the window
+ * paints its colour behind it), which a JPEG shows as black. Blended so that it shows only there, whatever background
+ * the page has or is given later: white darkens nothing over it, and Chrome's dark lightens nothing but near-black.
+ * On the head, which isn't otherwise drawn and pages don't style.
+ */
+const underCss = (dark: boolean) =>
+    `:where(head) { display: block; position: fixed; inset: 0; z-index: -2147483648; pointer-events: none; ${dark ? `background: ${DARK_CANVAS}; mix-blend-mode: lighten` : "background: rgb(255, 255, 255); mix-blend-mode: darken"}; }`;
 /** The world CANVAS_JS runs in: not the page's (0), nor Electron's own (999). */
 const CANVAS_WORLD = 1001;
+/** The most a stream waits for its page's canvas (`under`). */
+const UNDER_WAIT_MS = 500;
+/** Chromium draws a webview no larger than this much of the window: asked for more, its picture is cut short. */
+const DRAWN = 1.3;
+/** The most a page's new size is waited for (Cavvy.setSize). */
+const SIZE_WAIT_MS = 500;
 /** The most `painted` waits for a page to draw at a new size. */
 const PAINT_WAIT_MS = 2000;
+
+/** A size a page is laid out at, and its screen's scale. */
+type PageSize = { width: number; height: number; scale: number };
 
 interface Tab {
     targetId: string;
@@ -88,9 +108,24 @@ interface Tab {
     strayTimer?: ReturnType<typeof setTimeout>;
     /** The popup windows it opened for the person, and the ones those opened. */
     popups: Set<BrowserWindow>;
-    /** The sessions of its frames from other sites, each with the frame's session it's in (undefined: the page). */
+    /** The sessions of its frames from other sites and of its workers, each with the session it's in (undefined: the page). */
     children: Map<string, string | undefined>;
     frozen: boolean;
+    /** The size the GUI last laid it out at (`sized`), and what waits for the next. */
+    size?: PageSize;
+    resized?: () => void;
+    /** The size it's to be streamed at (Cavvy.setSize). */
+    asked?: { width: number; height: number };
+    /** The colour of its page's canvas (CANVAS_JS), once read. */
+    canvas?: string;
+    /** Its page goes out as pictures (Page.startScreencast), to a phone. */
+    streamed?: boolean;
+    /** The canvas a streamed page was given (`under`): the style, and its key. */
+    underlay?: { css: string; key: string };
+    /** Reads `canvas` again: its page may ask for another at another size. */
+    readCanvas?: () => void;
+    /** The changes to that so far, one at a time. */
+    laying?: Promise<void>;
     /** Not drawn (frozen, or playing sound and only hidden): the GUI hides its webview. */
     hidden: boolean;
     /** Chromium refused to freeze it once: it isn't tried again. */
@@ -181,7 +216,7 @@ export class BrowserHost {
     private noFilesSessions = new WeakSet<Session>();
     private lentSessions = new WeakSet<Session>();
     private tabsBySid = new Map<string, Tab>();
-    /** A tab's frames from other sites, by their sessions. */
+    /** A tab's frames from other sites and its workers, by their sessions. */
     private childOf = new Map<string, Tab>();
     private tabsById = new Map<string, Tab>();
     private tabsByKey = new Map<string, Tab>();
@@ -189,6 +224,8 @@ export class BrowserHost {
     /** Counts the times a page became the person's (theirs). */
     private personSeq = 0;
     private attaching: string[] = [];
+    /** Tabs being made, by key, each with the size the GUI laid it out at meanwhile: it says each size once. */
+    private making = new Map<string, PageSize | undefined>();
     private attachWaiters = new Map<string, { partition: string; resolve: (wc: WebContents) => void }>();
     private closing = false;
     /** Each tab's DevTools window, by the GUI's key for the tab. */
@@ -283,9 +320,11 @@ export class BrowserHost {
         const now = Date.now();
         this.reportInUse(now);
         // CPU of each page process since the last look (percentCPUUsage is since the previous getAppMetrics).
-        const cpu = new Map(app.getAppMetrics().map((m) => [m.pid, m.cpu.percentCPUUsage]));
+        // Not asked with no tabs: it reads every process of the app, and a new tab isn't frozen before it has been read again.
+        const cpu = new Map(this.tabsById.size ? app.getAppMetrics().map((m) => [m.pid, m.cpu.percentCPUUsage]) : []);
         for (const tab of this.tabsById.values()) {
-            const onScreen = this.onScreen.has(tab.key);
+            // Watched on a phone counts too: a page gone still is waited on there as it is here.
+            const onScreen = this.onScreen.has(tab.key) || tab.streamed === true;
             if (onScreen) tab.usedAt = now;
             const live = !tab.closed && !tab.wc.isDestroyed();
             const step = nextRest(
@@ -540,9 +579,45 @@ export class BrowserHost {
     }
 
     /** The GUI laid a tab's webview out at this size: its page's real viewport. */
-    sized(key: string, size: { width: number; height: number; scale: number }) {
+    sized(key: string, size: PageSize) {
         const tab = this.tabsByKey.get(key);
-        if (tab && !tab.closed) this.event(tab.channel, "Cavvy.viewSize", size, tab.sid);
+        if (this.making.has(key)) this.making.set(key, size);
+        if (!tab || tab.closed) return;
+        tab.size = size;
+        this.event(tab.channel, "Cavvy.viewSize", size, tab.sid);
+        tab.resized?.();
+    }
+
+    /** As much of a size as the window can draw, in the GUI's own points. */
+    private drawn(size: { width: number; height: number }) {
+        const win = this.window();
+        if (!win) return size;
+        const zoom = win.webContents.getZoomFactor();
+        const [width, height] = win.getContentSize().map((n) => Math.floor((n / zoom) * DRAWN)) as [number, number];
+        return { width: Math.min(size.width, width), height: Math.min(size.height, height) };
+    }
+
+    /** The window was resized: what it can draw of a streamed page goes by its size. */
+    windowSized() {
+        for (const tab of this.tabsByKey.values()) if (tab.asked) this.toGui({ type: "size", key: tab.key, size: this.drawn(tab.asked) });
+    }
+
+    /** Asks the GUI for this size while it doesn't show the tab (undefined: the agent's), and waits until it has it. */
+    private async setSize(tab: Tab, asked?: { width: number; height: number }) {
+        tab.asked = asked;
+        const size = asked && this.drawn(asked);
+        this.toGui({ type: "size", key: tab.key, size });
+        if (!size) return;
+        // It has the size it keeps: said again, as the page may take it for the one asked for.
+        if (this.onScreen.has(tab.key) || (tab.size?.width === size.width && tab.size.height === size.height)) {
+            if (tab.size) this.event(tab.channel, "Cavvy.viewSize", tab.size, tab.sid);
+            return;
+        }
+        await new Promise<void>((r) => {
+            tab.resized = r;
+            setTimeout(r, SIZE_WAIT_MS);
+        });
+        tab.resized = undefined;
     }
 
     /**
@@ -785,8 +860,8 @@ export class BrowserHost {
         const p = cmd.params ?? {};
         const frameOf = cmd.sessionId ? this.childOf.get(cmd.sessionId) : undefined;
         if (frameOf) {
-            // A frame's own session: straight to it (it is set up and let go as the pool says, Page.watchFrame).
-            if (frameOf.channel !== channel || frameOf.closed) return this.fail(channel, cmd.id, "No such frame");
+            // A frame's or a worker's own session: straight to it (it is set up and let go as the pool says).
+            if (frameOf.channel !== channel || frameOf.closed) return this.fail(channel, cmd.id, "No such frame or worker");
             return this.answer(channel, cmd.id, (await frameOf.wc.debugger.sendCommand(cmd.method, p, cmd.sessionId)) ?? {});
         }
         if (cmd.sessionId) {
@@ -799,7 +874,13 @@ export class BrowserHost {
                 if (url) void tab.wc.loadURL(url).catch(() => undefined);
                 return this.answer(channel, cmd.id, {});
             }
+            // A popup window of the person's shares the page's process, and would end with it.
+            if (cmd.method === "Page.crash" && tab.popups.size) return this.fail(channel, cmd.id, "A popup of this page is open");
             await this.wake(tab);
+            if (cmd.method === "Cavvy.setSize") {
+                await this.setSize(tab, p.width && p.height ? { width: Number(p.width), height: Number(p.height) } : undefined);
+                return this.answer(channel, cmd.id, {});
+            }
             const input = cmd.method.startsWith("Input.");
             if (input) tab.agentInputs++;
             const keys = input && cmd.method !== "Input.dispatchMouseEvent";
@@ -811,6 +892,12 @@ export class BrowserHost {
                 // The person's pages still hold the keyboard now, if they do, and this act may take it from them.
                 for (const t of this.tabsByKey.values()) if (t !== tab && t.theirs) this.frameNow(t);
                 this.left(tab);
+            }
+            if (cmd.method === "Page.startScreencast" || cmd.method === "Page.stopScreencast") {
+                tab.streamed = cmd.method === "Page.startScreencast";
+                if (tab.streamed) tab.readCanvas?.();
+                // A page held by a dialog takes nothing in: the stream starts all the same.
+                await Promise.race([this.under(tab), new Promise((r) => setTimeout(r, UNDER_WAIT_MS))]);
             }
             try {
                 // Never through the window's focus into the UI (guest-input.ts).
@@ -847,6 +934,21 @@ export class BrowserHost {
         }
     }
 
+    /** Gives a streamed page its canvas (underCss), and takes it away once it isn't streamed. `fresh`: another page loaded. */
+    private under(tab: Tab, fresh = false): Promise<void> {
+        const lay = async () => {
+            const css = tab.streamed ? underCss(tab.canvas === DARK_CANVAS) : undefined;
+            const was = tab.underlay;
+            if (tab.closed || (was?.css === css && !fresh)) return;
+            tab.underlay = undefined;
+            // In a fresh page there's nothing by that key, unless it was given as that page came in.
+            if (was) await tab.wc.removeInsertedCSS(was.key).catch(() => undefined);
+            if (css) tab.underlay = { css, key: await tab.wc.insertCSS(css) };
+        };
+        // Gone, or between pages: given again as the next one loads.
+        return (tab.laying = (tab.laying ?? Promise.resolve()).then(lay).catch(() => undefined));
+    }
+
     // -----------------------------------------------------------------------
     // Tabs
 
@@ -860,6 +962,11 @@ export class BrowserHost {
         // Numbered before anything is awaited: tabs opened at once get numbers of their own.
         const n = ++this.seq;
         const key = `tab-${n}`;
+        this.making.set(key, undefined);
+        return this.makeTab(channel, n, key, openerId).finally(() => this.making.delete(key));
+    }
+
+    private async makeTab(channel: Channel, n: number, key: string, openerId?: string): Promise<Tab> {
         const wc = await new Promise<WebContents>((resolve, reject) => {
             const timer = setTimeout(() => {
                 this.attachWaiters.delete(key);
@@ -886,7 +993,7 @@ export class BrowserHost {
         if (wc.isLoading()) await new Promise<void>((r) => wc.once("did-stop-loading", () => r()));
         wc.debugger.attach("1.3");
         const { targetInfo } = (await wc.debugger.sendCommand("Target.getTargetInfo")) as { targetInfo: { targetId: string } };
-        const tab: Tab = { targetId: targetInfo.targetId, sid: `desktop-${n}`, key, wc, channel, openerId, agentInputs: 0, closed: false, usedAt: Date.now(), personAt: 0, agentAt: 0, popups: new Set(), children: new Map(), frozen: false, hidden: false };
+        const tab: Tab = { targetId: targetInfo.targetId, sid: `desktop-${n}`, key, wc, channel, openerId, agentInputs: 0, closed: false, usedAt: Date.now(), personAt: 0, agentAt: 0, popups: new Set(), children: new Map(), frozen: false, hidden: false, size: this.making.get(key) };
         // Its channel closed while it was being made (its server removed, say): the page goes, not left open unowned.
         if (channel.closed) {
             this.closeTab(tab, false);
@@ -899,11 +1006,11 @@ export class BrowserHost {
 
         wc.debugger.on("message", (_e, method, params, childSession) => {
             // The page's own events go out under the tab's session; its frames from other sites (the pool attaches them
-            // to check what they load, Page.watchFrame) under theirs.
+            // to check what they load, Page.watchFrame) and its workers (Page.watchWorker, sharedScript) under theirs.
             const from = childSession || undefined;
             if (from && !tab.children.has(from)) return;
             const p = params as { sessionId?: string; targetInfo?: { type?: string } };
-            if (method === "Target.attachedToTarget" && p.sessionId && p.targetInfo?.type === "iframe") {
+            if (method === "Target.attachedToTarget" && p.sessionId && ["iframe", "worker", "shared_worker"].includes(p.targetInfo?.type ?? "")) {
                 tab.children.set(p.sessionId, from);
                 this.childOf.set(p.sessionId, tab);
             } else if (method === "Target.detachedFromTarget" && p.sessionId) this.forgetFrame(tab, p.sessionId);
@@ -919,18 +1026,20 @@ export class BrowserHost {
         wc.on("did-navigate-in-page", changed);
         // What the window paints behind the page (BrowserHostLayer): its canvas's colour, so where the page hasn't drawn
         // yet (a strip as its pane widens, until it draws at the new width) is the page's colour, not a white line.
-        let canvasColor = "";
         const canvas = () => {
             if (tab.closed || wc.isDestroyed()) return;
             void wc.executeJavaScriptInIsolatedWorld(CANVAS_WORLD, [{ code: CANVAS_JS }]).then(
                 (color: unknown) => {
-                    if (typeof color !== "string" || color === canvasColor || tab.closed) return;
-                    canvasColor = color;
+                    if (typeof color !== "string" || color === tab.canvas || tab.closed) return;
+                    tab.canvas = color;
+                    if (tab.streamed) void this.under(tab);
                     this.toGui({ type: "canvas", key, color });
                 },
                 () => {},
             );
         };
+        tab.readCanvas = canvas;
+        wc.on("did-navigate", () => (tab.streamed || tab.underlay) && void this.under(tab, true));
         wc.on("dom-ready", canvas);
         wc.on("did-finish-load", canvas);
         wc.on("did-navigate-in-page", canvas);
@@ -972,6 +1081,8 @@ export class BrowserHost {
             if (tab.agentInputs === 0) this.tabKey(input);
         });
         wc.on("before-mouse-event", (_e, mouse) => person(mouse.type));
+        // "Leave this page?" is answered yes, as a headless browser's is (Page): unanswered, the tab silently stayed.
+        wc.on("will-prevent-unload", (e) => e.preventDefault());
         wc.on("render-process-gone", () => this.event(channel, "Inspector.targetCrashed", {}, tab.sid));
         this.toGui({ type: "ready", key, targetId: tab.targetId });
         if (!openerId) this.announce(tab);
@@ -1003,7 +1114,7 @@ export class BrowserHost {
         });
     }
 
-    /** A frame's session that ended, with those of the frames inside it, which may not be told of on their own. */
+    /** A frame's or a worker's session that ended, with those inside it, which may not be told of on their own. */
     private forgetFrame(tab: Tab, session: string) {
         for (const [child, parent] of tab.children) if (parent === session) this.forgetFrame(tab, child);
         tab.children.delete(session);

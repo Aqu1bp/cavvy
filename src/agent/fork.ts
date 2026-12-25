@@ -50,8 +50,11 @@ const COPIED: Record<Line["t"], boolean> = {
     planLink: false,
     // Its cards stay the original's: started from a fork too, the same task would start twice.
     suggestion: false,
+    // What the user tagged is in the conversation the fork goes on with.
+    tagged: true,
     // The original's background work stays its own: the fork doesn't inherit it.
     bgtask: false,
+    report: false,
     // A fork doesn't take the original's schedules: they'd run twice.
     schedules: false,
     // A goal belongs to the run that set it: the fork starts without one.
@@ -376,14 +379,14 @@ function forkLines(original: Session, o: ForkOptions & { source?: Line[]; id?: s
     const parked = o.shareBackends === false ? [] : original.parkedBackends().filter((p) => p.session.synced <= o.cut && original.markParkedForked(p));
     const model = o.model ?? original.model;
     const lines: Line[] = [
-        { t: "meta", id, cwd: original.meta.cwd, createdAt: o.createdAt ?? Date.now(), version: APP_VERSION, system: original.meta.system, forkOf, ...(original.meta.from ? { from: original.meta.from } : {}) },
+        { t: "meta", id, cwd: original.meta.cwd, createdAt: o.createdAt ?? Date.now(), version: APP_VERSION, system: original.meta.system, forkOf, ...(original.meta.from ? { from: original.meta.from } : {}), ...(original.meta.startedOn ? { startedOn: original.meta.startedOn } : {}), ...(original.meta.onBranch ? { onBranch: true as const } : {}) },
         ...copied.map((l) => l.t === "import" ? { ...l, inherited: true as const } : l),
         { t: "title", title: forkTitle(shown) },
         ...(model ? [{ t: "model" as const, model }] : []),
         ...(original.fastMode !== undefined ? [{ t: "fastMode" as const, enabled: original.fastMode }] : []),
         ...Object.entries(original.accounts).map(([provider, id]) => ({ t: "account" as const, provider, id })),
-        ...shared.map(([provider, b]) => ({ t: "backend" as const, provider, id: b.id, synced: b.synced, fork: true, ...(b.unsent ? { unsent: b.unsent } : {}), ...placeFields(original.backendPlace(provider)) })),
-        ...parked.map((p) => ({ t: "parked" as const, provider: p.provider, id: p.session.id, synced: p.session.synced, fork: true, ...(p.session.unsent ? { unsent: p.session.unsent } : {}), folder: p.place.folder, ...(p.place.history ? { history: p.place.history } : {}) })),
+        ...shared.map(([provider, b]) => ({ t: "backend" as const, provider, ...b, fork: true, ...placeFields(original.backendPlace(provider)) })),
+        ...parked.map((p) => ({ t: "parked" as const, provider: p.provider, ...p.session, fork: true, folder: p.place.folder, ...(p.place.history ? { history: p.place.history } : {}) })),
     ];
 
     return { file, lines };

@@ -39,6 +39,7 @@
 .side-top .hb {
     width: 28px;
     height: 28px;
+    color: var(--text);
 }
 
 /* The app's mark, where there are no traffic lights. */
@@ -70,18 +71,10 @@
     padding: 0 calc(10 * var(--sp)) 0 calc(9 * var(--sp));
     border-radius: var(--radius-m);
     color: var(--text);
-    font-weight: 500;
     text-align: left;
     transition: background 0.1s;
     /* Its width decides whether the shortcut shows (below). */
     container-type: inline-size;
-}
-
-.nav-row > svg {
-    flex: none;
-    width: calc(16 * var(--sp));
-    height: calc(16 * var(--sp));
-    color: var(--text-2);
 }
 
 .nav-row-label {
@@ -116,6 +109,15 @@
 
 .nav-row:is(:hover, :focus-visible) .nav-row-key {
     opacity: 1;
+}
+
+/* Suggested since last looked at. */
+.nav-row-new {
+    flex: none;
+    color: var(--accent-text);
+    font-size: calc(12 * var(--sp));
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
 }
 
 /* A narrow rail at a large text size: the shortcut gives way rather than run into the words (it's in the tooltip). */
@@ -349,7 +351,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--text);
-    font-weight: 450;
     line-height: calc(18 * var(--sp));
 }
 
@@ -416,13 +417,6 @@
 
 .srow-meta[data-tone="needs"] {
     color: var(--amber);
-}
-
-/* Tasks its agent suggested, waiting for you: "1 suggested", where the row's time is. (Only .srow-meta has this tone:
-   the short selector keeps the startup styles within their budget.) */
-[data-tone="suggest"] {
-    color: var(--text-2);
-    font-weight: 500;
 }
 
 .srow-pin {

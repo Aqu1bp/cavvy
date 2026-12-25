@@ -52,9 +52,8 @@ type Layer = {
 
 /**
  * `state` undefined: the line steps aside (the answer is streaming; its caret says so). `hint`: what the user can do.
- * `stop`: the turn's own line, so Esc stops what it says (the composer's Stop: aria-keyshortcuts there).
  */
-export function LiveLine(p: { state: LiveLineState | undefined; hint?: string; stop?: boolean }) {
+export function LiveLine(p: { state: LiveLineState | undefined; hint?: string }) {
     const [layers, setLayers] = createSignal<Layer[]>([]);
     let seq = 0;
     const drop = (id: number) => setLayers((list) => list.filter((l) => l.id !== id));
@@ -156,11 +155,6 @@ export function LiveLine(p: { state: LiveLineState | undefined; hint?: string; s
                         line is a button, named by it: what it's for and the command. */}
                     <span class="sr-only">{command() ? [showing()?.label, showing()?.detail].filter(Boolean).join(": ") : (stepOf(showing()?.steps) ?? showing()?.label)}</span>
                     <For each={layers()}>{(l) => <LayerRow layer={l} hint={p.hint} isOpen={isOpen} onGone={() => drop(l.id)} />}</For>
-                    <Show when={p.stop && showing()?.kind !== "wait"}>
-                        <span class="working-hint lstop" aria-hidden="true">
-                            <kbd class="kbd">Esc</kbd> Stop
-                        </span>
-                    </Show>
                 </div>
                 <Show when={opened()} keyed>
                     {(id) => {

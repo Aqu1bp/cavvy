@@ -6,7 +6,7 @@ import { batch, createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import type { BrowserState, ServerEvent } from "@shared/protocol";
 import { agentOpened } from "../lib/browser";
-import { electron, machine } from "../lib/platform";
+import { electron, isPhone, machine } from "../lib/platform";
 import type { Rpc } from "../lib/rpc";
 import { app, awayMachine, rpc, rpcFor, toast } from "./app";
 import { setPrefs } from "./prefs";
@@ -19,14 +19,10 @@ const [states, setStates] = createStore<Record<string, BrowserState | undefined>
 /** Sessions whose agent opened a page while the pane wasn't showing, until it's looked at. */
 const [unseen, setUnseen] = createStore<Record<string, boolean | undefined>>({});
 const [shown, setShown] = createSignal<ReadonlySet<string>>(new Set());
-/** When the agent last did something in each session's browser that shows (a page opened, loaded, moved on). */
-const [activity, setActivity] = createStore<Record<string, number | undefined>>({});
 const frameListeners = new Map<string, (frame: BrowserFrame) => void>();
 
 export const browserState = (id: string): BrowserState | undefined => states[id];
 export const browserUnseen = (id: string): boolean => unseen[id] === true;
-/** When the agent last did something in the session's browser that shows (0: not since the window opened). */
-export const browserActivityAt = (id: string): number => activity[id] ?? 0;
 /** The session's Browser pane is on screen. */
 export const browserPaneShown = (id: string): boolean => shown().has(id);
 
@@ -87,22 +83,15 @@ export function showBrowser() {
     });
 }
 
-/** The agent's tab opened, went somewhere, or (re)loaded. */
-function agentActed(before: BrowserState | undefined, after: BrowserState): boolean {
-    const tab = after.tabs.find((t) => t.id === after.active);
-    if (!tab || tab.owner !== "agent") return false;
-    const was = before?.tabs.find((t) => t.id === tab.id);
-    return !was || was.url !== tab.url || was.title !== tab.title || was.loading !== tab.loading || before?.active !== after.active;
-}
-
 function changed(id: string, state: BrowserState) {
+    // Read before the store takes the new state: its old object then reads the new values.
     const before = states[id];
-    if (agentActed(before, state)) setActivity(id, Date.now());
+    const opened = agentOpened(before, state);
     setStates(id, reconcile(state));
-    if (!agentOpened(before, state) || shown().has(id)) return;
+    if (!opened || shown().has(id)) return;
     setUnseen(id, true);
-    // Told of where it happens, only in the session on screen: not pulled to it.
-    if (app.activeId === id) toast("The agent opened a page", "info", { label: "Show", run: showBrowser });
+    // Told of where it happens, only in the session on screen, and where no live view shows it: not pulled to it.
+    if (app.activeId === id && (isPhone ? state.onMac : !br.native(id))) toast("The agent opened a page", "info", { label: "Show", run: showBrowser });
 }
 
 rpc.onEvent((e) => {

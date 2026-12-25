@@ -15,6 +15,7 @@ import { baseCli } from "../defs";
 import { parseAgyUsage } from "../limits";
 import type { PlanLimits } from "../../server/protocol";
 import type { SpawnConfig } from "../live/types";
+import type { BackendQuestion } from "../types";
 
 export interface AcpAgent {
     /** Arguments after the def's acpArgs, and environment, for a process: only what's fixed for its life. */
@@ -33,9 +34,17 @@ export interface AcpAgent {
     planLimits?(bin: string, signal?: AbortSignal, env?: Record<string, string>, why?: (reason: string) => void): Promise<PlanLimits | undefined>;
     /**
      * A line of its stderr that says the running prompt hit an error it's waiting out by itself, unsaid over ACP: why.
-     * `sessionId`: the session Cavvy opened.
+     * It then asks for the response again, from its start. `sessionId`: the session Cavvy opened.
      */
     stalled?(line: string, sessionId: string): string | undefined;
+    /** Arguments that send its log to its stderr, for `stalled`: it opens it by name (stderrByName). */
+    logToStderr?: string[];
+    /** One of its own notifications (not session/update) that says the same: why, and which attempt comes next. */
+    retrying?(method: string, params: any): { reason: string; attempt: number } | undefined;
+    /** What it says is numbered by step, words and thinking alike, and a response asked for again is another step. */
+    stepIds?: boolean;
+    /** One of its notifications says a response ended (its calls come after): what it says next is another. */
+    responded?(method: string, params: any): boolean;
     /**
      * Its own plan mode, set to `plan` in Cavvy's plan mode and back to `normal` outside it: a config option
      * (`configId`), or its session mode (session/set_mode) when there's none.
@@ -94,9 +103,9 @@ export interface AcpAgent {
     mcpHttp?: boolean;
     /**
      * The tool of MCP server `server` a call (its toolCall) is of, if it's one of that server's, named its own way
-     * (Antigravity's "Run mcp_cavvy_models"). Its arguments are the call's rawInput, less what isn't the tool's.
+     * (Antigravity's "Run mcp_cavvy_models"), with its arguments, which can hold what isn't the tool's.
      */
-    mcpTool?(toolCall: any, server: string): string | undefined;
+    mcpTool?(toolCall: any, server: string): { tool: string; input: Record<string, unknown> } | undefined;
     /** Its model ids name their effort (gemini-4-neon-medium): Cavvy's effort isn't sent. */
     effortInModel?: boolean;
     /** Its available_commands_update lists its own commands and skills: Cavvy offers them, and sends them as typed. */
@@ -117,10 +126,33 @@ export interface AcpAgent {
      */
     elicits?: boolean;
     /**
+     * Its own requests that wait for the user (Grok's): a plan to approve, questions to answer. They're Cavvy's plan
+     * card and question card, answered in its words. Refused, it takes the client for gone and cancels its turn.
+     */
+    userAsks?: {
+        plan: { method: string; text(p: any): string | undefined; answer(a: { approved: boolean; feedback?: string }): Record<string, unknown> };
+        /** `answers`: one list per question; none when the user dismissed them. */
+        questions: { method: string; read(p: any): BackendQuestion[]; answer(qs: BackendQuestion[], answers?: string[][]): Record<string, unknown> };
+    };
+    /**
      * It refuses a prompt while one of its calls waits for an answer, which it says by that call's status, pending
      * (Antigravity 1.5.21): a message steering the turn waits until it has the answer.
      */
     holdsPromptsWhileAsking?: boolean;
+    /**
+     * The plan that waits for the user's review once its turn is over (Antigravity's, agy-1.5.17-acp-plan.jsonl), as a
+     * finished call of its leaves it: `plan` is what the calls before it left.
+     */
+    planForReview?(t: { kind?: string; rawInput?: Record<string, any> }, plan: PlanFile | undefined): PlanFile | undefined;
+}
+
+/** Tool kinds that change something: the agent must have asked about them first (the tripwire). */
+export const CHANGES = new Set(["edit", "delete", "move", "execute"]);
+
+/** A plan an agent left for the user to review (AcpAgent.planForReview): the file it's in, and its words where the call that wrote it has them all. */
+export interface PlanFile {
+    path?: string;
+    text?: string;
 }
 
 /** One of an agent's own tools as Cavvy shows it (AcpAgent.ownTool): `title` as Cavvy's are, `Name(what)`. */
@@ -374,16 +406,26 @@ const GROK_RECORD: NonNullable<Interject["record"]> = {
         const lines = (since > 0 ? text.slice(text.indexOf("\n") + 1) : text).split("\n").slice(0, -1);
         let taken: string[] = [];
         let last: string[] = [];
+        let incomplete = false;
         for (const line of lines) {
-            const u = line.trim() ? JSON.parse(line)?.params?.update : undefined;
+            if (!line.trim()) continue;
+            let u: any;
+            try {
+                u = JSON.parse(line)?.params?.update;
+            } catch {
+                // Keep positive evidence on either side of a damaged line. Absence is no longer conclusive.
+                incomplete = true;
+                continue;
+            }
             if (u?.sessionUpdate === "turn_completed") {
-                if (promptId && u.prompt_id === promptId) return { texts: taken, ended: true };
+                if (promptId && u.prompt_id === promptId) return { texts: taken, ended: !incomplete };
                 // Another prompt's end: what came before was its, but for the last one's with no id to tell.
                 [last, taken] = [taken, []];
+                incomplete = false;
             } else if (u?.sessionUpdate === "user_message_chunk" && u._meta?.interjection === true) {
                 const t = u.content?._meta?.displayText ?? String(u.content?.text ?? "").match(/<user_query>\n([\s\S]*?)\n<\/user_query>/)?.[1];
-                if (typeof t !== "string") throw new Error("an interjection without its text");
-                taken.push(t);
+                if (typeof t === "string") taken.push(t);
+                else incomplete = true;
             }
         }
         return { texts: promptId ? taken : [...last, ...taken], ended: false };
@@ -561,6 +603,29 @@ const GROK: AcpAgent = {
     // session/set_mode plan and default (grok-1.0.70-controls.jsonl). Plan mode lasts across session/resume
     // (grok-1.0.70-plan-resume.jsonl), so it's set on every session opened.
     planMode: { plan: "plan", normal: "default" },
+    // In plan mode it writes its plan file, then asks for a yes to it; approved, it leaves plan mode itself and goes on.
+    // A no with words has it change the plan and ask again; `answers` goes by the question's text, each a list
+    // (grok 1.0.112: test/fixtures/fake-acp.ts speaks as it did).
+    userAsks: {
+        plan: {
+            method: "_x.ai/exit_plan_mode",
+            text: (p) => str(p?.planContent),
+            answer: (a) => (a.approved ? { outcome: "approved" } : { outcome: "rejected", ...(a.feedback ? { feedback: a.feedback } : {}) }),
+        },
+        questions: {
+            method: "_x.ai/ask_user_question",
+            read: (p) =>
+                (Array.isArray(p?.questions) ? p.questions : [])
+                    .filter((q: any) => str(q?.question))
+                    .map((q: any) => ({
+                        question: q.question,
+                        options: (Array.isArray(q.options) ? q.options : []).filter((o: any) => str(o?.label)).map((o: any) => ({ label: o.label, ...(str(o.description) ? { description: o.description } : {}) })),
+                        multiSelect: q.multiSelect === true,
+                        attach: true,
+                    })),
+            answer: (qs, answers) => (answers ? { outcome: "accepted", answers: Object.fromEntries(qs.map((q, i) => [q.question, answers[i] ?? []])) } : { outcome: "cancelled" }),
+        },
+    },
     // Its auto reviewer, only when a session is opened: session/new or session/resume with _meta.autoMode
     // (grok-1.0.70-auto-new.jsonl, -auto-on-resume.jsonl). It doesn't last: a session resumed without it asks again
     // (-auto-off-resume.jsonl). set_mode "auto" does nothing (-plan-resume.jsonl). Cavvy's gate with every open, in
@@ -591,6 +656,14 @@ const GROK: AcpAgent = {
         if (n(u.reasoningTokens)) usage.reasoningTokens = n(u.reasoningTokens);
         return { usage, ...(n(m.totalTokens) ? { contextTokens: n(m.totalTokens) } : {}) };
     },
+    // A response that broke off (its connection dropped) is asked for again and streamed from its start, thinking
+    // included (grok-1.0.112-retry.jsonl).
+    retrying(method, p) {
+        const u = p?.update;
+        if (method !== "_x.ai/session_notification" || u?.sessionUpdate !== "retry_state" || u.type !== "retrying") return undefined;
+        return { reason: String(u.reason ?? "").trim() || "Grok Build is retrying", attempt: Number(u.attempt) || 1 };
+    },
+    responded: (method, p) => method === "_x.ai/session_notification" && p?.update?.sessionUpdate === "response_completed",
     // An image too small for it is dropped before it's sent (grok-1.0.70-image.jsonl).
     notice(method, p) {
         const u = p?.update;
@@ -706,7 +779,8 @@ export async function agyUsage(bin: string, signal?: AbortSignal, env?: Record<s
  *   --dangerously-skip-permissions, which it starts with (-mode-bypass.jsonl).
  * - It asks about edits and commands in default, commands in accept-edits and plan, and what its reviewer won't clear
  *   in auto, each with Allow (allow_once) and Deny (reject_once) only (-always.jsonl). Before each call of an MCP
- *   server's tool too, naming it "Run mcp_<server>_<tool>" (-mcp-http.jsonl).
+ *   server's tool too, naming it "Run mcp_<server>_<tool>" (-mcp-http.jsonl), and since 1.6.4 as its call_mcp_tool,
+ *   with the server, the tool and its arguments in its input (agy-1.6.4-acp-mcp-http.jsonl).
  * - Its tool calls name their input its own way: CommandLine, Path, Content (-mode-default.jsonl).
  * - Each model id names its effort, and session/set_config_option model takes one so, setting both (-controls.jsonl).
  * - It lists its own skills (~/.agents/skills, its own folders) with its commands (-handshake.jsonl).
@@ -732,20 +806,43 @@ const ANTIGRAVITY: AcpAgent = {
     tripwire: () => undefined,
     mcpHttp: true,
     mcpTool(t, server) {
+        const raw = t?.rawInput ?? {};
+        if (t?.name === "call_mcp_tool") {
+            const tool = str(raw.ToolName);
+            const args = raw.Arguments;
+            return tool && raw.ServerName === server ? { tool, input: args && typeof args === "object" && !Array.isArray(args) ? args : {} } : undefined;
+        }
         const title = str(t?.title);
         const prefix = `Run mcp_${server}_`;
         if (!title?.startsWith(prefix) || (t.kind !== undefined && t.kind !== "other")) return undefined;
-        return title.slice(prefix.length) || undefined;
+        const tool = title.slice(prefix.length);
+        return tool ? { tool, input: raw } : undefined;
     },
+    // Its connection lost, it asks again without a word over ACP; its log says so (agy 1.6.4):
+    // `I1224 14:09:55.983484     388 machine_generate.go:599] Run: attempt 1 failed (stream reading error: unexpected EOF), retrying in 4s`.
+    // (That log is left out of what the process is said to have written: JsonLinesProcess.stderr.)
+    logToStderr: ["--log-file", "/dev/stderr"],
+    stalled: (line) => line.match(/\] Run: attempt \d+ failed \((.+)\), retrying in /)?.[1],
+    stepIds: true,
     effortInModel: true,
     listsCommands: true,
     pdfAsLink: true,
+    // As each response ends, before its calls (agy-1.5.17-acp-steer.jsonl).
+    responded: (method, p) => method === "session/update" && p?.update?.sessionUpdate === "usage_update",
     steerReplaces: true,
     // Its read_file shows a PDF to its Gemini models only: another refuses it ("not supported by the current model").
     readsPdf: (id) => id.startsWith("gemini-"),
     ownTool: agyTool,
     elicits: true,
     holdsPromptsWhileAsking: true,
+    // A file of its own it asks for feedback on; a change to the plan is an edit of that file. Once it changes anything
+    // else, it isn't waiting any more (told to go ahead by a message steering the turn, say).
+    planForReview(t, plan) {
+        const i = t.rawInput ?? {};
+        if (t.kind === "edit" && i.ArtifactMetadata?.RequestFeedback === true) return { path: str(i.Path), text: str(i.Content) };
+        const changed = t.kind === "execute" ? !isReadOnlyCommand(str(i.CommandLine) ?? "") : CHANGES.has(t.kind ?? "") && !i.ArtifactMetadata;
+        return changed ? undefined : plan;
+    },
 };
 
 /**

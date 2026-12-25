@@ -34,6 +34,8 @@ export interface Prefs {
     contrast: ContrastId;
     density: "comfortable" | "compact";
     fontSize: number;
+    /** The old default was saved even on devices where the size had never been set. */
+    sizeDefault16: boolean;
     sidebar: boolean;
     panel: boolean;
     groupBy: "date" | "project";
@@ -53,8 +55,6 @@ export interface Prefs {
     showThinking: boolean;
     sidebarWidth: number;
     terminalHeight: number;
-    /** The docked review pane. */
-    reviewWidth: number;
     /** The review pane's diffs leave out changes of whitespace alone. */
     reviewIgnoreWhitespace: boolean;
     /** Model refs, in the order they were starred. */
@@ -64,6 +64,13 @@ export interface Prefs {
     motion: "instant" | "quick" | "smooth";
     /** Settings → Appearance → Theme: a built-in's id or one of ~/.cavvy/themes; unset, none. */
     themeId?: string;
+    /** When the Suggested page was last looked at, ms: what's come since is new. */
+    suggestedSeen?: number;
+    /** What Sort there was last run on. */
+    sortModel?: string;
+    sortEffort?: import("@shared/protocol").EffortLevel;
+    /** The effort each session, "new" ones and the one last picked for a task ("pick") had before persistent was turned on: turning it off goes back to it. */
+    effortBefore: Record<string, import("@shared/protocol").EffortLevel | undefined>;
     /** A theme's scene moves (the system's reduced motion always stops it). */
     themeMotion: boolean;
 }
@@ -72,13 +79,15 @@ export interface Prefs {
 export const CHAT_WIDTHS: Record<Prefs["chatWidth"], number> = { narrow: 640, default: 736, wide: 880 };
 
 export const PREF_DEFAULTS: Prefs = {
+    effortBefore: {},
     scheme: "system",
     // The design's opaque window; Glass and Tinted let the desktop through the rail.
     glass: "solid",
     tint: "clear",
     contrast: "standard",
     density: "comfortable",
-    fontSize: 14,
+    fontSize: 16,
+    sizeDefault16: true,
     sidebar: true,
     panel: false,
     groupBy: "date",
@@ -92,7 +101,6 @@ export const PREF_DEFAULTS: Prefs = {
     showThinking: true,
     sidebarWidth: 280,
     terminalHeight: 260,
-    reviewWidth: 704,
     reviewIgnoreWhitespace: true,
     favoriteModels: [],
     chatWidth: "default",
@@ -119,6 +127,8 @@ const CONTRASTS: readonly string[] = ["standard", "high"];
 export function migratePrefs(saved: unknown): Partial<Prefs> {
     const p = saved && typeof saved === "object" && !Array.isArray(saved) ? (saved as Record<string, unknown>) : {};
     const { theme, lightTheme: _light, darkTheme: _dark, ...out } = p;
+    // Move the old default once. Choosing 14 again must survive a restart.
+    if (!out.sizeDefault16 && out.fontSize === 14) delete out.fontSize;
     if (!SCHEMES.includes(out.scheme as string)) {
         delete out.scheme;
         if (theme === "light" || theme === "paper") out.scheme = "light";
@@ -162,7 +172,6 @@ export function appearanceOf(p: Prefs, systemDark: boolean, forced?: "light" | "
         style: {
             "--font-scale": String(p.fontSize / 14),
             "--sidebar-w": `${p.sidebarWidth}px`,
-            "--review-w": `${p.reviewWidth}px`,
             "--column-w": `calc(${CHAT_WIDTHS[p.chatWidth] ?? CHAT_WIDTHS.default} * var(--sp))`,
         },
     };

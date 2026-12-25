@@ -22,7 +22,8 @@ import { parseSse } from "../providers/sse";
 import { APP_NAME, APP_VERSION } from "../config/paths";
 import type { McpServerConfig } from "../config/settings";
 import { childEnv } from "../tools/bash";
-import { serverCwd } from "./approval";
+import { keepEnd, redactEnd } from "../util/redact";
+import { configSecrets, serverCwd } from "./approval";
 
 export const MODERN_VERSION = "2026-07-28";
 export const LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -31,6 +32,8 @@ const MODERN_ERRORS = new Set([-32020, -32021, -32022]);
 const MAX_INPUT_ROUNDS = 8;
 /** Pages of a list read before giving up on the rest (a server that never stops paginating). */
 const MAX_PAGES = 50;
+/** How much of the end of a server's stderr an error can quote. */
+const STDERR_TAIL = 4000;
 
 export interface McpTool {
     name: string;
@@ -225,6 +228,7 @@ abstract class MessageTransport implements Transport {
     protected ready: Promise<void> = Promise.resolve();
     abstract close(): Promise<void>;
 
+    /** The last lines of its stderr, with secrets and the values from its settings already hidden. */
     stderrTail(): string {
         return "";
     }
@@ -356,7 +360,7 @@ class StdioTransport extends MessageTransport {
     private exited = false;
 
     /** `runCwd`: the folder, already resolved (by McpManager.start, which checked the approval for it). */
-    constructor(cfg: McpServerConfig, runCwd: string) {
+    constructor(private cfg: McpServerConfig, runCwd: string) {
         super();
         this.proc = spawn(cfg.command!, cfg.args ?? [], {
             cwd: runCwd,
@@ -367,7 +371,7 @@ class StdioTransport extends MessageTransport {
         this.proc.stdout!.on("data", (chunk: string) => this.onData(chunk));
         this.proc.stderr!.setEncoding("utf8");
         this.proc.stderr!.on("data", (chunk: string) => {
-            this.stderr = (this.stderr + chunk).slice(-4000);
+            this.stderr = keepEnd(this.stderr + chunk, STDERR_TAIL);
         });
         // A spawn failure (ENOENT, EACCES) emits "error" but no "exit": mark the
         // transport dead so later requests fail now instead of timing out.
@@ -387,23 +391,29 @@ class StdioTransport extends MessageTransport {
     }
 
     override stderrTail(): string {
-        return this.stderr.trim().split("\n").slice(-5).join("\n");
+        return redactEnd(this.stderr, STDERR_TAIL, [...new Map(configSecrets(this.cfg))]).trim().split("\n").slice(-5).join("\n");
     }
 
     private onData(chunk: string) {
         this.buf += chunk;
+        // Lines taken by index, and what's after the last one kept once: not the rest copied again for every line.
+        let from = 0;
         let nl: number;
-        while ((nl = this.buf.indexOf("\n")) >= 0) {
-            const line = this.buf.slice(0, nl).trim();
-            this.buf = this.buf.slice(nl + 1);
-            if (!line) continue;
-            let msg: Json;
-            try {
-                msg = JSON.parse(line);
-            } catch {
-                continue; // non-protocol output; servers shouldn't do this
+        try {
+            while ((nl = this.buf.indexOf("\n", from)) >= 0) {
+                const line = this.buf.slice(from, nl).trim();
+                from = nl + 1;
+                if (!line) continue;
+                let msg: Json;
+                try {
+                    msg = JSON.parse(line);
+                } catch {
+                    continue; // non-protocol output; servers shouldn't do this
+                }
+                this.handle(msg);
             }
-            this.handle(msg);
+        } finally {
+            if (from) this.buf = this.buf.slice(from);
         }
     }
 

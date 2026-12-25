@@ -35,7 +35,7 @@ import type { AssistantMessage, ChatRequest, ImagePart, ModelInfo, PdfPart, Usag
 import { ONE_OFF_TIMEOUT_MS, oneOffAnswer, oneOffPrompt, oneOffRefusal } from "./one-off";
 import { ProviderError } from "../providers/types";
 import type { ProviderDef } from "../providers/registry";
-import type { PlanLimits } from "../server/protocol";
+import type { AnsweredQuestion, PlanLimits } from "../server/protocol";
 import { cliNotice } from "./notice-data";
 import { creditsNote, limitAccountLabel, limitNews, limitNotice, limitStopOf, limitStopReport, mergeLimits, nearLimitWords, parseClaudeRateLimit, parseClaudeUsage, resetPhrase, resetSentence } from "./limits";
 import { accountEnv, defaultAccount } from "../providers/accounts";
@@ -45,7 +45,7 @@ import { signInAdvice } from "./account-login";
 import { accountProtectionFolders } from "./account-permissions";
 import { claudeMemoryDirectory } from "./claude-memory";
 import type { PermissionMode } from "../permissions/modes";
-import type { ToolDisplay } from "../tools/types";
+import { isShellTool, type ToolDisplay } from "../tools/types";
 import { diffLines, diffStats } from "../util/diff";
 import { parseRule, pathPattern } from "../permissions/rules";
 import { APP_NAME, APP_TITLE, cavvyHome, paths } from "../config/paths";
@@ -57,7 +57,7 @@ import { CLAUDE_PREFIX, claudeNames, claudePrompt, forClaudeCode, skillFolder } 
 import { CLAUDE_CLI, JsonLinesProcess, cliMessage, cliStatusString, commandTitle, extraArgs, requireCli, runCli, stopTiming } from "./cli";
 import { claudeMcpPolicy } from "./claude-mcp-policy";
 import { writeAgentsFile } from "./claude-agents";
-import { backendModel, type AgentBackendClient, type BackgroundStop, type SessionHost, type TurnSink, type BackendResult, type BackendTurn, type SteerMessage, type BackendWake } from "./types";
+import { backendModel, type AgentBackendClient, type BackgroundStop, type SessionHost, type TurnSink, type BackendResult, type BackendTurn, type SteerMessage, type BackendWake, type OrchestratorServer } from "./types";
 import type { BackgroundTaskInfo } from "./live/info";
 import type { TurnEndReason } from "../agent/agent";
 import type { NativeGoal } from "../agent/goal";
@@ -66,8 +66,10 @@ import { ClaudeLive, liveTiming } from "./claude-live";
 import type { AgentCliStatus } from "./index";
 import { servedBrowserTool } from "../tools/browser-tools";
 import { servedSimulatorTool } from "../tools/simulator-tools";
+import { servedComputerTool } from "../tools/computer-tools";
 import { servedSessionTool } from "../tools/session-tools";
 import { servedSuggestTool, suggestNote } from "../tools/suggest-tools";
+import { answeredDisplay } from "../tools/meta-tools";
 import { SESSION_VAR } from "../util/session-processes";
 
 /** checkAgentCli, imported when it's asked for (index.ts imports this file). */
@@ -80,6 +82,19 @@ const GOAL_POLL_MS = 400;
 
 /** How long each turn waits for approved MCP servers and delegation before sending the prompt (changeable for tests). */
 export const attachTiming = { timeoutMs: 30_000 };
+
+/** Why it retries (api_retry): the server's status and word, or none when no answer came (its error is then "unknown"). */
+export function claudeRetryReason(m: any): string {
+    const word = typeof m.error === "string" ? m.error : m.error?.message;
+    if (!m.error_status && (!word || word === "unknown")) return "connection error";
+    return [m.error_status, word].filter(Boolean).join(" ");
+}
+
+/** Claude Code 2.1.325 names the missing conversation in its error, before accepting a prompt.
+ * An extension or a missing file can also say "session ... not found". Keep the id in those cases. */
+export function claudeSessionGone(id: string | undefined, error: string): boolean {
+    return Boolean(id && [...error.matchAll(/(?:no conversation found with session id|session not found):\s*([^\s;,]+)/gi)].some((m) => m[1] === id));
+}
 
 /** Waiting on Claude Code's background work once the prompt is answered (changeable for tests). */
 export const backgroundTiming = {
@@ -179,6 +194,9 @@ export const LAUNCH_END: Record<string, string> = {
     error: "The sub-agent failed.",
     aborted: "The sub-agent was stopped before it reported back.",
 };
+
+/** What its question gets where nobody can answer it (a sub-agent, a non-interactive run). */
+export const NOBODY_TO_ASK = "Nobody can answer questions here. Go on with your best judgment, and say what you assumed.";
 
 /** A sub-agent that ended this way failed or was stopped: its call's row says so, as its chip does. */
 export const endedBadly = (reason: TurnEndReason) => reason !== "done" && reason !== "max_turns";
@@ -331,6 +349,37 @@ export function claudeThinkingSummaryVersion(version: unknown): boolean {
     return claudeVersionAtLeast(version, 94);
 }
 
+/** Whether this Claude Code says what kind of reason it asks for (decision_reason_type): seen on 2.1.311, 2.1.332, 2.1.354 and 2.1.358, for a hook's, a rule's and a blocked outside read's. */
+export function saysWhyItAsks(version: unknown): boolean {
+    return claudeVersionAtLeast(version, 311);
+}
+
+/**
+ * Whether what Claude Code asks about from its own bypass mode is something the user told it to ask about: a hook or
+ * a rule that says ask, or commands kept from reading outside the working folders. Anything else it asks about a
+ * command there is its own caution (an `rm` whose target is a variable), which Bypass answers as it does any CLI's
+ * ask: it runs, unless it's catastrophic (Agent.backendPermission). `saysWhy`: saysWhyItAsks; an older one's asks
+ * can't be told apart, and stay the user's.
+ */
+export function usersOwnAsk(name: string, req: Record<string, any>, saysWhy: boolean): boolean {
+    if (!saysWhy || !isShellTool(name)) return true;
+    return req.decision_reason_type === "hook" || req.decision_reason_type === "rule" || req.decision_reason_code === "outside_reads_blocked";
+}
+
+/** Claude Code's policy for Cavvy's tools: approved ahead, but for those its own mode decides on. Left out, they're asked about, reviewed or run as the mode says (seen on 2.1.311 to 2.1.358). */
+export function servedToolPolicies(o: OrchestratorServer): { name: string; permission_policy: "always_allow" }[] {
+    return o.tools.filter((name) => !o.cliDecides?.includes(name)).map((name) => ({ name, permission_policy: "always_allow" }));
+}
+
+/**
+ * Cavvy's server as Claude Code is given it: its address says which tools it has. Claude Code reads a server's tools
+ * again only when its address changes, not when `tools` does (2.1.354): one offered in the middle of a session never
+ * reached the model.
+ */
+export function servedUrl(o: OrchestratorServer): string {
+    return `${o.url}${o.url.includes("?") ? "&" : "?"}tools=${Bun.hash(o.tools.join()).toString(36)}`;
+}
+
 export function claudeVersionAtLeast(version: unknown, minPatch: number): boolean {
     if (typeof version !== "string") return false;
     const m = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
@@ -405,7 +454,7 @@ export class ClaudeCodeBackend implements AgentBackendClient {
         req.signal?.addEventListener("abort", kill, { once: true });
         const timer = setTimeout(kill, ONE_OFF_TIMEOUT_MS);
         try {
-            proc.send({ type: "user", message: { role: "user", content: [{ type: "text", text: oneOffPrompt(req) }] }, parent_tool_use_id: null, session_id: "" });
+            proc.send({ type: "user", message: { role: "user", content: [{ type: "text", text: oneOffPrompt(req) }] }, parent_tool_use_id: null, session_id: "" }, { required: true });
             for await (const m of proc.messages()) {
                 if (m.type !== "result") continue;
                 if (m.is_error || m.subtype !== "success") throw new ProviderError(`${this.def.name}: ${cliMessage(String(m.result ?? m.subtype ?? "the request failed"))}`);
@@ -433,7 +482,7 @@ export class ClaudeCodeBackend implements AgentBackendClient {
         const timer = setTimeout(kill, 30_000);
         try {
             const id = requestId();
-            proc.send({ type: "control_request", request_id: id, request: { subtype: "initialize" } });
+            proc.send({ type: "control_request", request_id: id, request: { subtype: "initialize" } }, { required: true });
             for await (const m of proc.messages()) {
                 if (m.type !== "control_response" || m.response?.request_id !== id) continue;
                 if (m.response.subtype !== "success") throw new ProviderError(`Claude Code: ${String(m.response.error ?? "initialize failed")}`);
@@ -469,10 +518,6 @@ export class ClaudeCodeBackend implements AgentBackendClient {
         if (turn) return turn.stopBackground(ids);
         if (this._live?.get(sessionKey)) return this._live.stopBackground(sessionKey, ids);
         return Object.fromEntries((ids ?? []).map((id) => [id, "unknown" as const]));
-    }
-
-    sendNow(sessionKey: string, text: string): boolean {
-        return this._live?.sendNow(sessionKey, text) ?? false;
     }
 
     async wakeReport(w: BackendWake): Promise<string | undefined> {
@@ -543,6 +588,10 @@ export class ClaudeCodeBackend implements AgentBackendClient {
         for (const turn of this.turns) turn.setMode(turn.agentMode());
         this._live?.setMode();
     }
+
+    setIdleMode() {
+        this._live?.setMode();
+    }
 }
 
 export interface PendingTool {
@@ -550,6 +599,8 @@ export interface PendingTool {
     input: Record<string, unknown>;
     title: string;
     started: number;
+    /** What the user answered, when it asked them. */
+    answered?: AnsweredQuestion[];
 }
 
 /** One `claude -p` run: a prompt, plus any messages queued while it worked. */
@@ -576,6 +627,8 @@ class ClaudeTurn {
     private resolvedModel?: string;
     private contextTokens?: number;
     private aborted = false;
+    /** It said it's compacting its context, and not yet that it's done. */
+    private compacting = false;
     private failure?: string;
     /** CLI-generated assistant error prose, kept out of model history. */
     private diagnostic?: string;
@@ -592,6 +645,8 @@ class ClaudeTurn {
     private prompted = false;
     /** Verified UUID aggregation for mid-turn input (older CLIs keep between-turn delivery). */
     private midTurnInput = false;
+    /** It says why it asks (saysWhyItAsks). */
+    private saysWhy = false;
     /** Prompts sent and not answered yet, by the uuid they were sent with (a result names the ones it answers). */
     private unanswered = new Set<string>();
     /**
@@ -1392,18 +1447,18 @@ class ClaudeTurn {
         const servers = {
             [o.name]: {
                 type: "http",
-                url: o.url,
+                url: servedUrl(o),
                 headers: { Authorization: o.authorization },
                 timeout: o.toolTimeoutSec * 1000,
                 // Loaded when a task needs them (Claude Code's ToolSearch; their names are listed to the model): always loaded, their
                 // definitions were ~13 KB, ~3,300 tokens, on every request of every step, for tools most turns never use.
                 alwaysLoad: false,
-                tools: o.tools.map((name) => ({ name, permission_policy: "always_allow" })),
+                tools: servedToolPolicies(o),
             },
         };
         const id = requestId();
         const answered = new Promise<Record<string, any>>((resolve) => this.controls.set(id, resolve));
-        this.proc.send({ type: "control_request", request_id: id, request: { subtype: "mcp_set_servers", servers } });
+        this.proc.send({ type: "control_request", request_id: id, request: { subtype: "mcp_set_servers", servers } }, { required: true });
         let timer: ReturnType<typeof setTimeout> | undefined;
         let timedOut = false;
         const r = await Promise.race([answered, this.proc.exited.then(() => undefined), new Promise<undefined>((resolve) => (timer = setTimeout(() => {
@@ -1461,9 +1516,27 @@ class ClaudeTurn {
         signal.addEventListener("abort", onAbort, { once: true });
         // A message to steer with goes to Claude Code as it's sent (see forwardQueued).
         const stopSteering = this.sink.onQueued?.(() => this.steerSoon());
-        this.proc.send({ type: "control_request", request_id: requestId(), request: { subtype: "initialize", ...this.hookRegistration() } });
-        // The prompt waits for the MCP server, so its first request has Cavvy's tools.
-        void this.attach().then(() => this.aborted || this.sendUser(content, this.t.synthetic));
+        // As on the live path, don't hand over a prompt before the CLI accepts the initialization
+        // (including its hooks). The MCP server can still be attached while that answer is on its way.
+        const id = requestId();
+        const failStart = (message: string) => {
+            if (this.finishing || this.aborted || this.proc.hasExited) return;
+            this.failure = message;
+            void this.proc.kill();
+        };
+        const initTimer = setTimeout(() => failStart("Claude Code didn't answer initialize in time."), liveTiming.initializeMs);
+        const initialized = new Promise<boolean>((resolve) => this.controls.set(id, (r) => {
+            clearTimeout(initTimer);
+            this.controls.delete(id);
+            if (r.subtype !== "success") failStart(`Claude Code: ${redact(String(r.error ?? "initialize failed"))}`);
+            resolve(r.subtype === "success");
+        }));
+        void this.proc.send({ type: "control_request", request_id: id, request: { subtype: "initialize", ...this.hookRegistration() } }).then((sent) => {
+            if (!sent && this.controls.has(id)) failStart("Claude Code closed its input before initialization.");
+        });
+        void Promise.all([initialized, this.attach()]).then(async ([ok]) => {
+            if (ok && !this.aborted && !(await this.sendUser(content, this.t.synthetic))) failStart("Claude Code closed its input before the prompt could be sent.");
+        });
         const goalTimer = setInterval(() => this.goals?.poll(), GOAL_POLL_MS);
         let threw = true;
         try {
@@ -1506,6 +1579,8 @@ class ClaudeTurn {
             threw = false;
         } finally {
             stopSteering?.();
+            clearTimeout(initTimer);
+            this.controls.delete(id);
             clearInterval(goalTimer);
             this.goals?.poll();
             signal.removeEventListener("abort", onAbort);
@@ -1555,13 +1630,15 @@ class ClaudeTurn {
         const error = this.failure && this.diagnostic && !this.failure.includes(this.diagnostic) ? `${this.failure} ${this.diagnostic}` : this.failure;
         // A session it can't find ends with an error result (or exit) before init.
         const err = this.proc.stderr();
-        const resumeFailed = Boolean(this.t.resumeId && !this.sessionId && /no conversation found|session.{0,40}(not found|doesn't exist|does not exist)/i.test(`${this.failure ?? ""}\n${err}`));
-        if (!this.answered || this.unanswered.size || resumeFailed) {
+        const resumeFailed = !this.sessionId && claudeSessionGone(this.t.resumeId, `${this.failure ?? ""}\n${err}`);
+        // An initialization error can arrive as a result with no prompt id. It didn't answer our
+        // prompt if the CLI exited before we could send one.
+        if (!this.prompted || !this.answered || this.unanswered.size || resumeFailed) {
             const code = await this.proc.exited;
             const why = [error, cliMessage(err)].filter(Boolean).join(": ") || `claude exited with code ${code}`;
             // No turn started (no init): it exited before taking the prompt, which isn't in its session. Once a turn has
             // started, it keeps the prompt in its transcript, even when the request then fails (signed out, the limit).
-            const refused = this.turnCount === 0 && !resumeFailed;
+            const refused = (!this.prompted || this.turnCount === 0) && !resumeFailed;
             return { reason: "error", text, actions: this.actions, backgroundStopped, error: resumeFailed ? `Couldn't resume the Claude Code session: ${why}` : `Claude Code stopped: ${why}`, resumeFailed, ...this.limitStop(), ...(refused ? { refused } : {}) };
         }
         const reason = this.reason ?? "done";
@@ -1594,7 +1671,11 @@ class ClaudeTurn {
                 break;
             case "command_lifecycle": {
                 const parts = this.untaken.get(String(m.command_uuid));
-                if (m.state === "started" || m.state === "cancelled") this.untaken.delete(String(m.command_uuid));
+                if (m.state === "queued" && parts) this.sink.steered?.(parts);
+                if (m.state === "started" || m.state === "cancelled") {
+                    this.untaken.delete(String(m.command_uuid));
+                    if (parts) this.sink.steersRead?.(parts);
+                }
                 // Dropped (withdrawn on Esc): never in its session.
                 if (m.state === "cancelled" && parts) this.withdrawnSteers.push(...parts);
                 if (m.state === "completed" && this.sentMidTurn.delete(String(m.command_uuid))) this.unanswered.delete(String(m.command_uuid));
@@ -1606,6 +1687,7 @@ class ClaudeTurn {
                 // 2.1.301's results acknowledge all folded input UUIDs, capped at 64.
                 // Do not exceed that window or assume older producers aggregate them.
                 if (Array.isArray(r.response?.models)) {
+                    this.saysWhy = saysWhyItAsks(r.response.claude_code_version);
                     this.midTurnInput = claudeVersionAtLeast(r.response.claude_code_version, 301);
                     if (!this.midTurnInput) this.sink.emit({ type: "notice", level: "info", message: "This Claude Code version has no verified mid-turn input acknowledgements. Queued messages will be delivered when its current turn ends." });
                 }
@@ -1689,10 +1771,22 @@ class ClaudeTurn {
                 break;
             case "api_retry": {
                 const delay = Number(m.retry_delay_ms ?? m.delay_ms ?? 0);
-                const why = [m.error_status, typeof m.error === "string" ? m.error : m.error?.message].filter(Boolean).join(" ");
-                this.sink.emit({ type: "retry", attempt: Number(m.attempt ?? 1), delayMs: delay, reason: why || "Claude Code is retrying the request" });
+                this.sink.emit({ type: "retry", attempt: Number(m.attempt ?? 1), delayMs: delay, reason: claudeRetryReason(m) });
                 break;
             }
+            case "status":
+                // Its own compaction, at a full context: nothing else comes until it's done (about a minute at 370K).
+                // A sub-agent's isn't said (2.1.354).
+                if (m.status === "compacting") {
+                    if (this.aborted) break;
+                    this.compacting = true;
+                    this.sink.emit({ type: "activity", text: "Compacting conversation" });
+                } else if (this.compacting) {
+                    // Done, or it couldn't: either way the model's request follows. A stop says so itself.
+                    this.compacting = false;
+                    if (!this.aborted) this.sink.emit({ type: "activity", text: "Thinking" });
+                }
+                break;
             case "compact_boundary":
                 this.sink.emit({ type: "notice", level: "info", message: "Claude Code compacted its context.", data: { compacted: true } });
                 break;
@@ -2005,6 +2099,7 @@ class ClaudeTurn {
 
     private endTool(id: string, p: PendingTool, content: string, isError: boolean, display?: ToolDisplay, images?: ImagePart[]) {
         this.tools.delete(id);
+        if (p.answered && !isError) display = answeredDisplay(p.answered);
         if (!this.listedEarly.delete(id)) this.actions.push(p.title);
         this.sink.emit({ type: "tool_end", call: { type: "tool_call", id, name: p.name, input: p.input }, result: { content, isError, display, ...(images?.length ? { images } : {}) }, durationMs: Date.now() - p.started });
     }
@@ -2077,7 +2172,10 @@ class ClaudeTurn {
         if (this.aborted) return;
         // How a turn of Claude Code's own went counts only when it went wrong.
         if (!ours && m.subtype === "success" && !m.is_error) return;
-        if (m.subtype === "error_max_turns") this.reason = "max_turns";
+        const turnedDown = this.turnedDown && m.terminal_reason === "aborted_tools";
+        this.turnedDown = false;
+        if (turnedDown) this.reason = "aborted";
+        else if (m.subtype === "error_max_turns") this.reason = "max_turns";
         else if (m.subtype !== "success" || m.is_error) {
             this.reason = "error";
             const errs = Array.isArray(m.errors) ? m.errors.filter((x: unknown) => typeof x === "string") : [];
@@ -2113,25 +2211,30 @@ class ClaudeTurn {
         if (!cb || !this.cliSession.hookHandler) return {};
         const input: Record<string, unknown> = req.input && typeof req.input === "object" ? req.input : {};
         // Cavvy's browser, simulator and session tools run the hooks themselves, as BrowserAct and the rest: this CLI's run would be a second one.
-        if (servedBrowserTool(this.t.orchestrator?.name, input.tool_name) || servedSimulatorTool(this.t.orchestrator?.name, input.tool_name) || servedSessionTool(this.t.orchestrator?.name, input.tool_name) || servedSuggestTool(this.t.orchestrator?.name, input.tool_name)) return {};
+        if (servedBrowserTool(this.t.orchestrator?.name, input.tool_name) || servedSimulatorTool(this.t.orchestrator?.name, input.tool_name) || servedComputerTool(this.t.orchestrator?.name, input.tool_name) || servedSessionTool(this.t.orchestrator?.name, input.tool_name) || servedSuggestTool(this.t.orchestrator?.name, input.tool_name)) return {};
         const r = await this.cliSession.hookHandler(cb.event, cb.hook, input, this.t.signal);
         return claudeCodeHookOutput(cb.event, r);
     }
 
+    /** The user turned down its question or plan: Claude Code ends the turn there, which isn't an error. */
+    private turnedDown = false;
+
     private async onControlRequest(m: Record<string, any>) {
         const req = m.request ?? {};
-        const reply = (response: Record<string, unknown>) => this.proc.send({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response } });
+        const reply = (response: Record<string, unknown>) => this.proc.send({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response } }, { required: true });
         if (req.subtype === "hook_callback") {
             // A hook that fails says nothing (Cavvy has shown why): Claude Code goes on as if it weren't there.
             reply(await this.hookCallback(req).catch(() => ({})));
             return;
         }
         if (req.subtype !== "can_use_tool") {
-            this.proc.send({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: `${String(req.subtype)} isn't supported by this host` } });
+            this.proc.send({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: `${String(req.subtype)} isn't supported by this host` } }, { required: true });
             return;
         }
         try {
-            reply({ ...(await this.permission(req)), toolUseID: req.tool_use_id });
+            const answer = await this.permission(req);
+            if (answer.interrupt && (req.tool_name === "AskUserQuestion" || req.tool_name === "ExitPlanMode")) this.turnedDown = true;
+            reply({ ...answer, toolUseID: req.tool_use_id });
         } catch (e) {
             reply({ behavior: "deny", message: `The permission check failed: ${redact((e as Error).message)}`, interrupt: true, toolUseID: req.tool_use_id });
         }
@@ -2148,7 +2251,11 @@ class ClaudeTurn {
                 multiSelect: Boolean(q?.multiSelect),
                 attach: true,
             }));
-            const answers = await this.cliSession.askQuestions(questions);
+            const answers = await this.cliSession.askQuestions(questions, (answered) => {
+                const call = this.tools.get(req.tool_use_id);
+                if (call) call.answered = answered;
+            });
+            if (!answers && this.cliSession.canAsk?.() === false) return { behavior: "deny", message: NOBODY_TO_ASK };
             if (!answers) return { behavior: "deny", message: "The user dismissed the question without answering.", interrupt: true };
             return { behavior: "allow", updatedInput: { ...raw, answers: Object.fromEntries(questions.map((q, i) => [q.question, (answers[i] ?? []).join(", ")])) } };
         }
@@ -2166,15 +2273,15 @@ class ClaudeTurn {
         }
         // Cavvy's own tools: what a delegated agent does is checked when it does it, and run_with_secrets checks its command itself.
         const own = this.t.orchestrator;
-        if (own && own.tools.some((t) => req.tool_name === `mcp__${own.name}__${t}`)) return { behavior: "allow", updatedInput: raw };
+        if (own && own.tools.some((t) => !own.cliDecides?.includes(t) && req.tool_name === `mcp__${own.name}__${t}`)) return { behavior: "allow", updatedInput: raw };
         const { name, input } = toCavvy(String(req.tool_name ?? ""), raw);
         const reason = typeof req.decision_reason === "string" && req.decision_reason.trim() ? req.decision_reason : undefined;
         const agentType = typeof req.agent_id === "string" ? this.agentTypes.get(req.agent_id) : undefined;
         // Its sub-agent asks (agent_id, its task's id): by its task, as the sub-agent's card names it.
         const call = typeof req.agent_id === "string" ? [...this.agentTasks].find(([, task]) => task === req.agent_id)?.[0] : undefined;
         const asker = typeof req.agent_id === "string" ? ((call && this.agentLabels.get(call)) || agentType) : undefined;
-        // Asked while it runs in its own bypass mode: not Cavvy's to wave through (a hook of the user's said to ask).
-        const ownBypassAsk = MODES[this.cliSession.mode()] === "bypassPermissions";
+        // Asked while it runs in its own bypass mode because the user said to: not Cavvy's to wave through.
+        const ownBypassAsk = MODES[this.cliSession.mode()] === "bypassPermissions" && usersOwnAsk(name, req, this.saysWhy);
         // Asked in its own mode, which decided this needs the user (BackendPermission.ownMode).
         const a = await this.cliSession.permission({ toolName: name, input, title: titleFor(name, input), reason, callId: typeof req.tool_use_id === "string" ? req.tool_use_id : undefined, ownMode: true, ...(agentType ? { agentType } : {}), ...(asker ? { asker } : {}), ...(ownBypassAsk ? { ownBypassAsk } : {}) });
         if (a.allow) return { behavior: "allow", updatedInput: a.updatedInput ?? raw, ...(a.mode ? { updatedPermissions: [{ type: "setMode", mode: MODES[a.mode], destination: "session" }] } : {}) };

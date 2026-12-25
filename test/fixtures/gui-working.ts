@@ -22,7 +22,7 @@ const folds = { get: (id: string) => opened()[id], set: (id: string, open: boole
 const stub = () => node("widget");
 const prefs = { showThinking: true, expandActivity: false, motion: "instant" };
 const scope = {
-    RenderBoundary: boundary(undefined, (e) => console.error(e)), splitComments,
+    RenderBoundary: boundary(undefined, (e) => console.error(e)), tagsFor: () => undefined, splitComments,
     ...format, ...live, ...notices, ...cards, now: clock, prefs, findReveal: () => undefined,
     // Each state here is a moment of its own, long after the last: the line moves on at once (its dwell is gui-fast-pacing's).
     dwellLeft: () => 0,
@@ -97,6 +97,7 @@ try {
     const body = () => all(root).filter((n) => hasClass(n, "cmd-body") || hasClass(n, "live-out"));
     assert.equal(body().length, 0, "a running command shows no output box until it's opened");
     const stack = () => all(lines()[0]!).find((n) => hasClass(n, "live-stack"))!;
+    assert.ok(!text(stack()).includes("Esc"), "the live line leaves the stop shortcut to the composer");
     assert.equal(stack().props.role, "button", "a running command's line is a button");
     assert.equal(stack().props["aria-expanded"], false);
     stack().props.onClick();

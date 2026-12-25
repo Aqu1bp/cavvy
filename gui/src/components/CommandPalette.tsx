@@ -5,8 +5,10 @@ import { machine as windowMachine, os } from "../lib/platform";
 import { activate, app, handleFor, reportError, restoredFrom, rpc, sessionPresenceVersion } from "../state/app";
 import { archive, chooseProject, exportSession, fork, newSession, openProject, openReview, setMode, togglePanel, toggleSidebar } from "../state/actions";
 import { prefs, setPrefs } from "../state/prefs";
-import { openGit, terminalOpen, setTerminalOpen, paletteOpen, setAgentFocus, setJumpTarget, setModelPickerOpen, setPaletteOpen, setRewindOpen, setSettingsTab } from "../state/ui";
+import { terminalOpen, setTerminalOpen } from "../state/terminal";
+import { openGithub, openGit, paletteOpen, setAgentFocus, setJumpTarget, setModelPickerOpen, setPaletteOpen, setRewindOpen, setSettingsTab } from "../state/ui";
 import { ago, tildify } from "../lib/format";
+import { recentProjects } from "../lib/home-project";
 import { MODES } from "./ModePicker";
 import { Dialog } from "./ui/Dialog";
 import { deleteOpen } from "./Header";
@@ -134,7 +136,9 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
         void activate(h.id, h.cwd);
     };
 
+    // Built while it's open: closed, nothing shows them (a session list's change would rebuild them for nothing).
     const entries = createMemo<Entry[]>(() => {
+        if (!paletteOpen()) return [];
         const out: Entry[] = [
             { id: "new", section: "Actions", label: "New session", kbd: shortcut("app:newSession"), run: () => newSession(app.homeCwd) },
             {
@@ -147,6 +151,9 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
                 },
             },
             { id: "branch", section: "Actions", label: "Switch branch…", keywords: "git checkout pull", kbd: shortcut("app:switchBranch"), run: () => openGit("openBranches") },
+            { id: "pulls", section: "Actions", label: "Pull requests", keywords: "github pr review merge", run: () => openGithub({ page: "pulls" }) },
+            { id: "issues", section: "Actions", label: "Issues", keywords: "github bugs", run: () => openGithub({ page: "issues" }) },
+            { id: "suggested", section: "Actions", label: "Suggested tasks", keywords: "agents bugs todo", run: () => openGithub({ page: "suggested" }) },
             { id: "pr", section: "Actions", label: "Work on a pull request…", keywords: "github pr checkout", run: () => openGit("openPullRequests") },
             { id: "model", section: "Actions", label: "Switch model…", kbd: shortcut("chat:modelPicker"), run: () => setModelPickerOpen(true) },
             { id: "sidebar", section: "Actions", label: "Toggle sidebar", kbd: shortcut("app:toggleSidebar"), run: toggleSidebar },
@@ -186,11 +193,12 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
             })),
         );
         for (const s of app.sessions) out.push({ id: `s-${s.id}`, section: "Sessions", label: s.title, meta: `${atMachine(s.machine)}${s.projectName} · ${ago(s.updatedAt)}`, keywords: `${s.projectName} ${s.machine ?? ""}`, run: () => void activate(s.id) });
-        for (const p of app.projects) out.push({ id: `p-${p.path}`, section: "Projects", label: `New session in ${p.name}`, meta: tildify(p.path, app.hello?.homeDir), keywords: p.path, run: () => void openProject(p.path) });
+        for (const p of recentProjects(app.projects)) out.push({ id: `p-${p.path}`, section: "Projects", label: `New session in ${p.name}`, meta: tildify(p.path, app.hello?.homeDir), keywords: p.path, run: () => void openProject(p.path) });
         return out;
     });
 
-    const results = createMemo(() => {
+    const results = createMemo<Entry[]>(() => {
+        if (!paletteOpen()) return [];
         const query = q().trim();
         if (!query) {
             // Recent sessions first, then the actions.
@@ -235,7 +243,8 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
         return groupSections([...found, ...messages.slice(0, shown), ...more], SECTION_ORDER);
     });
 
-    createEffect(on(paletteOpen, (o) => o && (setQ(""), setSel(0))));
+    // Each opening starts empty; closed, an old query isn't searched again (a session deleted or restored).
+    createEffect(on(paletteOpen, (o) => (setQ(""), o && setSel(0))));
     createEffect(on(q, () => setAllMessages(false), { defer: true }));
     // A new query starts at the top. Otherwise (message hits arriving, a list
     // that shrinks) the selection stays on its entry, or as near as it can.

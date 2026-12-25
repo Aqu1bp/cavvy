@@ -10,31 +10,36 @@ import { applyOp, fromWireLimits, fromWireState, type SessionView } from "@share
 import { servedKey } from "../lib/limits";
 import { Rpc, RpcError, type ConnectionState } from "../lib/rpc";
 import { allLinks, dropLink, LinkError, linkProblem, linkTo, opened, type LinkProblem } from "../lib/machine-links";
-import { canReveal, credentials, focused, isElectron, machine, notify, isDesktop, showWindow, windowKey } from "../lib/platform";
+import { canReveal, credentials, focused, isElectron, isPhone, machine, notify, isDesktop, showWindow, windowKey } from "../lib/platform";
 import { problemsToServer } from "../lib/problems";
 import { prefs, setPrefs } from "./prefs";
-import { backgroundOf, COALESCE_MS, combineEnded, noticeRoute, tabOf, workTabFor } from "../lib/background";
+import { COALESCE_MS, combineEnded, noticeRoute } from "../lib/background";
 import { mayCreateFiles } from "../lib/pathcache";
 import { listChanges } from "../lib/list-changes";
 // filelinks imports rpc from here: used only once events arrive, so the cycle is harmless.
 import { paths } from "./filelinks";
 import { repeatedToast, ToastLifetime, toastMs, type Toast, type ToastAction } from "../lib/toasts";
 export type { Toast } from "../lib/toasts";
+import { projectFolder } from "../lib/home-project";
 import { DelayedPending } from "../lib/delayed-pending";
 import { safeRenderText } from "../lib/render-error";
 import { afterFailedReopen } from "../lib/reopen";
-import { jumpTarget, setAgentFocus, setFindOpen, setInspectorPane, setJumpTarget, setSettingsTab, settingsTab } from "./ui";
+import { jumpTarget, setAgentFocus, setFindOpen, setInspectorPane, setReview, setJumpTarget, setSettingsTab, settingsTab } from "./ui";
 import { applyKeybindingsFile, keymap } from "./keybindings";
 import { orderSessions } from "../lib/session-order";
 import { composerStorage } from "../lib/drafts";
 import { pickedPatch, takePicked, type Picked } from "../lib/picked";
-import { composerDrafts } from "../lib/composer-draft";
+import { composerDrafts, composerStashes } from "../lib/composer-draft";
 import { onStep } from "../lib/stream-clock";
 import { waitedOn } from "../lib/waited-on";
 import { keyedTurn, placeBefore, restoredShown, transcriptPositions, type TurnKey } from "../lib/transcript-scroll";
 
 // On a server, the window talks to the Cavvy there; this computer's own Cavvy says where that is (lib/machines.ts).
 export const serversUi = () => import("../components/Servers");
+/** Setting up (a model, a first project), in place of Home's card: fetched when it's first needed. */
+export const setupUi = () => import("../components/Setup");
+/** What's said of a chat from Home that couldn't get a worktree of its own (actions.ts createIn). */
+export const unmadeWorktree = () => import("./unmade");
 /** Why a window on a server isn't connected, in a few words, for the banner that says it's reconnecting. */
 export const [connNote, setConnNote] = createSignal<string>();
 export const rpc = new Rpc(machine ? async (stream?: boolean) => (await serversUi()).machineCredentials(stream) : credentials, windowKey);
@@ -59,8 +64,9 @@ export function linkedMachine(id: string): { on: string; link: Rpc } | undefined
 rpc.route = (method, params) => {
     // A session's own call names it `id`; one about something of a session's (a path in it), `sessionId`. Others'
     // ids (an account's, a terminal's) aren't sessions', whatever they're called.
-    // What this computer lends a server's session (offers.*) is this computer's own, whichever machine that session is on.
-    if (method.startsWith("offers.")) return undefined;
+    // What this computer lends a server's session (offers.*) is this computer's own, whichever machine that session is
+    // on. So are the pages it holds for a new session there (projects.browserMove).
+    if (method.startsWith("offers.") || method === "projects.browserMove") return undefined;
     const p = params as { id?: unknown; sessionId?: unknown } | undefined;
     const id = /^(session|browser|simulator)\./.test(method) && typeof p?.id === "string" ? p.id : typeof p?.sessionId === "string" ? p.sessionId : undefined;
     const link = id !== undefined ? away.get(id) : undefined;
@@ -69,6 +75,8 @@ rpc.route = (method, params) => {
     if (link && link.state !== "open" && RELAYED_SESSION_METHODS.some((m) => m === method)) return undefined;
     return link ? (link.call as (m: string, p: unknown) => Promise<unknown>)(method, params) : undefined;
 };
+/** A session's row in the lists, archived ones included. */
+export const rowOf = (id: string | undefined) => app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id);
 /**
  * What machine `id` is on: its row's, or (its row not listed yet, after a reload) the one the window was showing it
  * from (cavvy.navigation's `on`); else the window's own.
@@ -76,7 +84,7 @@ rpc.route = (method, params) => {
 export function machineOf(id: string): string | undefined {
     // Opened here from another machine (a fork made there may not be listed yet).
     if (awayOn.has(id)) return awayOn.get(id) || undefined;
-    const at = [...app.sessions, ...app.archived].find((s) => s.id === id);
+    const at = rowOf(id);
     if (at) return at.machine;
     if (restoredOn.has(id)) return restoredOn.get(id) || undefined;
     return machine;
@@ -91,7 +99,7 @@ const [homeAway, setHomeAway] = createSignal<{ on: string; cwd: string; link: Rp
 const [awayModes, setAwayModes] = createStore<Record<string, PermissionModeId>>({});
 /** Each other machine's recent projects, for Home's project menu while it's on that machine. */
 const [machineProjects, setMachineProjects] = createStore<Record<string, ProjectInfo[]>>({});
-function machineProjectsAgain(on: string, link: Rpc): Promise<unknown> {
+export function machineProjectsAgain(on: string, link: Rpc): Promise<unknown> {
     return link.call("projects.recent", {}).then((p) => setMachineProjects(on, reconcile(p, { key: "path" })), () => undefined);
 }
 /** Each other machine's settings, for Home on it: the model, effort and permission mode a session made there starts with. */
@@ -204,6 +212,10 @@ export function overLink(sessionId: string | undefined): boolean {
     const on = awayMachine(sessionId);
     return on !== undefined ? on !== "" : machine !== undefined || app.hello?.far === true;
 }
+/** An editor can open the files of `sessionId`: not a server's. (From a phone, the Mac's own editor opens the Mac's.) */
+export const editorReaches = (sessionId: string | undefined) => isPhone || !(awayMachine(sessionId) ?? machine);
+/** What a button that opens a file of it says: with no editor to open it, the Files tab does (openInEditor). */
+export const openFileLabel = (sessionId: string | undefined) => (editorReaches(sessionId) ? "Open in editor" : "Open file");
 /** A new session from `sessionId` (its project, New session while it's shown) goes on its machine: this is it, when that isn't the window's. */
 export function machineFor(sessionId: string | undefined): { machine?: string } | undefined {
     const on = awayMachine(sessionId);
@@ -219,7 +231,7 @@ export function homeCwdAfter(id: string): string | undefined {
 }
 /** The folder Home goes to from a session: the project it was started from, for one in a worktree Cavvy made it there. */
 export function homeFolderOf(id: string, cwd: string): string {
-    return (app.sessions.find((x) => x.id === id) ?? app.archived.find((x) => x.id === id))?.from ?? cwd;
+    return rowOf(id)?.from ?? handleFor(id)?.view.state.from ?? cwd;
 }
 /** A session made on another machine from one of its sessions opened here (a fork, a plan carried out, a side chat): on there too. */
 export function sameMachine(from: string, made: string) {
@@ -619,6 +631,8 @@ export interface AppState {
     sessions: SessionSummary[];
     archived: SessionSummary[];
     sessionsLoaded: boolean;
+    /** The recent projects have been asked for and answered: with no folder then, there's none to start in. */
+    projectsLoaded: boolean;
     sessionsError: boolean;
     models: ProviderModels[];
     modelsLoading: boolean;
@@ -683,6 +697,7 @@ export const [app, setApp] = createStore<AppState>({
     sessions: [],
     archived: [],
     sessionsLoaded: false,
+    projectsLoaded: false,
     sessionsError: false,
     models: [],
     modelsLoading: false,
@@ -1441,11 +1456,39 @@ export function homeAt(): HomeAt {
  * gets no worktree of its own. A key (homeKey), so the same path on another machine isn't it.
  */
 export const [homeDirect, setHomeDirect] = createSignal<string>();
+/** The branch (its full name) picked on Home for the next session's own worktree to start from, by folder and machine (homeKey). */
+const [homeStarts, setHomeStarts] = createSignal<Readonly<Record<string, string>>>({});
+/** The one picked for `cwd` on `on`; none: what its server starts one from. */
+export const startPicked = (cwd: string | undefined, on: string | undefined) => (cwd ? homeStarts()[homeKey(cwd, on)] : undefined);
+export function pickStart(cwd: string, on: string | undefined, ref?: string) {
+    const key = homeKey(cwd, on);
+    const { [key]: _, ...rest } = homeStarts();
+    setHomeStarts(ref ? { ...rest, [key]: ref } : rest);
+    // What was said of the one picked before (startGone) is dealt with. Said of another folder's too, it's one card.
+    const said = goneSaid.get(key);
+    goneSaid.delete(key);
+    if (said && ![...goneSaid.values()].includes(said)) for (const t of toasts.filter((t) => isError(t) && t.message === said)) dismissToast(t.id);
+}
+const goneSaid = new Map<string, string>();
+/** The branch picked is gone, as its server says: a card, until another is picked for that folder. */
+export function startGone(cwd: string, on: string | undefined, message: string) {
+    goneSaid.set(homeKey(cwd, on), message);
+    toast(message, "error");
+}
+/**
+ * A session was made from `cwd` on `on`, as `sent`: the next one from Home is in a worktree of its own again, from the
+ * usual place, unless something else was picked meanwhile.
+ */
+export function clearHomeChoice(cwd: string, on: string | undefined, sent: { own?: boolean; start?: string }) {
+    if (sent.own === false && homeDirect() === homeKey(cwd, on)) setHomeDirect(undefined);
+    if (startPicked(cwd, on) === sent.start) pickStart(cwd, on);
+}
 /**
  * Home's folder, on its machine (homeKey), as Home last inspected it: whether its server offers a new session there a
- * worktree of its own, and the mode one starts in with none picked (an older one says neither).
+ * worktree of its own, what one starts from when that isn't the folder's commit, the mode one starts in with none
+ * picked, and the project a worktree belongs to (an older one says none of them).
  */
-export const [homeInspected, setHomeInspected] = createSignal<{ key: string; own: boolean; mode?: PermissionModeId }>();
+export const [homeInspected, setHomeInspected] = createSignal<{ key: string; own: boolean; from?: string; mode?: PermissionModeId; project?: string }>();
 /** A worktree of its own being made for the session sent from Home. */
 export const [homeMaking, setHomeMaking] = createSignal(false);
 /** The window's own machine (undefined) isn't this computer in a window on a server (""): one's mode isn't shown for the other's folder. */
@@ -1455,9 +1498,10 @@ const inspectedAt = (cwd: string | undefined, on: string | undefined) => {
     const i = homeInspected();
     return cwd && i?.key === homeKey(cwd, on) ? i : undefined;
 };
-/** `cwd` on `on` offers its next session a worktree of its own. */
-export const ownOffered = (cwd: string | undefined, on: string | undefined): boolean => Boolean(inspectedAt(cwd, on)?.own);
-export const homeOwnOffered = () => ownOffered(app.homeCwd, homeOn());
+/** Home's folder offers its next session a worktree of its own. */
+export const homeOwnOffered = () => Boolean(inspectedAt(app.homeCwd, homeOn())?.own);
+/** The project Home's folder is in: the folder, or the main checkout it's a worktree of. */
+export const homeProject = () => app.homeCwd && projectFolder(app.homeCwd, inspectedAt(app.homeCwd, homeOn())?.project);
 /** The mode a session sent from Home starts in with none picked, as its server said of the folder: the project's own default counts there. */
 export const homeStartMode = () => inspectedAt(app.homeCwd, homeOn())?.mode;
 /**
@@ -1467,31 +1511,38 @@ export const homeStartMode = () => inspectedAt(app.homeCwd, homeOn())?.mode;
  * asks for none, as before, so the machine's own default decides.
  */
 export const homeShownMode = () => homeModeOf() ?? homeStartMode();
-/** A session sent from `cwd` on `on` gets a worktree of its own: offered, and the user hasn't picked the folder itself. */
-export function ownWorktreeFor(cwd: string | undefined, on: string | undefined): boolean {
-    return ownOffered(cwd, on) && homeDirect() !== homeKey(cwd!, on);
-}
-export const homeOwnWorktree = () => ownWorktreeFor(app.homeCwd, homeOn());
 /**
- * A session sent from `cwd` on `on` asks for a worktree of its own unless the user picked the folder itself: its server
- * makes one in a Git repository and works in the folder elsewhere (an older one ignores the ask). What Home shows of it
- * (homeInspected) doesn't decide it, so a folder not inspected yet, or a server updated since, isn't sent the wrong way.
+ * A session sent from `cwd` on `on` asks for a worktree of its own unless the user picked the folder itself, or none was
+ * offered when Home looked (a repository with no commits yet, say): it works where Home says. In a folder not inspected
+ * yet it asks, and its server makes one where it can (an older one ignores the ask).
  */
-export const asksOwnWorktree = (cwd: string, on: string | undefined) => homeDirect() !== homeKey(cwd, on);
+export const asksOwnWorktree = (cwd: string, on: string | undefined) => homeDirect() !== homeKey(cwd, on) && inspectedAt(cwd, on)?.own !== false;
+/** A session sent from Home gets a worktree of its own: offered, and the user hasn't picked the folder itself. */
+export const homeOwnWorktree = () => homeOwnOffered() && asksOwnWorktree(app.homeCwd!, homeOn());
+/** The branch (its full name) Home says a worktree of its own starts from, when it isn't the folder's commit: a Compare run's start there too. */
+export function homeStartsFrom(): string | undefined {
+    if (!homeOwnWorktree()) return undefined;
+    const usual = inspectedAt(app.homeCwd, homeOn())?.from;
+    return startPicked(app.homeCwd, homeOn()) ?? (usual && `refs/remotes/${usual}`);
+}
 
 /**
  * Make a session in `cwd`, on Home's machine as it was when `at` was taken (the user may have moved on since).
- * `own`: in a worktree of its own there, named from what it's about (its first message).
+ * `own`: in a worktree of its own there, named from what it's about (its first message), from the branch `from`.
+ * `project`: the project it's listed under, when `cwd` is a pull request's worktree.
  */
-export async function createSession(cwd: string, at: HomeAt = homeAt(), own?: { about: string }): Promise<SessionHandle> {
+export async function createSession(cwd: string, at: HomeAt = homeAt(), own?: { about: string; from?: string }, project?: string): Promise<SessionHandle> {
     // From Home on another machine: made there, and opened here as one of its sessions is.
     const { there, mode } = at;
-    const snap = await (there ? there.link : rpc).call("session.create", { cwd, mode, ...(own ? { worktree: own } : {}) });
+    const before = prefs.effortBefore.new;
+    const snap = await (there ? there.link : rpc).call("session.create", { cwd, mode, ...(own ? { worktree: own } : {}), project });
     if (there) {
         away.set(snap.state.id, there.link);
         awayOn.set(snap.state.id, there.on);
         setAwayCount((n) => n + 1);
     }
+    // Begun with persistent on: turned off in it, it's at the level new ones had until then.
+    if (snap.state.effort === "persistent") setPrefs("effortBefore", snap.state.id, before);
     return adopt(snap);
 }
 
@@ -1583,6 +1634,24 @@ export async function openBeside(id: string): Promise<SessionHandle> {
     return openSession(id);
 }
 
+/**
+ * A session of machine `on`'s as it was kept when it was last open, in the window before that machine is asked: what
+ * came since follows, as it does after its connection dropped (reopen), as soon as there is one. Not `ready` until then.
+ */
+export async function showKept(snap: SessionSnapshot, on: string): Promise<void> {
+    const id = snap.state.id;
+    const link = await linkMade(on);
+    // Open, or being opened (that answer is newer).
+    if (handles.has(id) || openingNow.has(id)) return;
+    batch(() => {
+        linked(id, on, link);
+        const h = adopt(snap);
+        // Before anyone sees it: what it says may be long over.
+        h.setReady(false);
+        if (link.state === "open") void reopen(h);
+    });
+}
+
 /** Show a session in the main view. Select immediately; only the newest request may finish navigation. */
 export async function activate(id: string | undefined, cwd?: string) {
     // One on another machine: opened here, over a connection to that machine's Cavvy (linkFor), as one of the window's
@@ -1614,7 +1683,7 @@ export async function activate(id: string | undefined, cwd?: string) {
     batch(() => {
         setApp("activeId", id);
         setApp("opening", id ? { id, visible: false, error: undefined } : undefined);
-        const row = app.sessions.find((x) => x.id === id) ?? app.archived.find((x) => x.id === id);
+        const row = rowOf(id);
         const where = row?.from ?? row?.cwd ?? cwd;
         if (where) setApp("homeCwd", where);
     });
@@ -1662,7 +1731,7 @@ export async function activate(id: string | undefined, cwd?: string) {
         if (e instanceof RpcError && e.code === "needs_trust" && project) {
             // The folder the server names (the repository, for its worktree made again): only trusting it lets Git go on.
             // Else the folder it works in, which may not be Home's (a worktree of its own outside the project).
-            const own = (app.sessions.find((x) => x.id === id) ?? app.archived.find((x) => x.id === id))?.cwd;
+            const own = rowOf(id)?.cwd;
             requestTrust(e.folder ?? own ?? project, () => { if (current()) void activate(id, project); }, e.folder ? "agent" : undefined, e.folder ? e.message : undefined, rpcFor(id), awayMachine(id));
         }
         if (jumpTarget()?.sessionId === id) setJumpTarget(undefined);
@@ -1800,9 +1869,10 @@ export async function refreshProjects() {
     const projects = await rpc.call("projects.recent", {});
     setApp("projects", reconcile(projects, { key: "path" }));
     if (!app.homeCwd) {
-        const start = app.hello?.startCwd;
-        setApp("homeCwd", start ?? projects[0]?.path);
+        const start = app.hello?.startCwd ?? projects[0]?.path ?? (await setupUi().then((m) => m.firstFolder()).catch(() => undefined));
+        setApp("homeCwd", start);
     }
+    setApp("projectsLoaded", true);
 }
 
 let watchingEditor = false;
@@ -1921,7 +1991,9 @@ export function forgetSession(id: string) {
     setSessionPresenceVersion((v) => v + 1);
     if (jumpTarget()?.sessionId === id) setJumpTarget(undefined);
     composerDrafts.delete(id);
+    composerStashes.delete(id);
     composerStorage.delete(id);
+    paths.delete(id);
     setApp("sessions", (l) => l.filter((s) => s.id !== id));
     setApp("archived", (l) => l.filter((s) => s.id !== id));
     if (handles.delete(id)) setHandleVersion((v) => v + 1);
@@ -2071,6 +2143,10 @@ function onEvent(ev: ServerEvent) {
             // In a window on a server, this computer's Cavvy says (lib/machines.ts): the server's has no app to update.
             if (!machine) setApp("update", reconcile(ev.info));
             return;
+        case "providers.signIn":
+            // A sign-in the setup screen started: its own code hears how it goes.
+            void setupUi().then((m) => m.onCliSignIn(ev));
+            return;
         case "models.changed":
             void refreshProviders().catch(() => undefined);
             // A provider removed resets the defaults that named it, and changes what Automatic picks.
@@ -2089,7 +2165,7 @@ function onEvent(ev: ServerEvent) {
             if (focused() && app.activeId === ev.sessionId) return;
             if (ev.kind === "done" && focused()) return;
             // In a window on a server the machine is named, as it is for sessions on machines no window is on.
-            void notify(machine ? `${machine}: ${ev.title}` : ev.title, ev.body, () => void activate(ev.sessionId));
+            void notify(machine ? `${machine}: ${ev.title}` : ev.title, ev.body, () => void activate(ev.sessionId), isPhone ? { id: ev.sessionId } : undefined);
             return;
         }
     }
@@ -2106,7 +2182,7 @@ function backgroundEnded(ev: Extract<ServerEvent, { type: "notify" }>) {
     toldEnded.add(tag);
     const reveal = () => {
         void activate(ev.sessionId);
-        revealBackground(ev.sessionId, ev.task?.id);
+        revealBackground(ev.sessionId);
     };
     desktopEnded(ev.sessionId, ev.title, ev.body, tag, reveal);
 }
@@ -2122,22 +2198,26 @@ function desktopEnded(sessionId: string, title: string, body: string, tag: strin
         gathering.set(sessionId, batch);
         setTimeout(() => {
             gathering.delete(sessionId);
-            void notify(batch.title, combineEnded(batch.bodies), reveal, { tag: batch.tags.length === 1 ? batch.tags[0] : `background:${sessionId}` });
+            void notify(batch.title, combineEnded(batch.bodies), reveal, { tag: batch.tags.length === 1 ? batch.tags[0] : `background:${sessionId}`, ...(isPhone ? { id: sessionId } : {}) });
         }, COALESCE_MS);
     }
     g.bodies.push(body);
     g.tags.push(tag);
 }
 
-/** The side panel on a session's background work: on that task's tab, else Agents while a sub-agent runs, else Commands. */
-export function revealBackground(sessionId = app.activeId, taskId?: string) {
-    setAgentFocus(undefined);
-    setPrefs("panel", true);
-    const h = sessionId ? handleFor(sessionId) : undefined;
-    if (!h) return;
-    const tasks = backgroundOf(h.view.state);
-    const task = taskId ? tasks.find((t) => t.id === taskId) : undefined;
-    setInspectorPane(task ? tabOf(task) : workTabFor(tasks, h.view.agents));
+/** Counts each time the list is asked for: all of it shows again, whatever was filtered (TasksPane). */
+export const [backgroundAsked, setBackgroundAsked] = createSignal(0);
+
+/** Notifications, /tasks and the composer open the same combined list. */
+export function revealBackground(sessionId = app.activeId) {
+    if (!sessionId) return;
+    batch(() => {
+        setBackgroundAsked((n) => n + 1);
+        setAgentFocus(undefined);
+        setReview(undefined);
+        setInspectorPane("tasks");
+        setPrefs("panel", true);
+    });
 }
 
 /** How long the window waits for the first screen before it shows what there is (the splash, while the server starts). */
@@ -2212,6 +2292,8 @@ export function start() {
                 ahead = undefined;
                 reportError(e);
             }
+            // The first run's screen is a picture: drawn too, or SHOW_WINDOW_MS is up.
+            if (!machine && !app.homeCwd) await setupUi().then((m) => m.drawn, () => undefined);
             // The first screen is drawn, with what it shows: the window comes up on it.
             showWindow();
         })();

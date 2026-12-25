@@ -11,6 +11,7 @@ import type { Readable, Writable } from "stream";
 import { paths } from "../config/paths";
 import SOURCE from "./helper.swift" with { type: "text" };
 import { run, SimulatorError } from "./simctl";
+import type { VideoPicture } from "./video";
 
 const BUILD_MS = 180_000;
 
@@ -71,6 +72,10 @@ export interface ScreenSize {
 
 export interface HelperEvents {
     frame(jpeg: Uint8Array, size: ScreenSize): void;
+    /** One of the video's (video.ts). */
+    video(picture: VideoPicture): void;
+    /** This Mac can't make video: those who watch it get pictures. */
+    noVideo(): void;
     size(size: ScreenSize): void;
     /** Xcode's device input service says it has taken over the device's input (see helper.swift), or no longer does. */
     held(on: boolean): void;
@@ -151,7 +156,12 @@ export class SimHelper {
             this.chunks = rest.length ? [rest] : [];
             this.buffered = rest.length;
             if (type === "F") {
-                if (this.size) this.events.frame?.(payload, this.size);
+                // Behind its own size: the app may have turned the screen since it was taken.
+                if (this.size) this.events.frame?.(payload.subarray(4), { ...this.size, width: payload.readUInt16BE(0), height: payload.readUInt16BE(2) });
+            } else if (type === "V") {
+                const headerLength = payload.readUInt32BE(0);
+                const { key, width, height, sets } = JSON.parse(payload.subarray(4, 4 + headerLength).toString("utf8")) as VideoPicture;
+                this.events.video?.({ data: payload.subarray(4 + headerLength), key, width, height, ...(sets ? { sets } : {}) });
             } else if (type === "S") {
                 const headerLength = payload.readUInt32BE(0);
                 const meta = JSON.parse(payload.subarray(4, 4 + headerLength).toString("utf8")) as Reply & { id: number };
@@ -173,6 +183,8 @@ export class SimHelper {
                     else this.events.size?.(this.size);
                 } else if (msg.event === "input") {
                     this.setHeld(msg.held === true);
+                } else if (msg.event === "novideo") {
+                    this.events.noVideo?.();
                 } else if (msg.event === "error") {
                     this.lastError = String(msg.message ?? "The simulator helper failed.");
                 } else if (typeof msg.id === "number") this.settle(msg.id, msg);

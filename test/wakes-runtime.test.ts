@@ -25,8 +25,8 @@ afterAll(() => {
     iso.cleanup();
 });
 
-async function session() {
-    const engine = new Engine();
+async function session(o: { unloadAfterMs?: number } = {}) {
+    const engine = new Engine(o);
     const events: ServerEvent[] = [];
     const c = { subs: new Set<string>(), send: (e: ServerEvent) => void events.push(e) };
     engine.clients.add(c as never);
@@ -89,6 +89,242 @@ test("after the user interrupts, a wake waits for their next message, and goes w
         await engine.stop();
     }
 });
+
+/** A finished task's report, waiting to wake its session. */
+const REPORT = { source: "task", key: "task-1@1", label: "Background sub-agent finished: Review", text: "THE-REPORT", saved: true, unlimited: true } as const;
+const answers = (rt: { session: { messages: { role: string }[] } }) => rt.session.messages.filter((m) => m.role === "assistant").length;
+const saidByAgent = (rt: { session: { messages: unknown[] } }) => JSON.stringify(rt.session.messages.filter((m: any) => m.role === "assistant"));
+
+/** The session's delegated tasks begin their work only once `open` is called. */
+function holdTasks(rt: { agent?: unknown }) {
+    const agent = rt.agent as { runChild: (...a: unknown[]) => Promise<unknown> };
+    const run = agent.runChild.bind(agent);
+    let open!: () => void;
+    const opened = new Promise<void>((r) => (open = r));
+    agent.runChild = async (...a) => (await opened, run(...a));
+    return open;
+}
+
+test("a message ends the wait on a Task that's asking for permission: its card outlives the turn, and its report comes after the answer", async () => {
+    const { engine, c, id, rt } = await session();
+    try {
+        await rt.ready;
+        await engine.handle(c, "session.send", { id, text: "have a sub-agent leave a note" });
+        const card = () => rt.snapshot().state.interactions.find((i) => i.kind === "permission");
+        await until(() => Boolean(card()));
+        const asked = card()!.id;
+        await engine.handle(c, "session.send", { id, text: "Thanks, carry on.", mode: "steer" });
+        await until(() => !rt.busy);
+        expect(card()?.id).toBe(asked);
+        expect(rt.session.messages.some((m) => JSON.stringify(m).includes("The wait ended early because the user sent a message"))).toBe(true);
+        rt.respond(asked, { kind: "permission", choice: "yes" });
+        await until(() => rt.session.messages.some((m) => m.meta?.kind === "wake") && rt.idle);
+        const wake = rt.session.messages.filter((m) => m.meta?.kind === "wake");
+        expect(wake).toHaveLength(1);
+        expect(JSON.stringify(wake)).toContain('\\"Write the release note\\" (general-purpose on mock:mock-haiku) finished');
+        expect(rt.snapshot().agents.map((a) => a.status)).toEqual(["done"]);
+    } finally {
+        await engine.stop();
+    }
+});
+
+test("a task left in the background starts a turn with its report when it ends, with no window on the session", async () => {
+    const { engine, c, id, rt } = await session({ unloadAfterMs: 50 });
+    try {
+        await rt.ready;
+        const open = holdTasks(rt);
+        await engine.handle(c, "session.send", { id, text: "look at it in the background" });
+        await until(() => rt.agent!.delegatedTasks.length === 1 && !rt.busy);
+        await engine.handle(c, "session.close", { id });
+        await Bun.sleep(200);
+        // Its task runs: it stays open.
+        expect(engine.runtimes.get(id)).toBe(rt);
+        const task = rt.agent!.delegatedTasks[0]!;
+        open();
+        await until(() => saidByAgent(rt).includes("The test review is back"));
+        expect(rt.session.messages.filter((m) => m.meta?.kind === "wake").map((m) => (m.meta as { display?: string }).display)).toEqual([expect.stringMatching(/^Background sub-agent finished: Find gaps in sign-in tests/)]);
+        expect([task.status, task.delivered]).toEqual(["done", true]);
+        expect(rt.session.heldReports.size).toBe(0);
+        // Told, and nothing left to do: it closes.
+        await until(() => !engine.runtimes.has(id));
+    } finally {
+        await engine.stop();
+    }
+}, 30_000);
+
+test("a task that ends while the agent works joins that turn, and starts none", async () => {
+    const { engine, c, id, rt } = await session();
+    try {
+        await rt.ready;
+        (rt.agent as unknown as { runChild: unknown }).runChild = async () => ({ status: "done", report: "NOTHING-MISSING", model: "mock:mock-haiku", tokens: 1, durationMs: 1 });
+        await engine.handle(c, "session.send", { id, text: "look at it in the background" });
+        await until(() => rt.session.messages.length > 0 && !rt.busy);
+        await Bun.sleep(400);
+        expect(rt.session.messages.some((m) => m.meta?.kind === "wake")).toBe(false);
+        expect(JSON.stringify(rt.session.messages).split("NOTHING-MISSING")).toHaveLength(2);
+        const notices = rt.snapshot().turns.flatMap((t) => t.blocks.flatMap((b) => (b.t === "notice" && b.wake ? [b.text] : [])));
+        expect(notices).toEqual([expect.stringMatching(/^Background sub-agent finished: Find gaps/)]);
+        expect(rt.toolState.wakes!.size).toBe(0);
+    } finally {
+        await engine.stop();
+    }
+}, 30_000);
+
+test("stopped by the user, a session starts nothing for a report; closed meanwhile, it gives it with their next message", async () => {
+    const { engine, c, id, rt } = await session({ unloadAfterMs: 50 });
+    try {
+        await rt.ready;
+        const open = holdTasks(rt);
+        await engine.handle(c, "session.send", { id, text: "look at it in the background" });
+        await until(() => rt.agent!.delegatedTasks.length === 1 && !rt.busy);
+        await engine.handle(c, "session.send", { id, text: "hangforever" });
+        await until(() => rt.busy);
+        rt.interrupt();
+        await until(() => !rt.busy);
+        open();
+        await until(() => rt.session.heldReports.size === 1);
+        await Bun.sleep(400);
+        expect(rt.busy).toBe(false);
+        expect(rt.session.messages.some((m) => m.meta?.kind === "wake")).toBe(false);
+        // Nothing would start by itself, and the log has the report: with no window on it, it closes.
+        await engine.handle(c, "session.close", { id });
+        await until(() => !engine.runtimes.has(id));
+        await engine.handle(c, "session.open", { id });
+        const again = engine.runtimes.get(id)!;
+        expect(again).not.toBe(rt);
+        await again.ready;
+        await Bun.sleep(400);
+        expect(again.busy).toBe(false);
+        const before = answers(again);
+        await engine.handle(c, "session.send", { id, text: "hello again" });
+        await until(() => !again.busy && answers(again) > before);
+        const told = again.session.messages.filter((m) => JSON.stringify(m).includes("A sub-agent you started in the background (Task task-1) has ended"));
+        expect(told).toHaveLength(1);
+        expect(JSON.stringify(told[0])).toContain("hello again");
+        expect(again.session.heldReports.size).toBe(0);
+    } finally {
+        await engine.stop();
+    }
+}, 30_000);
+
+test("a goal stopped while it waits for a task: the task's report starts nothing", async () => {
+    const { engine, rt } = await session();
+    try {
+        await rt.ready;
+        const goal = rt.goal as unknown as { pending(): boolean; pause(note: string): void };
+        let waiting = true;
+        goal.pending = () => waiting;
+        goal.pause = () => void (waiting = false);
+        rt.interrupt();
+        rt.toolState.wakes!.push(REPORT);
+        await Bun.sleep(400);
+        expect([rt.busy, rt.toolState.wakes!.size]).toEqual([false, 1]);
+    } finally {
+        await engine.stop();
+    }
+});
+
+test("a side chat that's been closed starts no turn for a report; back by Undo, it does", async () => {
+    const { engine, c, id, rt } = await session();
+    try {
+        await rt.ready;
+        const { id: sideId } = (await engine.handle(c, "session.sideChat", { id })) as { id: string };
+        const side = engine.runtimes.get(sideId)!;
+        await side.ready;
+        engine.closeSideChat(rt);
+        side.toolState.wakes!.push(REPORT);
+        await Bun.sleep(400);
+        expect([side.busy, side.toolState.wakes!.size]).toEqual([false, 1]);
+        engine.reopenSideChat(rt);
+        await until(() => side.session.messages.some((m) => m.meta?.kind === "wake"));
+        await until(() => !side.busy);
+    } finally {
+        await engine.stop();
+    }
+}, 30_000);
+
+test("stopped at the usage limit with a resume waiting, a report goes with the resume, which it doesn't call off", async () => {
+    const { engine, rt } = await session();
+    try {
+        await rt.ready;
+        expect(rt.schedules.resumeAfter(Date.now() + 3_600_000)).toBeUndefined();
+        rt.toolState.wakes!.push(REPORT);
+        await Bun.sleep(400);
+        expect([rt.busy, rt.toolState.wakes!.size, rt.schedules.resuming]).toEqual([false, 1, true]);
+        // Paused by the user: still theirs to let go on.
+        rt.schedules.scheduler.setPaused(rt.schedules.scheduler.list()[0]!.id, true);
+        rt.toolState.wakes!.poke();
+        await Bun.sleep(100);
+        expect([rt.busy, rt.schedules.resuming]).toEqual([false, true]);
+        await (rt as unknown as { runScheduled(prompt: string, job: { kind: string }, label: string): Promise<unknown> }).runScheduled("Continue where you left off.", { kind: "resume" }, "Resuming");
+        await until(() => !rt.busy);
+        expect(JSON.stringify(rt.session.messages).split("THE-REPORT")).toHaveLength(2);
+        expect(rt.session.messages.some((m) => m.meta?.kind === "wake")).toBe(false);
+    } finally {
+        await engine.stop();
+    }
+}, 30_000);
+
+test("a report that waited for the usage limit's resume starts its turn once the session is on another account or model", async () => {
+    const { engine, rt } = await session();
+    try {
+        await rt.ready;
+        expect(rt.schedules.resumeAfter(Date.now() + 3_600_000)).toBeUndefined();
+        rt.toolState.wakes!.push(REPORT);
+        await Bun.sleep(400);
+        expect(rt.busy).toBe(false);
+        // The limit was another model's.
+        (rt.schedules as unknown as { resumeFor: string }).resumeFor = "another";
+        rt.schedules.cancelLimitResume("model");
+        await until(() => rt.session.messages.some((m) => m.meta?.kind === "wake") && !rt.busy);
+    } finally {
+        await engine.stop();
+    }
+}, 30_000);
+
+test("while one task waits for the user, another that works still counts as working", async () => {
+    const { engine, rt } = await session();
+    try {
+        await rt.ready;
+        const tasks = [{ status: "running", doing: { asking: "Edit(a.ts)" } }, { status: "running", doing: {} }];
+        Object.defineProperty(rt.agent!, "delegatedTasks", { configurable: true, get: () => tasks });
+        const status = (s: string) => Object.defineProperty(rt, "status", { configurable: true, get: () => s });
+        status("waiting");
+        expect(rt.working).toBe(true);
+        tasks[1]!.status = "done";
+        expect(rt.working).toBe(false);
+        // Answered: it goes on, though its own word of that comes a moment later.
+        status("idle");
+        expect(rt.working).toBe(true);
+        tasks[0]!.status = "done";
+        expect(rt.working).toBe(false);
+        delete (rt.agent as unknown as { delegatedTasks?: unknown }).delegatedTasks;
+        delete (rt as unknown as { status?: unknown }).status;
+    } finally {
+        await engine.stop();
+    }
+});
+
+test("after a stop, a command that stays here leaves a report waiting", async () => {
+    const { engine, c, id, rt } = await session();
+    try {
+        await rt.ready;
+        rt.toolState.wakes!.pause();
+        rt.toolState.wakes!.push(REPORT);
+        await engine.handle(c, "session.send", { id, text: "/schedules" });
+        // Queued behind a shell command, too.
+        await engine.handle(c, "session.send", { id, text: "!sleep 0.3" });
+        await until(() => rt.busy);
+        await engine.handle(c, "session.send", { id, text: "/schedules" });
+        await until(() => !rt.busy);
+        await Bun.sleep(400);
+        expect([rt.busy, rt.toolState.wakes!.isPaused, rt.toolState.wakes!.size]).toEqual([false, true, 1]);
+        await engine.handle(c, "session.send", { id, text: "go on" });
+        await until(() => !rt.busy && JSON.stringify(rt.session.messages).includes("THE-REPORT"));
+    } finally {
+        await engine.stop();
+    }
+}, 30_000);
 
 test("watches are listed for the panel, keep the session loaded, and the panel's stop ends one and tells the agent", async () => {
     const { engine, c, id, rt } = await session();
@@ -164,8 +400,12 @@ test("a turn an agent CLI started by itself becomes a wake turn that adopts it: 
             { text: "Background task finished: Map auth", wake: true, background: true },
             { text: "Background task finished: Write docs", wake: true, background: true },
         ]);
-        // The one on a model that can't take it says so; the adopted one has the CLI's answer.
-        expect(rt.session.notices.some((n) => n.text.includes("fake-cli started a turn of its own, but this session can't take it over now"))).toBe(true);
+        // The one on a model that can't take it says where it stands, and isn't a failure; the adopted one has the CLI's answer.
+        expect(rt.session.notices.map((n) => `${n.level}: ${n.text}`)).toContain("info: fake-cli is following up on it.");
+        expect(rt.snapshot().turns.filter((t) => t.prompt?.wake).map((t) => t.status)).toEqual(["done", "done"]);
+        expect(rt.status).toBe("idle");
+        // Nothing answers it, so its message says the turn ended there: a reopened app doesn't list the session as stopped.
+        expect(wakes.map((m) => m.meta?.ended)).toEqual([true, undefined]);
         expect(JSON.stringify(rt.session.messages.at(-1))).toContain("Auth is mapped.");
     } finally {
         await engine.stop();
@@ -193,8 +433,7 @@ test("a CLI's own turn that arrives while the session can't start one (a model s
 });
 
 // #408: an account switch lets the CLI's process go, and the turns it started by itself that wait to be taken
-// over go with it. What they reported is still shown and told to the model (#305); the user's own message sent
-// on Esc (a `prompt` adopt) goes back to the message box, once.
+// over go with it. What they reported is still shown and told to the model (#305).
 describe("an account switch with CLI-started turns waiting to be taken over (#408)", () => {
     const work = addAccount("claude-code", { id: "work-408", name: "Work" });
     const drafts = (events: ServerEvent[]) => events.filter((e): e is Extract<ServerEvent, { type: "draft" }> => e.type === "draft").map((e) => e.text);
@@ -222,24 +461,6 @@ describe("an account switch with CLI-started turns waiting to be taken over (#40
         }
     });
 
-    test("the user's message sent on Esc, waiting to be taken over, goes back to the message box once, and isn't sent", async () => {
-        const { engine, rt, events } = await session();
-        try {
-            await rt.ready;
-            (rt as any).switching = true;
-            rt.adoptWake({ provider: "claude-code", ref: "turn-p", label: "fix the flaky test 408", prompt: true });
-            await rt.setAccount("claude-code", work.id);
-            (rt as any).switching = false;
-            await Bun.sleep(1300);
-            expect(drafts(events)).toEqual(["fix the flaky test 408"]);
-            expect(taken(rt, "fix the flaky test 408")).toBe(false);
-            // Not a report: nothing about it is told to the model.
-            expect(rt.session.notices.some((n) => n.text.includes("started a turn of its own"))).toBe(false);
-        } finally {
-            await engine.stop();
-        }
-    });
-
     test("turns the earlier process starts while it's being let go of get the same: none is taken over", async () => {
         const { engine, c, id, rt, events } = await session();
         try {
@@ -250,15 +471,12 @@ describe("an account switch with CLI-started turns waiting to be taken over (#40
             agent.releaseAccountProcess = async (provider: string) => {
                 // Its process reports as it goes: nothing holds the session from starting a turn meanwhile.
                 rt.adoptWake({ provider: "claude-code", ref: "turn-x", label: "Background command finished: bun test", report: "TESTS-REPORT-408" });
-                rt.adoptWake({ provider: "claude-code", ref: "turn-y", label: "send this now 408", prompt: true });
                 await Bun.sleep(1200);
                 return release(provider);
             };
             await rt.setAccount("claude-code", "default");
             await Bun.sleep(1300);
             expect(rt.snapshot().turns.some((t) => t.prompt?.wake)).toBe(false);
-            expect(taken(rt, "send this now 408")).toBe(false);
-            expect(drafts(events)).toEqual(["send this now 408"]);
             expect(rt.session.notices.some((n) => n.text.includes("TESTS-REPORT-408"))).toBe(true);
             await engine.handle(c, "session.send", { id, text: "and now?" });
             await until(() => rt.idle && rt.session.messages.some((m) => m.role === "assistant"));
@@ -490,9 +708,9 @@ describe("an adopted turn's unsent context (#282 review round 3)", () => {
             rt.adoptWake({ provider: "fake-cli", ref: "turn-8", label: "Background task finished: Map auth" });
             await until(() => turns.length === 1 && rt.idle);
             rt.agent!.setModel(realModel, realClient);
-            const before = mock.bodies.length;
+            const before = mock.bodies.at(-1);
             await engine.handle(c, "session.send", { id, text: "and now, api?" });
-            await until(() => rt.idle && mock.bodies.length > before);
+            await until(() => rt.idle && mock.bodies.at(-1) !== before);
             expect(count(lastTurnRequest(), TOKEN)).toBe(1);
         } finally {
             await engine.stop();
@@ -629,6 +847,32 @@ describe("an adopted turn's unsent context: atomic with its place, taken only on
         }
     });
 
+    test("signed in after a turn stopped for it: the agent carries on, unless the user has gone on by themselves", async () => {
+        const s = await setup([{}, {}, {}]);
+        try {
+            const rt = s.rt as any;
+            const pushed: string[] = [];
+            const later: ((signedIn: boolean) => void)[] = [];
+            rt.toolState.wakes.push = (e: { source: string }) => void pushed.push(e.source);
+            rt.signIns.ask = async (_req: unknown, then: (signedIn: boolean) => void) => (later.push(then), "later");
+            const stopped = () => rt.offerSignIn({ target: "claude", account: "", advice: "" });
+            stopped();
+            later[0]!(true);
+            expect(pushed).toEqual(["sign-in"]);
+            // A turn its CLI began by itself, before, which this model can't take over: not the user going on.
+            stopped();
+            await rt.startTurn("Codex reported back", { kind: "wake", adopt: { provider: "gone", text: "", label: "Codex reported back" } });
+            later[1]!(true);
+            expect(pushed).toEqual(["sign-in", "sign-in"]);
+            stopped();
+            await send(s, "again", 2);
+            later[2]!(true);
+            expect(pushed).toEqual(["sign-in", "sign-in"]);
+        } finally {
+            await s.engine.stop();
+        }
+    });
+
     test("/goal status, answered by the CLI itself with no model turn: what was waiting goes with the next prompt (#282 review round 5, #2)", async () => {
         const s = await setup([{}, {}, { local: true }]);
         try {
@@ -671,3 +915,41 @@ describe("an adopted turn's unsent context: atomic with its place, taken only on
         }
     });
 });
+
+test("a task's report sent into a turn that ended before the CLI read it is taken back, and starts a turn of its own", async () => {
+    const { engine, c, id, rt } = await session();
+    try {
+        await rt.ready;
+        const turns: BackendTurn[] = [];
+        let first = true;
+        const backend = {
+            ...adoptingBackend(turns),
+            runTurn: async (t: BackendTurn) => {
+                turns.push(t);
+                if (first) {
+                    first = false;
+                    const queued: string[] = [];
+                    const stop = t.sink.onQueued!(() => void Promise.resolve(t.sink.drainQueued(() => ({ reason: "done", text: "", actions: [] }))).then((m) => {
+                        queued.push(...m.map((x) => x.text));
+                        // Codex's: the turn was over before it took the steer.
+                        t.sink.undelivered!(m);
+                    }));
+                    rt.toolState.wakes!.push({ source: "task", key: "task-1@1", label: "Background sub-agent finished: Review", text: "THE-REPORT", saved: true, unlimited: true, taken: (yes) => taken.push(yes) });
+                    await until(() => queued.length > 0);
+                    stop();
+                }
+                t.sink.emit({ type: "text", text: "Done." });
+                return { reason: "done" as const, text: "Done.", actions: [] };
+            },
+        };
+        const taken: boolean[] = [];
+        rt.agent!.setModel({ provider: "claude-code", id: "default" } as never, backend as never);
+        await engine.handle(c, "session.send", { id, text: "work" });
+        await until(() => turns.length === 2 && !rt.busy);
+        expect(taken).toEqual([true, false, true]);
+        expect(JSON.stringify(rt.session.messages).split("THE-REPORT")).toHaveLength(2);
+        expect(rt.session.messages.find((m) => JSON.stringify(m).includes("THE-REPORT"))!.meta).toMatchObject({ kind: "wake" });
+    } finally {
+        await engine.stop();
+    }
+}, 30_000);

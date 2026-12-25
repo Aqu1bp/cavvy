@@ -34,7 +34,7 @@ import { APP_NAME, paths, cavvyHome } from "../config/paths";
 import { inProjectDir, withCurrentMcpNames } from "../config/legacy";
 import { isTrusted } from "../config/trust";
 import { loadPlugins } from "../plugins/loader";
-import { EFFORT_LEVELS, type Effort, type HookConfig, type McpServerConfig, type Settings } from "../config/settings";
+import { EFFORTS, isEffort, type Effort, type HookConfig, type McpServerConfig, type Settings } from "../config/settings";
 import { PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
 import { HOOK_EVENTS, type HookEvent } from "./hooks";
 import { normalizeHooks } from "../config/hook-config";
@@ -229,8 +229,8 @@ export function parseAgentFile(text: string, fallbackName: string, source: Agent
 
     const effort = str(data.effort);
     if (effort) {
-        if (EFFORT_LEVELS.includes(effort as Effort)) def.effort = effort as Effort;
-        else warn(`effort "${effort}" isn't one of ${EFFORT_LEVELS.join(", ")}`);
+        if (isEffort(effort)) def.effort = effort;
+        else warn(`effort "${effort}" isn't one of ${EFFORTS.join(", ")}`);
     }
 
     if (data.maxturns !== undefined) {

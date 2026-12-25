@@ -11,6 +11,7 @@ Cavvy can run Google's Antigravity CLI (`agy`) with your Antigravity plan, the w
 ## How it works
 
 - Each Cavvy session gets one `agy acp` process in the session's folder, kept between turns, speaking the [Agent Client Protocol](https://agentclientprotocol.com). Your next message continues the same Antigravity conversation, also after a restart. If that conversation is gone, a new one starts with the conversation so far as context.
+- When its connection drops, Antigravity tries again without saying so over ACP, and writes the reply again from its start. Cavvy reads that from Antigravity's log (`--log-file /dev/stderr`): it shows that it's retrying, and the new reply takes the cut one's place. So these sessions leave no log of their own in `~/.gemini/antigravity-cli/log`.
 - **Modes.** Each of Cavvy's modes is one of `agy`'s own:
 
   | Cavvy mode | `agy` |
@@ -23,16 +24,17 @@ Cavvy can run Google's Antigravity CLI (`agy`) with your Antigravity plan, the w
 
   A mode change takes effect from your next message. A stricter one while it works stops the turn, and it goes on under the new mode. Switching to or from Bypass restarts `agy` on the same conversation.
 - **Permission prompts** are `agy`'s own: you see its question with Allow and Deny, and Cavvy's rules decide none of it. Your `agy` settings and rules apply as they do in a terminal. A Deny with a note sends the note to `agy` as your message, and it goes on with it. A Deny without one stops the turn.
+- **Plans.** In Plan mode, the plan `agy` writes comes up as a plan to approve once its turn is over, as Claude Code's does: approve it and `agy` goes on in the mode you picked, or say what should change and it presents the plan again. In another mode, a plan it asks you to review shows in the conversation, and you answer it with a message. Where nobody can approve (`cavvy -p`, the SDK, a sub-agent), the plan is its answer.
 - **Its questions and steps.** A question `agy` asks you (its `ask_question`) is Cavvy's question card, with its choices and room to type your own; your answers go back to it and it goes on in the same turn. Skip tells it you skipped. Its step list (`update_steps`) is the Steps tray above the message box. A skipped or failed step counts as finished and says which.
 - **Its other tools** show as the tools that do the same: a web search, a subagent, a background task, a schedule, a workflow. A workflow asks first with the script it would run. A `schedule` timer keeps the turn running until it fires, as it does in a terminal.
-- **Cavvy's tools.** The agent gets the tools Claude Code and Codex get from Cavvy, on Cavvy's MCP server: the browser, the simulator, delegation to other models, secrets, sign-ins, schedules, pull request watches, themes, your other sessions and your servers. `agy` asks before each MCP call; for the tools that check your rules themselves when they run, Cavvy answers that question for you, so you aren't asked twice. You answer the others (delegation, schedules, watches) as `agy`'s prompt.
+- **Cavvy's tools.** The agent gets the tools Claude Code and Codex get from Cavvy, on Cavvy's MCP server: the browser, the simulator, [the apps on your Mac](computer-use.md), delegation to other models, secrets, sign-ins, schedules, pull request watches, themes, your other sessions and your servers. `agy` asks before each MCP call; for the tools that check your rules themselves when they run, Cavvy answers that question for you, so you aren't asked twice. You answer the others (delegation, schedules, watches) as `agy`'s prompt.
 - **Skills and commands.** `agy`'s own (those in `~/.agents/skills` and its other folders) show in the `/` menu, and `/name` goes to `agy` as you typed it, also for one of Cavvy's skills that `agy` has under the same name. Cavvy's other skills are added to your message, as for other models.
 - **`/compact`** is `agy`'s own: it summarizes the conversation and goes on from the summary, with your instructions if you add any. Cavvy doesn't compact an `agy` conversation by itself, at a threshold or when idle.
 - `esc` stops the turn at once. The process stays for the next one.
 - **Steer** (a message you send while the turn runs) goes to `agy` at once, as a second prompt: it ends what it was doing there and goes on with the work and your message, as one Cavvy turn. While it waits for your answer to a question or a permission prompt, `agy` takes no message: one you send then waits in the queue and goes once you've answered.
 - **Images and PDFs.** Images go in the message. A PDF is written to a folder only you can read and linked in the message, and `agy` reads it there without asking. Only its Gemini models read PDFs: with another, a message with a PDF can't be sent until you remove it. The files are kept while the session is open and deleted when it closes or Cavvy quits. Steering messages carry them the same way.
 - Changing the model switches it in the running conversation.
-- **Fork and rewind.** `agy` can't fork or rewind a conversation of its own, so a fork, or a rewind, starts a new one with the conversation so far as context.
+- **Fork and rewind.** Cavvy uses [native forks](acp-agents.md) when `agy` offers them and the fork point matches its conversation. Rewinding starts a new conversation with the history up to that point.
 - **Titles.** `agy` can't answer a one-off request, so with no `smallModel` set, a session is named after its first prompt.
 - Usage is recorded in tokens only. It's covered by your plan, so no dollar cost is recorded.
 

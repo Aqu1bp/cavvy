@@ -70,17 +70,6 @@ test("a report waiting to be taken over is shown, and goes to the model with the
     expect(sent()).toContain("AUTH-REPORT-408");
 });
 
-test("the user's message one of them answers goes back to the prompt once, and isn't sent", async () => {
-    const { app, a, sent } = testApp();
-    waiting(a, { provider: "claude-code", ref: "turn-p", label: "fix the flaky test 408", prompt: true });
-    await app.setAccount("claude-code", work.id);
-    a.switching = undefined;
-    await Bun.sleep(1300);
-    expect(a.editor.text).toBe("fix the flaky test 408");
-    expect(app.session.messages.some((m) => JSON.stringify(m).includes("fix the flaky test 408"))).toBe(false);
-    expect(sent()).not.toContain("fix the flaky test 408");
-});
-
 test("with two switches overlapping, a turn that comes after the second ends but before the first's release does is still not taken over", async () => {
     const codex = addAccount("codex", { id: "work-408-cx", name: "Work" });
     const { app, a, sent } = testApp();
@@ -109,16 +98,13 @@ test("turns the earlier process starts while it's being let go of get the same: 
     const release = agent.releaseAccountProcess.bind(agent);
     agent.releaseAccountProcess = async (provider: string) => {
         a.adoptWake({ provider: "claude-code", ref: "turn-x", label: "Background command finished: bun test", report: "TESTS-REPORT-408" });
-        a.adoptWake({ provider: "claude-code", ref: "turn-y", label: "send this now 408", prompt: true });
         await Bun.sleep(1200);
         return release(provider);
     };
     await app.setAccount("claude-code", work.id);
     await Bun.sleep(1300);
-    expect(app.session.messages.some((m) => m.meta?.kind === "wake" || JSON.stringify(m).includes("send this now 408"))).toBe(false);
-    expect(a.editor.text).toBe("send this now 408");
+    expect(app.session.messages.some((m) => m.meta?.kind === "wake")).toBe(false);
     expect(app.session.notices.some((n) => n.text.includes("TESTS-REPORT-408"))).toBe(true);
-    a.editor.set("");
     await app.startTurn("and now?");
     await until(() => !app.busy);
     expect(sent()).toContain("TESTS-REPORT-408");

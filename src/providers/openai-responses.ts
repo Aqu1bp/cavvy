@@ -6,6 +6,7 @@
 // other providers are converted to plain message / function_call items.
 
 import { apiFastModeInfo } from "./fast-mode";
+import { catalogPrice } from "./price-catalog";
 import type { ProviderDef } from "./registry";
 import { resolveBaseUrl, customProviderModels } from "./registry";
 import { parseSse, stallError, stallTimer } from "./sse";
@@ -23,36 +24,25 @@ import {
     type StreamEvent,
     type Usage,
 } from "./types";
-import type { Effort } from "../config/settings";
+import type { Effort, EffortDepth } from "../config/settings";
 
 type Json = Record<string, any>;
 
-const ALL: Effort[] = ["low", "medium", "high", "xhigh", "max"];
+const ALL: EffortDepth[] = ["low", "medium", "high", "xhigh", "max"];
 
-// From the OpenAI model pages (2026-10). The models endpoint only returns ids.
-// GPT-6.2 (2026-11): list prices as several price trackers give them, not read from OpenAI's own page. Past 272K
-// tokens of prompt the whole request costs more: input and cache twice, output one and a half times.
-const KNOWN: [RegExp, Partial<ModelInfo>][] = [
-    [/^gpt-6\.2-astra/, { name: "GPT-6.2 Astra", pricing: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 }, pricingLong: { input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }, longContextThreshold: 272_000 }],
-    [/^gpt-6\.2-sol/, { name: "GPT-6.2 Sol", pricing: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }, pricingLong: { input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 }, longContextThreshold: 272_000 }],
-    [/^gpt-6-astra/, { name: "GPT-6 Astra", pricing: { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 } }],
-    [/^gpt-6\.1-sol/, { name: "GPT-6.1 Sol", pricing: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 } }],
-    [/^gpt-6-sol/, { name: "GPT-6 Sol", pricing: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 } }],
-    [/^gpt-6-luna/, { name: "GPT-6 Luna", pricing: { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 } }],
-    [/^gpt-5\.6-sol/, { name: "GPT-5.6 Sol", pricing: { input: 4, output: 20, cacheRead: 0.4 } }],
-    [/^gpt-5\.6-terra/, { name: "GPT-5.6 Terra", pricing: { input: 2, output: 12, cacheRead: 0.2 } }],
-    [/^gpt-5\.6-luna/, { name: "GPT-5.6 Luna", pricing: { input: 0.2, output: 1.2, cacheRead: 0.02 } }],
-];
+/** The models endpoint only returns ids: "gpt-6.3-astra" is GPT-6.3 Astra. */
+function modelName(id: string): string | undefined {
+    const m = /^gpt-(\d+(?:\.\d+)?)-(astra|sol|terra|luna)(?:-\d{4}-\d{2}-\d{2})?$/.exec(id);
+    return m ? `GPT-${m[1]} ${m[2]![0]!.toUpperCase()}${m[2]!.slice(1)}` : undefined;
+}
 
 export function responsesModelInfo(provider: string, id: string, baseUrl: string): ModelInfo {
-    const k = KNOWN.find(([re]) => re.test(id))?.[1];
     const reasoning = /^(gpt-[5-9]|o\d)/.test(id);
     return {
         provider,
         id,
-        name: k?.name,
-        pricing: k?.pricing,
-        ...(k?.pricingLong ? { pricingLong: k.pricingLong, longContextThreshold: k.longContextThreshold } : {}),
+        name: modelName(id),
+        ...catalogPrice(provider, id),
         ...apiFastModeInfo(provider, id, baseUrl),
         contextWindow: /^gpt-(5\.[5-9]|[6-9])/.test(id) ? 1_050_000 : undefined,
         maxOutput: /^gpt-(5\.[5-9]|[6-9])/.test(id) ? 128_000 : undefined,
@@ -330,7 +320,7 @@ function pushText(content: AssistantContent[], text: string) {
     else content.push({ type: "text", text });
 }
 
-function pickEffort(want: Effort, have: Effort[] | undefined): Effort {
+function pickEffort(want: EffortDepth, have: Effort[] | undefined): Effort {
     if (!have?.length || have.includes(want)) return want;
     const order: Effort[] = ["low", "medium", "high", "xhigh", "max"];
     const wi = order.indexOf(want);

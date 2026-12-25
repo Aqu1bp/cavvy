@@ -26,10 +26,29 @@ test("the title bar's content is centred on the line at both densities", () => {
     // padding-top: max(0px, 2 * (L - win-pad) - header-h): with align-items: center the content's
     // centre is (h + padding-top) / 2 below the bar's top, which is win-pad below the window's.
     expect(padding).toBe("max(0px, 2 * (var(--top-line) - var(--win-pad, 8px)) - var(--header-h)) 10px 0 20px");
+    for (const mode of ['[data-inspmode="dock"]', '[data-inspfull="on"]']) {
+        expect(decl(css("shell.css"), mode + " .inspector-head", "padding-top")).toBe(padding.split(" 10px")[0]);
+    }
     for (const selector of [":root", '[data-density="compact"]']) {
         const h = px(decl(tokens, selector, "--header-h"));
         const top = Math.max(0, 2 * (line - winPad) - h);
         expect({ selector, centre: winPad + (h + top) / 2 }).toEqual({ selector, centre: line });
+    }
+});
+
+test("the side panel's button has one place, on the line, and every bar that can be under it ends before it", () => {
+    const shell = css("shell.css");
+    const size = px(decl(shell, ".panel-btn", "height"));
+    const right = px(decl(shell, ".panel-btn", "right"));
+    expect(decl(shell, ".panel-btn", "position")).toBe("absolute");
+    expect(decl(shell, ".panel-btn", "width")).toBe(`${size}px`);
+    expect(decl(shell, ".panel-btn", "top")).toBe(`calc(var(--top-line) - var(--win-pad, 8px) - ${size / 2}px)`);
+    // Nothing moves it: no rule places it by the panel's state.
+    expect(shell.filter((r) => r.selectors.some((s) => s.includes(".panel-btn")) && ["top", "right", "left", "transform"].some((p) => r.decls.has(p)))).toHaveLength(1);
+    expect(px(decl(shell, '[data-panelbtn="bar"] .main > .keep > .header', "padding-right"))).toBeGreaterThanOrEqual(right + size);
+    expect(decl(shell, '[data-panelbtn="bar"] .stage-pane[data-last] > .header', "padding-right")).toBe(`calc(${decl(shell, '[data-panelbtn="bar"] .main > .keep > .header', "padding-right")} - var(--scrollbar-w))`);
+    for (const mode of ['[data-inspmode="dock"]', '[data-inspfull="on"]']) {
+        expect(px(decl(shell, mode + " .inspector-head", "padding-right"))).toBeGreaterThanOrEqual(right + size);
     }
 });
 
@@ -38,21 +57,13 @@ test("the rail's top row is centred on the line", () => {
     expect(winPad + (2 * (line - winPad)) / 2).toBe(line);
 });
 
-// #367: maximized, the terminal is the whole sheet, so its toolbar is the window's top row.
-test("a maximized terminal's toolbar sits on the line, clear of the traffic lights wherever they're over the sheet", () => {
-    const term = css("terminal.css");
-    const height = decl(term, ".terminal-panel.max .terminal-bar", "height");
-    expect(height).toBe("calc(2 * (var(--top-line) - var(--win-pad, 8px)))");
-    // align-items: center puts the tabs' centre half its height below the sheet's top (win-pad).
-    expect(decl(term, ".terminal-bar", "align-items")).toBe("center");
-    expect(winPad + (2 * (line - winPad)) / 2).toBe(line);
-    // The lights are over the sheet when the rail is hidden or a drawer: the toolbar starts where the title bar's buttons do.
-    const header = css("header.css");
-    const titleBar = decl(header, ".header.traffic.rail-off", "padding-left");
-    expect(decl(header, '[data-rail="overlay"] .header.traffic', "padding-left")).toBe(titleBar);
-    for (const selector of [".app.tauri.os-macos.rail-off .terminal-panel.max .terminal-bar", '.app.tauri.os-macos[data-rail="overlay"] .terminal-panel.max .terminal-bar']) {
-        expect({ selector, left: decl(term, selector, "padding-left") }).toEqual({ selector, left: titleBar });
-    }
+test("full screen keeps the panel tabs and terminal below or clear of the traffic lights", () => {
+    const shell = css("shell.css");
+    expect(decl(shell, '[data-inspfull="on"] .inspector-head', "padding-top")).toContain("var(--top-line)");
+    expect(decl(css("terminal.css"), ".terminal-panel", "grid-area")).toBe("2 / 1");
+    const titleBar = decl(css("header.css"), ".header.traffic.rail-off", "padding-left");
+    expect(decl(shell, "[data-lead] .insp-lead", "left")).toBe(titleBar);
+    expect(decl(shell, "[data-lead] .inspector-head", "padding-left")).toBe("calc(92px - var(--win-pad, 8px) + 76px)");
     // The lights end 78px from the window's left (header.css). The work has no frame (shell.css): it starts
     // win-pad in, 0, and the buttons 92px less that in from it.
     expect(winPad).toBe(0);

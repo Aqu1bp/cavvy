@@ -1,0 +1,25 @@
+/* The workspace menu's head: the project, its branch and worktree. */
+.ws-head {
+    display: flex;
+    align-items: center;
+    gap: calc(8 * var(--sp));
+    max-width: calc(300 * var(--sp));
+    min-width: 0;
+    padding: calc(6 * var(--sp)) calc(9 * var(--sp)) calc(4 * var(--sp));
+}
+
+.ws-name {
+    font-weight: 600;
+}
+
+.ws-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(4 * var(--sp));
+    min-width: 0;
+    color: var(--text-3);
+}
+
+.ws-chip svg {
+    flex: none;
+}

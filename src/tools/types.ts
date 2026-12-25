@@ -11,11 +11,14 @@ import type { WakeQueue } from "../agent/wakes";
 import type { SessionBackground } from "../agent/background";
 import type { LspManager } from "../lsp/manager";
 import type { DiagnosticReport } from "../lsp/diagnostics";
+import type { AnsweredQuestion } from "../server/protocol";
 import type { BrowserSession } from "../browser/session";
 import type { SimulatorSession } from "../simulator/session";
+import type { ComputerSession } from "../computer/session";
 import type { Lends } from "./lent";
 import type { SessionPeers } from "../agent/peers";
 import type { SuggestHost } from "../agent/suggestions";
+import type { NotesHost } from "../agent/suggestion-notes";
 import type { ServerSetup } from "./server-tools";
 import type { SignInAnswer, SignInRequest } from "../agent/sign-ins";
 import type { ConfirmInteraction } from "../server/protocol";
@@ -39,6 +42,8 @@ export interface ToolDisplay {
     diff?: { path: string; before: string; after: string };
     /** What the language server found after an edit (src/lsp). */
     diagnostics?: DiagnosticReport;
+    /** What the user answered, when the call asked them (AskUserQuestion): a row for each in the chat. */
+    answers?: AnsweredQuestion[];
 }
 
 export interface ToolResult {
@@ -101,6 +106,8 @@ export interface ToolState {
     browser?: BrowserSession;
     /** The session's use of Xcode's simulators (src/simulator); made when it's first needed, closed with the session, shared with its sub-agents. */
     simulator?: SimulatorSession;
+    /** The session's use of the apps on the user's Mac (src/computer); made when it's first needed, closed with the session, shared with its sub-agents. */
+    computer?: ComputerSession;
     /** The way to a machine that lends this one tools (the user's Mac: simulators and browser: src/tools/lent.ts). */
     lends?: Lends;
     /**
@@ -127,6 +134,8 @@ export interface ToolState {
     servers?: ServerSetup;
     /** Where a suggested task goes as a card (SuggestTask): the app's sessions; not given to sub-agents, one-shot runs or the terminal. */
     suggest?: SuggestHost;
+    /** What this session's agent may say of tasks already suggested (ReadSuggestions, NoteSuggestions). */
+    notes?: NotesHost;
 }
 
 /** Something a tool left running that raises wakes (a pull request watch, a monitor). */
@@ -151,6 +160,13 @@ export interface UiBridge {
     onScreen?(): boolean;
     /** Ask the user a multiple-choice question (AskUserQuestion tool). */
     askQuestion?(question: string, options: { label: string; description?: string }[], multi: boolean): Promise<string[] | undefined>;
+    /** A run nobody watches (-p, the SDK): its askQuestion never gets an answer. */
+    unattended?: boolean;
+    /**
+     * The same, while the agent goes on working: `whileWorking` aborts once only the answer is waited for. Missing
+     * where nobody can answer, or not beside the work (the terminal): the question is then said as text.
+     */
+    askWhileWorking?(question: string, options: { label: string; description?: string }[], whileWorking: AbortSignal): Promise<string[] | undefined>;
     /**
      * The same, where the user can attach images and files to the answer (`answers` can then be empty): as content
      * for the model (`content`), or, for an answer that's text only, saved and named (`paths`: each a text or saved
@@ -161,7 +177,7 @@ export interface UiBridge {
      * Present a plan for approval (ExitPlanMode). Returns the chosen next mode or undefined if rejected.
      * `handoff`: not approved here because the user is carrying it out in another session; `feedback` says where.
      */
-    approvePlan?(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; handoff?: boolean }>;
+    approvePlan?(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; handoff?: boolean; /** Nobody was there to ask: the feedback is Cavvy's. */ unattended?: boolean; /** It closed without an answer (the turn stopped, Cavvy quit). */ unanswered?: boolean }>;
     /** Ask the user to type in a secret (RequestSecret): the value, or undefined if they declined. `purpose` is already safe to show. */
     requestSecret?(name: string, purpose: string, signal: AbortSignal): Promise<string | undefined>;
     /** Ask the user to sign in to something (RequestSignIn): Cavvy runs the sign-in, and this answers with what the model is told. */
@@ -268,6 +284,11 @@ const SIMULATOR_TOOL_NAMES = new Set(["SimulatorControl", "SimulatorSnapshot", "
 
 export function isSimulatorTool(name: string): boolean {
     return SIMULATOR_TOOL_NAMES.has(name);
+}
+
+/** The tools that use the apps on the user's Mac (src/tools/computer-tools.ts). */
+export function isComputerTool(name: string): boolean {
+    return name === "ComputerSnapshot" || name === "ComputerAct";
 }
 
 /** A browser call that only moves the pointer over the page: it goes unasked, though not in plan mode (a page's hover handlers run). */

@@ -16,6 +16,7 @@ const A = "aaaaaaaaaaaa-1";
 
 const { startMockLlm } = await import("../scripts/mock-llm");
 const { startServer } = await import("../src/server/server");
+const { thisDesktop } = await import("../src/servers/store");
 const { remoteStatus, stopRemote } = await import("../src/servers/service");
 import type { BuildSource } from "../src/servers/build";
 import type { MachineOverview } from "../src/server/protocol";
@@ -205,6 +206,34 @@ test("a server's sessions are listed and kept up to date, each change told by it
     remote.ws.close();
 });
 
+test("an agent here reads a session there: the turn it's working on, and the turns before the ones shown", async () => {
+    const { readSession } = await import("../src/tools/session-tools");
+    const id = await sessionThere(there, "say hi");
+    const remote = new Window(there.url, there.token);
+    await remote.opened.promise;
+    const turns = async () => (await remote.call("session.open", { id })).turns as { status: string }[];
+    await remote.call("session.send", { id, text: "say bye" });
+    await until("its second turn to end", async () => (await turns()).map((t) => t.status).join() === "done,done");
+    await remote.call("session.send", { id, text: "hangforever please" });
+    await until("its third to be running", async () => (await turns()).at(2)?.status === "running");
+    const reader = await mine.engine.createSession(tempDir("cavvy-overview-proj-"), {});
+    await reader.ready;
+    const read = async (o: object) => (await readSession(reader.toolState.peers, { id: `box/${id}`, ...o })).text;
+    await until("its prompt to be in its history", async () => (await read({ turns: 1 })).includes("Turn 3 of 3"));
+    const now = await read({ turns: 1 });
+    expect(now).toStartWith(`Session box/${id} “`);
+    expect(now).toContain("(Turn 3 of 3. To read the 2 before, pass before: 3.)");
+    expect(now).toContain("## User\nhangforever please");
+    expect(now).toEndWith("[This turn isn't over: it's still working.]");
+    const earlier = await read({ turns: 1, before: 3 });
+    expect(earlier).toContain("(Turn 2 of 3. To read the one before, pass before: 2.)\n\n## User\nsay bye");
+    expect(await read({ before: 2 })).toContain("(Turn 1 of 3.)\n\n## User\nsay hi");
+    await remote.call("session.interrupt", { id });
+    await until("it to stop", async () => (await turns()).at(2)?.status !== "running");
+    expect(await read({ turns: 1 })).not.toContain("isn't over");
+    remote.ws.close();
+});
+
 test("what a session there has to tell its user reaches one window here, unless a window is on that server", async () => {
     const said = (w: Window) => w.events.filter((e) => e.type === "servers.notify");
     // A window is on box: it hears it from there, so nothing is passed on here.
@@ -262,8 +291,17 @@ test("a server that was stopped is said to be, and isn't started by being watche
     expect((await w.call("servers.list")).servers).toEqual([{ name: "box", destination: "dev@box.example", connected: false }]);
     expect(await w.call("servers.connect", { name: "box" })).toMatchObject({ status: "connected" });
     await until("it to be listed once more", () => w.machine("box")?.state === "connected", 10_000);
+    // The phones this computer had it let in go by the connection there is, with SSH no longer answering; others stay.
+    const phones = join(fake.home, ".cavvy", "server", "link", "phones.json");
+    mkdirSync(join(phones, ".."), { recursive: true });
+    const phone = (n: string, more: object) => ({ id: n.repeat(64), name: n, addedAt: 1, ...more });
+    writeFileSync(phones, JSON.stringify([phone("a", { by: { [thisDesktop().id]: 1 } }), phone("b", { here: true })]));
+    const held = fake.hold();
     await w.call("servers.remove", { name: "box" });
     await until("it to be gone", () => w.machine("box")?.state === "removed");
+    await until("its phone to be let in no more", () => JSON.parse(readFileSync(phones, "utf-8")).length === 1);
+    expect(JSON.parse(readFileSync(phones, "utf-8"))[0].name).toBe("b");
+    held.release();
     expect((await w.call("servers.overview")).machines).toEqual([]);
     w.ws.close();
 });

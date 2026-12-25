@@ -19,9 +19,11 @@ import { ActivityGroup, groupBlocks, Stat, Thinking, WorkRun, type Item } from "
 import { Markdown } from "./blocks/Markdown";
 import { CopyButton, Spinner } from "./ui/bits";
 import { ProviderIcon } from "./ui/ProviderIcon";
-import { activate, app, awayMachine, handleFor, handleVersion, loadTurn, restoredFrom, toast } from "../state/app";
+import { activate, app, awayMachine, editorReaches, handleFor, handleVersion, loadTurn, openFileLabel, restoredFrom, toast } from "../state/app";
 import { machine, os } from "../lib/platform";
 import { Notice } from "./blocks/Notices";
+import { tagsFor } from "../lib/tags-slot";
+import { commandLead } from "../lib/commands";
 import { hasCompactSummary, hasErrorCard, isWorkRow, leadingNotices, onlyLimit, quietBlocks, quietWake, shownBlocks } from "../lib/notices";
 import { LiveLine, motionMs } from "./LiveLine";
 
@@ -140,6 +142,9 @@ export function UserPrompt(p: { turn: Turn; sessionId?: string; onRewind?: (inde
     const text = () => parts().text;
     const long = () => text().split("\n").length > 14 || text().length > 1400;
     const shell = () => text().startsWith("!");
+    /** A command's "/name", drawn as the composer draws it. */
+    const lead = () => (p.turn.prompt?.command ? commandLead(text()) : "");
+    const words = () => text().slice(lead().length);
     createEffect(on(findReveal, (r) => r?.turnId === p.turn.id && r.part === "prompt" && long() && setExpanded(true)));
     // A long prompt or message opens and closes.
     const clamped = () => (long() && !expanded() ? "clamped" : "");
@@ -158,11 +163,11 @@ export function UserPrompt(p: { turn: Turn; sessionId?: string; onRewind?: (inde
     // At the right, as wide as its text: attachments above it, and under it, always there, Copy and Rewind.
     return (
         <div class={`msg-user ${p.turn.prompt?.steered ? "steered" : ""}`}>
-            {/* Sent while the turn before ran, and joined it at its next step (that turn ended for it). */}
+            {/* A steer can appear before the CLI confirms delivery. */}
             <Show when={p.turn.prompt?.steered}>
-                <span class="msg-tag" data-find-skip title="Joined at the next step">
+                <span class="msg-tag" data-find-skip title="Sent during a reply">
                     <CornerDownRight size={12} aria-hidden="true" />
-                    Steered in
+                    Steering message
                 </span>
             </Show>
             <Show when={p.turn.prompt?.scheduled}>
@@ -193,8 +198,8 @@ export function UserPrompt(p: { turn: Turn; sessionId?: string; onRewind?: (inde
             </Show>
             {/* Not for a message that's only attachments (a side chat's answer brought back, say). */}
             <Show when={text().trim()}>
-                <div class={`bubble user-bubble ${p.turn.prompt?.command ? "bubble-command" : ""} ${shell() ? "shell" : ""} ${clamped()} ${shortPrompt(text()) && !parts().comments.length ? "short" : ""}`} data-find="prompt">
-                    <Show when={shell()} fallback={<span class="user-text">{text()}</span>}>
+                <div class={`bubble user-bubble ${shell() ? "shell" : ""} ${clamped()} ${shortPrompt(text()) && !parts().comments.length ? "short" : ""}`} data-find="prompt">
+                    <Show when={shell()} fallback={<span class="user-text"><Show when={lead()}><span class="hl-cmd">{lead()}</span></Show>{tagsFor(words())?.sentText(words(), p.turn.blocks.flatMap((b) => (b.t === "notice" ? [b.text] : []))) ?? words()}</span>}>
                         <span class="user-text mono">
                             <SquareTerminal size={13} /> {text().slice(1)}
                         </span>
@@ -337,7 +342,7 @@ function Shell(p: { block: ShellBlock }) {
 type Changed = { path: string; status: Diff["status"]; added: number; removed: number; line?: number; pathToken?: string; since?: "changed" | "gone"; /** Moved: its old name. */ from?: string; change?: string };
 
 /** What a finished turn changed, file by file (its edits' diffs, added up), with where the first edit landed. */
-function turnChanges(t: Turn): Changed[] {
+export function turnChanges(t: Turn): Changed[] {
     const files = new Map<string, Changed>();
     for (const b of t.blocks) {
         if (b.t !== "tool" || b.status !== "ok" || !b.diff) continue;
@@ -363,13 +368,19 @@ export function SplitPath(p: { path: string; cwd?: string }) {
     );
 }
 
-const FILES_SHOWN = 6;
+export const FILES_SHOWN = 6;
 
 const recordedTurns = new Map<string, GitView>();
 const RECORDED_KEPT = 400;
 
 /** `branch`: the session's own folder's, for its row when the turn worked in other places too. */
-function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: string; busy: boolean; agents?: AgentRun[]; provider?: string }) {
+type ChangesProps = { turn: Turn; cwd: string; branch?: string; sessionId: string; busy: boolean; agents?: AgentRun[]; provider?: string };
+
+/** Only a place summed up has something to review: one whose summary failed would open its whole branch. */
+export const reviewable = (place: TurnPlace) => Boolean(place.from || place.base);
+
+/** What a finished turn's changes card says, worked out from its snapshot and its edits (the phone shows the same: mobile/core). */
+export function changesOf(p: ChangesProps) {
     const [again, setAgain] = createSignal(0);
     /**
      * It lists work committed on a branch the folder then left: whether the folder has it now is read again as each
@@ -428,14 +439,9 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     // None until the snapshot's answer is in: drawn from the edits first, the card would come and go for an edit and its
     // undo, and change its counts for the rest. A turn with no snapshot (ids start at 1), or an error for answer: the edits.
     const files = (): (Changed & { at?: number })[] => (snapshotDiff() ? ok()!.files : recorded() || !p.turn.snapshotId ? edits() : []);
-    const openFile = (f: Changed & { at?: number }) => void openInEditor(f.path, f.line ?? f.at, { sessionId: p.sessionId, gitToken: f.pathToken });
-    const reviewChanges = (path?: string, token?: string) => openReview(path, snapshotDiff() ? "turn" : "uncommitted", snapshotDiff() ? p.turn.snapshotId : undefined, token);
-    const reviewTurn = () => (ok() ? openReview(undefined, "turn", p.turn.snapshotId) : reviewChanges(files()[0]?.path, files()[0]?.pathToken));
     const total = () => files().reduce((a, f) => ({ added: a.added + f.added, removed: a.removed + f.removed }), { added: 0, removed: 0 });
-    const [all, setAll] = createSignal(false);
     // The other worktrees the turn worked in (sub-agents' own, one it entered): with its own folder, the card's places.
     const places = () => (ok()?.places ?? []).filter((w) => w.files !== 0);
-    const setAside = () => ok()?.setAside;
     // Who worked where is read from each one's calls: a turn sent folded hasn't all of them (long commands), nor its
     // sub-agents' steps. Asked for when there's more than its own folder to say it of.
     createEffect(() => {
@@ -445,33 +451,45 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     const shape = () => cardShape(own(), places());
     const rows = createMemo(() => placeRows(own(), places()));
     const who = createMemo(() => workers(places(), { turnId: p.turn.id, agents: p.agents, blocks: p.turn.blocks, home: app.hello?.homeDir, provider: (a) => agentProvider(a, p.provider, p.agents), own: p.provider }));
-    const [allPlaces, setAllPlaces] = createSignal(false);
     const incomplete = () => {
         const r = ok();
         return r && (r.incomplete || r.notes?.length) ? incompleteLine(r.notes, !!r.incomplete) : undefined;
     };
-    const one = () => places()[0]!;
+    /** What it changed isn't known, and it ran something that may have: a reply alone has no card. */
+    const cut = () => ok() && !snapshotDiff() && p.turn.blocks.some((b) => b.t === "tool" && b.status !== "denied");
     // Where others in this app worked too while the turn ran a command there: some of the files may be theirs.
-    const shared = () => sharedLine(places(), (id) => app.sessions.find((s) => s.id === id)?.title ?? app.archived.find((s) => s.id === id)?.title, snapshotDiff() ? ok()?.others : undefined);
+    const shared = () => sharedLine(places(), (id) => [...app.sessions, ...app.archived].find((s) => s.id === id)?.title, snapshotDiff() ? ok()?.others : undefined);
+    return [ok, editsOnly, snapshotDiff, files, total, places, own, shape, rows, who, incomplete, shared, cut] as const;
+}
+
+function ChangesCard(p: ChangesProps) {
+    const [ok, editsOnly, snapshotDiff, files, total, places, own, shape, rows, who, incomplete, shared, cut] = changesOf(p);
+    const setAside = () => ok()?.setAside;
+    const one = () => places()[0]!;
+    /** The one place's files that aren't listed. */
+    const unlisted = () => (one().files ?? 0) - (one().top?.length ?? 0);
+    const openFile = (f: Changed & { at?: number }) => void openInEditor(f.path, f.line ?? f.at, { sessionId: p.sessionId, gitToken: f.pathToken });
+    // Of a turn cut off before its end there's no view: what's uncommitted is what there is to see.
+    const reviewChanges = (path?: string, token?: string) => openReview(path, snapshotDiff() ? "turn" : "uncommitted", snapshotDiff() ? p.turn.snapshotId : undefined, token);
     // What the turn did in another worktree it was already there for; one it made, its branch.
     const reviewPlace = (place: TurnPlace, path?: string, token?: string) => openWorktreeReview(place.path, path, token, place.from ? p.turn.snapshotId : undefined);
-    // Only a place summed up has something to review: one whose summary failed would open its whole branch.
-    const reviewable = (place: TurnPlace) => Boolean(place.from || place.base);
+    const [all, setAll] = createSignal(false);
+    const [allPlaces, setAllPlaces] = createSignal(false);
     return (
-        <Show when={files().length || places().length || incomplete() || setAside()}>
+        <Show when={own() || places().length || cut() || setAside()}>
             <div class="chg" data-find-skip>
                 <Switch>
                     {/* Its own folder: the files, as before. */}
-                    <Match when={shape() === "files" && (files().length || ok()?.incomplete)}>
+                    <Match when={shape() === "files" && (own() || cut())}>
                         <header class="chg-head">
-                            <span class="chg-title">{!snapshotDiff() && !files().length ? "Turn snapshot incomplete" : plural(own()?.files ?? 0, "changed file")}</span>
+                            <span class="chg-title">{own() ? plural(own()!.files, "changed file") : "Changes not recorded"}</span>
                             <Show when={files().length}>
                                 <Stat {...total()} />
                             </Show>
                             <span class="grow" />
                             {/* Keep recorded changes tied to this turn, even after later edits. */}
                             <Show when={!editsOnly()}>
-                                <button class="btn btn-sm" onClick={reviewTurn}>
+                                <button class="btn btn-sm" onClick={() => reviewChanges()}>
                                     Review changes
                                 </button>
                             </Show>
@@ -495,8 +513,9 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                                             <Show when={f.since}>{(since) => <span class="tag">{since() === "gone" ? "not in folder" : "changed since"}</span>}</Show>
                                         </button>
                                         <Stat {...f} />
-                                        <Show when={f.status !== "deleted"}>
-                                            <button class="icon-btn icon-btn-sm open-editor" title="Open in editor" aria-label={`Open ${f.path} in editor`} onClick={() => openFile(f)}>
+                                        {/* A name kept from the screen can only be handed to an editor (gitToken). */}
+                                        <Show when={f.status !== "deleted" && (!f.pathToken || editorReaches(p.sessionId))}>
+                                            <button class="icon-btn icon-btn-sm open-editor" title={openFileLabel(p.sessionId)} aria-label={`Open ${f.path}`} onClick={() => openFile(f)}>
                                                 <ExternalLink size={13} />
                                             </button>
                                         </Show>
@@ -554,9 +573,9 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                                     )}
                                 </For>
                             </ul>
-                            <Show when={(one().files ?? 0) > (one().top?.length ?? 0)}>
+                            <Show when={unlisted() > 0}>
                                 <button class="chg-more" onClick={() => reviewPlace(one())}>
-                                    {plural((one().files ?? 0) - (one().top?.length ?? 0), "more file")}
+                                    {plural(unlisted(), "more file")}
                                 </button>
                             </Show>
                         </Show>
@@ -605,7 +624,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                                             </Show>
                                             {/* Edits only where Git doesn't look: no view of them to review. */}
                                             <Show when={r.own ? !editsOnly() : reviewable(r.place as TurnPlace)} fallback={<span />}>
-                                                <button class="btn btn-sm" onClick={() => (r.own ? reviewTurn() : reviewPlace(r.place as TurnPlace))}>
+                                                <button class="btn btn-sm" onClick={() => (r.own ? reviewChanges() : reviewPlace(r.place as TurnPlace))}>
                                                     Review
                                                 </button>
                                             </Show>
@@ -644,7 +663,7 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     );
 }
 
-const END_TEXT: Partial<Record<Turn["status"], string>> = {
+export const END_TEXT: Partial<Record<Turn["status"], string>> = {
     aborted: "Stopped",
     error: "Stopped with an error",
     denied: "Stopped after a declined tool call",
@@ -662,7 +681,7 @@ const LEFT_RUNNING = "Still running in the background";
  * How a stopped turn's line reads. A command it started can outlast it (Codex leaves one running; any CLI's
  * background command does): then the line says so.
  */
-function stoppedText(turn: Turn, state: SessionState): string {
+export function stoppedText(turn: Turn, state: SessionState): string {
     const calls = new Set(turn.blocks.flatMap((b) => (b.t === "tool" ? [b.id] : [])));
     const left = (state.backgroundTasks ?? []).filter((t) => t.kind === "shell" && t.toolUseId !== undefined && calls.has(t.toolUseId));
     if (left.some((t) => t.status === "running")) return "Stopped. A command it started is still running.";
@@ -722,7 +741,7 @@ function TurnViewContent(p: TurnViewProps) {
     const segs = createMemo(() => workSegments(items()));
     // Nothing of it to show (its CLI was stopped by a limit before it did anything): no gap for it either.
     const empty = () => quiet && !running() && !items().length;
-    // Only cards (a limit's): close under the reply before it, as one in that reply's own turn is.
+    // Only what woke it and a line or a card (a limit's): close under the reply before it, as one in that reply's own turn is.
     const attached = () => quiet && !running() && !empty() && !items().some((it) => isWorkRow(it) || (it.kind === "block" && it.block.t === "text"));
     const live = () => running() && p.last && p.state.busy;
     const writing = () => live() && p.state.activity?.label === "Writing";
@@ -970,7 +989,7 @@ function TurnViewContent(p: TurnViewProps) {
                         </Show>
                     </Show>
                     <Show when={live()}>
-                        <LiveLine state={line()} stop />
+                        <LiveLine state={line()} />
                     </Show>
                 </div>
             </Show>

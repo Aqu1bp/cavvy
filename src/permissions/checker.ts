@@ -30,7 +30,8 @@ import { findMatch, EDIT_TOOLS, READ_TOOLS, toolPath, workingBashRules, type Rul
 import { accountTarget, ANALYSIS_LIMIT, analyzeCommand, commandsWithDirs, configTarget, dangerousReason, effectiveArgv, expandWord, type CommandAnalysis, CAVVY_FILES, cavvyHomeReads, isReadOnlyCommand, programNames, pushesDefaultBranch, sensitiveTarget, sensitiveWord, shellVars, type ShellEnv, TOUCHES_CREDENTIALS, withoutHeredocData } from "./bash-safety";
 import { accessNeeded, looksDestructive, sandboxEnabled, sandboxKind, sandboxPolicy, type SandboxKind, type SandboxPolicy } from "./sandbox";
 import { stableStringify, type ApprovedAction } from "./classifier";
-import { isBrowserTool, isQuietBrowserCall, isReadOnly, isShellTool, isSimulatorTool } from "../tools/types";
+import { appOf, isPrivateApp, isTerminal } from "../computer/apps";
+import { isBrowserTool, isComputerTool, isQuietBrowserCall, isReadOnly, isShellTool, isSimulatorTool } from "../tools/types";
 import { canonical, expandPath, isInside, spellings } from "../util/files";
 import { onServer } from "../servers/role";
 import { antigravityConfigDirs, cavvyHome, opencodeConfigDir, paths } from "../config/paths";
@@ -118,7 +119,7 @@ function isLink(p: string): boolean {
 
 /** What isCavvyConfig looks for in a path. */
 /** Tools whose yes covers only the call it answered (see approve). */
-const ONE_CALL_APPROVAL = new Set(["GitCommit", "GitPush", "CreatePullRequest", "BrowserAct", "BrowserEval", "SimulatorAct"]);
+const ONE_CALL_APPROVAL = new Set(["GitCommit", "GitPush", "CreatePullRequest", "CommentOnPullRequest", "UpdatePullRequest", "MergePullRequest", "BrowserAct", "BrowserEval", "SimulatorAct", "ComputerSnapshot", "ComputerAct"]);
 /** What a simulator is told that acts on whatever runs there then: ending an app, a link opened in one, the device shut down or taken back. */
 const ONE_CALL_CONTROLS = new Set(["shutdown", "terminate", "open_url", "take_control"]);
 const oneCall = (tool: Tool<any>, input: any) =>
@@ -192,6 +193,7 @@ export class PermissionChecker {
         if (tool.name === "WebFetch" || tool.name === "BrowserNavigate") t.url = String(input?.url ?? "");
         if (tool.name === "Task") t.agentType = String(input?.subagent_type ?? "general-purpose");
         if (tool.name === "SimulatorControl") t.action = String(input?.action ?? "");
+        if (isComputerTool(tool.name)) t.app = appOf(input);
         return t;
     }
 
@@ -242,9 +244,12 @@ export class PermissionChecker {
         this.approvals = [];
     }
 
-    /** `own.memoryDir`: a sub-agent's memory folder (src/agent/agents.ts), which isn't configuration for that agent. */
-    check(tool: Tool<any>, input: any, mode: PermissionMode, cwd: string, own?: { memoryDir?: string }): Decision {
-        const d = this.decide(tool, input, mode, cwd, own?.memoryDir);
+    /**
+     * `own.memoryDir`: a sub-agent's memory folder (src/agent/agents.ts), which isn't configuration for that agent.
+     * `own.cli`: an agent CLI runs it, never in Cavvy's sandbox, so nothing is allowed, refused or remembered for that.
+     */
+    check(tool: Tool<any>, input: any, mode: PermissionMode, cwd: string, own?: { memoryDir?: string; cli?: boolean }): Decision {
+        const d = this.decide(tool, input, mode, cwd, own);
         if (d.behavior !== "ask") return d;
         // Rules that ask every time keep asking; an action the user allowed for the session runs.
         if (!d.rule && this.grantedActions.has(this.actionKey(tool, input, cwd, d.sandbox))) return { behavior: "allow", remembered: true, reason: "allowed for the session", ...(d.sandbox ? { sandbox: true } : {}), ...(d.hosts ? { hosts: d.hosts } : {}) };
@@ -333,6 +338,7 @@ export class PermissionChecker {
         if (!rules.length) return undefined;
         if (tool.name === "WebFetch" || tool.name === "BrowserNavigate") return { label: rules[0]!.replace(/^WebFetch\(domain:(.*)\)$/, "$1"), rules };
         if (tool.name === "SimulatorControl") return { label: SIMULATOR_CONTROL_NOUNS[String(input?.action)] ?? rules[0]!, rules };
+        if (isComputerTool(tool.name)) return { label: appOf(input)?.name ?? "this app", rules };
         return { label: toolNoun(tool.name), rules };
     }
 
@@ -439,13 +445,24 @@ export class PermissionChecker {
         return this.inWorkspace(cwd) ? { rules: this.grantedRules, paths: this.grantedPaths, hosts: this.grantedHosts } : { rules: [], paths: [], hosts: [] };
     }
 
+    /**
+     * An app on the user's Mac that no rule or mode has decided: it's the user who says which apps agents read and use,
+     * in auto mode too, each time or once for the app (a rule). Only the list of open apps goes unasked.
+     */
+    private forApp(app: RuleTarget["app"], input: any): Decision {
+        if (!app) return input?.app === undefined ? { behavior: "allow" } : { behavior: "ask", reason: "Cavvy couldn't tell which app this is." };
+        if (isTerminal(app)) return { behavior: "deny", reason: `${app.name} runs commands, which your permission rules wouldn't see there. Use the shell tool instead.` };
+        if (isPrivateApp(app)) return { behavior: "ask", reason: `${app.name} changes this Mac's own settings.` };
+        return { behavior: "ask", suggestions: [`Computer(${app.bundleId})`] };
+    }
+
     /** Does a user-scope exclusion cover the whole call? Every command in a chain must match. */
     private excluded(cmd: string): boolean {
         const rules = sandboxExcludedCommands(this.settings()).map((r) => (/^Bash(\(|$)/.test(r.trim()) ? r.trim() : `Bash(${r.trim()})`));
         return rules.length > 0 && findMatch(rules, { toolName: "Bash", command: cmd }, this.root, "allow") !== undefined;
     }
 
-    private decide(tool: Tool<any>, input: any, mode: PermissionMode, cwd: string, memoryDir?: string): Decision {
+    private decide(tool: Tool<any>, input: any, mode: PermissionMode, cwd: string, { memoryDir, cli }: { memoryDir?: string; cli?: boolean } = {}): Decision {
         const s = this.settings();
         const allow = [...(s.permissions?.allow ?? []), ...this.sessionAllow, ...this.grants(cwd).rules];
         const deny = s.permissions?.deny ?? [];
@@ -461,8 +478,8 @@ export class PermissionChecker {
         if (t.path && this.isProtected(t.path, tool.name, tool.name === "Grep", true)) {
             return { behavior: "deny", reason: "Access to Cavvy credential store is blocked." };
         }
-        // A page opened from a file shows the file: the rules for reading it apply as they do to Read.
-        const opened = tool.name === "BrowserNavigate" ? this.openedFile(input) : undefined;
+        // A page or an app opened with a file shows the file: the rules for reading it apply as they do to Read.
+        const opened = tool.name === "BrowserNavigate" ? this.openedFile(input) : tool.name === "ComputerAct" && input?.action === "open" && typeof input.file === "string" ? { toolName: "Read", path: resolve(cwd, input.file) } : undefined;
         if (opened) {
             const rule = findMatch(deny, opened, this.root, "deny") ?? findMatch(deny, { ...opened, path: canonical(opened.path!) }, this.root, "deny");
             if (rule) return { behavior: "deny", rule, reason: `Denied by permission rule ${rule}` };
@@ -499,6 +516,9 @@ export class PermissionChecker {
             if (isSimulatorTool(tool.name) && !isReadOnly(tool, input)) {
                 return { behavior: "deny", reason: "Plan mode is active: the simulator can be read (snapshots, screenshots, the device list), but not started, tapped or typed into. Call ExitPlanMode with your plan first." };
             }
+            if (isComputerTool(tool.name) && !isReadOnly(tool, input)) {
+                return { behavior: "deny", reason: "Plan mode is active: apps on the Mac can be read, but not used. Call ExitPlanMode with your plan first." };
+            }
             if (tool.name === "EnterWorktree" || tool.name === "ExitWorktree") {
                 return { behavior: "deny", reason: "Plan mode is active: the session stays where it is, in no new worktree. Call ExitPlanMode with your plan first." };
             }
@@ -517,11 +537,10 @@ export class PermissionChecker {
             }
         }
 
-        if (dangerous) {
-            return { behavior: "ask", dangerous: true, reason: `This command ${dangerous}.` };
-        }
-
         const askRule = findMatch(ask, t, this.root, "deny") ?? (resolved && findMatch(ask, resolved, this.root, "deny")) ?? (opened && (findMatch(ask, opened, this.root, "deny") ?? findMatch(ask, { ...opened, path: canonical(opened.path!) }, this.root, "deny")));
+        if (dangerous) {
+            return { behavior: "ask", dangerous: true, reason: `This command ${dangerous}.`, ...(askRule ? { rule: askRule } : {}) };
+        }
         if (askRule && mode !== "bypassPermissions") return { behavior: "ask", rule: askRule, reason: `Rule ${askRule} requires confirmation` };
 
         if (mode === "bypassPermissions") return { behavior: "allow", reason: "bypass mode" };
@@ -539,6 +558,10 @@ export class PermissionChecker {
         const allowed = findMatch(allow, t, this.root, "allow");
         // A prefix rule approves the program, not where its output goes:
         // `Bash(cat:*)` must not approve `cat x > ~/.zshrc`.
+        // Nor does a yes to an app cover every file it can be opened with: those Read would ask about are asked about.
+        const file = tool.name === "ComputerAct" && opened && !findMatch(allow, opened, this.root, "allow") ? opened.path! : undefined;
+        const asks = file === undefined ? undefined : this.isSensitive(file) ? "This file may contain credentials." : mode !== "auto" && !this.inWorkspace(file) ? "The file is outside the workspace." : undefined;
+        if (allowed && asks) return { behavior: "ask", reason: asks };
         if (allowed && !(isShellTool(tool.name) && this.redirectsEscape(t.command ?? "", cwd))) return { behavior: "allow", rule: allowed };
 
         switch (tool.category) {
@@ -570,7 +593,7 @@ export class PermissionChecker {
                     const suggestions = workingBashRules(cmd);
                     const access = accessNeeded(judged, cwd);
                     const listed = allowedHostsOf(input);
-                    const kind = mode === "auto" && input?.dangerouslyDisableSandbox !== true && !this.excluded(cmd) ? this.sandbox() : undefined;
+                    const kind = mode === "auto" && !cli && input?.dangerouslyDisableSandbox !== true && !this.excluded(cmd) ? this.sandbox() : undefined;
                     // Seatbelt can open hosts for a command (through its proxy); bubblewrap can't, so
                     // there a command that wants the network runs outside, after review.
                     const sandbox = kind !== undefined && !access.host && (kind === "seatbelt" || (!access.network && !listed.length));
@@ -610,7 +633,8 @@ export class PermissionChecker {
                         if (opensHosts) return { behavior: "ask", needsClassifier: true, sandbox, ...open, listedHosts: needReview, reason: `This command opens network access to ${needReview.join(", ")}.`, suggestions };
                         return { behavior: "allow", sandbox, ...open, reason: "sandboxed" };
                     }
-                    return { behavior: "ask", needsClassifier: true, suggestions };
+                    const discards = cli && !isReadOnlyCommand(cmd) ? looksDestructive(judged, cwd) : undefined;
+                    return { behavior: "ask", needsClassifier: true, ...(discards ? { reason: `This command deletes or discards work (${discards}).` } : {}), suggestions };
                 }
                 // What a page does is the page's: clicking and typing run its scripts and can submit its forms. Hovering,
                 // scrolling and waiting change nothing, so they go unasked; the rest asks once, then "don't ask again" allows the tool.
@@ -619,10 +643,17 @@ export class PermissionChecker {
                 // again" allows the tool. Starting, installing or shutting down asks per action: allowing launches
                 // doesn't allow shutting the device down.
                 if (isSimulatorTool(tool.name) && isReadOnly(tool, input)) return { behavior: "allow" };
-                // GitCommit, GitPush, CreatePullRequest: "don't ask again" allows the tool in this project.
+                if (isComputerTool(tool.name)) {
+                    const d = this.forApp(t.app, input);
+                    return d.behavior === "ask" && asks ? { ...d, reason: asks } : d;
+                }
+                // A merge can't be taken back and each one is its own decision: asked every time. Only a rule someone wrote themselves (above) allows it.
+                if (tool.name === "MergePullRequest") return { behavior: "ask", everyTime: true, ...(mode === "auto" ? { reason: "Merging always asks in auto mode." } : {}) };
+                // GitCommit, GitPush, CreatePullRequest and the like: "don't ask again" allows the tool in this project.
                 const suggestions = [tool.name === "SimulatorControl" ? `SimulatorControl(${t.action})` : tool.name];
                 // Publishing reaches other people and can't be taken back: auto mode's reviewer doesn't decide it, the user does.
                 if (tool.name === "GitPush" || tool.name === "CreatePullRequest") return { behavior: "ask", suggestions, ...(mode === "auto" ? { everyTime: true, reason: "Pushing to the remote always asks in auto mode." } : {}) };
+                if (tool.name === "CommentOnPullRequest" || tool.name === "UpdatePullRequest") return { behavior: "ask", suggestions, ...(mode === "auto" ? { everyTime: true, reason: "Changing a pull request always asks in auto mode." } : {}) };
                 return mode === "auto" ? { behavior: "ask", needsClassifier: true, suggestions } : { behavior: "ask", suggestions };
             }
             case "network": {
@@ -1071,6 +1102,8 @@ const TOOL_NOUNS: Record<string, string> = {
     GitCommit: "commits",
     GitPush: "pushes",
     CreatePullRequest: "pull requests",
+    CommentOnPullRequest: "pull request comments",
+    UpdatePullRequest: "pull request changes",
 };
 
 /** What allowing a tool for good allows, in words: "browser actions", "create issue from github"; never mcp__… or BrowserAct. */

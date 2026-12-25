@@ -167,7 +167,6 @@
     min-height: calc(26 * var(--sp));
 }
 
-
 /* The marketplace field and a row's name and busy line: the design's providers rules, as Plugins uses them. */
 
 .plugins .paste {
@@ -193,10 +192,6 @@
 .plugins .paste-note code {
     font-size: calc(11.5 * var(--sp));
     color: var(--text-2);
-}
-
-.plugins .paste-error {
-    color: var(--red);
 }
 
 .plugins .prow-name {

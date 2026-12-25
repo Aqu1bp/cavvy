@@ -10,6 +10,9 @@ export function slashName(text: string): string | undefined {
     return name.toLowerCase();
 }
 
+/** The "/name" a sent command starts with, with any space before it; "" when it names none. */
+export const commandLead = (text: string) => (slashName(text) ? text.match(/^\s*\/\S+/)![0] : "");
+
 /** What the GUI does itself for a slash command; the rest go to the server. */
 export type ClientAction = "model" | "mode" | "new" | "rewind" | "fork" | "mcp" | "settings" | "plugins" | "usage" | "context" | "rename" | "export" | "tasks" | "sidechat" | "theme";
 
@@ -69,8 +72,8 @@ export function argsHint(text: string, commands: readonly { name: string; args?:
     return args ? `${m![1] ? "" : " "}${args}` : undefined;
 }
 
-/** A run of the composer's text: plain, or a command or skill that will run. */
-export type TextPiece = { text: string; kind?: "command" | "skill" };
+/** A run of the composer's text: plain, a command or skill that will run, or something tagged (lib/tags.tsx). */
+export type TextPiece = { text: string; kind?: "command" | "skill" | "tag" };
 
 /**
  * The text cut where it names what will run: the /command it starts with and each $skill it mentions, when there's

@@ -75,6 +75,9 @@ export function summarize(tools: ToolBlock[]): string {
             case "Monitor":
                 monitors.push(String(i.description ?? "").trim());
                 break;
+            case "Sleep":
+                misc.push(one ? said(t) : "waited");
+                break;
             case "WebSearch":
                 web++;
                 break;
@@ -105,6 +108,18 @@ export function summarize(tools: ToolBlock[]): string {
                 break;
             case "CreatePullRequest":
                 misc.push("opened a pull request");
+                break;
+            case "ReadPullRequest":
+                misc.push("read a pull request");
+                break;
+            case "CommentOnPullRequest":
+                misc.push("commented on a pull request");
+                break;
+            case "UpdatePullRequest":
+                misc.push("updated a pull request");
+                break;
+            case "MergePullRequest":
+                misc.push(i.when_ready ? "set a pull request to merge" : /queued$/.test(t.summary ?? "") || /^Added \S+ to the merge queue/.test(t.output ?? "") ? "queued a pull request to merge" : "merged a pull request");
                 break;
             case "WatchPullRequest":
                 misc.push("watched a pull request");

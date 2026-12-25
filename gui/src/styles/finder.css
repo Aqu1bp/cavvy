@@ -68,3 +68,43 @@
 .finder .pal-list:empty {
     display: none;
 }
+
+.ff-location,
+.ff-location nav {
+    display: flex;
+    align-items: center;
+    gap: calc(4 * var(--sp));
+}
+
+.ff-location {
+    flex: none;
+    justify-content: space-between;
+    padding: calc(5 * var(--sp)) calc(12 * var(--sp));
+    border-bottom: 1px solid var(--line);
+}
+
+.ff-location nav {
+    min-width: 0;
+    overflow-x: auto;
+    color: var(--text-3);
+    font-size: calc(12 * var(--sp));
+    white-space: nowrap;
+}
+
+.ff-location :is(button, svg) {
+    flex: none;
+}
+
+.ff-location nav button {
+    padding: calc(4 * var(--sp));
+    border-radius: var(--radius-s);
+}
+
+.ff-location nav button[aria-current],
+.ff-location nav button:hover {
+    color: var(--text);
+}
+
+.ff-location nav button:hover {
+    background: var(--fill-2);
+}

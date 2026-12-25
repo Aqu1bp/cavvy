@@ -9,6 +9,8 @@ export interface Effort {
     label: string;
     /** 1 (low) to 5 (max): how many of the glyph's five bars fill. */
     lv: number;
+    /** What picking it means, where its name doesn't say. */
+    tip?: string;
 }
 
 export const EFFORTS: Effort[] = [
@@ -17,6 +19,8 @@ export const EFFORTS: Effort[] = [
     { id: "high", label: "High", lv: 3 },
     { id: "xhigh", label: "Extra high", lv: 4 },
     { id: "max", label: "Max", lv: 5 },
+    // Not a step up from max: an ∞ of its own past the steps, on a model that lists it (effortLevels).
+    { id: "persistent", label: "Persistent", lv: 5, tip: "Keeps at long tasks, higher usage" },
 ];
 
 export const effortOf = (id: EffortLevel | undefined): Effort | undefined => EFFORTS.find((e) => e.id === id);
@@ -26,10 +30,25 @@ export function takesEffort(m: Pick<ModelSummary, "supportsReasoning" | "effortL
     return Boolean(m?.supportsReasoning || m?.effortLevels?.length);
 }
 
-/** The levels the model takes (what the server sends as effortLevels); a model that names none takes them all. */
+/** The levels the model takes (what the server sends as effortLevels); a model that names none takes every step (not persistent). */
 export function effortLevels(m: Pick<ModelSummary, "effortLevels"> | undefined): Effort[] {
     const only = m?.effortLevels;
-    return only?.length ? EFFORTS.filter((e) => only.includes(e.id)) : EFFORTS;
+    return only?.length ? EFFORTS.filter((e) => only.includes(e.id)) : EFFORTS.filter((e) => e.id !== "persistent");
+}
+
+/** The steps of the slider, without the ∞ past them. */
+export const effortSteps = (m: Pick<ModelSummary, "effortLevels"> | undefined): Effort[] => effortLevels(m).filter((e) => e.id !== "persistent");
+
+/** The step set. With persistent on, the one turning it off goes back to: what was set `before`, else the model's own. */
+export function effortStep(m: Pick<ModelSummary, "effortLevels" | "defaultEffort"> | undefined, id: EffortLevel | undefined, before: EffortLevel | undefined): EffortLevel | undefined {
+    if (id !== "persistent") return id;
+    const steps = effortSteps(m);
+    return [before, m?.defaultEffort, "medium"].find((e) => steps.some((s) => s.id === e)) as EffortLevel | undefined ?? steps[0]?.id;
+}
+
+/** The effort `m` runs at with `id` set: persistent, kept from another model, is this one's default where it isn't offered. */
+export function effortOn(m: Pick<ModelSummary, "effortLevels"> | undefined, id: EffortLevel | undefined): EffortLevel | undefined {
+    return id === "persistent" && !m?.effortLevels?.includes(id) ? undefined : id;
 }
 
 /**

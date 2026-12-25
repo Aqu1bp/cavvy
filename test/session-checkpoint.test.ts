@@ -8,16 +8,17 @@ import type { Message } from "../src/providers/types";
 
 const iso = isolate();
 const { Session, checkpointFile, checkpointing } = await import("../src/agent/session");
+const { leftAsLogged, promptPlace } = await import("../src/server/history");
 const { writeThread } = await import("../scripts/perf-thread");
 const { digestOf, digestToolState, lastCheckpointOf, lastPlanCall, latestCheckpointOf, toolStateOf } = await import("../src/agent/history-digest");
 afterAll(() => iso.cleanup());
 
 /** In memory only, or how it's held: not what it is. */
-const RUNTIME = new Set(["file", "persist", "strictWrites", "holding", "released", "started", "pending", "torn", "failing", "loadedLines", "writtenAt", "switchRuns", "subagentRuns", "runsFor", "hookContext", "hookWatchPaths", "hooksStarting", "onSaving", "usageRecords", "loadedMessages", "digest", "digestible", "pushedUnread", "readTo"]);
+const RUNTIME = new Set(["file", "persist", "strictWrites", "holding", "released", "started", "pending", "torn", "failing", "loadedLines", "writtenAt", "switchRuns", "subagentRuns", "runsFor", "hookContext", "hookWatchPaths", "hooksStarting", "onSaving", "takenReports", "usageRecords", "loadedMessages", "digest", "digestible", "pushedUnread", "readTo"]);
 /** Every field of it, as data. */
 function fields(s: InstanceType<typeof Session>): Record<string, unknown> {
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(s)) if (!RUNTIME.has(k) && typeof v !== "function") out[k] = v instanceof Map ? [...v] : v;
+    for (const [k, v] of Object.entries(s)) if (!RUNTIME.has(k) && typeof v !== "function") out[k] = v instanceof Map || v instanceof Set ? [...v] : v;
     // Its messages as they're asked for (read then, where a checkpoint has a digest of them in their place).
     out.messages = s.messages;
     return JSON.parse(JSON.stringify(out));
@@ -61,7 +62,11 @@ function work(s: InstanceType<typeof Session>, n: number) {
     s.setAccount("codex", `work-${n}`);
     s.addPlanLink({ role: "to", session: `other-${n}`, folder: "/project", path: `/plans/${n}.md`, branch: "main", at: n } as never);
     s.setSuggestion({ id: `call-${n}`, title: `Task ${n}`, prompt: "Fix it.", why: "Saw it.", at: n, state: n % 2 ? "dismissed" : "pending", ...s.suggestionAt() });
+    s.addTagged([`other-${n}#call-${n}`]);
     s.recordBackgroundTask({ id: `task-${n}`, provider: "cavvy", kind: "shell", label: `job ${n}`, startedAt: n, status: "done" } as never);
+    s.holdReport({ id: `task-${n}`, startedAt: n }, `report ${n}`);
+    // An earlier one, given since.
+    s.reportTold(`task-${n - 1}@${n - 1}`);
     s.setSchedules([{ id: `a${n}`, kind: "loop", prompt: "again", everyMs: 3_600_000, recurring: true, durable: true, createdAt: n, runs: 0 } as never]);
     s.refuseImages([s.messages[0]!], "mock:m");
 }
@@ -182,9 +187,17 @@ test("a session opened from a digest of its messages and written to since reads 
         // Put on its digest, not read.
         expect(s.historyDigest?.count).toBe(s.messageCount);
         expect(s.lastMessage).toBe(next);
+        expect(s.lastPrompt).toEqual({ index: s.messageCount - 1, message: next } as never);
+        // Where it was left (its mode is taken up again by that) is known without reading them, and is the same read whole.
+        const place = promptPlace(0, s);
+        expect(leftAsLogged({ state: { at: place }, turns: new Map() } as never, 0, s)).toBe(true);
+        expect(leftAsLogged({ state: { at: "0:1:other" }, turns: new Map() } as never, 0, s)).toBe(false);
+        expect(s.historyDigest).toBeDefined();
+        expect(promptPlace(0, { lastPrompt: { index: s.messageCount - 1, message: structuredClone(next) }, messageAt: () => undefined })).toBe(place);
         // Asked for, they're read: the ones pushed are the objects pushed.
         expect(s.messages.at(-1)).toBe(next);
         expect(s.historyDigest).toBeUndefined();
+        expect(promptPlace(0, s)).toBe(place);
         s.release();
         const added = Session.peek(t.file);
         expect(added.historyDigest).toBeDefined();

@@ -57,7 +57,7 @@ async function setup(name: string, remote = true) {
 }
 
 describe("archive worktree RPCs without sockets", () => {
-    test("clean pushed worktree is removed, branch retained, Undo cannot reopen its missing folder", async () => {
+    test("clean pushed worktree is removed, branch retained, and after Undo the session is there to read", async () => {
         const s = await setup("clean");
         try {
             expect(await s.call<ArchiveOffer>("session.archiveOffer")).toMatchObject({ removable: true });
@@ -67,7 +67,8 @@ describe("archive worktree RPCs without sockets", () => {
             expect(existsSync(s.wt)).toBe(false);
             expect(git(s.main, "branch", "--list", s.branch)).toContain(s.branch);
             await s.call("session.archive", { archived: false });
-            await expect(s.call("session.open")).rejects.toMatchObject({ code: "folder_missing" });
+            expect(JSON.stringify(await s.call("session.open"))).toContain("This session's folder is gone. Put ");
+            await expect(s.call("session.send", { text: "hello" })).rejects.toMatchObject({ code: "folder_missing" });
         } finally { await s.engine.stop(); }
     });
 
@@ -395,6 +396,9 @@ for (const sub of ["src", "..app", "nested/..app"]) test(`implementing from ${su
         expect(result.failed).toBeUndefined();
         const next = engine.runtimes.get(result.sessionId!)!;
         expect(next.ws.cwd).toBe(sub === "src" ? result.path : join(result.path, sub));
+        // Listed under the planning session's project, and on the plan's branch already.
+        expect(engine.summaryOf(next).from).toBe(rt.ws.cwd);
+        expect(next.session.meta.onBranch).toBe(true);
         expect(next.mode).toBe("acceptEdits");
         expect(next.settings().effort).toBe("high");
         expect(next.fastModeEnabled()).toBe(true);
@@ -406,6 +410,22 @@ for (const sub of ["src", "..app", "nested/..app"]) test(`implementing from ${su
         expect(rt.session.planLinks[0]).toMatchObject({ role: "to", session: next.id, plan: "plan-id" });
         expect(readFileSync(join(main, sub, "file.ts"), "utf8")).toBe("source\n");
     } finally { await engine.stop(); }
+});
+
+test("a plan that ended without its card (the user's message went first) can still be read and carried out", async () => {
+    const engine = new Engine({ listModels: async () => [] });
+    try {
+        const rt = (await engine.createSession(repo("kept-plan", false), { mode: "plan" })) as any;
+        const call = { type: "tool_call", id: "turn-1-plan", name: "ExitPlanMode", input: { plan: "# Greet\n\n1. Write hello.txt" } };
+        rt.toolEnded(call, { content: "The user went on without answering this plan: keep planning.", isError: true }, 5);
+        expect(rt.planText("turn-1-plan")).toMatchObject({ text: call.input.plan });
+        expect(rt.view.state.plan).toMatchObject({ id: "turn-1-plan", title: "Greet" });
+        // One the card showed is kept once.
+        rt.toolEnded(call, { content: "The user rejected the plan.", isError: true }, 5);
+        expect(rt.session.plans).toHaveLength(1);
+    } finally {
+        await engine.stop();
+    }
 });
 
 test("a trust retry retains the selected base in both session links and the implementation prompt", async () => {

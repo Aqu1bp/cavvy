@@ -152,9 +152,15 @@ export function requireServer(name: string): ServerEntry {
     throw new ServerError(known.length ? `No server named ${name}. You have: ${known.join(", ")}.` : `No server named ${name}. Add one with: cavvy servers add <name> <user@host>`);
 }
 
+/** An address with its port in it (`user@host:2222`, `ssh://user@host:2222`), as ssh takes the two. One given apart wins. */
+function withPort(e: { destination: string; port?: number }): { destination: string; port?: number } {
+    const m = /^(?:ssh:\/\/)?((?:[^@/\s]+@)?[^@:/\s]+)(?::(\d{1,5}))?\/?$/.exec(e.destination);
+    return m ? { destination: m[1]!, port: e.port ?? (m[2] ? Number(m[2]) : undefined) } : { destination: e.destination, port: e.port };
+}
+
 /** What `add` would save, checked, without saving it (the connection is tried first). */
 export function draftServer(e: { name: string; destination: string; port?: number; identityFile?: string; knownHostsFile?: string; cloud?: ServerCloud; sync?: boolean }): ServerEntry {
-    const entry = checked(e);
+    const entry = checked({ ...e, ...withPort(e) });
     if (getServer(entry.name)) throw new ServerError(`There's already a server named ${entry.name}.`);
     return entry;
 }

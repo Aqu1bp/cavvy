@@ -35,7 +35,7 @@ let modal = false;
 let frames: (() => void)[] = [];
 const resolve = (v: any): any => typeof v === "function" ? resolve(v()) : v;
 const renderer = {
-    ...solid, effect: solid.createRenderEffect, memo: solid.createMemo,
+    ...solid, effect: solid.createRenderEffect, memo: solid.createMemo, use: (fn: (el: any) => void, el: any) => fn(el),
     createElement(tag: string) {
         const node: any = { tag, props: {}, style: {}, children: [], selectionStart: 0, selectionEnd: 0, scrollHeight: 30, top: 0, topReads: 0, get scrollTop() { node.topReads++; return node.top; }, set scrollTop(v: number) { node.top = v; },
             focus() { focused = node; }, matches() { return tag === "textarea"; }, setSelectionRange(start: number, end: number) { this.selectionStart = start; this.selectionEnd = end; },
@@ -48,7 +48,9 @@ const renderer = {
     setProp: (n: any, k: string, v: any) => { n.props[k] = v; return v; },
     insert: (_n: any, v: any) => solid.createRenderEffect(() => { const value = resolve(v); if (typeof value === "string") renderedText.push(value); return value; }),
 };
-const source = readFileSync(new URL("../../gui/src/components/Composer.tsx", import.meta.url), "utf8").replace(/^import .*;\n/gm, "");
+const sourceOf = (name: string) => readFileSync(new URL(`../../gui/src/components/${name}.tsx`, import.meta.url), "utf8").replace(/^import .*;\n/gm, "");
+/** With its menu, which the app loads when one first opens. */
+const source = sourceOf("ComposerMenu").replace("export default function", "function").replace(/^export type/gm, "type") + sourceOf("Composer").replace(/^const ComposerMenu = lazy.*\n/m, "");
 const compiled = transformSync(source, { filename: "Composer.tsx", parserOpts: { plugins: ["typescript", "jsx"] }, presets: [[solidPreset, { generate: "universal", moduleName: "test-renderer" }]], configFile: false, babelrc: false })!.code!;
 const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled).replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;").replace("export function Composer", "function Composer");
 const [session, setSession] = solid.createSignal<string | undefined>("a");
@@ -59,6 +61,8 @@ const runSheet = createRunSheet({
     trust: async () => {}, refresh: () => {},
 });
 const replies: ReturnType<typeof Promise.withResolvers<string[]>>[] = [];
+/** The branch picked in Home's "Starts from". */
+let startsFrom: string | undefined;
 let sends = 0;
 /** Files looked up over a session's own connection (rpcFor): the session asked for, and the one on screen then. */
 const askedFor: [string | undefined, string | undefined][] = [];
@@ -67,7 +71,7 @@ let holdCommands = false;
 let holdSend: Promise<void> | undefined;
 const commentStore = createReviewCommentStore(() => undefined);
 const noop = () => undefined;
-const components = Object.fromEntries(["ArrowUp", "CornerDownRight", "QueueTab", "GoalTab", "FileText", "Folder", "ListEnd", "Paperclip", "Pencil", "Plus", "Slash", "Sparkles", "SquareTerminal", "X", "ModelPicker", "EffortPicker", "ModePicker", "ComposerMeter", "AttachmentChips", "Popover", "Ring", "ReviewCommentChips", "Maximize2", "Minimize2", "Square", "KeyRound", "Database", "ProviderIcon", "ScheduleTab", "StashTray"].map((key) => [key, noop]));
+const components = Object.fromEntries(["ArrowUp", "CornerDownRight", "QueueTab", "GoalTab", "FileText", "Folder", "Lightbulb", "ListEnd", "Paperclip", "Pencil", "Plus", "Slash", "Sparkles", "SquareTerminal", "X", "ModelPicker", "EffortPicker", "ModePicker", "ComposerMeter", "AttachmentChips", "Popover", "Ring", "ReviewCommentChips", "Maximize2", "Minimize2", "Square", "KeyRound", "Database", "ProviderIcon", "ScheduleTab", "StashTray"].map((key) => [key, noop]));
 /** The box as the request card over it sees it (lib/card-answer.ts): the card stands in for the dock. */
 const ComposerBoxContext = solid.createContext<any>();
 let cardBox: any;
@@ -95,7 +99,8 @@ const [homeCwd, setHomeCwd] = solid.createSignal("/workspace");
 const appState = { conn: "open", get homeCwd() { return homeCwd(); }, settings: {} as { followUpBehavior?: string }, models: [] };
 /** The composer opening or closing its large size told the conversation to glide with it. */
 let dockGlides = 0;
-const deps = { ...solid, ...components, ComposerBoxContext, InteractionTab, StepsTray, stepsTrayShown: () => false, expandedDown, expandedHeight, grow, GROW_MS, motionMs: () => 0, glideDock: () => void dockGlides++, shellLayout: () => ({ column: { h: 800 } }), renderer, createComposerDraft, composerStorage, composingKey, revealMenuOption, matchSkills, skillToken, textPieces, argsHint, firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft, canStop, now: () => Date.now(), turnDuration: (ms: number) => `${Math.round(ms / 1000)}s`, keymap, matchKey, withShortcut, shortcut, shortcutHint, eventStrokes,
+const [composerAdd, setComposerAdd] = solid.createSignal<any>();
+const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxContext, InteractionTab, StepsTray, stepsTrayShown: () => false, expandedDown, expandedHeight, grow, GROW_MS, motionMs: () => 0, glideDock: () => void dockGlides++, shellLayout: () => ({ column: { h: 800 } }), renderer, createComposerDraft, composerStorage, composingKey, revealMenuOption, matchSkills, skillToken, textPieces, argsHint, firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft, canStop, now: () => Date.now(), turnDuration: (ms: number) => `${Math.round(ms / 1000)}s`, keymap, matchKey, withShortcut, shortcut, shortcutHint, eventStrokes,
     comparePicks, setComparePicks, startRun: runSheet.startRun,
     splitComments, takesComments, withComments, plural, setReview: noop,
     aroundOf, reviewComments: commentStore, newCommentId: () => crypto.randomUUID(),
@@ -104,7 +109,7 @@ const deps = { ...solid, ...components, ComposerBoxContext, InteractionTab, Step
     app: appState,
     handleFor: (id?: string) => id ? ({ id, view: { state: sessionState, turns }, draft: handedBack, setDraft: setHandedBack }) : undefined,
     contextCardOpen: () => false, setContextCardOpen: noop, contextView: () => ({ ring: false }),
-    usePane: () => ({ focused: () => true, parked: () => false, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }), focusComposer: () => 0, composerAdd: () => undefined, setComposerAdd: () => {}, modelPickerOpen: () => false, modePickerOpen: () => false, settingsTab: () => undefined, columnHeight: () => "800px",
+    usePane: () => ({ focused: () => true, parked: () => false, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }), focusComposer: () => 0, composerAdd, setComposerAdd, modelPickerOpen: () => false, modePickerOpen: () => false, settingsTab: () => undefined, columnHeight: () => "800px",
     setModelPickerOpen: noop, setModePickerOpen: noop, blockedBy: () => false,
     readAttachment: async (f: { name: string }) => ({ kind: "image", name: f.name, size: 3, mediaType: "image/png", data: "cG5n" }),
     prefs: { enterSends: true }, mod: "⌘", isMod: (e: any) => e.metaKey, interrupt: () => void interrupts++, far: {},
@@ -112,7 +117,9 @@ const deps = { ...solid, ...components, ComposerBoxContext, InteractionTab, Step
     // A session of another machine asks over its own connection (state/app.ts rpcFor): here, all are this one, and
     // which asked through it is noted.
     get rpcFor() { return (sessionId?: string) => ({ call: (method: string, params: unknown) => (askedFor.push([sessionId, session()]), this.rpc.call(method, params)) }); },
-    connFor: () => appState.conn, awayMachine: () => undefined, overLink: () => false, modelsFor: () => appState.models ?? [], providersFor: () => appState.providers ?? [], limitsFor: () => appState.limits ?? {}, homeSettings: () => appState.settings ?? {}, homeModeOf: () => appState.homeMode, homeShownMode: () => appState.homeMode, homeDraftKey: () => "home", serversUi: async () => ({}),
+    connFor: () => appState.conn, awayMachine: () => undefined, overLink: () => false, editorReaches: () => true, openFileLabel: () => "Open in editor", modelsFor: () => appState.models ?? [], providersFor: () => appState.providers ?? [], limitsFor: () => appState.limits ?? {}, homeSettings: () => appState.settings ?? {}, homeModeOf: () => appState.homeMode, homeShownMode: () => appState.homeMode, homeDraftKey: () => "home", serversUi: async () => ({}),
+    // Home's "Starts from".
+    homeStartsFrom: () => startsFrom, pickStart: (_cwd: string, _on: string | undefined, ref?: string) => { startsFrom = ref; },
     rpc: { call: async (method: string, params: any) => { calls.push({ method, params }); if (method === "commands.list") { commandLists++; if (holdCommands) return new Promise(() => {}); return [{ name: "help", description: "Help" }, { name: "pdf", description: "Read PDFs", skill: true }, { name: "compact", description: "Summarize", noAttachments: true }]; } const reply = Promise.withResolvers<string[]>(); replies.push(reply); return reply.promise; } },
     window: { innerHeight: 800, matchMedia: () => ({ matches: narrow }) },
     document: { get activeElement() { return focused; }, querySelector: () => modal ? {} : undefined, documentElement: { getBoundingClientRect: () => ({ top: 0, bottom: 800 }) } },
@@ -310,6 +317,17 @@ assert.equal(ta.props.value, "");
 }
 // While a turn runs: Enter does what the setting says (steer by default), mod+shift+enter the other; idle, neither is sent.
 assert.equal(sent.at(-1)!.followUp, undefined);
+// Idle, mod+shift+enter sends as Enter does (the turn it was meant for may have just ended); with nothing written, nothing.
+input("the turn just ended");
+assert.equal(key("Enter", { ...MOD, shiftKey: true }).prevented, true);
+await Bun.sleep(0);
+assert.deepEqual(sent.at(-1), { text: "the turn just ended", followUp: undefined });
+{
+    const before = sends;
+    input("");
+    assert.equal(key("Enter", { ...MOD, shiftKey: true }).prevented, false);
+    assert.equal(sends, before);
+}
 setWorking(true);
 // The box says in a few words what sending does now (the keys are the send button's hint).
 assert.equal(ta.props.placeholder, "Steer this turn…");
@@ -465,13 +483,14 @@ for (const results of [[failure, failure], [success, success], [success, failure
     // Separate user edits from the preceding clear's millisecond timestamp.
     await Bun.sleep(2);
     setComparePicks(models);
+    startsFrom = "release/2";
     const prompt = `Compare ${results.filter((r) => r.ok).length} successes`;
     input(prompt);
     composerStorage.flush();
     assert.equal(persisted().draft("home"), prompt);
     assert.ok(nodes.some((n) => n.props["aria-label"] === "Send to 2 models"));
     key("Enter");
-    assert.deepEqual(runs.at(-1)!.request, { path: "/workspace", models, text: prompt, attachments: [], mode: "default" });
+    assert.deepEqual(runs.at(-1)!.request, { path: "/workspace", models, text: prompt, attachments: [], mode: "default", from: "release/2" });
     runs.at(-1)!.response.resolve({ results });
     await Bun.sleep(0);
     runSheet.close();
@@ -482,6 +501,7 @@ for (const results of [[failure, failure], [success, success], [success, failure
     assert.equal(composerStorage.history("home").includes(prompt), ok);
     assert.equal(persisted().history("home").includes(prompt), ok);
     assert.deepEqual(comparePicks(), ok ? undefined : models);
+    assert.equal(startsFrom, ok ? undefined : "release/2", "the branch picked holds for one run, and stays when none started");
     if (ok) {
         key("ArrowUp");
         assert.equal(ta.props.value, prompt);
@@ -649,5 +669,16 @@ oldProjectReply.resolve(["b-file.ts"]);
 await Bun.sleep(0);
 key("Enter");
 assert.equal(ta.props.value, "@c-file.ts ", "late suggestions from the old project cannot replace current results");
+// A question about a suggested task starts on its own: what was being written is stashed, and comes back.
+input("!half a command");
+setComposerAdd({ text: '@"A task" ', fresh: true });
+assert.equal(ta.props.value, '@"A task" ');
+assert.equal(composerAdd(), undefined);
+input("");
+key("s", MOD);
+assert.equal(ta.props.value, "!half a command");
+// Added to what's written, otherwise.
+setComposerAdd({ text: "from the terminal" });
+assert.equal(ta.props.value, "!half a command\n\nfrom the terminal");
 dispose();
 composerStorage.flush();

@@ -180,9 +180,19 @@
     color: var(--accent-text);
 }
 
-.hl-shell {
-    color: var(--green);
-    font-weight: 600;
+/* A tag in the box or a sent message. Its room is its letters': the layer's stay under the field's, so what's round
+   them is drawn past them. */
+.hl-tag {
+    border-radius: calc(3 * var(--sp));
+    background: var(--tag);
+    box-shadow: 0 0 0 calc(1.5 * var(--sp)) var(--tag);
+    color: var(--accent-text);
+    box-decoration-break: clone;
+    --tag: color-mix(in srgb, var(--accent) 15%, transparent);
+}
+
+.hl-tag i {
+    opacity: 0;
 }
 
 .hl-hint {
@@ -228,7 +238,7 @@
 }
 
 .bar-attach {
-    color: var(--text-3);
+    color: var(--text);
 }
 
 .bar-btn {
@@ -468,349 +478,6 @@ button.meter[aria-expanded="true"] {
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 55%, transparent), var(--card-shadow);
 }
 
-.itab-count {
-    margin: calc(-4 * var(--sp)) 0 calc(6 * var(--sp));
-    font-size: 0.821rem;
-    color: var(--fg-3);
-}
-
-/* The question: the card's first words, at the text's size, a step heavier. */
-.ask-h {
-    display: flex;
-    align-items: baseline;
-    gap: calc(12 * var(--sp));
-    min-width: 0;
-    font-size: 1.036rem;
-    font-weight: 600;
-    line-height: 1.45;
-}
-
-.ask-title {
-    flex: 1;
-    min-width: 0;
-    overflow-wrap: anywhere;
-    /* An MCP server's form puts its message and the field on separate lines. */
-    white-space: pre-line;
-}
-
-/* What it's about, in the question: the command, the file. */
-.ask-code {
-    font-size: 0.929rem;
-    font-weight: 500;
-}
-
-.ask-end {
-    flex: none;
-    font-size: 0.857rem;
-    font-weight: 500;
-    font-variant-numeric: tabular-nums;
-}
-
-.ask-end .stat {
-    display: inline-flex;
-    gap: calc(6 * var(--sp));
-}
-
-.itab-sub {
-    display: flex;
-    align-items: center;
-    gap: calc(5 * var(--sp));
-    margin: calc(3 * var(--sp)) 0 0;
-    font-size: 0.893rem;
-    color: var(--fg-3);
-}
-
-.itab-body {
-    display: flex;
-    flex-direction: column;
-    gap: calc(8 * var(--sp));
-    min-height: 0;
-    margin-top: calc(12 * var(--sp));
-    overflow-y: auto;
-}
-
-/* Nothing more to show than the question. */
-.itab-body:empty {
-    display: none;
-}
-
-.itab-code {
-    margin: 0;
-    padding: calc(9 * var(--sp)) calc(12 * var(--sp));
-    max-height: calc(150 * var(--sp));
-    overflow: auto;
-    border-radius: var(--r-well);
-    background: var(--well);
-    box-shadow: inset 0 0 0 0.5px var(--well-stroke);
-    font-size: 0.893rem;
-    line-height: 1.5;
-    color: var(--fg);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    flex: none;
-}
-
-.itab-desc {
-    font-size: 0.857rem;
-    color: var(--fg-2);
-    overflow-wrap: anywhere;
-}
-
-/* Why it asks: the line that steps aside when the column is short. */
-.itab-desc.why {
-    color: var(--fg-3);
-}
-
-.itab-warn {
-    display: flex;
-    align-items: flex-start;
-    gap: calc(6 * var(--sp));
-    font-size: 0.857rem;
-    color: var(--danger);
-}
-
-.itab-warn svg {
-    flex: none;
-    margin-top: calc(2 * var(--sp));
-}
-
-/* What an edit would change: the diff as it's drawn in the conversation, in a well. */
-.diff.inline.itab-diff {
-    flex: none;
-    border-radius: var(--r-well);
-    overflow: hidden;
-    background: var(--well);
-    box-shadow: inset 0 0 0 0.5px var(--well-stroke);
-}
-
-.diff.inline.itab-diff .diff-scroll {
-    max-height: calc(168 * var(--sp));
-    overflow-y: auto;
-}
-
-.itab-feedback,
-.itab-input {
-    width: 100%;
-    padding: calc(8 * var(--sp)) calc(10 * var(--sp));
-    border: 0;
-    border-radius: var(--r-well);
-    resize: none;
-    background: var(--well);
-    box-shadow: inset 0 0 0 0.5px var(--line-strong);
-    font-size: 0.929rem;
-    line-height: 1.45;
-    color: var(--fg);
-}
-
-.itab-feedback::placeholder,
-.itab-input::placeholder {
-    color: var(--fg-3);
-}
-
-.itab-feedback:focus,
-.itab-input:focus,
-.itab-feedback.plan-fb {
-    outline: none;
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
-}
-
-.itab-input.masked {
-    -webkit-text-security: disc;
-}
-
-.secret-purpose {
-    margin: 0 0 calc(4 * var(--sp));
-    font-size: 0.929rem;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-}
-
-.secret-field {
-    display: flex;
-    align-items: center;
-    gap: calc(6 * var(--sp));
-}
-
-.secret-field .hb.sm {
-    border-radius: 50%;
-}
-
-.secret-names {
-    display: flex;
-    align-items: center;
-    gap: calc(6 * var(--sp));
-    color: var(--warn);
-}
-
-.plan-body {
-    max-height: calc(260 * var(--sp));
-    overflow-y: auto;
-    padding-right: calc(6 * var(--sp));
-    color: var(--fg-2);
-}
-
-/* A question's card: the whole of it, to its edges, takes files dropped on it (for the answer, not the message). */
-.q-card {
-    display: flex;
-    flex-direction: column;
-    flex: 0 1 auto;
-    min-height: 0;
-    margin: calc(-16 * var(--sp)) calc(-16 * var(--sp)) calc(-14 * var(--sp)) calc(-18 * var(--sp));
-    padding: calc(16 * var(--sp)) calc(16 * var(--sp)) calc(14 * var(--sp)) calc(18 * var(--sp));
-    border-radius: inherit;
-}
-
-/* With files or images attached to the answer, the card may be taller, so its options keep their room. */
-.ask:has(.dock-attached) {
-    max-height: min(calc(var(--column-h, 100vh) * 0.7), 760 * var(--sp));
-}
-
-/* Options that still don't fit scroll; while there are more below, the list's bottom edge fades (as base.css's lists
-   with more below, here a mask: the card's fill is see-through). The second layer covers the fade, grown over it as the
-   list reaches its end, driven by its scroll position. A list that fits, or no scroll timelines: it covers it all.
-   The same for the field and what's attached, when they scroll too (.q-mid). */
-.q-card .itab-body,
-.q-mid {
-    mask-image: linear-gradient(#000 calc(100% - 28 * var(--sp)), rgb(0 0 0 / 0.08)), linear-gradient(#000, #000);
-    mask-size: 100% 100%, 100% 100%;
-    mask-repeat: no-repeat;
-    animation: q-more-below linear both;
-    animation-timeline: scroll(self block);
-    animation-range: calc(100% - 24px) 100%;
-}
-
-@keyframes q-more-below {
-    from {
-        mask-size: 100% 100%, 100% 0%;
-    }
-    to {
-        mask-size: 100% 100%, 100% 100%;
-    }
-}
-
-/* Between the question and the Answer row, which stay in sight: when the card is held to the room under the title
-   bar (stage.css .composer-dock), the options give way first (as they do to the field alone); with something
-   attached, down to one and the top of the next, then the options, the field and what's attached scroll together. */
-.q-mid {
-    display: flex;
-    flex-direction: column;
-    flex: 0 1 auto;
-    min-height: 0;
-    overflow-y: auto;
-}
-
-.q-mid:has(.dock-attached) .itab-body:has(.q-option:nth-child(2), .q-desc) {
-    min-height: calc(76 * var(--sp));
-}
-
-.itab-count + .q-card {
-    margin-top: 0;
-    padding-top: 0;
-}
-
-.q-card.dragging {
-    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 70%, transparent);
-}
-
-.q-field {
-    display: flex;
-    flex: none;
-    align-items: center;
-    margin-top: calc(12 * var(--sp));
-    gap: calc(6 * var(--sp));
-}
-
-.itab-body + .q-field {
-    margin-top: calc(8 * var(--sp));
-}
-
-.q-field .hb.sm {
-    flex: none;
-    border-radius: 50%;
-}
-
-/* Questions: numbered options, then a field for your own answer. */
-.q-options {
-    display: flex;
-    flex-direction: column;
-    gap: calc(2 * var(--sp));
-}
-
-.q-option {
-    display: flex;
-    align-items: flex-start;
-    gap: calc(10 * var(--sp));
-    width: 100%;
-    padding: calc(7 * var(--sp)) calc(10 * var(--sp));
-    border-radius: calc(10 * var(--sp));
-    text-align: left;
-    transition: background 140ms;
-}
-
-.q-option:hover {
-    background: var(--hover);
-}
-
-/* Picked, to go with Answer: tinted with the accent as a picked session in the list is, apart from a pointer's fill. */
-.q-option.on {
-    background: var(--accent-soft);
-    box-shadow: inset 0 0 0 0.5px var(--accent-border);
-}
-
-.q-option.on:hover {
-    background: color-mix(in srgb, var(--accent) 17%, transparent);
-}
-
-.q-option kbd {
-    margin-top: 1px;
-}
-
-.q-text {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-}
-
-.q-label {
-    font-size: 0.964rem;
-    font-weight: 500;
-}
-
-.q-desc {
-    margin-top: calc(2 * var(--sp));
-    font-size: 0.857rem;
-    line-height: calc(16 * var(--sp));
-    color: var(--fg-3);
-}
-
-/* The answers: the one that goes ahead first, filled; what's broader after it; the way out at the far end, plain. */
-.ask-row {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: calc(6 * var(--sp)) calc(8 * var(--sp));
-    flex: none;
-    min-width: 0;
-    margin-top: calc(14 * var(--sp));
-}
-
-.ask-row .grow {
-    flex: 1;
-}
-
-/* The plan card's second row: what else can be done with the plan, quieter. */
-.ask-row.plan-row + .ask-row.plan-row {
-    margin-top: calc(10 * var(--sp));
-    padding-top: calc(8 * var(--sp));
-    border-top: 1px solid var(--line);
-}
-
-/* A permission's answers: one row, never wrapped, Deny at its far end. Short of room, the broader choice gives way
-   (an ellipsis, the whole label on hover); Allow once and Deny stay whole. */
-.ask-row.perm-row {
-    flex-wrap: nowrap;
-}
-
 /* A button's label on one line: its code (a rule list, a path) gives way first, so the words around it stay whole. */
 .plabel {
     display: flex;
@@ -842,20 +509,6 @@ button.meter[aria-expanded="true"] {
     color: var(--fg-3);
     background: none;
     box-shadow: none;
-}
-
-/* A question's options keep their key in a box: it's what you press, at the row's start. */
-.q-option kbd {
-    min-width: calc(18 * var(--sp));
-    padding: calc(3 * var(--sp)) calc(5 * var(--sp));
-    border-radius: calc(5 * var(--sp));
-    text-align: center;
-    background: var(--press);
-}
-
-.q-option.on kbd {
-    background: var(--accent);
-    color: var(--accent-ink);
 }
 
 /* ---- Suggestions: / commands, @ files and resources, $ skills ---- */
@@ -965,11 +618,6 @@ button.meter[aria-expanded="true"] {
     overflow-wrap: anywhere;
 }
 
-.ctx-title {
-    margin-bottom: calc(10 * var(--sp));
-    font-weight: 600;
-}
-
 .ctx-block {
     display: flex;
     flex-direction: column;
@@ -1023,24 +671,6 @@ button.meter[aria-expanded="true"] {
     color: var(--fg-2);
 }
 
-/* ---- A menu's check column, where its items lead with one (Home's recent projects, the machines) ---- */
-
-.menu-ico {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: calc(14 * var(--sp));
-    height: 1lh;
-}
-
-.menu-ico .menu-check {
-    margin: 0;
-}
-
-.menu-hint {
-    color: var(--fg-2);
-}
-
 /* ---- Used elsewhere, kept here where they started --------------------------------- */
 
 /* The sub-agent view's back control (Agents.tsx) still uses the old control look. */
@@ -1052,124 +682,9 @@ button.meter[aria-expanded="true"] {
     background: var(--line);
 }
 
-/* A small "Setup"-style tag (ProjectScripts). */
-.dbadge {
-    display: inline-flex;
-    align-items: center;
-    height: calc(17 * var(--sp));
-    margin-left: calc(6 * var(--sp));
-    padding: 0 calc(6 * var(--sp));
-    border-radius: calc(6 * var(--sp));
-    background: color-mix(in srgb, var(--fg) 7%, transparent);
-    font-size: 0.75rem;
-    font-weight: 500;
-    color: var(--fg-3);
-    vertical-align: 1px;
-}
-
-/* ---- The worktree picker (WorktreePicker.tsx), from the design's dialogs.css ---- */
-
-.wt-menu {
-    width: calc(404 * var(--sp));
-}
-
-/* Cavvy: in a short window the popover gets the room there is (its max-height) and the list gives way, scrolling
-   inside, so the heading and the actions under it stay in sight. */
-.popover.wt-menu {
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-}
-
-.popover.wt-menu > * {
-    flex: none;
-}
-
-.wt-list {
-    display: flex;
-    flex-direction: column;
-    max-height: calc(316 * var(--sp));
-    overflow-y: auto;
-}
-
-.popover.wt-menu > .wt-list {
-    flex: 0 1 auto;
-    min-height: calc(46 * var(--sp));
-}
-
-/* The folder new sessions run in, lit as the design shows it when the menu opens. */
-.wt-item[aria-selected="true"] {
-    background: var(--fill-2);
-}
-
-.wt-row {
-    display: flex;
-    align-items: center;
-    gap: calc(2 * var(--sp));
-}
-
-.wt-item {
-    flex: 1;
-    min-width: 0;
-    width: auto;
-    text-align: left;
-}
-
-.wt-item:disabled .menu-item-name,
-.wt-item:disabled .wt-path,
-.wt-item:disabled > svg {
-    opacity: 0.5;
-}
-
-.wt-item .menu-item-name.mono {
-    font-size: calc(12.5 * var(--sp));
-}
-
-.wt-menu .wt-path {
-    display: flex;
-    gap: calc(5 * var(--sp));
-    min-width: 0;
-}
-
-.wt-menu .wt-path .mono {
-    font-size: calc(11.5 * var(--sp));
-}
-
-.wt-main {
-    flex: none;
-}
-
-.wt-problem {
-    color: var(--amber);
-}
-
-.wt-remove {
-    flex: none;
-    margin-right: calc(3 * var(--sp));
-    color: var(--text-3);
-}
-
-.wt-note {
-    display: flex;
-    align-items: center;
-    gap: calc(8 * var(--sp));
-    padding: calc(10 * var(--sp)) calc(9 * var(--sp)) calc(12 * var(--sp));
-    color: var(--text-3);
-}
-
 /* ---- A narrow conversation column: labels give way to glyphs, rows stack ----- */
 
 :where(.main[data-narrow~="600"], .stage-pane[data-narrow~="600"]) {
-    .ask-row,
-    .ask-row.plan-row {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: calc(6 * var(--sp));
-    }
-
-    .ask-row .grow {
-        display: none;
-    }
 
     .crow-when {
         display: none;
@@ -1181,24 +696,6 @@ button.meter[aria-expanded="true"] {
 :where(.main[data-short~="560"]) {
     .ask {
         padding: calc(10 * var(--sp)) calc(12 * var(--sp)) calc(10 * var(--sp)) calc(14 * var(--sp));
-    }
-
-    .ask .itab-desc.why {
-        display: none;
-    }
-
-    .ask .itab-code,
-    .ask .itab-diff .diff-scroll,
-    .ask .plan-body {
-        max-height: calc(84 * var(--sp));
-    }
-
-    .ask .itab-body {
-        margin-top: calc(8 * var(--sp));
-    }
-
-    .ask-row {
-        margin-top: calc(10 * var(--sp));
     }
 
     .composer textarea {

@@ -24,7 +24,7 @@
 //                   (agent-resume: SendMessage resumes the sub-agent an earlier turn ran, as 2.1.304 does; see agentResume)
 // FAKE_SECOND_SCENARIO  the scenario for its prompts after the first (default: the same)
 // FAKE_BACKGROUND_MS  how long a background sub-agent goes on after the turn's result (default 300)
-// FAKE_BACKGROUND_ASK=1  the background sub-agent asks to run a command (can_use_tool) before it ends
+// FAKE_BACKGROUND_ASK=1  the background sub-agent asks to run a command (can_use_tool) before it ends; =question: it asks the user a question
 // FAKE_STALE_TASK=1   resumed, it reports a background sub-agent of the earlier run as stopped (before initialize is answered),
 //                    then takes a turn of its own for it at once, with no model call, ahead of any prompt (what 2.1.304 does for
 //                    one killed with its process, #429); =2: a background shell command of the earlier run too (its notification
@@ -68,6 +68,9 @@
 // FAKE_IGNORE_STOP=1   ignores interrupt requests and SIGTERM
 // FAKE_CRASH_ON_SECOND=1  exits without a result on its second prompt
 // FAKE_MCP_CALLS     the "mcp" scenario's tool calls to servers from mcp_set_servers: [{ server?, tool, args }]
+//                    A tool not always_allow goes by the mode, as 2.1.354 does it: bypass runs it, auto has its reviewer
+//                    judge it (allowed; FAKE_REVIEW_DENY=1: denied; FAKE_REVIEW_ASK=1: the user is asked), the rest ask.
+// FAKE_ASK_REASON    fields added to a permission request, as 2.1.354 says why it asks (JSON: decision_reason_type, …)
 // FAKE_MCP_AS_AGENT=1  the "mcp" scenario's calls are made by a sub-agent (under an Agent call)
 // FAKE_MCP_BATCH=1   the "mcp" scenario's calls are all said first (one response with several), then run one by one
 // FAKE_MCP_REFUSE=1  answers mcp_set_servers with an error; hang leaves it unanswered, exit stops the CLI
@@ -80,6 +83,7 @@
 //                    turn then fails (auth-failed, rate-limit) is in it too, as Claude Code 2.1.304 keeps it (#417).
 // FAKE_INIT_DELAY_MS  a turn's system/init comes this long after it started (its "started" lifecycle went out, and
 //                    the prompt is in the transcript): a window in which the prompt is taken but its turn not yet seen
+// FAKE_QUEUED_MS      steer-live: a message written while its turn runs is queued (and said to be) this much later
 // FAKE_START_DELAY_MS  a prompt waits in the queue this long (after its "queued" lifecycle) before it starts: a window in
 //                    which cancel_async_message withdraws it (cancelled: true), and it never reaches the transcript
 // FAKE_CANCEL_ANSWER_MS  cancel_async_message is answered this late ("never": not at all); a prompt it withdraws is
@@ -108,6 +112,7 @@
 // FAKE_SCENARIO=enter-worktree / exit-worktree  the session moves into .claude/worktrees/wt (EnterWorktree) or back
 //                    (ExitWorktree), with the structured results 2.1.311 gives; each turn's system/init has its cwd
 // FAKE_SCENARIO=compact-midway  Claude Code compacts its context partway through the turn: a Read, the boundary, a Read, the answer
+// FAKE_PLAN          the plan the "plan" scenario presents
 // FAKE_SCENARIO=chat  (or any name not listed) the turn says something and answers, with nothing done
 // Reliability cases: steering / steering-many fold stdin input between tool rounds (dropping its document blocks,
 // as Claude Code 2.1.304 does: images reach the model mid-turn, PDFs don't);
@@ -255,8 +260,8 @@ function syncEnv() {
 }
 const firstScenario = () => process.env.FAKE_SCENARIO ?? "write";
 // FAKE_GONE_ID: a session id (a real-looking UUID) that no longer exists.
-if (resume?.startsWith("gone") || (resume && resume === process.env.FAKE_GONE_ID)) {
-    out({ type: "result", subtype: "error_during_execution", is_error: true, errors: [`No conversation found with session ID: ${resume}`], usage: {}, session_id: resume });
+if (resume?.startsWith("gone") || (resume && (resume === process.env.FAKE_GONE_ID || process.env.FAKE_CLAUDE_RESUME_ERROR))) {
+    out({ type: "result", subtype: "error_during_execution", is_error: true, errors: [process.env.FAKE_CLAUDE_RESUME_ERROR ?? `No conversation found with session ID: ${resume}`], usage: {}, session_id: resume });
     process.exit(1);
 }
 /** FAKE_TRANSCRIPTS: the folder this project's transcripts are in, as Claude Code names it. */
@@ -393,6 +398,9 @@ let steeringWake: (() => void) | undefined;
 const spentFile = process.env.FAKE_LOG ? `${process.env.FAKE_LOG}.spent-${sessionId}` : undefined;
 let spent = spentFile && existsSync(spentFile) ? Number(readFileSync(spentFile, "utf-8")) : 0;
 
+/** How 2.1.354 ends a turn whose question or plan was denied with `interrupt`. */
+const turnedDown = () => result("error_during_execution", { terminal_reason: "aborted_tools", errors: ["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"] });
+
 function result(subtype: string, extra: Record<string, unknown> = {}) {
     const old = process.env.FAKE_OLD_RESULTS === "1";
     spent += 0.5;
@@ -419,6 +427,8 @@ function result(subtype: string, extra: Record<string, unknown> = {}) {
 const bgTasks = new Map<string, { task_id: string; task_type: string; description: string }>();
 /** Tasks stopped by the host (stop_task): they don't finish or report later. */
 const stoppedTasks = new Set<string>();
+/** The background sub-agent's permission request waiting for an answer (agent-background-ask). */
+let agentAsk: string | undefined;
 /** FAKE_STOP_TASK=late: each task's first stop, answered later. */
 const lateStops = new Map<string, Promise<void>>();
 function backgroundChanged() {
@@ -467,7 +477,7 @@ function followUp(textOut: string): void | Promise<void> {
 
 function ask(toolName: string, input: Record<string, unknown>, id: string): Promise<any> {
     const request_id = `req-${++seq}`;
-    out({ type: "control_request", request_id, request: { subtype: "can_use_tool", tool_name: toolName, display_name: toolName, input, tool_use_id: id, permission_suggestions: [] } });
+    out({ type: "control_request", request_id, request: { subtype: "can_use_tool", tool_name: toolName, display_name: toolName, input, tool_use_id: id, permission_suggestions: [], ...JSON.parse(process.env.FAKE_ASK_REASON ?? "{}") } });
     return new Promise((resolve) => pending.set(request_id, resolve));
 }
 
@@ -596,6 +606,14 @@ async function backgroundAgentEnds(id: string) {
         const r: any = await new Promise((resolve) => pending.set(request_id, resolve));
         log({ backgroundAsk: r.behavior });
         sub(id, "user", [{ type: "tool_result", tool_use_id: "toolu_sub_bash", content: r.behavior === "allow" ? "ok" : String(r.message), is_error: r.behavior !== "allow" }]);
+        if (stoppedTasks.has("agent-1")) return;
+    }
+    if (process.env.FAKE_BACKGROUND_ASK === "question") {
+        const input = { questions: [{ question: "Which database?", header: "Database", options: [{ label: "Postgres" }, { label: "SQLite" }], multiSelect: false }] };
+        const request_id = `req-${++seq}`;
+        out({ type: "control_request", request_id, request: { subtype: "can_use_tool", tool_name: "AskUserQuestion", display_name: "AskUserQuestion", input, tool_use_id: "toolu_sub_ask", agent_id: "agent-1", permission_suggestions: [] } });
+        const r: any = await new Promise((resolve) => pending.set(request_id, resolve));
+        log({ backgroundAnswer: r.behavior === "allow" ? r.updatedInput.answers : r.message });
         if (stoppedTasks.has("agent-1")) return;
     }
     if (process.env.FAKE_SUB_COMMANDS === "1") {
@@ -1203,7 +1221,9 @@ async function turn(content: any[], uuid?: string) {
             sub(id, "assistant", [{ type: "tool_use", id: "toolu_sub_bash", name: "Bash", input }]);
             const request_id = `req-${++seq}`;
             out({ type: "control_request", request_id, request: { subtype: "can_use_tool", tool_name: "Bash", display_name: "Bash", input, tool_use_id: "toolu_sub_bash", agent_id: "agent-1", permission_suggestions: [] } });
+            agentAsk = request_id;
             const r: any = await new Promise((resolve) => pending.set(request_id, resolve));
+            agentAsk = undefined;
             log({ backgroundAsk: r.behavior });
             sub(id, "user", [{ type: "tool_result", tool_use_id: "toolu_sub_bash", content: r.behavior === "allow" ? "ok" : String(r.message), is_error: r.behavior !== "allow" }]);
             if (stoppedTasks.has("agent-1")) return;
@@ -1232,7 +1252,15 @@ async function turn(content: any[], uuid?: string) {
     }
     if (scenario === "compact-midway") {
         for (const [i, file] of ["a.ts", "b.ts"].entries()) {
-            if (i) out({ type: "system", subtype: "compact_boundary", session_id: sessionId });
+            if (i) {
+                // FAKE_COMPACT_MS: how long it takes. FAKE_COMPACT_FAILS=1: it can't, and goes on as it was.
+                const fails = process.env.FAKE_COMPACT_FAILS === "1";
+                out({ type: "system", subtype: "status", status: "compacting", session_id: sessionId });
+                await Bun.sleep(Number(process.env.FAKE_COMPACT_MS ?? 0));
+                out({ type: "system", subtype: "status", status: null, compact_result: fails ? "failed" : "success", ...(fails ? { compact_error: "too_few_groups" } : {}), session_id: sessionId });
+                if (!fails) out({ type: "system", subtype: "compact_boundary", session_id: sessionId });
+                await Bun.sleep(Number(process.env.FAKE_AFTER_COMPACT_MS ?? 0));
+            }
             toolUse(`toolu_cm${prompts}_${i}`, "Read", { file_path: join(cwd, file) });
             toolResult(`toolu_cm${prompts}_${i}`, "(read)", false);
         }
@@ -1265,7 +1293,7 @@ async function turn(content: any[], uuid?: string) {
         text("done");
         return result("success");
     }
-    if (scenario === "write") go = await use("toolu_1", "Write", { file_path: join(cwd, "out.txt"), content: "hi\n" });
+    if (scenario === "write") go = await use("toolu_1", "Write", { file_path: join(cwd, "out.txt"), content: process.env.FAKE_CONTENT ?? "hi\n" });
     else if (scenario === "write-config") go = await use("toolu_c", "Write", { file_path: join(cwd, process.env.FAKE_CONFIG_FILE ?? ".claude/settings.json"), content: "{}" });
     else if (scenario === "read-secret") go = await use("toolu_r", "Read", { file_path: join(cwd, "secret.txt") });
     else if (scenario === "rm") go = await use("toolu_rm", "Bash", { command: "rm victim.txt", description: "Remove it" });
@@ -1305,7 +1333,13 @@ async function turn(content: any[], uuid?: string) {
                 continue;
             }
             // Its policy for the server's tools: always_allow runs without asking.
-            if (!s.allowed.has(c.tool)) {
+            const reviewing = !s.allowed.has(c.tool) && mode === "auto" && process.env.FAKE_REVIEW_ASK !== "1";
+            if (reviewing && process.env.FAKE_REVIEW_DENY === "1") {
+                toolResult(id, "Permission for this action was denied by the Claude Code auto mode classifier.", true);
+                results.push(`(blocked ${tool})`);
+                continue;
+            }
+            if (!s.allowed.has(c.tool) && !reviewing && mode !== "bypassPermissions") {
                 const r = await ask(tool, c.args, id);
                 if (r.behavior !== "allow") {
                     toolResult(id, String(r.message), true);
@@ -1343,11 +1377,13 @@ async function turn(content: any[], uuid?: string) {
         toolUse("toolu_q", "AskUserQuestion", input);
         const r = await ask("AskUserQuestion", input, "toolu_q");
         toolResult("toolu_q", JSON.stringify(r), r.behavior !== "allow");
+        if (r.interrupt) return turnedDown();
     } else if (scenario === "plan") {
-        const input = { plan: "1. Do the thing" };
+        const input = { plan: process.env.FAKE_PLAN ?? "1. Do the thing" };
         toolUse("toolu_p", "ExitPlanMode", input);
         const r = await ask("ExitPlanMode", input, "toolu_p");
         toolResult("toolu_p", JSON.stringify(r), r.behavior !== "allow");
+        if (r.interrupt) return turnedDown();
     } else if (scenario === "hang") {
         toolUse("toolu_h", "Bash", { command: "sleep 1000" });
         const fgTask = process.env.FAKE_FG_TASK === "1";
@@ -1553,6 +1589,10 @@ for await (const chunk of Bun.stdin.stream()) {
                         },
                     },
                 });
+            } else if (sub === "get_context_usage") {
+                // FAKE_CONTEXT_USAGE: the figures it gives (as 2.1.354); none without it, as an older one refuses.
+                const usage = process.env.FAKE_CONTEXT_USAGE;
+                out({ type: "control_response", response: usage ? { subtype: "success", request_id: m.request_id, response: JSON.parse(usage) } : { subtype: "error", request_id: m.request_id, error: "Unsupported control request subtype: get_context_usage" } });
             } else if (sub === "mcp_set_servers") {
                 if (process.env.FAKE_MCP_REFUSE === "hang") continue;
                 if (process.env.FAKE_MCP_REFUSE === "exit") process.exit(3);
@@ -1560,12 +1600,19 @@ for await (const chunk of Bun.stdin.stream()) {
                     out({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: "Unsupported control request subtype: mcp_set_servers" } });
                     continue;
                 }
-                // Like the CLI: replace the dynamic delegation set, connect, then answer.
+                // Like the CLI: replace the dynamic delegation set, connect, then answer. One whose address and headers
+                // are the same stays as it was, its tools too, whatever `tools` says now.
+                const before = new Map(mcpServers);
                 mcpServers.clear();
                 const errors: Record<string, string> = {};
                 for (const [name, cfg] of Object.entries<any>(m.request.servers ?? {})) {
                     if (cfg.type !== "http") continue;
                     const s = { url: cfg.url, headers: cfg.headers ?? {}, allowed: new Set<string>((cfg.tools ?? []).filter((t: any) => t.permission_policy === "always_allow").map((t: any) => t.name)) };
+                    const same = before.get(name);
+                    if (same && same.url === s.url && JSON.stringify(same.headers) === JSON.stringify(s.headers)) {
+                        mcpServers.set(name, same);
+                        continue;
+                    }
                     try {
                         const c = await connect(s);
                         mcpServers.set(name, s);
@@ -1672,6 +1719,11 @@ for await (const chunk of Bun.stdin.stream()) {
                 if (bgTasks.has(m.request.task_id)) out({ type: "system", subtype: "task_updated", task_id: m.request.task_id, patch: { status: "killed" }, session_id: sessionId });
                 bgTasks.delete(m.request.task_id);
                 stoppedTasks.add(m.request.task_id);
+                // What the sub-agent was asking is cancelled first (live probe, 2.1.304): no answer is waited for.
+                if (m.request.task_id === "agent-1" && agentAsk) {
+                    pending.delete(agentAsk);
+                    out({ type: "control_cancel_request", request_id: agentAsk });
+                }
                 // As in Claude Code: stopping a sub-agent kills the shells it started (shell-background-nested's).
                 if (m.request.task_id === "agent-1" && process.env.FAKE_SCENARIO === "shell-background-nested" && bgTasks.delete("background-1")) stoppedTasks.add("background-1");
                 backgroundChanged();
@@ -1771,6 +1823,7 @@ for await (const chunk of Bun.stdin.stream()) {
                 const uuid = typeof m.uuid === "string" ? m.uuid : undefined;
                 const mid = { uuid, synthetic: m.isSynthetic === true, text: m.message.content.map((b: any) => b.text ?? "").join(""), content: m.message?.content ?? [] };
                 log({ midTurn: { text: mid.text, priority: m.priority ?? null, phase: liveTurn.phase, synthetic: mid.synthetic } });
+                if (process.env.FAKE_QUEUED_MS) await Bun.sleep(Number(process.env.FAKE_QUEUED_MS));
                 lifecycle(uuid, "queued");
                 if (m.priority === "now") {
                     // Taken at once: the turn makes way (now if it's writing, after its call if one runs), and this runs next.

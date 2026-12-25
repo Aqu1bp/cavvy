@@ -17,10 +17,11 @@ import type { BackgroundTaskInfo } from "../backends/live/info";
 import { textOf } from "../providers/types";
 import { redact, redactedJson } from "../util/redact";
 import { eachLine, linesFromEnd } from "../util/lines";
-import { digestOf, digestWith, type MessagesDigest } from "./history-digest";
+import { digestOf, digestWith, isPromptMessage, type MessagesDigest } from "./history-digest";
 import { accountPlace, defaultAccount, historyFolder, validAccountId, type AccountPlace } from "../providers/accounts";
 import { validJob, type ScheduledJob } from "./schedule";
-import { baseCli } from "../backends/defs";
+import { ownCopy } from "../util/strings";
+import { agentCli, baseCli } from "../backends/defs";
 
 export { redactedJson };
 
@@ -37,8 +38,14 @@ export interface SessionMeta {
     startedBy?: string;
     /** The folder it was started from, when Cavvy made it a worktree of its own there: the project it's listed under. */
     from?: string;
+    /** The branch the user picked for that worktree to start from. */
+    startedOn?: string;
+    /** Its folder is on a branch already (a pull request's, a plan's, a suggested task's): its agent isn't told to make one. */
+    onBranch?: true;
     /** Started by the user from another session's suggested task (tasks.start). */
     suggestedBy?: SuggestedBy;
+    /** Made to sort its project's suggested tasks (suggestions.sort): its agent may update the notes of them all. */
+    sorts?: true;
 }
 
 export interface ForkOrigin {
@@ -123,18 +130,20 @@ export type Line =
     | { t: "usage"; usage: Usage; cost: number; model: string; unknown?: true; at?: number }
     | ({ t: "notice" } & TurnNotice)
     /** An agent backend's own session (Claude Code) or thread (Codex); id null forgets it. */
-    | { t: "backend"; provider: string; id: string | null; synced?: number; fork?: boolean; folder?: string; history?: string; unsent?: string }
+    | { t: "backend"; provider: string; id: string | null; synced?: number; fork?: boolean; canFork?: boolean; folder?: string; history?: string; unsent?: string }
     /**
      * A native thread set aside for its place (ParkedBackend), by its home: id null, none kept there any longer. Older
      * versions skip these lines: they had forgotten the thread (the backend line with id null written with it).
      */
-    | { t: "parked"; provider: string; id: string | null; synced?: number; fork?: boolean; folder: string; history?: string; unsent?: string }
+    | { t: "parked"; provider: string; id: string | null; synced?: number; fork?: boolean; canFork?: boolean; folder: string; history?: string; unsent?: string }
     /** A plan the agent presented (ExitPlanMode), kept so it can be saved or taken elsewhere later: Claude Code's never reach the messages. */
     | { t: "plan"; id: string; text: string; at: number }
     /** A plan taken to a new worktree: where it came from, or where it went. Older versions skip these lines. */
     | { t: "planLink"; link: PlanLink }
     /** A task the agent suggested, as it is now (the last line for its id wins). Older versions skip these lines. */
     | { t: "suggestion"; s: SuggestionRecord }
+    /** Suggested tasks the user tagged in a message here ("session#id"), which its agent may update the notes of. Older versions skip these lines. */
+    | { t: "tagged"; keys: string[] }
     /** This session was brought in from a Claude Code or Codex session (the first messages). */
     | ({ t: "import" } & ImportRecord)
     /** A backend session or thread one of this session's sub-agents (Task, delegate) ran on. */
@@ -147,6 +156,8 @@ export type Line =
     | { t: "worked"; at: number }
     /** A background task as it is now (the last line for its id wins): started, or ended. Older versions skip these lines. */
     | { t: "bgtask"; task: BackgroundTaskInfo }
+    /** A background task's report the agent hasn't been given yet (its id and start), or that it now has. Older versions skip these lines. */
+    | { t: "report"; id: string; at: number; text?: string; told?: true }
     /** `model` refused a request for the images of the messages at `indexes` (see refuseImages). Older versions skip these lines. */
     | { t: "imagesRefused"; model: string; indexes: number[] }
     /** The other worktree of its repository the agent works in now (it entered one); null when it's back in the session's folder. Older versions skip these lines. */
@@ -243,11 +254,18 @@ export interface BackendSession {
     synced: number;
     /** Shared with a fork: never continued in place, only forked (the next turn gets a new id). */
     fork?: boolean;
+    /** The CLI advertised native forks at startup. Otherwise the provider's static capability applies. */
+    canFork?: boolean;
     /**
      * What it wasn't sent of the conversation before its place: a turn its CLI started by itself (adopted, a wake)
      * moved its place past messages it never saw. Goes with its next prompt; never part of the history other models see.
      */
     unsent?: string;
+}
+
+/** Without a native copy the original keeps its session and the fork gets the conversation alone. */
+function canShare(provider: string, session: BackendSession): boolean {
+    return session.canFork ?? agentCli(provider)?.caps.fork ?? true;
 }
 
 /**
@@ -304,6 +322,13 @@ export class Session {
     /** Its last message, not reading them all. */
     get lastMessage(): Message | undefined {
         return this.digest ? this.digest.tail.at(-1) : this.loadedMessages.at(-1);
+    }
+    /** Its last prompt and where it is, not reading them all. */
+    get lastPrompt(): { index: number; message: Message } | undefined {
+        const d = this.digest;
+        const index = d ? d.from : this.loadedMessages.findLastIndex(isPromptMessage);
+        const message = d ? d.tail[0] : this.loadedMessages[index];
+        return message && isPromptMessage(message) ? { index, message } : undefined;
     }
     /** Its messages from `index` on at least, and where they start (`at`): only its last turn's, where that's all it has read. */
     messagesFrom(index: number): { at: number; messages: readonly Message[] } {
@@ -396,6 +421,8 @@ export class Session {
     planLinks: PlanLink[] = [];
     /** Tasks its agent suggested, by id, oldest first (src/agent/suggestions.ts). */
     suggestions = new Map<string, SuggestionRecord>();
+    /** Suggested tasks the user tagged here, as "session#id". */
+    tagged = new Set<string>();
     /** The other worktree of its repository the agent works in now (setWorkdir), as last written; unset in the session's own folder. */
     workdir?: string;
     /** The worktrees its calls made (addMade), in the order it made them. */
@@ -417,6 +444,10 @@ export class Session {
     private savedSchedules = "[]";
     /** Its background tasks as the log has them, by id (src/agent/background.ts). A fork doesn't take them. */
     readonly backgroundTasks = new Map<string, BackgroundTaskInfo>();
+    /** Background tasks' reports the agent hasn't been given, by reportKey. A fork doesn't take them. */
+    readonly heldReports = new Map<string, string>();
+    /** Those of them on their way into a message of the history: told once it's stored (reportsStored). */
+    readonly takenReports = new Set<string>();
     /** The /goal still set when the session was last written (src/agent/goal.ts). */
     goal?: GoalRecord;
     /**
@@ -466,13 +497,13 @@ export class Session {
         if (this.summary !== undefined) copy.compact(this.summary, []);
         for (const message of this.messages) copy.push(structuredClone(message));
         if (opts.shareBackends) for (const [provider, b] of this.backends) {
+            if (!canShare(provider, b)) continue;
             const place = this.backendPlaces.get(provider);
-            const unsent = b.unsent ? { unsent: b.unsent } : {};
-            copy.backends.set(provider, { id: b.id, synced: b.synced, fork: true, ...unsent });
+            copy.backends.set(provider, { ...b, fork: true });
             if (place) copy.backendPlaces.set(provider, place);
-            copy.write({ t: "backend", provider, id: b.id, synced: b.synced, fork: true, ...unsent, ...placeFields(place) });
+            copy.write({ t: "backend", provider, ...b, fork: true, ...placeFields(place) });
         }
-        if (opts.shareBackends) for (const p of this.parked) copy.park(p.provider, p.place, { ...p.session, fork: true });
+        if (opts.shareBackends) for (const p of this.parked) if (canShare(p.provider, p.session)) copy.park(p.provider, p.place, { ...p.session, fork: true });
         for (const notice of this.notices) {
             copy.notices.push({ ...notice });
             copy.write({ t: "notice", ...notice });
@@ -526,6 +557,11 @@ export class Session {
         if (!this.holding) return;
         this.holding = false;
         letGo(this.file);
+    }
+
+    /** release() was called: this copy writes nothing more. */
+    get isReleased(): boolean {
+        return this.released;
     }
 
     private claim() {
@@ -632,6 +668,26 @@ export class Session {
     recordBackgroundTask(task: BackgroundTaskInfo) {
         this.backgroundTasks.set(task.id, { ...task });
         this.write({ t: "bgtask", task });
+    }
+
+    /** Keep a background task's report until the agent has it: it outlives the agent, the session's closing and Cavvy's. */
+    holdReport(task: { id: string; startedAt: number }, text: string) {
+        text = redact(text);
+        this.heldReports.set(reportKey(task), text);
+        this.write({ t: "report", id: task.id, at: task.startedAt, text });
+    }
+
+    /** The message with the reports taken for it is in the history: they're told. */
+    reportsStored() {
+        for (const key of this.takenReports) this.reportTold(key);
+        this.takenReports.clear();
+    }
+
+    /** The agent has the report (reportKey). */
+    reportTold(key: string) {
+        if (!this.heldReports.delete(key)) return;
+        const i = key.lastIndexOf("@");
+        this.write({ t: "report", id: key.slice(0, i), at: Number(key.slice(i + 1)), told: true });
     }
 
     setSystem(system: string) {
@@ -910,7 +966,7 @@ export class Session {
 
     /** A fork is to share this parked thread too (markBackendForked). False if that couldn't be saved. */
     markParkedForked(p: ParkedBackend): boolean {
-        if (!this.parked.includes(p)) return false;
+        if (!this.parked.includes(p) || !canShare(p.provider, p.session)) return false;
         p.session = { ...p.session, fork: true };
         return this.writeParked(p);
     }
@@ -921,17 +977,19 @@ export class Session {
      * or a compaction continues a session that never saw it either. Only a prompt that carried it takes it away
      * (consumeBackendUnsent); forgetting the session (a fresh one is sent everything) drops it.
      */
-    setBackendSession(provider: string, id: string, synced: number, place = this.backendPlaces.get(provider), unsent?: string) {
+    setBackendSession(provider: string, id: string, synced: number, place = this.backendPlaces.get(provider), unsent?: string, canFork?: boolean) {
         const cur = this.backends.get(provider);
         const kept = unsent ?? cur?.unsent;
-        if (cur?.id === id && cur.synced === synced && samePlace(place, this.backendPlaces.get(provider)) && (cur.unsent ?? "") === (kept ?? "")) return;
+        const supported = canFork ?? (cur?.id === id ? cur.canFork : undefined);
+        if (cur?.id === id && cur.synced === synced && cur.canFork === supported && samePlace(place, this.backendPlaces.get(provider)) && (cur.unsent ?? "") === (kept ?? "")) return;
         if (cur?.id !== id) this.runsFor?.recordSubagentRun(provider, id);
         // Still the shared one (the backend never answered with its fork): it stays shared.
         const fork = cur?.id === id && cur.fork ? { fork: true } : {};
         const carried = kept ? { unsent: kept } : {};
-        this.backends.set(provider, { id, synced, ...fork, ...carried });
+        const session = { id, synced, ...fork, ...carried, ...(supported !== undefined ? { canFork: supported } : {}) };
+        this.backends.set(provider, session);
         if (place) this.backendPlaces.set(provider, place);
-        this.write({ t: "backend", provider, id, synced, ...fork, ...carried, ...placeFields(this.backendPlaces.get(provider)) });
+        this.write({ t: "backend", provider, ...session, ...placeFields(this.backendPlaces.get(provider)) });
         // As a load reads that line: the session's thread isn't also parked.
         this.parked = this.parked.filter((p) => p.provider !== provider || p.session.id !== id);
     }
@@ -954,9 +1012,9 @@ export class Session {
     /** A fork is to share this backend session: from now on it's only forked, never continued in place. False if that couldn't be saved. */
     markBackendForked(provider: string): boolean {
         const cur = this.backends.get(provider);
-        if (!cur) return false;
+        if (!cur || !canShare(provider, cur)) return false;
         this.backends.set(provider, { ...cur, fork: true });
-        return this.write({ t: "backend", provider, id: cur.id, synced: cur.synced, fork: true, ...(cur.unsent ? { unsent: cur.unsent } : {}), ...placeFields(this.backendPlaces.get(provider)) });
+        return this.write({ t: "backend", provider, ...cur, fork: true, ...placeFields(this.backendPlaces.get(provider)) });
     }
 
     addPlan(id: string, text: string): PresentedPlan {
@@ -981,6 +1039,14 @@ export class Session {
     setSuggestion(r: SuggestionRecord) {
         keepSuggestion(this.suggestions, r);
         this.write({ t: "suggestion", s: r });
+    }
+
+    /** The user tagged these suggested tasks ("session#id") in a message here. */
+    addTagged(keys: readonly string[]) {
+        const fresh = keys.filter((k) => !this.tagged.has(k));
+        if (!fresh.length) return;
+        for (const k of fresh) this.tagged.add(k);
+        this.write({ t: "tagged", keys: fresh });
     }
 
     /** A sub-agent's backend session (passed up to the session that's saved). */
@@ -1118,11 +1184,13 @@ export class Session {
             plans: this.plans,
             planLinks: this.planLinks,
             suggestions: [...this.suggestions.values()],
+            tagged: [...this.tagged],
             imported: this.imported,
             cost: this.cost,
             costUnknown: this.costUnknown,
             usageByModel: [...this.usageByModel],
             backgroundTasks: [...this.backgroundTasks],
+            heldReports: [...this.heldReports],
             schedules: this.savedSchedules,
             accounts: this.accounts,
             workedAt: this.workedAt,
@@ -1153,11 +1221,14 @@ export class Session {
         this.planLinks = st.planLinks;
         // Missing from checkpoints written before suggestions were kept.
         this.suggestions = new Map((st.suggestions ?? []).map((r) => [r.id, r]));
+        this.tagged = new Set(st.tagged ?? []);
         this.imported = st.imported;
         this.cost = st.cost;
         this.costUnknown = st.costUnknown;
         this.usageByModel = new Map(st.usageByModel);
         for (const [k, v] of st.backgroundTasks) this.backgroundTasks.set(k, v);
+        // Missing from checkpoints written before reports were kept.
+        for (const [k, v] of st.heldReports ?? []) this.heldReports.set(k, v);
         this.savedSchedules = st.schedules;
         this.schedules = JSON.parse(st.schedules) as ScheduledJob[];
         this.accounts = st.accounts;
@@ -1218,7 +1289,7 @@ export class Session {
             }
             try {
                 const l = JSON.parse(raw) as Line;
-                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}), ...(typeof l.from === "string" ? { from: l.from } : {}), ...(validSuggestedBy(l.suggestedBy) ? { suggestedBy: l.suggestedBy } : {}) };
+                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}), ...(typeof l.from === "string" ? { from: l.from } : {}), ...(typeof l.startedOn === "string" ? { startedOn: l.startedOn } : {}), ...(l.onBranch === true ? { onBranch: true as const } : {}), ...(validSuggestedBy(l.suggestedBy) ? { suggestedBy: l.suggestedBy } : {}), ...(l.sorts === true ? { sorts: true as const } : {}) };
                 else lines.push(l);
             } catch {
                 // a torn final line from a crash; ignore it
@@ -1295,7 +1366,7 @@ export class Session {
             }
             else if (l.t === "backend") {
                 if (typeof l.provider !== "string") continue;
-                if (typeof l.id === "string" && l.id) s.backends.set(l.provider, { id: l.id, synced: typeof l.synced === "number" ? l.synced : s.messageCount, ...(l.fork === true ? { fork: true } : {}), ...(typeof l.unsent === "string" && l.unsent ? { unsent: l.unsent } : {}) });
+                if (typeof l.id === "string" && l.id) s.backends.set(l.provider, { id: l.id, synced: typeof l.synced === "number" ? l.synced : s.messageCount, ...(l.fork === true ? { fork: true } : {}), ...(typeof l.canFork === "boolean" ? { canFork: l.canFork } : {}), ...(typeof l.unsent === "string" && l.unsent ? { unsent: l.unsent } : {}) });
                 else s.backends.delete(l.provider);
                 if (l.id && typeof l.folder === "string") s.backendPlaces.set(l.provider, { folder: l.folder, ...(typeof l.history === "string" && l.history ? { history: l.history } : {}) });
                 else s.backendPlaces.delete(l.provider);
@@ -1309,7 +1380,7 @@ export class Session {
                 if (typeof l.id === "string" && l.id) s.parked.push({
                     provider: l.provider,
                     place: { folder: l.folder, ...(typeof l.history === "string" && l.history ? { history: l.history } : {}) },
-                    session: { id: l.id, synced: typeof l.synced === "number" ? l.synced : s.messageCount, ...(l.fork === true ? { fork: true } : {}), ...(typeof l.unsent === "string" && l.unsent ? { unsent: l.unsent } : {}) },
+                    session: { id: l.id, synced: typeof l.synced === "number" ? l.synced : s.messageCount, ...(l.fork === true ? { fork: true } : {}), ...(typeof l.canFork === "boolean" ? { canFork: l.canFork } : {}), ...(typeof l.unsent === "string" && l.unsent ? { unsent: l.unsent } : {}) },
                 });
             }
             else if (l.t === "account" && (l.provider === "claude-code" || l.provider === "codex") && validAccountId(l.id)) {
@@ -1340,11 +1411,19 @@ export class Session {
                 const r = validRecord(l.s);
                 if (r) keepSuggestion(s.suggestions, r);
             }
+            else if (l.t === "tagged" && Array.isArray(l.keys)) {
+                for (const k of l.keys) if (typeof k === "string") s.tagged.add(k);
+            }
             else if (l.t === "import" && typeof l.source === "string" && typeof l.id === "string") s.imported = { source: l.source, id: l.id, startedAt: l.startedAt, importedAt: l.importedAt, messages: l.messages, omitted: l.omitted };
             else if (l.t === "usage") s.accumulate(l.model, l.usage, l.cost, l.unknown === true);
             else if (l.t === "bgtask") {
                 const task = validTask(l.task);
                 if (task) s.backgroundTasks.set(task.id, task);
+            }
+            else if (l.t === "report" && typeof l.id === "string" && typeof l.at === "number") {
+                const key = reportKey({ id: l.id, startedAt: l.at });
+                if (typeof l.text === "string") s.heldReports.set(key, l.text);
+                else s.heldReports.delete(key);
             }
             else if (l.t === "schedules" && Array.isArray(l.jobs)) {
                 s.schedules = l.jobs.map(validJob).filter((j): j is ScheduledJob => Boolean(j));
@@ -1373,6 +1452,11 @@ const TASK_KINDS = ["agent", "shell", "monitor", "workflow", "other"];
 const TASK_STATUSES = ["running", "done", "failed", "stopped"];
 
 /** A background task as read from disk, or undefined if it isn't one. */
+/** A background task's report, by the task's id and start: ids start again with each Agent. */
+export function reportKey(t: { id: string; startedAt: number }): string {
+    return `${t.id}@${t.startedAt}`;
+}
+
 function validTask(t: unknown): BackgroundTaskInfo | undefined {
     const v = t as Partial<BackgroundTaskInfo> | undefined;
     if (!v || typeof v.id !== "string" || !v.id || typeof v.provider !== "string" || typeof v.label !== "string" || typeof v.startedAt !== "number") return undefined;
@@ -1434,11 +1518,13 @@ interface SessionState {
     plans: PresentedPlan[];
     planLinks: PlanLink[];
     suggestions?: SuggestionRecord[];
+    tagged?: string[];
     imported?: ImportRecord;
     cost: number;
     costUnknown: boolean;
     usageByModel: [string, { usage: Usage; cost: number; unknown?: boolean }][];
     backgroundTasks: [string, BackgroundTaskInfo][];
+    heldReports?: [string, string][];
     /** As saved (JSON). */
     schedules: string;
     accounts: Record<string, string>;
@@ -1885,8 +1971,8 @@ const ENDED_NOTE_END = /,"ended":true\}\}\}$/;
 /** How a message leaves its turn (SessionHead.last); `before`, the one before's. */
 function lastOf(m: Message, before?: SessionHead["last"]): SessionHead["last"] {
     // Written after the reply, as the turn ends: the turn is as the reply left it. (A reminder that continues the
-    // turn, a hook's "keep going" or a wake, leaves it open.)
-    if (m.role === "user" && m.meta?.kind === "reminder" && m.meta.ended) return before;
+    // turn, a hook's "keep going" or a wake, leaves it open.) So is a CLI's own turn this session's model couldn't take over.
+    if (m.role === "user" && m.meta?.ended) return before;
     if (m.role === "assistant") return m.content.some((p) => p.type === "tool_call") ? "open" : "done";
     if (m.meta?.kind === "interrupt" || m.content.some((p) => p.type === "text" && p.text.startsWith("[Request interrupted by user"))) return "stopped";
     return "open";
@@ -1924,6 +2010,18 @@ interface SessionHead {
 const heads = new Map<string, { ino: number; size: number; mtimeMs: number; scanned: number; tail: Buffer; head: SessionHead }>();
 const TAIL_BYTES = 64;
 /**
+ * A first prompt as a head keeps it: a title comes from its start, so a long one is kept as that much, here and on
+ * disk (a reminder block first, which a title leaves out, taken out before it's cut). A thousand pasted logs aren't
+ * each kept whole for as long as the server runs.
+ */
+const FIRST_CHARS = 2000;
+function shortFirst(t: string | undefined): string | undefined {
+    if (!t || t.length <= FIRST_CHARS) return t;
+    // Nothing but a reminder: its start, as before, not nothing (a head with no first prompt looks on for one).
+    // A copy: a slice would keep the whole prompt.
+    return ownCopy(t.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trimStart().slice(0, FIRST_CHARS) || t.slice(0, FIRST_CHARS));
+}
+/**
  * The same, on disk (cache/session-heads.json): a list of a thousand sessions after a restart reads one file and stats
  * each session's, rather than reading every one. Read once; written when it changed, after a list (saveSessionHeads).
  */
@@ -1953,10 +2051,7 @@ export function saveSessionHeads() {
     headsDirty = false;
     try {
         const out: Record<string, unknown> = {};
-        // A title comes from a first prompt's start: a long one is kept as that much (a reminder block first, which a
-        // title leaves out, taken out before it's cut).
-        const short = (t: string | undefined) => (t && t.length > 2000 ? t.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").slice(0, 2000) : t);
-        for (const [file, h] of heads) out[file] = { ...h, tail: h.tail.toString("base64"), head: { ...h.head, first: short(h.head.first) } };
+        for (const [file, h] of heads) out[file] = { ...h, tail: h.tail.toString("base64"), head: { ...h.head, first: shortFirst(h.head.first) } };
         const file = headsFile();
         ensureDir(join(paths.home(), "cache"));
         const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
@@ -2119,7 +2214,7 @@ function readHeadLine(raw: string, head: SessionHead) {
     else if (l.t === "worked" && typeof l.at === "number" && Number.isFinite(l.at)) head.workedAt = Math.max(head.workedAt ?? -Infinity, l.at);
     else if (l.t === "msg") {
         if (!head.first && l.m.role === "user" && (l.m.meta?.kind ?? "prompt") === "prompt") {
-            head.first = l.m.meta?.display ?? textOf(l.m);
+            head.first = shortFirst(l.m.meta?.display ?? textOf(l.m));
             head.firstAt = head.count;
         }
         head.count++;
@@ -2239,10 +2334,10 @@ export function listSessions(cwd: string, limit = 50): SessionSummary[] {
     return out.slice(0, limit);
 }
 
-/** A session file's title (its first prompt if it has none) and folder, without loading it: a trashed one's, say. */
-export function sessionLabel(file: string): { title: string; cwd?: string } {
+/** A session file's title (its first prompt if it has none), folder and project (SessionMeta.from), without loading it: a trashed one's, say. */
+export function sessionLabel(file: string): { title: string; cwd?: string; from?: string } {
     const head = sessionHead(file);
-    return { title: (head.title ?? head.first ?? "(untitled)").replace(/\s+/g, " ").trim().slice(0, 120), cwd: head.cwd };
+    return { title: (head.title ?? head.first ?? "(untitled)").replace(/\s+/g, " ").trim().slice(0, 120), cwd: head.cwd, from: head.from };
 }
 
 /** The folder a session file records, without loading it. */

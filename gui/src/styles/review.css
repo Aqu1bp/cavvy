@@ -31,6 +31,21 @@
     min-width: 0;
 }
 
+/* Let the controls move together to the next line before the pickers lose their labels. */
+.review .rv-bar {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: calc(44 * var(--sp));
+    padding-block: calc(7 * var(--sp));
+}
+
+.rv-tools {
+    display: flex;
+    align-items: center;
+    gap: inherit;
+    margin-left: auto;
+}
+
 .rv-view {
     max-width: calc(190 * var(--sp));
 }
@@ -275,6 +290,34 @@
     color: var(--text-3);
 }
 
+/* Preserve the basename as long as possible, then truncate it inside the fold button. */
+.rv-file .path {
+    overflow: hidden;
+}
+
+.rv-file .path-base {
+    flex: 0 0 auto;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.rv-file-actions .rv-file-more {
+    display: none;
+}
+
+@container (max-width: 23em) {
+    .rv-file-actions > .icon-btn:not(.rv-file-more) {
+        display: none;
+    }
+    .rv-file-actions .rv-file-more {
+        display: inline-flex;
+    }
+    .rv-file .cfile-head {
+        gap: calc(4 * var(--sp));
+    }
+}
+
 .rv-file-actions .icon-btn:hover {
     color: var(--text);
 }
@@ -322,9 +365,9 @@
 
 .rv .diff-scroll {
     max-height: none;
+    container: diff / inline-size;
 }
 
-.rv-toolong,
 .rv .diff-note {
     padding: calc(9 * var(--sp)) calc(14 * var(--sp));
     border-top: 1px solid var(--line);
@@ -383,10 +426,6 @@
     min-height: calc(20 * var(--sp));
 }
 
-.rv .dl.dv-sizer {
-    min-height: 0;
-}
-
 .rv .dl.one {
     grid-template-columns: calc(42 * var(--sp)) minmax(0, 1fr);
 }
@@ -401,7 +440,6 @@
 }
 
 .rv .dl .ln + .ln {
-    left: calc(42 * var(--sp));
     border-right: 0;
 }
 
@@ -463,7 +501,6 @@
     background: var(--accent-soft);
     color: var(--accent-text);
     font-size: calc(11.5 * var(--sp));
-    white-space: nowrap;
 }
 
 .rv .dl.sep .ln {
@@ -471,8 +508,6 @@
 }
 
 .rv .dl.sep .txt {
-    position: sticky;
-    left: calc(14 * var(--sp));
     padding: 0;
     background: none;
     color: color-mix(in srgb, var(--accent-text) 80%, transparent);
@@ -496,7 +531,19 @@
     background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
-/* Side by side: the same cells, both halves wrapped. */
+/* A narrow panel has room for one column of numbers: the old one on a removed line, the new one on the others. */
+@container diff (max-width: 640px) {
+    .rv .dl:not(.one, .sep) {
+        grid-template-columns: calc(42 * var(--sp)) minmax(0, 1fr);
+    }
+
+    .rv .dl.del .ln + .ln,
+    .rv .dl:not(.one, .del) .ln:first-child {
+        display: none;
+    }
+}
+
+/* Side by side: the same cells. */
 .rv .sl {
     grid-template-columns: calc(42 * var(--sp)) minmax(0, 1fr) calc(42 * var(--sp)) minmax(0, 1fr);
     min-height: calc(20 * var(--sp));
@@ -564,18 +611,13 @@
     box-shadow: inset 0 0 0 2px var(--focus);
 }
 
-.commentable .dl:not(.sep) .ln:first-child,
+.commentable .dl:not(.sep) .ln,
 .commentable .sl .ln:not(.none) {
-    position: sticky;
     cursor: pointer;
     transition: color 0.1s;
 }
 
-.commentable .sl .ln:not(.none) {
-    position: relative;
-}
-
-.commentable .dl:not(.sep) .ln:first-child:hover,
+.commentable .dl:not(.sep) .ln:hover,
 .commentable .sl .ln:not(.none):hover {
     color: var(--text);
     text-decoration: underline;
@@ -609,29 +651,16 @@
 
 /* ---------- comments ---------- */
 
-/* Under the line, at the width in view rather than the longest line's (cqi: the scroller's own width). */
-.diff-scroll.has-comments {
-    container-type: inline-size;
-}
-
 .rv-after {
-    position: sticky;
-    left: 0;
     display: flex;
     flex-direction: column;
     gap: calc(6 * var(--sp));
-    box-sizing: border-box;
-    width: 100cqi;
     padding: calc(6 * var(--sp)) calc(12 * var(--sp)) calc(8 * var(--sp));
     border-top: 1px solid var(--line);
     border-bottom: 1px solid var(--line);
     background: var(--code-head);
     font-family: var(--font-ui);
     white-space: normal;
-}
-
-.diff-rows.split .rv-after {
-    width: auto;
 }
 
 .rv-orphans {

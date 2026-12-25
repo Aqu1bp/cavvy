@@ -32,7 +32,7 @@ The command gets `{session_id, cwd, model: {id, display_name}, permission_mode, 
 
 ## Keeping the computer awake
 
-While a turn runs, the computer doesn't go to sleep on its own (the display still can): see [the desktop app's notes](desktop.md#using-it). `"keepAwake": false` in your user `settings.json` turns it off.
+While a turn or a delegated task runs, the computer doesn't go to sleep on its own (the display still can, except while an agent uses the Mac's apps): see [the desktop app's notes](desktop.md#using-it). `"keepAwake": false` in your user `settings.json` turns it off.
 
 ## Notifications
 

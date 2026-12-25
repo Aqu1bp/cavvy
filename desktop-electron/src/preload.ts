@@ -1,6 +1,7 @@
 // The GUI's bridge to the Electron shell: window.cavvyDesktop (gui/src/lib/platform.ts, ElectronBridge).
 
 import { contextBridge, ipcRenderer } from "electron";
+import { letsThrough } from "./window-state";
 
 /**
  * The window loads again to show another machine (gui/src/lib/machines.ts). Left to itself that's a window gone
@@ -131,6 +132,36 @@ function showHeld() {
 }
 showHeld();
 
+/**
+ * Tells the app whether the desktop shows through the page (Settings → Window: Glass or Tinted, with no theme's scene
+ * over the window, nor macOS's Reduce transparency), and the colour the page is on, now and as either changes: only
+ * then is the window see-through (window-state.ts seeThroughAtOpen).
+ */
+function sayGround() {
+    const root = document.documentElement;
+    let said = "";
+    let due: ReturnType<typeof setTimeout> | undefined;
+    const say = () => {
+        if (!root.dataset.glass) return;
+        const scene = root.dataset.themed === "scene";
+        const color = getComputedStyle(root).getPropertyValue(scene ? "--sheet" : "--win-tint").trim();
+        const through = !scene && letsThrough(color);
+        if (said === `${through} ${color}`) return;
+        said = `${through} ${color}`;
+        ipcRenderer.send("window_ground", through, color);
+    };
+    // At once, so quitting right after keeps it, and a moment later: a theme's colours may come after its name.
+    const now = () => {
+        say();
+        clearTimeout(due);
+        due = setTimeout(say, 100);
+    };
+    new MutationObserver(now).observe(root, { attributeFilter: ["data-glass", "data-themed", "data-theme"] });
+    matchMedia("(prefers-reduced-transparency: reduce)").addEventListener("change", now);
+    now();
+}
+addEventListener("DOMContentLoaded", sayGround);
+
 /** Counts the switches asked for: the last one is the one that loads the window. */
 let leaving = 0;
 
@@ -170,6 +201,10 @@ contextBridge.exposeInMainWorld("cavvyDesktop", {
         ipcRenderer.send("window_ready");
         shown?.();
     },
+    /** Whether the desktop can show through this window: made so, it can't become so later (`restart`). */
+    seeThrough: process.argv.includes("--cavvy-see-through"),
+    /** Quits, asking first as ⌘Q does, and opens again. */
+    restart: () => ipcRenderer.send("restart"),
     focusWindow: () => ipcRenderer.send("focus_window"),
     problem: (p: { message: string; session?: string }) => ipcRenderer.send("problem", p),
     problemsWatched: () => ipcRenderer.send("problems_watched"),
@@ -195,6 +230,8 @@ contextBridge.exposeInMainWorld("cavvyDesktop", {
     },
     /** The page has the question ("asked", at once), then its answer, or "unable": it couldn't put it up. */
     quitReply: (id: number, answer: "asked" | "quit" | "cancel" | "unable") => ipcRenderer.send("quit_reply", id, answer),
+    /** How many files have unsaved edits in the Files tab: quitting asks first while any do (main.ts decideQuit). */
+    fileEdits: (n: number) => ipcRenderer.send("file_edits", n),
     browserShown: (keys: string[]) => ipcRenderer.send("browser_shown", keys),
     browserBack: (seen: number) => ipcRenderer.send("browser_back", seen),
     browserSized: (key: string, size: { width: number; height: number; scale: number }) => ipcRenderer.send("browser_sized", key, size),

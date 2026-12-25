@@ -14,6 +14,7 @@ const { cleanup } = isolate();
 const registry = await import("../src/providers/registry");
 const { forgetClient } = await import("../src/providers/models");
 const { AcpConnection } = await import("../src/backends/acp/connection");
+const { requestTiming } = await import("../src/backends/live/requests");
 const { AcpBackend } = await import("../src/backends/acp/backend");
 const { acpAgent } = await import("../src/backends/acp/agents");
 const { agentCli } = await import("../src/backends/defs");
@@ -113,6 +114,21 @@ class HeldSteer extends Replay {
     }
 }
 
+describe("a message that starts with a slash is words, not a command of the agent's own", () => {
+    test.each([["opencode", "opencode/big-pickle"], ["grok", "grok-4.7"]] as const)("%s", async (cli, model) => {
+        const r = await replay(cli === "grok" ? "grok-1.0.70-steer" : "opencode-1.19.4-steer", cli, model);
+        const { ref } = await r.conn.prompt({ text: "/Users/me/app.ts fails to build", images: [] });
+        if (cli === "grok") await Bun.sleep(50);
+        else await until(() => r.agentEvents().some((e) => e.type === "tool_start"));
+        expect(await r.conn.steer(ref, { text: " /tmp is full", images: [] })).toBe(true);
+        await until(() => Boolean(r.ended()));
+        // Both trim what they're sent, which leaves the zero-width space. Grok takes an interjection as words already.
+        const sent = r.rec.sent.flatMap((m) => (m.method === "session/prompt" ? [m.params.prompt[0].text] : m.method === "_x.ai/interject" ? [m.params.text] : []));
+        expect(sent).toEqual(["\u200b /Users/me/app.ts fails to build", cli === "grok" ? " /tmp is full" : "\u200b  /tmp is full"]);
+        expect(sent[0]!.trim().startsWith("/")).toBe(false);
+    });
+});
+
 describe("recorded: OpenCode 1.19.4", () => {
     test("a steer mid-turn is a second session/prompt; it's folded in, both answer together, the tokens count once", async () => {
         const r = await replay("opencode-1.19.4-steer", "opencode", "opencode/big-pickle");
@@ -138,6 +154,8 @@ describe("recorded: OpenCode 1.19.4", () => {
                 return [{ text: "late", images: [], documents: [] }];
             },
             undelivered: () => {},
+            steered: () => {},
+            steersRead: () => {},
         };
         const conn = new AcpConnection(rec as any, (e) => events.push(e), h, agentCli("opencode")!, acpAgent("opencode"), "/tmp/acp-opencode", () => source);
         await conn.initialize();
@@ -213,6 +231,10 @@ describe("recorded: Grok 1.0.70", () => {
         await until(() => Boolean(r.ended()));
         expect(r.ended()!.reason).toBe("done");
         expect(texts(r.agentEvents())).toMatch(/alpha\s*banana/);
+        // The answer it was writing ended there: what it says for the steer is another response, kept apart from it.
+        const said = r.agentEvents().flatMap((e) => (e.type === "assistant" ? e.message.content.flatMap((c) => (c.type === "text" ? [c.text] : [])) : []));
+        expect(said).toEqual(["alpha", "alpha\nbanana"]);
+        expect(r.agentEvents().filter((e) => e.type === "request_start")).toHaveLength(1);
         expect(r.rec.sent.filter((m) => m.method === "_x.ai/interject")).toHaveLength(1);
     });
 
@@ -228,12 +250,255 @@ describe("recorded: Grok 1.0.70", () => {
     });
 });
 
+/** An agent whose frames the test plays, each request but a prompt answered as it comes. */
+class Hand {
+    readonly pid = 0;
+    readonly sent: any[] = [];
+    private queue: any[] = [];
+    onStderrLine?: (line: string) => void;
+    private answered = new Set<number>();
+    private wake?: () => void;
+    async send(m: any): Promise<boolean> {
+        this.sent.push(m);
+        if (m.id === undefined || m.method === undefined || m.method === "session/prompt") return true;
+        this.play({ jsonrpc: "2.0", id: m.id, result: m.method === "initialize" ? { protocolVersion: 1, agentCapabilities: {} } : m.method === "session/new" ? { sessionId: "s1" } : {} });
+        return true;
+    }
+    play(m: any) {
+        this.queue.push(m);
+        this.wake?.();
+    }
+    /** The prompts sent so far, as done. */
+    answerPrompt() {
+        for (const m of this.sent.filter((x) => x.method === "session/prompt" && !this.answered.has(x.id))) {
+            this.answered.add(m.id);
+            this.play({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } });
+        }
+    }
+    update(update: any, method = "session/update") {
+        this.play({ jsonrpc: "2.0", method, params: { sessionId: "s1", update } });
+    }
+    async *messages(): AsyncGenerator<any> {
+        for (;;) {
+            while (this.queue.length) yield this.queue.shift();
+            await new Promise<void>((r) => (this.wake = r));
+        }
+    }
+}
+
+describe("when its model has read a message: with the first response begun after the one it came in", () => {
+    const clis = ["opencode", "grok", "antigravity"] as const;
+    /** A turn running, to steer with `send`; `says`, `call` and `ended` play what the agent sends, as recorded. */
+    async function turn(cli: (typeof clis)[number]) {
+        const rec = new Hand();
+        const waiting: SteerMessage[] = [];
+        const steered: string[] = [];
+        const read: string[] = [];
+        let hold: Promise<void> | undefined;
+        const source: SteerSource = {
+            drain: async () => (await hold, waiting.splice(0)),
+            undelivered: () => {},
+            steered: (m) => steered.push(...m.map((x) => x.text)),
+            steersRead: (m) => read.push(...m.map((x) => x.text)),
+        };
+        const conn = new AcpConnection(rec as any, () => {}, host().h, agentCli(cli)!, acpAgent(cli), `/tmp/acp-${cli}`, () => source);
+        await conn.initialize();
+        await conn.open({ settings: { mode: "default" } });
+        const { ref } = await conn.prompt({ text: "Go", images: [] });
+        let answers = 0;
+        return {
+            read,
+            send: async (text: string, settle?: SteerMessage["settle"]) => {
+                const n = steered.length;
+                waiting.push({ text, images: [], documents: [], ...(settle ? { settle } : {}) });
+                conn.steerQueued();
+                await until(() => steered.length > n);
+            },
+            /** Taken from the queue only once the turn's prompt has answered. */
+            sendLate: async (text: string) => {
+                const go = Promise.withResolvers<void>();
+                hold = go.promise;
+                waiting.push({ text, images: [], documents: [] });
+                conn.steerQueued();
+                rec.answerPrompt();
+                await Bun.sleep(5);
+                go.resolve();
+                await until(() => steered.length > 0);
+            },
+            answerPrompt: () => rec.answerPrompt(),
+            cancel: () => conn.interrupt(ref),
+            /** Words of a response, whose id only OpenCode gives. */
+            says: async (o: { more?: boolean } = {}) => {
+                if (!o.more) answers++;
+                rec.update({ sessionUpdate: "agent_message_chunk", ...(cli === "opencode" ? { messageId: `m${answers}` } : {}), content: { type: "text", text: "words " } });
+                await Bun.sleep(5);
+            },
+            thinks: async () => {
+                rec.update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "hm" } });
+                await Bun.sleep(5);
+            },
+            /** The response is whole, as Grok and Antigravity say before its calls. */
+            whole: async () => {
+                if (cli === "grok") rec.update({ sessionUpdate: "response_completed" }, "_x.ai/session_notification");
+                if (cli === "antigravity") rec.update({ sessionUpdate: "usage_update", used: 100, size: 1000 });
+                await Bun.sleep(5);
+            },
+            /** It asks for the response again: as Grok says it (grok-1.0.112-retry.jsonl), or as OpenCode's log does. */
+            breaksOff: async () => {
+                if (cli === "grok") rec.update({ sessionUpdate: "retry_state", type: "retrying", attempt: 1, reason: "connection lost" }, "_x.ai/session_notification");
+                else rec.onStderrLine?.(`timestamp=2026-12-24T00:12:19.614Z level=ERROR run=e01524ae message="stream error" providerID=opencode modelID=big-pickle session.id=s1 small=false agent=build mode=primary error.error="AI_APICallError: Connection lost"`);
+                await Bun.sleep(cli === "grok" ? 5 : 250);
+            },
+            call: async (id: string, status: "in_progress" | "completed") => {
+                rec.update({ sessionUpdate: status === "completed" ? "tool_call_update" : "tool_call", toolCallId: id, title: "wait", kind: "other", status, rawInput: {} });
+                await Bun.sleep(5);
+            },
+        };
+    }
+
+    test.each(clis)("%s: one that comes while it writes is unread as that response's calls run, each in turn", async (cli) => {
+        const t = await turn(cli);
+        await t.says();
+        await t.send("banana");
+        await t.says({ more: true });
+        await t.whole();
+        for (const id of ["a", "b"]) {
+            await t.call(id, "in_progress");
+            expect(t.read).toEqual([]);
+            await t.call(id, "completed");
+            expect(t.read).toEqual([]);
+        }
+        await t.says();
+        expect(t.read).toEqual(["banana"]);
+        // Once.
+        await t.whole();
+        await t.says();
+        expect(t.read).toEqual(["banana"]);
+    });
+
+    test.each(clis)("%s: one that comes while it thinks isn't read by the answer to those thoughts", async (cli) => {
+        const t = await turn(cli);
+        await t.thinks();
+        await t.send("banana");
+        await t.thinks();
+        await t.says();
+        await t.whole();
+        await t.call("a", "in_progress");
+        await t.call("a", "completed");
+        expect(t.read).toEqual([]);
+        await t.thinks();
+        expect(t.read).toEqual(["banana"]);
+    });
+
+    test.each(["grok", "antigravity"] as const)("%s: thinking again within a response isn't another one", async (cli) => {
+        const t = await turn(cli);
+        await t.thinks();
+        await t.says();
+        await t.send("banana");
+        await t.thinks();
+        expect(t.read).toEqual([]);
+        await t.whole();
+        await t.thinks();
+        expect(t.read).toEqual(["banana"]);
+    });
+
+    test.each(clis)("%s: one that comes as it answers with no call after: it goes on with a response that has it", async (cli) => {
+        const t = await turn(cli);
+        await t.says();
+        await t.send("banana");
+        await t.whole();
+        expect(t.read).toEqual([]);
+        await t.says();
+        expect(t.read).toEqual(["banana"]);
+    });
+
+    test.each(clis)("%s: one that comes as a call runs is read though the responses after it only call", async (cli) => {
+        const t = await turn(cli);
+        await t.whole();
+        await t.call("a", "in_progress");
+        await t.send("banana");
+        await t.call("a", "completed");
+        expect(t.read).toEqual([]);
+        await t.whole();
+        await t.call("b", "in_progress");
+        // OpenCode doesn't say whose call this is: it may be the last response's, so the next one tells.
+        expect(t.read).toEqual(cli === "opencode" ? [] : ["banana"]);
+        await t.call("b", "completed");
+        await t.whole();
+        await t.call("c", "in_progress");
+        expect(t.read).toEqual(["banana"]);
+    });
+
+    test.each(clis)("%s: one the turn ended before it read goes with the next prompt, so it's unread no more", async (cli) => {
+        const t = await turn(cli);
+        await t.says();
+        await t.send("banana");
+        void t.cancel();
+        t.answerPrompt();
+        await until(() => t.read.length > 0);
+        expect(t.read).toEqual(["banana"]);
+    });
+
+    test.each(["opencode", "antigravity"] as const)("%s: one sent as a prompt of its own is read by the first response after it", async (cli) => {
+        const t = await turn(cli);
+        await t.says();
+        await t.sendLate("banana");
+        await t.whole();
+        await t.call("a", "in_progress");
+        expect(t.read).toEqual(["banana"]);
+    });
+
+    test("antigravity: what it does while a message's attachment settles counts", async () => {
+        const t = await turn("antigravity");
+        await t.whole();
+        await t.call("a", "in_progress");
+        const settling = Promise.withResolvers<void>();
+        const done = Promise.withResolvers<void>();
+        const sent = t.send("banana", () => (settling.resolve(), done.promise));
+        await settling.promise;
+        await t.call("a", "completed");
+        done.resolve();
+        await sent;
+        await t.whole();
+        await t.call("b", "in_progress");
+        expect(t.read).toEqual(["banana"]);
+    });
+
+    test.each(["grok", "opencode"] as const)("%s: one that comes as a response breaks off isn't read by that response asked for again", async (cli) => {
+        const t = await turn(cli);
+        await t.thinks();
+        await t.says();
+        await t.send("banana");
+        await t.breaksOff();
+        await t.thinks();
+        await t.says();
+        await t.whole();
+        await t.call("a", "in_progress");
+        expect(t.read).toEqual([]);
+        await t.call("a", "completed");
+        await t.thinks();
+        expect(t.read).toEqual(["banana"]);
+    });
+
+    test("opencode: calls that run at once are one response's", async () => {
+        const t = await turn("opencode");
+        await t.says();
+        await t.send("banana");
+        await t.call("a", "in_progress");
+        await t.call("a", "completed");
+        for (const id of ["b", "c", "d"]) await t.call(id, "in_progress");
+        expect(t.read).toEqual([]);
+    });
+});
+
 /** A turn sink with a queue of messages to steer with, as the Agent's: taken (and recorded) when drained. */
 function queueSink(events: AgentEvent[], o: { holdMs?: number; liveAfterHold?: boolean } = {}) {
     const queue: SteerMessage[] = [];
     const listeners = new Set<() => void>();
     const taken: string[] = [];
     const undelivered: SteerMessage[] = [];
+    const steered: string[] = [];
+    const read: string[] = [];
     const sink: TurnSink = {
         emit: (e) => events.push(e),
         onQueued: (l) => {
@@ -241,7 +506,7 @@ function queueSink(events: AgentEvent[], o: { holdMs?: number; liveAfterHold?: b
             return () => listeners.delete(l);
         },
         // Hooks run first (holdMs), then whether the turn still takes them; `liveAfterHold: false`: checked first.
-        drainQueued: async (_progress, live) => {
+        drainQueued: async (progress, live) => {
             if (!queue.length) return [];
             if (o.liveAfterHold === false && live && !live()) return [];
             if (o.liveAfterHold === false && queue.length) {
@@ -252,17 +517,21 @@ function queueSink(events: AgentEvent[], o: { holdMs?: number; liveAfterHold?: b
             }
             if (o.holdMs) await Bun.sleep(o.holdMs);
             if (live && !live()) return [];
+            // What the turn said so far is recorded before them, as the Agent does.
+            progress?.();
             const out = queue.splice(0);
             taken.push(...out.map((m) => m.text));
             return out;
         },
         undelivered: (m) => undelivered.push(...m),
+        steered: (m) => steered.push(...m.map((x) => x.text)),
+        steersRead: (m) => read.push(...m.map((x) => x.text)),
     };
     const send = (m: Partial<SteerMessage> & { text: string }) => {
         queue.push({ images: [], documents: [], ...m });
         for (const l of [...listeners]) l();
     };
-    return { sink, queue, taken, undelivered, send, listening: () => listeners.size > 0 };
+    return { sink, queue, taken, undelivered, steered, read, send, listening: () => listeners.size > 0 };
 }
 
 for (const cli of ["opencode", "grok"] as const) {
@@ -321,6 +590,8 @@ for (const cli of ["opencode", "grok"] as const) {
             expect(r).toMatchObject({ reason: "done" });
             expect(r.text).toContain("(also: banana)");
             expect(steersSent()).toEqual(["banana"]);
+            expect(a.steered).toEqual(["banana"]);
+            expect(a.read).toEqual(["banana"]);
             expect(sentPrompts()).toHaveLength(cli === "grok" ? 1 : 2);
             if (cli === "opencode") expect(logLines().filter((l) => l.folded !== undefined)).toHaveLength(1);
             expect(a.usage).toHaveLength(1);
@@ -329,6 +600,17 @@ for (const cli of ["opencode", "grok"] as const) {
             expect(a.undelivered).toEqual([]);
             expect(a.listening()).toBe(false);
         });
+
+        if (cli === "opencode")
+            test("one sent while a reply that broke off is waited for: that reply is kept once, whole", async () => {
+                const a = turn("[[stall:resume]]");
+                await until(() => a.events.some((e) => e.type === "retry"));
+                await Bun.sleep(60);
+                a.send({ text: "banana" });
+                expect(await a.run).toMatchObject({ reason: "done" });
+                expect(a.taken).toEqual(["banana"]);
+                expect(a.events.flatMap((e) => (e.type === "assistant" ? e.message.content.flatMap((c) => (c.type === "text" ? [c.text] : [])) : []))).toEqual(["Before after"]);
+            });
 
         test("one with attachments goes where the agent takes them, and is the queue's until it has", async () => {
             const a = turn("[[steps:4]]");
@@ -515,6 +797,51 @@ for (const cli of ["opencode", "grok"] as const) {
             });
 
         if (cli === "grok")
+            for (const record of ["present", "missing"]) test(`Esc after a lost interjection answer with the record ${record} doesn't send a second copy`, async () => {
+                process.env.FAKE_GROK_SILENT_ACK = "1";
+                try {
+                    // Leave the control deadline as in the app. The stop's answer has to settle the steer first.
+                    await backend.shutdown();
+                    backend = new AcpBackend(registry.getProvider(cli)!, { interruptMs: 1000 });
+                    const { a } = await takenLate(() => {
+                        if (record === "missing") process.env.GROK_HOME = tempDir("acp-steer-grok-empty-");
+                    });
+                    expect(a.undelivered).toEqual([]);
+                    const warnings = a.events.flatMap((e) => e.type === "notice" && e.message.includes("didn't confirm") ? [e.message] : []);
+                    expect(warnings).toHaveLength(record === "missing" ? 1 : 0);
+                    if (record === "missing") expect(warnings[0]).toContain("Resend");
+                } finally {
+                    delete process.env.FAKE_GROK_SILENT_ACK;
+                }
+            });
+
+        if (cli === "grok")
+            test("a steer that times out before Esc warns once and isn't duplicated with no record", async () => {
+                const ms = requestTiming.controlMs;
+                process.env.FAKE_GROK_SILENT_ACK = "1";
+                const stop = new AbortController();
+                try {
+                    const a = turn("[[take-late]]", { signal: stop.signal });
+                    const warnings = () => a.events.filter((e) => e.type === "notice" && e.message.includes("didn't confirm"));
+                    await until(() => texts(a.events).includes("alpha"));
+                    requestTiming.controlMs = 150;
+                    a.send({ text: "hello" });
+                    await until(() => warnings().length > 0);
+                    process.env.GROK_HOME = tempDir("acp-steer-grok-empty-");
+                    stop.abort();
+                    expect((await a.run).reason).toBe("aborted");
+                    expect(a.undelivered).toEqual([]);
+                    expect(warnings()).toHaveLength(1);
+                    // Grok never said it has it: no call's wait ends for it.
+                    expect(a.steered).toEqual([]);
+                } finally {
+                    stop.abort();
+                    requestTiming.controlMs = ms;
+                    delete process.env.FAKE_GROK_SILENT_ACK;
+                }
+            });
+
+        if (cli === "grok")
             test("Esc after Grok dropped one, though a tool ended and it spoke since: its record has no line, it's handed back once", async () => {
                 process.env.FAKE_GROK_STEPS_DROP = "1";
                 process.env.FAKE_ACP_STEP_MS = "400";
@@ -548,15 +875,15 @@ for (const cli of ["opencode", "grok"] as const) {
 
         for (const broken of ["garbled", "gone", "never says the prompt ended"] as const)
             if (cli === "grok")
-                test(`its record ${broken}: what it took is guessed, as before`, async () => {
+                test(`its record ${broken}: don't resend an interjection recorded as taken`, async () => {
                     if (broken === "never says the prompt ended") process.env.FAKE_GROK_NO_MARKER = "1";
                     const { a, ms } = await takenLate(() => {
                         if (broken === "garbled") appendFileSync(recordFile(), "not json\n");
                         // Cavvy looks for it elsewhere from now on.
                         if (broken === "gone") process.env.GROK_HOME = tempDir("acp-steer-grok-empty-");
                     });
-                    // No tool ended since it went: guessed not taken.
-                    expect(a.undelivered.map((m) => m.text)).toEqual(["hello"]);
+                    // No tool ended since it went. Only a completely missing record leaves no evidence it was taken.
+                    expect(a.undelivered.map((m) => m.text)).toEqual(broken === "gone" ? ["hello"] : []);
                     // Waited (a second at most) for it to say so.
                     if (broken === "never says the prompt ended") expect(ms).toBeGreaterThanOrEqual(900);
                 });

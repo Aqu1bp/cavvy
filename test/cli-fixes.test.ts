@@ -4,7 +4,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
@@ -12,6 +12,7 @@ const { home: CAVVY_HOME, cleanup } = isolate();
 const { App } = await import("../src/ui/app");
 const { Session, listSessions } = await import("../src/agent/session");
 const { runCommand } = await import("../src/commands/index");
+const { noteCompactAt, clearCompactCache } = await import("../src/backends/compact-at");
 const { KeyParser } = await import("../src/ui/keys");
 const { stripAnsi } = await import("../src/ui/ansi");
 import type { AssistantMessage, ChatRequest } from "../src/providers/types";
@@ -365,13 +366,16 @@ describe("--append-system-prompt with -p", () => {
                 return new Response(chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
             },
         });
-        writeFileSync(join(CAVVY_HOME, "providers.json"), JSON.stringify({ custom: [{ id: "mock", name: "Mock", baseUrl: `http://127.0.0.1:${server.port}/v1`, kind: "openai", requiresKey: false, models: ["m1"] }] }));
+        providers("mock");
     });
     afterAll(() => server.stop(true));
 
-    async function cavvy(args: string[], cwd: string): Promise<{ code: number; stderr: string }> {
+    const providers = (...ids: string[]) =>
+        writeFileSync(join(CAVVY_HOME, "providers.json"), JSON.stringify({ custom: ids.map((id) => ({ id, name: id, baseUrl: `http://127.0.0.1:${server.port}/v1`, kind: "openai", requiresKey: false, models: ["m1"] })) }));
+
+    async function cavvy(args: string[], cwd: string, model: string | undefined = "mock:m1"): Promise<{ code: number; stderr: string }> {
         const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: CAVVY_HOME, CAVVY_HOME, CAVVY_NO_KEYCHAIN: "1" };
-        const child = spawn(process.execPath, ["--no-env-file", `--config=${join(ROOT, "bunfig.toml")}`, join(ROOT, "src/index.ts"), "-p", ...args, "--model", "mock:m1"], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+        const child = spawn(process.execPath, ["--no-env-file", `--config=${join(ROOT, "bunfig.toml")}`, join(ROOT, "src/index.ts"), "-p", ...args, ...(model ? ["--model", model] : [])], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
         let stderr = "";
         child.stderr.on("data", (b) => (stderr += b));
         const killer = setTimeout(() => child.kill("SIGKILL"), 20_000);
@@ -388,6 +392,8 @@ describe("--append-system-prompt with -p", () => {
         // What the session file keeps is the prompt without the append.
         const file = listSessions(proj, 1)[0]!.file;
         expect(JSON.parse(readFileSync(file, "utf-8").split("\n")[0]!).system).toBe(base);
+        // And the model it ran on, for the lists that show it.
+        expect(listSessions(proj, 1)[0]!.model).toBe("mock:m1");
 
         expect(await cavvy(["second", "-c", "--append-system-prompt", "Rule two."], proj)).toMatchObject({ code: 0 });
         expect(systems[1]).toBe(`${base}\n\nRule two.`);
@@ -396,4 +402,84 @@ describe("--append-system-prompt with -p", () => {
         expect(systems[2]).toBe(base);
         expect(listSessions(proj, 5).length).toBe(1);
     }, 60_000);
+
+    test("a resumed session whose model is gone goes on with another, though it's the default too; hooks are told the model that runs", async () => {
+        const proj = realpathSync(tempDir());
+        const told = join(proj, "told.jsonl");
+        const settings = join(CAVVY_HOME, "settings.json");
+        const before = existsSync(settings) ? readFileSync(settings, "utf-8") : undefined;
+        try {
+            writeFileSync(settings, JSON.stringify({ model: "mock:m1", hooks: { SessionStart: [{ hooks: [{ type: "command", command: `cat >> '${told}'; echo >> '${told}'` }] }] } }));
+            expect(await cavvy(["first"], proj, "")).toMatchObject({ code: 0 });
+            providers("mock", "other");
+            expect(await cavvy(["second", "-c"], proj, "other:m1")).toMatchObject({ code: 0 });
+            providers("other");
+            const r = await cavvy(["third", "-c"], proj, "");
+            expect(r.stderr).toContain("so this session uses m1 on other");
+            expect(r.code).toBe(0);
+            expect(readFileSync(told, "utf-8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l).model)).toEqual(["mock:m1", "other:m1", "other:m1"]);
+            expect(listSessions(proj, 5).length).toBe(1);
+        } finally {
+            providers("mock");
+            if (before === undefined) rmSync(settings, { force: true });
+            else writeFileSync(settings, before);
+        }
+    }, 60_000);
+});
+
+describe("an agent CLI's session in the terminal", () => {
+    const cliApp = () => {
+        const t = testApp();
+        t.app.model = { id: "opus", provider: "claude-code", contextWindow: 1_000_000 } as any;
+        return t;
+    };
+
+    test("the footer and /context measure the context to where the CLI compacts, and follow it when that changes", async () => {
+        const { app, text } = cliApp();
+        app.agent = { contextTokens: 100_000, systemPrompt: () => "", cliProjectTrusted: () => false } as any;
+        const share = () => stripAnsi((app as any).footer(120)).match(/(\d+)% context/)?.[1];
+        clearCompactCache();
+        expect(share()).toBe("10");
+        noteCompactAt({ provider: "claude-code", accountId: "default", model: "opus", at: 367_000 });
+        (app as any).onAgentEvent({ type: "compacts_at" });
+        expect(share()).toBe("27");
+        await runCommand(app, "/context");
+        expect(text()).toContain("27% of 367k");
+        // Past it (it compacts at its next chance): full, not more.
+        app.agent!.contextTokens = 400_000;
+        expect(share()).toBe("100");
+    });
+
+    test("trust counts at once, and trust that can't be checked reads as none", () => {
+        const { app } = cliApp();
+        let trusted = () => false;
+        app.agent = { contextTokens: 100_000, cliCwd: app.cwd, cliProjectTrusted: () => trusted() } as any;
+        mkdirSync(join(app.cwd, ".claude"), { recursive: true });
+        writeFileSync(join(app.cwd, ".claude", "settings.json"), JSON.stringify({ autoCompactWindow: 300_000 }));
+        noteCompactAt({ provider: "claude-code", accountId: "default", model: "opus", at: 367_000 });
+        expect(app.contextFull()).toBe(367_000);
+        trusted = () => true;
+        app.projectTrusted();
+        expect(app.contextFull()).toBe(267_000);
+        trusted = () => {
+            throw new Error("trusted.json can't be read");
+        };
+        app.agent!.contextTokens = 100_001;
+        expect(app.contextFull()).toBe(367_000);
+    });
+
+    test("a command the CLI runs is stored as one, so the desktop app draws it so; words and paths aren't", async () => {
+        const { app } = cliApp();
+        const sent: [string, unknown][] = [];
+        app.client = { agentBackend: true } as any;
+        app.agent = { model: app.model, contextTokens: 0, run: async (parts: any, o: any) => (sent.push([parts[0].text, o.cliCommand]), "done") } as any;
+        app.cliCommands = { provider: "claude-code", names: new Set(["code-review"]) };
+        // Claude Code's own goal, which isn't in its list; one it has no command for isn't sent.
+        for (const t of ["/code-review 12", "/goal the docs build", "/tmp is full", "/usr/bin/x fails", "  /code-review is what I mean"]) await app.submitText(t);
+        expect(sent).toEqual([["/code-review 12", true], ["/goal the docs build", true], ["/usr/bin/x fails", undefined], ["  /code-review is what I mean", undefined]]);
+        // Cavvy's own prompts are commands by their kind already.
+        sent.length = 0;
+        await app.startTurn("Review the changes", { display: "/review", kind: "command" });
+        expect(sent).toEqual([["Review the changes", undefined]]);
+    });
 });

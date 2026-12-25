@@ -9,14 +9,15 @@
 import { homedir } from "os";
 import { findMatch, parseRule } from "../permissions/rules";
 import { MCP_SERVER_NAME } from "../config/name";
-import { checkMessage, PeerError, PeerUnsure, type Delivery, type FarPeers, type FarStart, type PeerSummary, type StartChoice } from "../agent/peers";
-import { EFFORT_LEVELS, type Effort } from "../config/settings";
+import { checkMessage, PeerError, PeerUnsure, type Delivery, type FarPeers, type FarStart, type PeerSummary, type ReadChoice, type StartChoice } from "../agent/peers";
+import { EFFORTS, type Effort } from "../config/settings";
 import type { PermissionMode } from "../permissions/modes";
 
 /** What the user's own computer is called on its servers. */
 export const HOME_NAME = process.platform === "darwin" ? "mac" : "desktop";
 
-type Read = { text: string; title: string; turns: number } | undefined;
+/** `first`: the number of the first turn read; none from a Cavvy that can't be asked for earlier ones (`before`). */
+type Read = { text: string; title: string; turns: number; first?: number } | undefined;
 type Sent = { text: string; delivery: Delivery; title: string };
 type From = { id: string; title: string; mode: PermissionMode };
 type Started = PeerSummary & { effort?: Effort };
@@ -24,7 +25,7 @@ type Started = PeerSummary & { effort?: Effort };
 /** One machine's own sessions, by their ids there (session-peers.ts peerOps). */
 export interface PeerOps {
     list(o: { query?: string; limit: number }): PeerSummary[];
-    read(id: string, turns?: number): Read;
+    read(id: string, o: ReadChoice): Read;
     send(id: string, text: string, from: From): Promise<Sent>;
     start(o: { cwd: string; prompt: string; title: string } & StartChoice, from: From): Promise<Started>;
 }
@@ -53,7 +54,13 @@ function rowFrom(v: unknown, on: string): PeerSummary | undefined {
     const status = r.status === "working" || r.status === "waiting" ? r.status : "idle";
     return { id: `${on}/${r.id}`, machine: on, title: str(r.title, 300), cwd: str(r.cwd, 1000), status, ...(typeof r.model === "string" ? { model: r.model.slice(0, 200) } : {}), updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : 0 };
 }
-const readFrom = (v: unknown): Read => (v && typeof v === "object" && typeof (v as { text?: unknown }).text === "string" ? { text: str((v as { text: string }).text), title: str((v as { title?: unknown }).title, 300), turns: Number((v as { turns?: unknown }).turns) || 0 } : undefined);
+function readFrom(v: unknown): Read {
+    const r = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
+    if (typeof r.text !== "string") return undefined;
+    return { text: str(r.text), title: str(r.title, 300), turns: Number(r.turns) || 0, ...(typeof r.first === "number" ? { first: r.first } : {}) };
+}
+/** Which turns a request asks for. */
+export const choiceOf = (params: Record<string, unknown>): ReadChoice => ({ ...(typeof params.turns === "number" ? { turns: params.turns } : {}), ...(typeof params.before === "number" ? { before: params.before } : {}) });
 function sentFrom(v: unknown): Sent {
     const r = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
     const delivery = DELIVERIES.find((d) => d === r.delivery) ?? "started";
@@ -66,8 +73,10 @@ function sentTo(id: string, v: unknown): Sent {
     return { ...sent, text: sent.text.replace(/^Sent to session \S+ /, () => `Sent to session ${id} `) };
 }
 /** What a machine read of its session, naming it as this machine names it (`<machine>/<id>`). */
-function readOf(id: string, v: unknown): Read {
+function readOf(id: string, v: unknown, o: ReadChoice): Read {
     const read = readFrom(v);
+    // It took no notice of `before`, and read the latest: those aren't the turns asked for.
+    if (read && o.before !== undefined && read.first === undefined) throw new PeerError(`Earlier turns of ${id} can't be read from here: Cavvy on one of the user's machines is older than this one. Its latest can, without before.`);
     return read && { ...read, text: read.text.replace(/^Session \S+ /, () => `Session ${id} `) };
 }
 /** A server's refusal (PeerError there) is the model's to read, as one here would be. */
@@ -76,7 +85,7 @@ function startedOn(on: string, v: unknown): Started {
     const row = rowFrom(v, on);
     // The session and where it is: one without a folder isn't one it started.
     if (!row?.cwd.trim()) throw new PeerUnsure(`${on} didn't say which session it started. It may have started one all the same: ${LOOK_FIRST}`);
-    const effort = EFFORT_LEVELS.find((e) => e === (v as { effort?: unknown }).effort);
+    const effort = EFFORTS.find((e) => e === (v as { effort?: unknown }).effort);
     return { ...row, ...(effort ? { effort } : {}) };
 }
 
@@ -147,9 +156,9 @@ export function homeFarPeers(servers: () => Map<string, ServerAsk>): FarPeers {
             if (asked.length && failed.length === asked.length) throw new PeerError(failed.join("; "));
             return newest(lists.flatMap((r) => (r.status === "fulfilled" ? r.value : [])), limit);
         },
-        read: async (id, turns) => {
+        read: async (id, o = {}) => {
             const s = at(id);
-            return readOf(id, await s.link.ask("peers.read", { id: s.id, turns }).catch(refused));
+            return readOf(id, await s.link.ask("peers.read", { id: s.id, ...o }).catch(refused), o);
         },
         send: async (id, message, from) => {
             const s = at(id);
@@ -217,10 +226,10 @@ export async function answerPeers(asker: string, op: string, params: Record<stri
     // Its own machine's, named as another machine would name it.
     if (s.on === asker) throw new PeerError(`${id} is on this machine: a session here goes by its id alone (${s.id}).`);
     if (op === "read") {
-        const turns = typeof params.turns === "number" ? params.turns : undefined;
+        const which = choiceOf(params);
         allowed("ReadSession");
-        if (s.on !== HOME_NAME) return far.read(id, turns);
-        return here.read(s.id, turns);
+        if (s.on !== HOME_NAME) return far.read(id, which);
+        return here.read(s.id, which);
     }
     if (op === "send") {
         const f = fromOf(params);
@@ -261,7 +270,7 @@ export function serverFarPeers(call: (op: string, params: Record<string, unknown
                 o.limit,
             );
         },
-        read: async (id, turns) => readOf(id, await call("read", { id, turns }).catch(refused)),
+        read: async (id, o = {}) => readOf(id, await call("read", { id, ...o }).catch(refused), o),
         send: async (id, message, from) => sentTo(id, await call("send", { id, message, from }).catch(refusedOf(id))),
         start: async (o, from) => {
             const v = await call("start", { ...o, from }).catch(startRefused);

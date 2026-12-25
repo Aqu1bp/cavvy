@@ -18,6 +18,7 @@ import { ensureDir, cavvyHome, paths } from "../config/paths";
 import { unreadableMcpApprovals, unreadableSettings, updateSettings, type McpServerConfig, type Settings } from "../config/settings";
 import { expandPath } from "../util/files";
 import { redact } from "../util/redact";
+import { visible } from "../util/visible";
 import type { McpApprovalInfo, McpServerInfo, McpServerStatus } from "./info";
 import { baseCli } from "../backends/defs";
 
@@ -207,21 +208,8 @@ export function removeApproval(cwd: string, name: string) {
 // ---------------------------------------------------------------------------
 // Showing what will run
 
+export { visible };
 export const LIMITS = { label: 100, command: 1000, arg: 400, args: 64, argChars: 8000, url: 1000, names: 64, nameLen: 100, error: 2000 };
-
-/** Control, format (bidi, zero-width) and non-ASCII space characters: shown, never rendered. */
-const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}   -   　]/gu;
-
-/** With `lineBreaks` (for error text, a prompt), a line break and a tab stay as they are; everything else invisible is still shown. */
-export function visible(s: string, o: { lineBreaks?: boolean } = {}): { text: string; hidden: boolean } {
-    let hidden = false;
-    const text = (o.lineBreaks ? s.replace(/\r\n/g, "\n") : s).replace(INVISIBLE, (c) => {
-        if (o.lineBreaks && (c === "\n" || c === "\t")) return c;
-        hidden = true;
-        return `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`;
-    });
-    return { text, hidden };
-}
 
 /**
  * Credential-named env/header values count at any length. Otherwise only values
@@ -232,7 +220,7 @@ function credentialName(name: string): boolean {
     return /token|key|secret|password|passwd|auth|credential|cookie|session|(?:^|[_-])pin(?:$|[_-])/i.test(name);
 }
 
-function configSecrets(config: McpServerConfig): [string, string][] {
+export function configSecrets(config: McpServerConfig): [string, string][] {
     const out: [string, string][] = [];
     const add = (v: unknown, label: string, minLength = 20) => {
         if (typeof v === "string" && v.length >= minLength) out.push([v, label]);

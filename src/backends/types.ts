@@ -4,6 +4,7 @@
 // sees, reads or stores their credentials; it starts the official program,
 // sends it the prompt, shows what it does and answers its permission prompts.
 
+import type { ReportedCompactAt } from "./compact-at";
 import type { AgentEvent, TurnEndReason } from "../agent/agent";
 import type { NativeGoal } from "../agent/goal";
 import type { ImagePart, ModelInfo, PdfPart, ProviderClient, Usage } from "../providers/types";
@@ -15,7 +16,7 @@ import type { HookConfig } from "../config/settings";
 import type { HookEvent, HookOutcome, HookResult } from "../agent/hooks";
 import type { Skill } from "../agent/skills";
 import type { ClaudeAgentDefinition } from "./claude-agents";
-import type { NoticeData, PlanLimits } from "../server/protocol";
+import type { AnsweredQuestion, NoticeData, PlanLimits } from "../server/protocol";
 import type { BackgroundTaskInfo } from "./live/info";
 
 /** A permission prompt raised by the backend's own permission system. */
@@ -71,8 +72,8 @@ export interface BackendPermission {
      */
     elsewhere?: string;
     /**
-     * The CLI asked while running in its own bypass mode (Claude Code): it asks nothing there but what a hook of the
-     * user's says to ask about, so this one is the user's to answer, in Bypass too.
+     * The CLI asked while running in its own bypass mode (Claude Code) because the user said to: a hook or a rule of
+     * theirs (usersOwnAsk, claude-code.ts). So this one is theirs to answer, in Bypass too.
      */
     ownBypassAsk?: boolean;
     /** The backend asked only because PreToolUse hooks needed to see it: approve what the mode allows. */
@@ -85,6 +86,8 @@ export interface BackendPermission {
      * Agent.backendPermission.)
      */
     ownMode?: boolean;
+    /** Decided as in this mode, not the session's: Auto picked during a turn, whose CLI has its reviewer from the next one (Grok). */
+    asMode?: PermissionMode;
     /**
      * One of the backend's own the mode doesn't decide (Grok's bookkeeping, its plan file in plan mode): deny
      * rules and Cavvy's protections refuse it, as in bypass; otherwise it's approved without asking. A change to
@@ -136,7 +139,10 @@ export interface BackendQuestion {
     header?: string;
     options: { label: string; description?: string }[];
     multiSelect?: boolean;
-    /** Its answer can carry what the user attached (the agent's own question, not an MCP server's form): named in it as text. */
+    /**
+     * The agent's own question, not an MCP server's form: its answer can carry what the user attached, named in it as
+     * text, and goes in the conversation for the next model (src/agent/asked.ts). A form's goes to its server only.
+     */
     attach?: boolean;
 }
 
@@ -187,11 +193,6 @@ export interface BackendWake {
     /** What it's about, for the wake's row: "Background task finished: Map auth". */
     label?: string;
     /**
-     * The turn answers a message of the user's (`label`, as they typed it): one that Esc sent at once in place of
-     * the turn it stopped. Recorded as their prompt, not as a wake.
-     */
-    prompt?: boolean;
-    /**
      * What the background work it reports said (a finished command's output, a sub-agent's report), redacted:
      * shown, and told to the session's model, when the session can't take the turn over (it's on another model).
      */
@@ -209,9 +210,13 @@ export interface SessionHost {
     mode(): PermissionMode;
     /** Fast mode now: a sub-agent's follows its session, which can change during its turn. BackendTurn.fastMode otherwise. */
     fastMode?(): boolean;
+    /** The effort now, for a turn the backend starts between the session's. BackendTurn.effort otherwise. */
+    effort?(): Effort | undefined;
     permission(req: BackendPermission): Promise<PermissionAnswer>;
-    /** One answer list per question; undefined when the user dismissed them. */
-    askQuestions(questions: BackendQuestion[]): Promise<string[][] | undefined>;
+    /** One answer list per question; undefined when the user dismissed them. `shown`: gets the answers as the chat shows them. */
+    askQuestions(questions: BackendQuestion[], shown?: (answers: AnsweredQuestion[]) => void): Promise<string[][] | undefined>;
+    /** Whether someone can answer a question here (not in a sub-agent or a non-interactive run). Left out: yes. */
+    canAsk?(): boolean;
     approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; handoff?: boolean }>;
     /** The backend changed modes itself (a plan was approved). */
     setMode(m: PermissionMode): void;
@@ -219,8 +224,10 @@ export interface SessionHost {
     usage(u: Usage, opts: { contextTokens?: number; contextWindow?: number }): void;
     /** The context as the backend works (from its last request), before the turn's usage comes; nothing is counted. `window`: its size, until the usage says it. */
     context?(contextTokens: number, window?: number): void;
-    /** The backend's own session or thread id, for resuming it next turn. */
-    sessionId(id: string): void;
+    /** Where the CLI says it compacts by itself (compact-at.ts). */
+    compactsAt?(r: ReportedCompactAt): void;
+    /** The backend's own session or thread id, and whether its handshake offered native forks. */
+    sessionId(id: string, canFork?: boolean): void;
     /** The plan's usage limits, as the CLI reported them (`partial`: only some windows; `full`: all of the account's, replacing what was known). */
     limits?(limits: PlanLimits, partial: boolean, full?: boolean): void;
     /** Run Cavvy's hooks for something the backend did (Codex's items). */
@@ -237,6 +244,8 @@ export interface SessionHost {
 
 /** Where one turn's events go, and what the turn takes in while it runs (messages to steer with). */
 export interface TurnSink {
+    /** Ask alongside the turn. When the work ends, the question alone is waiting. What's asked and answered goes in the conversation, as askQuestions' does. */
+    askWhileWorking?(question: BackendQuestion, whileWorking: AbortSignal): Promise<string[] | undefined>;
     emit(e: AgentEvent): void;
     /** Messages the user typed while the backend was working. If any are drained,
      * consume and record preceding output before recording the queued prompt. `live`: whether the
@@ -265,6 +274,17 @@ export interface TurnSink {
      * stays queued until it goes (SteerMessage.settle).
      */
     undelivered?(messages: SteerMessage[]): void;
+    /**
+     * The CLI has these drained messages now, so its next request carries them: it said so (Claude Code's
+     * command_lifecycle, Codex's and Grok's answer), or they're written to one that doesn't say (OpenCode, Antigravity).
+     * Its model hasn't read them: until steersRead.
+     */
+    steered?(messages: SteerMessage[]): void;
+    /**
+     * Its model has them now, or never will: Claude Code said "started" or "cancelled", Codex gave their item, one over
+     * ACP began a response after the one they came in.
+     */
+    steersRead?(messages: SteerMessage[]): void;
     /**
      * Files the backend changed (absolute paths): the language servers' new
      * problems in them, as a note for the model, or undefined when there's
@@ -396,6 +416,11 @@ export interface OrchestratorServer {
     checksItself?: string[];
     /** The tools that only read (their readOnlyHint): checked as read-only (BackendPermission.readOnly). */
     readOnly?: string[];
+    /**
+     * The tools the CLI's own mode decides on, as it does its own commands, where the others are approved ahead: it
+     * asks (SessionHost.permission), has its reviewer judge the call, or lets it through. A call that comes was let through.
+     */
+    cliDecides?: string[];
     /** For the backend's system prompt, where its MCP server instructions don't reach the model. */
     instructions: string;
     /** How long a call may take, in seconds (a delegate call can wait an hour). */
@@ -427,6 +452,8 @@ export interface BackendResult {
     refused?: boolean;
     /** It stopped on the plan's usage limit; `resetsAt` (ms) when the backend said when that lifts. */
     limit?: { resetsAt?: number; /** The window that's reached ("5-hour"), when known. */ window?: string };
+    /** Stopped, but the CLI didn't say so in time (the user is told): it may still be at it, and take no prompt. */
+    unanswered?: boolean;
 }
 
 export interface AgentBackendClient extends ProviderClient {
@@ -436,6 +463,12 @@ export interface AgentBackendClient extends ProviderClient {
     compact(t: Omit<BackendTurn, "prompt" | "images"> & { instructions?: string }): Promise<BackendResult>;
     /** The user changed the permission mode while a turn runs. */
     setMode(m: PermissionMode): void;
+    /**
+     * They changed it with no turn of the agent's running here. Only for a backend whose CLI works on by
+     * itself under a mode of its own: a turn it starts (Claude Code, Codex), or a sub-agent left working (Codex). The
+     * others go by the session's mode as each turn starts.
+     */
+    setIdleMode?(): void;
     /** It can take over a turn its CLI started by itself (BackendTurn.adopt). */
     readonly adoptsTurns?: boolean;
     /**
@@ -443,12 +476,6 @@ export interface AgentBackendClient extends ProviderClient {
      * the task is reported not running (SessionEvent background_task); none here means the backend can't.
      */
     stopBackground?(sessionKey: string, ids?: string[]): Promise<Record<string, BackgroundStop>>;
-    /**
-     * Esc with a message the user sent while the turn ran: the backend sends it at once in place of the turn
-     * the interrupt stops (Claude Code's send_now), and reports its turn as a wake with `prompt`. False when it
-     * can't now: the message stays the caller's. Called just before the turn's signal is aborted.
-     */
-    sendNow?(sessionKey: string, text: string): boolean;
     /** Restart a session's live CLI process (it didn't answer an interrupt): what runs under it stops. */
     restart?(sessionKey: string): Promise<void>;
     /**
@@ -482,6 +509,14 @@ export interface AgentBackendClient extends ProviderClient {
  * already ended on its own (before the stop, or while it was pending), so the stop wasn't what ended it.
  */
 export type BackgroundStop = "stopped" | "timeout" | "failed" | "not_stoppable" | "unknown" | "ended";
+
+/**
+ * An ended turn as a backend keeps it for what comes between turns (wakes, a restart): its settings, host and sink,
+ * without what it sent (the prompt, its images and files), which would otherwise stay in memory until the next turn.
+ */
+export function settledTurn(t: BackendTurn): BackendTurn {
+    return { ...t, prompt: "", images: [], documents: undefined, request: undefined, requestAfter: undefined, preamble: undefined, goalContext: undefined };
+}
 
 export function isAgentBackend(c: ProviderClient | undefined): c is AgentBackendClient {
     return Boolean(c && (c as Partial<AgentBackendClient>).agentBackend === true);

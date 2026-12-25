@@ -41,6 +41,8 @@ export function openBoundedSocket(o: {
     port: number;
     path: string;
     protocols: string[];
+    /** What's sent first (onOpen sends it): a phone's socket asks it in the address too (mobile/core/src/bounded-socket.ts). */
+    first?: string;
     /** The most one message may hold, in bytes. */
     maxMessage: number;
     /** The most that may wait to go out to an end that isn't reading (MAX_UNSENT): past it the connection ends. */

@@ -2,8 +2,10 @@
 // permission prompts, and wiring between the agent and the screen.
 
 import { GIT_TOOL_HEADINGS } from "../tools/git-tools";
+import { GITHUB_TOOL_HEADINGS } from "../tools/github-tools";
 import { BROWSER_TOOL_HEADINGS } from "../tools/browser-tools";
 import { SIMULATOR_TOOL_HEADINGS } from "../tools/simulator-tools";
+import { COMPUTER_TOOL_HEADINGS } from "../tools/computer-tools";
 import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, type Wake } from "../agent/wakes";
 import { spawnSync } from "bun";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "fs";
@@ -68,15 +70,19 @@ import { attachmentsNote } from "../providers/files";
 import { configuredProviders, storageDescription } from "../auth/credentials";
 import { findCli } from "../backends/cli";
 import { AGENT_CLIS, agentCli, baseCli } from "../backends/defs";
+import { isAgentBackend } from "../backends/types";
 import { commandList, commandRefusesImages, openInBrowser, runCommand, type Command } from "../commands/index";
-import { loadCustomCommands, type CustomCommand } from "../commands/custom";
+import { loadCustomCommands, slashCommand, type CustomCommand } from "../commands/custom";
+import { sessionCompactAt } from "../backends/compact-at";
 import { loadSkills, skillMentions, withSkills, type Skill } from "../agent/skills";
 import { cliRunsSkills } from "../backends/native-skills";
 import { skillTool } from "../tools/skill-tool";
 import { pluginsFor } from "../plugins/loader";
 import { loadsPluginsNatively, onlyPluginHooks, sessionHookSettings, withoutPluginHooks } from "../plugins/native";
 import { displayPath } from "../util/files";
-import { redact } from "../util/redact";
+import { HIDDEN_CHANGE, hidesChange } from "../util/hidden-change";
+import { redact, redactValues } from "../util/redact";
+import { retryWords } from "../agent/retry-words";
 import { SESSION_VAR } from "../util/session-processes";
 import { SecretStore, secretValueError } from "../agent/secrets";
 import { SessionSignIns, type SignInAnswer, type SignInRequest } from "../agent/sign-ins";
@@ -175,6 +181,37 @@ export class App {
         ready: () => !this.busy && !this.exiting && !this.switching && !this.dialogs.length && !this.dialogQueue.length && !this.queued.length && this.editor.isEmpty && !this.pendingSubmit && !this.goal?.pending() && !this.needsAccount(),
         run: () => void this.compactIdle(),
     });
+    /** The model the session's CLI last said it served, and for which model and account. */
+    private served?: { by: string; id?: string };
+    private servedKey = (m: ModelInfo) => `${modelRef(m)}|${this.session.accountId(m.provider)}`;
+    servedModel(): string | undefined {
+        return this.model && this.served?.by === this.servedKey(this.model) ? this.served.id : undefined;
+    }
+    /** Where the session compacts by itself, as last worked out for the footer: that reads settings files, and the footer is drawn all through a turn. */
+    private compactFull?: { key: string; at?: number };
+    /** Where the session compacts by itself, in tokens of context; undefined where that isn't known or never happens. */
+    compactAt(): number | undefined {
+        const m = this.model;
+        if (!m) return undefined;
+        const project = () => {
+            let trusted = false;
+            try {
+                trusted = this.agent?.cliProjectTrusted() ?? false;
+            } catch {
+                // Can't be checked: its turns run without the project's settings too (Agent.backendTurn).
+            }
+            return { cwd: this.agent?.cliCwd ?? this.cwd, trusted };
+        };
+        return sessionCompactAt({ model: m, accountId: this.session.accountId(m.provider), project, served: this.servedModel(), settings: this.settings });
+    }
+    /** What a full context is, as the window's meter has it: where it compacts, else the model's window. */
+    contextFull(): number | undefined {
+        const m = this.model, win = m?.contextWindow;
+        if (!m || !win) return undefined;
+        const key = [this.servedKey(m), this.servedModel(), win, this.agent?.cliCwd, this.agent?.contextTokens, this.settings.autoCompact, this.settings.autoCompactThreshold].join("|");
+        if (this.compactFull?.key !== key) this.compactFull = { key, at: this.compactAt() };
+        return Math.min(this.compactFull.at || win, win);
+    }
     /** The task running is an idle compaction: a message sent meanwhile cancels it and runs. */
     idleCompacting = false;
     private idleDone?: Promise<void>;
@@ -297,6 +334,7 @@ export class App {
             identity: () => (this.model ? `${modelRef(this.model)}|${this.session.accountId(this.model.provider)}` : ""),
             run: (prompt, job, label) => this.runScheduled(prompt, label, job.kind === "resume"),
             notice: (text, level) => this.notice(text, level),
+            limitLeft: () => this.toolState.wakes?.poke(),
             changed: () => this.renderLive(),
         });
         this.toolState.scheduler = this.schedules.scheduler;
@@ -350,6 +388,7 @@ export class App {
      * apply from now on. True if anything changed.
      */
     projectTrusted(): boolean {
+        this.compactFull = undefined;
         if (this.init.trusted) return false;
         this.init.trusted = true;
         this.reloadSettings();
@@ -473,11 +512,13 @@ export class App {
         this.screen.flushNow();
         // SessionEnd hooks get at most 5 seconds; the last turn's closing snapshot, which goes on after the turn, as long.
         const ended = this.sessionHook("SessionEnd", { reason: "exit" }, AbortSignal.timeout(5000));
-        await Promise.all([ended, disposed, this.agent?.turnSnapshots?.stop(), killAllShells({ state: this.toolState }), this.toolState.lsp?.dispose(), this.toolState.browser?.dispose(),this.toolState.simulator?.dispose(), Promise.race([this.mcp.closeAll(), new Promise((r) => setTimeout(r, 1500))])]);
+        await Promise.all([ended, disposed, this.agent?.turnSnapshots?.stop(), killAllShells({ state: this.toolState }), this.toolState.lsp?.dispose(), this.toolState.browser?.dispose(),this.toolState.simulator?.dispose(), this.toolState.computer?.dispose(), Promise.race([this.mcp.closeAll(), new Promise((r) => setTimeout(r, 1500))])]);
         if (finishWorktree) {
             for (const line of await finishWorktree().catch((e: Error) => [theme.error(`Couldn't remove the worktree: ${redact(e.message)}`)])) this.screen.print(line);
             this.screen.flushNow();
         }
+        // A turn that hasn't stopped by now: how it ended, and what an agent CLI was answered meanwhile.
+        await this.agent?.noteStopped();
         this.screen.stop();
         this.exitResolve?.();
         process.exit(code);
@@ -993,8 +1034,10 @@ export class App {
         return true;
     }
 
-    /** Another conversation doesn't get the last one's browser tabs: they close, and the next page opens its own. */
+    /** Another conversation doesn't get the last one's browser tabs or app windows: the tabs close, and it looks for itself. */
     private leaveBrowser() {
+        this.toolState.computer?.dispose();
+        this.toolState.computer = undefined;
         const browser = this.toolState.browser;
         this.toolState.browser = undefined;
         void browser?.dispose().catch(() => undefined);
@@ -1095,11 +1138,13 @@ export class App {
             this.backgroundTimer = undefined;
         }
         const delegated = this.agent?.delegatedTasks;
+        // The computer stays awake while it works, or a task it delegated does (src/agent/keep-awake.ts).
+        keepAwake.set(this, !this.exiting && (this.busy || Boolean(delegated?.some((t) => t.status === "running"))));
         const ended = this.toolState.background?.sync({ delegated, shells: this.toolState.shells }) ?? [];
-        // A delegated task's end is said already, with where its result goes (Agent.deliverTasks). None with the
-        // agentCli.liveSessions kill switch off, as before.
+        // A delegated task's end is said by the turn it wakes the agent for, unless the user stopped the session: it waits
+        // for their next message then. None with the agentCli.liveSessions kill switch off, as before.
         if (this.settings.agentCli?.liveSessions === false) return;
-        for (const t of ended) if (!delegated?.some((d) => d.id === t.id)) this.notice(redact(endedText(t)), t.status === "failed" ? "warn" : "info");
+        for (const t of ended) if (this.toolState.wakes?.isPaused || !delegated?.some((d) => d.id === t.id)) this.notice(redact(endedText(t)), t.status === "failed" ? "warn" : "info");
     }
 
     /** Turns agent CLIs started by themselves, waiting for the session to be free to adopt them (wake). */
@@ -1119,22 +1164,11 @@ export class App {
 
     /**
      * As the desktop's (Runtime.dropAdopt): a turn a CLI started by itself in the process an account change lets go
-     * of isn't taken over (#408). What it reported is shown and told to the model; a message of the user's it answers
-     * goes back to the prompt if nothing's typed there, to history (↑) if something is, as a blocked one does.
+     * of isn't taken over (#408). What it reported is shown and told to the model.
      */
     private dropAdopt(w: BackendWake) {
         this.adopts = this.adopts.filter((x) => x !== w);
-        if (!w.prompt) return void this.agent?.dropAdopt(w);
-        if (!w.label?.trim()) return;
-        const back: Draft = { text: w.label, attachments: new Map() };
-        const name = getProvider(w.provider)?.name ?? w.provider;
-        const free = this.editor.isEmpty && this.inputMode === "prompt";
-        if (free) this.editor.restore([back]);
-        else this.editor.pushHistory(w.label, back);
-        const message = `${name} was restarted for the account change before it answered your message. ${free ? "It's back in the prompt" : "It's in history (↑)"}, to send again.`;
-        this.session.recordNotice("warn", message);
-        this.notice(message, "warn");
-        this.renderLive();
+        this.agent?.dropAdopt(w);
     }
 
     /** A controller for the current session's /goal; a resumed session's goal comes back paused. */
@@ -1555,7 +1589,7 @@ export class App {
             }
             case "tool_start":
                 this.receiving.delete(e.call.id);
-                this.active.set(e.call.id, { call: e.call, title: e.title, tool: e.tool, startedAt: Date.now(), progress: "" });
+                this.active.set(e.call.id, { call: e.call, title: redact(e.title), tool: e.tool, startedAt: Date.now(), progress: "" });
                 break;
             case "tool_progress": {
                 const a = this.active.get(e.id);
@@ -1565,7 +1599,7 @@ export class App {
             case "tool_approved": {
                 const a = this.active.get(e.id);
                 if (a) {
-                    a.autoReason = e.reason;
+                    a.autoReason = e.reason && redact(e.reason);
                     a.sandboxed = e.sandboxed;
                 }
                 break;
@@ -1573,7 +1607,8 @@ export class App {
             case "tool_end": {
                 const a = this.active.get(e.call.id);
                 // Retitled at its end (a backend's web search, whose query comes then).
-                if (a && e.title) a.title = e.title;
+                if (a && e.title) a.title = redact(e.title);
+                this.printSkippedPlan(e.call);
                 this.printToolResult(e.call, e.result, e.durationMs);
                 this.active.delete(e.call.id);
                 // A shell it started (or stopped) is in the list now, and looked at from here on, not from the turn's end.
@@ -1586,10 +1621,11 @@ export class App {
                 if (this.continuationSource === undefined) this.flushStream();
                 this.notice(e.message, e.level);
                 break;
+            case "starts_over":
             case "retry":
-                // It goes on with the same response (`keep`): what's shown stays.
-                if (e.keep) {
-                    this.status = `${e.reason.slice(0, 80)} · retrying (attempt ${e.attempt})`;
+                // It waits to ask for the response again (`keep`): what's shown stays until then.
+                if (e.type === "retry" && e.keep) {
+                    this.status = `${retryWords(e.reason).slice(0, 80)} · retrying (attempt ${e.attempt})`;
                     break;
                 }
                 if (this.md?.hasContent || this.mdLines) this.notice("(connection problem; the partial response above was discarded and is being retried)", "warn");
@@ -1610,7 +1646,7 @@ export class App {
                     this.printAssistant(this.md.push(this.mdSource));
                     this.screen.redraw();
                 }
-                this.status = `${e.reason.slice(0, 80)} · retrying in ${Math.ceil(e.delayMs / 1000)}s (attempt ${e.attempt})`;
+                this.status = e.type === "starts_over" ? undefined : `${retryWords(e.reason).slice(0, 80)} · retrying in ${Math.ceil(e.delayMs / 1000)}s (attempt ${e.attempt})`;
                 break;
             case "goal":
                 // Not from a CLI the session has switched away from (its goal paused there as the switch went through).
@@ -1628,9 +1664,13 @@ export class App {
                 }
                 break;
             case "usage":
+                if (e.usage.resolvedModel && this.model) this.served = { by: this.servedKey(this.model), id: parseModelRef(e.usage.resolvedModel)?.id };
                 this.turnTokens += e.usage.outputTokens;
                 this.streamChars = 0;
                 this.thinkingNow = false;
+                break;
+            case "compacts_at":
+                this.compactFull = undefined;
                 break;
             case "compact_start":
                 this.verb = e.idle ? "Compacting while idle" : "Compacting conversation";
@@ -1674,14 +1714,14 @@ export class App {
         if (!a && (e.type === "request_start" || e.type === "tool_start")) {
             // A background task's time counts from its start, not from when its call returned.
             const startedAt = this.agent?.delegatedTasks.find((t) => t.callId === parentId)?.startedAt ?? Date.now();
-            a = { call: { type: "tool_call", id: parentId, name: "Task", input: { description: label } }, title: `Task(${label})`, startedAt, progress: "" };
+            a = { call: { type: "tool_call", id: parentId, name: "Task", input: { description: label } }, title: redact(`Task(${label})`), startedAt, progress: "" };
             this.detached.set(parentId, a);
         }
         if (!a) return;
         a.sub ??= { label, tools: [], count: 0, tokens: 0, startedAt: a.startedAt };
         if (e.type === "tool_start") {
             a.sub.count++;
-            a.sub.tools.push(e.title);
+            a.sub.tools.push(redact(e.title));
             if (a.sub.tools.length > 3) a.sub.tools.shift();
         } else if (e.type === "usage") a.sub.tokens += e.usage.outputTokens + e.usage.inputTokens + (e.usage.cacheReadTokens ?? 0);
         else if (e.type === "activity") a.progress = e.text ?? "";
@@ -1704,8 +1744,9 @@ export class App {
         const verbose = this.verbose;
         const todos = this.toolState.todos.map((t) => ({ ...t }));
         const denied = /^The user declined/.test(result.content);
+        const content = redact(result.content);
         const state = denied ? "denied" : result.isError ? "error" : "ok";
-        const d = result.display;
+        const d = result.display && shownDisplay(result.display);
         const max = verbose ? 200 : 4;
         // Laid out again for the new width after a resize, from what was known when it finished.
         this.screen.print((cols) => {
@@ -1713,16 +1754,16 @@ export class App {
             if (sandboxed && autoReason === "sandboxed") out.push(theme.subtle("  ⎿  ran in the sandbox"));
             else if (autoReason && autoReason !== "hook") out.push(theme.subtle(`  ⎿  auto-approved${sandboxed ? " (sandboxed)" : ""}: ${truncate(autoReason, cols - 34)}`));
             if (call.name === "Task" && d?.summary === "Started in the background") {
-                const id = /background task (task-\d+)/.exec(result.content)?.[1];
+                const id = /background task (task-\d+)/.exec(content)?.[1];
                 out.push(theme.muted(`  ⎿  Running in the background${id ? ` as ${id}` : ""} · /tasks shows it`));
             } else if ((call.name === "Task" || call.name === DELEGATE_TOOL) && sub) {
                 out.push(theme.muted(`  ⎿  ${result.isError ? "Failed" : "Done"} (${sub.count} tool use${sub.count === 1 ? "" : "s"} · ${formatTokens(sub.tokens)} tokens · ${formatDuration(durationMs)})`));
-                if (verbose) out.push(...resultLines(result.content, cols, 40));
+                if (verbose) out.push(...resultLines(content, cols, 40));
             } else if (denied) {
-                const fb = result.content.match(/said:\n([\s\S]*)$/)?.[1];
+                const fb = content.match(/said:\n([\s\S]*)$/)?.[1];
                 out.push(theme.warning(`  ⎿  ${fb ? `Declined: ${truncate(fb.split("\n")[0]!, cols - 18)}` : "Declined by user"}`));
             } else if (result.isError) {
-                out.push(...resultLines(redact(result.content), cols, verbose ? 40 : 3, theme.error));
+                out.push(...resultLines(content, cols, verbose ? 40 : 3, theme.error));
             } else if (call.name === "TodoWrite") {
                 out.push(...renderTodos(todos, cols));
             } else if (d?.diff) {
@@ -1733,15 +1774,15 @@ export class App {
                 if (d.diagnostics) out.push(...renderDiagnostics(d.diagnostics, cols, verbose ? 40 : 3));
             } else if (d?.body !== undefined || call.name === "Bash" || call.name === "BashOutput") {
                 // With a display, its body is what to show (none: the summary says it all).
-                const body = d ? (d.body ?? "") : result.content;
+                const body = d ? (d.body ?? "") : content;
                 if (d?.summary) out.push(theme.muted(`  ⎿  ${d.summary}`));
                 if (body.trim()) out.push(...resultLines(body, cols, max, (s) => s));
                 else if (!d?.summary) out.push(theme.muted("  ⎿  (no output)"));
             } else if (d?.summary) {
                 out.push(theme.muted(`  ⎿  ${d.summary}`));
-                if (verbose) out.push(...resultLines(result.content, cols, 40).map((l) => l.replace("  ⎿  ", "     ")));
+                if (verbose) out.push(...resultLines(content, cols, 40).map((l) => l.replace("  ⎿  ", "     ")));
             } else {
-                out.push(...resultLines(result.content, cols, max));
+                out.push(...resultLines(content, cols, max));
             }
             return out;
         });
@@ -1794,7 +1835,11 @@ export class App {
     }
 
     private async permissionDialog(req: PermissionRequest): Promise<PermissionResponse> {
-        const { tool, input, decision } = req;
+        const { tool, decision } = req;
+        // What's shown never holds a secret; what the answer is about (the file, the rules) stays as asked.
+        const input = redactValues(req.input ?? {}) as Record<string, any>;
+        const preview = req.preview && shownDisplay(req.preview);
+        const [askedTitle, reason, classifierReason, summary] = [req.title, decision.reason, req.classifierReason, req.summary].map((t) => t && redact(t));
         const cols = termCols();
         const header: string[] = [];
         let title = "Tool use";
@@ -1802,18 +1847,18 @@ export class App {
         const projectName = localFolderOf(this.cwd).split("/").pop() || this.cwd;
         type Choice = "yes" | "session" | "always" | "session-edits" | "no";
         const items: SelectItem<Choice>[] = [{ label: "Yes", value: "yes" }];
-        if (decision.grant) items.push({ label: `Yes, and allow ${bold(decision.grant.label)} for the session`, value: "session" });
+        if (decision.grant) items.push({ label: `Yes, and allow ${bold(redact(decision.grant.label))} for the session`, value: "session" });
         const suggestions = decision.suggestions ?? [];
         // Where a generated summary can't be checked against the command, more of the command shows.
         let hiddenNote = "";
 
-        if (req.agentLabel) header.push(theme.muted(`Requested by sub-agent: ${req.agentLabel}`), "");
+        if (req.agentLabel) header.push(theme.muted(`Requested by sub-agent: ${redact(req.agentLabel)}`), "");
         if (isShellTool(tool.name)) {
             title = tool.name === "Monitor" ? "Monitor command" : req.secrets?.length ? "Bash command with secrets" : "Bash command";
             const cmd = String(input.command ?? "");
             const { highlightCode } = await import("./highlight");
             const lines = highlightCode(cmd, "sh");
-            const shown = req.summary ? 40 : 12;
+            const shown = summary ? 40 : 12;
             header.push(...lines.slice(0, shown).map((l) => "  " + l));
             if (lines.length > shown) {
                 header.push(theme.subtle(`  … +${lines.length - shown} lines`));
@@ -1825,62 +1870,71 @@ export class App {
             if (decision.sandbox && hosts.length) header.push(theme.muted(`  Sandboxed, with network access to ${hosts.join(", ")}`));
             if (!decision.dangerous && suggestions.length) {
                 const label = suggestions.map((s) => s.replace(/^Bash\((.*?)(:\*)?\)$/, "$1")).join(", ");
-                items.push({ label: `Yes, and don't ask again for ${bold(label)} commands in ${bold(projectName)}`, value: "always" });
+                items.push({ label: `Yes, and don't ask again for ${bold(redact(label))} commands in ${bold(projectName)}`, value: "always" });
             }
         } else if (tool.category === "edit") {
             const path = toolPath(tool.name, input) ?? "";
-            const exists = (await import("fs")).existsSync(path.startsWith("/") ? path : join(this.toolState.cwd, path));
+            const asked = toolPath(tool.name, req.input) ?? "";
+            const exists = (await import("fs")).existsSync(asked.startsWith("/") ? asked : join(this.toolState.cwd, asked));
             title = tool.name === "Write" ? (exists ? "Overwrite file" : "Create file") : tool.name === "NotebookEdit" ? "Edit notebook" : "Edit file";
             header.push(bold(displayPath(path.startsWith("/") ? path : join(this.toolState.cwd, path), this.cwd)));
-            if (req.preview?.summary) header.push(theme.muted(req.preview.summary));
-            const diff = req.preview?.diff;
+            if (preview?.summary) header.push(theme.muted(preview.summary));
+            const diff = preview?.diff;
             if (diff) {
                 const room = Math.max(6, termRows() - 16);
                 const body = diff.before ? renderDiff(diff.path, diff.before, diff.after, cols - 8, { maxLines: room }) : renderFilePreview(diff.path, diff.after, cols - 8, room);
-                header.push("", ...body);
+                const hidden = hidesChange(req.preview!.diff!.before, req.preview!.diff!.after);
+                // Not "(no changes)" where all that changes is hidden.
+                if (!hidden || diff.before !== diff.after) header.push("", ...body);
+                if (hidden) header.push("", theme.warning(HIDDEN_CHANGE));
             }
             if (decision.offerAcceptEdits) items.push({ label: `Yes, allow all edits during this session ${theme.muted("(shift+tab)")}`, value: "session-edits" });
-            else if (suggestions.length) items.push({ label: `Yes, and allow edits in ${bold(suggestions[0]!.replace(/^Edit\(\/?(.*?)\/\*\*\)$/, "$1"))} this session`, value: "always" });
+            else if (suggestions.length) items.push({ label: `Yes, and allow edits in ${bold(redact(suggestions[0]!).replace(/^Edit\(\/?(.*?)\/\*\*\)$/, "$1"))} this session`, value: "always" });
         } else if (tool.category === "read") {
             title = "Read outside the workspace";
             header.push(bold(toolPath(tool.name, input) ?? ""));
-            if (suggestions.length) items.push({ label: `Yes, and allow reading from ${bold(suggestions[0]!.replace(/^Read\(\/?(.*?)\/\*\*\)$/, "$1"))} this session`, value: "always" });
+            if (suggestions.length) items.push({ label: `Yes, and allow reading from ${bold(redact(suggestions[0]!).replace(/^Read\(\/?(.*?)\/\*\*\)$/, "$1"))} this session`, value: "always" });
         } else if (tool.name === "WebFetch") {
             title = "Fetch web page";
             header.push(bold(String(input.url ?? "")));
             if (input.prompt) header.push(theme.muted(String(input.prompt).slice(0, 200)));
-            if (suggestions.length) items.push({ label: `Yes, and don't ask again for ${bold(suggestions[0]!.replace(/^WebFetch\(domain:(.*)\)$/, "$1"))}`, value: "always" });
+            if (suggestions.length) items.push({ label: `Yes, and don't ask again for ${bold(redact(suggestions[0]!).replace(/^WebFetch\(domain:(.*)\)$/, "$1"))}`, value: "always" });
         } else if (SIMULATOR_TOOL_HEADINGS[tool.name]) {
             title = SIMULATOR_TOOL_HEADINGS[tool.name]!;
-            header.push(bold(req.preview?.summary ?? req.title));
+            header.push(bold(preview?.summary ?? askedTitle!));
+        } else if (COMPUTER_TOOL_HEADINGS[tool.name]) {
+            title = COMPUTER_TOOL_HEADINGS[tool.name]!;
+            header.push(bold(preview?.summary ?? askedTitle!));
+            if (preview?.body) header.push("", ...preview.body.split("\n").slice(0, 12).map((l) => "  " + l));
+            if (suggestions.length && decision.grant) items.push({ label: `Yes, and don't ask again for ${bold(decision.grant.label)} in ${bold(projectName)}`, value: "always" });
         } else if (BROWSER_TOOL_HEADINGS[tool.name]) {
             title = BROWSER_TOOL_HEADINGS[tool.name]!;
-            header.push(bold(tool.name === "BrowserNavigate" ? String(input.url ?? "") : req.title));
-            if (req.preview?.summary && tool.name !== "BrowserNavigate") header.push(theme.muted(req.preview.summary));
-            if (req.preview?.body) header.push("", ...req.preview.body.split("\n").slice(0, 12).map((l) => "  " + l));
-            if (suggestions.length) items.push({ label: tool.name === "BrowserNavigate" ? `Yes, and don't ask again for ${bold(suggestions[0]!.replace(/^WebFetch\(domain:(.*)\)$/, "$1"))}` : `Yes, and don't ask again for ${bold(tool.name)} in ${bold(projectName)}`, value: "always" });
-        } else if (GIT_TOOL_HEADINGS[tool.name]) {
-            title = GIT_TOOL_HEADINGS[tool.name]!;
-            if (req.preview?.summary) header.push(theme.muted(req.preview.summary));
-            const body = (req.preview?.body ?? "").split("\n");
-            if (req.preview?.body) header.push("", ...body.slice(0, 16).map((l) => "  " + l));
+            header.push(bold(tool.name === "BrowserNavigate" ? String(input.url ?? "") : askedTitle!));
+            if (preview?.summary && tool.name !== "BrowserNavigate") header.push(theme.muted(preview.summary));
+            if (preview?.body) header.push("", ...preview.body.split("\n").slice(0, 12).map((l) => "  " + l));
+            if (suggestions.length) items.push({ label: tool.name === "BrowserNavigate" ? `Yes, and don't ask again for ${bold(redact(suggestions[0]!).replace(/^WebFetch\(domain:(.*)\)$/, "$1"))}` : `Yes, and don't ask again for ${bold(tool.name)} in ${bold(projectName)}`, value: "always" });
+        } else if (GIT_TOOL_HEADINGS[tool.name] ?? GITHUB_TOOL_HEADINGS[tool.name]) {
+            title = (GIT_TOOL_HEADINGS[tool.name] ?? GITHUB_TOOL_HEADINGS[tool.name])!;
+            if (preview?.summary) header.push(theme.muted(preview.summary));
+            const body = (preview?.body ?? "").split("\n");
+            if (preview?.body) header.push("", ...body.slice(0, 16).map((l) => "  " + l));
             if (body.length > 16) header.push(theme.subtle(`  … +${body.length - 16} lines`));
             if (suggestions.length) items.push({ label: `Yes, and don't ask again for ${bold(tool.name)} in ${bold(projectName)}`, value: "always" });
         } else if (tool.category === "mcp") {
             title = "MCP tool";
-            header.push(bold(req.title));
+            header.push(bold(askedTitle!));
             const args = JSON.stringify(input, null, 2).split("\n");
             header.push(...args.slice(0, 12).map((l) => theme.muted("  " + l)));
             if (args.length > 12) header.push(theme.subtle(`  … +${args.length - 12} lines`));
-            if (suggestions.length) items.push({ label: `Yes, and don't ask again for ${bold(tool.name)} in ${bold(projectName)}`, value: "always" });
+            if (suggestions.length) items.push({ label: `Yes, and don't ask again for ${bold(redact(tool.name))} in ${bold(projectName)}`, value: "always" });
         } else {
-            header.push(bold(req.title));
+            header.push(bold(askedTitle!));
         }
-        if (decision.dangerous) header.unshift(theme.error(`⚠ ${decision.reason ?? "This action is potentially destructive."}`), "");
-        else if (decision.reason && !isShellTool(tool.name)) header.push("", theme.muted(decision.reason));
-        if (req.classifierReason) header.push("", theme.autoMode(`Auto mode asked you because: ${req.classifierReason}`));
+        if (decision.dangerous) header.unshift(theme.error(`⚠ ${reason ?? "This action is potentially destructive."}`), "");
+        else if (reason && !isShellTool(tool.name)) header.push("", theme.muted(reason));
+        if (classifierReason) header.push("", theme.autoMode(`Auto mode asked you because: ${classifierReason}`));
         // What it does in a line, above the command, marked as the model's.
-        if (req.summary) header.unshift(theme.muted("AI summary: ") + bold(req.summary) + (hiddenNote ? theme.warning(hiddenNote) : ""), "");
+        if (summary) header.unshift(theme.muted("AI summary: ") + bold(summary) + (hiddenNote ? theme.warning(hiddenNote) : ""), "");
         header.push("", "Do you want to proceed?");
         items.push({ label: `No, and tell ${APP_TITLE} what to do differently ${theme.muted("(esc)")}`, value: "no" });
         // Its sub-agent was stopped while this was put together.
@@ -1905,8 +1959,10 @@ export class App {
         // Withdrawn when its sub-agent is stopped.
         const withdraw = () => d.cancel();
         req.signal?.addEventListener("abort", withdraw, { once: true });
-        const choice = ((await this.showDialog(d).finally(() => req.signal?.removeEventListener("abort", withdraw))) as Choice | undefined) ?? "no";
+        const choice = (await this.showDialog(d).finally(() => req.signal?.removeEventListener("abort", withdraw))) as Choice | undefined;
         if (req.signal?.aborted) return { allow: false };
+        // Ctrl+C on the turn closes every prompt, a background sub-agent's too: that's no answer to it.
+        if (choice === undefined && this.abort?.signal.aborted) return { allow: false, unanswered: true };
         switch (choice) {
             case "yes":
                 return { allow: true };
@@ -1926,7 +1982,7 @@ export class App {
         if (signal.aborted) return undefined;
         const d = new InputDialog({
             title: `The agent asks for a secret: ${name}`,
-            header: [purpose, theme.muted(`Only this session's shell commands see the value, as $${name}; the agent gets its name.`)],
+            header: [redact(purpose), theme.muted(`Only this session's shell commands see the value, as $${name}; the agent gets its name.`)],
             secret: true,
             exact: true,
             placeholder: "Type or paste the value (input is hidden)",
@@ -1963,9 +2019,9 @@ export class App {
     /** Before something that spends money or can't be taken back: asked whatever the mode. Esc, or the turn stopping, is a no. */
     private async confirm(req: ConfirmRequest, signal: AbortSignal): Promise<"yes" | "other" | "no"> {
         if (signal.aborted) return "no";
-        const header = [...(req.facts ?? []).map(([k, v]) => `${theme.muted(k.padEnd(8))} ${v}`), ...(req.commands ?? []).map((c) => theme.muted(`$ ${c}`))];
+        const header = [...(req.facts ?? []).map(([k, v]) => `${theme.muted(k.padEnd(8))} ${redact(v)}`), ...(req.commands ?? []).map((c) => theme.muted(`$ ${redact(c)}`))];
         const items: SelectItem<"yes" | "other" | "no">[] = [{ label: req.yes, value: "yes" }, ...(req.other ? [{ label: req.other, value: "other" as const }] : []), { label: req.no, value: "no" }];
-        const d = new SelectDialog<"yes" | "other" | "no">({ title: `${req.title}?`, header, items, numbers: true, initial: req.danger ? items.length - 1 : 0, color: req.danger ? theme.error : theme.info });
+        const d = new SelectDialog<"yes" | "other" | "no">({ title: `${redact(req.title)}?`, header, items, numbers: true, initial: req.danger ? items.length - 1 : 0, color: req.danger ? theme.error : theme.info });
         void this.notifier.notify("question");
         const withdraw = () => d.cancel();
         signal.addEventListener("abort", withdraw, { once: true });
@@ -2053,7 +2109,7 @@ export class App {
     private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean): Promise<string[] | undefined> {
         const OTHER = "\u0000other";
         // A title is one line: the rest (an MCP server's form puts its message and the field on separate lines) goes under it.
-        const [title = "", ...more] = question.split("\n");
+        const [title = "", ...more] = redact(question).split("\n");
         const header = more.length ? more.map((l) => theme.muted(l)) : undefined;
         void this.notifier.notify("question");
         if (!options.length) {
@@ -2061,7 +2117,7 @@ export class App {
             const text = await this.showDialog(new InputDialog({ title, header, placeholder: "Your answer", color: theme.info }));
             return text === undefined ? undefined : [text];
         }
-        const items: SelectItem<string>[] = options.map((o) => ({ label: o.label, value: o.label, description: o.description }));
+        const items: SelectItem<string>[] = options.map((o) => ({ label: redact(o.label), value: o.label, description: o.description && redact(o.description) }));
         items.push({ label: theme.muted("Type something else…"), value: OTHER });
         const d = new SelectDialog<string>({ title, header, items, multi, numbers: true, color: theme.info });
         const r = await this.showDialog(d);
@@ -2075,8 +2131,24 @@ export class App {
         return arr;
     }
 
-    private async approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string }> {
-        this.screen.print((cols) => ["", `${theme.planMode(BULLET)} ${bold("Plan ready for review")}`, ...renderMarkdown(plan, cols - 4).map((l) => "  " + l)]);
+    /** A plan that ended without being asked about (the user went on, or had left plan mode): shown here, above how it ended. */
+    private printSkippedPlan(call: ToolCallPart) {
+        if (call.name !== "ExitPlanMode") return;
+        const plan = call.input?.plan;
+        const asked = this.planAsked;
+        this.planAsked = false;
+        if (asked || typeof plan !== "string" || !plan.trim()) return;
+        const text = redact(plan);
+        this.screen.print((cols) => ["", `${theme.planMode(BULLET)} ${bold("Plan")}`, ...renderMarkdown(text, cols - 4).map((l) => "  " + l)]);
+    }
+
+    /** The plan was asked about (and so shown), until its call ends. */
+    private planAsked = false;
+
+    private async approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; unanswered?: boolean }> {
+        this.planAsked = true;
+        const text = redact(plan);
+        this.screen.print((cols) => ["", `${theme.planMode(BULLET)} ${bold("Plan ready for review")}`, ...renderMarkdown(text, cols - 4).map((l) => "  " + l)]);
         type C = "accept" | "manual" | "auto" | "no";
         const d = new SelectDialog<C>({
             title: "Ready to code?",
@@ -2092,7 +2164,8 @@ export class App {
         });
         void this.notifier.notify("plan");
         const c = (await this.showDialog(d)) as C | undefined;
-        if (!c) return { approved: false };
+        // Esc keeps planning; Ctrl+C on the turn, or quitting, only closes it.
+        if (!c) return { approved: false, ...(this.exiting || this.abort?.signal.aborted ? { unanswered: true } : {}) };
         if (c === "no") {
             const fb = await this.showDialog(new InputDialog({ title: "What should change in the plan?", placeholder: "Feedback for the next revision", color: theme.planMode, multiline: true }));
             return { approved: false, feedback: fb };
@@ -2312,6 +2385,7 @@ export class App {
             return this.interrupt();
         }
         if (this.goal?.pending()) {
+            this.toolState.wakes?.pause();
             this.goal.pause("Stopped with esc. It continues after your next message, or /goal resume.");
             this.notice("Goal paused. Send a message or /goal resume to continue; /goal clear removes it.", "warn");
             return;
@@ -2649,7 +2723,6 @@ export class App {
     async submitText(input: string | Draft, followUp?: FollowUp, drained = false) {
         const draft: Draft = typeof input === "string" ? { text: input, attachments: new Map() } : input;
         const text = plainText(draft.text);
-        this.toolState.wakes?.resume();
         if (this.switching) await this.switching.catch(() => undefined);
         if (text.startsWith("/") && !text.startsWith("//")) {
             const handled = await runCommand(this, text, draft);
@@ -2661,7 +2734,10 @@ export class App {
             const q: QueuedDraft = { ...draft, mode: this.busy ? (followUp ?? this.followUp()) : "queue" };
             this.queued.push(q);
             this.queueUpdated();
-            if (q.mode === "steer" && this.joins(q)) this.agent?.queueChanged?.();
+            if (q.mode === "steer" && this.joins(q)) {
+                this.toolState.wakes?.resume();
+                this.agent?.queueChanged?.();
+            }
             // Back before an idle compaction is done: it stops, and this runs on the cache that's still warm.
             if (this.idleCompacting) this.abort?.abort();
             return;
@@ -2703,6 +2779,8 @@ export class App {
         this.idleCompact.disarm();
         // The user's own turn: a resume waiting for the usage limit isn't needed.
         if (!this.scheduledTurn) this.schedules.userSent();
+        // What a stop held back may start turns again: this one is the user's.
+        if (!this.scheduledTurn && opts.kind !== "wake") this.toolState.wakes?.resume();
         this.scheduledTurn = false;
         const ac = (this.abort = new AbortController());
         this.turnStart = Date.now();
@@ -2746,14 +2824,15 @@ export class App {
                 notices.push(...res.notices);
                 for (const n of notices) this.notice(n, "warn");
                 if (attached.length) this.notice(`Attached ${attached.join(", ")}`);
-                reason = await agent.run(parts, { signal: ac.signal, display: opts.display ?? text, kind: opts.kind, ...(opts.adopt ? { adopt: opts.adopt } : {}) });
+                // Typed as a command, and not taken by one of Cavvy's (runCommand): the agent CLI runs it.
+                const cliCommand = (opts.kind ?? "prompt") === "prompt" && text.startsWith("/") && isAgentBackend(this.client) && slashCommand(text) !== undefined;
+                reason = await agent.run(parts, { signal: ac.signal, display: opts.display ?? text, kind: opts.kind, ...(cliCommand ? { cliCommand: true } : {}), ...(opts.adopt ? { adopt: opts.adopt } : {}) });
             }
         } catch (e) {
             this.notice(`Unexpected error: ${redact((e as Error).message)}`, "error");
             reason = "error";
         } finally {
             this.busy = false;
-            keepAwake.set(this, false);
             this.persistBackground();
             this.takeBackBlockedAt = 0;
             this.abort = undefined;
@@ -2946,8 +3025,10 @@ export class App {
         const adopt = this.adopts.shift();
         if (adopt) {
             const label = adopt.label?.trim() || `${getProvider(adopt.provider)?.name ?? adopt.provider} reported back`;
-            return void this.startTurn(label, { display: label, kind: adopt.prompt ? "prompt" : "wake", adopt });
+            return void this.startTurn(label, { display: label, kind: "wake", adopt });
         }
+        // Stopped at the usage limit until it resets: they go with the resume, or with the user's message if that's first.
+        if (this.schedules.resuming) return;
         const wakes = this.toolState.wakes!.takeForTurn();
         if (!wakes.length) return;
         void this.startTurn(formatWakes(wakes), { display: wakeDisplay(wakes), kind: "wake", wakes });
@@ -3020,6 +3101,8 @@ export class App {
             this.active.clear();
             this.detached.clear();
             this.renderLive();
+            // A task that ended meanwhile: nothing keeps the computer awake now.
+            this.persistBackground();
             this.afterTask(ac.signal.aborted && !carryOn);
         }
     }
@@ -3314,7 +3397,7 @@ export class App {
             block(tl.map((l, i) => (i === 0 ? theme.muted("✻ ") : "  ") + italic(theme.muted(l))));
         }
         for (const [, r] of this.receiving) {
-            block([`${theme.muted(BULLET)} ${bold(r.name)} ${theme.muted(r.chars ? `writing… ${formatTokens(r.chars)} chars` : "preparing…")}`]);
+            block([`${theme.muted(BULLET)} ${bold(redact(r.name))} ${theme.muted(r.chars ? `writing… ${formatTokens(r.chars)} chars` : "preparing…")}`]);
         }
         const progressLines = rows >= 36 ? 8 : 4;
         for (const a of [...this.active.values(), ...this.detached.values()]) {
@@ -3416,12 +3499,10 @@ export class App {
         if (monitors) parts.push(theme.success(`◉ ${monitors} monitor${monitors === 1 ? "" : "s"}`));
         if (this.model) parts.push(shortModel(this.model));
         if (this.model?.supportsFastMode && (this.session.fastMode ?? this.settings.fastMode)) parts.push("↯ fast");
-        if (this.agent && this.model?.contextWindow) {
-            const used = this.agent.contextTokens || 0;
-            if (used) {
-                const pct = Math.round((used / this.model.contextWindow) * 100);
-                parts.push(pct >= 70 ? theme.warning(`${pct}% context`) : `${pct}% context`);
-            }
+        const full = this.agent?.contextTokens ? this.contextFull() : undefined;
+        if (full) {
+            const pct = Math.round(Math.min(1, this.agent!.contextTokens / full) * 100);
+            parts.push(pct >= 70 ? theme.warning(`${pct}% context`) : `${pct}% context`);
         }
         if (this.session?.cost) parts.push(formatCost(this.session.cost, this.session.costUnknown));
         const sched = this.schedules.scheduler;
@@ -3500,6 +3581,16 @@ function shortModel(m: ModelInfo): string {
     return m.name ?? m.id.replace(/^claude-/, "").replace(/^(anthropic|openai|google|meta-llama|mistralai|x-ai|deepseek|qwen)\//, "");
 }
 
+/** A call's display without the secrets in it: a diff's file text, a preview. */
+function shownDisplay(d: ToolDisplay): ToolDisplay {
+    return {
+        ...d,
+        ...(d.summary !== undefined ? { summary: redact(d.summary) } : {}),
+        ...(d.body !== undefined ? { body: redact(d.body) } : {}),
+        ...(d.diff ? { diff: { path: d.diff.path, before: redact(d.diff.before), after: redact(d.diff.after) } } : {}),
+    };
+}
+
 function displayTitle(title: string, tool?: Tool<any>): string {
     if (!tool) return title;
     // "Edit(src/x.ts)" reads better as "Update(src/x.ts)"
@@ -3508,11 +3599,12 @@ function displayTitle(title: string, tool?: Tool<any>): string {
 }
 
 export function renderTodos(todos: TodoItem[], cols: number): string[] {
-    return todos.map((t, i) => {
+    return todos.map((todo, i) => {
+        const t = { status: todo.status, text: redact((todo.status === "in_progress" ? todo.activeForm : undefined) ?? todo.content) };
         const prefix = i === 0 ? "  ⎿  " : "     ";
-        if (t.status === "completed") return theme.muted(prefix) + theme.success("☒ ") + strike(theme.muted(truncate(t.content, cols - 10)));
-        if (t.status === "in_progress") return theme.muted(prefix) + theme.accent("◼ ") + bold(truncate(t.activeForm ?? t.content, cols - 10));
-        return theme.muted(prefix) + "☐ " + truncate(t.content, cols - 10);
+        if (t.status === "completed") return theme.muted(prefix) + theme.success("☒ ") + strike(theme.muted(truncate(t.text, cols - 10)));
+        if (t.status === "in_progress") return theme.muted(prefix) + theme.accent("◼ ") + bold(truncate(t.text, cols - 10));
+        return theme.muted(prefix) + "☐ " + truncate(t.text, cols - 10);
     });
 }
 

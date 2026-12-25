@@ -5,7 +5,7 @@
 // Esc stops only the answer. Nothing here runs the real CLI.
 
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 import { fakeLog } from "./helpers/fake-env";
@@ -87,6 +87,8 @@ async function until(cond: () => boolean, ms = 8000, what = "condition") {
 interface Opts {
     settings?: any;
     ask?: (req: PermissionRequest) => PermissionResponse | Promise<PermissionResponse>;
+    /** The answer to a plan it presents (none: nobody to ask). */
+    plan?: NonNullable<import("../src/tools/types").ToolUI["approvePlan"]>;
     /** No wake handler: the run takes the CLI's report turns itself (as -p does). */
     oneShot?: boolean;
     session?: InstanceType<typeof Session>;
@@ -119,15 +121,21 @@ async function makeAgent(o: Opts = {}) {
         host: {
             emit: (e) => events.push(e),
             drainQueued: o.drain ?? (() => queued.shift() ?? []),
-            ui: {},
+            ui: o.plan ? { approvePlan: o.plan } : {},
             askPermission: o.ask ? async (req) => o.ask!(req) : o.oneShot ? undefined : async () => ({ allow: true }),
             ...(o.oneShot ? {} : { wake: (w: BackendWake) => void wakes.push(w) }),
         },
     });
     const run = (text: string, signal = new AbortController().signal) => agent.run([{ type: "text", text }], { signal });
+    /** The mode as the user switches it: the agent hears of it (setMode: only as it's read next). */
+    const switchMode = (m: typeof mode) => {
+        const from = mode;
+        mode = m;
+        agent.noteModeChange(from, m);
+    };
     /** Adopt a wake as the runtime does: a wake turn that takes the CLI's own turn. */
     const adopt = (w: BackendWake, signal = new AbortController().signal) => agent.run([{ type: "text", text: w.label ?? "reported back" }], { signal, kind: w.prompt ? "prompt" : "wake", adopt: w });
-    return { agent, events, wakes, session, run, adopt, background, client: client as ClaudeCodeBackend, setMode: (m: typeof mode) => (mode = m), queued };
+    return { agent, events, wakes, session, run, adopt, background, client: client as ClaudeCodeBackend, setMode: (m: typeof mode) => (mode = m), switchMode, queued };
 }
 
 describe("final review, blocker 3: a task's label is redacted whole, then cut", () => {
@@ -169,6 +177,23 @@ describe("a prompt with Cavvy's catch-up (after a model switch) goes as the user
 });
 
 describe("one Claude Code process per session", () => {
+    for (const liveSessions of [true, false]) test(`a silent initialize ends the turn, preserves the saved session and sends no user message (live ${liveSessions})`, async () => {
+        const { run, client, session, events } = await makeAgent({ settings: { agentCli: { liveSessions } } });
+        expect(await run("already answered")).toBe("done");
+        const before = { ...session.backends.get("claude-code")! };
+        await client.shutdown();
+        liveTiming.initializeMs = 350;
+        process.env.FAKE_HANG_INITIALIZE = "1";
+        expect(await run("not received")).toBe("error");
+        expect(notices(events).join(" ")).toContain("initialize");
+        expect(userTexts().join(" ")).not.toContain("not received");
+        expect(session.backends.get("claude-code")).toEqual(before);
+        delete process.env.FAKE_HANG_INITIALIZE;
+        expect(await run("try again")).toBe("done");
+        expect(userTexts().join(" ").split("not received")).toHaveLength(2);
+        expect(starts().at(-1).argv).toContain(before.id);
+    });
+
     test("serves two turns on one process (the same pid)", async () => {
         const { run, events } = await makeAgent();
         process.env.FAKE_SCENARIO = "silent";
@@ -357,47 +382,6 @@ describe("Esc stops only the answer", () => {
         expect(starts().length).toBe(1);
     });
 
-    test("Esc with a message the user sent meanwhile sends it at once in place of the turn, and its turn comes back as theirs", async () => {
-        process.env.FAKE_SCENARIO = "agent-background-hang";
-        process.env.FAKE_SECOND_SCENARIO = "silent";
-        process.env.FAKE_BACKGROUND_MS = "3000";
-        const { run, events, wakes, adopt, agent } = await makeAgent();
-        const { ac, done } = await startHanging(run, events);
-        expect(agent.sendNow("Use the other branch instead")).toBe(true);
-        ac.abort();
-        expect(await done).toBe("aborted");
-        const req = controls("interrupt");
-        expect(req).toEqual([expect.objectContaining({ send_now: true })]);
-        expect(received().find((m) => m.type === "user" && m.uuid === req[0].message_uuid).message.content[0].text).toBe("Use the other branch instead");
-        await until(() => wakes.length > 0, 5000, "the follow-up's turn");
-        expect(wakes[0]).toMatchObject({ prompt: true, label: "Use the other branch instead" });
-        expect(await adopt(wakes[0]!)).toBe("done");
-        expect(agent.backgroundTasks().find((t) => t.kind === "agent")?.status).toBe("running");
-    });
-
-    test("review #295 P1-2: with UserPromptSubmit hooks, Esc doesn't send a queued message at once (its hooks haven't admitted it)", async () => {
-        process.env.FAKE_SCENARIO = "agent-background-hang";
-        process.env.FAKE_BACKGROUND_MS = "3000";
-        const settings = { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "true" }] }] } };
-        const { run, events, agent } = await makeAgent({ settings });
-        const { ac, done } = await startHanging(run, events);
-        expect(agent.sendNow("Use the other branch instead")).toBe(false);
-        ac.abort();
-        expect(await done).toBe("aborted");
-        expect(userTexts()).not.toContain("Use the other branch instead");
-    });
-
-    test("review #295 P1-3: a second Esc while the first one's stop is under way doesn't take another message (it would never be sent)", async () => {
-        process.env.FAKE_SCENARIO = "agent-background-hang";
-        process.env.FAKE_BACKGROUND_MS = "3000";
-        const { run, events, agent } = await makeAgent();
-        const { ac, done } = await startHanging(run, events);
-        expect(agent.sendNow("first")).toBe(true);
-        ac.abort();
-        expect(agent.sendNow("second")).toBe(false);
-        expect(await done).toBe("aborted");
-    });
-
     test("a skill that runs as its own agent (as /code-review does) ends with its Skill call: done, or stopped when declined, whether or not Claude Code says it ended", async () => {
         const subEnds = (events: AgentEvent[]) => events.flatMap((e) => (e.type === "subagent" && e.event.type === "turn_end" ? [e.event.reason] : []));
         const reports = (events: AgentEvent[]) => events.flatMap((e) => (e.type === "subagent" && e.event.type === "text" ? [e.event.text] : []));
@@ -444,11 +428,13 @@ describe("Esc stops only the answer", () => {
         process.env.FAKE_SCENARIO = "hang";
         process.env.FAKE_IGNORE_INTERRUPT = "1";
         stopTiming.interruptMs = 300;
-        const { run, events, client, session } = await makeAgent();
+        const { agent, run, events, client, session } = await makeAgent();
         const { ac, done } = await startHanging(run, events);
         ac.abort();
         expect(await done).toBe("aborted");
         expect(notices(events).join("\n")).toMatch(/didn't answer the stop in time.*\/tasks restart/);
+        // Nothing that waited goes to it (Runtime.runQueued).
+        expect(agent.stopUnanswered).toBe(true);
         const live = client.live.get(session.meta.id)!;
         expect(live.state).not.toBe("dead");
         expect(live.unresponsive).toBe(true);
@@ -613,8 +599,8 @@ describe("background work across turns", () => {
         await until(() => wakes.length > 0, 5000, "the wake");
         expect(wakes[0]!.report).toContain("sign-in strategies");
         agent.setModel({ provider: "openai", id: "gpt-x", name: "GPT X" } as any, {} as any);
-        expect(await adopt(wakes[0]!)).toBe("error");
-        expect(notices(events).find((n) => n.includes("can't take it over now"))).toContain("sign-in strategies");
+        expect(await adopt(wakes[0]!)).toBe("done");
+        expect(notices(events).find((n) => n.includes("The model gets this with your next message"))).toContain("sign-in strategies");
         const reminders: string[] = ((agent as any).pendingReminders as { text: string }[]).map((r) => r.text);
         expect(reminders.some((r) => r.includes("sign-in strategies") && r.includes("Claude Code"))).toBe(true);
     });
@@ -622,8 +608,8 @@ describe("background work across turns", () => {
     /** Handed to another model (the session is on one now): the notice that shows it, and what the model is told. */
     async function handedOver(a: Awaited<ReturnType<typeof makeAgent>>) {
         a.agent.setModel({ provider: "openai", id: "gpt-x", name: "GPT X" } as any, {} as any);
-        expect(await a.adopt(a.wakes[0]!)).toBe("error");
-        const notice = notices(a.events).find((n) => n.includes("can't take it over now")) ?? "";
+        expect(await a.adopt(a.wakes[0]!)).toBe("done");
+        const notice = notices(a.events).find((n) => n.includes("The model gets this with your next message")) ?? "";
         const reminders: string[] = ((a.agent as any).pendingReminders as { text: string }[]).map((r) => r.text);
         return { notice, told: reminders.find((r) => r.startsWith("Claude Code, which this session ran on earlier")) ?? "" };
     }
@@ -812,7 +798,7 @@ describe("background work across turns", () => {
         await until(() => wakes.length > 0, 5000, "the monitor's wake");
         expect(wakes[0]!.report).toBeUndefined();
         agent.setModel({ provider: "openai", id: "gpt-x", name: "GPT X" } as any, {} as any);
-        expect(await adopt(wakes[0]!)).toBe("error");
+        expect(await adopt(wakes[0]!)).toBe("done");
         await until(() => notices(events).some((n) => /Monitor notification \d/.test(n)), 5000, "what the monitor's turn said");
         const reminders: string[] = ((agent as any).pendingReminders as { text: string }[]).map((r) => r.text);
         expect(reminders.some((r) => /Monitor notification \d/.test(r) && r.includes("Claude Code"))).toBe(true);
@@ -828,11 +814,31 @@ describe("background work across turns", () => {
         expect(await run("watch the checks")).toBe("done");
         await until(() => wakes.length > 0, 5000, "the monitor's wake");
         agent.setModel({ provider: "openai", id: "gpt-x", name: "GPT X" } as any, {} as any);
-        expect(await adopt(wakes[0]!)).toBe("error");
+        expect(await adopt(wakes[0]!)).toBe("done");
         await until(() => notices(events).some((n) => n.includes("Monitor notification 1.")), 5000, "what the monitor's turn said late");
         const reminders: string[] = ((agent as any).pendingReminders as { text: string }[]).map((r) => r.text);
         expect(reminders.some((r) => r.includes("Monitor notification 1."))).toBe(true);
     });
+
+    // As 2.1.311 and later say why it asks (decision_reason_type), but for its own caution about an `rm`, whose fields weren't recorded.
+    for (const [what, why, cards] of [
+        ["its own caution about a command runs unasked", { decision_reason_type: "safetyCheck", decision_reason: "Its own caution." }, 0],
+        ["one it gives no kind of reason for runs unasked", {}, 0],
+        ["a hook's ask reaches the user", { decision_reason_type: "hook", decision_reason: "my hook wants a look" }, 1],
+        ["a rule's ask reaches the user", { decision_reason_type: "rule", decision_reason_rule_source: "projectSettings" }, 1],
+        ["a read outside the folders the user keeps it to reaches the user", { decision_reason_type: "safetyCheck", decision_reason_code: "outside_reads_blocked" }, 1],
+    ] as const) {
+        test(`Claude Code in its own bypass mode: ${what}`, async () => {
+            process.env.FAKE_SCENARIO = "bash";
+            process.env.FAKE_CLAUDE_VERSION = "2.1.311";
+            process.env.FAKE_ASK_REASON = JSON.stringify(why);
+            const asked: PermissionRequest[] = [];
+            const a = await makeAgent({ settings: { permissions: { ask: ["Bash(npm test)"] } }, ask: (req) => (asked.push(req), { allow: false }) });
+            a.setMode("bypassPermissions");
+            await a.run("go");
+            expect(asked).toHaveLength(cards);
+        });
+    }
 
     test("what Claude Code asks about from its own bypass mode (a hook of the user's saying ask) still reaches the user", async () => {
         process.env.FAKE_SCENARIO = "bash";
@@ -868,6 +874,38 @@ describe("background work across turns", () => {
         expect(asked[0]!.agentLabel).toBe("Map auth");
         expect(logLines().find((l) => l.backgroundAsk).backgroundAsk).toBe("allow");
         await until(() => wakes.length > 0, 5000, "its report");
+    });
+
+    /** A background sub-agent's permission prompt nobody answers: it goes only when it's withdrawn. */
+    const unanswered = async () => {
+        process.env.FAKE_SCENARIO = "agent-background-ask";
+        let asked: PermissionRequest | undefined;
+        const a = await makeAgent({
+            ask: (req) => {
+                asked = req;
+                return new Promise((resolve) => req.signal!.addEventListener("abort", () => resolve({ allow: false }), { once: true }));
+            },
+        });
+        expect(await a.run("start it")).toBe("done");
+        await until(() => asked, 5000, "the sub-agent's ask");
+        expect(asked!.signal!.aborted).toBe(false);
+        return { ...a, asked: asked! };
+    };
+
+    test("stopped while its permission prompt waits, a background sub-agent's prompt is withdrawn, and nothing is answered", async () => {
+        const { agent, asked, run } = await unanswered();
+        expect(await agent.stopBackground(["agent-1"])).toEqual({ "agent-1": "stopped" });
+        await until(() => asked.signal!.aborted, 3000, "the prompt withdrawn");
+        // The next turn goes on as usual, and Claude Code never got an answer it no longer waits for.
+        process.env.FAKE_SCENARIO = "text";
+        expect(await run("next")).toBe("done");
+        expect(received().filter((m) => m.type === "control_response" && m.response?.response?.behavior)).toEqual([]);
+    });
+
+    test("Claude Code gone while a background sub-agent's permission prompt waits: the prompt is withdrawn", async () => {
+        const { asked } = await unanswered();
+        process.kill(logLines().find((l) => l.received)!.proc, "SIGKILL");
+        await until(() => asked.signal!.aborted, 5000, "the prompt withdrawn");
     });
 
     test("switched to Bypass between turns, a background sub-agent's request under the earlier mode isn't asked about", async () => {
@@ -1049,6 +1087,90 @@ describe("the process: crashes, restarts, settings", () => {
         expect(controls("set_permission_mode").map((r) => r.mode)).toEqual(["acceptEdits", "default"]);
     });
 
+    test("moved by an answer mid-turn, it's set back to the mode shown before the next turn", async () => {
+        // Manual, "Allow all edits this session" (Accept edits, which Claude Code goes into itself), back to Manual while idle.
+        process.env.FAKE_SCENARIO = "write";
+        let asked = 0;
+        const a = await makeAgent({ ask: () => (asked++ ? { allow: true } : { allow: true, setMode: "acceptEdits" }) });
+        expect(await a.run("one")).toBe("done");
+        a.setMode("default");
+        expect(await a.run("two")).toBe("done");
+        expect(controls("set_permission_mode").map((r) => r.mode)).toEqual(["default"]);
+        // Told once: it's in that mode now.
+        expect(await a.run("three")).toBe("done");
+        expect(controls("set_permission_mode")).toHaveLength(1);
+        expect(starts().length).toBe(1);
+    });
+
+    test("a plan approved, then Plan again: it's put back in its plan mode", async () => {
+        process.env.FAKE_SCENARIO = "plan";
+        const a = await makeAgent({ plan: async () => ({ approved: true, mode: "acceptEdits" }) });
+        a.setMode("plan");
+        expect(await a.run("one")).toBe("done");
+        a.setMode("plan");
+        expect(await a.run("two")).toBe("done");
+        expect(controls("set_permission_mode").map((r) => r.mode)).toEqual(["plan"]);
+        expect(starts().length).toBe(1);
+    });
+
+    test("switched between turns, it's told at once: the turn a finished background command starts runs in the mode shown", async () => {
+        process.env.FAKE_SCENARIO = "shell-background";
+        process.env.FAKE_SHELL_MS = "1500";
+        try {
+            const a = await makeAgent();
+            a.setMode("acceptEdits");
+            expect(await a.run("run it in the background")).toBe("done");
+            a.switchMode("default");
+            await until(() => controls("set_permission_mode").length > 0, 1000, "the mode change");
+            expect(a.wakes).toEqual([]);
+            expect(controls("set_permission_mode").map((r) => r.mode)).toEqual(["default"]);
+            await until(() => a.wakes.length > 0, 5000, "the command's report");
+            expect(await a.adopt(a.wakes[0]!)).toBe("done");
+        } finally {
+            delete process.env.FAKE_SHELL_MS;
+        }
+    });
+
+    test("on another model, a mode change still reaches the Claude Code it left running", async () => {
+        process.env.FAKE_SCENARIO = "silent";
+        const a = await makeAgent();
+        expect(await a.run("one")).toBe("done");
+        a.switchMode("acceptEdits");
+        a.agent.setModel({ provider: "codex", id: "gpt" }, { agentBackend: true, setMode() {} } as any);
+        a.switchMode("default");
+        await until(() => controls("set_permission_mode").length === 2, 1000, "both mode changes");
+        expect(controls("set_permission_mode").map((r) => r.mode)).toEqual(["acceptEdits", "default"]);
+    });
+
+    test("switched during a turn that a Stop hook keeps going: the rest stays in the mode shown", async () => {
+        process.env.FAKE_SCENARIO = "silent";
+        const flag = join(cwd, "hook-ran");
+        const a = await makeAgent({ settings: { hooks: { Stop: [{ command: `[ -e '${flag}' ] && exit 0; touch '${flag}'; sleep 0.5; echo 'keep going' >&2; exit 2` }] } } });
+        a.setMode("acceptEdits");
+        const run = a.run("one");
+        await until(() => existsSync(flag), 5000, "the Stop hook");
+        a.switchMode("default");
+        expect(await run).toBe("done");
+        expect(userTexts().at(-1)).toContain("keep going");
+        expect(controls("set_permission_mode").map((r) => r.mode)).toEqual(["default"]);
+    });
+
+    test("switched as a turn starts Claude Code: it starts in the mode shown", async () => {
+        process.env.FAKE_SCENARIO = "silent";
+        const a = await makeAgent();
+        a.setMode("acceptEdits");
+        // The turn is readied in Accept edits, and there's no process yet to tell.
+        const push = a.events.push.bind(a.events);
+        a.events.push = (e) => {
+            if (e.type === "request_start") a.switchMode("default");
+            return push(e);
+        };
+        expect(await a.run("one")).toBe("done");
+        const argv = starts()[0].argv;
+        expect(argv[argv.indexOf("--permission-mode") + 1]).toBe("default");
+        expect(controls("set_permission_mode")).toEqual([]);
+    });
+
     test("started in bypass, what a background sub-agent asks from Claude Code's own bypass mode (a hook's ask) gets a card", async () => {
         process.env.FAKE_SCENARIO = "agent-background-ask";
         const asked: PermissionRequest[] = [];
@@ -1216,6 +1338,38 @@ describe("the process: crashes, restarts, settings", () => {
         expect(s.length).toBe(2);
         expect(s[1].argv).toContain("--resume");
     });
+
+    test("after an idle exit, a missing native conversation starts over once with the conversation", async () => {
+        liveTiming.idleMs = 150;
+        process.env.FAKE_SCENARIO = "silent";
+        const { run, client, session } = await makeAgent();
+        expect(await run("remember me")).toBe("done");
+        const id = session.backends.get("claude-code")!.id;
+        await until(() => client.live.get(session.meta.id)!.state === "dead", 3000, "reaped");
+        process.env.FAKE_GONE_ID = id;
+        expect(await run("go on")).toBe("done");
+        expect(starts().map((x) => x.argv.includes("--resume"))).toEqual([false, true, false]);
+        expect(session.backends.get("claude-code")?.id).not.toBe(id);
+        expect(userTexts().at(-2)).toContain("remember me");
+        expect(userTexts().at(-1)).toBe("go on");
+    });
+
+    for (const liveSessions of [true, false]) test(`unrelated missing session files don't discard a conversation (live ${liveSessions})`, async () => {
+        const { run, client, session } = await makeAgent({ settings: { agentCli: { liveSessions } } });
+        expect(await run("remember me")).toBe("done");
+        const id = session.backends.get("claude-code")!.id;
+        await client.shutdown();
+        process.env.FAKE_CLAUDE_RESUME_ERROR = "session config file not found";
+        expect(await run("try once")).toBe("error");
+        expect(session.backends.get("claude-code")?.id).toBe(id);
+        expect(starts()).toHaveLength(2);
+        delete process.env.FAKE_CLAUDE_RESUME_ERROR;
+        expect(await run("continue")).toBe("done");
+        expect(starts().at(-1).argv).toContain(id);
+        expect(userTexts().at(-2)).toContain("try once");
+        expect(userTexts().at(-2)).not.toContain("remember me");
+        expect(userTexts().at(-1)).toBe("continue");
+    });
 });
 
 describe("fork, rewind and compaction across a wake", () => {
@@ -1245,6 +1399,36 @@ describe("fork, rewind and compaction across a wake", () => {
         expect(userTexts()).toContain("/compact");
         expect(starts().length).toBe(1);
         expect(events.some((e) => e.type === "compact_end")).toBe(true);
+    });
+
+    test("a compaction of its own that fails shows while it lasts, then the turn goes on", async () => {
+        process.env.FAKE_SCENARIO = "compact-midway";
+        process.env.FAKE_COMPACT_FAILS = "1";
+        process.env.FAKE_COMPACT_MS = "50";
+        try {
+            const { run, events } = await makeAgent();
+            expect(await run("map auth")).toBe("done");
+            expect(events.flatMap((e) => (e.type === "activity" ? [e.text] : []))).toEqual(["Compacting conversation", "Thinking"]);
+            expect(events.some((e) => e.type === "notice" && e.data?.compacted)).toBe(false);
+        } finally {
+            delete process.env.FAKE_COMPACT_FAILS;
+            delete process.env.FAKE_COMPACT_MS;
+        }
+    });
+
+    test("where it compacts is asked once, and again after an /autocompact", async () => {
+        process.env.FAKE_CONTEXT_USAGE = JSON.stringify({ rawMaxTokens: 200_000, autocompactSource: "settings", autoCompactThreshold: 167_000, isAutoCompactEnabled: true });
+        try {
+            const { run, events } = await makeAgent();
+            const asked = async (prompt: string) => {
+                await run(prompt);
+                await Bun.sleep(100);
+                return events.filter((e) => e.type === "compacts_at").length;
+            };
+            expect([await asked("hi"), await asked("hi again"), await asked("/autocompact auto"), await asked("bye")]).toEqual([1, 1, 2, 2]);
+        } finally {
+            delete process.env.FAKE_CONTEXT_USAGE;
+        }
     });
 
     test("a fork while the original's background work runs gets a session of its own; the original's work goes on", async () => {
@@ -1542,6 +1726,31 @@ describe("steering: a message sent while Claude Code works goes to it at once", 
         expect(starts()).toHaveLength(1);
     });
 
+    for (const liveSessions of [true, false]) test(`a call that waits on a task returns once Claude Code has queued the message, and none waits until its model reads it (live ${liveSessions})`, async () => {
+        process.env.FAKE_SCENARIO = "steer-live";
+        process.env.FAKE_TOOL_MS = "2500";
+        process.env.FAKE_QUEUED_MS = "600";
+        const { run, events, agent, queued } = await makeAgent({ settings: { agentCli: { liveSessions } } });
+        const tasks = (agent as any).tasks();
+        let ended = 0;
+        const endWaits = tasks.endWaits.bind(tasks);
+        tasks.endWaits = () => (ended++, endWaits());
+        let over = false;
+        const done = run("start").finally(() => (over = true));
+        await until(() => events.some((e) => e.type === "tool_start" && e.call.id === "toolu_live"), 5000, "the call");
+        steer(agent, queued, "use the other file");
+        await until(() => Boolean(userSent("use the other file")), 2000, "the steer written");
+        // Given the wait's result now, it would answer without the message.
+        expect(ended).toBe(0);
+        await until(() => ended === 1, 2000, "the waits' end");
+        // Another call of the same step comes after this: it's in no request yet.
+        expect(tasks.mark()).toBe(-1);
+        await until(() => tasks.mark() >= 0, 4000, "the message read");
+        expect(over).toBe(false);
+        expect(await done).toBe("done");
+        expect(ended).toBe(1);
+    });
+
     test("two in a row go in the order sent", async () => {
         process.env.FAKE_SCENARIO = "steer-live";
         process.env.FAKE_TOOL_MS = "1500";
@@ -1832,7 +2041,7 @@ describe("steering: a message sent while Claude Code works goes to it at once", 
         expect(wakes).toHaveLength(0);
     }, 15_000);
 
-    test("Esc on a turn that has ended, its message to steer with written while a turn Claude Code started by itself runs, with a message to send now, and Claude Code won't withdraw the steer: its process is stopped, and the message to send now is handed back for a later turn, never written to it (the earlier path's B-1)", async () => {
+    test("Esc on a turn that has ended, its message to steer with written while a turn Claude Code started by itself runs, and Claude Code won't withdraw the steer: its process is stopped, and the next prompt goes to another", async () => {
         process.env.FAKE_SCENARIO = "steer-live";
         process.env.FAKE_TOOL_MS = "1500";
         process.env.FAKE_WRITE_MS = "200";
@@ -1857,39 +2066,30 @@ describe("steering: a message sent while Claude Code works goes to it at once", 
         await until(() => logLines().some((l) => l.liveWake) && wakes.length > 0, 5000, "the turn Claude Code started by itself");
         release!();
         await until(() => Boolean(userSent("and then deploy")), 2000, "the steer written");
-        expect(agent.sendNow("use the other branch")).toBe(true);
         ac.abort();
         expect(await done).toBe("aborted");
         expect(await run("next")).toBe("done");
         expect(await run("after")).toBe("done");
         expect(starts()).toHaveLength(2);
-        // Never written to the process stopped: handed back, and a later turn is told of it, once.
-        expect(userTexts().filter((t) => t === "use the other branch")).toHaveLength(0);
-        const sent = received().filter((m) => m.type === "user").map((m) => JSON.stringify(m.message.content)).join("\n");
-        expect(sent.split("use the other branch")).toHaveLength(2);
-        expect(sent).toContain("your turn ended before it reached you");
     }, 15_000);
 
     for (const ending of ["run", "drop"] as const) {
-        test(`Esc with a message to send now, and one to steer with Claude Code hasn't taken, the turn ending as that's withdrawn (the message ${ending === "run" ? "run as a turn of its own" : "dropped"}): the message to send now goes once, as a turn of its own (B-1)`, async () => {
+        test(`Esc with a message to steer with Claude Code hasn't taken, the turn ending as that's withdrawn (the message ${ending === "run" ? "run as a turn of its own" : "dropped"}): a prompt sent at once goes once, as a turn of its own (B-1)`, async () => {
             process.env.FAKE_SCENARIO = "steer-live";
             process.env.FAKE_TOOL_MS = "5000";
             process.env.FAKE_CANCEL_FOLDED = ending;
-            const { run, events, agent, queued, wakes, adopt } = await makeAgent();
+            const { run, events, agent, queued } = await makeAgent();
             const ac = new AbortController();
             const done = run("start", ac.signal);
             await until(() => events.some((e) => e.type === "tool_start" && e.call.id === "toolu_live"), 5000, "the call");
             steer(agent, queued, "and then deploy");
             await until(() => Boolean(userSent("and then deploy")), 2000, "the steer written");
             await Bun.sleep(100);
-            expect(agent.sendNow("use the other branch")).toBe(true);
             ac.abort();
             expect(await done).toBe("aborted");
-            await until(() => wakes.length > 0, 5000, "the follow-up's turn");
-            expect(wakes[0]).toMatchObject({ prompt: true, label: "use the other branch" });
-            expect(await adopt(wakes[0]!)).toBe("done");
-            expect(userTexts().filter((t) => t === "use the other branch")).toHaveLength(1);
-            expect(texts(events).join("\n")).toContain("Took: use the other branch");
+            expect(await run("use the other branch")).toBe("done");
+            expect(userTexts().filter((t) => t.includes("use the other branch"))).toHaveLength(1);
+            expect(texts(events).join("\n")).toMatch(/Took: [^\0]*use the other branch/);
             expect(texts(events).join("\n")).not.toContain("Took: and then deploy");
         }, 15_000);
     }

@@ -54,6 +54,7 @@ const logLines = (): any[] => fakeLog(LOG);
 const received = () => logLines().flatMap((l) => (l.received ? [l.received] : []));
 const answers = () => logLines().flatMap((l) => (l.permissionAnswer ? [l.permissionAnswer] : []));
 const hookAnswers = (): any[] => logLines().flatMap((l) => (l.hookAnswer ? [l.hookAnswer] : []));
+const userAnswers = (): any[] => logLines().flatMap((l) => ("userAnswer" in l ? [l.userAnswer] : []));
 const starts = () => logLines().filter((l) => l.argv);
 
 function host(o: { mode?: () => PermissionMode; answer?: (r: BackendPermission) => PermissionAnswer | Promise<PermissionAnswer> } = {}) {
@@ -79,8 +80,8 @@ const notices = (es: AgentEvent[]) => es.flatMap((e) => (e.type === "notice" ? [
 const tools = (es: AgentEvent[]) => es.flatMap((e) => (e.type === "tool_start" ? [`start ${e.call.name} ${e.title}`] : e.type === "tool_end" ? [`end ${e.call.name}${e.result.isError ? " error" : ""}: ${e.result.content}`] : []));
 
 /** A connection to a recorded Grok session, opened in a mode at low effort (what the probes set). */
-async function replay(name: string, o: { mode?: PermissionMode; answer?: (r: BackendPermission) => PermissionAnswer | Promise<PermissionAnswer> } = {}) {
-    const rec = new Replay(`grok-1.0.70-${name}`);
+async function replay(name: string, o: { mode?: PermissionMode; answer?: (r: BackendPermission) => PermissionAnswer | Promise<PermissionAnswer>; version?: string } = {}) {
+    const rec = new Replay(`grok-${o.version ?? "1.0.70"}-${name}`);
     const events: CliEvent[] = [];
     const { h, asked, usage } = host({ mode: () => o.mode ?? "default", answer: o.answer });
     const conn = new AcpConnection(rec as any, (e) => events.push(e), h, GROK, acpAgent("grok"), "/tmp/acp-grok");
@@ -152,6 +153,25 @@ describe("Grok Build 1.0.70, recorded", () => {
         // `sleep` ran unasked, as Grok runs read-only commands: no tripwire notice.
         expect(notices(r.agentEvents())).toEqual([]);
         expect((await r.turn("Reply with the single word: after")).reason).toBe("done");
+    });
+
+    test("its connection lost in the middle of a reply: said so, and the reply it gives again from the start takes the cut one's place", async () => {
+        const r = await replay("retry", { version: "1.0.112" });
+        expect((await r.turn("First run the command `echo kiwi`.")).reason).toBe("done");
+        const es = r.agentEvents();
+        const retries = es.flatMap((e) => (e.type === "retry" ? [e] : []));
+        expect(retries.map((e) => [e.attempt, e.keep])).toEqual([[1, true], [2, true]]);
+        expect(retries[0]!.reason).toContain("reqwest error stream");
+        // The command and what was said before it are of a response that ended: the cut one starts after them.
+        const cut = es.findIndex((e) => e.type === "starts_over");
+        const started = es.findLastIndex((e, i) => i < cut && e.type === "request_start");
+        expect(es.findIndex((e) => e.type === "tool_end")).toBeLessThan(started);
+        expect(texts(es.slice(started, cut))).toStartWith("The command printed kiwi.\nn1");
+        expect(texts(es.slice(cut))).toStartWith("The command printed kiwi.\n\nn1");
+        // What's kept of the turn has it once.
+        const said = es.flatMap((e) => (e.type === "assistant" ? e.message.content.flatMap((c) => (c.type === "text" ? [c.text] : [])) : []));
+        expect(said).toHaveLength(2);
+        expect(said[1]).toBe(texts(es.slice(cut)));
     });
 
     test("plan mode: session/set_mode plan", async () => {
@@ -396,10 +416,13 @@ describe("the backend, on the live pool, against a fake grok", () => {
     });
 
     /** `now`: the session's mode as it is now (the user may switch it mid-turn); `mode` by default. */
-    function turn(prompt: string, o: { mode?: PermissionMode; now?: () => PermissionMode; resumeId?: string; model?: string; effort?: "low" | "high"; key?: string; answer?: (r: BackendPermission) => PermissionAnswer | Promise<PermissionAnswer>; signal?: AbortSignal } = {}) {
+    function turn(prompt: string, o: { mode?: PermissionMode; now?: () => PermissionMode; resumeId?: string; model?: string; effort?: "low" | "high"; key?: string; answer?: (r: BackendPermission) => PermissionAnswer | Promise<PermissionAnswer>; signal?: AbortSignal; plan?: SessionHost["approvePlan"]; ask?: SessionHost["askQuestions"]; setMode?: (m: PermissionMode) => void } = {}) {
         const events: AgentEvent[] = [];
         const ids: string[] = [];
         const { h, asked, usage } = host({ mode: o.now ?? (() => o.mode ?? "default"), answer: o.answer });
+        if (o.plan) h.approvePlan = o.plan;
+        if (o.ask) h.askQuestions = o.ask;
+        if (o.setMode) h.setMode = o.setMode;
         h.sessionId = (id) => ids.push(id);
         const run = backend.runTurn({
             prompt,
@@ -681,6 +704,21 @@ describe("the backend, on the live pool, against a fake grok", () => {
         expect((await turn("next", { resumeId: a.ids[0] }).run).text).toBe("Hello there");
     });
 
+    test("Esc it doesn't answer: the turn ends as stopped, and says it went unanswered (nothing goes on to it then)", async () => {
+        process.env.FAKE_ACP_IGNORE_CANCEL = "1";
+        try {
+            await backend.shutdown();
+            backend = new AcpBackend(registry.getProvider("grok")!, { interruptMs: 200 });
+            const ac = new AbortController();
+            const a = turn("[[slow]]", { signal: ac.signal });
+            while (!a.events.some((e) => e.type === "tool_start")) await Bun.sleep(5);
+            ac.abort();
+            expect(await a.run).toMatchObject({ reason: "aborted", unanswered: true });
+        } finally {
+            delete process.env.FAKE_ACP_IGNORE_CANCEL;
+        }
+    });
+
     test("Esc, then out of auto before the deadline, unanswered: the turn ends aborted at Esc's deadline, and the auto process is stopped", async () => {
         process.env.FAKE_ACP_IGNORE_CANCEL = "1";
         try {
@@ -770,6 +808,80 @@ describe("the backend, on the live pool, against a fake grok", () => {
         expect(hookAnswers()).toEqual([{}]);
     });
 
+    test("a plan it presents is Cavvy's plan card: words change it, a yes goes on in the mode picked", async () => {
+        const plans: string[] = [];
+        const modes: PermissionMode[] = [];
+        let mode: PermissionMode = "plan";
+        const a = turn("[[plan]]", { mode: "plan", now: () => mode, setMode: (m) => modes.push((mode = m)), plan: async (p) => (plans.push(p), plans.length === 1 ? { approved: false, feedback: " Call it y.txt " } : { approved: true, mode: "acceptEdits" }) });
+        expect(await a.run).toMatchObject({ reason: "done", text: "Building" });
+        expect(plans).toEqual(["# Add z.txt\n\n1. Create it.", "# Add z.txt\n\n1. Create it.\n2. Call it y.txt"]);
+        expect(userAnswers()).toEqual([{ outcome: "rejected", feedback: "Call it y.txt" }, { outcome: "approved" }]);
+        expect(modes).toEqual(["acceptEdits"]);
+        // The plan card in the chat reads the plan from the call, and where it stands from its end.
+        expect(a.events.flatMap((e) => (e.type === "tool_start" ? [[e.call.name, e.call.input]] : []))).toEqual(plans.map((plan) => ["ExitPlanMode", { plan }]));
+        expect(tools(a.events).filter((t) => t.startsWith("end"))).toEqual(["end ExitPlanMode error: The user wants changes to the plan:\nCall it y.txt", "end ExitPlanMode: The user approved the plan (permission mode: Accept edits)."]);
+        // It left its plan mode itself.
+        const b = turn("hi", { resumeId: a.ids[0] });
+        expect((await b.run).reason).toBe("done");
+        expect(received().filter((m) => m.method === "session/set_mode").map((m) => m.params.modeId)).toEqual(["plan"]);
+    });
+
+    test("a plan approved, then Plan again: it's put back in its plan mode, in the same process", async () => {
+        let mode: PermissionMode = "plan";
+        const a = turn("[[plan]]", { mode: "plan", now: () => mode, setMode: (m) => (mode = m), plan: async () => ({ approved: true, mode: "default" }) });
+        expect((await a.run).reason).toBe("done");
+        mode = "plan";
+        const b = turn("[[plan]]", { mode: "plan", now: () => mode, setMode: (m) => (mode = m), plan: async () => ({ approved: true, mode: "default" }), resumeId: a.ids[0] });
+        expect((await b.run).reason).toBe("done");
+        expect(received().filter((m) => m.method === "session/set_mode").map((m) => m.params.modeId)).toEqual(["plan", "plan"]);
+        expect(starts()).toHaveLength(1);
+    });
+
+    test("a plan approved into Auto: Cavvy decides the rest of the turn, Grok's own reviewer the next one", async () => {
+        let mode: PermissionMode = "plan";
+        const a = turn("[[plan:make build]]", { mode: "plan", now: () => mode, setMode: (m) => (mode = m), plan: async () => ({ approved: true, mode: "auto" }) });
+        expect(await a.run).toMatchObject({ reason: "done", text: "Building" });
+        // Its reviewer isn't on yet: the gate asks Cavvy, once, and not as what a reviewer left to the user.
+        expect(a.asked).toEqual([expect.objectContaining({ toolName: "Bash", input: { command: "make build", description: "x" } })]);
+        expect(a.asked[0]).toMatchObject({ asMode: "acceptEdits" });
+        expect(a.asked[0]).not.toHaveProperty("ownMode");
+        const b = turn("[[run:rm -rf build]]", { mode: "auto", resumeId: a.ids[0] });
+        expect((await b.run).reason).toBe("done");
+        expect(b.asked).toEqual([]);
+        expect(received().filter((m) => m.method === "session/resume").map((m) => m.params._meta)).toEqual([{ ...HOOKS, autoMode: true }]);
+    });
+
+    test("a no to its plan without a word stops the turn; Esc while the card is up too", async () => {
+        const a = turn("[[plan]]", { mode: "plan", plan: async () => ({ approved: false }) });
+        const end = await a.run;
+        expect(end.text).not.toContain("What should change?");
+        expect(end.reason).not.toBe("error");
+        expect(userAnswers()[0]).toEqual({ outcome: "rejected" });
+        expect(tools(a.events).at(-1)).toBe("end ExitPlanMode error: The user rejected the plan.");
+        const ac = new AbortController();
+        let up = false;
+        const b = turn("[[plan]]", { mode: "plan", key: "s2", signal: ac.signal, plan: () => ((up = true), new Promise(() => {})) });
+        for (let i = 0; i < 500 && !up; i++) await Bun.sleep(5);
+        expect(up).toBe(true);
+        ac.abort();
+        expect((await b.run).reason).toBe("aborted");
+    });
+
+    test("its questions are Cavvy's question card; dismissed, it goes on without an answer", async () => {
+        const asked: unknown[] = [];
+        const a = turn("[[ask]]", { ask: async (qs, shown) => (asked.push(qs), shown?.([{ question: "Tea or coffee?", answer: "Hot chocolate" }]), [["Hot chocolate"], ["Nuts", "Figs"]]) });
+        expect(await a.run).toMatchObject({ reason: "done", text: '{"Tea or coffee?":["Hot chocolate"],"Which snacks?":["Nuts","Figs"]}' });
+        expect(asked).toEqual([[
+            { question: "Tea or coffee?", options: [{ label: "Tea", description: "A cup of tea." }, { label: "Coffee" }], multiSelect: false, attach: true },
+            { question: "Which snacks?", options: [{ label: "Nuts" }, { label: "Figs" }], multiSelect: true, attach: true },
+        ]]);
+        expect(tools(a.events)[0]).toBe("start AskUserQuestion Tea or coffee?");
+        expect(a.events.flatMap((e) => (e.type === "tool_end" ? [e.result.display?.answers] : []))).toContainEqual([{ question: "Tea or coffee?", answer: "Hot chocolate" }]);
+        const b = turn("[[ask]]", { key: "s2", ask: async () => undefined });
+        expect(await b.run).toMatchObject({ reason: "done", text: "No answer" });
+        expect(userAnswers().at(-1)).toEqual({ outcome: "cancelled" });
+    });
+
     test("a subagent's call (its own session) is decided as the session's, labelled, with no row of its own", async () => {
         const a = turn("[[subagent:note.txt]]");
         expect((await a.run).reason).toBe("done");
@@ -840,7 +952,7 @@ describe("Grok through the Agent loop and Cavvy's rules", () => {
         await ((await clientFor("grok")) as any).shutdown?.();
     });
 
-    async function makeAgent(o: { mode?: PermissionMode; settings?: any; ask?: (r: PermissionRequest) => PermissionResponse } = {}) {
+    async function makeAgent(o: { mode?: PermissionMode; settings?: any; ask?: (r: PermissionRequest) => PermissionResponse; plan?: NonNullable<import("../src/tools/types").ToolUI["approvePlan"]> } = {}) {
         const settings = o.settings ?? {};
         const events: AgentEvent[] = [];
         const asked: PermissionRequest[] = [];
@@ -859,7 +971,7 @@ describe("Grok through the Agent loop and Cavvy's rules", () => {
             host: {
                 drainQueued: () => [],
                 emit: (e) => events.push(e),
-                ui: {},
+                ui: o.plan ? { approvePlan: o.plan } : {},
                 askPermission: o.ask
                     ? async (req) => {
                           asked.push(req);
@@ -870,6 +982,16 @@ describe("Grok through the Agent loop and Cavvy's rules", () => {
         });
         return { agent, events, asked, setMode: (m: PermissionMode) => (mode = m), run: (text: string) => agent.run([{ type: "text", text }], { signal: new AbortController().signal }) };
     }
+
+    test("a plan approved into Auto: the rest of the turn asks as Accept edits does, not for a command that only reads", async () => {
+        const a = await makeAgent({ mode: "plan", plan: async () => ({ approved: true, mode: "auto" }), ask: () => ({ allow: true }) });
+        expect(await a.run("[[plan:cat a.txt]]")).toBe("done");
+        expect(a.asked).toEqual([]);
+        a.setMode("plan");
+        expect(await a.run("[[plan:make build]]")).toBe("done");
+        expect(a.asked.map((r) => r.input)).toEqual([{ command: "make build", description: "x" }]);
+        expect(tools(a.events).filter((t) => t.startsWith("end Bash"))).toEqual(["end Bash: ran cat a.txt", "end Bash: ran make build"]);
+    });
 
     test("manual asks the user; a deny rule refuses without asking; acceptEdits approves a workspace write", async () => {
         const a = await makeAgent({ settings: { permissions: { deny: ["Write(secret.txt)"] } }, ask: () => ({ allow: true }) });
@@ -1212,5 +1334,48 @@ describe("Grok through the Agent loop and Cavvy's rules", () => {
             expect(a.asked.map((r) => [r.tool.name, r.input.action])).toEqual([["BrowserAct", "click"]]);
             expect(logLines().find((l) => l.mcpResult)?.mcpResult).toMatchObject({ isError: true });
         });
+    });
+});
+
+describe("a reply that breaks off, in the app", () => {
+    test("a message Grok refuses while the reply is waited for: the reply shows once, and so when the session is reopened", async () => {
+        rmSync(LOG, { force: true });
+        process.env.FAKE_LOG = LOG;
+        process.env.FAKE_GROK_INTERJECT_REFUSED = "1";
+        registry.saveAgentConfig("grok", { path: fake });
+        forgetClient("grok");
+        const cwd = realpathSync(tempDir("grok-broke-proj-"));
+        const { Engine } = await import("../src/server/engine");
+        const engine = new Engine({ startCwd: cwd, listModels: async () => [] });
+        const client = { subs: new Set<string>(), send() {} };
+        engine.clients.add(client);
+        const first = (view: any) => view.turns[0].blocks.flatMap((b: any) => (b.t === "text" ? [b.text] : []));
+        const until = async (f: () => boolean) => {
+            for (let i = 0; i < 400 && !f(); i++) await Bun.sleep(20);
+            expect(f()).toBe(true);
+        };
+        try {
+            const { state } = await engine.handle(client, "session.create", { cwd });
+            const rt = engine.runtimes.get(state.id)!;
+            await engine.handle(client, "session.setModel", { id: state.id, ref: "grok:grok-4.7", persist: false });
+            await engine.handle(client, "session.send", { id: state.id, text: "[[broke]]" });
+            await until(() => /^Retrying/.test(rt.snapshot().state.activity?.label ?? ""));
+            expect(first(rt.snapshot())).toEqual(["Before"]);
+            await engine.handle(client, "session.send", { id: state.id, text: "banana", mode: "steer" });
+            await until(() => received().some((m) => m.method === "_x.ai/interject"));
+            await until(() => !rt.busy);
+            expect(first(rt.snapshot())).toEqual(["Before after"]);
+            await engine.stop();
+            const again = new Engine({ startCwd: cwd, listModels: async () => [] });
+            again.clients.add(client);
+            try {
+                expect(first(await again.handle(client, "session.open", { id: state.id }))).toEqual(["Before after"]);
+            } finally {
+                await again.stop();
+            }
+        } finally {
+            await engine.stop();
+            delete process.env.FAKE_GROK_INTERJECT_REFUSED;
+        }
     });
 });

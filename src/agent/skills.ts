@@ -251,6 +251,11 @@ export function mentionNames(text: string): string[] {
     return out;
 }
 
+/** `text` with each $name that could be a skill's in backticks, so it's read as words ($HOME, $1 and $12.50 can't be: left as they are). */
+export function quoteMentions(text: string): string {
+    return text.replace(/(^|[\s(])(\$[a-zA-Z0-9][a-zA-Z0-9:_-]*)/g, (all, before: string, name: string) => (/[a-z]/.test(name) ? `${before}\`${name}\`` : all));
+}
+
 /** The prompt with the instructions of `mentioned` (its $mentions) after it, for the model; `text` itself is what the transcript shows. */
 export function withSkills(text: string, mentioned: readonly Skill[]): string {
     const blocks = mentioned.flatMap((s) => formatSkill(s) ?? []);

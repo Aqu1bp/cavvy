@@ -12,8 +12,19 @@ import { localSaved, localTrusted } from "./trust";
 import { localFolderOf } from "./shared-local";
 import { inProjectDir } from "./legacy";
 
-export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
-export const EFFORT_LEVELS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
+/** How hard a model thinks, in steps. */
+export type EffortDepth = "low" | "medium" | "high" | "xhigh" | "max";
+/** What an effort setting can be. "persistent" isn't a step: the model keeps at a long task, resting between checks (Codex, on GPT-6.3 Astra). */
+export type Effort = EffortDepth | "persistent";
+/** The steps: what a model takes when it doesn't say. */
+export const EFFORT_LEVELS: EffortDepth[] = ["low", "medium", "high", "xhigh", "max"];
+/** Every effort that can be set. "persistent" only runs on a model that lists it (effortFor). */
+export const EFFORTS: Effort[] = [...EFFORT_LEVELS, "persistent"];
+export const isEffort = (v: unknown): v is Effort => EFFORTS.includes(v as Effort);
+/** The effort `model` is asked for: persistent on one that doesn't list it is that model's default. (A step it doesn't take is its provider's to map.) */
+export function effortFor(model: { effortLevels?: Effort[] } | undefined, effort: Effort | undefined): Effort | undefined {
+    return effort === "persistent" && !model?.effortLevels?.includes(effort) ? undefined : effort;
+}
 export type NotificationMode = "auto" | "terminal" | "bell" | "system" | "off";
 export const NOTIFICATION_MODES: NotificationMode[] = ["auto", "terminal", "bell", "system", "off"];
 
@@ -187,6 +198,8 @@ export interface Settings {
     browser?: { enabled?: boolean; executable?: string; headless?: boolean; lend?: boolean };
     /** Xcode's iOS simulators, which agents drive and the GUI's Simulator pane shows (src/simulator). `enabled` (default true) offers the Simulator tools. */
     simulator?: { enabled?: boolean };
+    /** The apps on this Mac, which agents can use in the background (src/computer). Off unless the user's own settings turn it on; a project can only turn it off. */
+    computerUse?: { enabled?: boolean };
     /** Plugins turned on or off at this scope, by "name@marketplace" (src/plugins). */
     enabledPlugins?: Record<string, boolean>;
     /** The GUI's "Open files with" editor, an id from src/server/editors.ts. User settings only: a project mustn't choose what gets launched. */
@@ -495,6 +508,11 @@ export function simulatorEnabled(s: Settings): boolean {
     return !(typeof s.simulator === "object" && s.simulator !== null && s.simulator.enabled === false);
 }
 
+/** Whether agents may use this Mac's apps (off unless it's turned on). */
+export function computerUseEnabled(s: Settings): boolean {
+    return typeof s.computerUse === "object" && s.computerUse !== null && s.computerUse.enabled === true;
+}
+
 export function hookConfigWarnings(s: Settings): readonly string[] {
     return hookWarnings.get(s) ?? [];
 }
@@ -515,7 +533,7 @@ export function loadSettings(cwd: string, opts: { trusted?: boolean } = {}): Set
     const merged: Settings = {};
     const warnings = new Set<string>();
     for (const s of layers) {
-        const { permissions, env, mcpServers, hooks, worktree, lsp, browser: _browser, simulator: _simulator, enabledPlugins: _, ...rest } = s;
+        const { permissions, env, mcpServers, hooks, worktree, lsp, browser: _browser, simulator: _simulator, computerUse: _computerUse, enabledPlugins: _, ...rest } = s;
         // JSON.parse keeps a "__proto__" key as data; assigning it would set merged's prototype (and settings it seems to have).
         for (const [k, v] of Object.entries(rest)) if (k !== "__proto__") (merged as Record<string, unknown>)[k] = v;
         if (permissions) {
@@ -551,6 +569,8 @@ export function loadSettings(cwd: string, opts: { trusted?: boolean } = {}): Set
     mergeBrowser(merged, layers, user);
     // Any layer can turn the simulator off; none can turn it back on.
     if (layers.some((l) => !simulatorEnabled(l))) merged.simulator = { enabled: false };
+    // The user's own switch: a project can turn it off for itself, never on.
+    if (computerUseEnabled(user) && !layers.some((l) => typeof l.computerUse === "object" && l.computerUse !== null && l.computerUse.enabled === false)) merged.computerUse = { enabled: true };
     // Nor suggested tasks: the user's switch isn't undone by a project's file, and a project can turn them off for itself.
     if (layers.some((l) => l.suggestTasks === false)) merged.suggestTasks = false;
     mergeSandbox(merged, layers, user);

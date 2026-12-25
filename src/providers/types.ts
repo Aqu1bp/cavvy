@@ -5,7 +5,7 @@
 // Anthropic binds thinking blocks to the exact conversation prefix, and every
 // provider's prompt cache is a prefix match.
 
-import type { Effort } from "../config/settings";
+import type { Effort, EffortDepth } from "../config/settings";
 
 // Lives here, not in tools/types, so the GUI can import the transcript types
 // without pulling the agent's tool code into its typecheck.
@@ -69,6 +69,8 @@ export interface UserMessage {
     meta?: {
         kind?: "prompt" | "tool_results" | "interrupt" | "summary" | "command" | "reminder" | "continuation" | "wake";
         display?: string;
+        /** A prompt that's a /command its agent CLI runs itself. */
+        cliCommand?: true;
         /** The file checkpoint this prompt started (/rewind). */
         checkpoint?: number;
         /** Brought in from a Claude Code or Codex session started elsewhere: shown, never rewound to. */
@@ -90,7 +92,12 @@ export interface UserMessage {
         background?: true;
         /** Messages from other sessions' agents that joined the turn here (a reminder, or tool results): who, and what they said. */
         peers?: { from: { id: string; title: string }; text: string }[];
-        /** A reminder written as its turn ended, after the reply: the turn is as the reply left it. Kept last, where a session's list reads it (session.ts). */
+        /** A reminder of what an agent CLI asked the user and what they said (src/agent/asked.ts): which CLI, and its own session, which has it already. */
+        asked?: { what: "question" | "plan" | "permission"; provider: string; thread?: string };
+        /**
+         * Nothing comes after it in its turn: a reminder written as the turn ended (the turn is as the reply left it), or
+         * the row of a CLI's own turn the model couldn't take over. Kept last, where a session's list reads it (session.ts).
+         */
         ended?: true;
     };
 }
@@ -163,7 +170,7 @@ export interface ChatRequest {
     messages: Message[];
     tools: ToolSchema[];
     maxTokens?: number;
-    effort?: Effort;
+    effort?: EffortDepth;
     fastMode?: boolean;
     showThinking?: boolean;
     signal?: AbortSignal;
@@ -192,7 +199,9 @@ export type StreamEvent =
     | { type: "tool_call_start"; id: string; name: string }
     | { type: "tool_call_delta"; id: string; partial: string }
     | { type: "server_tool"; name: string; detail: string }
-    | { type: "retry"; attempt: number; delayMs: number; reason: string; /** What it streamed stands: it goes on with the same response. */ keep?: boolean }
+    | { type: "retry"; attempt: number; delayMs: number; reason: string; /** What it streamed stays while it waits to ask for the response again (`starts_over`). */ keep?: boolean }
+    /** The response a retry kept comes again from its start: what streamed of it goes. */
+    | { type: "starts_over" }
     /** `resent`: the request was sent again (a feature or reasoning dropped, tool JSON malformed). */
     | { type: "notice"; message: string; resent?: true }
     | { type: "usage"; usage: Usage };
@@ -228,8 +237,10 @@ export interface ModelInfo {
     longContextThreshold?: number;
     /** Effort levels offered by Cavvy, including mapped manual thinking budgets. */
     effortLevels?: Effort[];
+    /** The one it runs at when none is asked for, where its listing says (Codex). */
+    defaultEffort?: Effort;
     /** Anthropic native output_config.effort support, separate from budget controls. */
-    nativeEffortLevels?: Effort[];
+    nativeEffortLevels?: EffortDepth[];
     /** Anthropic: adaptive thinking supported. */
     adaptiveThinking?: boolean;
     /** Anthropic: budget-style thinking (older models). */

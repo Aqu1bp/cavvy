@@ -9,7 +9,7 @@ import { now } from "../lib/clock";
 import { providerCredits } from "@shared/plan-credits";
 import { planLimitKey, type AccountInfo, type PlanLimits, type ProviderInfo } from "@shared/protocol";
 import { app, linkFor, refreshProviders, reportError, rpc } from "../state/app";
-import { connectCli } from "../state/actions";
+import { connectCli } from "../state/connect";
 import { addAccountFor, terminalActions } from "../state/ui";
 import { machine, openExternal } from "../lib/platform";
 import type { Rpc } from "../lib/rpc";

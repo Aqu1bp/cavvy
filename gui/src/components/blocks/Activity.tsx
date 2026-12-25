@@ -32,17 +32,17 @@ import {
     Smartphone,
     SquareTerminal,
     Wrench,
-    X, Ban, Brain, GitCommitHorizontal, ArrowUpFromLine, GitPullRequestArrow } from "lucide-solid";
+    X, Ban, Brain, GitCommitHorizontal, ArrowUpFromLine, GitPullRequestArrow, Laptop } from "lucide-solid";
 import type { AgentRun, Block, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
 import { duration, firstChangedLine, plural, sleepSeconds, stripAnsi } from "../../lib/format";
-import { commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel } from "../../lib/tool-words";
+import { commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, askedOf } from "../../lib/tool-words";
 import { commandCut, commandLabel, commandMeta, exitCode, firstLine, highlightShell, outputLines, passTally, taskOf, type ShellToken } from "../../lib/command-row";
 import { enterRow, lineTone, STAGGER_MS } from "../../lib/live-line";
 import { short, summarize } from "../../lib/run-summary";
 import { backgroundOf } from "../../lib/background";
 import { agentProvider, agentStep } from "../../lib/agent-marks";
 import { now } from "../../lib/clock";
-import { app, handleFor, loadBlock, reportError, rpc } from "../../state/app";
+import { app, handleFor, loadBlock, openFileLabel, reportError, rpc } from "../../state/app";
 import { prefs } from "../../state/prefs";
 import { openAgents, openInEditor, openReview, stopBackground } from "../../state/actions";
 import { findReveal, setViewedImage } from "../../state/ui";
@@ -54,7 +54,8 @@ import { Counts, DiffView } from "./DiffView";
 import { Markdown } from "./Markdown";
 import { PlanCard } from "./PlanCard";
 import { motionMs } from "../LiveLine";
-import { cardOf, EDIT_TOOLS, type Card } from "../../lib/cards";
+import { answersOf, cardOf, EDIT_TOOLS, type Card } from "../../lib/cards";
+import { Answers } from "./Answers";
 
 /** A task the agent suggested, as a card: loaded with the first one (its styles too). */
 const SuggestCard = lazy(() => import("./SuggestCard"));
@@ -117,6 +118,7 @@ export function ToolIcon(p: { name: string; size?: number; agent?: boolean }) {
             <Match when={p.agent}><Bot size={s()} /></Match>
             <Match when={kind().startsWith("Browser")}><Globe size={s()} /></Match>
             <Match when={kind().startsWith("Simulator")}><Smartphone size={s()} /></Match>
+            <Match when={kind().startsWith("Computer")}><Laptop size={s()} /></Match>
             <Match when={kind().startsWith("Theme")}><Layers size={s()} /></Match>
             <Match when={p.name === "Read"}><FileText size={s()} /></Match>
             <Match when={p.name === "Grep" || p.name === "Glob"}><Search size={s()} /></Match>
@@ -124,6 +126,7 @@ export function ToolIcon(p: { name: string; size?: number; agent?: boolean }) {
             <Match when={p.name === "Edit" || p.name === "MultiEdit" || p.name === "NotebookEdit"}><FilePen size={s()} /></Match>
             <Match when={p.name === "Write"}><FilePlus2 size={s()} /></Match>
             <Match when={p.name === "Bash" || p.name === "BashOutput" || p.name === "KillShell"}><SquareTerminal size={s()} /></Match>
+            <Match when={p.name === "Sleep"}><Clock size={s()} /></Match>
             <Match when={p.name === "Monitor"}><Radar size={s()} /></Match>
             <Match when={p.name === "WebFetch" || p.name === "WebSearch"}><Globe size={s()} /></Match>
             <Match when={p.name === "Task"}><Bot size={s()} /></Match>
@@ -134,7 +137,7 @@ export function ToolIcon(p: { name: string; size?: number; agent?: boolean }) {
             <Match when={p.name.startsWith("mcp__")}><Plug size={s()} /></Match>
             <Match when={p.name === "GitCommit"}><GitCommitHorizontal size={s()} /></Match>
             <Match when={p.name === "GitPush"}><ArrowUpFromLine size={s()} /></Match>
-            <Match when={p.name === "CreatePullRequest" || p.name === "WatchPullRequest" || p.name === "UnwatchPullRequest"}><GitPullRequestArrow size={s()} /></Match>
+            <Match when={p.name.endsWith("PullRequest")}><GitPullRequestArrow size={s()} /></Match>
         </Switch>
     );
 }
@@ -148,11 +151,8 @@ function Inline(p: { text: string }) {
 // ---------------------------------------------------------------------------
 // A run of work in a turn: everything between two things the model said.
 
-/** A question the user answered: its images are what they attached, not what it looked at, and its answer is worth a look. */
-const answered = (t: ToolBlock) => t.name === "AskUserQuestion" && t.status === "ok" && Boolean(t.summary);
-
 /** One finished call, said as itself: what a command is for, the file an edit changed, else its verb and what it acted on. */
-function oneCall(t: ToolBlock): string {
+export function oneCall(t: ToolBlock): string {
     if (t.status === "denied" || t.status === "error" || t.agent) return summarize([t]);
     if (t.name === "Bash") return commandDescription(t) ?? summarize([t]);
     const path = String(t.input?.file_path ?? t.input?.notebook_path ?? "");
@@ -197,39 +197,16 @@ export function WorkRun(p: { items: Item[]; /** The turn's live line says what's
     /** Its one step is an image read, and the image is all there is to see: the line opens the viewer, not a card. */
     const pictured = createMemo(() => {
         const only = done().length === 1 && tools().length === 1 && !p.items.some((it) => it.kind !== "activity") ? done()[0]! : undefined;
-        return only?.imageKeys?.length && !only.diff && only.status === "ok" && !answered(only) ? only : undefined;
-    });
-    /** Its one step is a question answered: what was answered and attached, after the question (the row opens to both in full). */
-    const answer = createMemo(() => {
-        const only = done().length === 1 ? done()[0]! : undefined;
-        return only && answered(only) ? only.summary : undefined;
+        return only?.imageKeys?.length && !only.diff && only.status === "ok" ? only : undefined;
     });
     return (
         <div class="tools run" data-open={(lined() && open() && !pictured()) || undefined}>
             <Show when={lined()}>
                 <div class="tools-line">
                     <button class={`tools-head run-h ${pictured() ? "pictured" : ""}`} data-find-skip aria-expanded={pictured() ? undefined : open()} onClick={(e) => (pictured() ? viewToolImages(folds.sessionId, pictured()!, 0, e.currentTarget) : folds.set(key(), !open()))}>
-                        <Show
-                            when={answer()}
-                            fallback={
-                                <span class="tools-summary truncate">
-                                    <Inline text={title()} />
-                                </span>
-                            }
-                        >
-                            {(a) => (
-                                // The answer whole, the question giving way to it; short of room for a few of its words, the
-                                // question steps aside (onto a line out of sight) and only the answer is cut: one "…" at most.
-                                <span class="run-qa">
-                                    <span class="run-q">
-                                        <span class="tools-summary truncate">
-                                            <Inline text={title()} />
-                                        </span>
-                                    </span>
-                                    <span class="run-a truncate">{a()}</span>
-                                </span>
-                            )}
-                        </Show>
+                        <span class="tools-summary truncate">
+                            <Inline text={title()} />
+                        </span>
                         <Stat added={stats().added} removed={stats().removed} />
                         <Show when={groupDiagnostics(done())}>{(r) => <DiagnosticsChip report={r()} />}</Show>
                         <Show when={failed()}>
@@ -284,10 +261,10 @@ export function Stat(p: { added?: number; removed?: number }) {
 // The rows of a run: a plain line per call; sub-agents get their own row; the
 // call running now shimmers.
 
-const elapsed = (ms: number) => duration(Math.max(0, ms)).replace(/^(\d+)ms$/, "0s");
+export const elapsed = (ms: number) => duration(Math.max(0, ms)).replace(/^(\d+)ms$/, "0s");
 
 /** How long a running call has run; a wait, against how long it waits. */
-function liveTime(t: ToolBlock): string | undefined {
+export function liveTime(t: ToolBlock): string | undefined {
     if (!t.startedAt) return undefined;
     const ran = elapsed(now() - t.startedAt);
     const wait = t.name === "Bash" && t.status === "running" ? sleepSeconds(t.input?.command) : undefined;
@@ -306,6 +283,17 @@ type GroupProps = {
     /** The turn's live line says what's under way: calls still running aren't rows until they're done. */
     hideLive?: boolean;
 };
+
+/** The images a call brought, or that came with an answer. */
+function Thumbs(p: { tool: ToolBlock }) {
+    return (
+        <Show when={p.tool.imageKeys?.length}>
+            <span class="tool-thumbs">
+                <For each={p.tool.imageKeys!.slice(0, 3)}>{(_, i) => <ToolImage tool={p.tool} index={i()} />}</For>
+            </span>
+        </Show>
+    );
+}
 
 export function ActivityGroup(p: GroupProps) {
     const folds = useContext(CardFoldsContext);
@@ -327,7 +315,7 @@ export function ActivityGroup(p: GroupProps) {
                         fallback={<Show when={t().status !== "streaming" && t().status !== "queued"}><PlanCard tool={t()} sessionId={folds.sessionId} /></Show>}
                     >
                         <Show when={!(p.hideLive && isLive(t()))}>
-                            {p.card === "edit" ? <EditCard tool={t()} /> : <CommandCard tool={t()} />}
+                            {p.card === "edit" ? <EditCard tool={t()} /> : p.card === "answer" ? <Answers answers={answersOf(t()) ?? []} part={t().id}><Thumbs tool={t()} /></Answers> : <CommandCard tool={t()} />}
                         </Show>
                     </Show>
                 )}
@@ -493,7 +481,7 @@ function ActivityGroupContent(p: GroupProps) {
     );
 }
 
-const AGENT_STATUS: Record<AgentRun["status"], string> = {
+export const AGENT_STATUS: Record<AgentRun["status"], string> = {
     running: "Working",
     waiting: "Needs your approval",
     done: "Done",
@@ -501,7 +489,7 @@ const AGENT_STATUS: Record<AgentRun["status"], string> = {
     stopped: "Stopped",
 };
 
-const agentLive = (a: AgentRun) => a.status === "running" || a.status === "waiting";
+export const agentLive = (a: AgentRun) => a.status === "running" || a.status === "waiting";
 
 export function agentElapsed(a: AgentRun): string {
     return duration(Math.max(0, (a.endedAt ?? (agentLive(a) ? now() : a.startedAt)) - a.startedAt)).replace(/^(\d+)ms$/, "0s");
@@ -635,8 +623,8 @@ export function OpenFileButton(p: { path: string; line?: number }) {
         <button
             class="icon-btn row-open"
             data-find-skip
-            title="Open in editor"
-            aria-label={`Open ${p.path} in editor`}
+            title={openFileLabel(app.activeId)}
+            aria-label={`Open ${p.path}`}
             onClick={(e) => {
                 e.stopPropagation();
                 void openInEditor(p.path, p.line);
@@ -656,11 +644,11 @@ export function ToolRow(p: ToolRowProps) {
 }
 
 /** A call's state as the design's rows name it (data-state). */
-const STATE_OF: Partial<Record<ToolBlock["status"], string>> = { ok: "done", error: "failed", denied: "declined" };
+export const STATE_OF: Partial<Record<ToolBlock["status"], string>> = { ok: "done", error: "failed", denied: "declined" };
 
 const CODE_TOOLS = new Set(["Bash", "Grep", "Glob", "Skill", "ToolSearch"]);
 /** What follows a row's verb: a file's path (its folder quiet, its name plain), code (a command, a pattern), or words. */
-function targetKind(t: ToolBlock): "path" | "code" | "plain" {
+export function targetKind(t: ToolBlock): "path" | "code" | "plain" {
     const k = toolKind(t.name);
     if (FILE_TOOLS.has(k)) return "path";
     return CODE_TOOLS.has(k) || /^mcp__(?!cavvy__)/.test(t.name) ? "code" : "plain";
@@ -690,7 +678,7 @@ function ToolRowContent(p: ToolRowProps) {
     const [open, setOpen] = createSignal(false);
     const folds = useContext(CardFoldsContext);
     /** What it brought is an image, and the image is all there is to see: its row opens the viewer, not itself. */
-    const pictured = () => Boolean(p.tool.imageKeys?.length) && !p.tool.diff && !p.also?.length && !answered(p.tool);
+    const pictured = () => Boolean(p.tool.imageKeys?.length) && !p.tool.diff && !p.also?.length;
     createEffect(() => { if (p.detailsOnly) setOpen(true); });
     // Shown by find: its whole title, where the match may be past the cut.
     const found = () => findReveal()?.part === p.tool.id;
@@ -721,8 +709,6 @@ function ToolRowContent(p: ToolRowProps) {
         if (t.name === "GitCommit" && label().arg && t.summary?.endsWith(` ${label().arg}`)) return t.summary.slice(0, -label().arg!.length - 1);
         return resultOf(t.summary);
     };
-    /** Pictures in the row's end, in place of Open: what it brought, or what was attached to an answer. */
-    const thumbs = () => pictured() || (answered(p.tool) && p.tool.imageKeys?.length);
     const toggle = (e: Event) => (pictured() ? viewToolImages(folds.sessionId, p.tool, 0, e.currentTarget as Element) : setOpen(!open()));
     return (
         <div ref={(el) => enterRow(el, motionMs(STAGGER_MS))} class={`tool st-${p.tool.status} ${found() ? "found" : ""}`} data-open={open() || undefined} data-state={STATE_OF[p.tool.status] ?? "running"} data-find={p.tool.id}>
@@ -761,7 +747,7 @@ function ToolRowContent(p: ToolRowProps) {
                     <Show when={p.also?.length}>
                         <span class="tool-times num" title={`${all().length} times in a row`} data-find-skip>×{all().length}</span>
                     </Show>
-                    <Show when={!thumbs() && toolFile(p.tool)}>
+                    <Show when={!pictured() && toolFile(p.tool)}>
                         {(f) => (
                             <span class="tcard-tools" data-find-skip>
                                 <OpenFileButton path={f().path} line={f().line} />
@@ -797,11 +783,8 @@ function ToolRowContent(p: ToolRowProps) {
                     </Show>
                 </div>
                 {/* What it brought, in place of its result's words (the file itself may be one the session can't open). */}
-                {/* An answer's images are what was attached to it: there too. */}
-                <Show when={thumbs()}>
-                    <span class="tool-thumbs">
-                        <For each={p.tool.imageKeys!.slice(0, 3)}>{(_, i) => <ToolImage tool={p.tool} index={i()} />}</For>
-                    </span>
+                <Show when={pictured()}>
+                    <Thumbs tool={p.tool} />
                 </Show>
             </div>
             <Show when={!open() && p.tool.status === "running" && p.tool.progress}>
@@ -819,7 +802,7 @@ function ToolRowContent(p: ToolRowProps) {
 }
 
 /** The name an image a call brought goes by: its file's, else "Image". */
-const imageName = (t: ToolBlock) => toolLabel(t).arg?.split("/").pop() || "Image";
+export const imageName = (t: ToolBlock) => toolLabel(t).arg?.split("/").pop() || "Image";
 
 /** The viewer on the images a call's result brought, at `index`: each as it comes in. */
 function viewToolImages(sessionId: string | undefined, t: ToolBlock, index: number, from: Element) {
@@ -1089,7 +1072,7 @@ export function useCardFolds(): CardFolds {
 const SAYS_WHY = /\berror\b|\bfailed\b|\bfatal\b|not found|no such|denied|\bcannot\b|can't|\bunable\b|exception|traceback|refused|\binvalid\b|^usage:/i;
 
 /** Its last line; with `why`, the last that says why it failed, if one does. */
-function lastLine(text: string | undefined, why = false): string | undefined {
+export function lastLine(text: string | undefined, why = false): string | undefined {
     if (!text) return undefined;
     // Only the end is wanted: don't clean a long output to read one line of it.
     const lines = stripAnsi(text.slice(-4096)).split(/\r\n|\r|\n/);
@@ -1392,7 +1375,7 @@ function Output(p: { tool: ToolBlock; bare?: boolean }) {
 
 type DiagnosticReport = NonNullable<ToolBlock["diagnostics"]>;
 
-function diagnosticCounts(r: DiagnosticReport) {
+export function diagnosticCounts(r: DiagnosticReport) {
     return {
         errors: r.files.reduce((a, f) => a + f.newErrors, 0),
         warnings: r.files.reduce((a, f) => a + f.newWarnings, 0),
@@ -1401,7 +1384,7 @@ function diagnosticCounts(r: DiagnosticReport) {
 }
 
 /** A group's word from the language server: each file as its latest report in the group left it. */
-function groupDiagnostics(tools: ToolBlock[]): DiagnosticReport | undefined {
+export function groupDiagnostics(tools: ToolBlock[]): DiagnosticReport | undefined {
     const last = new Map<string, DiagnosticReport["files"][number]>();
     for (const t of tools) for (const f of t.diagnostics?.files ?? []) last.set(f.path, f);
     const files = [...last.values()];
@@ -1500,7 +1483,7 @@ function ToolDetailsContent(p: { tool: ToolBlock; openLink?: boolean }) {
             <Show when={p.openLink && !t().diff && toolFile(t())}>
                 {(f) => (
                     <button class="link-btn tool-open" data-find-skip onClick={() => void openInEditor(f().path, f().line)}>
-                        <SquareArrowOutUpRight size={13} /> Open in editor
+                        <SquareArrowOutUpRight size={13} /> {openFileLabel(app.activeId)}
                     </button>
                 )}
             </Show>
@@ -1548,11 +1531,12 @@ function ToolDetailsContent(p: { tool: ToolBlock; openLink?: boolean }) {
                 </Match>
                 <Match when={t().name === "AskUserQuestion"}>
                     <Section label="Question">
-                        <div class="detail-q">{String(input().question ?? "")}</div>
+                        <div class="detail-q">{askedOf(input())}</div>
                     </Section>
-                    <Show when={t().summary}>
+                    {/* Claude Code's (its input has questions, no one question), from before its answers were kept: its own words for them. */}
+                    <Show when={t().summary ?? (t().status === "ok" && input().questions && !input().question && t().output)}>
                         <Section label="Answer">
-                            <div class="detail-q">{t().summary}</div>
+                            <div class="detail-q">{t().summary ?? t().output}</div>
                         </Section>
                     </Show>
                 </Match>

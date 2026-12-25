@@ -20,6 +20,12 @@ export interface WakeInput {
     message?: string;
     /** The message a session was started with (StartSession): its task, not a request on top of one of the user's. */
     task?: boolean;
+    /** Not held to the hourly limit: a task the agent itself started has ended (as a CLI's own background work isn't). */
+    unlimited?: true;
+    /** Kept in the session's log until it's told, so closing the session with it waiting loses nothing. */
+    saved?: true;
+    /** Called as a turn takes it (true), and again if that turn never got it and it waits once more (false). */
+    taken?: (yes: boolean) => void;
 }
 
 export interface Wake extends WakeInput {
@@ -85,6 +91,11 @@ export class WakeQueue {
         return this.memory.paused;
     }
 
+    /** Closing the session now would lose something: a wake waits that will start a turn, or that nothing else keeps. */
+    get holding(): boolean {
+        return this.items.some((w) => !w.saved || !this.memory.paused);
+    }
+
     /** The wakes waiting, oldest first (a copy). */
     pending(): Wake[] {
         return [...this.items];
@@ -98,16 +109,18 @@ export class WakeQueue {
 
     /** Wakes taken for a turn that never started (stopped before it was sent): first in line again. */
     requeue(wakes: Wake[]) {
+        for (const w of wakes) w.taken?.(false);
         if (this.disposed || !wakes.length) return;
         this.items.unshift(...wakes);
         // Its turn didn't happen: it doesn't count against the limit.
-        this.memory.started.pop();
+        if (wakes.some((w) => !w.unlimited)) this.memory.started.pop();
         this.schedule(this.coalesceMs);
     }
 
-    /** Drop every pending wake (the terminal moved to another session). */
+    /** Drop every pending wake, and a stop's hold with them (the terminal moved to another session). */
     clear() {
         this.items = [];
+        this.memory.paused = false;
     }
 
     /** Drop the pending wakes of one watcher (it was stopped). */
@@ -120,6 +133,12 @@ export class WakeQueue {
      * as a turn would (two agents answering each other mid-turn would otherwise never stop): at the limit they wait.
      */
     drainRunning(): Wake[] {
+        const taken = this.drain();
+        for (const w of taken) w.taken?.(true);
+        return taken;
+    }
+
+    private drain(): Wake[] {
         if (!this.items.some((w) => w.from)) return this.items.splice(0);
         if (this.full() || this.memory.paused) {
             const events = this.items.filter((w) => !w.from);
@@ -136,6 +155,7 @@ export class WakeQueue {
 
     /** Wakes taken to join a turn that never reached the model (it ended first): first in line again, their counts undone. */
     putBack(wakes: Wake[]) {
+        for (const w of wakes) w.taken?.(false);
         if (this.disposed || !wakes.length) return;
         for (const at of new Set(wakes.flatMap((w) => (w.counted === undefined ? [] : [w.counted])))) {
             const i = this.memory.started.indexOf(at);
@@ -154,24 +174,24 @@ export class WakeQueue {
 
     /**
      * For an idle host: the wakes to start a turn with, or none (paused, or the
-     * hourly limit is reached: they wait, and the listeners are called again
-     * when it frees up).
+     * hourly limit is reached: they wait, all but the unlimited ones, and the
+     * listeners are called again when it frees up).
      */
     takeForTurn(): Wake[] {
         if (this.memory.paused || !this.items.length) return [];
-        const first = this.items[0]!;
         const now = this.now();
         const started = (this.memory.started = this.memory.started.filter((t) => now - t < HOUR));
-        if (started.length >= this.maxPerHour) {
-            this.schedule(started[0]! + HOUR - now);
-            return [];
-        }
-        started.push(now);
+        const full = started.length >= this.maxPerHour;
+        if (full) this.schedule(started[0]! + HOUR - now);
+        const may = full ? this.items.filter((w) => w.unlimited) : this.items;
+        if (!may.length) return [];
         // One sender's messages, or the events, together: a turn shows who its messages are from. The rest go next.
-        const sender = first.from?.id;
-        const taken = this.items.filter((w) => w.from?.id === sender);
-        this.items = this.items.filter((w) => w.from?.id !== sender);
-        if (this.items.length) this.schedule(this.coalesceMs);
+        const sender = may[0]!.from?.id;
+        const taken = may.filter((w) => w.from?.id === sender);
+        if (taken.some((w) => !w.unlimited)) started.push(now);
+        this.items = this.items.filter((w) => !taken.includes(w));
+        if (this.items.length && !full) this.schedule(this.coalesceMs);
+        for (const w of taken) w.taken?.(true);
         return taken;
     }
 

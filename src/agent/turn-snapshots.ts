@@ -88,6 +88,36 @@ export interface TurnCapture {
     edited?: string[];
 }
 
+/** Why a submodule's or nested repository's folder is left out: what's in it is never looked at. */
+const NESTED = "Submodule or nested repository contents are not captured.";
+
+/**
+ * What a finished turn's captures left out, with why. A file that stands as it did when the turn began (a database dump
+ * beside the code) is no part of what the turn did: nothing of it is said. A nested repository's folder looks the same
+ * whatever is done inside it: said, but as no `gap` in the turn's own answer.
+ */
+function leftOut(turn: Pick<SnapshotTurn, "start" | "end">): { path: string; reason: string; gap: boolean }[] {
+    if (!turn.end) return [];
+    return Object.entries({ ...turn.start.skipped, ...turn.end.skipped })
+        .map(([path, reason]) => ({ path, reason, gap: !stood(turn.start, turn.end!, path) }))
+        .filter((o) => o.gap || o.reason === NESTED);
+}
+
+/** A path both captures left out, and it's as it was. */
+function stood(start: TurnCapture, end: TurnCapture, path: string): boolean {
+    const was = own(start.skippedStamps, path);
+    return Object.hasOwn(start.skipped, path) && Object.hasOwn(end.skipped, path) && Boolean(was) && was === own(end.skippedStamps, path);
+}
+
+/** What an unfinished merge or rebase leaves to say of a turn: its captures were taken all the same. */
+const STOP_NOTES: string[] = [NOTE_UNFINISHED_MERGE, NOTE_UNFINISHED_REBASE];
+
+/** The capture itself fell short (out of time, an error), whatever files it left out. */
+const fellShort = (c: TurnCapture) => c.incomplete && (!c.tree || !Object.keys(c.skipped).length || c.notes.some((n) => !STOP_NOTES.includes(n) && !isConflictNote(n)));
+
+/** Whether a turn's answer may lack something it did. */
+const partial = (turn: Pick<SnapshotTurn, "start" | "end">) => fellShort(turn.start) || !turn.end || fellShort(turn.end) || leftOut(turn).some((o) => o.gap);
+
 export interface SnapshotTurn {
     version: 2;
     id: number;
@@ -645,13 +675,28 @@ const stampAt = (path: string) => {
  * Git's index has as it is can be taken from it without asking again; let go of when its attributes files change.
  */
 const asIsByRoot = new Map<string, { attrs?: string; paths: Set<string> }>();
-function storedAsIsIn(root: string) {
-    let known = asIsByRoot.get(root);
-    if (!known) {
-        if (asIsByRoot.size >= 256) asIsByRoot.delete(asIsByRoot.keys().next().value!);
-        asIsByRoot.set(root, (known = { paths: new Set() }));
+/**
+ * Paths kept in asIsByRoot, every repository's together, at most (`maxPaths`, for tests), and repositories: past
+ * either, the repositories used longest ago are let go of (never the one asked for).
+ */
+const AS_IS_MAX_PATHS = 2_000_000;
+const AS_IS_MAX_ROOTS = 256;
+export function storedAsIsIn(root: string, maxPaths = AS_IS_MAX_PATHS) {
+    const known = asIsByRoot.get(root) ?? { paths: new Set<string>() };
+    asIsByRoot.delete(root);
+    asIsByRoot.set(root, known);
+    let total = 0;
+    for (const k of asIsByRoot.values()) total += k.paths.size;
+    for (const [r, k] of asIsByRoot) {
+        if (r === root || (total <= maxPaths && asIsByRoot.size <= AS_IS_MAX_ROOTS)) break;
+        total -= k.paths.size;
+        asIsByRoot.delete(r);
     }
     return known;
+}
+/** The repositories asIsByRoot keeps: for tests. */
+export function asIsRoots(): string[] {
+    return [...asIsByRoot.keys()];
 }
 
 /**
@@ -1016,6 +1061,9 @@ export class TurnSnapshots {
     }
 
     static for(session: Session, cwd: string): TurnSnapshots | undefined {
+        // One let go of makes no recorder, nor opens its history again: its history may have been let go of since
+        // (FileHistory.release) and its own stopped recorder isn't found under one opened anew.
+        if (session.isReleased) return TurnSnapshots.existing(session);
         const history = FileHistory.for(session);
         if (!history) return undefined;
         // A reopened Session is a new owner. A late read from the released
@@ -1025,6 +1073,12 @@ export class TurnSnapshots {
         let snapshots = sessions.get(session);
         if (!snapshots) sessions.set(session, (snapshots = new TurnSnapshots(history.dir, cwd)));
         return snapshots;
+    }
+
+    /** The session's recorder if it has one, without making one (to stop it). */
+    static existing(session: Session): TurnSnapshots | undefined {
+        const history = FileHistory.existing(session);
+        return history ? instances.get(history)?.get(session) : undefined;
     }
 
     private validTime(value: unknown): boolean {
@@ -1621,7 +1675,7 @@ export class TurnSnapshots {
         /** `side`: a commit's version stands for the folder's at one end or both (sided), the folder having `was` and `folder`. */
         const candidates: { path: string; old?: Entry; now?: Entry; fromCommit: boolean; note?: string; skipped: boolean; side?: boolean; was?: Entry; folder?: Entry }[] = [];
         for (const path of new Set([...rawDiffer.keys(), ...baseline.keys(), ...Object.keys(skipped), ...sidedStart.keys(), ...sided.keys()])) {
-            if (Object.hasOwn(start.skipped, path) && Object.hasOwn(end.skipped, path) && own(start.skippedStamps, path) && own(start.skippedStamps, path) === own(end.skippedStamps, path)) continue;
+            if (stood(start, end, path)) continue;
             const b = baseline.get(path);
             const isSkipped = Object.hasOwn(skipped, path);
             const folder = rawDiffer.has(path) ? rawDiffer.get(path)!.now : extraEnd.get(path);
@@ -2026,6 +2080,15 @@ export class TurnSnapshots {
         this.reader?.reader.close();
         if (this.watch) releaseWatch(this.watch);
         this.watch = undefined;
+        this.dropCaptureCaches();
+    }
+
+    /** What only a capture reads, which none starts once stopped. */
+    private dropCaptureCaches() {
+        this.index = undefined;
+        this.indexEntries = new Map();
+        this.folders = undefined;
+        this.scan = undefined;
     }
 
     /**
@@ -3407,7 +3470,7 @@ export class TurnSnapshots {
             if (d.kind === KIND.missing) { if (d.tracked) remove(path, d.special); continue; }
             if (d.special === "gitlink") {
                 // Not one of the repository's own worktrees, committed as though a submodule: a place of its own.
-                if (d.kind === KIND.dir && !this.nested.has(path) && !hollow(join(root, path))) skip(path, st, "Submodule or nested repository contents are not captured.");
+                if (d.kind === KIND.dir && !this.nested.has(path) && !hollow(join(root, path))) skip(path, st, NESTED);
                 remove(path);
                 continue;
             }
@@ -3415,7 +3478,7 @@ export class TurnSnapshots {
                 // A tracked file replaced by a directory is deleted; its new untracked children are entries of their own.
                 if (d.tracked) { remove(path, d.special); continue; }
                 if (this.nested.has(path)) continue;
-                skip(path, st, "Submodule or nested repository contents are not captured.");
+                skip(path, st, NESTED);
                 continue;
             }
             if (d.kind !== KIND.file && d.kind !== KIND.link) {
@@ -3723,7 +3786,10 @@ export class TurnSnapshots {
             this.indexedBase = undefined;
             const index = indexPath ? await this.readIndex(indexPath) : undefined;
             let tracked: string[], modeAt: (path: string) => string | undefined;
+            /** What names the tracked list (statFiles): the index's stamp, or what git listed. */
+            let listId: string;
             if (index) {
+                listId = this.index!.stamp;
                 tracked = index.paths;
                 modeAt = (path) => modeOf(index, path);
             } else {
@@ -3739,6 +3805,8 @@ export class TurnSnapshots {
                 }
                 tracked = [...modes.keys()];
                 modeAt = (path) => modes.get(path);
+                // The same listing (paths, modes, ids and stages), the same list.
+                listId = `ls:${listing.out.length}:${Bun.hash(listing.out).toString(36)}`;
             }
             const untracked = others.out.toString("utf-8").split("\0").filter((p) => p && modeAt(p) === undefined);
             let entries = new Map<string, Entry>();
@@ -3757,7 +3825,7 @@ export class TurnSnapshots {
             const root = this.root;
             const msExact = index ? msTimesExact(indexPath!) : false;
             const asIs = storedAsIsIn(root);
-            const trackedId = index ? `${root}\0${this.index!.stamp}` : `${root}\0${Date.now()}:${Math.random()}`;
+            const trackedId = `${root}\0${listId}`;
             const { kinds, stamps } = await statFiles(root, trackedId, tracked, untracked, deadline, inTime);
             inTime();
             const n = tracked.length + untracked.length;
@@ -3819,7 +3887,7 @@ export class TurnSnapshots {
                     if (kind === KIND.dir && mode !== undefined && mode !== "160000") continue;
                     if (kind === KIND.dir && this.nested.has(path)) continue;
                     if (kind === KIND.dir && mode === "160000" && hollow(join(this.root ?? this.cwd, path))) continue;
-                    skip(path, st, kind === KIND.dir ? "Submodule or nested repository contents are not captured." : "Not a regular file.", i);
+                    skip(path, st, kind === KIND.dir ? NESTED : "Not a regular file.", i);
                     continue;
                 }
                 // A file of any size can be taken from Git's index; one to read, only up to the limit.
@@ -3967,6 +4035,8 @@ export class TurnSnapshots {
                 if (genAtStart !== undefined) this.rememberFast(genAtStart, Date.now(), result);
                 else this.lastFast = undefined;
             }
+            // One that went on past stop (a whole capture: capture): what it kept is let go of too.
+            if (this.stopped) this.dropCaptureCaches();
         }
         return result;
     }
@@ -4134,7 +4204,7 @@ export class TurnSnapshots {
         // A path left out on one side isn't in that side's tree, so it differs; one left out of both is in neither.
         for (const path of new Set([...differs.keys(), ...Object.keys(skipped)])) {
             const { old, now } = differs.get(path) ?? {};
-            if (Object.hasOwn(turn.start.skipped, path) && Object.hasOwn(turn.end.skipped, path) && own(turn.start.skippedStamps, path) && own(turn.start.skippedStamps, path) === own(turn.end.skippedStamps, path)) continue;
+            if (stood(turn.start, turn.end, path)) continue;
             if (!Object.hasOwn(skipped, path) && old?.oid === now?.oid && old?.mode === now?.mode) continue;
             changes.push({ path, old, now, indexed: true, change: Object.hasOwn(skipped, path) ? "modified" : !old ? "added" : !now ? "deleted" : old.mode.slice(0, 3) !== now.mode.slice(0, 3) ? "typechange" : "modified", note: skipped[path], kind: (now ?? old)?.mode === "120000" ? "link" : undefined });
         }
@@ -4829,13 +4899,13 @@ export class TurnSnapshots {
             out.incomplete = true;
             return out;
         }
-        out.incomplete = turn.start.incomplete || !turn.end || turn.end.incomplete || !!this.failure;
+        out.incomplete = partial(turn) || !!this.failure;
         if (turn.places?.length) out.places = turn.places;
         if (turn.others?.length) out.others = turn.others;
         if (turn.editsSeen) out.editsSeen = true;
         out.notes!.push(...turn.start.notes, ...(turn.end?.notes ?? []), ...(this.failure ? [this.failure] : []));
-        const omissions = Object.entries({ ...turn.start.skipped, ...turn.end?.skipped });
-        for (const [path, reason] of omissions.slice(0, 20)) out.notes!.push(`Not captured: ${path}: ${reason}`);
+        const omissions = leftOut(turn);
+        for (const { path, reason } of omissions.slice(0, 20)) out.notes!.push(`Not captured: ${path}: ${reason}`);
         if (omissions.length > 20) out.notes!.push(`${omissions.length - 20} other paths were not captured.`);
         if (!turn.end) { out.notes!.push("The turn is still running, or ended without a closing snapshot."); return out; }
         const deadline = Date.now() + 20_000;
@@ -4909,19 +4979,18 @@ export class TurnSnapshots {
             }
         }
         without.sort((a, b) => a - b);
-        out.incomplete = whole.some((t) => t.start.incomplete || t.end!.incomplete) || !!this.failure || without.length > 0;
+        out.incomplete = whole.some(partial) || !!this.failure || without.length > 0;
         if (without.length) out.notes!.push(`${without.length === 1 ? `Turn ${without[0]} has` : `Turns ${without.join(", ")} have`} no complete snapshot: not listed.`);
         // What a turn said of a merge or rebase it left stopped is settled once a later one ended it and tells its files (TurnOwn.over).
         const told = overridden(parts.map((p) => ({ id: p.id, over: p.own.over })));
         const settled = new Set([...told.by].filter((i) => parts[i]!.own.over!.whole).flatMap((i) => { const from = parts.findIndex((p) => p.id === parts[i]!.own.over!.since); return parts.slice(from, i).map((p) => p.id); }));
-        const stops: string[] = [NOTE_UNFINISHED_MERGE, NOTE_UNFINISHED_REBASE];
         // (A conflict it named is no longer one once a later turn ended that merge or rebase, however its files are told.)
         // Nor once the last turn ended with none of its files in conflict any more (settled by hand, say).
         const over = new Set(whole.flatMap((t) => (t.concludes ? whole.filter((u) => u.id >= t.concludes!.since && u.id < t.id).map((u) => u.id) : [])));
         const last = whole.at(-1), stuck = new Set(last?.stuck?.paths);
         const gone = (t: SnapshotTurn) => over.has(t.id) || (t !== last && !t.stuck?.paths.some((p) => stuck.has(p)));
-        out.notes!.push(...whole.flatMap((t) => [...t.start.notes, ...t.end!.notes.filter((n) => !(settled.has(t.id) && stops.includes(n)) && !(isConflictNote(n) && gone(t)))]), ...(this.failure ? [this.failure] : []), ...errors);
-        const omissions = Object.entries(Object.assign({}, ...whole.flatMap((t) => [t.start.skipped, t.end!.skipped])) as Record<string, string>);
+        out.notes!.push(...whole.flatMap((t) => [...t.start.notes, ...t.end!.notes.filter((n) => !(settled.has(t.id) && STOP_NOTES.includes(n)) && !(isConflictNote(n) && gone(t)))]), ...(this.failure ? [this.failure] : []), ...errors);
+        const omissions = [...new Map(whole.flatMap(leftOut).map((o) => [o.path, o.reason]))];
         for (const [path, reason] of omissions.slice(0, 20)) out.notes!.push(`Not captured: ${path}: ${reason}`);
         if (omissions.length > 20) out.notes!.push(`${omissions.length - 20} other paths were not captured.`);
         // (The moves of a merge or rebase that ran through several turns: as one turn that did it all would say them.)

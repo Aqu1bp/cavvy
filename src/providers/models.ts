@@ -11,7 +11,9 @@ import { AnthropicProvider } from "./anthropic";
 import { OpenAICompatProvider, compatModelInfo } from "./openai-compat";
 import { apiFastModeInfo } from "./fast-mode";
 import { OpenAIResponsesProvider, responsesModelInfo } from "./openai-responses";
-import { catalogPrice } from "./price-catalog";
+import { refreshLivePrices } from "./live-prices";
+import { catalogPrice, notListed } from "./price-catalog";
+import { PRICES_UPDATED } from "./price-catalog.data";
 import { allProviders, getProvider, providerLabel, readAgentConfig, readVertexConfig, resolveBaseUrl, type ProviderDef } from "./registry";
 import { VertexProvider, forgetTokens } from "./vertex";
 import { anthropicPricing, anthropicTraits, ANTHROPIC_BUDGET_EFFORTS } from "./anthropic-models";
@@ -21,7 +23,7 @@ import { createBackend } from "../backends/index";
 import { agentCli, baseCli } from "../backends/defs";
 import { backendModel, isAgentBackend } from "../backends/types";
 import { acpModelTraits } from "../backends/acp/agents";
-import { readJson, writeJson } from "../config/settings";
+import { readJson, writeJson, type EffortDepth } from "../config/settings";
 import { ensureDir, paths } from "../config/paths";
 import { dirname } from "path";
 import { account, defaultAccount } from "./accounts";
@@ -150,7 +152,7 @@ function readCache(): CacheFile {
         if (getProvider(provider)?.kind !== "anthropic") continue;
         for (const model of entry.models) {
             const t = anthropicTraits(model.id);
-            model.nativeEffortLevels ??= model.effortLevels ?? t.effort;
+            model.nativeEffortLevels ??= (model.effortLevels as EffortDepth[] | undefined) ?? t.effort;
             // Before budget support was explicit, unknown ids were marked true.
             // Never promote that guess into a thinking control, even if a newer
             // table now recognizes the id as adaptive.
@@ -234,11 +236,12 @@ export async function listAllModels(opts: ListOptions = {}): Promise<ProviderLis
                 }
                 const listed = await shared(`${def.id}\0${fp}`, () => clientFor(def.id).then((client) => client.listModels(AbortSignal.timeout(def.local ? 1500 : 20_000))), opts.signal);
                 const models = def.sorted ? listed : sortModels(listed);
+                const fetchedAt = Date.now();
                 if (!def.local) {
-                    cache.providers[def.id] = { fetchedAt: Date.now(), fp, models, configuration: providerConfiguration(def) };
+                    cache.providers[def.id] = { fetchedAt, fp, models, configuration: providerConfiguration(def) };
                     dirty = true;
                 }
-                const l: ProviderListing = { provider: def, models, status: "ok", fetchedAt: Date.now() };
+                const l: ProviderListing = { provider: def, models, status: "ok", fetchedAt };
                 opts.onProvider?.(l);
                 return l;
             } catch (e) {
@@ -268,6 +271,7 @@ export async function listAllModels(opts: ListOptions = {}): Promise<ProviderLis
     }
     const listings = results.filter((x): x is ProviderListing => Boolean(x)).map(withOwnModels);
     enrichPricing(listings);
+    if (!opts.cachedOnly) learnPrices(listings);
     if (dirty) writeCache(cache);
     return listings;
 }
@@ -335,28 +339,48 @@ function enrichPricing(listings: ProviderListing[]) {
         const vendor = OPENROUTER_VENDOR[l.provider.id];
         if (vendor === undefined) continue;
         for (const m of l.models) {
-            if (m.pricing) continue;
             const match = byId.get(normId(`${vendor}${m.id}`));
-            if (match?.pricing) {
-                m.pricing = match.pricing;
-                m.pricingEstimated = true;
-                m.contextWindow ??= match.contextWindow;
-            }
+            if (!match?.pricing) continue;
+            m.contextWindow ??= match.contextWindow;
+            // Not over a price of its own or one a person has read; over a guess.
+            if (m.pricing && !m.pricingEstimated) continue;
+            const listed = catalogPrice(l.provider.id, m.id);
+            if (listed && !listed.pricingEstimated) continue;
+            m.pricing = match.pricing;
+            m.pricingEstimated = true;
+            // The guess's long-prompt rates go with it.
+            m.pricingLong = m.longContextThreshold = undefined;
         }
-        // Not on OpenRouter either (or it isn't set up): the catalog's list price, on a copy. The listing's own
-        // models are what's cached, and a price kept there would outlive the catalog it came from.
-        l.models = l.models.map(withCatalogPrice);
     }
+    // The catalog's price, on a copy. The listing's own models are what's cached, and a price kept there would outlive
+    // the catalog it came from.
+    for (const l of listings) if (FIRST_PARTY.has(l.provider.id)) l.models = l.models.map(withCatalogPrice);
 }
 
+const FIRST_PARTY = new Set(["anthropic", ...Object.keys(OPENROUTER_VENDOR)]);
+/** Its own API gives its prices, which is better than any list. */
+const LISTS_PRICES = new Set(["xai"]);
+
 /**
- * A first-party API provider's model with the catalog's list price (price-catalog.ts), where its own listing, our
- * tables and OpenRouter have none. A copy: read from the catalog each time, never saved with the listing.
+ * A first-party API provider's model with the catalog's price (price-catalog.ts) and fast mode, over what was saved
+ * with its listing (which may be older). models.dev's price replaces only a guess; its family's is used where there's
+ * no other. A copy, never saved.
  */
 function withCatalogPrice<M extends ModelInfo | undefined>(m: M): M {
-    if (!m || m.pricing || OPENROUTER_VENDOR[m.provider] === undefined) return m;
-    const listed = catalogPrice(m.provider, m.id);
-    return listed ? { ...m, ...listed } : m;
+    if (!m || !FIRST_PARTY.has(m.provider)) return m;
+    const { supportsFastMode: _s, fastPricing: _f, fastPricingLong: _g, ...now } = m;
+    const def = getProvider(m.provider);
+    if (def) Object.assign(now, apiFastModeInfo(def.id, m.id, resolveBaseUrl(def)));
+    const listed = m.pricing && !m.pricingEstimated && LISTS_PRICES.has(m.provider) ? undefined : catalogPrice(m.provider, m.id);
+    if (!listed || (listed.pricingEstimated && m.pricing && (!m.pricingEstimated || notListed(m.provider, m.id)))) return now as M;
+    const { pricing: _, pricingLong: _l, longContextThreshold: _t, pricingEstimated: _e, ...rest } = now;
+    return { ...rest, ...listed } as M;
+}
+
+/** A listed model released since the catalog was written (or whose listing doesn't say when) has a price only models.dev can say: asked in the background, for the next look. */
+function learnPrices(listings: ProviderListing[]) {
+    const since = Date.parse(PRICES_UPDATED);
+    if (listings.some((l) => FIRST_PARTY.has(l.provider.id) && l.models.some((m) => (m.created ?? since) >= since && notListed(m.provider, m.id)))) void refreshLivePrices();
 }
 
 // ---------------------------------------------------------------------------
@@ -422,7 +446,7 @@ export async function lookupModel(ref: string, signal?: AbortSignal): Promise<Mo
 
 /** Suggested defaults, in order of preference, per provider. */
 const PREFERRED: Record<string, RegExp[]> = {
-    anthropic: [/^claude-opus-5-5$/, /^claude-sonnet-5-5$/, /^claude-opus/, /^claude-sonnet/],
+    anthropic: [/^claude-opus-5-6$/, /^claude-sonnet-5-6$/, /^claude-opus/, /^claude-sonnet/],
     openai: [/^gpt-6\.1-sol$/, /^gpt-6-sol$/, /^gpt-6-astra$/, /^gpt-\d/],
     gemini: [/pro-latest$/, /-pro$/, /pro/, /flash/],
     // Listed newest first: the newest released model that isn't a lite one.
@@ -529,7 +553,7 @@ export function cachedListings(): ProviderListing[] {
     for (const def of allProviders()) {
         const e = c.providers[def.id];
         // With the catalog's prices, as every way of reading a model has them (withCatalogPrice): only the providers it prices are copied.
-        if (e) out.push({ provider: def, models: OPENROUTER_VENDOR[def.id] === undefined ? e.models : e.models.map(withCatalogPrice), status: "cached", fetchedAt: e.fetchedAt });
+        if (e) out.push({ provider: def, models: FIRST_PARTY.has(def.id) ? e.models.map(withCatalogPrice) : e.models, status: "cached", fetchedAt: e.fetchedAt });
     }
     return out;
 }

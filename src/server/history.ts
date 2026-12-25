@@ -9,7 +9,7 @@ import { createHash } from "crypto";
 import { appendFileSync, chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSync } from "fs";
 import { chmod, mkdir, open, rename, unlink } from "fs/promises";
 import { dirname, join } from "path";
-import { EFFORT_LEVELS, type Effort } from "../config/settings";
+import { isEffort } from "../config/settings";
 import type { Message, ToolCallPart, ToolResultPart, UserMessage } from "../providers/types";
 import { textOf, toolCallsOf } from "../providers/types";
 import { redact, redactedJson } from "../util/redact";
@@ -18,7 +18,8 @@ import { fileDiff, trimInput, truncateText } from "./diffs";
 import type { AgentRun, Block, EffortLevel, FileDiff, NoticeBlock, NoticeData, PermissionModeId, ToolBlock, ToolCategoryId, Turn, TurnStatus } from "./protocol";
 import { DELEGATE_TOOL } from "../agent/delegation";
 import { shownCompactSummary } from "../agent/compact";
-import { addNotice, noticesUpTo, savingRetry, turnNotice, type TurnNotice } from "../agent/session";
+import { STEERING } from "../agent/history-digest";
+import { addNotice, noticesUpTo, savingRetry, turnNotice, type Session, type TurnNotice } from "../agent/session";
 import { eachLine, linesFromEnd } from "../util/lines";
 import { nextSlice } from "../util/slices";
 import { allProviders, getProvider } from "../providers/registry";
@@ -27,8 +28,7 @@ import { agentCli } from "../backends/defs";
 /** Tool output sent inline; longer output is fetched when the row is opened. */
 export const INLINE_OUTPUT = 4000;
 
-/** Starts the text of a message the user sent while tools were running (agent.ts). */
-export const STEERING = "The user sent this message while you were working:\n";
+export { STEERING };
 
 const REMINDERS = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
 
@@ -147,13 +147,15 @@ export interface UiState {
     effort?: EffortLevel;
     contextTokens?: number;
     messages?: number;
+    /** The prompt it was left at (promptPlace). Empty: it was opened in another mode since, and `mode` is only what its model last heard. */
+    at?: string;
 }
 
 /** What changed of a sub-agent, its steps aside: null for what it no longer has (a report, once it runs again). */
 export type AgentHead = { [K in keyof Omit<AgentRun, "blocks">]?: AgentRun[K] | null };
 
 export type UiRecord =
-    | { t: "tool"; id: string; summary?: string; diff?: FileDiff; diagnostics?: ToolBlock["diagnostics"]; durationMs?: number; approval?: string; sandboxed?: boolean; images?: number; imageKeys?: string[]; job?: ToolBlock["job"]; at?: number }
+    | { t: "tool"; id: string; summary?: string; diff?: FileDiff; diagnostics?: ToolBlock["diagnostics"]; answers?: ToolBlock["answers"]; durationMs?: number; approval?: string; sandboxed?: boolean; images?: number; imageKeys?: string[]; job?: ToolBlock["job"]; at?: number }
     /** A turn's start (no `end`) begins its record afresh; its end adds to it, and so does its prompt's promptKey once that's in the history. */
     | { t: "turn"; seg: number; index: number; at: number; end?: number; status?: TurnStatus; prompt?: string }
     | { t: "pending-turn"; text: string; at: number }
@@ -245,6 +247,10 @@ export class UiLog {
         this.steps.clear();
         this.agents.clear();
         this.evicted.clear();
+        // Of its turns' records, the one that started last (lightState, cutOffPrompt).
+        const last = this.lastStarted === undefined ? undefined : this.turns.get(this.lastStarted);
+        this.turns.clear();
+        if (last) this.turns.set(this.lastStarted!, last);
     }
 
     /** What a light log is (lightState): kept with a turn store, to open from without reading the log again. */
@@ -429,6 +435,8 @@ export class UiLog {
             if (start) {
                 this.steps.delete(k);
                 this.lastStarted = k;
+                // Light, only the turn that started last is read (lighten).
+                if (this.light) this.turns.clear();
             }
             this.turns.set(k, start ? r : { ...this.turns.get(k), ...r });
         } else if (r.t === "step") {
@@ -729,7 +737,7 @@ export function agentFromCall(b: ToolBlock, turnId: string, ownModel?: string): 
         description: text(i.description) ?? (b.name === "Skill" ? text(i.skill) : undefined) ?? b.title,
         agentType: text(i.subagent_type) ?? text(i.agent) ?? "general-purpose",
         model: model && model !== ownModel ? model : undefined,
-        effort: EFFORT_LEVELS.includes(i.effort as Effort) ? i.effort as Effort : undefined,
+        effort: isEffort(i.effort) ? i.effort : undefined,
         prompt: text(i.prompt) ?? text(i.task),
         status: "running",
         startedAt: b.startedAt ?? Date.now(),
@@ -838,6 +846,35 @@ export function cutOffPrompt(ui: UiLog, seg: number, messages: readonly Message[
     return rec.index;
 }
 
+/** What's read of a session to know where it was left, without reading its messages. */
+type LeftAt = Pick<Session, "lastPrompt" | "messageAt">;
+
+/** Keys of prompts, which are worked out from all they hold (their images too). */
+const keys = new WeakMap<Message, string>();
+
+/** The prompt a session is at: where its last one is, and which. */
+export function promptPlace(seg: number, session: LeftAt): string {
+    const last = session.lastPrompt;
+    if (!last) return `${seg}`;
+    let key = keys.get(last.message);
+    if (!key) keys.set(last.message, (key = promptKey(last.message as UserMessage)));
+    return `${seg}:${last.index}:${key}`;
+}
+
+/**
+ * Is the session where the GUI left it? A terminal may have gone on with it since, in a mode of its own that this
+ * log doesn't have. By the state's note, or, for a turn cut off before that was written, by the turn's own (a
+ * steering message's comes after the last prompt).
+ */
+export function leftAsLogged(ui: UiLog, seg: number, session: LeftAt): boolean {
+    if (ui.state.at === "") return false;
+    if (ui.state.at === promptPlace(seg, session)) return true;
+    const rec = ui.lastStarted ? ui.turns.get(ui.lastStarted) : undefined;
+    if (!rec?.prompt || rec.seg !== seg || rec.index < (session.lastPrompt?.index ?? 0)) return false;
+    const prompt = session.messageAt(rec.index);
+    return prompt?.role === "user" && promptKey(prompt) === rec.prompt;
+}
+
 // ---------------------------------------------------------------------------
 // What the log keeps of a backend's turn
 
@@ -863,7 +900,7 @@ export function shownStep(b: Block): Block | undefined {
     // A message from another session that joined the turn: kept as it was shown (and dropped if it was taken back).
     if (b.t === "peer") return b;
     // What happened to the work while it ran (a compaction, a wake that joined it): kept in its place.
-    if (b.t === "notice" && (b.compacted || b.wake)) return b;
+    if (b.t === "notice" && (b.compacted || b.wake || b.answered)) return b;
     return b.t === "text" || b.t === "thinking" || b.t === "tool" ? keptBlock(b) : undefined;
 }
 
@@ -907,7 +944,7 @@ export interface ReplayInput {
 /** A kept notice as the transcript shows it (a live one is built the same way: Runtime.notice). */
 export function noticeBlock(n: Omit<TurnNotice, "index" | "at">, id: string): NoticeBlock {
     const { level, text, details, source, title, link, account, stopped, limit, compacted, wake } = n;
-    return { t: "notice", id, level, text, ...(details ? { details } : {}), ...(source ? { source } : {}), ...(title ? { title } : {}), ...(link ? { link } : {}), ...(account ? { account } : {}), ...(stopped ? { stopped } : {}), ...(limit ? { limit } : {}), ...(compacted ? { compacted } : {}), ...(wake ? { wake } : {}) };
+    return { t: "notice", id, level, text, ...(n.answered ? { answered: n.answered } : {}), ...(details ? { details } : {}), ...(source ? { source } : {}), ...(title ? { title } : {}), ...(link ? { link } : {}), ...(account ? { account } : {}), ...(stopped ? { stopped } : {}), ...(limit ? { limit } : {}), ...(compacted ? { compacted } : {}), ...(wake ? { wake } : {}) };
 }
 
 /** A notice as it happens (an agent's event): its text the data's, if it has one, else the message; redacted. */
@@ -1029,7 +1066,7 @@ export function replay(o: ReplayInput): Turn[] {
                 const rec = o.ui.turn(si, index) ?? (index === 1 && before >= 0 ? o.ui.turn(si - 1, before) : undefined);
                 const imported = Boolean(m.meta?.imported);
                 // A wake (a watched PR, a monitor) isn't a prompt to rewind to.
-                const t = start({ text: promptText(m), ...attachedPrompt(m.content), ...(kind === "command" ? { command: true } : {}), ...(m.meta?.steered ? { steered: true } : {}), ...(kind === "wake" ? { wake: true, ...(m.meta?.from ? { from: m.meta.from } : {}), ...(m.meta?.background ? { background: true as const } : {}) } : archived || imported ? {} : { index }) }, rec?.at, index);
+                const t = start({ text: promptText(m), ...attachedPrompt(m.content), ...(kind === "command" || m.meta?.cliCommand ? { command: true } : {}), ...(m.meta?.steered ? { steered: true } : {}), ...(kind === "wake" ? { wake: true, ...(m.meta?.from ? { from: m.meta.from } : {}), ...(m.meta?.background ? { background: true as const } : {}) } : archived || imported ? {} : { index }) }, rec?.at, index);
                 t.snapshotId = m.meta?.checkpoint;
                 if (imported) t.imported = true;
                 if (rec?.end) t.endedAt = rec.end;
@@ -1110,6 +1147,7 @@ function applyResult(b: ToolBlock | undefined, p: ToolResultPart, ui: UiLog) {
     if (keys?.length) b.imageKeys = keys;
     if (rec?.job) b.job = rec.job;
     if (rec?.diagnostics) b.diagnostics = rec.diagnostics;
+    if (rec?.answers) b.answers = rec.answers;
 }
 
 /** A one-line summary for a result the GUI didn't see happen (sessions from the terminal). */

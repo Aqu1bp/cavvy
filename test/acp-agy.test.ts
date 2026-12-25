@@ -13,6 +13,7 @@ const { acpAgent, agyModels } = await import("../src/backends/acp/agents");
 const { agentCli } = await import("../src/backends/defs");
 const { backendModel } = await import("../src/backends/types");
 const { cliRunsSkill, cliRunsSkills } = await import("../src/backends/native-skills");
+const { answeredQuestion } = await import("../src/tools/meta-tools");
 type AgentEvent = import("../src/agent/agent").AgentEvent;
 type CliEvent = import("../src/backends/live/types").CliEvent;
 type SessionHost = import("../src/backends/types").SessionHost;
@@ -76,6 +77,8 @@ class SteerQueue implements SteerSource {
     undelivered(messages: SteerMessage[]) {
         this.back.push(...messages);
     }
+    steered() {}
+    steersRead() {}
 }
 
 interface ReplayOptions {
@@ -108,9 +111,11 @@ async function replay(name: string, o: ReplayOptions = {}) {
             asked.push(r);
             return o.answer ? o.answer(r) : { allow: true };
         },
-        askQuestions: async (qs) => {
+        askQuestions: async (qs, shown) => {
             questions.push(qs);
-            return o.ask ? o.ask(qs) : undefined;
+            const answers = await o.ask?.(qs);
+            if (answers) shown?.(qs.map((q, i) => answeredQuestion(q.question, answers[i]!)));
+            return answers;
         },
         approvePlan: async () => ({ approved: false }),
         setMode: () => {},
@@ -194,6 +199,20 @@ describe("Antigravity 1.5.17 over ACP, recorded", () => {
             if (mode === "auto") expect(r.asked).toEqual([]);
             else expect(r.asked.every((a) => a.native && a.toolName === "Bash")).toBe(true);
         }
+    });
+
+    test("the plan it leaves for review is told apart from its other files, and taken once", async () => {
+        const r = await replay("plan", { mode: "plan" });
+        const first = await r.turn("Add a file hello.txt in this folder containing exactly: hello.");
+        const plan = r.conn.takePlan(first.ref);
+        expect(plan?.path).toEndWith("/implementation_plan.md");
+        expect(plan?.text).toStartWith("# Add `hello.txt`");
+        expect(r.conn.takePlan(first.ref)).toBeUndefined();
+        // Carrying it out, it writes the file, then a walkthrough it asks no feedback on.
+        r.setMode("default");
+        const second = await r.turn("Go ahead and make the change now.");
+        expect(tools(r.agentEvents()).filter((x) => x.startsWith("end Write"))).toHaveLength(3);
+        expect(r.conn.takePlan(second.ref)).toBeUndefined();
     });
 
     test("a read-only agent of Cavvy's runs in its plan mode, whatever the session's", async () => {
@@ -325,9 +344,9 @@ describe("Antigravity 1.5.17 over ACP, recorded", () => {
         expect(end.reason).not.toBe("error");
     });
 
-    test("Cavvy's MCP server over HTTP with its header; asks about a tool of it that checks its calls itself are let go", async () => {
+    for (const version of ["1.5.17", "1.6.4"]) test(`${version}: Cavvy's MCP server over HTTP with its header; asks about a tool of it that checks its calls itself are let go`, async () => {
         const o = { name: "probe", url: "http://127.0.0.1:1/mcp", authorization: "Bearer probe-token", tools: ["probe_echo"], checksItself: ["probe_echo"], inputKeys: { probe_echo: ["word"] } };
-        const r = await replay("mcp-http", { orchestrator: o });
+        const r = await replay("mcp-http", { version, orchestrator: o });
         expect(r.rec.sent.find((m) => m.method === "session/new")?.params.mcpServers).toEqual([{ type: "http", name: "probe", url: o.url, headers: [{ name: "Authorization", value: o.authorization }] }]);
         await r.turn("Call the probe_echo tool");
         expect(r.asked).toEqual([]);
@@ -336,12 +355,16 @@ describe("Antigravity 1.5.17 over ACP, recorded", () => {
         // Its row is the tool's, with the arguments the server got ({"word":"kiwi"}, as recorded), not agy's toolSummary:
         // so a session tool's call is known to be the main agent's (servedSessionCaller).
         const starts = r.agentEvents().filter((e): e is Extract<AgentEvent, { type: "tool_start" }> => e.type === "tool_start");
-        expect(starts.map((e) => [e.call.name, e.call.input])).toEqual([["mcp__probe__probe_echo", { word: "kiwi" }]]);
+        expect(starts.map((e) => [e.call.name, e.call.input]).filter(([name]) => name !== "Read")).toEqual([["mcp__probe__probe_echo", { word: "kiwi" }]]);
         // One that doesn't (delegate, schedules): its ask is the user's, named as Cavvy's tool, with its arguments.
-        const asks = await replay("mcp-http", { orchestrator: { ...o, checksItself: [] } });
+        const asks = await replay("mcp-http", { version, orchestrator: { ...o, checksItself: [] } });
         await asks.turn("Call the probe_echo tool");
         expect(asks.asked).toEqual([expect.objectContaining({ native: true, toolName: "mcp__probe__probe_echo", input: { word: "kiwi" } })]);
         expect(asks.asked[0]!.title).toBeUndefined();
+    });
+
+    test("another MCP server's tool is never taken for one of Cavvy's", async () => {
+        const o = { name: "probe", url: "http://127.0.0.1:1/mcp", authorization: "Bearer probe-token", tools: ["probe_echo"], checksItself: ["probe_echo"], inputKeys: { probe_echo: ["word"] } };
         // Another server's tool is the user's to answer, whatever its input says (another agent's way of naming Cavvy's).
         const theirs = await replay("mcp-http", { orchestrator: { ...o, tools: ["probe_echo", "theme_list"], checksItself: ["theme_list"], inputKeys: { ...o.inputKeys, theme_list: [] } }, answer: () => ({ allow: false, message: "no", stop: false }) });
         const fake = { tools: new Map(), waiting: new Set() };
@@ -350,7 +373,10 @@ describe("Antigravity 1.5.17 over ACP, recorded", () => {
         expect(await (theirs.conn as any).ownAsk(fake, call, options, "")).toEqual({ outcome: { outcome: "selected", optionId: "deny" } });
         expect(theirs.asked).toEqual([expect.objectContaining({ native: true, toolName: "Antigravity" })]);
         const other = acpAgent("antigravity").mcpTool!;
-        expect(other({ kind: "other", title: "Run mcp_probe_probe_ping" }, "probe")).toBe("probe_ping");
+        expect(other({ kind: "other", title: "Run mcp_probe_probe_ping" }, "probe")).toEqual({ tool: "probe_ping", input: {} });
+        const since164 = (ServerName: string) => other({ name: "call_mcp_tool", kind: "execute", title: "MCP Tool probe_ping", rawInput: { ServerName, ToolName: "probe_ping", Arguments: { a: 1 } } }, "probe");
+        expect(since164("probe")).toEqual({ tool: "probe_ping", input: { a: 1 } });
+        expect(since164("github")).toBeUndefined();
         expect(other({ kind: "other", title: "Run mcp_github_create_issue" }, "probe")).toBeUndefined();
         expect(other({ kind: "execute", title: "Run mcp_probe_x" }, "probe")).toBeUndefined();
     });
@@ -449,8 +475,17 @@ describe("Antigravity 1.5.21's own tools over ACP, recorded", () => {
         // Its rows are Cavvy's question, with what was answered.
         const asks = ended(r.agentEvents()).filter((e) => e.call.name === "AskUserQuestion");
         expect(asks.map((e) => e.result.display?.summary)).toEqual(["Blue", "Pick a colour: Red; Pick fruits: Apple, Plum, Fig", "Green", undefined]);
+        expect(asks[1]!.result.display?.answers).toEqual([{ question: "Pick a colour", answer: "Red" }, { question: "Pick fruits", answer: "Apple, Plum, Fig" }]);
         expect(asks[0]!.call.input).toEqual({ question: "Red or blue?", questions: [{ question: "Red or blue?", options: [{ label: "Red" }, { label: "Blue" }], multiSelect: false }] });
         expect(texts(r.agentEvents())).toContain("You answered: Blue.");
+    });
+
+    test("a form with a question's fields from another call (an MCP server's) isn't its own question: nothing attached, nor kept for the next model", async () => {
+        const r = await replay("ask", { version: "1.5.21", ask: () => [["Blue"]] });
+        for (const { frame } of (r.rec as any).frames) if (frame.params?.update?.name === "ask_question") Object.assign(frame.params.update, { name: "mcp_probe_pick", title: "Run mcp_probe_pick" });
+        await r.turn("ask");
+        expect(r.questions).toEqual([[{ question: "Red or blue?", options: [{ label: "Red" }, { label: "Blue" }], multiSelect: false }]]);
+        expect(elicitReplies(r.rec)).toEqual([{ action: "accept", content: { q1: "2" } }]);
     });
 
     test("a question waiting when the turn stops: the card's answer doesn't go, and the form is cancelled", async () => {
@@ -510,6 +545,57 @@ describe("Antigravity 1.5.21's own tools over ACP, recorded", () => {
         expect(starts[4]!.input).toEqual({ description: "OK Echoer", prompt: "Reply OK", subagent_type: "echoer" });
         // Its ask about the workflow: worded as one, with the script it would run.
         expect(r.asked).toEqual([expect.objectContaining({ native: true, toolName: "Workflow", title: "Workflow(Print hello)", input: expect.objectContaining({ Script: 'print("hello")' }) })]);
+    });
+});
+
+describe("Antigravity 1.6.4, its connection lost in the middle of a reply, recorded with its log", () => {
+    const run = async (edit?: (frames: any[]) => any[], after = 220) => {
+        const r = await replay("retry", { version: "1.6.4" });
+        r.rec.afterStderrMs = after;
+        if (edit) r.rec.frames = edit(r.rec.frames);
+        expect((await r.turn("First run the command `echo kiwi`.")).reason).toBe("done");
+        const es = r.agentEvents();
+        return { es, said: es.flatMap((e) => (e.type === "assistant" ? e.message.content.flatMap((c) => (c.type === "text" ? [c.text] : [])) : [])) };
+    };
+    const retries = (es: AgentEvent[]) => es.flatMap((e) => (e.type === "retry" ? [[e.attempt, e.keep, e.reason]] : e.type === "starts_over" ? ["again"] : e.type === "activity" ? [e.text ?? "goes on"] : []));
+
+    test("it's said while it waits, and the reply it gives again takes the cut one's place", async () => {
+        const { es, said } = await run();
+        expect(retries(es)).toEqual([[1, true, "stream reading error: unexpected EOF"], [2, true, expect.stringContaining("request failed")], "again"]);
+        expect(said).toHaveLength(1);
+        expect(said[0]!.trim()).toStartWith("The command printed `kiwi`.");
+        expect(said[0]!.match(/kiwi/g)).toHaveLength(1);
+    });
+
+    test("a sub-agent's request failing while the reply is written takes nothing out of it", async () => {
+        const isText = (f: any) => f.frame?.params?.update?.sessionUpdate === "agent_message_chunk";
+        const { es, said } = await run((frames) => {
+            const errs = frames.filter((f) => f.dir === "err");
+            // Said after the first words of step-3, which goes on; step-6 left out.
+            const rest = frames.filter((f) => f.dir !== "err" && !(isText(f) && f.frame.params.update.messageId === "step-6"));
+            const i = rest.findIndex(isText);
+            return [...rest.slice(0, i + 1), ...errs, ...rest.slice(i + 1)];
+        });
+        expect(retries(es)).toHaveLength(3);
+        expect(retries(es).at(-1)).toBe("Writing");
+        expect(said).toHaveLength(1);
+        expect(said[0]).toStartWith("The command printed `kiwi`.\n\nn1\nn2");
+        expect(said[0]).toEndWith("n26");
+    });
+
+    test("the cut reply's first words read just after the line that says it was cut: they go all the same", async () => {
+        const isText = (f: any, step: string) => f.frame?.params?.update?.sessionUpdate === "agent_message_chunk" && f.frame.params.update.messageId === step;
+        const { es, said } = await run((frames) => {
+            const [err] = frames.filter((f) => f.dir === "err");
+            const rest = frames.filter((f) => f.dir !== "err");
+            const i = rest.findIndex((f) => isText(f, "step-3"));
+            const j = rest.findIndex((f) => isText(f, "step-6"));
+            // The second line comes much later: what's read by then is of the reply given again.
+            return [...rest.slice(0, i), err, ...rest.slice(i, j), { dir: "in", frame: undefined, ms: 220 }, ...rest.slice(j)];
+        }, 0);
+        expect(retries(es)).toEqual([[1, true, expect.any(String)], "again"]);
+        expect(said).toHaveLength(1);
+        expect(said[0]!.match(/kiwi/g)).toHaveLength(1);
     });
 });
 

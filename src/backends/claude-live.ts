@@ -13,14 +13,15 @@
 // background sub-agents (docs/cli-protocol-probes.md, Q2), so with any running
 // it sends a message to stand in for the turn ("the carrier") and asks for it
 // at once (interrupt send_now): the turn stops, the carrier runs next, and the
-// sub-agents live on. The carrier is the message the user sent meanwhile, or
-// else CARRIER_COMMAND, whose turn is hidden. Probed on Claude Code 2.1.304,
-// where send_now is marked @internal (interrupt_send_now_v1): without it Esc
-// sends the plain interrupt and says the sub-agents stop.
+// sub-agents live on. The carrier is CARRIER_COMMAND, whose turn is hidden.
+// Probed on Claude Code 2.1.304, where send_now is marked @internal
+// (interrupt_send_now_v1): without it Esc sends the plain interrupt and says
+// the sub-agents stop.
 //
 // The agentCli.liveSessions setting turns this off: then claude-code.ts runs
 // one process per turn, as before.
 
+import { claudeReportedCompactAt } from "./compact-at";
 import { createHash, randomUUID } from "crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, realpathSync, writeFileSync, type Stats } from "fs";
 import { basename, dirname, isAbsolute, join } from "path";
@@ -53,19 +54,24 @@ import type { AgentCliAdapter, CliConnection, CliEvent, CliEventSink, LiveSettin
 import type { BackgroundTaskInfo } from "./live/info";
 import { CLAUDE_PREFIX, claudeNames, claudePrompt, forClaudeCode, skillFolder } from "./native-skills";
 import type { BackendResult, BackendTurn, BackgroundStop, SessionHost, SteerMessage, TurnSink } from "./types";
+import { settledTurn } from "./types";
 import type { ImagePart, PdfPart } from "../providers/types";
 import { servedBrowserTool } from "../tools/browser-tools";
 import { servedSimulatorTool } from "../tools/simulator-tools";
+import { servedComputerTool } from "../tools/computer-tools";
 import { servedSessionTool } from "../tools/session-tools";
 import { servedSuggestTool, suggestNote } from "../tools/suggest-tools";
+import { answeredDisplay } from "../tools/meta-tools";
 import {
     DECLINED,
     LAUNCH_END,
     MODES,
+    NOBODY_TO_ASK,
     attachTiming,
     claudeArgs,
     claudeConfigDir,
     claudeGoal,
+    claudeSessionGone,
     claudeVersionAtLeast,
     claudeWorktreeMove,
     describeBackground,
@@ -76,10 +82,15 @@ import {
     resultDisplay,
     resultImages,
     resultText,
+    saysWhyItAsks,
+    servedToolPolicies,
+    servedUrl,
     splitPreamble,
     titleFor,
     toCavvy,
+    usersOwnAsk,
     type PendingTool,
+    claudeRetryReason,
 } from "./claude-code";
 
 /**
@@ -92,6 +103,8 @@ export const CARRIER_COMMAND = "/effort";
 
 /** The live path's waits (changeable for tests). */
 export const liveTiming = {
+    /** Startup includes loading the user's settings, extensions and a resumed conversation. */
+    initializeMs: 30_000,
     /** For the carrier to be queued by Claude Code before it's asked for at once. */
     carrierQueuedMs: 3000,
     /** For a control request's answer. */
@@ -244,13 +257,11 @@ interface PromptInfo {
      * whatever its answer says, or when none came (withdrawSteers).
      */
     dropped?: boolean;
-    /** A carrier whose turn isn't shown (CARRIER_COMMAND). */
-    hidden?: boolean;
-    /** The user's message, for a carrier that is one. */
-    text?: string;
     /** A steering message's messages as the host drained them: handed back (TurnSink.undelivered) if Claude Code drops it untaken. */
     parts?: SteerMessage[];
     onQueued?: () => void;
+    /** It started, or never will. */
+    onSettled?: () => void;
 }
 
 /** A message to steer the running turn with, as the backend drained it (LiveTurnConfig.steer). */
@@ -284,6 +295,10 @@ export interface LiveTurnConfig {
     steer?: (o: { live: () => boolean; recording: () => void }) => Promise<LiveSteer[]>;
     /** Drained messages Claude Code dropped before it took them (Esc): the next turn is told of them (TurnSink.undelivered). */
     undelivered?: (messages: SteerMessage[]) => void;
+    /** Claude Code queued these drained messages: its next request has them (TurnSink.steered). */
+    steered?: (messages: SteerMessage[]) => void;
+    /** That request is made now, or they were dropped (TurnSink.steersRead). */
+    steersRead?: (messages: SteerMessage[]) => void;
     /** A message to steer with was sent before Claude Code began the turn (or its process was up): it goes once the turn starts. */
     steerWanted?: boolean;
     /** A context block to go before the prompt's text (the conversation so far, beside a /goal). */
@@ -319,6 +334,8 @@ export class ClaudeConnection implements CliConnection {
     private answeredBy = new Map<string, string[]>();
     /** Cavvy turns being interrupted. */
     private stopping = new Set<string>();
+    /** The Cavvy turn whose question or plan the user turned down: Claude Code ends it there (aborted_tools). */
+    private turnedDown?: string;
     /**
      * Prompts Esc withdraws or withdrew before Claude Code started them: stopped if it starts one anyway. In from before
      * the withdrawal is asked for until Claude Code says it dropped it (or it starts), with its record, which outlives its
@@ -331,9 +348,9 @@ export class ClaudeConnection implements CliConnection {
     private retired = false;
     /**
      * Cavvy turns Esc stopped after Claude Code took their prompt, before its system/init (#424): stopped as that
-     * comes (startTurn), with the message to send in its place (sendNow), if any.
+     * comes (startTurn).
      */
-    private stopOnStart = new Map<string, string | undefined>();
+    private stopOnStart = new Set<string>();
     private cur?: CliTurn;
     /**
      * The turn's own calls Claude Code is running (from their tool_use to their tool_result). A message written then
@@ -355,13 +372,11 @@ export class ClaudeConnection implements CliConnection {
     private gate?: Promise<void>;
     /** The prompt command_lifecycle said started, before its system/init. */
     private startedUuid?: string;
-    /** What each wake is about, for its row; and whether it answers a message of the user's. */
-    readonly wakeInfo = new Map<string, { label?: string; prompt?: boolean; report?: string }>();
+    /** What each wake is about, for its row. */
+    readonly wakeInfo = new Map<string, { label?: string; report?: string }>();
     /** A report Claude Code will start a turn for, said by a task_notification while no turn ran. */
     /** Reports Claude Code said it will start a turn for, oldest first: each wake takes the first. */
     private dues: { label?: string; report?: string; timer: ReturnType<typeof setTimeout>; task: BackgroundTaskInfo }[] = [];
-    /** The message the user sent while the turn ran, to send at once in its place on Esc (sendNow). */
-    followUp?: string;
     private hookAbort = new AbortController();
     private hookCallbacks = new Map<string, { event: HookEvent; hook: HookConfig }>();
     private mcpKey?: string;
@@ -378,6 +393,14 @@ export class ClaudeConnection implements CliConnection {
     private billedToPlan = false;
     private resolvedModel?: string;
     private contextTokens?: number;
+    /** It said it's compacting its context, and not yet that it's done. */
+    private compacting = false;
+    /** The models it was asked about (askCompactAt). */
+    private compactAsked = new Set<string>();
+    /** The last /autocompact sent: once it's answered, where it compacts is asked again. */
+    private autocompact?: string;
+    /** What the process runs on, which isn't the turn's while a restart waits for its background work. */
+    private cliOn: { accountId: string; model: string };
     private limits?: PlanLimits;
     private fastModeNotice?: string;
     private fastModeObserved = false;
@@ -434,8 +457,9 @@ export class ClaudeConnection implements CliConnection {
     ) {
         this.caps = { ...def.caps, live: { model: true, effort: true, mode: "control" } };
         this.resuming = resumed;
-        // Started for this turn, in its mode.
-        this.cliMode = MODES[(turn() as LiveTurnConfig | undefined)?.t.mode ?? "default"];
+        // Started for this turn, in the mode it was then (ClaudeCliAdapter.spawn).
+        this.cliMode = MODES[this.host.mode()];
+        this.cliOn = { accountId: this.cfg.accountId ?? "default", model: this.cfg.model.id };
         this.done = this.read();
     }
 
@@ -446,12 +470,14 @@ export class ClaudeConnection implements CliConnection {
     /** Send initialize (registering Cavvy's hooks) and wait for its answer. Rejects when the CLI ends first (a session it can't resume). */
     initialize(): Promise<void> {
         return (this.initialized ??= (async () => {
-            const r = await this.control({ subtype: "initialize", ...this.hookRegistration() }, Number.POSITIVE_INFINITY);
+            const r = await this.control({ subtype: "initialize", ...this.hookRegistration() }, liveTiming.initializeMs);
+            if (!r && !this.failure && !this.ended && !this.proc.hasExited) throw new Error(`${this.def.name} didn't answer initialize in time.`);
             if (!r) throw this.failure ? new Error(this.failure) : new CliEnded(`${this.def.name} ended before it answered`);
             if (r.subtype !== "success") throw new Error(`${this.def.name}: ${String(r.error ?? "initialize failed")}`);
             const res = r.response ?? {};
             this.midTurnInput = claudeVersionAtLeast(res.claude_code_version, 301);
             this.namesPrompts = claudeVersionAtLeast(res.claude_code_version, 304);
+            this.saysWhy = saysWhyItAsks(res.claude_code_version);
             this.noteCapabilities(res.capabilities);
             liveDebug("claude", "initialized", { version: res.claude_code_version, sendNow: this.sendNowCap, pid: this.proc.pid });
             if (!this.midTurnInput) this.emit({ type: "notice", level: "info", message: "This Claude Code version has no verified mid-turn input acknowledgements. Queued messages will be delivered when its current turn ends." });
@@ -473,14 +499,21 @@ export class ClaudeConnection implements CliConnection {
             throw new PromptRefused(e instanceof Error ? e.message : String(e));
         }
         if (!(await this.settled()) || this.ended) throw new PromptRefused(`${this.def.name} has exited`);
+        if (this.cfg.signal.aborted) throw new PromptRefused("Stopped before sending the prompt.");
         const uuid = randomUUID();
         const context = this.turn().context;
         // The text goes last: Claude Code reads a /command only from the last block (what's before it goes along with it).
         const content = [...mediaBlocks(input.images, input.documents ?? []), ...(context ? [{ type: "text", text: context }] : []), { type: "text", text: input.text }];
+        if (/^\s*\/autocompact\b/i.test(input.text)) this.autocompact = uuid;
         this.prompts.set(uuid, { ref: uuid, kind: "prompt", state: "sent" });
         this.outstanding.set(uuid, new Set([uuid]));
         this.answeredBy.set(uuid, []);
-        void this.sendUser(uuid, content, input.synthetic);
+        // Publish the ref immediately, so Esc and streamed output don't wait on a large attachment's pipe.
+        void this.sendUser(uuid, content, input.synthetic).then((sent) => {
+            if (sent || this.proc.hasExited || this.prompts.get(uuid)?.state !== "sent") return;
+            this.retired = true;
+            this.endTurn(uuid, "error", `${this.def.name} closed its input before the prompt could be sent.`, undefined, true);
+        });
         liveDebug("claude", "prompt", { uuid, chars: input.text.length, images: input.images.length });
         return { ref: uuid };
     }
@@ -521,28 +554,11 @@ export class ClaudeConnection implements CliConnection {
     }
 
     /**
-     * Esc's message to send now, as a turn of its own once nothing Esc withdrew can be stopped into it; with the
-     * process stopped for one (withdrawKept, withdrawnRunEnded), or gone, the next turn is told of it.
-     */
-    private async sendFollowUp(followUp: string, cfg: LiveTurnConfig): Promise<void> {
-        await this.withdrawnRunEnded();
-        if (this.retired || this.ended) cfg.undelivered?.([{ text: followUp, images: [], documents: [] }]);
-        else this.sendCarrier(followUp);
-    }
-
-    /** The turn Claude Code runs is being stopped (an interrupt is under way). */
-    stoppingNow(): boolean {
-        return this.cur !== undefined && this.stopping.has(this.cur.ref);
-    }
-
-    /**
      * Esc on a turn (a prompt's, or an adopted wake's). Never sent when the turn isn't the one Claude Code runs:
      * a prompt it hasn't started is withdrawn instead (unstartedPrompt); one already answered is left alone.
      */
     async interrupt(ref: string): Promise<void> {
         this.stopping.add(ref);
-        const followUp = this.followUp;
-        this.followUp = undefined;
         if (this.cur?.ref !== ref) {
             const waiting = [...this.prompts.entries()].filter(([, p]) => p.ref === ref && (p.state === "sent" || p.state === "queued"));
             liveDebug("claude", "interrupt: not running", { ref, waiting: waiting.length, held: this.heldEnds.has(ref) });
@@ -552,7 +568,7 @@ export class ClaudeConnection implements CliConnection {
                 return;
             }
             const own = waiting.find(([uuid, p]) => uuid === ref && p.kind === "prompt");
-            if (own) return this.unstartedPrompt(ref, own[1], followUp);
+            if (own) return this.unstartedPrompt(ref, own[1]);
             // Steering messages still to come as a turn of their own (the turn they were for has ended): withdrawn, and
             // the turn ends here. Its prompt reached Claude Code before them. Those it says it dropped, the next turn is told of.
             const cfg = this.turn();
@@ -562,14 +578,13 @@ export class ClaudeConnection implements CliConnection {
                     const unsure = await this.withdrawSteers(waiting, cfg);
                     this.endTurn(ref, "aborted");
                     await this.withdrawKept(ref, undefined, unsure, cfg);
-                    if (followUp) await this.sendFollowUp(followUp, cfg);
                 }),
             );
         }
         // Messages written to steer it that Claude Code hasn't taken yet: an interrupt keeps them, to run after it
         // (2.1.310: claude-steer-immediate.jsonl, case d). Withdrawn first; the next turn is told of them.
         const untaken = [...this.prompts.entries()].filter(([, p]) => p.ref === ref && p.kind === "steer" && !p.taken && (p.state === "sent" || p.state === "queued"));
-        return untaken.length ? this.cleanup(this.withdrawing(ref, () => this.stopRunning(ref, followUp, untaken))) : this.stopRunning(ref, followUp, untaken);
+        return untaken.length ? this.cleanup(this.withdrawing(ref, () => this.stopRunning(ref, untaken))) : this.stopRunning(ref, untaken);
     }
 
     /**
@@ -595,7 +610,7 @@ export class ClaudeConnection implements CliConnection {
     }
 
     /** Esc on the turn Claude Code runs, after withdrawing the messages to steer it that it hasn't taken (`untaken`). */
-    private async stopRunning(ref: string, followUp: string | undefined, untaken: [string, PromptInfo][]): Promise<void> {
+    private async stopRunning(ref: string, untaken: [string, PromptInfo][]): Promise<void> {
         const cfg = this.turn();
         let unsure: [string, PromptInfo][] = [];
         if (untaken.length) {
@@ -604,14 +619,11 @@ export class ClaudeConnection implements CliConnection {
             // withdrawn again (or its process stopped).
             if (this.cur?.ref !== ref) {
                 await this.interrupt(ref);
-                await this.withdrawKept(ref, undefined, unsure, cfg);
-                if (followUp !== undefined) await this.sendFollowUp(followUp, cfg);
-                return;
+                return this.withdrawKept(ref, undefined, unsure, cfg);
             }
         }
-        const agents = this.runningAgents();
-        if (this.sendNowCap && (followUp !== undefined || agents.length)) {
-            const r = await this.sendNow(ref, followUp);
+        if (this.sendNowCap && this.runningAgents().length) {
+            const r = await this.sendNow(ref);
             if (r === "stopped" || this.cur?.ref !== ref) return this.withdrawKept(ref, undefined, unsure, cfg);
             liveDebug("claude", "interrupt: send_now didn't stop it", { ref, r });
         }
@@ -644,8 +656,8 @@ export class ClaudeConnection implements CliConnection {
      * - not known (no answer, an older Claude Code): withdrawn as before, stopped unseen if it starts after all,
      *   and counted as delivered.
      */
-    private async unstartedPrompt(ref: string, p: PromptInfo, followUp: string | undefined): Promise<void> {
-        this.stopOnStart.set(ref, followUp);
+    private async unstartedPrompt(ref: string, p: PromptInfo): Promise<void> {
+        this.stopOnStart.add(ref);
         if (p.taken) {
             liveDebug("claude", "interrupt: taken, stopping it as it starts", { ref });
             return;
@@ -667,17 +679,15 @@ export class ClaudeConnection implements CliConnection {
      * otherwise (not known) delivered, and the prompt is stopped unseen if it starts after all.
      */
     private endWithdrawn(ref: string, p: PromptInfo, dropped: boolean) {
-        const followUp = this.stopOnStart.get(ref);
         this.stopOnStart.delete(ref);
         p.state = "cancelled";
         if (!dropped) this.withdrawn.set(ref, p);
         this.endTurn(ref, "aborted", undefined, undefined, dropped);
-        if (followUp) this.sendCarrier(followUp);
     }
 
-    /** Send a message in place of the running turn, and ask for it at once: how Claude Code answered. */
-    private async sendNow(ref: string, followUp: string | undefined): Promise<string | undefined> {
-        const uuid = this.sendCarrier(followUp);
+    /** Send the carrier in place of the running turn, and ask for it at once: how Claude Code answered. */
+    private async sendNow(ref: string): Promise<string | undefined> {
+        const uuid = this.sendCarrier();
         const p = this.prompts.get(uuid)!;
         const queued = await new Promise<boolean>((resolve) => {
             if (p.state !== "sent") return resolve(true);
@@ -706,12 +716,12 @@ export class ClaudeConnection implements CliConnection {
         return undefined;
     }
 
-    /** A carrier: the user's message (its turn is adopted as theirs), or CARRIER_COMMAND (its turn hidden). */
-    private sendCarrier(text: string | undefined): string {
+    /** CARRIER_COMMAND, whose turn is hidden. */
+    private sendCarrier(): string {
         const uuid = randomUUID();
-        this.prompts.set(uuid, { ref: uuid, kind: "carrier", state: "sent", hidden: text === undefined, text });
-        void this.sendUser(uuid, [{ type: "text", text: text ?? CARRIER_COMMAND }]);
-        liveDebug("claude", "carrier", { uuid, followUp: text !== undefined });
+        this.prompts.set(uuid, { ref: uuid, kind: "carrier", state: "sent" });
+        void this.sendUser(uuid, [{ type: "text", text: CARRIER_COMMAND }]);
+        liveDebug("claude", "carrier", { uuid });
         return uuid;
     }
 
@@ -726,7 +736,10 @@ export class ClaudeConnection implements CliConnection {
         const ok = (r: Record<string, any> | undefined) => r?.subtype === "success";
         const model: ModelInfo = s.model ?? this.cfg.model;
         liveDebug("claude", "apply", { model: s.model?.id, effort: s.effort, mode: s.mode, fastMode: s.fastMode });
-        if (s.model && !ok(await this.control({ subtype: "set_model", model: s.model.id }))) return "restart";
+        if (s.model) {
+            if (!ok(await this.control({ subtype: "set_model", model: s.model.id }))) return "restart";
+            this.cliOn.model = s.model.id;
+        }
         const flags: Record<string, unknown> = {};
         if ("effort" in s) {
             // No effort (or one this model doesn't have) can't be set back on a running process.
@@ -735,9 +748,18 @@ export class ClaudeConnection implements CliConnection {
         }
         if ("fastMode" in s) flags.fastMode = Boolean(s.fastMode && model.supportsFastMode);
         if (Object.keys(flags).length && !ok(await this.control({ subtype: "apply_flag_settings", settings: flags }))) return "restart";
-        if (s.mode && !ok(await this.control({ subtype: "set_permission_mode", mode: MODES[s.mode] }))) return "restart";
-        if (s.mode) this.cliMode = MODES[s.mode];
+        if (s.mode) {
+            // The mode now, not the turn's: a Stop hook's continuation reuses the turn it went on from, and the user can
+            // switch while a prompt waits for Esc's clean-up.
+            const mode = MODES[this.host.mode()];
+            if (!ok(await this.control({ subtype: "set_permission_mode", mode }))) return "restart";
+            this.cliMode = mode;
+        }
         return "applied";
+    }
+
+    inMode(): boolean {
+        return this.cliMode === MODES[this.host.mode()];
     }
 
     /** Cavvy's mode changed: Claude Code takes it now, between turns too (its background sub-agents follow it). */
@@ -753,6 +775,10 @@ export class ClaudeConnection implements CliConnection {
      * be ahead of it between turns, when a background sub-agent may still ask under the earlier one.
      */
     private cliMode: string = MODES.default;
+    /** It says why it asks (saysWhyItAsks). */
+    private saysWhy = false;
+    /** Its permission requests not answered yet, by request id: aborted when it stops waiting for one, or ends. */
+    private asks = new Map<string, AbortController>();
 
     async close(): Promise<void> {
         this.hookAbort.abort();
@@ -779,6 +805,7 @@ export class ClaudeConnection implements CliConnection {
         } finally {
             this.ended = true;
             this.hookAbort.abort();
+            for (const ask of this.asks.values()) ask.abort();
             clearTimeout(this.goalTimer);
             for (const d of this.dues) clearTimeout(d.timer);
             for (const t of this.unlisted.values()) clearTimeout(t);
@@ -792,6 +819,10 @@ export class ClaudeConnection implements CliConnection {
         switch (m.type) {
             case "control_request":
                 void this.onControlRequest(m);
+                return;
+            case "control_cancel_request":
+                // It no longer waits for this answer (the sub-agent that asked was stopped): the card goes.
+                this.asks.get(String(m.request_id))?.abort();
                 return;
             case "control_response": {
                 const r = m.response ?? {};
@@ -884,7 +915,8 @@ export class ClaudeConnection implements CliConnection {
             const pending = this.outstanding.get(ref)!;
             const writes = taken.map((m) => {
                 const uuid = randomUUID();
-                this.prompts.set(uuid, { ref, kind: "steer", state: "sent", ...(m.parts ? { parts: m.parts } : {}) });
+                const parts = m.parts;
+                this.prompts.set(uuid, { ref, kind: "steer", state: "sent", ...(parts ? { parts, onQueued: () => cfg.steered?.(parts), onSettled: () => cfg.steersRead?.(parts) } : {}) });
                 pending.add(uuid);
                 const priority = now && !m.synthetic ? "now" : undefined;
                 liveDebug("claude", "steer", { ref, uuid, priority, media: (m.images?.length ?? 0) + (m.documents?.length ?? 0) });
@@ -900,7 +932,10 @@ export class ClaudeConnection implements CliConnection {
             });
             const sent = await Promise.all(writes);
             // Written whole to its stdin: one with attachments is the host's to record now; not, it stays queued.
-            for (const [i, m] of taken.entries()) await m.settle?.(sent[i]!);
+            for (const [i, m] of taken.entries()) {
+                if (m.settle) await m.settle(sent[i]!);
+                else if (!sent[i] && m.parts) cfg.undelivered?.(m.parts);
+            }
         } finally {
             this.draining.delete(ref);
             this.gate = undefined;
@@ -989,6 +1024,7 @@ export class ClaudeConnection implements CliConnection {
             p.dropped = true;
             this.withdrawn.delete(uuid);
         }
+        if (m.state === "started" || m.state === "cancelled") p.onSettled?.();
         switch (m.state) {
             case "queued":
                 if (p.state === "sent") p.state = "queued";
@@ -1077,13 +1113,8 @@ export class ClaudeConnection implements CliConnection {
         }
         const first = uuids.length ? this.prompts.get(uuids[0]!)! : undefined;
         if (first?.kind === "carrier") {
-            if (first.hidden) {
-                this.cur = { ref: uuids[0]!, kind: "hidden" };
-                liveDebug("claude", "turn: carrier (hidden)", { uuid: uuids[0] });
-                return;
-            }
-            // The user's message, sent in place of the turn Esc stopped: theirs, adopted as a wake.
-            this.startWake(uuids[0]!, { label: first.text, prompt: true });
+            this.cur = { ref: uuids[0]!, kind: "hidden" };
+            liveDebug("claude", "turn: carrier (hidden)", { uuid: uuids[0] });
             return;
         }
         if (first) {
@@ -1096,9 +1127,7 @@ export class ClaudeConnection implements CliConnection {
                 this.stillDue();
             }
             // Esc came after Claude Code took the prompt, before this (unstartedPrompt): stopped now, as on a running turn.
-            if (this.stopOnStart.has(ref)) {
-                this.followUp = this.stopOnStart.get(ref);
-                this.stopOnStart.delete(ref);
+            if (this.stopOnStart.delete(ref)) {
                 liveDebug("claude", "turn: started after Esc; stopping it", { ref });
                 void this.interrupt(ref);
             } else if (this.turn().steerWanted) void this.steerSoon();
@@ -1107,13 +1136,13 @@ export class ClaudeConnection implements CliConnection {
         this.startWake(`wake-${++wakeRefs}`, { label: this.dues[0]?.label, ...(this.dues[0]?.report ? { report: this.dues[0].report } : {}) });
     }
 
-    private startWake(ref: string, info: { label?: string; prompt?: boolean; report?: string }) {
+    private startWake(ref: string, info: { label?: string; report?: string }) {
         const due = this.dues.shift();
         if (due) clearTimeout(due.timer);
         this.wakeInfo.set(ref, info);
         this.cur = { ref, kind: "wake" };
         this.startGoalWatch();
-        liveDebug("claude", "turn: wake", { ref, prompt: info.prompt });
+        liveDebug("claude", "turn: wake", { ref });
         this.events({ t: "turn_started", ref, origin: "wake" });
         this.stillDue();
         if (this.turn().steerWanted) void this.steerSoon();
@@ -1124,7 +1153,7 @@ export class ClaudeConnection implements CliConnection {
         const ref = this.cur?.ref;
         if (!ref) return;
         if (this.sendNowCap && this.runningAgents().length) {
-            const r = await this.sendNow(ref, undefined);
+            const r = await this.sendNow(ref);
             if (r === "stopped" || this.cur?.ref !== ref) return;
         }
         if (this.cur?.ref === ref) void this.control({ subtype: "interrupt" });
@@ -1181,6 +1210,7 @@ export class ClaudeConnection implements CliConnection {
         const turn = this.cur;
         this.cur = undefined;
         this.inTool.clear();
+        this.compacting = false;
         const ids = [m.user_message_uuid, ...(Array.isArray(m.user_message_uuids) ? m.user_message_uuids : [])].filter((x): x is string => typeof x === "string" && x !== "");
         if (turn?.kind === "hidden") {
             liveDebug("claude", "turn: hidden ended", { ref: turn.ref });
@@ -1193,6 +1223,11 @@ export class ClaudeConnection implements CliConnection {
             return;
         }
         this.recordUsage(m, Boolean(turn && turn.kind === "user"));
+        if (this.autocompact && [turn?.ref, ...ids].includes(this.autocompact)) {
+            this.autocompact = undefined;
+            this.compactAsked.clear();
+        }
+        void this.askCompactAt();
         const failure = this.failureOf(m);
         if (!turn) {
             // A result with no turn: an error before one started (a session it can't resume) ends the prompt waiting.
@@ -1206,17 +1241,21 @@ export class ClaudeConnection implements CliConnection {
             return this.endTurn(waiting[1].ref, "error", failure ?? `${this.def.name} ended the turn with ${m.subtype}`);
         }
         const ref = turn.ref;
+        // A question dismissed or a plan turned down ends the turn as error_during_execution: the user's stop, not an error.
+        const turnedDown = this.turnedDown === ref && m.terminal_reason === "aborted_tools" && !this.stopping.has(ref);
+        this.turnedDown = undefined;
+        const stopped = turnedDown || this.stopping.has(ref);
         // Its own calls that never got a result are over (not a background sub-agent's launch: that ends with it), and a
         // sub-agent working under one in the foreground with it: a skill's says nothing more once its turn is stopped.
         for (const [id, p] of this.tools) {
             if (this.launched.has(id)) continue;
-            if (this.liveAgents.has(id) && !this.backgroundAgents.has(id)) this.endAgent(id, this.stopping.has(ref) ? "aborted" : "error");
-            this.endTool(id, p, this.stopping.has(ref) ? "Interrupted by user" : `${this.def.name} stopped before this finished.`, true);
+            if (this.liveAgents.has(id) && !this.backgroundAgents.has(id)) this.endAgent(id, stopped ? "aborted" : "error");
+            this.endTool(id, p, stopped ? "Interrupted by user" : `${this.def.name} stopped before this finished.`, true);
         }
         // Cut by a message of ours written "now" (steerOnce), not stopped: it goes on with that message. Cut before the model
         // said anything, 2.1.316 calls it error_during_execution, with an [ede_diagnostic] error that isn't one.
         const cut = m.terminal_reason === "aborted_streaming" && !this.stopping.has(ref);
-        const reason: TurnEndReason = this.stopping.has(ref) ? "aborted" : m.subtype === "error_max_turns" ? "max_turns" : !cut && (m.subtype !== "success" || m.is_error) ? "error" : "done";
+        const reason: TurnEndReason = stopped ? "aborted" : m.subtype === "error_max_turns" ? "max_turns" : !cut && (m.subtype !== "success" || m.is_error) ? "error" : "done";
         const answered = this.answeredBy.get(ref) ?? [];
         const pending = this.outstanding.get(ref);
         if (pending) {
@@ -1254,12 +1293,14 @@ export class ClaudeConnection implements CliConnection {
             const s = this.prompts.get(id)?.state;
             return s === "sent" || s === "queued";
         });
-        if (left.length && reason !== "aborted" && reason !== "error") {
+        // What was steered in meanwhile Claude Code runs after a turned-down question too: it's the user's next word.
+        const goesOn = turnedDown || (reason !== "aborted" && reason !== "error");
+        if (left.length && goesOn) {
             liveDebug("claude", "turn: result, steering still to come", { ref, left });
             return;
         }
         // Messages to steer it with are being taken from the queue as it ends: they'll continue it, or it ends then (endHeld).
-        if (this.draining.has(ref) && reason !== "aborted" && reason !== "error") {
+        if (this.draining.has(ref) && goesOn) {
             liveDebug("claude", "turn: result while steering is taken", { ref });
             this.heldEnds.set(ref, reason);
             return;
@@ -1345,6 +1386,20 @@ export class ClaudeConnection implements CliConnection {
         if (served) usage.resolvedModel = `${this.def.id}:${served}`;
         const window = Object.values((m.modelUsage ?? {}) as Record<string, { contextWindow?: number }>).find((x) => typeof x?.contextWindow === "number")?.contextWindow;
         this.host.usage(usage, { contextTokens: this.contextTokens, contextWindow: window });
+    }
+
+    /** Where it compacts by itself: asked once a model has answered, once per process and model, and after an /autocompact (no model call; under a second). */
+    private async askCompactAt() {
+        const { accountId, model } = this.cliOn;
+        // Not in a /compact of Cavvy's, whose host takes no such news: at the next turn.
+        if (this.compactAsked.has(model) || !this.host.compactsAt) return;
+        this.compactAsked.add(model);
+        const r = await this.control({ subtype: "get_context_usage" });
+        const at = r?.subtype === "success" ? claudeReportedCompactAt(r.response ?? {}) : undefined;
+        if (at === undefined) return;
+        // The turn's host may have changed meanwhile, for a /compact's too.
+        if (this.host.compactsAt) this.host.compactsAt({ provider: this.def.id, accountId, model, at });
+        else this.compactAsked.delete(model);
     }
 
     private reportFastMode(m: Record<string, any>) {
@@ -1503,10 +1558,22 @@ export class ClaudeConnection implements CliConnection {
                 return this.onTaskNotification(m);
             case "api_retry": {
                 const delay = Number(m.retry_delay_ms ?? m.delay_ms ?? 0);
-                const why = [m.error_status, typeof m.error === "string" ? m.error : m.error?.message].filter(Boolean).join(" ");
-                this.emit({ type: "retry", attempt: Number(m.attempt ?? 1), delayMs: delay, reason: why || "Claude Code is retrying the request" });
+                this.emit({ type: "retry", attempt: Number(m.attempt ?? 1), delayMs: delay, reason: claudeRetryReason(m) });
                 return;
             }
+            case "status":
+                // Its own compaction, at a full context: nothing else comes until it's done (about a minute at 370K).
+                // A sub-agent's isn't said (2.1.354).
+                if (m.status === "compacting") {
+                    if (this.cur && this.stopping.has(this.cur.ref)) return;
+                    this.compacting = true;
+                    this.emit({ type: "activity", text: "Compacting conversation" });
+                } else if (this.compacting) {
+                    // Done, or it couldn't: either way the model's request follows. A stop says so itself.
+                    this.compacting = false;
+                    if (!this.cur || !this.stopping.has(this.cur.ref)) this.emit({ type: "activity", text: "Thinking" });
+                }
+                return;
             case "compact_boundary":
                 this.emit({ type: "notice", level: "info", message: "Claude Code compacted its context.", data: { compacted: true } });
                 return;
@@ -1882,6 +1949,7 @@ export class ClaudeConnection implements CliConnection {
 
     private endTool(id: string, p: PendingTool, content: string, isError: boolean, display?: ToolDisplay, images?: ImagePart[]) {
         this.tools.delete(id);
+        if (p.answered && !isError) display = answeredDisplay(p.answered);
         this.emit({ type: "tool_end", call: { type: "tool_call", id, name: p.name, input: p.input }, result: { content, isError, display, ...(images?.length ? { images } : {}) }, durationMs: Date.now() - p.started });
     }
 
@@ -1925,19 +1993,23 @@ export class ClaudeConnection implements CliConnection {
         const id = requestId();
         if (request.subtype !== "initialize") liveDebug("claude", "control", { subtype: request.subtype });
         return new Promise((resolve) => {
-            const timer = Number.isFinite(timeoutMs)
-                ? setTimeout(() => {
-                      this.controls.delete(id);
-                      liveDebug("claude", "control: no answer", { subtype: request.subtype });
-                      resolve(undefined);
-                  }, timeoutMs)
-                : undefined;
+            const timer = setTimeout(() => {
+                this.controls.delete(id);
+                liveDebug("claude", "control: no answer", { subtype: request.subtype });
+                resolve(undefined);
+            }, timeoutMs);
             this.controls.set(id, (r) => {
                 clearTimeout(timer);
                 if (request.subtype !== "initialize") liveDebug("claude", "control: answer", { subtype: request.subtype, ok: r?.subtype });
                 resolve(r);
             });
-            this.proc.send({ type: "control_request", request_id: id, request });
+            void this.proc.send({ type: "control_request", request_id: id, request }).then((ok) => {
+                if (ok || this.proc.hasExited || !this.controls.delete(id)) return;
+                clearTimeout(timer);
+                this.retired = true;
+                if (request.subtype === "initialize") this.failure = `${this.def.name} closed its input before initialization.`;
+                resolve(undefined);
+            });
         });
     }
 
@@ -1948,13 +2020,13 @@ export class ClaudeConnection implements CliConnection {
             ? {
                   [o.name]: {
                       type: "http",
-                      url: o.url,
+                      url: servedUrl(o),
                       headers: { Authorization: o.authorization },
                       timeout: o.toolTimeoutSec * 1000,
                       // Loaded when a task needs them (Claude Code's ToolSearch; their names are listed to the model): always loaded, their
                       // definitions were ~13 KB, ~3,300 tokens, on every request of every step, for tools most turns never use.
                       alwaysLoad: false,
-                      tools: o.tools.map((name) => ({ name, permission_policy: "always_allow" })),
+                      tools: servedToolPolicies(o),
                   },
               }
             : {};
@@ -1991,31 +2063,38 @@ export class ClaudeConnection implements CliConnection {
 
     private async onControlRequest(m: Record<string, any>) {
         const req = m.request ?? {};
-        const reply = (response: Record<string, unknown>) => this.proc.send({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response } });
+        const reply = (response: Record<string, unknown>) => this.proc.send({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response } }, { required: true });
         if (req.subtype === "hook_callback") {
             const cb = this.hookCallbacks.get(String(req.callback_id ?? ""));
             const handler = this.host.hookHandler;
             if (!cb || !handler) return reply({});
             const input: Record<string, unknown> = req.input && typeof req.input === "object" ? req.input : {};
             // Cavvy's browser, simulator and session tools run the hooks themselves, as BrowserAct and the rest: this CLI's run would be a second one.
-            if (servedBrowserTool(this.cfg.orchestrator?.name, input.tool_name) || servedSimulatorTool(this.cfg.orchestrator?.name, input.tool_name) || servedSessionTool(this.cfg.orchestrator?.name, input.tool_name) || servedSuggestTool(this.cfg.orchestrator?.name, input.tool_name)) return reply({});
+            if (servedBrowserTool(this.cfg.orchestrator?.name, input.tool_name) || servedSimulatorTool(this.cfg.orchestrator?.name, input.tool_name) || servedComputerTool(this.cfg.orchestrator?.name, input.tool_name) || servedSessionTool(this.cfg.orchestrator?.name, input.tool_name) || servedSuggestTool(this.cfg.orchestrator?.name, input.tool_name)) return reply({});
             // The session's signal, not a turn's: a background sub-agent's hooks run between turns too.
             const r = await handler(cb.event, cb.hook, input, this.hookAbort.signal).catch(() => undefined);
             reply(r ? claudeCodeHookOutput(cb.event, r) : {});
             return;
         }
         if (req.subtype !== "can_use_tool") {
-            this.proc.send({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: `${String(req.subtype)} isn't supported by this host` } });
+            this.proc.send({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: `${String(req.subtype)} isn't supported by this host` } }, { required: true });
             return;
         }
+        const ask = new AbortController();
+        const id = String(m.request_id);
+        this.asks.set(id, ask);
         try {
-            reply({ ...(await this.permission(req)), toolUseID: req.tool_use_id });
+            const answer = await this.permission(req, ask.signal);
+            if (answer.interrupt && (req.tool_name === "AskUserQuestion" || req.tool_name === "ExitPlanMode")) this.turnedDown = this.cur?.ref;
+            if (!ask.signal.aborted) reply({ ...answer, toolUseID: req.tool_use_id });
         } catch (e) {
-            reply({ behavior: "deny", message: `The permission check failed: ${redact((e as Error).message)}`, interrupt: true, toolUseID: req.tool_use_id });
+            if (!ask.signal.aborted) reply({ behavior: "deny", message: `The permission check failed: ${redact((e as Error).message)}`, interrupt: true, toolUseID: req.tool_use_id });
+        } finally {
+            this.asks.delete(id);
         }
     }
 
-    private async permission(req: Record<string, any>): Promise<Record<string, unknown>> {
+    private async permission(req: Record<string, any>, signal: AbortSignal): Promise<Record<string, unknown>> {
         const raw: Record<string, unknown> = req.input && typeof req.input === "object" ? req.input : {};
         if (req.tool_name === "AskUserQuestion") {
             const qs: any[] = Array.isArray(raw.questions) ? raw.questions : [];
@@ -2026,7 +2105,11 @@ export class ClaudeConnection implements CliConnection {
                 multiSelect: Boolean(q?.multiSelect),
                 attach: true,
             }));
-            const answers = await this.host.askQuestions(questions);
+            const answers = await this.host.askQuestions(questions, (answered) => {
+                const call = this.tools.get(req.tool_use_id);
+                if (call) call.answered = answered;
+            });
+            if (!answers && this.host.canAsk?.() === false) return { behavior: "deny", message: NOBODY_TO_ASK };
             if (!answers) return { behavior: "deny", message: "The user dismissed the question without answering.", interrupt: true };
             return { behavior: "allow", updatedInput: { ...raw, answers: Object.fromEntries(questions.map((q, i) => [q.question, (answers[i] ?? []).join(", ")])) } };
         }
@@ -2043,7 +2126,7 @@ export class ClaudeConnection implements CliConnection {
             return fb ? { behavior: "deny", message: `The user wants changes to the plan:\n${fb}` } : { behavior: "deny", message: "The user rejected the plan. Wait for them to say how to proceed.", interrupt: true };
         }
         const own = this.cfg.orchestrator;
-        if (own && own.tools.some((t) => req.tool_name === `mcp__${own.name}__${t}`)) return { behavior: "allow", updatedInput: raw };
+        if (own && own.tools.some((t) => !own.cliDecides?.includes(t) && req.tool_name === `mcp__${own.name}__${t}`)) return { behavior: "allow", updatedInput: raw };
         const { name, input } = toCavvy(String(req.tool_name ?? ""), raw);
         const reason = typeof req.decision_reason === "string" && req.decision_reason.trim() ? req.decision_reason : undefined;
         const agentType = typeof req.agent_id === "string" ? this.agentTypes.get(req.agent_id) : undefined;
@@ -2052,10 +2135,10 @@ export class ClaudeConnection implements CliConnection {
         // One of a background sub-agent's (its task is running in the background): not the turn's to withdraw.
         const background = typeof req.agent_id === "string" && this.tasks.get(req.agent_id)?.status === "running";
         liveDebug("claude", "permission", { tool: name, between: !this.cur, agent: req.agent_id });
-        // Asked while it runs in its own bypass mode: not Cavvy's to wave through (a hook of the user's said to ask).
-        const ownBypassAsk = this.cliMode === "bypassPermissions";
+        // Asked while it runs in its own bypass mode because the user said to: not Cavvy's to wave through.
+        const ownBypassAsk = this.cliMode === "bypassPermissions" && usersOwnAsk(name, req, this.saysWhy);
         // Asked in its own mode, which decided this needs the user (BackendPermission.ownMode).
-        const a = await this.host.permission({ toolName: name, input, title: titleFor(name, input), reason, callId: typeof req.tool_use_id === "string" ? req.tool_use_id : undefined, ownMode: true, ...(agentType ? { agentType } : {}), ...(asker ? { asker } : {}), ...(background ? { background: true } : {}), ...(ownBypassAsk ? { ownBypassAsk } : {}) });
+        const a = await this.host.permission({ signal, toolName: name, input, title: titleFor(name, input), reason, callId: typeof req.tool_use_id === "string" ? req.tool_use_id : undefined, ownMode: true, ...(agentType ? { agentType } : {}), ...(asker ? { asker } : {}), ...(background ? { background: true } : {}), ...(ownBypassAsk ? { ownBypassAsk } : {}) });
         if (a.allow && a.mode) this.cliMode = MODES[a.mode];
         if (a.allow) return { behavior: "allow", updatedInput: a.updatedInput ?? raw, ...(a.mode ? { updatedPermissions: [{ type: "setMode", mode: MODES[a.mode], destination: "session" }] } : {}) };
         return { behavior: "deny", message: a.message, interrupt: a.stop };
@@ -2089,7 +2172,8 @@ class ClaudeCliAdapter implements AgentCliAdapter {
         const { pluginDir } = claudeSkills(this.def.id, t);
         const agentsPath = cfg.agents && Object.keys(cfg.agents).length && !cfg.readOnly ? agentsFileFor(cfg.agents) : undefined;
         const o = { pluginDir, agentsPath, append: [cfg.appendSystemPrompt, cfg.readOnly ? undefined : suggestNote(cfg.orchestrator)], memoryDir: claudeMemoryDirectory(env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR, cfg.cwd, cfg.trusted) };
-        const { args } = claudeArgs(this.def.id, cfg, o);
+        // In the mode now: the user can have switched since the turn was readied, with no process to tell.
+        const { args } = claudeArgs(this.def.id, { ...cfg, mode: this.current?.t.session.mode() ?? cfg.mode }, o);
         // Without what changes on a running process (the model, effort, mode and fast mode) and the session it resumes.
         // Nor the account folders' deny rules: adding or removing an account restarts nothing (#375); a new process has them.
         const fixed = claudeArgs(this.def.id, { ...cfg, model: { ...cfg.model, id: "default", effortLevels: undefined, supportsFastMode: false }, effort: undefined, mode: "default", fastMode: false, resumeId: undefined, forkSession: false }, { ...o, accountDenies: false }).args;
@@ -2175,6 +2259,11 @@ export class TurnRecord {
         };
     }
 
+    /** Words of its shown elsewhere than in the reply (a plan, on its card), for the history another model may go on from. */
+    keep(text: string) {
+        this.texts.push(text);
+    }
+
     /**
      * What it said and did since this was last taken. `inFlight`: for a message steered in now, which Claude Code
      * takes after them: with the words of the reply being written and the calls under way.
@@ -2209,7 +2298,7 @@ export class ClaudeLive {
         o: Partial<LiveOptions> & { maxIdle?: number } = {},
     ) {
         // An adapter per session (the pool makes one with each): it's told what turn is under way.
-        this.pool = new LiveCliPool(() => new ClaudeCliAdapter(provider, shared.spending, shared.limitSeen, statusOf, models), { idleMs: liveTiming.idleMs, stopConfirmMs: liveTiming.stopConfirmMs, ...o });
+        this.pool = new LiveCliPool(() => new ClaudeCliAdapter(provider, shared.spending, shared.limitSeen, statusOf, models), { idleMs: liveTiming.idleMs, stopConfirmMs: liveTiming.stopConfirmMs, shortKeepMs: 60_000, ...o });
     }
 
     get(key: string): LiveCliSession | undefined {
@@ -2295,6 +2384,8 @@ export class ClaudeLive {
                 ];
             },
             undelivered: (messages) => rec.sink.undelivered?.(messages),
+            steered: (messages) => rec.sink.steered?.(messages),
+            steersRead: (messages) => rec.sink.steersRead?.(messages),
             // What was sent to steer with before this subscribed (below) goes once the turn starts.
             steerWanted: true,
         };
@@ -2314,17 +2405,20 @@ export class ClaudeLive {
             }
         } finally {
             stopSteering?.();
+            // Ended, or failed to start: its settings are kept, not its prompt, images and documents.
+            if (adapter.current?.t === t) adapter.current = { t: settledTurn(t) };
         }
-        if (adapter.current?.t === t) adapter.current = { t };
         liveDebug("claude", "turn result", { key, ref: r.ref, reason: r.reason, unanswered: r.unanswered, deferred: r.deferred });
         if (r.unanswered) t.sink.emit({ type: "notice", level: "warn", message: "Claude Code didn't answer the stop in time. The turn ended here; its process is kept, with what it runs in the background. If it stays busy, restart it with /tasks restart (that stops its background work)." });
         if (r.deferred) t.sink.emit({ type: "notice", level: "info", message: `New Claude Code settings apply once its background work ends (${plural(r.deferred.tasks, "task")} running). /tasks restart applies them now, stopping it.` });
         const out = rec.take();
         const error = r.error;
-        const resumeFailed = Boolean(t.resumeId && !t.adopt && r.reason === "error" && !live.sessionId && /no conversation found|session.{0,40}(not found|doesn't exist|does not exist)/i.test(error ?? ""));
+        // An idle process may have been reaped. Its id remains on the live session during the new
+        // process's startup, even if that process reports the conversation has gone.
+        const resumeFailed = Boolean(!t.adopt && r.reason === "error" && r.refused && claudeSessionGone(t.resumeId, error ?? ""));
         if (r.reason === "error") return { ...out, reason: "error", error: resumeFailed ? `Couldn't resume the Claude Code session: ${error}` : (error ?? "Claude Code stopped with an error."), resumeFailed, ...(r.limit ? { limit: r.limit } : {}), ...(r.refused && !t.adopt ? { refused: true } : {}) };
         if (r.reason === "done" && !rec.any && !t.adopt && !t.prompt.trimStart().startsWith("/")) t.sink.emit({ type: "notice", level: "warn", message: "Claude Code ended the turn without a reply." });
-        return { ...out, reason: r.reason, ...(r.refused && !t.adopt ? { refused: true } : {}) };
+        return { ...out, reason: r.reason, ...(r.refused && !t.adopt ? { refused: true } : {}), ...(r.unanswered ? { unanswered: true } : {}) };
     }
 
     /** Each live session's wakes and session-level events, to the host its last turn bound. */
@@ -2333,8 +2427,8 @@ export class ClaudeLive {
         this.bound.add(live);
         live.onWake((w) => {
             const info = this.adapter(key)?.conn?.wakeInfo.get(w.ref);
-            liveDebug("claude", "wake → host", { key, ref: w.ref, prompt: info?.prompt });
-            this.hosts.get(key)?.onWake?.({ provider: this.provider.id, ref: w.ref, ...(info?.label ? { label: info.label } : {}), ...(info?.prompt ? { prompt: true } : {}), ...(info?.report ? { report: info.report } : {}) });
+            liveDebug("claude", "wake → host", { key, ref: w.ref });
+            this.hosts.get(key)?.onWake?.({ provider: this.provider.id, ref: w.ref, ...(info?.label ? { label: info.label } : {}), ...(info?.report ? { report: info.report } : {}) });
         });
         live.onEvent((e: CliEvent) => {
             const host = this.hosts.get(key);
@@ -2351,16 +2445,6 @@ export class ClaudeLive {
         const live = this.get(key);
         if (!live) return Object.fromEntries((ids ?? []).map((id) => [id, "unknown" as const]));
         return live.stopTasks(ids);
-    }
-
-    sendNow(key: string, text: string): boolean {
-        const conn = this.adapter(key)?.conn;
-        const live = this.get(key);
-        // Not while one waits to go, or the running turn is being stopped already (its interrupt took what was waiting).
-        if (!conn || !live || live.state !== "busy" || !conn.sendNowCap || !conn.running() || conn.followUp !== undefined || conn.stoppingNow()) return false;
-        conn.followUp = text;
-        liveDebug("claude", "sendNow", { key, chars: text.length });
-        return true;
     }
 
     /** The user's permission mode changed: each running process takes its session's now. */

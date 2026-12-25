@@ -413,11 +413,29 @@ describe.skipIf(!chromePath)("the browser tools, with Chrome", () => {
         await session.command({ command: "back", tab });
         expect(session.state().tabs.find((t) => t.id === tab)!.url).toBe(`${site.url}/`);
         expect(session.state().tabs.find((t) => t.id === tab)!.canGoForward).toBe(true);
-        // Nothing there: said plainly, with no advice meant for the agent.
+        // Nothing there: the pane says so where the page would be, with the address kept, and it's no error of the command's.
         const gone = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });
         const port = gone.port;
         gone.stop(true);
-        await expect(session.command({ command: "goto", url: `http://127.0.0.1:${port}/`, tab })).rejects.toThrow(/^Nothing is running at \S+\.$/);
+        const shownTab = () => session.state().tabs.find((t) => t.id === tab)!;
+        await session.command({ command: "goto", url: `http://127.0.0.1:${port}/x`, tab });
+        expect(shownTab()).toMatchObject({ url: `http://127.0.0.1:${port}/x`, failed: `Nothing is running at 127.0.0.1:${port}` });
+        await session.command({ command: "reload", tab });
+        expect(shownTab().failed).toBe(`Nothing is running at 127.0.0.1:${port}`);
+        // Started since: Try again (a reload) gets the page.
+        const back = Bun.serve({ port, hostname: "127.0.0.1", fetch: () => new Response("<title>Up</title>up", { headers: { "content-type": "text/html" } }) });
+        try {
+            await session.command({ command: "reload", tab });
+            expect(shownTab()).toMatchObject({ url: `http://127.0.0.1:${port}/x` });
+            expect(shownTab().failed).toBeUndefined();
+        } finally {
+            back.stop(true);
+        }
+        // A download leaves the tab where it is, and is told of.
+        const before = shownTab();
+        await session.command({ command: "goto", url: `${site.url}/download`, tab });
+        await until(() => shownTab().download?.id === (before.download?.id ?? 0) + 1, "the download to be told of");
+        expect(shownTab().url).toBe(before.url);
         await nav({ action: "close_tab", tab });
         // a tab the person opens is theirs to begin with; the agent can still act in it
         await session.command({ command: "new_tab", url: `${site.url}/other` });
@@ -428,19 +446,90 @@ describe.skipIf(!chromePath)("the browser tools, with Chrome", () => {
         await session.command({ command: "close_tab", tab: theirs.id });
     });
 
+    test("a page that hangs is left all the same: by an address, and by a reload", async () => {
+        const { tab } = await openMain();
+        const page = await session.page(tab);
+        const hang = async () => {
+            await page.send("Runtime.evaluate", { expression: "setTimeout(() => { for (;;); })" });
+            await Bun.sleep(200);
+        };
+        const shown = () => session.state().tabs.find((t) => t.id === tab)!;
+        const crashes: boolean[] = [];
+        const stop = session.onChange(() => crashes.push(shown().crashed));
+        await hang();
+        await session.command({ command: "goto", url: `${site.url}/other`, tab });
+        expect(shown().url).toBe(`${site.url}/other`);
+        expect((await run(BrowserEvalTool, { expression: "1 + 1" })).content).toBe("2");
+        await hang();
+        await session.command({ command: "reload", tab });
+        expect((await run(BrowserEvalTool, { expression: "location.pathname" })).content).toBe('"/other"');
+        stop();
+        // One on its way to a page that doesn't come answers nothing either, and isn't ended: what it holds is there still.
+        await page.send("Runtime.evaluate", { expression: "window.kept = 1; location.href = '/slow'" });
+        await until(() => shown().loading, "the slow page to begin");
+        const from = Date.now();
+        await session.command({ command: "goto", url: `${site.url}/other#here`, tab });
+        expect(Date.now() - from).toBeLessThan(1500);
+        expect((await run(BrowserEvalTool, { expression: "window.kept" })).content).toBe("1");
+        // Ended for the next page, it isn't told of as a crash.
+        expect(crashes).not.toContain(true);
+        await nav({ action: "close_tab", tab });
+    }, 20_000);
+
+    test("a busy page isn't ended for going back to nowhere, nor while the page that opened it is open", async () => {
+        const { tab } = await openMain();
+        const opener = await session.page(tab);
+        const busy = (page: typeof opener) => page.send("Runtime.evaluate", { expression: "window.typed = 'mine'; setTimeout(() => { const end = Date.now() + 3000; while (Date.now() < end); })" });
+        await session.command({ command: "new_tab", url: `${site.url}/` });
+        const lone = session.active!;
+        const page = await session.page(lone);
+        // Its blank first page is behind it; before that there's nothing.
+        while (session.state().tabs.find((t) => t.id === lone)!.canGoBack) await session.command({ command: "back", tab: lone });
+        await busy(page);
+        await expect(session.command({ command: "back", tab: lone })).rejects.toThrow("no earlier page");
+        expect((await page.send("Runtime.evaluate", { expression: "window.typed" })).result.value).toBe("mine");
+        await session.command({ command: "close_tab", tab: lone });
+        // One process for a page and the popup it opened: what's typed in the page outlives a reload of the busy popup.
+        await opener.send("Runtime.evaluate", { expression: "window.typed = 'mine'; window.open('/other', '', 'width=300,height=300')", userGesture: true });
+        await until(() => session.state().tabs.some((t) => t.url.endsWith("/other")), "the popup");
+        const popup = session.state().tabs.find((t) => t.url.endsWith("/other"))!.id;
+        await busy(await session.page(popup));
+        await session.command({ command: "reload", tab: popup });
+        expect((await opener.send("Runtime.evaluate", { expression: "window.typed" })).result.value).toBe("mine");
+        expect(session.state().tabs.some((t) => t.crashed)).toBe(false);
+        await session.command({ command: "close_tab", tab: popup });
+        await nav({ action: "close_tab", tab });
+    }, 30_000);
+
+    test("a phone is told which keyboard what was pressed wants, and none where there's nothing to type in", async () => {
+        const { tab } = await openMain();
+        const press = async (id: string) => {
+            const at = JSON.parse((await run(BrowserEvalTool, { expression: `(() => { const e = document.getElementById("${id}"); e.scrollIntoView(); const r = e.getBoundingClientRect(); return {x: r.x + 5, y: r.y + 5}; })()` })).content);
+            void session.input({ kind: "mouse", type: "down", ...at, button: "left", buttons: 1, clickCount: 1 }, tab);
+            void session.input({ kind: "mouse", type: "up", ...at, button: "left", buttons: 0, clickCount: 1 }, tab);
+            return session.typing(true, tab);
+        };
+        expect(await press("q")).toBe("text");
+        expect(await press("pw")).toBe("password");
+        expect(await press("agree")).toBeUndefined();
+        await run(BrowserEvalTool, { expression: "document.getElementById('q').inputMode = 'decimal'" });
+        expect(await press("q")).toBe("decimal");
+        await run(BrowserEvalTool, { expression: "document.getElementById('q').readOnly = true" });
+        expect(await session.typing(false, tab)).toBeUndefined();
+        expect(await session.typing(false, 999)).toBeUndefined();
+        await nav({ action: "close_tab", tab });
+    });
+
     test("frames of the current tab stream to a watching pane one at a time, at its size, and stop when it leaves", async () => {
         const { tab } = await openMain();
         const frames: { width: number; height: number; data: string; tab: number; frameId: string }[] = [];
         const key = {};
         let acking = false;
-        session.watch(
-            key,
-            (f, frameId) => {
-                frames.push({ ...f, frameId });
-                if (acking) queueMicrotask(() => session.ack(key, frameId));
-            },
-            { width: 700, height: 500, scale: 2 },
-        );
+        const take = (f: any, frameId: string) => {
+            frames.push({ ...f, frameId });
+            if (acking) queueMicrotask(() => session.ack(key, frameId));
+        };
+        session.watch(key, take, { width: 700, height: 500, scale: 2 });
         await until(() => frames.length >= 1, "the first frame");
         expect(frames[0]!.width).toBe(700);
         expect(frames[0]!.height).toBe(500);
@@ -460,10 +549,10 @@ describe.skipIf(!chromePath)("the browser tools, with Chrome", () => {
         // a screenshot is the same size whatever the pane's scale
         const shot = await run(BrowserScreenshotTool, {});
         expect(imageSize(Buffer.from(shot.images[0].data, "base64"))).toEqual({ width: 700, height: 500 });
-        // resizing the pane resizes the page
+        // resizing the pane (it asks again, at its new size) resizes the page
         acking = true;
         session.ack(key, frames.at(-1)!.frameId);
-        session.resize({ width: 640, height: 400, scale: 1 });
+        session.watch(key, take, { width: 640, height: 400, scale: 1 });
         await until(() => frames.at(-1)!.width === 640, "a frame at the new size");
         session.unwatch(key);
         // with nobody watching, the page is back at the agent's size
@@ -477,10 +566,11 @@ describe.skipIf(!chromePath)("the browser tools, with Chrome", () => {
         const page = (session as any).tabs.get(tab);
         const frames: { width: number; height: number }[] = [];
         const key = {};
-        session.watch(key, (f, frameId) => {
+        const take = (f: any, frameId: string) => {
             frames.push(f);
             queueMicrotask(() => session.ack(key, frameId));
-        }, { width: 974, height: 645, scale: 1 });
+        };
+        session.watch(key, take, { width: 974, height: 645, scale: 1 });
         await until(() => frames.at(-1)?.width === 974, "the pane's size");
         const inner = async () => (await run(BrowserEvalTool, { expression: "innerWidth + 'x' + innerHeight" })).content;
         // Fill pane, Phone, Tablet, Laptop, rotated, in the orders a person clicks them; a still being taken as each
@@ -488,7 +578,7 @@ describe.skipIf(!chromePath)("the browser tools, with Chrome", () => {
         const sizes = { fill: [974, 645], phone: [390, 844], tablet: [820, 1180], laptop: [1280, 800], rotated: [800, 1280] } as const;
         for (const order of [["tablet", "laptop"], ["fill", "tablet", "laptop"], ["laptop", "tablet"], ["phone", "tablet", "laptop", "rotated", "laptop"], ["tablet", "fill"]] as const) {
             const shot = page.capture({ format: "jpeg", quality: 90, captureBeyondViewport: false });
-            for (const name of order) session.resize({ width: sizes[name][0], height: sizes[name][1], scale: 1 });
+            for (const name of order) session.watch(key, take, { width: sizes[name][0], height: sizes[name][1], scale: 1 });
             await shot;
             const [w, h] = sizes[order.at(-1)!];
             await until(async () => frames.at(-1)!.width === w && frames.at(-1)!.height === h && (await inner()) === `"${w}x${h}"`, `${order.join(" → ")} to end at ${w}×${h}`);

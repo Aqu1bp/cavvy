@@ -2,23 +2,25 @@
 // setting is one row: what it is, what it does, its control, and a reset
 // when it's been changed.
 
-import { createEffect, createMemo, createSignal, For, lazy, Match, on, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
-import { AlertTriangle, ArrowLeft, ChartNoAxesColumn, Check, KeyRound, CircleAlert, Copy, ExternalLink, Info, Keyboard, Minus, Palette, Plus, Puzzle, RotateCcw, SlidersHorizontal, X } from "lucide-solid";
-import { MODE_LABELS, type EffortLevel, type FollowUpMode, type GuiSettings, type PermissionModeId, type ProviderInfo } from "@shared/protocol";
+import { createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
+import { AlertTriangle, ArrowLeft, ChartNoAxesColumn, Check, KeyRound, CircleAlert, Copy, ExternalLink, Infinity as InfinityIcon, Info, Keyboard, Minus, Palette, Plus, Puzzle, RotateCcw, SlidersHorizontal, Smartphone, X } from "lucide-solid";
+import { MODE_LABELS, type ComputerAccessState, type EffortLevel, type FollowUpMode, type GuiSettings, type PermissionModeId, type ProviderInfo } from "@shared/protocol";
 import { app, linkFor, refreshModels, refreshProviders, refreshSettings, reportError, rpc, serversUi, setApp, toast } from "../state/app";
 import { createStore, reconcile } from "solid-js/store";
 import { now } from "../lib/clock";
 import { updateView } from "../lib/app-update";
-import { connectCli, editors, refreshEditors } from "../state/actions";
+import { editors, refreshEditors } from "../state/actions";
+import { connectCli } from "../state/connect";
 import { ACCENTS, CHAT_WIDTHS, forcedScheme, prefs, PREF_DEFAULTS, setPrefs, sp, type AccentId } from "../state/prefs";
 import { themeTraits } from "../state/theme-traits";
 
 /** Settings → Appearance → Theme: loaded when Appearance first opens. */
 const ThemeGallery = lazy(() => import("./ThemeGallery").then((m) => ({ default: m.ThemeGallery })));
+const PhoneSettings = lazy(() => import("./PhoneSettings").then((m) => ({ default: m.PhoneSettings })));
 const SubscriptionGrid = lazy(() => import("./SubscriptionGrid"));
 import { setSettingsTab, settingsTab, type SettingsTab } from "../state/ui";
 import { loadSimulatorState } from "../state/simulator";
-import { canReveal, copyText, isDesktop, machine, mod, openExternal, os, revealPath } from "../lib/platform";
+import { canReveal, copyText, electron, isDesktop, machine, mod, openExternal, os, revealPath } from "../lib/platform";
 import { keybindingsFile, keymap, keyText, withShortcut } from "../state/keybindings";
 import { ACTIONS, CONTEXTS, KEYBINDINGS_DOCS, formatKeys } from "../../../src/keybindings/core";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
@@ -31,8 +33,9 @@ import { createUpdateAction } from "./UpdateAction";
 import { MessageText } from "./ErrorCards";
 import { commandIn } from "../lib/error-text";
 import { ModeIcon, MODES } from "./ModePicker";
-import { EffortSlider, modelName, refLabel } from "./ModelPicker";
-import { effortLevels, effortOf } from "../lib/effort";
+import { modelName, refLabel } from "./ModelPicker";
+import { EFFORTS } from "../lib/effort";
+import { savedEffort } from "../lib/saved-effort";
 import { SidebarFrame } from "./Sidebar";
 import { NeedsYou } from "./Header";
 import { needsYou } from "../lib/rail";
@@ -47,9 +50,13 @@ const TABS: { id: SettingsTab; label: string; icon: typeof Palette }[] = [
     { id: "providers", label: "Providers", icon: KeyRound },
     { id: "plugins", label: "Plugins", icon: Puzzle },
     { id: "usage", label: "Usage", icon: ChartNoAxesColumn },
+    { id: "phone", label: "Phone", icon: Smartphone },
     { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
     { id: "about", label: "About", icon: Info },
 ];
+
+/** A window on a server changes that server's settings, also while its new sessions go to this computer. */
+const TITLE = machine ? `Settings on ${machine}` : "Settings";
 
 const tab = () => settingsTab() ?? "general";
 
@@ -69,7 +76,7 @@ export function SettingsNav() {
                     <kbd class="kbd">Esc</kbd>
                 </span>
             </button>
-            <h1 class="settings-title">Settings</h1>
+            <h1 class="settings-title">{TITLE}</h1>
             <nav class="settings-tabs" aria-label="Settings">
                 <For each={TABS}>
                     {(t) => (
@@ -140,6 +147,35 @@ async function update(patch: GuiSettings) {
     }
 }
 
+/** Agents using this Mac's apps: the switch, and while macOS still holds something back, what to turn on there. */
+function ComputerUse() {
+    const [access, setAccess] = createSignal<ComputerAccessState>();
+    const on = () => app.settings?.computerUse === true;
+    // Off, nothing is started to ask macOS.
+    const look = () => rpc.call("computer.access", { look: on() }).then(setAccess, () => undefined);
+    onMount(() => {
+        void look();
+        // Back from System Settings, where the switches are.
+        const back = () => void (on() && look());
+        window.addEventListener("focus", back);
+        onCleanup(() => window.removeEventListener("focus", back));
+    });
+    const Missing = (p: { title: string; what: "control" | "screen" }) => (
+        <Row title={p.title} desc="Turn on “Cavvy Computer Use” in System Settings">
+            <button class="btn btn-sm" aria-label={`${p.title}: open System Settings`} onClick={() => void rpc.call("computer.ask", { what: p.what }).catch(reportError)}>Open</button>
+        </Row>
+    );
+    return (
+        <Show when={access()?.available}>
+            <Row title="Computer use" desc="Agents can use apps on this Mac">
+                <Toggle label="Computer use" checked={on()} onChange={(v) => void update({ computerUse: v }).then(look)} />
+            </Row>
+            <Show when={on() && access()?.control === false}><Missing title="Allow using apps" what="control" /></Show>
+            <Show when={on() && access()?.screen === false}><Missing title="Allow screenshots" what="screen" /></Show>
+        </Show>
+    );
+}
+
 /** The design's select width in Settings. */
 const SEL_W = 264;
 
@@ -161,20 +197,28 @@ function ModelSelect(p: { value?: string; onChange: (v: string) => void; empty: 
     return <Select label={p.label} value={p.value ?? ""} options={options()} width={SEL_W} onChange={p.onChange} />;
 }
 
-/** The design's slider with named stops (settings/parts.tsx StopSlider). Arrow keys, Home and End move it. */
-function StopSlider(p: { value: string; stops: { id: string; name: string }[]; onChange: (v: string) => void; label: string }) {
+/**
+ * The design's slider with named stops (settings/parts.tsx StopSlider). Arrow keys, Home and End move it. `back`: the
+ * last stop is persistent effort's ∞, set apart from the others; pressed again while it's on, it goes there.
+ */
+function StopSlider(p: { value: string; stops: { id: string; name: string }[]; onChange: (v: string) => void; label: string; back?: string }) {
     const at = () => Math.max(0, p.stops.findIndex((s) => s.id === p.value));
     const last = () => p.stops.length - 1;
     const pick = (i: number) => {
         const s = p.stops[Math.min(last(), Math.max(0, i))]!;
         if (s.id !== p.value) p.onChange(s.id);
     };
-    const pos = (i: number) => `calc(7 * var(--sp) + (100% - 14 * var(--sp)) * ${last() ? i / last() : 0})`;
+    const inf = () => p.back !== undefined;
+    /** Where a stop is along the track, 0 to 1. */
+    const part = (i: number) => (!last() ? 0 : inf() && i < last() ? (i / (last() - 1)) * 0.82 : i / last());
+    const pos = (i: number) => `calc(7 * var(--sp) + (100% - 14 * var(--sp)) * ${part(i)})`;
+    const under = (x: number) => p.stops.reduce((best, _, i) => (Math.abs(part(i) - x) < Math.abs(part(best) - x) ? i : best), 0);
     return (
         <div class="stopslider">
             <span class="stopslider-label">{p.stops[at()]?.name}</span>
             <div
                 class="stopslider-track"
+                data-inf={inf() ? (at() === last() ? "on" : "off") : undefined}
                 role="slider"
                 tabIndex={0}
                 aria-label={p.label}
@@ -193,24 +237,34 @@ function StopSlider(p: { value: string; stops: { id: string; name: string }[]; o
                 onPointerDown={(e) => {
                     if (e.button !== 0) return;
                     const el = e.currentTarget;
+                    // Pressed on the ∞ while it's on, and not dragged off it: letting go turns it off.
+                    let again = inf() && at() === last();
                     const move = (x: number) => {
                         const box = el.getBoundingClientRect();
-                        pick(Math.round(((x - box.left - sp(7)) / (box.width - sp(14))) * last()));
+                        const i = under((x - box.left - sp(7)) / (box.width - sp(14)));
+                        if (i !== last()) again = false;
+                        pick(i);
                     };
                     move(e.clientX);
                     el.setPointerCapture(e.pointerId);
                     const onMove = (ev: PointerEvent) => move(ev.clientX);
-                    const onUp = () => {
+                    const onUp = (ev: PointerEvent) => {
+                        if (again && ev.type === "pointerup") p.onChange(p.back!);
                         el.removeEventListener("pointermove", onMove);
                         el.removeEventListener("pointerup", onUp);
+                        el.removeEventListener("pointercancel", onUp);
                     };
                     el.addEventListener("pointermove", onMove);
                     el.addEventListener("pointerup", onUp);
+                    el.addEventListener("pointercancel", onUp);
                 }}
             >
                 <span class="stopslider-fill" style={{ width: pos(at()) }} />
-                <For each={p.stops}>{(_, i) => <i class="stopslider-stop" data-on={i() <= at() || undefined} style={{ left: pos(i()) }} />}</For>
-                <span class="stopslider-thumb" style={{ left: pos(at()) }} />
+                <For each={inf() ? p.stops.slice(0, -1) : p.stops}>{(_, i) => <i class="stopslider-stop" data-on={i() <= at() || undefined} style={{ left: pos(i()) }} />}</For>
+                <Show when={inf()} fallback={<span class="stopslider-thumb" style={{ left: pos(at()) }} />}>
+                    <Show when={at() < last()}><span class="stopslider-thumb" style={{ left: pos(at()) }} /></Show>
+                    <span class="stopslider-inf" title="Persistent"><InfinityIcon size={13} /></span>
+                </Show>
             </div>
         </div>
     );
@@ -247,7 +301,12 @@ function General() {
         { value: "", label: s().editor ? "None" : "Choose an editor", disabled: !s().editor },
         ...editorChoices().map((e) => ({ value: e.id, label: e.name, note: !e.installed ? "(not found)" : e.lines || e.id === "finder" ? undefined : "(without line numbers)" })),
     ];
-    const effortStops = [{ id: "", name: "Provider's default" }, ...effortLevels(undefined).map((e) => ({ id: e.id as string, name: e.label }))];
+    const effort = createMemo(() => savedEffort(app.models, s()));
+    const effortStops = () => [{ id: "", name: "Provider's default" }, ...EFFORTS.filter((e) => e.id !== "persistent" || effort().persistent).map((e) => ({ id: e.id as string, name: e.label }))];
+    const setEffort = (v: string) => {
+        if (v === "persistent") setPrefs("effortBefore", "new", effort().value);
+        void update({ effort: v as EffortLevel });
+    };
     return (
         <>
             <Section title="Defaults for new sessions">
@@ -270,8 +329,8 @@ function General() {
                     />
                 </Row>
                 {/* Every level: it's where new sessions start, whatever their model. */}
-                <Row title="Reasoning effort">
-                    <StopSlider label="Reasoning effort" value={s().effort ?? ""} stops={effortStops} onChange={(v) => void update({ effort: v as EffortLevel })} />
+                <Row title="Reasoning effort" desc={effort().persistent ? "∞ keeps at long tasks, higher usage" : undefined}>
+                    <StopSlider label="Reasoning effort" value={effort().value ?? ""} back={effort().persistent ? prefs.effortBefore.new ?? "" : undefined} stops={effortStops()} onChange={setEffort} />
                 </Row>
             </Section>
             <Section title="Conversation">
@@ -285,7 +344,7 @@ function General() {
                         }}
                     />
                 </Row>
-                <Row title="Compact automatically" desc="When the context fills up">
+                <Row title="Compact automatically" desc="When an API model's context fills up">
                     <Toggle label="Compact automatically" checked={s().autoCompact !== false} onChange={(v) => void update({ autoCompact: v })} />
                 </Row>
                 <Row title="Messages sent while working" desc={`${mod}+Shift+Enter does the other for one message`}>
@@ -346,6 +405,9 @@ function General() {
                     <Row title="Simulator" desc="Agents can use iOS simulators">
                         <Toggle label="Simulator" checked={s().simulator !== false} onChange={(v) => void update({ simulator: v }).then(() => (app.activeId ? loadSimulatorState(app.activeId) : undefined)).catch(() => undefined)} />
                     </Row>
+                </Show>
+                <Show when={app.hello?.platform === "darwin"}>
+                    <ComputerUse />
                 </Show>
                 <Row title="Expand tool activity" desc="Show every step of a finished turn">
                     <Toggle label="Expand tool activity" checked={prefs.expandActivity} onChange={(v) => setPrefs("expandActivity", v)} />
@@ -417,6 +479,13 @@ function Appearance() {
     const pickAccent = (id: AccentId) => setPrefs("accent", id === "blue" ? undefined : id);
     // What a theme sets, the settings for it step aside for: the window's glass and tint under a scene, the accent it chooses.
     const scened = () => Boolean(themeTraits()?.scened);
+    const reduce = matchMedia("(prefers-reduced-transparency: reduce)");
+    const [reduced, setReduced] = createSignal(reduce.matches);
+    const sync = () => setReduced(reduce.matches);
+    reduce.addEventListener("change", sync);
+    onCleanup(() => reduce.removeEventListener("change", sync));
+    /** The window was opened opaque: the desktop shows through the next one. */
+    const glassWaits = () => electron?.seeThrough === false && prefs.glass !== "solid" && !reduced();
     const themeAccent = () => Boolean(themeTraits()?.accent);
     return (
         <>
@@ -457,7 +526,10 @@ function Appearance() {
                     </Row>
                 </Show>
                 <Show when={!scened()}>
-                    <Row title="Window" changed={prefs.glass !== PREF_DEFAULTS.glass} reset={() => setPrefs("glass", PREF_DEFAULTS.glass)}>
+                    <Row title="Window" desc={glassWaits() ? "Shows after a restart." : undefined} changed={prefs.glass !== PREF_DEFAULTS.glass} reset={() => setPrefs("glass", PREF_DEFAULTS.glass)}>
+                        <Show when={glassWaits()}>
+                            <button class="btn btn-sm" onClick={() => electron?.restart?.()}>Restart</button>
+                        </Show>
                         <Segmented
                             label="Window"
                             value={prefs.glass}
@@ -559,7 +631,7 @@ function Appearance() {
 const [servers, setServers] = createSignal<typeof import("./Servers")>();
 const serverList = () => servers()?.serverList() ?? [];
 
-/** connectCli (state/actions.ts) for a server shown from here: asked of the Cavvy there, whose providers are read again. */
+/** connectCli (state/connect.ts) for a server shown from here: asked of the Cavvy there, whose providers are read again. */
 async function connectThere(pr: ProviderInfo, at: ProvidersAt, failed: (e: unknown) => void): Promise<boolean> {
     try {
         const r = await at.link.call("providers.connectCli", { provider: pr.id });
@@ -635,7 +707,7 @@ function ProviderRow(p: { pr: ProviderInfo }) {
             });
         }
     };
-    // connectCli's request (state/actions.ts), with its failure kept for the row: "Use my plan", and Check again.
+    // connectCli's request (state/connect.ts), with its failure kept for the row: "Use my plan", and Check again.
     const connect = async () => {
         if (busy()) return;
         setBusy(true);
@@ -1224,7 +1296,7 @@ export function SettingsPage() {
                 {/* With the sections as pills under it (no sidebar), the pill names the section: the bar says Settings. */}
                 <h2 class="settings-top-title">
                     <span class="set-t-tab">{label()}</span>
-                    <span class="set-t-all">Settings</span>
+                    <span class="set-t-all">{TITLE}</span>
                 </h2>
                 <span class="grow" />
                 {/* Settings covers the rail and the title bar, where Needs you would be: it's here instead. */}
@@ -1262,6 +1334,11 @@ export function SettingsPage() {
                         </Match>
                         <Match when={tab() === "usage"}>
                             <UsageView />
+                        </Match>
+                        <Match when={tab() === "phone"}>
+                            <Suspense>
+                                <PhoneSettings />
+                            </Suspense>
                         </Match>
                         <Match when={tab() === "shortcuts"}>
                             <Shortcuts />

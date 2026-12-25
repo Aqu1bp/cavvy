@@ -33,15 +33,17 @@ import { codexInput, pastedPrompt, type CodexSkill } from "./native-skills";
 import { limitAccountLabel, limitStopOf, limitStopReport, resetSentence } from "./limits";
 import { agentCli, type CliCapabilities } from "./defs";
 import { LiveCliPool } from "./live/pool";
-import { PromptRefused, spawnFingerprint, type LiveCliSession, type LiveTurnResult, type LiveWake } from "./live/session";
+import { PromptRefused, SessionUnavailable, spawnFingerprint, type LiveCliSession, type LiveTurnResult, type LiveWake } from "./live/session";
 import type { AgentCliAdapter, CliConnection, CliEvent, CliEventSink, LiveSettings, SpawnConfig, SpawnSpec } from "./live/types";
 import type { BackgroundTaskInfo } from "./live/info";
 import { liveDebug, liveDebugOn } from "./live/debug";
 import type { BackendPermission, BackendResult, BackendTurn, BackgroundStop, SessionHost, SteerMessage, TurnSink } from "./types";
+import { settledTurn } from "./types";
 import type { AgentCliStatus } from "./index";
 import {
     CODEX_CLIENT_NAME,
     CodexAnswerError,
+    CodexNotSent,
     CodexTurn,
     FAST_TIERS,
     LISTENER_NOTE,
@@ -57,7 +59,8 @@ import {
     modeSwitched,
     orchestratorConfig,
     threadGone,
-    parseAccount,
+    toolsRejected,
+    turnAccount,
     untrustedArgs,
     withTimeout,
     joined,
@@ -104,7 +107,7 @@ interface Segment {
      */
     started?: boolean;
     /** Why it's sent (CAVVY_DEBUG). */
-    why: "prompt" | "compact" | "mode-restart" | "follow-up" | "unsent" | "queued" | "goal-under-mode";
+    why: "prompt" | "compact" | "mode-restart" | "follow-up" | "unsent" | "queued" | "goal-under-mode" | "plan-answer";
 }
 
 /** What a Codex turn said and did, with how it failed. */
@@ -139,6 +142,13 @@ export class LiveRun {
     ) {
         this.next = compact ? { kind: "compact", text: "", images: [], after: "", why: "compact" } : { kind: "prompt", text: t.prompt, images: t.images, request: t.request, after: t.requestAfter ?? "", first: true, why: "prompt" };
     }
+
+    /** Its connection stops listening for it. */
+    release() {
+        this.stopSteering?.();
+        if (this.onAbort) this.t.signal.removeEventListener("abort", this.onAbort);
+        this.stopSteering = this.onAbort = undefined;
+    }
 }
 
 /** A command still running when its turn ended: a background task until it ends. */
@@ -160,6 +170,9 @@ interface Terminal {
     onEnd?: () => void;
     unlisted?: ReturnType<typeof setTimeout>;
 }
+
+/** The wake for sub-agents stopped for a stricter mode. */
+const SUBS_LABEL = "Codex goes on with its sub-agent under the new mode";
 
 /** Something Codex should hear: with the next turn, or (`wake`) in a turn of its own. */
 interface Note {
@@ -264,6 +277,8 @@ export class CodexLiveConnection extends CodexTurn {
             emit: (e) => this.route(e),
             drainQueued: (progress, live) => this.liveRun?.t.sink.drainQueued(progress, live) ?? [],
             undelivered: (texts) => this.liveRun?.t.sink.undelivered?.(texts),
+            steered: (messages) => this.liveRun?.t.sink.steered?.(messages),
+            steersRead: (messages) => this.liveRun?.t.sink.steersRead?.(messages),
             fromWake: (text) => this.liveRun?.t.sink.fromWake?.(text) ?? false,
             requestOf: (text) => this.liveRun?.t.sink.requestOf?.(text),
             diagnose: (paths) => this.liveRun?.t.sink.diagnose?.(paths) ?? Promise.resolve(undefined),
@@ -306,6 +321,12 @@ export class CodexLiveConnection extends CodexTurn {
         if (sub || item?.type !== "commandExecution" || typeof item.processId !== "string" || !item.processId) return;
         const open = this.items.get(String(item.id ?? ""));
         if (open) open.processId = item.processId;
+    }
+
+    protected override askAsync(item: any, turn?: string): boolean {
+        // A background turn has no active composer. Keep its message with its own output.
+        if (!this.liveRun || (turn && !this.liveRun.turns.has(turn) && !this.starting)) return false;
+        return super.askAsync(item, turn);
     }
 
     protected override onItemCompleted(item: any, turn: string | undefined, sub?: SubAgent) {
@@ -359,7 +380,7 @@ export class CodexLiveConnection extends CodexTurn {
 
     /** How Codex is signed in now (it bills the plan or the API key), and the plan's limits. */
     private async readAccount(): Promise<void> {
-        const account = parseAccount(await withTimeout(this.rpc.request("account/read", {}), 20_000, "Codex didn't answer account/read"));
+        const account = await turnAccount(this.rpc, this.t.signal);
         if (!account.type && account.requiresAuth) throw new Error(`Codex isn't signed in. ${signInAdvice(this.def.id, this.t.accountId)}`);
         this.billedToPlan = account.type === "chatgpt";
         if (this.billedToPlan) void this.readLimits();
@@ -409,7 +430,7 @@ export class CodexLiveConnection extends CodexTurn {
             try {
                 return await this.rpc.request(method, params);
             } catch (e) {
-                if (!orch || threadGone(e)) throw e;
+                if (this.closing || t.signal.aborted || !orch || t.readOnly || !toolsRejected(e, orch.name)) throw e;
                 const kept = this.nativeHooks && this.hookServer ? { ...off, mcp_servers: { ...off?.mcp_servers, ...hookServerConfig(this.hookServer) } } : off;
                 this.threadParams = { ...threadParams, config: kept, developerInstructions: baseInstructions };
                 const r = await this.rpc.request(method, { ...params, config: kept, developerInstructions: baseInstructions });
@@ -423,19 +444,18 @@ export class CodexLiveConnection extends CodexTurn {
                 const r = await thread(o.fork ? "thread/fork" : "thread/resume", { ...threadParams, threadId: o.resumeId, excludeTurns: true });
                 this.threadId = r?.thread?.id ?? (o.fork ? undefined : o.resumeId);
                 if (!this.threadId || (o.fork && this.threadId === o.resumeId)) throw new Error("Codex didn't fork the thread");
-                if (typeof r?.model === "string") this.threadModels.set(this.threadId, r.model);
+                this.noteThread(r);
                 this.tierNow = r?.serviceTier;
             } catch (e) {
-                // Codex refused it (gone, another folder's): the agent starts a new thread, with the conversation as
-                // context. Not when the app-server went meanwhile (Esc while it resumed): the thread is fine.
-                if (!this.rpc.closed && !this.closing) this.adapter.resumeFailed = redact((e as Error).message);
+                // Keep the thread through temporary failures, including an active writer.
+                if (threadGone(e, o.resumeId)) throw new SessionUnavailable(`Couldn't ${o.fork ? "fork" : "resume"} the Codex thread: ${redact((e as Error).message)}`);
                 throw e;
             }
         } else {
             const r = await thread("thread/start", threadParams);
             this.threadId = r?.thread?.id;
             if (!this.threadId) throw new Error("Codex didn't start a thread");
-            if (typeof r?.model === "string") this.threadModels.set(this.threadId, r.model);
+            this.noteThread(r, true);
             this.tierNow = r?.serviceTier;
         }
         liveDebug("codex", "thread open", { thread: this.threadId, how: o.resumeId ? (o.fork ? "fork" : "resume") : "start" });
@@ -448,11 +468,13 @@ export class CodexLiveConnection extends CodexTurn {
      */
     async forkThread(): Promise<void> {
         const from = this.threadId;
-        const r: any = await withTimeout(this.rpc.request("thread/fork", { ...this.threadParams, threadId: from, excludeTurns: true }), 30_000, "Codex didn't fork the thread");
+        // Under the policy its last turn set, not the one the thread was opened with: a compaction runs in it before any turn sets it.
+        const p = codexPolicy(this.threadMode ?? this.cliSession.mode(), this.t.additionalDirectories, Boolean(this.t.readOnly), this.hooked("PreToolUse") && !this.nativeHooks);
+        const r: any = await withTimeout(this.rpc.request("thread/fork", { ...this.threadParams, approvalPolicy: p.approvalPolicy, sandbox: p.sandbox, approvalsReviewer: p.approvalsReviewer, threadId: from, excludeTurns: true }), 30_000, "Codex didn't fork the thread");
         const id: string | undefined = typeof r?.thread?.id === "string" ? r.thread.id : undefined;
         if (!id || id === from) throw new Error("Codex didn't fork the thread");
         this.threadId = id;
-        if (typeof r?.model === "string") this.threadModels.set(id, r.model);
+        this.noteThread(r);
         this.tierNow = r?.serviceTier;
         this.goal = undefined;
         liveDebug("codex", "thread forked in place", { from, thread: id });
@@ -498,7 +520,11 @@ export class CodexLiveConnection extends CodexTurn {
                 (r) => r?.goal && this.setGoal(r.goal),
                 () => {},
             );
-        for (const [thread, sub] of this.subs) if (sub.turnId && this.subRoots.get(thread) === ref) void this.sendInterrupt(thread, sub.turnId);
+        for (const [thread, sub] of this.subs) {
+            if (this.subRoots.get(thread) !== ref) continue;
+            this.subsStopped.delete(thread);
+            if (sub.turnId) void this.sendInterrupt(thread, sub.turnId);
+        }
         // What the turn is running is named first (nameCommands): once it's stopped, Codex leaves the command going.
         await this.nameCommands();
         // Refused before the turn is active (Codex answers turn/start first): again once it is (#439).
@@ -545,6 +571,7 @@ export class CodexLiveConnection extends CodexTurn {
         const turnId = this.subs.get(id)?.turnId;
         if (sub && turnId) {
             sub.stopping = true;
+            this.subsStopped.delete(id);
             await this.rpc.request("turn/interrupt", { threadId: id, turnId });
             return;
         }
@@ -565,9 +592,18 @@ export class CodexLiveConnection extends CodexTurn {
     // ---------------------------------------------------------------------
     // Runs
 
+    /** Its turn ended, with no other run on here since: what's kept of it (CodexLive.settle). */
+    settle(t: BackendTurn, kept: BackendTurn) {
+        if (this.t === t && !this.liveRun) this.t = kept;
+        // Its thread couldn't be opened: the run never got to detach.
+        if (this.accountReadFor?.t === t) this.accountReadFor = undefined;
+    }
+
     /** A run starts on this connection: what a new CodexTurn starts with. */
     attach(run: LiveRun) {
         if (this.liveRun === run) return;
+        // On a new app-server (the run's was let go while a plan waited for its answer): the earlier one hears no more of it.
+        run.release();
         this.liveRun = run;
         run.conn = this;
         this.t = run.t;
@@ -616,18 +652,25 @@ export class CodexLiveConnection extends CodexTurn {
 
     /** After one of the run's Codex turns: what the next one sends, or undefined when the run is over. */
     async nextSegment(run: LiveRun, r: LiveTurnResult): Promise<Segment | undefined> {
+        const plan = this.takePlan(this.turnId);
         this.turnId = undefined;
+        if (this.questions.size && r.reason === "done" && !this.aborted && !run.aborted) await this.finishQuestions();
         // A command's PostToolUse hooks finish before the turn does (Codex can end it right after the command).
         if (this.hookRuns.size) await Promise.allSettled([...this.hookRuns]);
         this.adopted = false;
         if (r.reason === "error") {
             this.failure ??= r.error ?? "Codex stopped before the turn finished";
+            if (plan) this.endPlan(plan, "failed");
             return undefined;
         }
-        if (this.aborted || run.aborted || run.compact) return undefined;
+        if (this.aborted || run.aborted || run.compact) {
+            if (plan) this.endPlan(plan, "stopped");
+            return undefined;
+        }
         const restart = this.restartFor;
         this.restartFor = undefined;
         if (restart) {
+            if (plan) this.endPlan(plan, "passed");
             // Stopped for the mode, not by the user: the goal goes on once the restarted turn has started.
             const activate = this.goalOnRestart;
             this.goalOnRestart = false;
@@ -639,7 +682,10 @@ export class CodexLiveConnection extends CodexTurn {
         // A steer on its way when the turn ended: whether Codex took it decides what's next.
         await this.steering;
         // Stopped meanwhile: one Codex refused stays unsent (detach saves it for the next turn), and the queue stays.
-        if (this.aborted || run.aborted) return undefined;
+        if (this.aborted || run.aborted) {
+            if (plan) this.endPlan(plan, "stopped");
+            return undefined;
+        }
         const followUp = this.followUp && this.followUps++ < 5 ? this.followUp : undefined;
         this.followUp = undefined;
         const why = followUp ? "follow-up" : this.unsteered.length ? "unsent" : "queued";
@@ -648,8 +694,11 @@ export class CodexLiveConnection extends CodexTurn {
         if (!next.length) {
             // Paused for a mode change (before or while it ran): it goes on here, under the mode.
             if (this.goalPausedForMode && !this.aborted) return { kind: "prompt", text: modeSwitched(this.host.mode()), images: [], after: "", activate: true, why: "goal-under-mode" };
-            return undefined;
+            // Nothing else to go on with: the user looks at its plan.
+            const answer = plan && (await this.reviewPlan(plan));
+            return answer && { kind: "prompt", text: answer.text, images: [], request: answer.request, after: "", why: "plan-answer" };
         }
+        if (plan) this.endPlan(plan, "passed");
         // The user's words name skills; a watch's events (others' words, such as a PR comment) come after and don't.
         const typed = next.filter((x) => !run.t.sink.fromWake?.(x.text));
         const woke = next.filter((x) => run.t.sink.fromWake?.(x.text));
@@ -685,8 +734,8 @@ export class CodexLiveConnection extends CodexTurn {
     /** The run is over: what it left goes to the next (messages it never sent), and finished commands may start a turn now. */
     async detach(run: LiveRun) {
         if (this.liveRun !== run) return;
-        run.stopSteering?.();
-        if (run.onAbort) run.t.signal.removeEventListener("abort", run.onAbort);
+        this.clearQuestions();
+        run.release();
         const alive = !this.rpc.closed;
         // Ended with the goal still active by a stop or an error: it waits for the user, not for Codex.
         if (alive && this.threadId && this.goal?.status === "active" && (run.aborted || run.failure)) await withTimeout(this.rpc.request("thread/goal/set", { threadId: this.threadId, status: "paused" }), 2000, "").then((r) => this.setGoal(r?.goal), () => {});
@@ -703,6 +752,7 @@ export class CodexLiveConnection extends CodexTurn {
         // kept here (claim, steerInto) go with it (#438): none of a queued message's (holdOver keeps those queued).
         if (this.unsteered.length) run.t.sink.undelivered?.(this.unsteered.splice(0).map((m) => ({ ...(m.id !== undefined ? { id: m.id } : {}), text: m.text, images: m.images, documents: [] })).filter((m) => m.text || m.images.length));
         this.liveRun = undefined;
+        if (this.accountReadFor === run) this.accountReadFor = undefined;
         this.aborted = false;
         this.failure = undefined;
         this.turnId = undefined;
@@ -742,6 +792,8 @@ export class CodexLiveConnection extends CodexTurn {
     /** A mode change (setMode): Codex's turns under another policy stop, and an idle goal goes on under the mode. */
     liveModeChanged() {
         this.modeChanged(this.host.mode());
+        // After a run the user stopped, what still works in the background is checked all the same.
+        this.stopStaleSubs();
         if (!this.liveRun && this.goalPausedForMode) this.flushNotesSoon();
     }
 
@@ -783,6 +835,7 @@ export class CodexLiveConnection extends CodexTurn {
                 run.skills = await this.nativeSkills(t);
                 run.skillsRead = true;
             }
+            if (t.signal.aborted) throw new PromptRefused("Stopped before sending the prompt.");
             // /goal goes to Codex's own thread goal: answered here, or the text of the goal's first turn (made active once it has started).
             const goalCommand = codexGoalCommand(t.prompt);
             if (goalCommand) {
@@ -792,8 +845,10 @@ export class CodexLiveConnection extends CodexTurn {
                 request = undefined;
                 after = "";
                 activate = true;
-            } else void this.readGoal();
+            } else await this.goalKnown();
         }
+        await this.reloadSubs();
+        await this.noteSubs(false);
         // What Codex should hear that no turn of its own told it (finished commands, stops): put back if no turn takes them.
         const taken = this.takeNotes();
         if (taken.text) text = text ? `${taken.text}\n\n${text}` : taken.text;
@@ -801,29 +856,46 @@ export class CodexLiveConnection extends CodexTurn {
         if (this.goalPausedForMode) activate = true;
         const mode = this.host.mode();
         const policy = codexPolicy(mode, t.additionalDirectories, Boolean(t.readOnly), this.hooked("PreToolUse") && !this.nativeHooks);
-        const note = modeNote(mode, Boolean(t.readOnly));
+        const effort = this.effortOf(t);
+        const model = t.model.id === "default" ? undefined : t.model.id;
+        const planning = this.planning(t, mode, model, effort, activate);
+        const note = planning.own ? undefined : modeNote(mode);
         const asked = run.skills ? codexInput(text, request, run.skills, t.skills, after) : { text: pastedPrompt(text, request, t.skills ?? [], after), items: [] };
         const input = [...this.input(note ? `${note}\n\n${asked.text}` : asked.text, seg.images), ...asked.items];
-        const effort = t.effort && (!t.model.effortLevels || t.model.effortLevels.includes(t.effort)) ? t.effort : undefined;
-        const model = t.model.id === "default" ? undefined : t.model.id;
         const serviceTier = this.serviceTier(t);
         this.turnMode = mode;
         // Queued and restarted turns explicitly request this model again, even after a reroute.
         if (model) this.threadModels.set(this.threadId!, model);
         let r: any;
-        seg.started = true;
         for (let attempt = 0; ; attempt++) {
             // Not beside a turn of Codex's that was stopped for the mode and hasn't ended yet.
             await this.stoppedEnded();
+            if (t.signal.aborted) {
+                this.putBackNotes(taken);
+                if (seg.started && seg.queued) this.keepUnsent(seg.queued);
+                throw new PromptRefused("Stopped before sending the prompt.");
+            }
+            seg.started = true;
             this.starting = true;
             this.startingThreadMode = this.threadMode;
             this.startingMode = mode;
             try {
-                r = await this.rpc.request("turn/start", { threadId: this.threadId, input, clientUserMessageId: clientMessageId("turn"), cwd: t.cwd, model, effort, serviceTier, approvalPolicy: policy.approvalPolicy, sandboxPolicy: policy.sandboxPolicy, approvalsReviewer: policy.approvalsReviewer, summary: "auto" }).finally(() => (this.starting = false));
+                r = await this.rpc.request("turn/start", { threadId: this.threadId, input, clientUserMessageId: clientMessageId("turn"), cwd: t.cwd, model, effort, serviceTier, approvalPolicy: policy.approvalPolicy, sandboxPolicy: policy.sandboxPolicy, approvalsReviewer: policy.approvalsReviewer, summary: "auto", ...planning.params }).finally(() => (this.starting = false));
                 break;
             } catch (e) {
                 // Any turn that started meanwhile was Codex's own.
                 this.settleStarted(undefined);
+                // Losing the answer doesn't prove rejection. In particular a turn announced while start
+                // was in flight may already have our prompt. Never steer or start a second copy in that case.
+                if (!(e instanceof CodexAnswerError)) {
+                    this.decideStarted();
+                    if (e instanceof CodexNotSent) {
+                        if (seg.queued) this.keepUnsent(seg.queued);
+                        this.putBackNotes(taken);
+                        throw new PromptRefused(e.message);
+                    }
+                    throw e;
+                }
                 // Refused for a turn of Codex's that's being stopped for the mode: again once it has ended.
                 if (attempt === 0 && !this.aborted && [...this.stoppedForMode].some((id) => this.running.has(id))) continue;
                 // Codex started the goal's next turn first (and so refused this one): the messages go into that one. Its
@@ -856,15 +928,19 @@ export class CodexLiveConnection extends CodexTurn {
                 this.putBackNotes(taken);
                 // Codex answered no (no turn of its own took it either): it doesn't have the prompt. Gone before it
                 // answered, it may: that counts as delivered (prompt()).
-                if (e instanceof CodexAnswerError) throw new PromptRefused(e.message);
-                throw e;
+                throw new PromptRefused(e.message);
             }
         }
         if (serviceTier !== undefined) this.tierNow = serviceTier ?? "default";
         const id: string | undefined = typeof r?.turn?.id === "string" ? r.turn.id : undefined;
-        if (!id) throw new Error("Codex didn't start a turn");
+        if (!id) {
+            this.settleStarted(undefined);
+            this.decideStarted();
+            throw new Error("Codex didn't confirm which turn started");
+        }
         this.turnId = id;
         this.threadMode = mode;
+        planning.taken();
         // Which turn that started meanwhile was this one: the others were Codex's own.
         this.settleStarted(id, mode);
         this.startedTurns = this.startedTurns.filter((x) => !this.stoppedForMode.has(x));
@@ -1088,6 +1164,8 @@ export class CodexLiveConnection extends CodexTurn {
                 this.subRoots.delete(thread);
                 continue;
             }
+            // Being stopped for the mode: over in a moment, not left working.
+            if (sub.stopping === sub.turnId && !this.aborted) continue;
             if (!sub.turnId || sub.nested || this.bgSubs.has(thread) || this.subRoots.get(thread) !== turn) continue;
             const startedAt = Date.now();
             this.bgSubs.set(thread, { startedAt });
@@ -1320,7 +1398,8 @@ export class CodexLiveConnection extends CodexTurn {
             const notes = this.notes.splice(0);
             const text = `<system-reminder>\n${notes.map((n) => n.text).join("\n\n")}\n</system-reminder>`;
             try {
-                await this.rpc.request("turn/steer", { threadId: this.threadId, expectedTurnId: turn, input: this.input(text, []) });
+                // No deadline: unanswered, Codex may have it, so it isn't sent again; refused, however late, it is.
+                await this.rpc.request("turn/steer", { threadId: this.threadId, expectedTurnId: turn, input: this.input(text, []) }, undefined, 0);
                 liveDebug("codex", "notes steered into the running turn", { thread: this.threadId, turn, notes: notes.length });
             } catch {
                 this.keepNotes(notes);
@@ -1330,13 +1409,36 @@ export class CodexLiveConnection extends CodexTurn {
         }
         if (this.liveRun || this.starting || this.hostStarting) return;
         const wakeOn = this.adapter.t?.wakeOnBackgroundCommand !== false;
-        const wake = wakeOn && this.notes.some((n) => n.wake);
-        const goalGoesOn = this.goalPausedForMode;
-        if (!wake && !goalGoesOn) {
+        const wakes = () => wakeOn && this.notes.some((n) => n.wake);
+        if (!wakes() && !this.goalPausedForMode) {
             if (this.notes.length) liveDebug("codex", "notes wait for the next prompt", { thread: this.threadId, notes: this.notes.length, wakeOn });
             return;
         }
+        this.hostStarting = true;
+        await this.reloadSubs().finally(() => (this.hostStarting = false));
+        // A prompt, or a turn of Codex's own, came first: the notes go with that one.
+        if (this.mainTurn || this.liveRun || this.starting || this.closing) return this.flushNotesSoon();
+        // As it is now: the session may have left Codex meanwhile (leaveGoal).
+        const goalGoesOn = this.goalPausedForMode;
+        if (!wakes() && !goalGoesOn) return;
         await this.hostTurn(goalGoesOn);
+    }
+
+    /** Into the turn running now; with none, Codex is woken for it, as for a finished command. */
+    protected override sayStoppedSubs() {
+        // The user's stop of one that hasn't ended yet: nothing to go on with.
+        for (const thread of this.subsStopped.keys()) if (this.bgSubs.get(thread)?.stopping) this.subsStopped.delete(thread);
+        void this.noteSubs(!this.liveRun && !this.mainTurn).then(() => this.flushNotesSoon());
+    }
+
+    private async noteSubs(wake: boolean) {
+        const text = await this.subsNote();
+        if (text) this.notes.push({ text, label: SUBS_LABEL, wake });
+    }
+
+    protected override forgetSub(thread: string) {
+        super.forgetSub(thread);
+        this.subRoots.delete(thread);
     }
 
     /** Start a turn of the host's: the notes (and the goal going on under the mode), adopted by the session as a wake. */
@@ -1347,11 +1449,13 @@ export class CodexLiveConnection extends CodexTurn {
         const mode = this.host.mode();
         const leaves = this.goalLeaves;
         const text = [notes.length ? `<system-reminder>\n${notes.map((n) => n.text).join("\n\n")}\n</system-reminder>` : "", goalGoesOn ? modeSwitched(mode) : ""].filter(Boolean).join("\n\n");
-        const label = notes.length === 1 ? notes[0]!.label : notes.length ? `${notes.length} background commands finished` : "Codex goes on with the goal under the new mode";
+        const label = notes.length === 1 ? notes[0]!.label : notes.some((n) => n.label === SUBS_LABEL) ? SUBS_LABEL : notes.length ? `${notes.length} background commands finished` : "Codex goes on with the goal under the new mode";
         const policy = codexPolicy(mode, t.additionalDirectories, Boolean(t.readOnly), this.hooked("PreToolUse") && !this.nativeHooks);
-        const note = modeNote(mode, Boolean(t.readOnly));
-        const effort = t.effort && (!t.model.effortLevels || t.model.effortLevels.includes(t.effort)) ? t.effort : undefined;
+        // As it's set now: `t` is the last turn's, and it may have been turned down since.
+        const effort = this.effortOf(this.host.effort ? { ...t, effort: this.host.effort() } : t);
         const model = t.model.id === "default" ? undefined : t.model.id;
+        const planning = this.planning(t, mode, model, effort, goalGoesOn);
+        const note = planning.own ? undefined : modeNote(mode);
         const serviceTier = this.serviceTier(t);
         this.hostStarting = true;
         this.starting = true;
@@ -1362,7 +1466,7 @@ export class CodexLiveConnection extends CodexTurn {
         this.flights.add(p);
         liveDebug("codex", "host wake: starting a turn", { thread: this.threadId, notes: notes.length, goalGoesOn });
         try {
-            const r: any = await this.rpc.request("turn/start", { threadId: this.threadId, input: this.input(note ? `${note}\n\n${text}` : text, []), clientUserMessageId: clientMessageId("turn"), cwd: t.cwd, model, effort, serviceTier, approvalPolicy: policy.approvalPolicy, sandboxPolicy: policy.sandboxPolicy, approvalsReviewer: policy.approvalsReviewer, summary: "auto" });
+            const r: any = await this.rpc.request("turn/start", { threadId: this.threadId, input: this.input(note ? `${note}\n\n${text}` : text, []), clientUserMessageId: clientMessageId("turn"), cwd: t.cwd, model, effort, serviceTier, approvalPolicy: policy.approvalPolicy, sandboxPolicy: policy.sandboxPolicy, approvalsReviewer: policy.approvalsReviewer, summary: "auto", ...planning.params });
             const id: string | undefined = typeof r?.turn?.id === "string" ? r.turn.id : undefined;
             if (!id) throw new Error("Codex didn't start a turn");
             if (serviceTier !== undefined) this.tierNow = serviceTier ?? "default";
@@ -1370,6 +1474,7 @@ export class CodexLiveConnection extends CodexTurn {
             this.ownTurns.add(id);
             this.turnsSeen.add(id);
             this.threadMode = mode;
+            planning.taken();
             this.starting = false;
             this.settleStarted(id, mode);
             this.hostTurns.set(id, label);
@@ -1471,8 +1576,6 @@ export class CodexLiveAdapter implements AgentCliAdapter {
     t?: BackendTurn;
     run?: LiveRun;
     conn?: CodexLiveConnection;
-    /** Its thread couldn't be resumed (or forked): why. */
-    resumeFailed?: string;
     /** The account the running app-server was started with. */
     accountKey?: string;
     /** For Codex with the next prompt: background work that stopped with an app-server of the session's (crashed, or restarted). */
@@ -1505,7 +1608,6 @@ export class CodexLiveAdapter implements AgentCliAdapter {
         const conn = new CodexLiveConnection(this, this.live.providerDef, t, proc, events, host, this.live.labels, this.live.limitOrdering(t.accountId));
         this.conn = conn;
         this.accountKey = accountKey(t);
-        this.resumeFailed = undefined;
         liveDebug("codex", "app-server started", { pid: proc.pid, session: t.sessionKey });
         await conn.initialize();
         return conn.cli;
@@ -1631,9 +1733,26 @@ export class CodexLive {
             liveDebug("codex", "wake from another account's app-server: not taken", { session: t.sessionKey, ref: t.adopt });
             return { reason: "error", text: "", actions: [], error: "Codex's turn ran on the account this session switched from, so it isn't taken over." };
         }
-        const { s, a } = await this.ready(t);
-        const run = new LiveRun(t);
-        return this.runOn(s, a, run);
+        try {
+            let ready: { s: LiveCliSession; a: CodexLiveAdapter };
+            try {
+                ready = await this.ready(t);
+            } catch (e) {
+                return { reason: t.signal.aborted ? "aborted" : "error", text: "", actions: [], refused: true, error: redact((e as Error).message), ...(threadGone(e, t.resumeId) && !t.signal.aborted ? { resumeFailed: true } : {}) };
+            }
+            return await this.runOn(ready.s, ready.a, new LiveRun(t));
+        } finally {
+            this.settle(t);
+        }
+    }
+
+    /** The turn has ended: what's kept of it for between turns (wakes, a restart) is its settings, not what it sent. */
+    private settle(t: BackendTurn) {
+        const a = this.pool.get(t.sessionKey, this.providerDef.id)?.adapter as CodexLiveAdapter | undefined;
+        if (!a) return;
+        const kept = settledTurn(t);
+        if (a.t === t) a.t = kept;
+        a.conn?.settle(t, kept);
     }
 
     /** Codex's own compaction of the thread, on the live app-server. */
@@ -1685,15 +1804,20 @@ export class CodexLive {
             } else if (t.forkSession && t.resumeId && s.sessionId === t.resumeId) {
                 // Shared with a forked session: a copy of it goes on, never the thread itself. On this app-server
                 // (its background work goes on); with none running, the next one forks it as it starts.
-                let forked = false;
                 // The fork's id goes to this turn's host (a compaction's keeps the catch-up cursor where it is, #406),
                 // not to the last turn's, which would take it as that turn's place and move the cursor past what
                 // this one never sent. A compaction puts the last turn's back after (compact).
                 if (s.state === "idle" && a.conn) {
                     s.bind(t.session);
-                    forked = await a.conn.forkThread().then(() => true, () => false);
-                }
-                if (!forked) {
+                    try {
+                        await a.conn.forkThread();
+                    } catch (e) {
+                        // A lost answer might already have created a copy. Keep the original and its background
+                        // work alive. The next user turn can try to fork again.
+                        if (a.t) s.bind(a.t.session);
+                        throw e;
+                    }
+                } else {
                     a.t = t;
                     await this.drop(t.sessionKey);
                     s = this.session(t.sessionKey);
@@ -1753,12 +1877,10 @@ export class CodexLive {
                 t.sink.emit({ type: "notice", level: "info", message: `New Codex settings apply once its background work ends (${r.deferred.tasks} running). Stop it from Background to apply them now.` });
             }
             if (r.unanswered) t.sink.emit({ type: "notice", level: "warn", message: "Codex didn't confirm the stop in time. It's still running, and so is its background work; its turn may still be finishing." });
-            if (a.resumeFailed && !t.signal.aborted) {
-                const why = a.resumeFailed;
-                a.resumeFailed = undefined;
+            if (r.resumeFailed && refused && !t.signal.aborted) {
                 // The session's thread is gone: the next turn starts from scratch (the agent sends the conversation).
                 await this.drop(t.sessionKey);
-                return error(`Couldn't ${t.forkSession ? "fork" : "resume"} the Codex thread: ${why}`, { resumeFailed: true });
+                return error(r.error!, { resumeFailed: true, refused: true });
             }
             const conn = run.conn;
             // It never got as far as a turn (it couldn't start, or the turn was stopped before).

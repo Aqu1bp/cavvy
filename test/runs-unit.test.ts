@@ -246,7 +246,7 @@ describe("request validation without sockets", () => {
             { text: 3 }, { text: " " }, { text: "x".repeat(200_001) }, { text: "!echo unsafe" },
             { images: "bad" }, { images: [null] }, { images: [{ mediaType: "image/svg+xml", data: PNG }] },
             { images: [{ mediaType: "image/png", data: PNG + "!" }] },
-            { mode: "unknown" }, { confirmPaid: "yes" },
+            { mode: "unknown" }, { confirmPaid: "yes" }, { from: "main" }, { from: 3 },
         ]) expect(() => parse({ ...base, ...patch })).toThrow();
     });
 
@@ -276,6 +276,20 @@ describe("run orchestration without sockets", () => {
         expect(h.opened.map((row) => row.mode)).toEqual(["plan", "plan"]);
         expect(h.delivered).toEqual(Array.from({ length: 2 }, () => ({ text: req.text, attachments: [...req.images, ...req.files!], literal: true })));
         for (const opened of h.opened) expect(git(opened.path, "rev-parse", "HEAD")).toBe(git(main, "rev-parse", "HEAD"));
+    });
+
+    test("from the branch picked, not the folder's commit; one that's gone starts nothing", async () => {
+        const main = repo();
+        git(main, "switch", "-qc", "release/2");
+        git(main, "commit", "-q", "--allow-empty", "-m", "release");
+        const release = git(main, "rev-parse", "HEAD");
+        git(main, "switch", "-q", "main");
+        const h = host({ setModel: () => true });
+        await startRun(h.h, parse({ ...request(main), from: "refs/heads/release/2" }));
+        expect(h.opened.map((o) => git(o.path, "rev-parse", "HEAD"))).toEqual([release, release]);
+        const had = worktreesOf(main);
+        await expect(startRun(h.h, parse({ ...request(main), from: "refs/heads/gone" }))).rejects.toMatchObject({ code: "bad_base", message: "There's no branch named gone any more." });
+        expect(worktreesOf(main)).toEqual(had);
     });
 
     test("unknown and unconfigured models fail separately before making their worktrees", async () => {

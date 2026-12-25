@@ -25,6 +25,7 @@
     "desktop:dev": "bun --no-env-file --config=bunfig.toml scripts/desktop-dev.ts",
     "desktop:build": "cd desktop-electron && bun install && bun pack.ts",
     "desktop:typecheck": "cd desktop-electron && bun run typecheck",
+    "mobile:typecheck": "bun mobile/core/typecheck.ts",
     "desktop:install": "bun --no-env-file --config=bunfig.toml scripts/install-desktop.ts",
     "desktop:update": "bun --no-env-file --config=bunfig.toml scripts/update-desktop.ts",
     "perf:bench": "bun desktop-electron/perf-bench.ts",
@@ -41,6 +42,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "0.133.0",
+    "@number0/iroh": "2.0.0",
     "entities": "6.0.1",
     "marked": "18.1.1"
   }

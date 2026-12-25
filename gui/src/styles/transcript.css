@@ -1,6 +1,6 @@
 /* The conversation, in the glass redesign's transcript language
    (design/glass/styles.css "Transcript"). Sizes are in rem so Settings →
-   Text size scales them: 1rem is 14px, the mockup's --fs (14.5px) is 1.036rem. */
+   Text size scales them from the 14px design baseline. */
 
 /* ---- Scroll container ----------------------------------------------- */
 
@@ -184,7 +184,7 @@
 
 /* The CLI's own turn with only a card: under the reply before it, not a turn's gap away. */
 .turn.attached:not(:first-child) {
-    margin-top: calc(-26 * var(--sp));
+    margin-top: calc(-12 * var(--sp));
 }
 
 /* A screen or more from the view (Transcript.tsx): no layout or paint until it comes near, so a long
@@ -338,32 +338,68 @@
     }
 }
 
-/* ---- The live line ----------------------------------------------------
-   The running turn's one indicator, always its last row (LiveLine.tsx). One
-   glyph, then its states in one grid cell, crossfading in place, so the row
-   never moves or changes height. One sentence: the label, what it's about (a
-   file, a command, the thought being written), and its own time right after.
-   A running command's line is a button, like its row: it opens to the block
-   its row opens to (.cmd-body), under it. */
+.answers {
+    display: grid;
+    gap: calc(8 * var(--sp));
+    font-size: 0.929rem;
+    color: var(--fg-2);
+    overflow-wrap: anywhere;
+}
 
-/* The design's .live and .working (remix-conversation.css), with the states stacked in one cell of a grid so they
-   crossfade in place: the state, then Esc (the first column, once its glyph, is empty: the words say it). */
+.answers summary {
+    display: flex;
+    align-items: center;
+    gap: calc(7 * var(--sp));
+    width: fit-content;
+    max-width: 100%;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.answers svg {
+    flex: none;
+}
+
+.answers strong {
+    color: var(--fg);
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.answers [open] strong,
+.answers details > div {
+    white-space: pre-wrap;
+}
+
+.answers [open] svg:last-child {
+    transform: rotate(90deg);
+}
+
+.answers details > div {
+    margin: calc(8 * var(--sp)) 0 0 calc(23 * var(--sp));
+}
+
+/* In line with the words: a thumb brings the other 6. */
+.answers .tool-thumbs {
+    margin-left: calc(17 * var(--sp));
+}
+
+/* The running turn's one indicator, always its last row (LiveLine.tsx).
+   States share a grid cell and crossfade in place. A running command opens
+   its output below the row. */
 .live-line {
     min-width: 0;
 }
 
 .working.live-stack {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0;
     /* Room for the hover's rounded edge, without setting the words in from the rows above: they share a left edge. */
     margin-left: calc(-2 * var(--sp));
     padding-left: calc(2 * var(--sp));
     overflow: hidden;
-}
-
-.lstop {
-    grid-area: 1 / 3;
 }
 
 /* Hover shows it's a button, as on a command row, and the chevron after the command. */
@@ -401,7 +437,7 @@
 }
 
 .live-line .layer {
-    grid-area: 1 / 2;
+    grid-area: 1 / 1;
     display: flex;
     align-items: center;
     gap: calc(8 * var(--sp));
@@ -413,7 +449,7 @@
     white-space: nowrap;
 }
 
-/* The label leads, and holds still: the glyph says it's working. What it's about is quieter. */
+/* The light crosses the label alone. Its detail stays quiet. */
 .layer .lbl {
     flex: none;
     font-weight: 500;
@@ -663,39 +699,6 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
-}
-
-/* A question answered: the question, then its answer, the part to read, so a step brighter. The answer is placed first
-   (order, in a reversed row) so it keeps its room: the question takes what's left and is cut, and with less than a few
-   of its words' room it wraps onto the second line, out of sight, and the answer alone is cut. */
-.run-qa {
-    display: flex;
-    flex-direction: row-reverse;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    min-width: 0;
-    height: 1lh;
-    overflow: hidden;
-}
-
-.run-q {
-    display: flex;
-    flex: 1 1 calc(84 * var(--sp));
-    min-width: 0;
-}
-
-.run-q::after {
-    content: "·";
-    flex: none;
-    padding: 0 0.35em;
-    color: var(--fg-4);
-}
-
-.run-a {
-    order: -1;
-    flex: none;
-    max-width: 100%;
-    color: var(--fg);
 }
 
 /* A turn's steps: a row each. */
@@ -1719,7 +1722,6 @@
 /* ---- Diffs ---------------------------------------------------------- */
 
 .diff {
-    /* Opaque: the sticky gutters cover the code that scrolls under them. */
     --diff-bg: var(--well-solid);
     border-radius: var(--r-well);
     box-shadow: 0 0 0 0.5px var(--line-strong);
@@ -1771,13 +1773,13 @@
 }
 
 .diff-scroll {
-    overflow-x: auto;
+    overflow-x: hidden;
     max-height: calc(520 * var(--sp));
     overflow-y: auto;
 }
 
+/* Long lines wrap, one column of code or two, so none is cut off. */
 .diff-rows {
-    min-width: max-content;
     font-family: var(--font-mono);
     --diff-lh: 1.6;
     line-height: var(--diff-lh);
@@ -1786,16 +1788,11 @@
 .dl {
     display: grid;
     grid-template-columns: 3.4em 3.4em minmax(0, 1fr);
-    min-width: 100%;
-    /* A line's height in whole pixels, an empty one too: rows between pixels leave a hairline in the sticky gutter. */
+    /* A line's height in whole pixels, an empty one too: rows between pixels leave a hairline in the gutter. */
     min-height: round(up, calc(var(--diff-lh, 1.6) * 1em), 1px);
 }
 
 .dl .ln {
-    position: sticky;
-    /* The positioned code cells must scroll underneath the gutter. */
-    z-index: 1;
-    left: 0;
     text-align: right;
     padding: 0 calc(8 * var(--sp)) 0 calc(4 * var(--sp));
     color: var(--fg-3);
@@ -1806,8 +1803,6 @@
 }
 
 .dl .ln + .ln {
-    /* The grid's em uses the row font; these cells use a smaller font. */
-    left: calc(3.4em / 0.92);
     border-right: 1px solid var(--line);
 }
 
@@ -1822,7 +1817,8 @@
 
 .dl .txt {
     padding: 0 calc(16 * var(--sp)) 0 calc(22 * var(--sp));
-    white-space: pre;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     position: relative;
     color: var(--shiki-foreground);
 }
@@ -1872,11 +1868,7 @@
     --diff-gutter-tint: color-mix(in srgb, var(--hover) 50%, transparent);
 }
 
-/* Side by side: wrapped, so both halves stay in view. */
-.diff-rows.split {
-    min-width: 0;
-}
-
+/* Side by side. */
 .sl {
     display: grid;
     grid-template-columns: 3.4em minmax(0, 1fr) 3.4em minmax(0, 1fr);
@@ -1936,18 +1928,9 @@
     font-size: 0.92em;
 }
 
-/* A long diff in the review pane draws only the rows near the view (blocks/DiffView): spacers stand in for
-   the rest, and a row of no height holds its widest lines, so it scrolls sideways as far as it would drawn whole. */
+/* A long diff in the review pane draws only the rows near the view (blocks/DiffView): spacers stand in for the rest. */
 .dv-gap {
     overflow-anchor: none;
-}
-
-.dl.dv-sizer {
-    height: 0;
-    overflow: hidden;
-    visibility: hidden;
-    user-select: none;
-    -webkit-user-select: none;
 }
 
 .diff-more {
@@ -1975,8 +1958,8 @@
 }
 
 /* In an edit card: one line-number column (the old number on a removed line,
-   the new one otherwise), whole rows tinted, long lines wrapped under
-   themselves rather than cut off. The review pane's diff keeps its own look. */
+   the new one otherwise), whole rows tinted. The review pane's diff keeps
+   its own look. */
 .diff.inline {
     --diff-bg: transparent;
     border-radius: 0;
@@ -1986,12 +1969,10 @@
 }
 
 .diff.inline .diff-scroll {
-    overflow-x: hidden;
     max-height: none;
 }
 
 .diff.inline .diff-rows {
-    min-width: 0;
     padding: calc(6 * var(--sp)) 0;
     --diff-lh: 1.7;
 }
@@ -2001,7 +1982,6 @@
 }
 
 .diff.inline .dl .ln {
-    position: static;
     grid-column: 1;
     grid-row: 1;
     padding: 0 calc(10 * var(--sp)) 0 0;
@@ -2021,8 +2001,6 @@
     grid-column: 2;
     grid-row: 1;
     padding: 0 calc(12 * var(--sp)) 0 calc(18 * var(--sp));
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
 }
 
 .diff.inline .dl .txt::before {

@@ -18,7 +18,7 @@ import { existsSync, readFileSync } from "fs";
 import { APP_NAME, APP_TITLE, APP_VERSION, cavvyHome, paths } from "./config/paths";
 import { loadCavvyEnv, preloadKeys, getKey, setKey, removeKey, storageDescription } from "./auth/credentials";
 import { detectKeyProvider, validateKey } from "./auth/detect";
-import { EFFORT_LEVELS, loadScope, loadSettings, worktreeSettings, readJson, readJsonForUpdate, settingsPath, updateSettings, writeJson, type Effort, type McpServerConfig, type SettingsScope } from "./config/settings";
+import { EFFORTS, isEffort, loadScope, loadSettings, worktreeSettings, readJson, readJsonForUpdate, settingsPath, updateSettings, writeJson, type Effort, type McpServerConfig, type SettingsScope } from "./config/settings";
 import { isTrusted, projectConfigSummary, trustFolder, trustForSession } from "./config/trust";
 import { MODE_INFO, parseMode, startMode, type PermissionMode } from "./permissions/modes";
 import { onServer as thisIsAServer } from "./servers/role";
@@ -71,7 +71,7 @@ ${bold("Options")}
   -p, --print                    non-interactive: print the response and exit
   -m, --model <provider:model>   model to use, e.g. anthropic:claude-opus-5-5, openai:gpt-6.1-sol
       --fast / --no-fast         use fast / standard service (supported models only)
-      --effort <level>           reasoning effort: ${EFFORT_LEVELS.join(", ")}
+      --effort <level>           reasoning effort: ${EFFORTS.join(", ")}
       --permission-mode <mode>   manual (default) | acceptEdits | plan | auto | bypassPermissions
       --dangerously-skip-permissions  start in bypass mode (only in sandboxes / containers)
       --allowedTools <rules>     extra allow rules, e.g. "Bash(npm test:*) Edit"
@@ -166,8 +166,8 @@ function parseFlags(argv: string[]): Flags {
                 break;
             case "--effort": {
                 const v = value().toLowerCase();
-                if (!(EFFORT_LEVELS as string[]).includes(v)) die(`--effort must be one of ${EFFORT_LEVELS.join(", ")}`);
-                f.effort = v as Effort;
+                if (!isEffort(v)) die(`--effort must be one of ${EFFORTS.join(", ")}`);
+                f.effort = v;
                 break;
             }
             case "--permission-mode": {

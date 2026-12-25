@@ -3,6 +3,7 @@
 // sent to every GUI window that has the session open. The terminal app does
 // the same work in ui/app.ts; this is its counterpart without a terminal.
 
+import { retryWords } from "../agent/retry-words";
 import { NO_SCHEDULES, SessionSchedules, type ScheduleAction } from "../agent/schedule-host";
 import { CRON_TOOLS, jobLine } from "../agent/schedule-tools";
 import { THEME_TOOLS } from "../themes/tools";
@@ -10,15 +11,19 @@ import type { ThemeEntry } from "../themes/format";
 import type { ThemeReplaced } from "./protocol";
 import { SESSION_TOOLS } from "../tools/session-tools";
 import { SUGGEST_TOOLS } from "../tools/suggest-tools";
-import { applyAction, knownNote, knownRefusal, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestionInput } from "../agent/suggestions";
+import { NOTE_TOOLS } from "../tools/suggestion-note-tools";
+import { applyAction, knownNote, knownRefusal, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestionInput, type SuggestionRecord } from "../agent/suggestions";
 import type { SuggestionAction, SuggestionState } from "./protocol";
 import { appPeers } from "./session-peers";
+import type { LiveTurn, PeerStep } from "../agent/peers";
 import type { ScheduledJob } from "../agent/schedule";
 import { GIT_TOOL_HEADINGS } from "../tools/git-tools";
+import { GITHUB_TOOL_HEADINGS } from "../tools/github-tools";
 import { BROWSER_TOOL_HEADINGS } from "../tools/browser-tools";
 import { BrowserSession } from "../browser/session";
 import { SimulatorSession } from "../simulator/session";
 import { SIMULATOR_TOOL_HEADINGS } from "../tools/simulator-tools";
+import { COMPUTER_TOOL_HEADINGS } from "../tools/computer-tools";
 import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, wakesFrom, type Wake } from "../agent/wakes";
 import { turnDuration } from "./duration";
 import { existsSync, readFileSync, realpathSync } from "fs";
@@ -36,8 +41,8 @@ import { sessionHookServices, sessionStartHooks } from "../agent/session-hooks";
 import { Session, type TurnNotice } from "../agent/session";
 import { buildSystemPrompt } from "../agent/system-prompt";
 import { INIT_PROMPT, reviewPrompt } from "../commands/index";
-import { expandCommand, pluginCommandFor, slashCommand } from "../commands/custom";
-import { addPermissionRule, loadScopeChecked, updateSettings, worktreeSettings, EFFORT_LEVELS, type Effort, type Settings } from "../config/settings";
+import { asWords, expandCommand, pluginCommandFor, slashCommand } from "../commands/custom";
+import { addPermissionRule, loadScopeChecked, updateSettings, worktreeSettings, isEffort, type Effort, type Settings } from "../config/settings";
 import { MODE_INFO, modeAllowed, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
 import { getServer } from "../servers/store";
@@ -66,20 +71,22 @@ import { isAgentBackend, type BackendWake, type BackgroundStop } from "../backen
 import { WholeTurnsOnly } from "../backends/one-off";
 import { DECLINED } from "../backends/claude-code";
 import { SessionBackground } from "../agent/background";
+import { answersPlan, askedHeading, askedText } from "../agent/asked";
 import { getProvider, providerLabel, resolveBaseUrl } from "../providers/registry";
 import { agentCli, baseCli, steersMidTurn, type AttachmentKind } from "../backends/defs";
 import { IMAGE_KEY, imageKey, keepImages, readKept, toolImagesDir } from "./tool-images";
-import { claudeCompactAt, cliCompactSetting, cavvyCompactAt, modelKeys } from "../backends/compact-at";
+import { sessionCompactAt } from "../backends/compact-at";
 import { account, accountSwitch, removedAccount, removedAccountNote, switchHow } from "../providers/accounts";
 import { attachmentsNote, readsPdf } from "../providers/files";
 import { continuationGroups, modelRef, parseModelRef, textOf, toolCallsOf, assistantText, type AttachedPart, type ImagePart, type Message, type ModelInfo, type ProviderClient, type ToolCallPart, type UserContent } from "../providers/types";
 import { expandMentions } from "../ui/mentions";
-import { expandMcpMentions, findMcpMentions } from "../mcp/mentions";
+import { expandMcpMentions } from "../mcp/mentions";
 import type { McpAsker } from "../mcp/elicitation";
 import { notifyAfterMs } from "../ui/notify";
-import { displayPath, isInside } from "../util/files";
+import { displayPath, isInside, noRoom } from "../util/files";
 import { gitBranch, headBranch } from "../util/git";
 import { pathSettling } from "../util/env";
+import { HIDDEN_CHANGE, hidesChange } from "../util/hidden-change";
 import { redact, redactPrefix, lineRedactor } from "../util/redact";
 import { redactedReport } from "../lsp/diagnostics";
 import { trustedByUser } from "../config/trust";
@@ -95,7 +102,7 @@ import { excludeManagedWorktrees, mainCheckoutOf, readMarker } from "./worktrees
 import { gitPublishInfo, gitPublish, gitPrState } from "./git-publish";
 import { COMMIT_MESSAGE_SYSTEM, gitCommit, gitCommitPrompt } from "./git-commit";
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED, gitPrPrompt, parsePrText, PR_TEXT_SYSTEM, type DraftWhat } from "./git-generate";
-import { AGENT_KEPT, agentFromCall, agentHead, agentStep, agentsFromTurns, cutOffPrompt, INTERRUPTED, isPrompt, runsAgent, promptKey, promptText, liveNotice, noticeBlock, readSegments, replay, resultPatch, shownStep, STEERING, toolBlockFromCall, UiLog, uiLogFile, withoutActionsNote, type AgentHead, type Segment, type ToolMeta } from "./history";
+import { AGENT_KEPT, agentFromCall, agentHead, agentStep, agentsFromTurns, cutOffPrompt, INTERRUPTED, isPrompt, leftAsLogged, runsAgent, promptKey, promptPlace, promptText, liveNotice, noticeBlock, readSegments, replay, resultPatch, shownStep, STEERING, toolBlockFromCall, UiLog, uiLogFile, withoutActionsNote, type AgentHead, type Segment, type ToolMeta } from "./history";
 import { TurnSnapshots } from "../agent/turn-snapshots";
 import { callText, claim, detachedOfItsOwn, lastMoved, MADE_SLACK_MS, madeByHow, madeBySession, madeWorktrees, onBranchOfItsOwn, ownedPath, sameMade, startCommit, worktreeNow, type CallWindow, type MadeRank, type MadeWorktree } from "../agent/worktree-owners";
 import { IdleCompactTimer } from "../agent/idle-compact";
@@ -146,7 +153,7 @@ import type {
 } from "./protocol";
 import type { PeerBlock, SessionFindMatch } from "./protocol";
 import { applyOp, coalesce, findBlock, findTurn, lastProgress, type SessionView } from "./timeline";
-import { planTitle } from "./plans";
+import { planName } from "./plans";
 import type { Engine, Workspace } from "./engine";
 import { MCP_SERVER_NAME } from "../agent/delegation";
 import { numberedTitles, titlesByNumber } from "./title-queue";
@@ -222,7 +229,7 @@ const FOLDED_KEEPS = 200;
 
 /**
  * A finished turn's work as a window that folds it is sent it (session.open's `fold`): what's shown with it folded and
- * no more. Its plans (a card outside the work), each call's name, status, summary and short values, an output that short
+ * no more. Its plans and answered questions (cards outside the work), each call's name, status, summary and short values, an output that short
  * (a command still running in the background says so in it: TurnView stoppedText), a diff's counts and its first change
  * (the changes card says where each file changed). What its rows show opened comes with the turn whole (session.turn),
  * as its work is shown. Changes the blocks given: a copy's. Whether it left anything out.
@@ -231,7 +238,7 @@ export function foldWork(blocks: Block[]): boolean {
     let left = false;
     for (let i = 0; i < blocks.length; i++) {
         const b = blocks[i]!;
-        if (b.t !== "tool" || cardOf(b) === "plan") continue;
+        if (b.t !== "tool" || cardOf(b) === "plan" || cardOf(b) === "answer") continue;
         const t = { ...b };
         if (t.output !== undefined && t.output.length > FOLDED_KEEPS) delete t.output;
         if (t.progress !== undefined) delete t.progress;
@@ -379,6 +386,8 @@ export function opDelay(o: SessionOp, shown: () => boolean): number {
 }
 /** A tool call still under way is written to the UI log this often at most (its end at once): ops come every flush. */
 const LIVE_STEP_MS = 2000;
+/** How long after a reply a run still going reads as "Working" (SessionRuntime.replyOver). */
+const REPLY_OVER_MS = 1000;
 
 interface Pending {
     interaction: Interaction;
@@ -403,6 +412,8 @@ interface Queued {
     admitted?: { context?: string };
     /** Held because the account this session used for this CLI (its provider id) was removed: picking one sends it (#410). */
     account?: string;
+    /** Steered in, but not taken before the stop (unsteered): still shown in the conversation till the turn has stopped, not in the queue. */
+    steer?: boolean;
 }
 
 const ALL_KINDS: readonly AttachmentKind[] = ["image", "text", "pdf"];
@@ -424,8 +435,7 @@ function waitsFor(q: Queued, kinds: readonly AttachmentKind[], who: string): str
 /** A slash command or `!command`, as dispatch reads it: the server runs it, so it isn't sent as a prompt. */
 function isCommand(q: Queued): boolean {
     if (q.literal) return false;
-    const t = q.text.trim();
-    return (t.startsWith("!") && !q.attachments?.length) || (t.startsWith("/") && !t.startsWith("//"));
+    return (q.text.trim().startsWith("!") && !q.attachments?.length) || slashCommand(q.text) !== undefined;
 }
 
 /** A call whose result is its sub-agent's report: a Task's, or a Skill's that ran (a failed one's says why it didn't). */
@@ -441,20 +451,34 @@ export function cleanTitle(title: string): string {
     return title.replace(/\s+/g, " ").trim().slice(0, 120);
 }
 
-/** What a session's title is asked to be. */
-const TITLE_RULES = "2 to 6 words, sentence case, no quotes, no trailing punctuation. Describe the task, not the user.";
+const NO_MODEL = "No model is selected. Add an API key in Settings → Providers, then pick a model.";
 
-/** A model's answer as a title: its first line, without a label, quotes or marks; undefined when it's a paragraph. */
+/** What a session's title is asked to be. */
+const TITLE_RULES = 'saying what\'s asked for in 2 to 6 words, as in "Fix login redirect on Safari". Sentence case, no quotes, no Markdown, no trailing punctuation.';
+
+/** A model's answer as a title: its first line, without a label, marks or the quotes around it; undefined when it's a paragraph. */
 export function modelTitle(raw: string | undefined): string | undefined {
     const title = raw
         ?.replace(/<[^>]*>/g, "")
         .split("\n")
         .map((l) => l.trim())
         .find(Boolean)
-        ?.replace(/^(session\s+)?(title|name):\s*/i, "")
-        .replace(/^["'`*#\s]+|["'`*.\s]+$/g, "")
-        .slice(0, 60);
-    return title && title.split(/\s+/).length <= 10 ? title : undefined;
+        ?.replace(/`/g, "")
+        .replace(/^[*#\s]+/, "")
+        .replace(/^(session\s+)?(title|name):[*\s]*/i, "")
+        .replace(/[*.\s]+$/, "")
+        // Only a pair around all of it: a word quoted at its end keeps both.
+        .replace(/^(["'])((?:(?!\1).)*)\1$|^“([^“”]*)”$/, "$2$3")
+        .replace(/[*.\s]+$/, "");
+    return title && title.split(/\s+/).length <= 12 ? cutTitle(title) : undefined;
+}
+
+/** `t` in 60 characters, cut at a word. */
+function cutTitle(t: string): string {
+    if (t.length <= 60) return t;
+    const cut = t.slice(0, 60);
+    const space = cut.lastIndexOf(" ");
+    return `${(space > 30 ? cut.slice(0, space) : cut).replace(/[\s,;:.-]+$/, "")}…`;
 }
 
 /**
@@ -506,19 +530,28 @@ export function promptTitle(prompt: string): string | undefined {
     const line = prompt
         .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "")
         .split("\n")
-        // A link reads as where it goes: no scheme or www (and no "Https" once capitalized below).
-        .map((l) => l.replace(/^[\s#>*-]+/, "").replace(/\bhttps?:\/\/(www\.)?/gi, "").replace(/\s+/g, " ").trim())
+        // A link reads as where it goes: no scheme or www (and no "Https" once capitalized below); a quoted tag, as its name.
+        .map((l) => l.replace(/^[\s#>*-]+/, "").replace(/\bhttps?:\/\/(www\.)?/gi, "").replace(/(^|\s)@"([^"]+)"/g, "$1$2").replace(/\s+/g, " ").trim())
         .find((l) => /[\p{L}\p{N}]/u.test(l));
     if (!line) return undefined;
-    let t = line;
-    if (t.length > 60) {
-        const cut = t.slice(0, 60);
-        const space = cut.lastIndexOf(" ");
-        t = `${(space > 30 ? cut.slice(0, space) : cut).replace(/[\s,;:.-]+$/, "")}…`;
-    } else t = t.replace(/[\s./]+$/, "");
+    const t = line.length > 60 ? cutTitle(line) : line.replace(/[\s./]+$/, "");
     // A plain first word starts it in capitals, as a model's title would; not a path or a name like `src/x`.
     return /^\p{Ll}[\p{L}']*(?=[\s,:;!?]|$)/u.test(t) ? t[0]!.toUpperCase() + t.slice(1) : t;
 }
+
+/** A suggestion after a window's action on it, or why it can't be. */
+export function suggestionAfter(r: SuggestionRecord | undefined, a: SuggestionAction): SuggestionRecord {
+    if (!r || r.state === "withdrawn") throw new RpcError("That suggestion is gone.", "not_found");
+    try {
+        return applyAction(r, a);
+    } catch (e) {
+        if (e instanceof SuggestionError) throw new RpcError(e.message, e.code);
+        throw e;
+    }
+}
+
+/** What goes beside a message, from several places. */
+const joined = (...parts: (string | undefined)[]) => parts.filter(Boolean).join("\n\n") || undefined;
 
 /** How long closing waits for a turn to stop on its own before noting the interrupt for it (changeable for tests). */
 export const closeTiming = { turnMs: 3000 };
@@ -542,6 +575,7 @@ export function modelSummary(m: ModelInfo): ModelSummary {
         supportsPdf: readsPdf(m),
         supportsReasoning: m.supportsReasoning,
         effortLevels: m.effortLevels,
+        defaultEffort: m.defaultEffort,
         supportsFastMode: m.supportsFastMode,
         deprecated: m.deprecated,
         ...(steersMidTurn(m.provider) ? {} : { steers: false as const }),
@@ -550,6 +584,8 @@ export function modelSummary(m: ModelInfo): ModelSummary {
 
 /** What a session made in a worktree of its own is told, with every model: the worktree starts on no branch. */
 export const OWN_WORKTREE_NOTE = "This session works in a git worktree made for it, which starts on no branch (a detached HEAD). Before your first commit, create a branch named for what the change does (`git switch -c <name>`), not after the worktree's folder (named from the first message), following the repository's conventions for branch names if it has any.";
+/** And the branch the user picked for it to start from: a pull request goes to that one, say, not the main branch. */
+export const ownWorktreeNote = (startedOn?: string) => (startedOn ? `${OWN_WORKTREE_NOTE} The user chose \`${startedOn}\` as the branch it starts from.` : OWN_WORKTREE_NOTE);
 
 export class Runtime {
     readonly session: Session;
@@ -600,6 +636,8 @@ export class Runtime {
     private abort?: AbortController;
     private queued: Queued[] = [];
     private queueSeq = 0;
+    /** How many messages the queue has sent on (runQueued): whether another took one meanwhile. */
+    private queueTaken = 0;
     /** Compacts a long conversation left idle before its prompt cache expires (src/agent/idle-compact.ts). */
     readonly idleCompact = new IdleCompactTimer({
         plan: (now) => this.agent?.idleCompactPlan(now) ?? null,
@@ -721,23 +759,27 @@ export class Runtime {
     /** The turn each of those is in: a message steered in while the response streamed starts a turn of its own (drainedTurn). */
     private responseTurn = new Map<string, string>();
     /**
-     * The turn each steer of the run started, by the agent's id for it (drainQueued): one the CLI never took comes back
-     * (unsteered) before the run is over (a backend decides first). Let go with the run.
+     * The turn each steer of the run started and the messages it was, by the agent's id for it (drainQueued): one the
+     * CLI never took comes back (unsteered) before the run is over (a backend decides first). Let go with the run.
      */
-    private steeredTurns = new Map<number, string>();
+    private steeredTurns = new Map<number, { turnId: string; messages: Queued[] }>();
     /** Tool call id -> the turn its block is in. */
     private toolTurn = new Map<string, string>();
     /** The start of each call's arguments while they arrive, to name its file or command before they're all in (partialInput). */
     private argsSoFar = new Map<string, string>();
     /** The call whose start set the activity, and what it set it to: once it ends, its title would no longer be true. */
     private activityCall?: { id: string; label: string };
-    /** A retry kept what streamed (AgentEvent retry `keep`): the next words in the open block say it's writing again. */
-    private writingAgain = false;
+    /** A reply's text is still arriving. Not openText: a steer closes that block while the reply goes on. */
+    private replyStreaming = false;
+    /** Until a finished reply reads as working again (replyOver). */
+    private replyTimer?: ReturnType<typeof setTimeout>;
     /** Background shell id -> the description of the call that started it, whole (a block's input is cut). */
     private shellDescriptions = new Map<string, string>();
     /** Each sub-agent's label (how its permission prompts name it) and its open text block while it writes. */
     private agentLabels = new Map<string, string>();
     private agentText = new Map<string, string>();
+    /** How long that block's text was when the sub-agent's response in progress began: a retry takes out what came after. */
+    private agentFrom = new Map<string, number>();
     /** Turns Claude Code or Codex answered, and the transcript segment each is in: the log keeps their steps and sub-agents (the transcript only their text). */
     private backendTurns = new Map<string, number>();
     /** Where in the log each such turn's steps go: its prompt's place, and which prompt it is. */
@@ -750,8 +792,10 @@ export class Runtime {
     private agentsLogged = new Map<string, { head: Map<string, string>; blocks: Map<string, string> }>();
     /** The log's record of the turn running now (where it started): its end goes there, a steering message's turn's too. */
     private uiTurn?: { seg: number; index: number; at: number; prompt?: string };
-    /** The mode it was left in, when that isn't the one it reopened in (bypass, not chosen again): the model is told. */
+    /** The mode it was left in, when that isn't the one it reopened in (Bypass, not taken up again): the model is told. */
     private leftIn?: PermissionMode;
+    /** Opened from disk in the mode it was left in, and its model not told so yet. */
+    private opened = false;
 
     constructor(
         private engine: Engine,
@@ -765,7 +809,7 @@ export class Runtime {
         session.onSaving = (error) => queueMicrotask(() => {
             if (!error) return this.notice("Saved again.", "info");
             const code = (error as NodeJS.ErrnoException).code;
-            const why = code === "ENOSPC" ? "the disk is full" : code === "EDQUOT" ? "the disk quota is used up" : code === "EACCES" || code === "EPERM" ? "its file can't be written" : redact(error.message).slice(0, 200);
+            const why = noRoom(error) ?? (code === "EACCES" || code === "EPERM" ? "its file can't be written" : redact(error.message).slice(0, 200));
             this.notice(`This session can't be saved: ${why}.`, "warn");
         });
         // Opened from disk: last active when it last worked, not now. Opening it isn't work: it keeps its place in the sidebar.
@@ -790,14 +834,20 @@ export class Runtime {
             this.ui.readAll();
             tailAt = undefined;
         }
-        // A reopened session keeps the mode it was left in (bypass only when chosen again) and the effort chosen for it.
+        // A reopened session keeps the mode it was left in and the effort chosen for it. Bypass only while it's still
+        // turned on, and not where a terminal has gone on with the session since: it may have been left in another there.
         const left = opts.resumed && this.ui.state.mode && PERMISSION_MODES.includes(this.ui.state.mode) ? this.ui.state.mode : undefined;
-        this.mode = (left !== "bypassPermissions" ? left : undefined) ?? opts.mode ?? ws.settings.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : "default");
+        const kept = left === "bypassPermissions" && !(this.bypassAllowed() && leftAsLogged(this.ui, session.segments - 1, session)) ? undefined : left;
+        this.mode = kept ?? opts.mode ?? ws.settings.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : "default");
         // Asked only for Bypass: it reads the user's settings.
         if (this.mode === "bypassPermissions") this.mode = modeAllowed(this.mode, this.bypassAllowed());
-        if (left && left !== this.mode) this.leftIn = left;
+        if (left && left !== this.mode) {
+            this.leftIn = left;
+            // From now on it was left in this one: Bypass, turned on again later, doesn't come back.
+            if (this.ui.state.at !== "") this.ui.write({ t: "state", ...this.ui.state, at: "" });
+        } else if (left) this.opened = true;
         const effort = opts.resumed ? this.ui.state.effort : undefined;
-        if (effort && EFFORT_LEVELS.includes(effort)) this.effort = effort;
+        if (isEffort(effort)) this.effort = effort;
         // Secrets live as long as the session is loaded: unloading it (closed, or idle with no window on it) drops them.
         this.toolState = { cwd: ws.cwd, projectRoot: ws.cwd, session: session.meta.id, fileState: new Map(), todos: [], shells: new Map(), secrets: new SecretStore(), wakes: new WakeQueue({ memory: engine.wakeMemory(session.meta.id) }), watchers: new WatcherMap(), background: new SessionBackground(session) };
         // The worktree the agent moved to, if it's still one.
@@ -831,7 +881,7 @@ export class Runtime {
         });
         this.toolState.browser.onChange(() => this.engine.sendBrowser(this.id, this.browser.state()));
         // So does the simulator, so the window hears when the agent starts or uses one (it starts nothing until then).
-        this.toolState.simulator = new SimulatorSession({ settings: () => this.settings() });
+        this.toolState.simulator = new SimulatorSession({ settings: () => this.settings(), started: (udid, asked) => this.engine.simulatorStarted(udid, this.ws.cwd, asked) });
         // On a server: tools it hasn't got and another of the user's machines lends it (its Mac's simulators). Kept for
         // as long as the session, so a call made after the Mac has left is told that, not that there are no simulators.
         if (engine.away) this.toolState.lends = { call: (tool, input, signal, decided) => engine.borrow(this, tool, input, signal, decided) };
@@ -847,6 +897,7 @@ export class Runtime {
             run: (prompt, job, label) => this.runScheduled(prompt, job, label),
             notice: (text, level) => this.notice(text, level),
             resumeShown: true,
+            limitLeft: () => this.toolState.wakes?.poke(),
             changed: () => {
                 if (this.view) this.setState({ schedules: this.schedules.scheduler.info() });
                 this.engine.sessionChanged(this);
@@ -862,6 +913,7 @@ export class Runtime {
         // Tasks its agent comes across, as cards the user starts or dismisses. Not a side chat's: it's a question beside
         // its session, closed with its tab, and has no row to count them on.
         if (!this.side) this.toolState.suggest = { suggest: (s, id) => this.suggestTask(s, id) };
+        this.toolState.notes = engine.notesHost(this);
         this.checker = new PermissionChecker(() => this.settings(), ws.cwd);
         this.classifier = new AutoClassifier(undefined);
         this.reviewer = ws.settings.reviewModel;
@@ -975,6 +1027,8 @@ export class Runtime {
         this.goalLive = true;
         // The model's found on PATH, and what waits for this (a first turn, saved schedules) works with what's on it.
         this.ready = this.track(pathSettling ? pathSettling.then(() => (this.closed ? undefined : this.initModel())) : this.initModel());
+        // Its folder is gone: it's only read.
+        if (ws.absent) return;
         // Saved schedules come back once there's a model to run them with.
         void this.ready.then(() => !this.closed && this.schedules.restore(), () => undefined);
         const warn = (msg: string, level: "info" | "warn" = "warn") => this.notice(msg, level);
@@ -1398,16 +1452,18 @@ export class Runtime {
 
     private initialState(): SessionState {
         // Where the session's latest work is: read once the view is up, after the worktrees its old calls made (backfillMade).
-        queueMicrotask(() => void this.backfillMade().finally(() => (void this.claimMade(), this.updateWorkedIn())));
+        if (!this.ws.absent) queueMicrotask(() => void this.backfillMade().finally(() => (void this.claimMade(), this.updateWorkedIn())));
         const branch = gitBranch(this.ws.cwd);
         return {
             id: this.id,
             cwd: this.ws.cwd,
             projectName: basename(this.session.meta.from ?? this.ws.cwd) || this.ws.cwd,
+            ...(this.session.meta.from ? { from: this.session.meta.from } : {}),
             title: this.session.title,
             createdAt: this.session.meta.createdAt,
             persisted: existsSync(this.session.path),
-            trusted: this.ws.trusted,
+            // Not said of a folder that is gone: that is what matters.
+            trusted: this.ws.trusted || this.ws.absent,
             branch,
             ...(this.workingIn ? { workingIn: this.workingIn } : {}),
             mode: this.mode,
@@ -1584,18 +1640,23 @@ export class Runtime {
         return this.contextAt.get(count) ?? (s.messages === count && s.contextTokens ? s.contextTokens : undefined) ?? this.agent?.estimatedContext() ?? 0;
     }
 
-    /** How full the context was when the session was left, if nothing has happened to it since (in a terminal, say). */
+    /** How full the context was when the session was left, if nothing has happened to it since (in a terminal, say) but a note written after its last turn. */
     private lastContext(): number {
         const s = this.ui.state;
-        return s.contextTokens !== undefined && s.messages === this.session.messageCount ? s.contextTokens : 0;
+        if (s.contextTokens === undefined || s.messages === undefined) return 0;
+        for (let i = this.session.messageCount - 1; i >= s.messages; i--) {
+            const m = this.session.messageAt(i);
+            if (m?.role !== "user" || !m.meta?.ended) return 0;
+        }
+        return s.messages <= this.session.messageCount ? s.contextTokens : 0;
     }
 
     /** The log's note of the mode, effort and context, for opening the session again. Not before the session is on disk: a new one may never be. */
     private recordState(opts: { force?: boolean } = {}) {
         if (!opts.force && !existsSync(this.session.path)) return;
         const s = this.ui.state;
-        const state = { mode: this.mode, effort: this.effort, contextTokens: this.view.state.contextTokens, messages: this.session.messageCount };
-        if (s.mode === state.mode && s.effort === state.effort && s.contextTokens === state.contextTokens && s.messages === state.messages) return;
+        const state = { mode: this.mode, effort: this.effort, contextTokens: this.view.state.contextTokens, messages: this.session.messageCount, at: promptPlace(this.segment, this.session) };
+        if (s.mode === state.mode && s.effort === state.effort && s.contextTokens === state.contextTokens && s.messages === state.messages && s.at === state.at) return;
         this.ui.write({ t: "state", ...state });
     }
 
@@ -1676,6 +1737,16 @@ export class Runtime {
         return at;
     }
 
+    /**
+     * A block taken out of a turn is dropped from its logged steps too, whether or not they're still being kept (a steer
+     * that came after it, or the turn's end, lets them go: syncTurn then writes nothing of it).
+     */
+    private dropStep(turnId: string, blockId: string) {
+        const turn = findTurn(this.view, turnId);
+        const place = turn && this.backendTurns.has(turnId) ? this.stepsPlace(turnId, turn) : undefined;
+        if (place) this.ui.write({ t: "step", ...place, drop: blockId });
+    }
+
     /** When each tool call still under way was last written to the UI log (syncTurn). */
     private liveStepAt = new Map<string, number>();
 
@@ -1741,8 +1812,10 @@ export class Runtime {
             const patch: AgentHead = {};
             for (const [k, v] of Object.entries(head)) {
                 const json = JSON.stringify(v);
-                if (json !== undefined && logged.head.get(k) !== json) {
-                    logged.head.set(k, json);
+                // Kept to compare against: a long value (its prompt, its report) as a hash of it.
+                const seen = json === undefined || json.length <= 256 ? json : `#${json.length}:${Bun.hash(json).toString(36)}`;
+                if (seen !== undefined && logged.head.get(k) !== seen) {
+                    logged.head.set(k, seen);
                     (patch as Record<string, unknown>)[k] = v;
                 }
             }
@@ -2145,18 +2218,12 @@ export class Runtime {
     private compactAt(): number | undefined {
         const m = this.model;
         if (!m) return undefined;
-        const window = m.contextWindow;
-        // An agent that can't compact, or does by itself and on /compact only (an ACP agent's): never, here.
-        const compact = agentCli(m.provider)?.caps.compact;
-        if (compact === "none" || compact === "command") return undefined;
-        if (baseCli(m.provider) === "claude-code" || baseCli(m.provider) === "codex") {
-            const setting = cliCompactSetting(m.provider, this.session.accountId(m.provider), this.cliProject(), modelKeys(m, this.servedModel));
-            if (baseCli(m.provider) === "claude-code") return claudeCompactAt(window, setting, m.maxOutput);
-            return setting && window ? Math.min(setting, window) : setting;
-        }
-        const s = this.settings();
-        if (s.autoCompact === false || !window) return undefined;
-        return Math.floor(cavvyCompactAt(window, m.maxOutput, s.autoCompactThreshold));
+        return sessionCompactAt({ model: m, accountId: this.session.accountId(m.provider), project: () => this.cliProject(), served: this.servedModel, settings: this.settings() });
+    }
+
+    refreshCompactAt() {
+        // Sent along as it differs (setState).
+        if (this.view && this.compactAt() !== this.view.state.compactAt) this.setState({});
     }
 
     /** Where an agent CLI's turn runs and whether it reads that project's settings, as its turns do (Agent.backendTurn). */
@@ -2415,6 +2482,12 @@ export class Runtime {
         let info = this.engine.listings.find((l) => l.provider.id === parsed.provider)?.models.find((m) => m.id === parsed.id) ?? resolveModelInfo(ref);
         if (!info) return false;
         if (!info.contextWindow && def.kind !== "anthropic") info = (await lookupModel(ref).catch(() => undefined)) ?? info;
+        // Its folder is gone: the model is shown, and there's no agent to run anything.
+        if (this.ws.absent) {
+            this.model = info;
+            this.setState({ model: modelSummary(info), effort: this.settings().effort });
+            return true;
+        }
         // The model it was on, if the conversation has begun (none to tell of before the first prompt).
         const prev = this.conversationStarted ? this.model : undefined;
         this.model = info;
@@ -2560,6 +2633,13 @@ export class Runtime {
     private nativeGoal?: NativeGoal;
     /** After the running turn has been stopped: the /goal command that stopped it (clear, pause), sent to the CLI then. */
     private afterStop?: string;
+    /**
+     * The turn the user stopped, while it stops (interrupt): what waits goes on after it as its CLI has it
+     * (afterStopRule), or goes back to the message box all the same (`back`).
+     */
+    private userStop?: { signal: AbortSignal; back: boolean };
+    /** Turns of messages steered in that the stopped turn never took and that go on after it: out once it has stopped (unsteered). */
+    private leaving: string[] = [];
 
     /** /goal goes to the session's agent CLI (Claude Code, Codex) rather than the loop here. */
     private nativeGoals(): boolean {
@@ -2666,7 +2746,7 @@ export class Runtime {
         }
         if (c.kind === "clear" || c.kind === "pause") {
             this.afterStop = text;
-            this.interrupt();
+            this.interrupt({ queueBack: true });
             return true;
         }
         return false;
@@ -2706,7 +2786,7 @@ export class Runtime {
                 return;
             case "set": {
                 if (!this.agent) await this.ready.catch(() => undefined);
-                if (!this.agent) throw new RpcError("No model is selected. Add an API key in Settings → Providers, then pick a model.");
+                if (!this.agent) throw new RpcError(NO_MODEL);
                 const { prompt, display } = this.goal.set(c.condition);
                 if (!this.helperAnswers()) this.notice(`No model besides ${this.model?.name ?? "this one"} can check the goal, so it reports for itself each turn. Set a small model on another provider in Settings for an independent check.`);
                 void this.startTurn(prompt, { display, kind: "command", attachments, goal: true }).catch((e) => this.notice(redact((e as Error).message), "error"));
@@ -2749,11 +2829,11 @@ export class Runtime {
         const native = this.nativeSearch();
         const off = this.settings().webSearch === "off";
         const skill = skillTool(this.ws.skills);
-        return [...BUILTIN_TOOLS.filter((t) => !(t.name === "WebSearch" && (native || off)) && offered(t, this.settings())), ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_TOOLS, ...(this.toolState.suggest && this.guestOf === undefined ? SUGGEST_TOOLS.filter((t) => offered(t, this.settings())) : []), ...(this.toolState.servers ? SERVER_TOOLS : []), ...(onServer() ? [] : THEME_TOOLS), ...this.ws.mcp.tools()];
+        return [...BUILTIN_TOOLS.filter((t) => !(t.name === "WebSearch" && (native || off)) && offered(t, this.settings())), ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_TOOLS, ...(this.toolState.suggest && this.guestOf === undefined ? SUGGEST_TOOLS.filter((t) => offered(t, this.settings())) : []), ...(this.toolState.notes?.scope() ? NOTE_TOOLS : []), ...(this.toolState.servers ? SERVER_TOOLS : []), ...(onServer() ? [] : THEME_TOOLS), ...this.ws.mcp.tools()];
     }
 
     private toolMeta(call: ToolCallPart): ToolMeta {
-        const tool = BUILTIN_TOOLS.find((t) => t.name === call.name) ?? CRON_TOOLS.find((t) => t.name === call.name) ?? SESSION_TOOLS.find((t) => t.name === call.name) ?? SUGGEST_TOOLS.find((t) => t.name === call.name) ?? SERVER_TOOLS.find((t) => t.name === call.name) ?? (onServer() ? undefined : THEME_TOOLS.find((t) => t.name === call.name)) ?? (call.name === "Skill" ? (skillTool(this.ws.skills) as Tool<any> | undefined) : undefined) ?? this.ws.mcp.tools().find((t) => t.name === call.name);
+        const tool = BUILTIN_TOOLS.find((t) => t.name === call.name) ?? CRON_TOOLS.find((t) => t.name === call.name) ?? SESSION_TOOLS.find((t) => t.name === call.name) ?? SUGGEST_TOOLS.find((t) => t.name === call.name) ?? NOTE_TOOLS.find((t) => t.name === call.name) ?? SERVER_TOOLS.find((t) => t.name === call.name) ?? (onServer() ? undefined : THEME_TOOLS.find((t) => t.name === call.name)) ?? (call.name === "Skill" ? (skillTool(this.ws.skills) as Tool<any> | undefined) : undefined) ?? this.ws.mcp.tools().find((t) => t.name === call.name);
         let title = call.name;
         try {
             if (tool) title = tool.title(call.input ?? {});
@@ -2780,7 +2860,7 @@ export class Runtime {
         this.agent = new Agent({
             session: this.session,
             // Made in a worktree of its own, on no branch (createInOwnWorktree): its agent names the branch.
-            ...(this.session.meta.from ? { appendSystemPrompt: OWN_WORKTREE_NOTE } : {}),
+            ...(this.session.meta.from && !this.session.meta.onBranch ? { appendSystemPrompt: ownWorktreeNote(this.session.meta.startedOn) } : {}),
             ...(this.side ? { context: () => this.side?.context ?? [] } : {}),
             trusted: () => this.ws.trusted,
             skills: () => this.ws.freshSkills(),
@@ -2814,6 +2894,7 @@ export class Runtime {
                 ui: {
                     onScreen: () => this.engine.sessionShown(this.id),
                     askQuestion: (q, options, multi) => this.askQuestion(q, options, multi),
+                    askWhileWorking: (q, options, work) => this.askQuestion(q, options, false, work),
                     askQuestionAttaching: (q, options, multi, as) => this.askQuestionAttaching(q, options, multi, as),
                     approvePlan: (plan) => this.approvePlan(plan),
                     requestSecret: (name, purpose, signal) => this.requestSecret(name, purpose, signal),
@@ -2826,8 +2907,13 @@ export class Runtime {
                 drainQueued: (record, admit, id) => this.drainQueued(record, admit, id),
                 drainWaiting: (record) => this.drainWaiting(record),
                 unsteered: (steers) => this.unsteered(steers),
+                placingTurn: () => this.pendingPrompt !== undefined,
                 wake: (w) => this.adoptWake(w),
-                backgroundChanged: () => this.syncBackground(),
+                backgroundChanged: () => {
+                    // Named at once: one that's asking the user sends nothing more until it's answered, and its card outlives the turn.
+                    for (const a of this.view.agents) if (a.status === "running" || a.status === "waiting") this.nameTask(a);
+                    this.syncBackground();
+                },
                 // A task's end is a notice of the window's (notifyBackground), not a line in the transcript too.
                 announcesBackgroundEnds: true,
             },
@@ -2853,8 +2939,11 @@ export class Runtime {
             },
         });
         if (this.session.model === undefined && this.model) this.session.setModel(modelRef(this.model));
-        // Left in bypass, it opened in another mode: the model hears of it, as of any switch.
+        // Left in Bypass, it opened in another mode: the model hears of it, as of any switch. Opened in Bypass, it hears
+        // that: Bypass may have been picked just before it was left, with the model still told to plan.
         if (this.leftIn) this.agent.noteModeChange(this.leftIn, this.mode);
+        else if (this.opened && this.mode === "bypassPermissions") this.agent.noteModeNow();
+        this.opened = false;
         // A side chat's model hears what it is with the first question (an agent made again before then too).
         if (this.side && !this.session.messageCount) this.agent.addReminder(sideChatReminder(this.side.context));
         this.leftIn = undefined;
@@ -2964,6 +3053,59 @@ export class Runtime {
         return undefined;
     }
 
+    /**
+     * The turn it's in, for another session's agent to read: a CLI's reply isn't in the history until the turn ends or
+     * a message joins it. A command the user runs themselves (`!command`) isn't a turn of the agent's.
+     */
+    liveTurn(): LiveTurn | undefined {
+        const turn = this.busy && this.turnId ? findTurn(this.view, this.turnId) : undefined;
+        if (!turn?.pos || turn.status !== "running") return undefined;
+        // Compacted since it began: its messages, from the summary on, are all there is.
+        if (turn.pos.seg !== this.segment) return { at: this.session.messageCount, steps: [], waitsFor: this.waitsFor() };
+        // Not in the history yet: its hooks may still refuse it, and it was never said.
+        if (!this.session.messageAt(turn.pos.index)) return undefined;
+        const since = this.session.messages.slice(turn.pos.index);
+        const steps = turn.blocks.flatMap((b): PeerStep[] => {
+            if (b.t === "text") return [{ text: b.text }];
+            if (b.t === "peer") return [{ from: b.from, message: b.text }];
+            // A call still being written hasn't been made.
+            if (b.t !== "tool" || b.status === "streaming") return [];
+            // A plan is something said. Whole once it's kept (its call's input is cut), and not again after a CLI that
+            // wrote it as its reply (Grok), or once it's in the history with the user's answer (asked.ts).
+            const plan = b.name === "ExitPlanMode" ? String(this.session.plans.find((p) => p.id === b.id)?.text ?? b.input?.plan ?? "").trim() : "";
+            return [...(plan && !turn.blocks.some((x) => x.t === "text" && x.text.trim() === plan) && (b.status === "awaiting" || !since.some((m) => answersPlan(m, plan))) ? [{ text: plan }] : []), { tool: b.name }];
+        });
+        const p = turn.prompt;
+        const kind = p?.from || p?.wake ? "wake" : p?.command ? "command" : "prompt";
+        return { at: turn.pos.index, prompt: { role: "user", content: [{ type: "text", text: p?.text ?? "" }], meta: { kind, ...(p?.from ? { from: p.from } : {}) } }, steps, waitsFor: this.waitsFor() };
+    }
+
+    /**
+     * What the card that's up wants of the user (LiveTurn.waitsFor). Not a call's title: one cut short can hold part of a
+     * secret the redactor no longer knows. Nor an MCP server's question, which is between the user and that server
+     * (Agent's askQuestions): it can have a link that signs in whoever opens it.
+     */
+    private waitsFor(): string | undefined {
+        const i = this.asks[0];
+        switch (i?.kind) {
+            case "permission": {
+                const what = isShellTool(i.toolName) ? i.command : i.path;
+                return `to allow ${i.toolName}${what ? `(${redact(what)})` : ""}`;
+            }
+            case "question":
+                return i.attach ? `to answer “${i.question}”` : "to answer a question";
+            case "plan":
+                return "to approve its plan";
+            case "secret":
+                return `to enter ${i.name}`;
+            case "signin":
+                return `to sign in${i.name ? ` to ${i.name}` : ""}`;
+            case "confirm":
+                return `to answer “${i.title}”`;
+        }
+        return undefined;
+    }
+
     /** The turn output goes to: the running one, or a new one without a prompt. */
     private currentTurn(): Turn {
         const t = this.turnId ? findTurn(this.view, this.turnId) : undefined;
@@ -2991,6 +3133,19 @@ export class Runtime {
     }
 
     /** Ends the text or thinking block being streamed. */
+    /**
+     * A reply is whole and the run may go on with nothing to show for a long while (Codex says nothing while it
+     * writes a call's input): it reads as working again, not as writing, which shows no line. Held back, since
+     * a turn's last reply is followed by its end at once, and the line would flash.
+     */
+    private replyOver() {
+        this.replyStreaming = false;
+        clearTimeout(this.replyTimer);
+        this.replyTimer = setTimeout(() => {
+            if (!this.replyStreaming && this.view.state.activity?.label === "Writing") this.activity("Working");
+        }, REPLY_OVER_MS);
+    }
+
     private closeOpen() {
         if (this.openThinking) {
             const b = this.blockIn(this.turnId, this.openThinking);
@@ -3008,8 +3163,12 @@ export class Runtime {
 
     private onEvent(e: AgentEvent) {
         // An idle compaction isn't the user's doing: the session doesn't move up the sidebar for it.
-        if (!this.idleCompacting) this.worked(Date.now());
+        // Nor is a figure its CLI gives once the turn is over.
+        if (!this.idleCompacting && e.type !== "compacts_at") this.worked(Date.now());
         switch (e.type) {
+            case "compacts_at":
+                this.engine.compactAtReported();
+                break;
             case "activity":
                 if (e.text) this.activity(e.text);
                 else this.setState({ activity: undefined });
@@ -3026,6 +3185,7 @@ export class Runtime {
                 break;
             }
             case "text": {
+                this.replyStreaming = true;
                 if (this.continuationText) {
                     this.closeOpen();
                     this.openText = this.continuationText.id;
@@ -3040,8 +3200,7 @@ export class Runtime {
                     this.openText = id;
                     this.responseBlocks.push(id);
                     this.activity("Writing");
-                } else if (this.writingAgain) this.activity("Writing");
-                this.writingAgain = false;
+                }
                 this.op({ op: "append", turnId: this.turnId ?? this.currentTurn().id, blockId: this.openText, field: "text", text: redact(e.text) });
                 break;
             }
@@ -3106,6 +3265,7 @@ export class Runtime {
             }
             case "assistant":
                 this.finishResponse(e.message);
+                this.replyOver();
                 break;
             case "tool_start": {
                 this.argsSoFar.delete(e.call.id);
@@ -3166,26 +3326,29 @@ export class Runtime {
                 this.peerBlocks.delete(e.key);
                 if (!at) break;
                 this.op({ op: "block.remove", turnId: at.turnId, blockId: at.blockId });
-                // Dropped from the turn's logged steps too, whether or not this turn's steps are still being kept (a steer
-                // that came after it, or the turn's end, lets them go): a reopen mustn't show it joined.
-                const turn = findTurn(this.view, at.turnId);
-                const place = turn && this.backendTurns.has(at.turnId) ? this.stepsPlace(at.turnId, turn) : undefined;
-                if (place) this.ui.write({ t: "step", ...place, drop: at.blockId });
+                // A reopen mustn't show it joined.
+                this.dropStep(at.turnId, at.blockId);
                 break;
             }
+            case "starts_over":
             case "retry": {
-                // The partial response is thrown away and asked for again, unless it goes on (`keep`): then what
-                // streamed stays, in the same blocks, and its next words say it's writing again.
+                // The partial response is thrown away and asked for again, or stays until it is (`keep`).
                 const turnId = this.turnId;
-                if (e.keep) this.writingAgain = true;
-                else {
+                if (e.type === "starts_over" || !e.keep) {
                     if (this.continuationText) this.patchBlock(this.continuationText.id, { text: this.continuationText.prefix }, turnId);
-                    if (turnId) for (const id of this.responseBlocks) this.op({ op: "block.remove", turnId: this.responseTurn.get(id) ?? turnId, blockId: id });
+                    if (turnId)
+                        for (const id of this.responseBlocks) {
+                            const from: string = this.responseTurn.get(id) ?? turnId;
+                            this.op({ op: "block.remove", turnId: from, blockId: id });
+                            // Its steps may have been let go already (a steer came after it).
+                            if (!this.stepsLogged.get(from)?.has(id)) this.dropStep(from, id);
+                        }
                     this.responseBlocks = [];
                     this.responseTurn.clear();
                     this.openText = this.openThinking = undefined;
                 }
-                this.activity(`Retrying${e.delayMs > 0 ? ` in ${Math.ceil(e.delayMs / 1000)}s` : ""} · Stop to cancel`, `${e.reason.slice(0, 160)} (attempt ${e.attempt})`);
+                if (e.type === "starts_over") this.setState({ activity: undefined });
+                else this.activity(`Retrying${e.delayMs > 0 ? ` in ${Math.ceil(e.delayMs / 1000)}s` : ""} · Stop to cancel`, `${retryWords(e.reason).slice(0, 160)} (attempt ${e.attempt})`);
                 break;
             }
             case "usage": {
@@ -3311,6 +3474,7 @@ export class Runtime {
             const b = toolBlockFromCall(call, this.toolMeta(call));
             this.toolTurn.set(call.id, this.addBlock(b));
         }
+        this.keepPlan(call);
         const d = result.display;
         const shown = d?.body !== undefined ? d.body : result.content;
         const patch: Partial<ToolBlock> = { ...resultPatch(redact(shown || (result.isError ? result.content : "")), result.isError, runsAgent(call.name)), durationMs, progress: undefined };
@@ -3326,11 +3490,12 @@ export class Runtime {
         // A new file (Write says "Wrote", an Edit with an empty old_string "Created"): no "before" side.
         if (d?.diff) patch.diff = fileDiff(d.diff.path, d.diff.before === "" && /^(Created|Wrote)\b/.test(d.summary ?? "") ? null : d.diff.before, d.diff.after);
         if (d?.diagnostics) patch.diagnostics = redactedReport(d.diagnostics);
+        if (d?.answers) patch.answers = d.answers;
         this.patchBlock(call.id, patch, this.toolTurn.get(call.id));
         this.noteShell(call, d?.summary);
         const b = this.blockIn(this.toolTurn.get(call.id), call.id) as ToolBlock | undefined;
         this.noteMade(call, result, durationMs, b);
-        this.ui.write({ t: "tool", id: call.id, summary: patch.summary, diff: patch.diff, diagnostics: patch.diagnostics, durationMs, approval: b?.approval, sandboxed: b?.sandboxed, images: patch.images, imageKeys: patch.imageKeys, job: b?.job, at: Date.now() });
+        this.ui.write({ t: "tool", id: call.id, summary: patch.summary, diff: patch.diff, diagnostics: patch.diagnostics, answers: patch.answers, durationMs, approval: b?.approval, sandboxed: b?.sandboxed, images: patch.images, imageKeys: patch.imageKeys, job: b?.job, at: Date.now() });
         if (call.name === "TodoWrite") this.setState({ todos: this.toolState.todos.map((t) => ({ ...t })) });
         // A Task's result is its sub-agent's report (a delegated task's comes when it settles), and so is a Skill's
         // that ran as its own agent (Claude Code may say it ended first, with no report) unless it failed or was declined:
@@ -3445,6 +3610,13 @@ export class Runtime {
         return this.view.agents.find((x) => x.id === id);
     }
 
+    /** Which delegated task a sub-agent's row is, once it's one: a Task its call waited on is only when a message ends that wait. */
+    private nameTask(a: AgentRun) {
+        if (a.taskId) return;
+        const task = this.agent?.delegatedTasks.find((t) => t.callId === a.id);
+        if (task) this.agentPatch(a.id, { taskId: task.id, effort: task.effort, ...(a.model || !this.model || task.model === modelRef(this.model) ? {} : { model: task.model }) });
+    }
+
     private trackAgent(id: string, label: string, e: AgentEvent, parent?: string) {
         let a = this.view.agents.find((x) => x.id === id);
         if (!a || a.replayed) {
@@ -3452,10 +3624,7 @@ export class Runtime {
             if (!a) return;
         }
         this.agentLabels.set(id, label);
-        if (!a.taskId) {
-            const task = this.agent?.delegatedTasks.find((t) => t.callId === id);
-            if (task) this.agentPatch(id, { taskId: task.id, effort: task.effort, ...(a.model || !this.model || task.model === modelRef(this.model) ? {} : { model: task.model }) });
-        }
+        this.nameTask(a);
         // A new turn of one that had ended (Codex's, messaged after it answered): it's running again, and its next answer is its report.
         if (e.type === "request_start" && a.endedAt !== undefined && a.status !== "running" && a.status !== "waiting") {
             this.agentText.delete(id);
@@ -3466,6 +3635,8 @@ export class Runtime {
                 this.agentPatch(id, { activity: e.text });
                 break;
             case "request_start":
+                this.agentFrom.set(id, this.agentSaid(a).length);
+            // fallthrough
             case "thinking":
                 if (a.activity !== "Thinking" && a.status === "running") this.agentPatch(id, { activity: "Thinking" });
                 break;
@@ -3474,6 +3645,7 @@ export class Runtime {
                 if (!blockId) {
                     blockId = this.newId();
                     this.agentText.set(id, blockId);
+                    this.agentFrom.delete(id);
                     this.op({ op: "agent.block", id, block: { t: "text", id: blockId, text: "" } });
                 }
                 this.op({ op: "agent.append", id, blockId, field: "text", text: redact(e.text) });
@@ -3529,9 +3701,13 @@ export class Runtime {
                 this.op({ op: "agent.block", id, block });
                 break;
             }
-            case "retry":
-                this.agentPatch(id, { activity: `Retrying: ${redact(e.reason)}` });
+            case "starts_over":
+            case "retry": {
+                const cut = this.agentText.get(id);
+                if (cut && (e.type === "starts_over" || !e.keep)) this.op({ op: "agent.block.patch", id, blockId: cut, patch: { text: this.agentSaid(a).slice(0, this.agentFrom.get(id) ?? 0) } });
+                this.agentPatch(id, { activity: e.type === "retry" ? `Retrying: ${redact(retryWords(e.reason))} (attempt ${e.attempt})` : undefined });
                 break;
+            }
             case "usage":
                 this.agentPatch(id, { tokens: a.tokens + e.usage.inputTokens + e.usage.outputTokens + (e.usage.cacheReadTokens ?? 0) });
                 break;
@@ -3541,8 +3717,16 @@ export class Runtime {
         }
     }
 
+    /** What the sub-agent's text under way says so far. */
+    private agentSaid(a: AgentRun): string {
+        const id = this.agentText.get(a.id);
+        const b = id ? a.blocks.findLast((x) => x.id === id) : undefined;
+        return b?.t === "text" ? b.text : "";
+    }
+
     private agentEnded(id: string, reason: TurnEndReason) {
         this.agentText.delete(id);
+        this.agentFrom.delete(id);
         const a = this.view.agents.find((x) => x.id === id);
         if (!a) return;
         // Said in its latest turn (not an answer of an earlier one, when this one gave none). Gone from the list: all of it is.
@@ -3975,7 +4159,8 @@ export class Runtime {
 
     /** The worktree the agent works in (none: the session's own folder), kept with the session, and the branches the header shows. */
     private showWorkingIn(w: WorkingIn | undefined) {
-        if (this.closed) return;
+        // Its folder gone, where its agent works can't be read: it stays as it was saved.
+        if (this.closed || this.ws.absent) return;
         this.workingIn = w;
         this.session.setWorkdir(w?.path);
         const patch: Partial<SessionState> = {};
@@ -4001,7 +4186,7 @@ export class Runtime {
                 ...(attach ? { attach } : {}),
             });
             this.setState({ interactions: [...this.pendingList()] });
-            this.setStatus("waiting");
+            if (!(interaction.kind === "question" && interaction.nonblocking)) this.setStatus("waiting");
             if (interaction.kind === "secret") return this.engine.notify(this, "question", `Asks you for ${interaction.name}`);
             if (interaction.kind === "signin") return this.engine.notify(this, "question", signInAsks(interaction));
             if (interaction.kind === "confirm") return this.engine.notify(this, "question", `${interaction.title}?`);
@@ -4017,10 +4202,13 @@ export class Runtime {
     }
 
     private pendingList(): Interaction[] {
-        return [...this.pending.values()].map((p) => p.interaction);
+        // A request that blocks the agent (especially an approval) comes first.
+        const later = (i: Interaction) => (i.kind === "question" && i.nonblocking ? 1 : 0);
+        return [...this.pending.values()].map((p) => p.interaction).sort((a, b) => later(a) - later(b));
     }
 
-    respond(interactionId: string, r: InteractionResponse) {
+    /** `far`: from a window on another machine than this one. */
+    respond(interactionId: string, r: InteractionResponse, far = false) {
         if (!r || typeof r !== "object") throw new RpcError("response must be an object");
         const p = this.pending.get(interactionId);
         if (!p) throw new RpcError("That request was already answered or has expired.", "expired");
@@ -4032,7 +4220,7 @@ export class Runtime {
         // A step in a sign-in's card: the card stays until the sign-in itself is over.
         if (r.kind === "signin") {
             try {
-                this.signIns.act(interactionId, signInAction(r));
+                this.signIns.act(interactionId, signInAction(r), far);
             } catch (e) {
                 throw new RpcError(e instanceof Error ? e.message : String(e), "invalid");
             }
@@ -4059,8 +4247,10 @@ export class Runtime {
         const p = this.pending.get(id);
         if (!p) return;
         this.pending.delete(id);
-        this.setState({ interactions: this.pendingList() });
-        if (!this.pending.size) this.setStatus(this.busy ? "running" : "idle");
+        const interactions = this.pendingList();
+        this.setState({ interactions });
+        const first = interactions[0];
+        if (!first || (first.kind === "question" && first.nonblocking)) this.setStatus(this.busy ? "running" : "idle");
         else this.engine.sessionChanged(this);
         p.resolve(r, attached);
         // A question answered between turns (a plan handed off, say) may leave it idle.
@@ -4142,6 +4332,7 @@ export class Runtime {
             const shown = diff && fileDiff(it.path, diff.before === "" && !exists ? null : redact(diff.before), redact(diff.after));
             // Nothing that changes (a file written with what it already holds) leaves no empty diff in the card.
             if (shown && (shown.hunks.length || shown.note)) it.diff = shown;
+            if (diff && !shown?.note && hidesChange(diff.before, diff.after)) it.reason = it.reason ? `${it.reason.replace(/\.$/, "")}. ${HIDDEN_CHANGE}` : HIDDEN_CHANGE;
             if (decision.offerAcceptEdits) it.options.push({ id: "session-edits", label: "Allow all edits this session" });
             else if (suggestions.length) it.options.push({ id: "always", label: `Allow edits in ${suggestions[0]!.replace(/^Edit\(\/?(.*?)\/\*\*\)$/, "$1")} this session` });
         } else if (tool.category === "read") {
@@ -4156,6 +4347,11 @@ export class Runtime {
         } else if (SIMULATOR_TOOL_HEADINGS[tool.name]) {
             // What it does ("Start iPhone 17", "Tap e4 on the simulator") heads the prompt where the preview says.
             it.heading = req.preview?.summary ? redact(req.preview.summary) : SIMULATOR_TOOL_HEADINGS[tool.name]!;
+        } else if (COMPUTER_TOOL_HEADINGS[tool.name]) {
+            // What it does in which app ("Click button "Save" in Notes"), and a long text it types in full.
+            it.heading = req.preview?.summary ? redact(req.preview.summary) : COMPUTER_TOOL_HEADINGS[tool.name]!;
+            if (req.preview?.body) it.command = redact(req.preview.body);
+            if (suggestions.length && decision.grant) it.options.push({ id: "always", label: `Always allow ${redact(decision.grant.label)} in ${projectName}`, short: `Always allow ${redact(decision.grant.label)}` });
         } else if (BROWSER_TOOL_HEADINGS[tool.name]) {
             it.heading = BROWSER_TOOL_HEADINGS[tool.name]!;
             if (tool.name === "BrowserNavigate") it.url = String(input.url ?? "");
@@ -4169,8 +4365,8 @@ export class Runtime {
                 if (req.preview?.summary && req.preview.summary !== it.heading) it.description = redact(req.preview.summary);
             }
             if (suggestions.length) it.options.push(tool.name === "BrowserNavigate" ? { id: "always", label: `Always allow ${suggestions[0]!.replace(/^WebFetch\(domain:(.*)\)$/, "$1")}` } : { id: "always", label: `Always allow in ${projectName}`, short: "Always allow" });
-        } else if (GIT_TOOL_HEADINGS[tool.name]) {
-            it.heading = GIT_TOOL_HEADINGS[tool.name]!;
+        } else if (GIT_TOOL_HEADINGS[tool.name] ?? GITHUB_TOOL_HEADINGS[tool.name]) {
+            it.heading = (GIT_TOOL_HEADINGS[tool.name] ?? GITHUB_TOOL_HEADINGS[tool.name])!;
             if (req.preview?.body) it.command = redact(req.preview.body);
             if (req.preview?.summary) it.description = redact(req.preview.summary);
             if (suggestions.length) it.options.push({ id: "always", label: `Always allow in ${projectName}`, short: "Always allow" });
@@ -4235,7 +4431,7 @@ export class Runtime {
                 return { allow: true, setMode: "acceptEdits" };
             default: {
                 const feedback = answer?.kind === "permission" ? answer.feedback?.trim() : undefined;
-                return { allow: false, feedback: feedback || undefined };
+                return { allow: false, feedback: feedback || undefined, ...(answer ? {} : { unanswered: true }) };
             }
         }
     }
@@ -4254,21 +4450,31 @@ export class Runtime {
         };
     }
 
-    private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean): Promise<string[] | undefined> {
-        const r = await this.askQuestionAttaching(question, options, multi);
+    private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean, work?: AbortSignal): Promise<string[] | undefined> {
+        const r = await this.askQuestionAttaching(question, options, multi, undefined, work);
         return r?.answers.length ? r.answers : undefined;
     }
 
     /** `as`: what's attached to the answer comes with it, so; without it, nothing can be. */
-    private async askQuestionAttaching(question: string, options: { label: string; description?: string }[], multi: boolean, as?: AnswerAttach): Promise<{ answers: string[]; attached: AttachedPart[] } | undefined> {
-        const toolId = this.runningTool("AskUserQuestion");
+    private async askQuestionAttaching(question: string, options: { label: string; description?: string }[], multi: boolean, as?: AnswerAttach, work?: AbortSignal): Promise<{ answers: string[]; attached: AttachedPart[] } | undefined> {
+        const id = this.newId();
+        const waiting = () => {
+            const p = this.pending.get(id);
+            if (p?.interaction.kind !== "question") return;
+            p.interaction = { ...p.interaction, nonblocking: false };
+            this.setState({ interactions: this.pendingList() });
+            this.setStatus("waiting");
+        };
+        work?.addEventListener("abort", waiting, { once: true });
+        const toolId = work ? undefined : this.runningTool("AskUserQuestion");
         if (toolId) this.patchBlock(toolId, { status: "awaiting" });
         let attached: AttachedPart[] = [];
         const r = await this.interact(
-            { kind: "question", id: this.newId(), toolId, question: redact(question), options: options.map((o) => ({ label: redact(o.label), description: o.description && redact(o.description) })), multi, ...(as ? { attach: true } : {}) },
+            { kind: "question", id, ...(work && !work.aborted ? { nonblocking: true } : {}), toolId, question: redact(question), options: options.map((o) => ({ label: redact(o.label), description: o.description && redact(o.description) })), multi, ...(as ? { attach: true } : {}) },
             as,
             (parts) => (attached = parts),
         );
+        work?.removeEventListener("abort", waiting);
         if (toolId) this.patchBlock(toolId, { status: "running" });
         const answers = r?.kind === "question" && Array.isArray(r.answers) ? r.answers.filter((a): a is string => typeof a === "string") : [];
         return answers.length || attached.length ? { answers, attached } : undefined;
@@ -4323,6 +4529,9 @@ export class Runtime {
         }
     }
 
+    /** Turns the user sent that have ended as they should, since the session was opened. */
+    private turnsDone = 0;
+
     /** A sign-in one of Cavvy's own features needs for this session: the same card, with no tool call behind it. */
     askSignIn(req: SignInRequest, then?: (signedIn: boolean) => void): Promise<"signed-in" | "later" | "cannot"> {
         return this.signIns.ask(req, then);
@@ -4338,7 +4547,9 @@ export class Runtime {
         const name = findRecipe(out.target, signInRecipes(this.settings().signIns))?.name ?? out.target;
         // Dismissed instead: nothing to carry on with, and the user knows.
         const why = unasked ? "Something you ran earlier needed it" : "A turn of yours stopped because it wasn't signed in";
-        const carryOn = (signedIn: boolean) => signedIn && this.toolState.wakes?.push({ source: "sign-in", key: `sign-in-carry:${out.target}`, label: `Signed in to ${name}`, text: `The user has now signed in to ${name}. ${why}: carry on with what they asked.` });
+        // A turn that has worked since: the user went on by themselves, and there's nothing left to carry on with.
+        const worked = this.turnsDone;
+        const carryOn = (signedIn: boolean) => signedIn && (unasked || this.turnsDone === worked) && this.toolState.wakes?.push({ source: "sign-in", key: `sign-in-carry:${out.target}`, label: `Signed in to ${name}`, text: `The user has now signed in to ${name}. ${why}: carry on with what they asked.` });
         void this.signIns.ask({ targets: [{ target: out.target }], account: out.account || undefined }, carryOn, { unlessListed: unasked }).then((r) => {
             if (this.closed) return;
             if (r === "signed-in") carryOn(true);
@@ -4352,8 +4563,8 @@ export class Runtime {
     }
 
     /** The user came back to a sign-in they'd put off. */
-    reopenSignIn(watchId: string) {
-        if (!this.signIns.reopen(watchId)) throw new RpcError("That sign-in is no longer waiting.", "not_found");
+    reopenSignIn(watchId: string, far = false) {
+        if (!this.signIns.reopen(watchId, far)) throw new RpcError("That sign-in is no longer waiting.", "not_found");
     }
 
     private readonly signIns: SessionSignIns = new SessionSignIns({
@@ -4387,7 +4598,7 @@ export class Runtime {
         if (!this.toolState.secrets?.forget(name)) throw new RpcError("This session doesn't hold a secret by that name.", "not_found");
     }
 
-    private async approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; handoff?: boolean }> {
+    private async approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; handoff?: boolean; unanswered?: boolean }> {
         const toolId = this.runningTool("ExitPlanMode");
         if (toolId) this.patchBlock(toolId, { status: "awaiting" });
         const id = this.newId();
@@ -4402,12 +4613,19 @@ export class Runtime {
             this.abort?.abort();
             return { approved: false, feedback: r?.kind === "plan" ? r.feedback : undefined, handoff: true };
         }
-        if (r?.kind !== "plan") return { approved: false };
+        if (r?.kind !== "plan") return { approved: false, unanswered: true };
         return { approved: r.approved, mode: r.mode, feedback: r.feedback };
     }
 
+    /** A plan that ended without its card (the user went on, or plan mode had ended) can be read, saved and carried out all the same. */
+    private keepPlan(call: ToolCallPart) {
+        const plan = call.name === "ExitPlanMode" ? (call.input as { plan?: unknown } | undefined)?.plan : undefined;
+        if (typeof plan !== "string" || !plan.trim() || this.session.plans.some((p) => p.id === call.id)) return;
+        this.setState({ plan: this.planRef(this.session.addPlan(call.id, plan)) });
+    }
+
     private planRef(p: { id: string; text: string; at: number } | undefined): PlanRef | undefined {
-        return p && { id: p.id, title: planTitle(p.text) || "Plan", at: p.at };
+        return p && { id: p.id, title: planName(p.text) || "Plan", at: p.at };
     }
 
     /** The plan presented last: one waiting on the card, else the last one recorded, else (older sessions) the last ExitPlanMode call. */
@@ -4516,6 +4734,8 @@ export class Runtime {
      * own. Nothing to tell, nothing sent.
      */
     private tellSuggested() {
+        // One that sorts them reads them all.
+        if (this.session.meta.sorts) return;
         if (!this.agent || !this.toolState.suggest || this.guestOf !== undefined || this.settings().suggestTasks === false) return;
         // Its own are kept as they change; a session opened from its file says them again here (a compare, no write).
         this.engine.suggestionsKept(this);
@@ -4536,14 +4756,7 @@ export class Runtime {
     /** A window's action on a suggestion's card (session.suggestion): the suggestion as it is after it. */
     suggestionAction(suggestionId: string, a: SuggestionAction): SuggestionState {
         const r = this.session.suggestions.get(suggestionId);
-        if (!r || r.state === "withdrawn") throw new RpcError("That suggestion is gone.", "not_found");
-        let next;
-        try {
-            next = applyAction(r, a);
-        } catch (e) {
-            if (e instanceof SuggestionError) throw new RpcError(e.message, e.code);
-            throw e;
-        }
+        const next = suggestionAfter(r, a);
         if (next !== r) {
             this.session.setSuggestion(next);
             this.suggestionsChanged();
@@ -4623,6 +4836,7 @@ export class Runtime {
             }
             return [];
         }
+        const tasks = this.engine.taggedTasks(this, q.text, true).map((t) => t.text);
         let open = true;
         const transaction = {
             accepted: () => {
@@ -4641,7 +4855,7 @@ export class Runtime {
                 q.sending = undefined;
             },
         };
-        return [{ ...a, attachments: q.attachments, transaction }];
+        return [{ ...a, context: joined(a.context, ...tasks), attachments: q.attachments, transaction }];
     }
 
     /**
@@ -4668,9 +4882,11 @@ export class Runtime {
         // One the user took out or held meanwhile doesn't go.
         const still = steering();
         const go = take.filter((q) => admitted.has(q) && still.includes(q));
-        this.steerWith(go, record, id);
         // Each with what its own hooks added (two alike are still two), and what's attached to it.
-        return go.map((q) => ({ ...admitted.get(q)!, ...(q.attachments?.length ? { attachments: q.attachments } : {}) }));
+        return this.steerWith(go, record, id).map((d, i) => {
+            const a = admitted.get(go[i]!)!;
+            return typeof d === "string" ? a : { ...a, ...d, context: joined(a.context, d.context) };
+        });
     }
 
     /** Taken out of the queue to steer with: each one's text, or with what's attached, the text and that (its hooks ran already, or there are none). */
@@ -4680,14 +4896,22 @@ export class Runtime {
         this.queueUpdated();
         const attachments = take.flatMap((q) => q.attachments ?? []);
         // What the agent CLI said before them goes first, so their prompt's place in the session is where it lands.
+        // An ACP one files its reply so far as a whole one to do that: the reply itself goes on.
+        const streaming = this.replyStreaming;
         record?.();
+        this.replyStreaming = streaming;
         const turn = this.drainedTurn(take.map((q) => q.text).filter((t) => t.trim()).join("\n\n"), attachments);
-        if (id !== undefined) this.steeredTurns.set(id, turn.id);
+        if (id !== undefined) this.steeredTurns.set(id, { turnId: turn.id, messages: take });
         // Prepared as a sent prompt's are: the user hears what the model may not take (said in their turn).
         this.attachmentWarnings(attachments, (text, level) => this.notice(text, level));
+        const tagged = take.map((q) => this.engine.taggedTasks(this, q.text, true));
+        if (tagged.some((t) => t.length)) this.notice(`Attached ${tagged.flat().map((t) => `“${t.title}”`).join(", ")}`, "info");
         // An agent CLI's turn: one with attachments that waited for these (it goes alone, after them) can go next.
         if (getProvider(this.agent?.model.provider ?? this.model?.provider ?? "")?.kind === "agent" && this.queued.some((q) => q.attachments?.length && q.mode === "steer" && !q.held && !q.sending && !this.waits(q))) queueMicrotask(() => this.agent?.queueChanged());
-        return take.map((q) => (q.attachments?.length ? { text: q.text, admission: "go" as const, attachments: q.attachments } : q.text));
+        return take.map((q, i) => {
+            const context = tagged[i]!.map((t) => t.text).join("\n\n");
+            return q.attachments?.length || context ? { text: q.text, admission: "go" as const, ...(q.attachments?.length ? { attachments: q.attachments } : {}), ...(context ? { context } : {}) } : q.text;
+        });
     }
 
     /**
@@ -4744,6 +4968,8 @@ export class Runtime {
         this.op({ op: "turn", turn });
         if (prev && this.backendTurns.has(prev)) this.backendTurns.set(turn.id, this.segment);
         this.turnId = turn.id;
+        // Nothing is being written in the new turn: a reply's "Writing" would leave it blank.
+        if (!this.replyStreaming && this.view.state.activity?.label === "Writing") this.activity("Working");
         // After a finished answer they start a turn of their own: the one before can be forked now. (Claude
         // Code and Codex take them in the middle of theirs, before its answer is recorded: it's still running.)
         if (!steering && last?.role === "assistant") this.runStart = this.session.messageCount;
@@ -4758,28 +4984,37 @@ export class Runtime {
     /**
      * Messages steered in that the agent CLI never took (AgentHost.unsteered; Esc withdrew them): their turns go, what
      * streamed under them back to the turn before (which ends as they did), and they go back to the composer, as
-     * sent, after what's typed there. Those it hands back, by id: only those whose turns it still has.
+     * sent, after what's typed there; or to their place in the queue, when the CLI sends what waits after a stop (afterStop).
+     * Those it hands back, by id: only those whose turns it still has.
      */
     private unsteered(steers: { id: number; texts: string[]; attachments: AttachedPart[] }[]): number[] {
         if (this.closed) return [];
         const back = new Set<number>();
+        const again: Queued[] = [];
+        const waits = this.afterStopRule(this.abort?.signal) !== undefined;
         for (const { id } of [...steers].reverse()) {
-            const turnId = this.steeredTurns.get(id);
+            const steered = this.steeredTurns.get(id);
             this.steeredTurns.delete(id);
-            const at = this.view.turns.findIndex((t) => t.id === turnId);
+            const at = this.view.turns.findIndex((t) => t.id === steered?.turnId);
             const turn = this.view.turns[at];
-            const prev = at > 0 ? this.view.turns[at - 1] : undefined;
+            const prev = this.view.turns.slice(0, Math.max(at, 0)).findLast((t) => !this.leaving.includes(t.id));
             if (!turn) continue;
             back.add(id);
+            again.push(...steered!.messages);
             if (prev) {
-                for (const b of turn.blocks) this.op({ op: "block", turnId: prev.id, block: b });
+                for (const b of [...turn.blocks]) {
+                    if (waits) this.op({ op: "block.remove", turnId: turn.id, blockId: b.id });
+                    this.op({ op: "block", turnId: prev.id, block: b });
+                }
                 for (const m of [this.toolTurn, this.responseTurn]) for (const [k, v] of m) if (v === turn.id) m.set(k, prev.id);
                 // Messages from other sessions shown in it go with its blocks: a withdrawal finds them where they are now.
                 for (const [k, v] of this.peerBlocks) if (v.turnId === turn.id) this.peerBlocks.set(k, { ...v, turnId: prev.id });
                 for (const a of this.view.agents) if (a.turnId === turn.id) this.op({ op: "agent.patch", id: a.id, patch: { turnId: prev.id } });
                 this.op({ op: "turn.patch", turnId: prev.id, patch: { status: turn.status, endedAt: turn.endedAt } });
             }
-            this.op({ op: "turn.remove", turnId: turn.id });
+            // It stays in sight until the message it goes on as takes its place, or it's back in the message box (runQueued).
+            if (waits) this.leaving.push(turn.id);
+            else this.op({ op: "turn.remove", turnId: turn.id });
             const rec = prev?.pos && prev.startedAt !== undefined ? { seg: prev.pos.seg, index: prev.pos.index, at: prev.startedAt } : undefined;
             if (this.turnId === turn.id) {
                 this.turnId = prev?.id;
@@ -4787,24 +5022,55 @@ export class Runtime {
             }
         }
         const given = steers.filter((s) => back.has(s.id));
-        if (given.length) this.engine.draft(this, given.flatMap((s) => s.texts).filter((t) => t.trim()).join("\n\n"), given.flatMap((s) => s.attachments), true);
+        if (given.length && waits) {
+            // They go (or come back) with what else waits, in the order they were sent, once the turn has stopped.
+            for (const q of again) {
+                q.steer = true;
+                const next = this.queued.findIndex((x) => x.id > q.id);
+                this.queued.splice(next < 0 ? this.queued.length : next, 0, q);
+            }
+            this.queueUpdated();
+        } else if (given.length) this.engine.draft(this, given.flatMap((s) => s.texts).filter((t) => t.trim()).join("\n\n"), given.flatMap((s) => s.attachments), true);
         return given.map((s) => s.id);
+    }
+
+    /** Messages sent with a mark of their sender's (session.send's `once`), the latest of them, and what was answered. */
+    private marks = new Map<string, Promise<{ queued: boolean }>>();
+    /** Some were let go of: one that isn't here may have come. */
+    marksLost = false;
+    /** What a message with this mark was answered, if one came. */
+    had(mark: string): Promise<{ queued: boolean }> | undefined {
+        return this.marks.get(mark);
+    }
+    /** `send`, remembered under its mark. One that was refused can come again. */
+    once(mark: string, send: () => Promise<{ queued: boolean }>): Promise<{ queued: boolean }> {
+        const run = send();
+        this.marks.set(mark, run);
+        if (this.marks.size > 200) (this.marks.delete(this.marks.keys().next().value!), this.marksLost = true);
+        run.catch(() => this.marks.delete(mark));
+        return run;
+    }
+    /** The conversation went on since the turn `after`, or waits for an answer. */
+    private movedOn(after: { id: string; at?: number } | null): boolean {
+        const last = this.view.turns.at(-1);
+        return this.view.state.interactions.length > 0 || (after ? !last || (last.id !== after.id && last.startedAt !== after.at) : last !== undefined);
     }
 
     /**
      * A message from the GUI: a prompt, a slash command, or `!command`. Queued while busy: to steer
      * the running turn with or to wait for its end (`mode`, else the followUpBehavior setting).
      */
-    async send(text: string, attachments?: AttachedPart[], literal = false, mode?: FollowUp): Promise<{ queued: boolean }> {
+    async send(text: string, attachments?: AttachedPart[], literal = false, mode?: FollowUp, after?: { id: string; at?: number } | null): Promise<{ queued: boolean }> {
         // Another switch can start while it waits for one.
         while (this.switching) await this.switching.catch(() => undefined);
+        // (After that wait: another message may have been taken over it.)
+        if (after !== undefined && this.movedOn(after)) throw new RpcError("The conversation went on since.", "moved");
         this.checkCommitting();
         if (this.closed) throw new Error("This session was closed.");
         // No await between this check and queueing/dispatch: a switch must not change the model we checked.
         this.checkPdfs(attachments);
         const trimmed = text.trim();
         if (!trimmed && !attachments?.length) return { queued: false };
-        this.toolState.wakes?.resume();
         // These answer here and send nothing to the model, so what's attached would be lost: the message stays in the box.
         const bare = literal || !attachments?.length ? undefined : trimmed.match(/^\/(compact|loop|schedules|trust|btw)(?=\s|$)/i)?.[1]?.toLowerCase();
         if (bare) throw new RpcError(`/${bare} doesn't take attachments. Send them in a message of their own.`, "no_attachments");
@@ -4831,7 +5097,10 @@ export class Runtime {
             const q: Queued = { id: ++this.queueSeq, text, attachments, literal: literal || undefined, mode: mode ?? followUpDefault(this.settings().followUpBehavior) };
             this.queued.push(q);
             this.queueUpdated();
-            if (q.mode === "steer" && !this.waits(q)) this.agent?.queueChanged();
+            if (q.mode === "steer" && !this.waits(q)) {
+                this.toolState.wakes?.resume();
+                this.agent?.queueChanged();
+            }
             // Back before an idle compaction is done: it stops, and this runs on the cache that's still warm.
             if (this.idleCompacting) this.abort?.abort();
             return { queued: true };
@@ -4876,7 +5145,7 @@ export class Runtime {
 
     /** `admitted`: its UserPromptSubmit hooks went already, with what they added (Queued.admitted). */
     private async dispatch(text: string, attachments?: AttachedPart[], literal = false, admitted?: { context?: string }) {
-        if (literal) return this.startTurn(text, { attachments, admitted });
+        if (literal) return this.startTurn(isAgentBackend(this.client) ? asWords(text) : text, { display: text, attachments, admitted });
         const trimmed = text.trim();
         if (trimmed.startsWith("!") && !attachments?.length) return this.runUserShell(trimmed.slice(1).trim());
         if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
@@ -4961,7 +5230,7 @@ export class Runtime {
             await this.ready.catch(() => undefined);
             if (this.closed) return;
             if (!this.agent) {
-                this.notice("No model is selected. Add an API key in Settings → Providers, then pick a model.", "error");
+                this.notice(NO_MODEL, "error");
                 return;
             }
         }
@@ -4984,6 +5253,8 @@ export class Runtime {
         this.scheduledLabel = undefined;
         // The user's own turn: a resume waiting for the usage limit isn't needed.
         if (!scheduled) this.schedules.userSent();
+        // What a stop held back may start turns again: this one is the user's.
+        if (!scheduled && opts.kind !== "wake") this.toolState.wakes?.resume();
         let settled!: () => void;
         this.turnDone = new Promise<void>((r) => (settled = r));
         const ac = (this.abort = new AbortController());
@@ -4995,9 +5266,11 @@ export class Runtime {
         this.turnSnapshotFloor = this.latestCheckpoint();
         // No imagesKey yet: @mentioned images join the prompt's own once mentions are expanded below.
         const attached = attachedPrompt(opts.attachments, false);
+        // One the CLI has, as far as it's known: a schedule's "/tmp is full" is words (and so is one sent as words: asWords).
+        const cliCommand = (opts.kind ?? "prompt") === "prompt" && isAgentBackend(this.client) && slashCommand(text) !== undefined && !this.unknownCommand(text);
         const turn: Turn = {
             id: this.newId(),
-            prompt: { text: display, ...attached, ...(opts.kind === "command" ? { command: true } : {}), ...(scheduled ? { scheduled } : {}), ...(opts.kind === "wake" ? { wake: true, ...(opts.adopt ? { background: true as const } : {}) } : { index }), ...(opts.from ? { from: opts.from } : {}) },
+            prompt: { text: display, ...attached, ...(opts.kind === "command" || cliCommand ? { command: true } : {}), ...(scheduled ? { scheduled } : {}), ...(opts.kind === "wake" ? { wake: true, ...(opts.adopt ? { background: true as const } : {}) } : { index }), ...(opts.from ? { from: opts.from } : {}) },
             blocks: [],
             status: "running",
             startedAt: this.turnStartedAt,
@@ -5049,7 +5322,8 @@ export class Runtime {
                 const before = this.session.messageCount;
                 // The user's own prompt, sent now (not an event's, nor a turn its CLI began by itself).
                 if (opts.kind !== "wake" && !opts.adopt) this.tellSuggested();
-                reason = await agent.run(parts, { signal: ac.signal, display, kind: opts.kind, ...(opts.adopt ? { adopt: opts.adopt } : {}), admitted: opts.admitted, ...(opts.from ? { from: opts.from } : {}), ...(opts.admission ? { admission: opts.admission } : {}) });
+                reason = await agent.run(parts, { signal: ac.signal, display, kind: opts.kind, cliCommand, ...(opts.adopt ? { adopt: opts.adopt } : {}), admitted: opts.admitted, ...(opts.from ? { from: opts.from } : {}), ...(opts.admission ? { admission: opts.admission } : {}) });
+                this.notStopped(agent);
                 withdraw = opts.ran?.(reason, this.session.messageCount > before) === true;
             }
         } catch (e) {
@@ -5063,6 +5337,7 @@ export class Runtime {
             this.abort = undefined;
             this.runStart = undefined;
             this.pendingPrompt = undefined;
+            agent.placeAsked();
             this.cancelInteractions({ keepDelegated: true, keepBackground: true });
             this.closeOpen();
             this.turnId = undefined;
@@ -5095,6 +5370,7 @@ export class Runtime {
         };
         // While a goal keeps going its turns don't each notify: the goal says when it stops (GoalHost.alert).
         if (!(this.goal.active && this.goal.view()?.state !== "paused")) notify();
+        if (reason === "done" && opts.kind !== "wake") this.turnsDone++;
         if (reason && !this.closed) this.schedules.turnEnded(reason, agent.limitStop);
         if (reason === "error" && agent.signedOutStop && !this.closed) this.offerSignIn(agent.signedOutStop);
         // A command in the turn said something isn't signed in, and the agent didn't ask: the user is asked all the same.
@@ -5103,7 +5379,7 @@ export class Runtime {
         if (ac.signal.aborted) void this.goal.afterTurn("aborted", index, Boolean(opts.goal));
         // What was queued goes first. If none of it is a turn (a !command, /compact), the goal takes this turn's end after it.
         else if (queued && reason) this.goalOwed = { reason, from: index, goal: Boolean(opts.goal), startedAt: this.turnStartedAt };
-        await this.runQueued(ac.signal.aborted);
+        await this.runQueued(ac.signal.aborted, ac.signal);
         // Nothing the user sent is waiting: the goal decides whether another turn starts.
         if (!ac.signal.aborted && !queued && reason && !this.closed) await this.goal.afterTurn(reason, index, Boolean(opts.goal), this.turnStartedAt);
         this.schedules.poke();
@@ -5126,6 +5402,8 @@ export class Runtime {
         // Claude Code and Codex are sent the $name, and load the skill themselves.
         parts[0] = { type: "text", text: skills.length && !cliRunsSkills(this.agent?.model.provider) ? withSkills(text, skills) : text };
         if (skills.length) say(`Using ${skills.length === 1 ? "skill" : "skills"} ${skills.map((s) => s.name).join(", ")}`, "info");
+        const tagged = this.engine.taggedTasks(this, scan);
+        for (const t of tagged) parts.push({ type: "text", text: t.text }), attached.push(`“${t.title}”`);
         const res = await expandMcpMentions(scan, this.ws.mcp, this.mcpAsker(), signal);
         parts.push(...res.parts);
         attached.push(...res.attached);
@@ -5149,7 +5427,7 @@ export class Runtime {
     /** The queue ran dry without starting a turn: the goal goes on from the turn that ended before it (or pauses, if it was stopped). */
     private async settleGoal(aborted: boolean) {
         const owed = this.goalOwed;
-        if (!owed || this.busy || this.nextQueued() || this.closed) return;
+        if (!owed || this.busy || (this.nextQueued() && !aborted) || this.closed) return;
         this.goalOwed = undefined;
         if (aborted) return this.goal.afterTurn("aborted", owed.from, owed.goal);
         await this.goal.afterTurn(owed.reason, owed.from, owed.goal, owed.startedAt);
@@ -5162,19 +5440,60 @@ export class Runtime {
         return ["Schedules (pause, run or delete them above the message box):", ...jobs.map((j) => `• ${jobLine(j)}`)].join("\n");
     }
 
-    /** After a turn, a `!command` or a compaction: the next message sent meanwhile, or all of them back to the input box after an interrupt. */
-    private async runQueued(aborted: boolean) {
+    /**
+     * What the messages waiting do once `signal`'s turn has stopped: as the session's CLI does in its own app
+     * (CliCapabilities.afterStop), when the user stopped it. Undefined: they go back to the message box.
+     */
+    private afterStopRule(signal: AbortSignal | undefined) {
+        return signal !== undefined && signal === this.userStop?.signal ? agentCli(this.agent?.model.provider ?? "")?.caps.afterStop : undefined;
+    }
+
+    /** Its CLI didn't answer the user's stop in time: it may still be at it, so nothing that waits goes to it. */
+    private notStopped(agent: Agent) {
+        if (agent.stopUnanswered && this.userStop) this.userStop.back = true;
+    }
+
+    /** The messages next in the queue that go to the model, up to a command, as one message. */
+    private joinQueued() {
+        const first = this.queued.filter((q) => !q.held);
+        const end = first.findIndex(isCommand);
+        const join = end < 0 ? first : first.slice(0, end);
+        if (join.length < 2) return;
+        const attachments = join.flatMap((q) => q.attachments ?? []);
+        const one: Queued = { id: join[0]!.id, text: join.map((q) => q.text).filter((t) => t.trim()).join("\n\n"), attachments: attachments.length ? attachments : undefined, literal: true, mode: "queue" };
+        this.queued = this.queued.flatMap((q) => (q === join[0] ? [one] : join.includes(q) ? [] : [q]));
+        this.queueUpdated();
+    }
+
+    /** After a turn, a `!command` or a compaction (`signal`: its own): the next message sent meanwhile; after a stop, what afterStopRule says. */
+    private async runQueued(aborted: boolean, signal?: AbortSignal): Promise<void> {
         if (this.closed) return;
         if (aborted) {
-            this.returnQueued();
+            const rule = this.userStop?.back ? undefined : this.afterStopRule(signal);
+            this.userStop = undefined;
+            for (const turnId of this.leaving.splice(0)) this.op({ op: "turn.remove", turnId });
+            if (!rule) this.returnQueued();
+            // The run is over: nothing is on its way into it any more, nor still shown in it.
+            // What was to join it waits its turn like the rest, a prompt of its own: its hooks see it as it's sent then, @mentions and all.
+            for (const q of this.queued) {
+                q.sending = q.steer = q.admitted = undefined;
+                q.mode = "queue";
+            }
+            if (rule === "together") this.joinQueued();
             await this.settleGoal(true);
             // The /goal clear or pause that stopped the turn: now the CLI gets it.
             const after = this.afterStop;
             this.afterStop = undefined;
             if (after) await this.dispatch(after).catch((e) => this.notice(redact((e as Error).message), "error"));
-            // A turn its agent CLI started by itself runs whatever the user stopped: it's taken now.
-            if (this.adopts.length) this.wake();
-            return;
+            if (!rule || !this.nextQueued()) {
+                // A turn its agent CLI started by itself runs whatever the user stopped: it's taken now.
+                if (this.adopts.length) this.wake();
+                return;
+            }
+            // Something sent meanwhile runs: what waits goes after it.
+            if (this.busy || this.closed) return;
+            // What the user sent goes on, and so do the events a watch held at the stop.
+            this.toolState.wakes?.resume();
         }
         const next = this.nextQueued();
         // Nothing the user sent is waiting: the goal decides whether another turn starts; then events a watch raised meanwhile can have theirs.
@@ -5189,9 +5508,23 @@ export class Runtime {
             this.holdForAccount(gone);
             return this.settleGoal(false);
         }
+        // No model any more (its only key was removed): what waits goes back to the message box, as nothing can take it.
+        if (!this.agent && !isCommand(next)) {
+            await this.ready.catch(() => undefined);
+            if (this.closed || this.busy) return;
+            if (!this.agent) {
+                this.returnQueued();
+                this.notice(NO_MODEL, "error");
+                return this.settleGoal(false);
+            }
+        }
         this.queued = this.queued.filter((q) => q !== next);
         this.queueUpdated();
+        const taken = ++this.queueTaken;
         await this.dispatch(next.text, next.attachments, next.literal, next.admitted).catch((e) => this.notice(redact((e as Error).message), "error"));
+        // A command that started no turn (/schedules, a /compact that couldn't run): what's behind it goes on, unless
+        // something has taken one since (a turn's or a compaction's end): that goes on itself.
+        if (isCommand(next) && taken === this.queueTaken && !this.busy && this.nextQueued()) return this.runQueued(false);
         // Something that failed before it could hand on to the queue.
         await this.settleGoal(false);
     }
@@ -5211,12 +5544,14 @@ export class Runtime {
     }
 
     private queueState() {
+        // One that goes on after a stop is still shown in the conversation (leaving).
+        const queued = this.queued.filter((q) => !q.steer);
         return {
-            queued: this.queued.map((q) => q.text),
-            queueIds: this.queued.map((q) => q.id),
-            queuedAttached: this.queued.map((q) => attachedLabel(q.attachments)),
-            queuedModes: this.queued.map((q): QueuedMode => (q.held ? "held" : this.waits(q) ? "turn" : q.mode)),
-            queuedWhy: this.queued.map((q) => (q.account ? this.heldWhy(q) : (this.waits(q) ?? ""))),
+            queued: queued.map((q) => q.text),
+            queueIds: queued.map((q) => q.id),
+            queuedAttached: queued.map((q) => attachedLabel(q.attachments)),
+            queuedModes: queued.map((q): QueuedMode => (q.held ? "held" : this.waits(q) ? "turn" : q.mode)),
+            queuedWhy: queued.map((q) => (q.account ? this.heldWhy(q) : (this.waits(q) ?? ""))),
             // Messages wait for an account for the session's CLI (#410): the GUI asks for one.
             // Until one is picked: the account may be back (added again under its id), and picking it sends them.
             accountNeeded: this.queued.find((q) => q.account && q.account === this.model?.provider)?.account,
@@ -5315,10 +5650,11 @@ export class Runtime {
         const adopt = this.adopts.shift();
         if (adopt) {
             const label = adopt.label?.trim() || `${getProvider(adopt.provider)?.name ?? adopt.provider} reported back`;
-            // One answering the user's message (sent at once on Esc) is their prompt; others are wakes.
-            void this.startTurn(label, { display: label, kind: adopt.prompt ? "prompt" : "wake", adopt }).catch((e) => this.notice(redact((e as Error).message), "error"));
+            void this.startTurn(label, { display: label, kind: "wake", adopt }).catch((e) => this.notice(redact((e as Error).message), "error"));
             return;
         }
+        // Stopped at the usage limit until it resets: they go with the resume, or with the user's message if that's first.
+        if (this.schedules.resuming) return;
         const wakes = this.toolState.wakes!.takeForTurn();
         if (!wakes.length) return;
         // Messages from one other session: shown as it wrote them, as from it.
@@ -5350,36 +5686,21 @@ export class Runtime {
     /**
      * A turn a CLI started by itself, in the process an account change lets go of (#408): it isn't taken over. What
      * it reported is shown and told to the model (Agent.dropAdopt), as when the session can't take one over (#305).
-     * One answering the user's message, sent at once on Esc, was taken out of the queue then: the message goes back
-     * to the message box, as one an interrupt kept from going does (returnQueued).
      */
     private dropAdopt(w: BackendWake) {
         this.adopts = this.adopts.filter((x) => x !== w);
-        if (!w.prompt) return void this.agent?.dropAdopt(w);
-        if (!w.label?.trim()) return;
-        this.engine.draft(this, w.label, []);
-        const message = `${getProvider(w.provider)?.name ?? w.provider} was restarted for the account change before it answered your message. It's back in the message box, to send again.`;
-        this.session.recordNotice("warn", message);
-        this.notice(message, "warn");
+        this.agent?.dropAdopt(w);
     }
 
-    interrupt() {
+    /** Esc, or the stop button. `queueBack`: another stop (the session closes, /goal clear), after which nothing that waits goes on. */
+    interrupt(o: { queueBack?: boolean } = {}) {
         // Stopped by the user: what watches wake it again only once they send something.
-        if (this.abort) this.toolState.wakes?.pause();
+        if (this.abort || this.goal.pending()) this.toolState.wakes?.pause();
         // Esc stops the answer: a background sub-agent's prompt isn't the answer's.
         this.cancelInteractions({ keepBackground: true });
         if (this.abort) {
-            // Esc with a message sent meanwhile: a backend that can sends it at once in place of the turn it stops
-            // (Claude Code's send-now, which spares its background sub-agents); its turn comes back as the user's.
-            // Only with the first Esc: once the stop is under way, nothing would send another.
-            // Not one naming an MCP resource (@server:uri): sent now, it would go as typed, without the resource,
-            // which only a prompt of Cavvy's attaches.
-            const servers = [...this.ws.mcp.servers.keys()];
-            const q = this.abort.signal.aborted ? undefined : this.queued.find((x) => !x.held && !isCommand(x) && !x.attachments?.length && x.text.trim() && !findMcpMentions(x.text, servers).length);
-            if (q && this.agent?.sendNow(q.text)) {
-                this.queued = this.queued.filter((x) => x !== q);
-                this.queueUpdated();
-            }
+            // Stopped again before it has stopped: nothing goes on, what waits goes back to the message box.
+            this.userStop = { signal: this.abort.signal, back: Boolean(o.queueBack) || this.abort.signal.aborted };
             this.abort.abort();
             this.activity("Interrupting");
         } else {
@@ -5429,10 +5750,11 @@ export class Runtime {
                 const signal = prompts.length > 1 ? AbortSignal.timeout(60_000) : AbortSignal.any([AbortSignal.timeout(45_000), mine]);
                 if (prompts.length === 1) {
                     // Cut after redacting, so a registered value crossing the cut can't leave a prefix.
-                    return [await this.complete(`You name coding-assistant sessions for a sidebar. Reply with only the title: ${RULES}`, redactPrefix(prompts[0]!, 3000), signal, { target })];
+                    // Given as something to name: on its own, a light model answers a short request ("ok", a poem's first line).
+                    return [await this.complete(`You name coding-assistant sessions for a sidebar. You're given the first request of a session, in <request> tags. Reply with only the session's title, ${RULES}`, `<request>\n${redactPrefix(prompts[0]!, 3000)}\n</request>\n\nTitle:`, signal, { target })];
                 }
                 const reply = await this.complete(
-                    `You name coding-assistant sessions for a sidebar. Each session's first request is below, numbered. Reply with one line per session, in order, each its number, a period and its title: ${RULES}`,
+                    `You name coding-assistant sessions for a sidebar. Each session's first request is below, numbered. Reply with one line per session, in order, each its number, a period and its title, ${RULES}`,
                     numberedTitles(prompts.map((p) => redactPrefix(p, 1000))),
                     signal,
                     { target, maxTokens: 64 * prompts.length + 256 },
@@ -5468,7 +5790,7 @@ export class Runtime {
         let target: { model: ModelInfo; client: ProviderClient } | undefined;
         try {
             target = await this.smallTarget();
-            raw = await this.complete(`You name coding-assistant sessions for a sidebar, from the conversation so far: what it's about now, not only how it started. Reply with only the title: ${TITLE_RULES}`, redactPrefix(about, 4000), AbortSignal.timeout(60_000), { target });
+            raw = await this.complete(`You name coding-assistant sessions for a sidebar, from the conversation so far: what it's about now, not only how it started. Reply with only the title, ${TITLE_RULES}`, redactPrefix(about, 4000), AbortSignal.timeout(60_000), { target });
         } catch (e) {
             const refused = target && this.oneOffRefused(e, target, "make a title");
             if (refused) throw new RpcError(refused.message, "unsupported");
@@ -5540,7 +5862,7 @@ export class Runtime {
             this.setStatus("idle");
             this.flush();
         }
-        await this.runQueued(ac.signal.aborted);
+        await this.runQueued(ac.signal.aborted, ac.signal);
         if (!this.busy && !this.closed) this.idleCompact.arm();
     }
 
@@ -5553,7 +5875,8 @@ export class Runtime {
         // A /compact of the user's own takes over from an idle one.
         if (!idle) await this.yieldIdleCompaction();
         if (this.busy) throw new Error("Wait for the current response to finish, or interrupt it first.");
-        if (!this.agent) throw new Error("No model is selected.");
+        const agent = this.agent;
+        if (!agent) throw new Error("No model is selected.");
         if (this.session.messageCount < 2) throw new Error("Nothing to compact yet.");
         this.idleCompact.disarm();
         this.busy = true;
@@ -5568,7 +5891,7 @@ export class Runtime {
         if (!idle) this.worked(Date.now());
         this.engine.sessionChanged(this);
         try {
-            await this.agent.compact({ auto: idle, signal: ac.signal, instructions, idle });
+            await agent.compact({ auto: idle, signal: ac.signal, instructions, idle });
         } catch (e) {
             if (!ac.signal.aborted) {
                 // An idle one leaves the conversation as it was: worth a word, not an alarm.
@@ -5576,6 +5899,7 @@ export class Runtime {
                 else this.notice(`Compaction failed: ${redact((e as Error).message)}`, "error");
             }
         } finally {
+            this.notStopped(agent);
             this.busy = false;
             this.idleCompacting = false;
             this.abort = undefined;
@@ -5585,7 +5909,7 @@ export class Runtime {
         }
         // Not awaited: session.compact answers once the compaction is done, not after the next turn.
         // An idle compaction a message cancelled runs that message rather than handing it back.
-        void this.runQueued(ac.signal.aborted && !(idle && this.queued.length));
+        void this.runQueued(ac.signal.aborted && !(idle && this.queued.length), ac.signal);
     }
 
     // -----------------------------------------------------------------------
@@ -6300,9 +6624,10 @@ export class Runtime {
                     if (steered.length) out.push("## User", "", ...steered, ...(note ? ["", `*${note}*`] : []), "");
                     continue;
                 }
-                const t = promptText(msg);
+                const asked = askedText(msg);
+                const t = asked ?? promptText(msg);
                 const note = attachmentsNote(msg.content);
-                if (t || note) out.push(kind === "summary" ? "## Summary of earlier conversation" : "## User", "", ...(t ? [t] : []), ...(note ? [`*${note}*`] : []), "");
+                if (t || note) out.push(asked !== undefined ? `## ${askedHeading(msg)}` : kind === "summary" ? "## Summary of earlier conversation" : "## User", "", ...(t ? [t] : []), ...(note ? [`*${note}*`] : []), "");
             } else {
                 const t = group.map(textOf).join("").trim();
                 if (t) out.push("## Assistant", "", t, "");
@@ -6356,6 +6681,7 @@ export class Runtime {
     private syncBackground() {
         const bg = this.toolState.background;
         if (!bg || this.closed) return;
+        this.engine.workChanged(this);
         const src = { delegated: this.agent?.delegatedTasks, shells: this.toolState.shells };
         // One that ended on its own is news, in this window or as a notification (the GUI decides which). Not with
         // the agentCli.liveSessions kill switch off: a delegated task's end is a transcript line then, as before.
@@ -6434,7 +6760,7 @@ export class Runtime {
     /** Watching something (a pull request): kept loaded so the watch goes on with no window open. */
     get watching(): boolean {
         // Or news from one is still to be told: closing would drop it.
-        return Boolean(this.toolState.watchers?.size || this.toolState.wakes?.size);
+        return Boolean(this.toolState.watchers?.size || this.toolState.wakes?.holding);
     }
 
     async killShell(shellId: string) {
@@ -6481,7 +6807,25 @@ export class Runtime {
         if ([...this.toolState.shells.values()].some((s) => s.exitCode === null && (monitors || !s.monitor))) return false;
         // What an agent CLI runs in the background (Claude Code's sub-agents, shells, monitors): closing the session would stop it.
         if ((this.agent?.backgroundTasks() ?? []).some((t) => t.status === "running" && (monitors || t.kind !== "monitor"))) return false;
-        return !(this.agent?.delegatedTasks ?? []).some((t) => t.status === "running" || !t.delivered);
+        // One that ended with its report still to be told doesn't count: the session's log keeps that (Session.heldReports).
+        return !this.delegating;
+    }
+
+    /** Tasks it delegated are running, whether or not a turn is. */
+    get delegating(): boolean {
+        return (this.agent?.delegatedTasks ?? []).some((t) => t.status === "running");
+    }
+
+    /** A turn runs, or sub-agents one left in the background, whose reports start the next. */
+    get checking(): boolean {
+        return this.busy || this.delegating || (this.agent?.backgroundTasks() ?? []).some((t) => t.kind === "agent" && t.status === "running");
+    }
+
+    /** Something of it works now, and doesn't wait for the user. */
+    get working(): boolean {
+        if (this.status !== "waiting") return this.status === "running" || this.delegating;
+        // One of its tasks may wait for the user while another goes on.
+        return (this.agent?.delegatedTasks ?? []).some((t) => t.status === "running" && !t.doing?.asking);
     }
 
     /** Schedules run only while it's loaded: one that will run keeps it open with no window on it (it isn't busy, though). */
@@ -6552,6 +6896,9 @@ export class Runtime {
         }
     }
 
+    /** Closed with its turn still stopping: its agent may still save files' history as it does (Engine.unload). */
+    closedMidTurn = false;
+
     /** SessionEnd hooks and background shells, when the server stops or the session is closed. */
     async close() {
         this.schedules.dispose();
@@ -6563,6 +6910,7 @@ export class Runtime {
         this.cancelInteractions();
         this.toolState.secrets?.clear();
         this.signIns.dispose();
+        clearTimeout(this.replyTimer);
         stopWatchers(this.toolState);
         this.toolState.wakes?.dispose();
         if (this.shellTimer) clearInterval(this.shellTimer);
@@ -6577,13 +6925,13 @@ export class Runtime {
         // Wait for that bounded cleanup, including reconciliation if HEAD advanced.
         const commit = this.commitDone?.catch(() => undefined);
         const ending = Promise.all([
-            this.hook("SessionEnd", { reason: "exit" }, AbortSignal.timeout(5000)),
+            this.ws.absent ? undefined : this.hook("SessionEnd", { reason: "exit" }, AbortSignal.timeout(5000)),
             // Its live CLI processes too, and what they run in the background.
             this.agent?.dispose(),
             killAllShells({ state: this.toolState }),
             this.toolState.lsp?.dispose(),
             this.toolState.browser?.dispose(),
-            this.toolState.simulator?.dispose(),
+            this.toolState.simulator?.dispose(), this.toolState.computer?.dispose(),
             commit,
         ]);
         try {
@@ -6593,6 +6941,7 @@ export class Runtime {
                 // Still stopping (the server's own exit doesn't wait long enough for a CLI backend's): noted for it,
                 // and the file let go now, so what it writes when it does stop isn't recorded after that.
                 await this.agent?.noteStopped();
+                this.closedMidTurn = true;
                 // Its log too (noting the stop ended the turn there): another process may have the session next.
                 this.ui.close();
                 this.session.release();
@@ -6600,9 +6949,11 @@ export class Runtime {
             await ending;
         } finally {
             // The session's, not the agent's: a session whose agent is gone still has its last turn's end to wait for.
-            await TurnSnapshots.for(this.session, this.ws.cwd)?.stop();
+            // Only one it has: none is made just to be stopped.
+            await TurnSnapshots.existing(this.session)?.stop();
             await commit;
             this.ui.close();
+            this.agent?.placeAsked(true);
             this.session.release();
             // Nothing more of it is saved: whatever still reaches the session for a while doesn't keep this with it.
             this.session.onSaving = undefined;

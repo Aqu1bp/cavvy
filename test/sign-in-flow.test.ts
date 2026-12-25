@@ -340,6 +340,50 @@ describe("on a server, where the person's browser is elsewhere", () => {
     });
 });
 
+describe("Sign in pressed at a phone, for a CLI on the user's own Mac", () => {
+    const at = async (recipe: Record<string, unknown>, far: boolean) => {
+        const x = flow(recipe);
+        await x.until((v) => v.step === "ask", "the question");
+        x.f.act({ action: "start" }, far);
+        return x;
+    };
+
+    test("its page is opened there: the CLI is kept from opening the Mac's browser", async () => {
+        const recipe = () => acmeRecipe("browser", { away: { flow: "device", run: "acme login --device" } });
+        const x = await at(recipe(), true);
+        expect(await x.until((v) => v.step === "code" && Boolean(v.code), "the code")).toMatchObject({ code: "WXYZ-1234" });
+        expect(acme.log()).toMatch(/browser=.*true/);
+        acme.approve();
+        expect((await x.done).end).toBe("done");
+
+        acme.reset();
+        const here = await at(recipe(), false);
+        expect((await here.until((v) => v.step === "browser" && Boolean(v.url), "the wait")).open).toBeUndefined();
+        expect(acme.log()).toContain("browser=default");
+        acme.approve();
+        await here.done;
+    });
+
+    test("one whose page calls the Mac: the phone brings the port over first", async () => {
+        const x = await at(acmeRecipe("browser", { away: { flow: "callback", run: "acme login --browser", port: 18765 } }), true);
+        await x.until((v) => v.forward === 18765, "the ask for the port");
+        // The Mac's own window has it too, and can't: that isn't the phone's answer.
+        x.f.act({ action: "port", error: "Open this session in the desktop app to finish signing in." }, false);
+        x.f.act({ action: "port" }, true);
+        await x.until((v) => v.step === "browser" && Boolean(v.url) && v.open === true, "the link");
+        acme.approve();
+        expect((await x.done).end).toBe("done");
+    });
+
+    test("one that only a browser on the Mac can finish still opens there", async () => {
+        const x = await at(acmeRecipe("browser"), true);
+        await x.until((v) => v.step === "browser" && Boolean(v.url), "the wait");
+        expect(acme.log()).toContain("browser=default");
+        acme.approve();
+        await x.done;
+    });
+});
+
 describe("a sign-in whose page calls the CLI's own machine, from a browser on another", () => {
     const recipe = acmeRecipe("browser", { away: { flow: "callback", run: "acme login --browser", port: 18765 } }) as SignInRecipe;
     const run = (o: { forward?: (port: number) => Promise<{ close(): void }>; windowForwards?: boolean }) => {
@@ -371,6 +415,26 @@ describe("a sign-in whose page calls the CLI's own machine, from a browser on an
         acme.approve();
         expect((await x.done).end).toBe("done");
         expect(log).toEqual(["open 18765", "close 18765"]);
+    });
+
+    test("one left while its port was coming over doesn't take the next one's answer", async () => {
+        const opened: ((c: { close(): void }) => void)[] = [], closed: number[] = [];
+        const x = run({ forward: () => new Promise((r) => opened.push(r)) });
+        await x.until((v) => v.step === "ask", "the question");
+        x.f.act({ action: "start" }, true);
+        await Bun.sleep(20);
+        x.f.act({ action: "retry" }, true);
+        await Bun.sleep(20);
+        opened[1]!({ close: () => closed.push(1) });
+        await x.until((v) => v.forward === 18765, "the ask for the port");
+        opened[0]!({ close: () => closed.push(0) });
+        await Bun.sleep(20);
+        expect(closed).toEqual([0]);
+        x.f.act({ action: "port" }, true);
+        await x.until((v) => v.step === "browser" && Boolean(v.url), "the link");
+        acme.approve();
+        expect((await x.done).end).toBe("done");
+        expect(closed).toEqual([0, 1]);
     });
 
     test("where only the window can bring it over, the card asks, and waits for its word", async () => {

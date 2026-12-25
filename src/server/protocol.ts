@@ -5,6 +5,7 @@
 // Requests:  client -> { id, method, params }      server -> { id, result } | { id, error }
 // Events:    server -> { event }                   (session timelines, sidebar updates, notifications)
 
+import type { SuggestionNote } from "../agent/suggestion-notes";
 import type { DiagnosticReport } from "../lsp/diagnostics";
 import type { BackgroundTaskInfo } from "../backends/live/info";
 
@@ -18,6 +19,8 @@ export type BackgroundStopResult = "stopped" | "timeout" | "failed" | "not_stopp
 import type { McpApprovalInfo, McpListInfo, McpServerInfo, McpServerStatus } from "../mcp/info";
 import type { PluginListing, PluginScope } from "../plugins/info";
 import type { Scheme as ThemeScheme, ThemeEntry } from "../themes/format";
+import type { GhActed, GhAction, GhChoices, GhFiles, GhGuide, GhIssue, GhList, GhPull, GhView } from "./github/types";
+export type * from "./github/types";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -66,7 +69,8 @@ export interface FileChip {
 }
 
 export type PermissionModeId = "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions";
-export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
+/** "persistent": only where a model's effortLevels has it. */
+export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max" | "persistent";
 export type ToolCategoryId = "read" | "edit" | "execute" | "network" | "meta" | "mcp";
 
 /** A deleted session that session.restore can still put back. */
@@ -157,6 +161,13 @@ export interface SubagentInfo {
     startedAt: number;
 }
 
+/** A question the agent asked and what the user answered, as the chat shows it. `attached`: what came with it, by name. */
+export interface AnsweredQuestion {
+    question: string;
+    answer: string;
+    attached?: string;
+}
+
 export interface ToolBlock {
     t: "tool";
     id: string;
@@ -172,6 +183,8 @@ export interface ToolBlock {
     diff?: FileDiff;
     /** What the language server found after an edit. */
     diagnostics?: DiagnosticReport;
+    /** What the user answered, when it asked them: a row for each. */
+    answers?: AnsweredQuestion[];
     images?: number;
     /** Its result's images, kept (session.toolImage): what the model looked at. */
     imageKeys?: string[];
@@ -251,6 +264,8 @@ export interface NoticeBlock extends NoticeData {
  * optional: a notice from before these (a plain string) is an info line, a warning or an error by its level.
  */
 export interface NoticeData {
+    /** A question of Codex's the user answered: a row, as a call's (ToolBlock.answers). */
+    answered?: AnsweredQuestion;
     /** What the notice shows, where it isn't the message as said (a titled warning's body; Codex's words, without "Codex: "). */
     text?: string;
     /** The agent CLI that said it ("claude-code", "codex"): its logo is the icon, in place of a "Codex:" prefix. */
@@ -417,7 +432,7 @@ export interface TurnPrompt {
     /** Each image's width and height as shown (0, 0 when unknown): its place is kept while it's fetched. */
     imageSizes?: [number, number][];
     files?: FileChip[];
-    /** Started by a slash command (/init, /review, custom commands). */
+    /** Started by a slash command (/init, /review, custom commands, one its agent CLI runs itself). */
     command?: boolean;
     /** Started by a schedule, not the user: what it is ("Scheduled (every 10m)"). */
     scheduled?: string;
@@ -511,6 +526,8 @@ export interface PermissionInteraction {
 }
 
 export interface QuestionInteraction {
+    /** The agent is still working and can take the answer as it goes. */
+    nonblocking?: boolean;
     kind: "question";
     id: string;
     toolId?: string;
@@ -675,6 +692,8 @@ export interface ModelSummary {
     supportsPdf?: boolean;
     supportsReasoning?: boolean;
     effortLevels?: EffortLevel[];
+    /** The one it runs at when none is asked for, where its provider says (Codex). */
+    defaultEffort?: EffortLevel;
     supportsFastMode?: boolean;
     deprecated?: boolean;
     /** Its provider was removed or turned off: it can't run until another model is picked. */
@@ -774,6 +793,64 @@ export interface SuggestionState {
     claimedAt?: number;
     /** Where its turn is (as Turn.pos), so a window can go to its card in turns it hasn't fetched. Missing from older servers. */
     pos?: { seg: number; index: number };
+}
+
+export type { SuggestionNote };
+
+/** A task waiting for the user, as the Suggested page lists it: its card (SuggestionCard) is asked for when it's opened. */
+export interface SuggestionRow {
+    /** The session its agent suggested it in, and its id there. */
+    session: string;
+    id: string;
+    title: string;
+    /** When it was suggested, ms. */
+    at: number;
+    /** The repository's main checkout. */
+    project: string;
+    /** Its session's title, shortened. */
+    from?: string;
+    /** The server its session is on; none: the machine asked. */
+    machine?: string;
+    /** What the agent that sorted the list says of it; none: suggested since. */
+    note?: SuggestionNote;
+}
+
+/** What the Suggested page lists. `silent`: the servers that didn't answer: theirs aren't known, which isn't none. */
+export interface SuggestionList {
+    rows: SuggestionRow[];
+    silent: string[];
+    /** Sessions sorting a project's tasks now. */
+    sorting?: SuggestionSort[];
+}
+
+export interface SuggestionSort {
+    session: string;
+    project: string;
+    /** As SuggestionRow.machine. */
+    machine?: string;
+}
+
+/** A suggested task as the message box's @ offers it. */
+export interface SuggestionMatch {
+    title: string;
+    /** Nothing is left to do: why. */
+    done?: string;
+}
+
+/** One waiting task with what its card starts from, read without opening its session. */
+export interface SuggestionCard {
+    suggestion: SuggestionState;
+    from: SuggestionFrom;
+}
+
+/** The suggesting session, as a card needs it. */
+export interface SuggestionFrom {
+    title: string;
+    cwd: string;
+    model?: string;
+    effort?: EffortLevel;
+    /** Its folder is in a Git repository: a new worktree can be made there. */
+    git: boolean;
 }
 
 /** Where a suggestion went. */
@@ -934,6 +1011,8 @@ export interface SessionState {
     id: string;
     cwd: string;
     projectName: string;
+    /** As SessionSummary.from: here too, as one not sent yet is in no list. */
+    from?: string;
     title?: string;
     createdAt: number;
     /** Saved to disk (after the first message). */
@@ -969,8 +1048,8 @@ export interface SessionState {
     contextTokens: number;
     /**
      * Context, in tokens, at which this session compacts on its own: an agent CLI's auto-compact setting for
-     * this model and account (Claude Code's /autocompact window, Codex's model_auto_compact_token_limit), or
-     * Cavvy's own threshold. Absent when compaction is off here, or the CLI decides.
+     * this model and account (Claude Code's /autocompact window, Codex's model_auto_compact_token_limit), where Claude
+     * Code says it compacts by itself, or Cavvy's own threshold. Absent when compaction is off here, or the CLI decides.
      */
     compactAt?: number;
     cost: number;
@@ -1184,6 +1263,8 @@ export interface StartRunParams {
     images?: { mediaType: string; data: string }[];
     files?: WireFile[];
     mode?: PermissionModeId;
+    /** The branch every worktree starts from, by its full name (as session.create's `worktree.from`); none: the folder's commit. */
+    from?: string;
     /** The user agreed to more than two paid-API models. */
     confirmPaid?: boolean;
 }
@@ -1290,8 +1371,16 @@ export interface ProjectInfo {
     askTrust?: boolean;
     branch?: string;
     git: boolean;
+    /** The project the folder belongs to: a worktree's is its repository's main checkout, any other folder is its own. An older server doesn't say. */
+    project?: string;
     /** A new session here can have a worktree of its own (session.create's `worktree`). An older server doesn't say. */
     ownWorktree?: true;
+    /**
+     * What that worktree starts from with nothing picked, when it isn't the folder's own commit (worktree.baseRef
+     * "fresh"): origin/main, say. Said with startMode. An older server (no `project`) may start one elsewhere without
+     * saying, and starts none from a branch picked (session.create's `worktree.from`).
+     */
+    worktreeFrom?: string;
     /** The mode a session made here starts in when none is asked for (projects.inspect and projects.trust say; an older server doesn't). */
     startMode?: PermissionModeId;
     openedAt?: number;
@@ -1489,6 +1578,8 @@ export interface ProviderInfo {
         path?: string;
         /** The CLI's own sign-in command, for when it isn't signed in. */
         signIn: string;
+        /** Cavvy can run that sign-in itself and show it in the window (providers.signIn); the others' is in a terminal. */
+        signInHere?: true;
         install: string;
         /** Settings can install it, in a terminal (CliInfo.installCommand). */
         installable?: boolean;
@@ -1506,6 +1597,30 @@ export interface ProviderInfo {
         /** Its named instances (src/providers/instances.ts), each a provider of its own in the model picker. */
         instances?: AgentInstanceInfo[];
     };
+}
+
+/** What a window shows of a CLI's sign-in: a sign-in card's steps, without what a session adds. */
+export type CliSignInView = Omit<SignInInteraction, "kind" | "id" | "toolId" | "machine">;
+
+/** A CLI's sign-in started from a window (providers.signIn). */
+export interface CliSignIn {
+    provider: string;
+    /** How it stands now; left out as it ends. */
+    view?: CliSignInView;
+    /** in: signed in, and turned on. later: the user put it off. stopped: no window was left to show it. */
+    end?: "in" | "later" | "stopped";
+    /** It's signed in, but couldn't be turned on: why. */
+    error?: string;
+}
+
+/** A folder the user has worked in with Claude Code or Codex in a terminal, offered as a first project. */
+export interface SuggestedProject {
+    path: string;
+    name: string;
+    /** When it was last used there. */
+    at: number;
+    /** The CLIs whose history has it. */
+    from: string[];
 }
 
 /** A named instance of an agent CLI: "Claude Code · OpenRouter". */
@@ -1671,7 +1786,7 @@ export interface UsageCostTypes { input: number; cacheRead: number; cacheWrite: 
 export interface UsageTotals {
     inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number;
     cost: number; planEquivalent: number; unknown: boolean;
-    /** Part of the cost is at a guessed price: a newer model, priced like its family's latest Cavvy knows. */
+    /** Part of the cost is at an estimated price: a newer model, priced from a public list nobody has checked or like its family's latest. */
     estimated?: boolean;
     costByType: UsageCostTypes; cacheSavings: number;
 }
@@ -2042,6 +2157,8 @@ export interface GitBranchEntry {
     /** Local: "feature"; remote: "origin/feature". */
     name: string;
     upstream?: string;
+    /** At the commit its upstream is at, as last fetched. */
+    synced?: true;
     /** Last commit, ms. */
     at?: number;
     /** Checked out in this other worktree. */
@@ -2051,6 +2168,8 @@ export interface GitBranchEntry {
 }
 export interface GitBranchList {
     current?: string;
+    /** The remote's main branch (origin/HEAD): "origin/main", say. */
+    main?: string;
     local: GitBranchEntry[];
     remote: GitBranchEntry[];
     /** A new branch's name from the session's title (with the branch prefix), when no branch has it. */
@@ -2153,6 +2272,8 @@ export interface GuiSettings {
     browser?: boolean;
     /** The Simulator tools and pane (false turns them off; true, the default, is stored as unset). */
     simulator?: boolean;
+    /** Agents may use this Mac's apps (off, the default, is stored as unset). */
+    computerUse?: boolean;
     allowBypass?: boolean;
     /** Bypass can always be chosen here (one of the user's servers): the switch that allows it has nothing to do. */
     bypassAlways?: boolean;
@@ -2202,10 +2323,11 @@ export interface ProjectSearchResult {
 /**
  * A file of the session's, for the file viewer. `path`: absolute, as named; `rel`: from the session's folder. Text
  * comes whole up to a cap (`large` past it), an image as its bytes, anything else that isn't text as `binary`.
+ * `version`: what a save of it names (fs.save); `rev`: what asking for it again names (fs.document's `have`).
  */
 export type FileContent = { path: string; rel: string; size: number } & (
-    | { kind: "text"; text: string }
-    | { kind: "image"; mediaType: string; data: string }
+    | { kind: "text"; text: string; version?: string; rev?: string }
+    | { kind: "image"; mediaType: string; data: string; rev?: string }
     | { kind: "binary" }
     | { kind: "large" }
 );
@@ -2276,6 +2398,10 @@ export interface BrowserTabInfo {
     crashed: boolean;
     /** The browser's own id for the tab: the desktop app shows that view of it in the pane (browser/host.ts). */
     targetId?: string;
+    /** Why there's nothing to show of the page at `url`, in a line: it didn't load, or it crashed. */
+    failed?: string;
+    /** The last download the person started in the tab, refused (all are), counted: another is a new `id`. */
+    download?: { id: number; name: string };
     /** A confirm or prompt waiting for an answer. */
     dialog?: { type: string; message: string; defaultPrompt?: string };
     /** A dropdown the person clicked in the pane: its options, which the pane lists (browser.choose picks one). */
@@ -2292,12 +2418,21 @@ export interface BrowserState {
     error?: string;
     tabs: BrowserTabInfo[];
     active?: number;
+    /** When the agent last did something in it (not just read it). Missing: not yet, or an older machine. */
+    agentAt?: number;
     /** On a server: this session's pages are open on the user's Mac (for viewers other than the lending Mac). */
     onMac?: boolean;
 }
 
 /** What the pane's address bar and tab strip can ask for. */
 export type BrowserCommand = "goto" | "back" | "forward" | "reload" | "new_tab" | "switch_tab" | "close_tab";
+
+/** Computer use on this machine: whether it can be offered (the user's own Mac), and which of macOS's permissions its helper has. */
+export interface ComputerAccessState {
+    available: boolean;
+    control?: boolean;
+    screen?: boolean;
+}
 
 // ---------------------------------------------------------------------------
 // The simulator (src/simulator): Xcode's iOS simulators, seen and used from the GUI's Simulator pane.
@@ -2337,7 +2472,8 @@ export type SimulatorInputKind = "touch" | "keyboard" | "buttons";
 
 /** What a person did in the Simulator pane. A touch is at a fraction of the screen (0…1 each way); a key by KeyboardEvent.code. */
 export type SimulatorInput =
-    | { kind: "touch"; phase: "down" | "move" | "up"; x: number; y: number }
+    /** `tap`: down and up in one, for a window whose messages may be held up on the way. */
+    | { kind: "touch"; phase: "down" | "move" | "up" | "tap"; x: number; y: number }
     | { kind: "key"; code: string; down: boolean }
     | { kind: "button"; name: "home" | "lock" }
     /** Text as it is (a paste, an input method's result), not keys. */
@@ -2439,6 +2575,8 @@ export interface MachineOverview {
 /** Why something on a server didn't happen, in words for the user: what, ssh's own line, and what to do. */
 export interface ServerProblem {
     message: string;
+    /** It refused this computer's keys, and says it takes a password too (Cavvy signs in with keys only): the command that asks for it once and puts the key there. */
+    password?: string;
     detail?: string;
     fix?: string;
 }
@@ -2535,14 +2673,17 @@ export type ServerEvent =
     /**
      * A picture of the session's simulator screen, for a window watching it (simulator.watch), sent after it acknowledges the last
      * (simulator.ack). `data`: a JPEG, binary on the picture socket and base64 on the RPC connection; `width` and `height`:
-     * the screen's size in device pixels (the picture may be smaller).
+     * the screen's size in device pixels (the picture may be smaller). `video`: `data` is one of a video's (HEVC, each NAL unit after
+     * its length), for one that asked for it; `key` needs none before it, and `sets` are the parameter sets it's decoded with (base64).
      */
-    | { type: "simulator.frame"; sessionId: string; frameId: string; data: Uint8Array | string; width: number; height: number }
+    | { type: "simulator.frame"; sessionId: string; frameId: string; data: Uint8Array | string; width: number; height: number; video?: { key: boolean; sets?: string[] } }
     /**
      * `pos`: where in the shell's output this ends (the window gives it back to
      * terminal.attach). `reset`: the window's screen is to be reset before `data`,
      * which replays all the output kept.
      */
+    /** The phones let in, the pairing code on screen or who's connected changed (phones.state). */
+    | { type: "phones.changed"; state: PhonesState }
     /** An agent added or removed a server (ServerAdd, ServerRemove): how many this machine knows now. */
     | { type: "servers.changed"; count: number }
     | { type: "terminal.data"; id: string; data: string; pos: number; reset?: boolean }
@@ -2571,8 +2712,12 @@ export type ServerEvent =
     /** `after`: after what's typed in the composer (a steer handed back), not before it. */
     | { type: "draft"; sessionId: string; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[]; after?: true }
     | { type: "models.changed" }
+    /** A CLI's sign-in started with providers.signIn, to the windows that asked: how it stands (`view`), or how it ended. */
+    | ({ type: "providers.signIn" } & CliSignIn)
     /** A project's scripts changed (in any window); `project` is ProjectScripts.project. */
     | { type: "scripts.changed"; project: string }
+    /** What the list says of suggested tasks changed, or a session began or stopped sorting them. */
+    | { type: "suggestions.changed" }
     /** An agent CLI reported where the user's plan stands. */
     | { type: "limits"; limits: PlanLimits }
     /** A CLI served an alias as this model on this account (the model limits that cover it): ServedModel. */
@@ -2672,6 +2817,31 @@ export interface HelloResult {
     far?: boolean;
 }
 
+/** A phone this machine lets in (src/link). */
+export interface PhoneInfo {
+    /** Its public key. */
+    id: string;
+    name: string;
+    addedAt: number;
+    /** When it last connected. */
+    seenAt?: number;
+    connected: boolean;
+}
+
+/** `code`: the pairing code on screen, as its QR says it. */
+export interface PhonesState {
+    phones: PhoneInfo[];
+    code?: { url: string; expiresAt: number };
+}
+
+/** Where a machine is found by a phone, and what it's called: `id` its public key, `platform` its icon. */
+export interface MachineCardInfo {
+    id: string;
+    relay?: string;
+    name: string;
+    platform: string;
+}
+
 /** How late the server ran what was due, in ms, since `since` (ms since the epoch): over that many ticks, and the worst. */
 export interface LoopLag {
     since: number;
@@ -2697,6 +2867,9 @@ export interface ServerMemory {
     extraMB?: number;
     types?: [string, number][];
 }
+
+/** What an image is asked to fit in, in pixels: scaled down to it, never up. */
+export interface ImageBox { width: number; height: number }
 
 export interface Methods {
     // Servers: other machines this Cavvy runs on, reached over SSH (src/servers/manager.ts). Not offered by a
@@ -2742,6 +2915,17 @@ export interface Methods {
     "peers.send": { params: { id: string; message: string; from: { id: string; title: string; mode: string } }; result: unknown };
     /** A new session on this server in `cwd`, started by a session on another machine (`from`), with `prompt` as its first message. */
     "peers.start": { params: { cwd: string; prompt: string; title?: string; model?: string; effort?: string; from: { id: string; title: string; mode: string } }; result: unknown };
+    /** The phones this machine lets in. */
+    "phones.state": { params: Record<string, never>; result: PhonesState };
+    /** A new pairing code, good once, for two minutes; and off the screen again. */
+    "phones.showCode": { params: Record<string, never>; result: PhonesState };
+    "phones.hideCode": { params: Record<string, never>; result: null };
+    /** No longer let in, here and on the user's servers: what it has open is cut now. */
+    "phones.remove": { params: { id: string }; result: null };
+    /** On a server, from the user's own computer: lets in a phone paired there. */
+    "phones.allow": { params: { id: string; name: string; pairedAt?: number }; result: MachineCardInfo };
+    /** On a server, from the user's own computer: the phones only it had let in go (the server is being removed there). */
+    "phones.leave": { params: Record<string, never>; result: null };
     "servers.list": { params: Record<string, never>; result: { servers: ServerSummary[] } };
     /**
      * Each server's sessions, kept up to date from then on (servers.overview events) for the window that asks, which
@@ -2794,12 +2978,15 @@ export interface Methods {
     "browser.state": { params: { id: string }; result: BrowserState };
     /**
      * The window shows the session's current tab, in a pane of this size (CSS pixels; `scale`: device pixels per CSS pixel):
-     * the page takes that size, and frames come as browser.frame until browser.unwatch. Another call with a new size resizes.
+     * the page takes that size, and frames come as browser.frame until browser.unwatch. Another call with a new size resizes. `adapt`: they're as heavy as its
+     * connection takes, and may be WebP (src/browser/pace.ts); it says in its browser.ack how long a word there and back takes, in ms.
+     * A chat preview follows the existing viewport. Its dimensions are a fallback for older machines. `side`: how many pixels its
+     * longer side is drawn at, so its pictures needn't have more; they may be WebP.
      */
-    "browser.watch": { params: { id: string; width: number; height: number; scale: number }; result: BrowserState };
+    "browser.watch": { params: { id: string; width: number; height: number; scale: number; adapt?: boolean; preview?: boolean; side?: number }; result: BrowserState };
     "browser.unwatch": { params: { id: string }; result: null };
     /** The window has received this frame; decoding independently retains only the latest waiting picture. */
-    "browser.ack": { params: { id: string; frameId: string }; result: null };
+    "browser.ack": { params: { id: string; frameId: string; trip?: number }; result: null };
     /** What the person did in the pane; the agent is told of it (a pointer only moving isn't). */
     "browser.input": { params: { id: string; tab?: number; input: BrowserInput }; result: null };
     /** The address bar and the tab strip: the person opening or leaving a page drives the tab. */
@@ -2811,15 +2998,27 @@ export interface Methods {
      * `list` is that list's id: a pick made in a list that's been replaced since picks nothing.
      */
     "browser.choose": { params: { id: string; index?: number; tab?: number; list?: number }; result: null };
+    /**
+     * What the page has the focus on to type in, once the last input has reached it: a phone opens its keyboard for it. `kind`
+     * is an input's type or inputmode, absent when there's nothing to type in. `reveal` scrolls it into view.
+     */
+    "browser.typing": { params: { id: string; tab?: number; reveal?: boolean }; result: { kind?: string } };
     /** The pane's find bar, in a page of the headless browser: `query` ("" clears what it marked); `step` 0 searches anew, 1 and -1 go to the next and previous match. `active` counts from 1 (0: none). */
     "browser.find": { params: { id: string; query: string; step?: number; tab?: number }; result: { matches: number; active: number } };
+    /**
+     * Whether computer use can be offered here, and with `look` (which starts its helper) what macOS allows it.
+     * `computer.ask` has macOS ask for one, and opens its page in System Settings.
+     */
+    "computer.access": { params: { look?: boolean }; result: ComputerAccessState };
+    "computer.ask": { params: { what: "control" | "screen" }; result: null };
     /** The session's simulator: its device, whether it runs, and the devices there are (looked up again). */
     "simulator.state": { params: { id: string }; result: SimulatorState };
     /**
      * The window shows the session's simulator: its pictures come as simulator.frame until simulator.unwatch. `side`: the longest
-     * side the pane draws the screen at, in device pixels, so pictures aren't larger than shown (called again when it changes).
+     * side the pane draws the screen at, in device pixels, so pictures aren't larger than shown (called again when it changes). `video`: from a window across a
+     * network, which can show video: it gets that where the Mac can make it. Called again, it starts afresh.
      */
-    "simulator.watch": { params: { id: string; side?: number }; result: SimulatorState };
+    "simulator.watch": { params: { id: string; side?: number; video?: boolean }; result: SimulatorState };
     "simulator.unwatch": { params: { id: string }; result: null };
     /** The window has received this picture. */
     "simulator.ack": { params: { id: string; frameId: string }; result: null };
@@ -2884,14 +3083,16 @@ export interface Methods {
      */
     "sessions.lists": { params: { limit?: number }; result: { sessions: SessionSummary[]; archived: SessionSummary[]; seq: number } };
     /** Prompts and replies in every session containing `query` (literal, any case, 2–200 characters). `archived` limits it to archived (true) or other (false) sessions. */
-    "sessions.search": { params: { query: string; limit?: number; archived?: boolean; /** The rest of the search just asked: with what its servers found (SessionSearchResult.pending). */ rest?: boolean; /** From a window on a server (its name), of the user's own computer: its sessions and the other servers', that server searching its own. */ others?: string }; result: SessionSearchResult };
+    "sessions.search": { params: { query: string; limit?: number; archived?: boolean; /** The rest of the search just asked: with what its servers found (SessionSearchResult.pending). */ rest?: boolean; /** From a window on a server (its name), of the user's own computer: its sessions and the other servers', that server searching its own. */ others?: string; /** This computer's sessions only, not its servers' (a phone asks each of them itself). */ alone?: boolean }; result: SessionSearchResult };
     /** Search is about to be used (its box opened): what it reads is read meanwhile. Answered at once. */
     "sessions.searchWarm": { params: Record<string, never>; result: null };
     /**
      * `worktree`: in a worktree of its own, on a new branch named from `about` (its first message), where the folder is in
-     * a Git repository; elsewhere in the folder, as without it (an older server ignores it). See ProjectInfo.ownWorktree.
+     * a Git repository with a commit; elsewhere in the folder, as without it (an older server ignores it). See ProjectInfo.ownWorktree.
+     * `from`: the branch it starts from, by its full name (refs/heads/…, refs/remotes/…); none: ProjectInfo.worktreeFrom.
+     * `project`: the project it's listed under, when `cwd` is another checkout of the same repository (a pull request's worktree).
      */
-    "session.create": { params: { cwd: string; model?: string; mode?: PermissionModeId; worktree?: { about: string } }; result: SessionSnapshot };
+    "session.create": { params: { cwd: string; model?: string; mode?: PermissionModeId; worktree?: { about: string; from?: string }; project?: string }; result: SessionSnapshot };
     /** `last`: only the last that many turns (the rest are counted in `earlier`); all without it. */
     /** `last`: no more than this many of its latest turns; `budget`: and no more than fit this many bytes (at least one). */
     /** `since`: what the window had (its snapshot's epoch, the last seq it applied): what it missed, if it can be had. */
@@ -2928,7 +3129,14 @@ export interface Methods {
     "session.shown": { params: { id?: string; reading?: string[] }; result: null };
     /** `literal`: send a leading /word as a message. Unknown commands fail with `unknown_command`, so clients keep the draft. */
     /** `mode`: what it does if a turn is running (default: the followUpBehavior setting). */
-    "session.send": { params: { id: string; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[]; literal?: boolean; mode?: FollowUpMode }; result: { queued: boolean } };
+    /**
+     * `once`: a mark of the sender's own; sent again with it (the answer was lost with the connection), it's answered as the first was.
+     * `after`: the last turn as the sender knew it (null: none). Refused (`moved`) if there's been another since, or something is asked:
+     * for a message that waited for a connection.
+     */
+    "session.send": { params: { id: string; once?: string; after?: { id: string; at?: number } | null; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[]; literal?: boolean; mode?: FollowUpMode }; result: { queued: boolean } };
+    /** Whether a message with this `once` came. `epoch`: the session's (SessionSnapshot) as it was sent; another now, and nobody knows. */
+    "session.had": { params: { id: string; once: string; epoch?: string }; result: { had?: boolean } };
     "session.interrupt": { params: { id: string }; result: null };
     "session.respond": { params: { id: string; interactionId: string; response: InteractionResponse }; result: null };
     "session.setModel": { params: { id: string; ref: string; persist?: boolean }; result: null };
@@ -2977,6 +3185,8 @@ export interface Methods {
     /** The branch of the folder against its upstream, from local refs (no network). */
     "git.sync": { params: { cwd: string; sessionId?: string }; result: GitSyncInfo };
     "git.branches": { params: { cwd: string; sessionId?: string }; result: GitBranchList };
+    /** The folder's uncommitted files and their counts, no lines: what a window lists before a session is there. `path`: that one file, with its lines. */
+    "git.changes": { params: { cwd: string; path?: string }; result: GitChangesInfo };
     /** Fetch the branch's remote (or origin). */
     "git.fetch": { params: { cwd: string; sessionId?: string }; result: GitSyncInfo & { remote: string } };
     /** Fetch, then fast-forward only; refused while a session works in the folder. */
@@ -2989,6 +3199,27 @@ export interface Methods {
     "git.pullRequests": { params: { cwd: string; sessionId?: string }; result: GitPrListInfo };
     /** Pull request `pr` (#123, 123 or its URL) checked out in a worktree of its own. */
     "git.prWorktree": { params: { cwd: string; sessionId?: string; pr: string }; result: GitPrWorktree };
+    /**
+     * GitHub (src/server/github): the pull requests and issues of `cwd`'s repository, through the person's own gh (codes
+     * not_github, gh_missing, sign_in, needs_trust, offline, rate). `query`: GitHub's search words. `after`: GhList.next.
+     */
+    "github.list": { params: { cwd: string; sessionId?: string; kind: "pr" | "issue"; query: string; after?: string }; result: GhList };
+    /** What was open when it was last looked at, without asking GitHub: to show until it answers. */
+    "github.kept": { params: { cwd: string; sessionId?: string; kind: "pr" | "issue" }; result: { list?: GhList } };
+    "github.pull": { params: { cwd: string; sessionId?: string; number: number }; result: GhPull };
+    /** `count`: how many files it's known to change, so they're asked for side by side. */
+    "github.files": { params: { cwd: string; sessionId?: string; number: number; count?: number }; result: GhFiles };
+    "github.issue": { params: { cwd: string; sessionId?: string; number: number }; result: GhIssue };
+    "github.choices": { params: { cwd: string; sessionId?: string }; result: GhChoices };
+    /** The end of a failed GitHub Actions job's log. */
+    "github.checkLog": { params: { cwd: string; sessionId?: string; job: string }; result: { text: string } };
+    /** One thing done there as the person signed in; `number`: the pull request or issue. `repo`: the one on screen; refused when the folder's is another by now. */
+    "github.act": { params: { cwd: string; sessionId?: string; repo?: string; number: number; action: GhAction }; result: GhActed };
+    "github.createIssue": { params: { cwd: string; sessionId?: string; repo?: string; title: string; body?: string; labels?: string[]; assignees?: string[] }; result: { number: number; url: string } };
+    /** The guide kept for a pull request, and whether one is being written. `write`: write it now (a model's one-off), and answer once it's there. */
+    "github.guide": { params: { cwd: string; sessionId?: string; repo?: string; number: number; write?: boolean }; result: { guide?: GhGuide; writing?: boolean } };
+    /** The views saved for the repository. `save`: keep one first; without a name, forget it. */
+    "github.views": { params: { cwd: string; sessionId?: string; save?: Partial<GhView> & { id: string } }; result: GhView[] };
     "session.gitPublishInfo": { params: { id: string }; result: GitPublishInfo };
     "session.gitPublish": { params: { id: string } & GitPublishRequest; result: { pr?: GitPrInfo; created?: true } };
     "session.gitPrState": { params: { id: string }; result: { pr?: GitPrInfo } };
@@ -3014,6 +3245,14 @@ export interface Methods {
     "session.planInfo": { params: { id: string; toolId?: string }; result: PlanInfo };
     /** A managed worktree on a new branch, and a new session there working on the plan; the plan card is answered so the planning session stops. */
     "session.implementPlan": { params: ImplementPlanParams; result: ImplementPlanResult };
+    /** Tasks waiting for the user on this machine; `servers`: and on the servers it's connected to. */
+    "suggestions.list": { params: { servers?: boolean }; result: SuggestionList };
+    /** Those waiting in `cwd`'s project whose title has every word of `query`, most important first. */
+    "suggestions.find": { params: { cwd: string; query: string }; result: SuggestionMatch[] };
+    /** Starts a session in `project` (or gives the one at it already) whose agent checks the tasks waiting there and notes each in plain words. */
+    "suggestions.sort": { params: { project: string; model: string; effort?: string }; result: { sessionId: string } };
+    /** One of them, to show its card outside its session. */
+    "session.suggestionCard": { params: { id: string; suggestionId: string }; result: SuggestionCard };
     /** A suggested task's card: claim it to start it, record how the start went, dismiss or restore it (SuggestionAction). */
     "session.suggestion": { params: { id: string; suggestionId: string } & SuggestionAction; result: SuggestionState };
     /**
@@ -3066,9 +3305,9 @@ export interface Methods {
     /** A block of a turn whole: one sent without all of itself (ThinkingBlock.omitted). Null when it's gone. */
     "session.block": { params: { id: string; turnId: string; blockId: string }; result: Block | null };
     /** The images a prompt carried, by its turn's `pos` (TurnPrompt only says how many). */
-    /** `thumb`: each as its row shows it (a small WebP), for a window across a network; the images themselves otherwise. */
-    "session.promptImages": { params: { id: string; seg: number; index: number; thumb?: boolean }; result: { images: { mediaType: string; data: string }[] } };
-    "session.toolImage": { params: { id: string; key: string; thumb?: boolean }; result: { mediaType: string; data: string } };
+    /** `thumb`: each as its row shows it (a small WebP), for a window across a network; the images themselves otherwise. `box`: as fs.image's. */
+    "session.promptImages": { params: { id: string; seg: number; index: number; thumb?: boolean; box?: ImageBox }; result: { images: { mediaType: string; data: string; copy?: true }[] } };
+    "session.toolImage": { params: { id: string; key: string; thumb?: boolean; box?: ImageBox }; result: { mediaType: string; data: string; copy?: true } };
     /** One of the session's schedules: pause, resume, run now, or delete. `found` false: it's gone already. */
     "session.schedule": { params: { id: string; scheduleId: string; action: "pause" | "resume" | "run" | "delete" }; result: { found: boolean } };
     /** Pick up again by itself once the usage limit that stopped the last turn resets (after "Don't continue"). Refused, with why, when it can't. */
@@ -3092,6 +3331,19 @@ export interface Methods {
     "providers.removeKey": { params: { provider: string }; result: { reset: ModelSettingName[] } };
     /** Turn on an agent CLI provider after checking (with the CLI) that it's installed and signed in. */
     "providers.connectCli": { params: { provider: string }; result: { description: string; warning?: string; model?: string } };
+    /**
+     * Signs an agent CLI in on this machine, with its own sign-in, and turns it on: Cavvy runs the command and this
+     * window is sent how it stands (the `providers.signIn` event) until it ends, at once when it's signed in already.
+     * Refused ("unsupported") for a CLI whose sign-in Cavvy can't run itself.
+     */
+    "providers.signIn": { params: { provider: string }; result: null };
+    /** A step the user took in one: starting over, putting it off, or the code its page gave. */
+    "providers.signInAct": { params: { provider: string; action: SignInAction }; result: null };
+    /**
+     * Installs an agent CLI on this machine with its own installer, in the background: providers.list says while it
+     * runs (`installing`) and why it failed (`installError`). One that failed before is tried again.
+     */
+    "providers.install": { params: { provider: string }; result: { installed: boolean } };
     /** Set all of an agent CLI's environment variables (those left out are removed). It has to be turned on. */
     "providers.setEnv": { params: { provider: string; vars: AgentEnvVar[] }; result: null };
     /** Add a named instance of an agent CLI (`base`: claude-code, codex, …); its models are listed with its setup. */
@@ -3104,7 +3356,17 @@ export interface Methods {
     /** Import one into a Cavvy session (or open the one that already holds it). */
     "cliSessions.import": { params: { cwd: string; source: string; id: string }; result: SessionSnapshot };
     "projects.recent": { params: Record<string, never>; result: ProjectInfo[] };
-    "projects.inspect": { params: { path: string }; result: ProjectInfo };
+    /** This window's browser before a session is started. No chat or worktree is created. */
+    /** `server`: the folder is on that server of this machine's, so its pages open here as that server's sessions' do (lent). */
+    "projects.browser": { params: { cwd: string; server?: string }; result: { id: string } };
+    /**
+     * The first message was sent: the window's new-session pages open in `sessionId`'s browser instead (the same
+     * addresses and tab). Null when it had none. `id`: the session here that lends its browser, for a server's.
+     */
+    "projects.browserMove": { params: { sessionId: string; title?: string }; result: { state: BrowserState; id?: string } | null };
+    "projects.inspect": { params: { path: string; home?: boolean }; result: ProjectInfo };
+    /** Folders the user's Claude Code and Codex history names, newest first: a first project to offer when there are none. */
+    "projects.suggested": { params: Record<string, never>; result: SuggestedProject[] };
     "projects.worktrees": { params: { path: string }; result: WorktreeInfo[] };
     /** `git worktree add -b`, with the repository's hooks off. */
     "projects.createWorktree": { params: CreateWorktreeParams; result: CreateWorktreeResult };
@@ -3121,7 +3383,12 @@ export interface Methods {
     "runs.start": { params: StartRunParams; result: { runId: string; results: RunResult[] } };
     "projects.trust": { params: { path: string; trust: boolean }; result: ProjectInfo };
     "projects.forget": { params: { path: string }; result: null };
-    "fs.mentions": { params: { cwd: string; query: string }; result: string[] };
+    /** Put a folder first among the recent projects, without a session in it. */
+    "projects.remember": { params: { path: string }; result: ProjectInfo };
+    /** `limit`: how many at most (12 unless given, 200 at most). */
+    "fs.mentions": { params: { cwd: string; query: string; limit?: number }; result: string[] };
+    /** Direct children for Add to chat, relative to the project. Folders end in /. */
+    "fs.children": { params: { cwd: string; dir: string }; result: string[] };
     "fs.dirs": { params: { path: string }; result: { path: string; parent?: string; dirs: string[] } };
     /** A new, empty folder `name` in the folder `path` (Open a project folder's New folder): its absolute path. */
     "fs.mkdir": { params: { path: string; name: string }; result: { path: string } };
@@ -3136,8 +3403,8 @@ export interface Methods {
     "fs.open": { params: { sessionId?: string; cwd?: string; path?: string; gitToken?: string; line?: number; col?: number; folder?: boolean }; result: { editor: string } };
     /** Which of these paths (from agent text) are files inside the session's roots: each one's absolute path, or null. At most 200. */
     "fs.exists": { params: { sessionId?: string; cwd?: string; paths: string[] }; result: (string | null)[] };
-    /** A PNG, JPEG, GIF or WebP file anywhere on this machine (judged by its bytes; a relative path is the session's), for showing an image the model's reply names. */
-    "fs.image": { params: { sessionId?: string; cwd?: string; path: string }; result: { mediaType: string; data: string } };
+    /** A PNG, JPEG, GIF or WebP file anywhere on this machine (judged by its bytes; a relative path is the session's), for showing an image the model's reply names. `box`: a copy of it that fits there, when that's fewer bytes (a phone's; `copy` says it's one), with the `version` of the file it's of: asked with that, a file that isn't it any more is refused ("changed"). `have`: the `version` of the copy the asker holds; while the file is that still, the answer is `same`, with no `data`. */
+    "fs.image": { params: { sessionId?: string; cwd?: string; path: string; box?: ImageBox; version?: string; have?: string }; result: { mediaType: string; data: string; copy?: true; version?: string; same?: true } };
     /** Go to file: the files of the session's folder (as @-mentions list them: ignored ones left out) that best match `query`, best first. */
     "fs.files": { params: { sessionId?: string; cwd?: string; query: string; limit?: number }; result: { paths: string[] } };
     /**
@@ -3147,10 +3414,15 @@ export interface Methods {
     "fs.search": { params: { sessionId?: string; cwd?: string; query: string; caseSensitive?: boolean; wholeWord?: boolean; regex?: boolean }; result: ProjectSearchResult };
     /** Stop this window's search under way, if any (`sessionId`: the session it was for, so it goes to that session's machine). */
     "fs.searchCancel": { params: { sessionId?: string }; result: null };
+    /** The Files tab works in the inspected project before a session, or the session's own folder. */
+    /** `have`: the `rev` of the copy the asker holds. While the file is that still, the answer is "same" without it. */
+    "fs.document": { params: { cwd: string; sessionId?: string; path: string; have?: string }; result: FileContent | { kind: "same" } };
+    "fs.save": { params: { cwd: string; sessionId?: string; path: string; version: string; text: string }; result: null };
     /** A file inside the session's folders, for the file viewer: refused ("outside") past them, links followed included. */
     "fs.read": { params: { sessionId?: string; cwd?: string; path: string }; result: FileContent };
     /** Uses the cwd's default provider unless given; an optional command name is checked before creating a session. */
-    "commands.list": { params: { cwd: string; provider?: string; command?: string }; result: CommandInfo[] };
+    /** `home`: for the new-session screen, without those that need an open session. `command`: refused when a first message can't be it. */
+    "commands.list": { params: { cwd: string; provider?: string; command?: string; home?: boolean }; result: CommandInfo[] };
     /** Plugins and marketplaces, with each plugin's state for `cwd`'s folder (without one: the user's own settings only). */
     "plugins.list": { params: { cwd?: string }; result: PluginsInfo };
     /** Change plugins or marketplaces. Fetching (git, npm) happens before it answers; every open folder reloads after. */
@@ -3170,7 +3442,7 @@ export interface Methods {
     "limits.refresh": { params: { plans?: { provider: string; accountId?: string }[]; force?: boolean }; result: null };
     /** Tokens and cost per provider and model, from the session transcripts. */
     /** `brief`: without `buckets`, for another machine adding this one's to its own. */
-    "usage.summary": { params: { days: UsageDays; brief?: boolean; /** This computer's own at once if its servers are slow (UsageSummary.waiting), for a window that then asks for the rest. */ first?: boolean; /** The rest of the summary just asked for: with the servers it was waiting for. */ rest?: boolean }; result: UsageSummary };
+    "usage.summary": { params: { days: UsageDays; brief?: boolean; /** This computer's own at once if its servers are slow (UsageSummary.waiting), for a window that then asks for the rest. */ first?: boolean; /** This machine's own, without its servers': a phone asks each itself. */ alone?: boolean; /** The rest of the summary just asked for: with the servers it was waiting for. */ rest?: boolean }; result: UsageSummary };
     /** Whether the desktop app is behind origin/main, as of the last check. */
     "app.update.get": { params: Record<string, never>; result: AppUpdateInfo };
     /** Fetch origin/main now and compare it with the installed build. `maxAgeMs`: unless the last check is newer than that. */

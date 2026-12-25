@@ -1,22 +1,22 @@
 import { RenderBoundary } from "./components/ui/ErrorBoundary";
 import { watchCodeMetrics } from "./lib/code-metrics";
 import { batch, createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Switch, untrack, type JSX } from "solid-js";
-import { Unplug } from "lucide-solid";
+import { PanelRight, Unplug } from "lucide-solid";
 import { ErrorCards } from "./components/ErrorCards";
 import { activate, app, attentionCount, awayUnopened, themeEvents, connFor, connNote, handleFor, homeOn, linkedMachine, machineLink, problemFor, reportError, restoreActiveSession, rpc, rpcFor, serversUi, type SessionHandle } from "./state/app";
 import { tabMachines } from "./lib/terminal";
 import type { Rpc } from "./lib/rpc";
-import { cycleSession, far, interrupt, newSession, openReview, togglePanel, toggleSidebar } from "./state/actions";
+import { collapsePanel, cycleSession, far, interrupt, newSession, openReview, togglePanel, toggleSidebar } from "./state/actions";
 import { prefs, setPrefs } from "./state/prefs";
-import { agentFocus, closeReview, dockHeight, inspectorDrag, inspectorWidth, paletteOpen, railDrag, railOpen, requestComposerFocus, review, reviewDrag, panelFull, setPanelFull, setAgentFocus, setInspectorDrag, setInspectorWidth, setModelPickerOpen, setPaletteOpen, setRailOpen, setReview, setSettingsTab, setShellLayout, settingsTab, shellLayout, terminalDrag, terminalMax, terminalShown, setTerminalShown, panelHold, setPanelHold, inspectorDocking, setInspectorDocking, tracksSliding, setTracksSliding } from "./state/ui";
+import { github, onGithub, agentFocus, inspectorPane, setInspectorPane, dockHeight, inspectorDrag, inspectorWidth, paletteOpen, railDrag, railOpen, requestComposerFocus, review, panelFull, setPanelFull, setAgentFocus, setInspectorDrag, setInspectorWidth, setModelPickerOpen, setPaletteOpen, setRailOpen, setReview, setSettingsTab, setShellLayout, settingsTab, shellLayout, panelHold, setPanelHold, inspectorDocking, setInspectorDocking, tracksSliding, setTracksSliding, railYields, welcome } from "./state/ui";
 import { electron, isDesktop, isElectron, isTauri, machine, os, windowCommand, type QuitAsk } from "./lib/platform";
 import { installWindowDrag } from "./lib/window-drag";
 
 /** Loaded with the first theme chosen: a window with none carries none of it. */
 const ThemeBackdrop = lazy(themeEvents);
 import { canStop } from "./lib/session-status";
-import { actionOf, setEnterSends } from "./state/keybindings";
-import { clampInspectorWidth, closesOnShrink, columnSteps, conversationLeast, docksInPlace, heldSizes, requestCloses, tracks, COLUMN_NARROW, COLUMN_SHORT, INSPECTOR_DEFAULT, INSPECTOR_MOVES, windowLayout } from "./lib/layout";
+import { actionOf, setEnterSends, withShortcut } from "./state/keybindings";
+import { INSPECTOR_DEFAULT, clampInspectorWidth, closesOnShrink, columnSteps, conversationLeast, docksInPlace, heldSizes, inspectorMode, requestCloses, tracks, COLUMN_NARROW, COLUMN_SHORT, INSPECTOR_MOVES, windowLayout } from "./lib/layout";
 import { asideFocused, besideReads, focusMoved, prune, restoreSplit, split } from "./state/split";
 import { warmUp } from "./lib/highlight";
 import { warmMarkdown } from "./lib/markdown";
@@ -26,9 +26,10 @@ import { Sidebar } from "./components/Sidebar";
 import { Header, RailButtons } from "./components/Header";
 import { Panes } from "./components/Panes";
 import { AgentView } from "./components/Agents";
-import { ReviewRail, RightPanel } from "./components/RightPanel";
+import { ProjectPanel, ReviewTabs, RightPanel } from "./components/RightPanel";
 import { preloadTerminal, TerminalPanel, terminalOpenedEarly } from "./components/TerminalPanel";
-import { openFind, terminalLogin, setTerminalLogin, setHomeLogin, terminalActions, terminalOpen, setTerminalOpen, mcpOpen, planDialog, rewindOpen, viewedImage, commitRequest, archiveRequest, folderPickerOpen, deletedOpen, gitDialog, gitModule, openGit } from "./state/ui";
+import { terminalOpen, setTerminalOpen } from "./state/terminal";
+import { openFind, terminalLogin, setTerminalLogin, setHomeLogin, terminalActions, mcpOpen, planDialog, rewindOpen, viewedImage, commitRequest, archiveRequest, folderPickerOpen, deletedOpen, gitDialog, gitModule, openGit } from "./state/ui";
 import { Home } from "./components/Home";
 import { CommandPalette } from "./components/CommandPalette";
 import { TrustDialog } from "./components/TrustDialog";
@@ -136,7 +137,8 @@ function InspectorResizer() {
             aria-valuenow={shellLayout().inspector.width}
             tabIndex={0}
             onPointerDown={start}
-            onDblClick={() => set(INSPECTOR_DEFAULT)}
+            // Back to the automatic width; where that wouldn't dock (and so would close the panel), the widest that does.
+            onDblClick={() => (inspectorMode(shellLayout().sheet.w, INSPECTOR_DEFAULT) === "dock" ? setInspectorWidth(undefined) : set(INSPECTOR_DEFAULT))}
             onKeyDown={(e) => {
                 if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
                 e.preventDefault();
@@ -167,7 +169,7 @@ function slides(): Animation[] {
 
 /**
  * Keeps the window's layout (lib/layout.ts) for the window's size and what's open: the rail docked
- * or a drawer, the inspector docked or floating, the terminal's row. Draws nothing.
+ * or a drawer, the inspector docked or floating. Draws nothing.
  * `panel`/`review`: the inspector's two contents are showing.
  */
 function LayoutKeeper(p: { panel: boolean; review: boolean }) {
@@ -184,23 +186,22 @@ function LayoutKeeper(p: { panel: boolean; review: boolean }) {
         onCleanup(() => window.removeEventListener("resize", resized));
     });
     createEffect(on(inspectorWidth, (w) => {
-        try { localStorage.setItem(INSPECTOR_KEY, String(w)); } catch { /* private mode */ }
+        try { w === undefined ? localStorage.removeItem(INSPECTOR_KEY) : localStorage.setItem(INSPECTOR_KEY, String(w)); } catch { /* private mode */ }
     }, { defer: true }));
 
     // A size being dragged shows in place of the saved one until the release saves it.
     const layout = createMemo(() => windowLayout({
         win: win(),
-        rail: prefs.sidebar,
+        rail: prefs.sidebar && !railYields(),
         railOpen: railOpen(),
         railWidth: railDrag() ?? prefs.sidebarWidth,
         panel: p.panel,
         review: p.review,
         full: panelFull(),
-        reviewBase: reviewDrag() ?? prefs.reviewWidth,
         inspectorWidth: inspectorDrag() ?? inspectorWidth(),
-        terminalShown: terminalShown(),
-        terminalPreferred: terminalDrag() ?? prefs.terminalHeight,
-        terminalMax: terminalMax(),
+        terminalShown: false,
+        terminalPreferred: 0,
+        terminalMax: false,
         dock: dockHeight(),
         split: Boolean(split()),
     }));
@@ -211,9 +212,7 @@ function LayoutKeeper(p: { panel: boolean; review: boolean }) {
         if (!layout().inspector.open) setPanelFull(false);
     });
 
-    // Opening or closing a panel slides the window's tracks (shell.css). Meanwhile the conversation and
-    // the terminal hold one size (lib/layout.ts heldSizes): they're laid out as the slide starts and as it
-    // ends, not on every frame of it.
+    // Hold the conversation at one size while the window tracks slide (shell.css).
     let slide = 0;
     const rest = () => {
         setPanelHold(undefined);
@@ -242,11 +241,14 @@ function LayoutKeeper(p: { panel: boolean; review: boolean }) {
         });
     }));
 
-    // Shrinking the window past the docking point closes a docked inspector (the diff reader fills the sheet instead).
+    // Shrinking the window past the docking point closes a docked inspector (a review stays open as a float).
     // Not a second session coming beside the first: the panel you had open stays, floating if it no longer fits.
     createEffect(on([() => layout().inspector.mode, () => Boolean(split())] as const, ([mode, splitNow], was) => {
         if (was && was[1] === splitNow && closesOnShrink(was[0], mode, prefs.panel, p.review)) setPrefs("panel", false);
     }));
+    // A panel that would float over the new-session screen isn't brought to it (nor shown on it as the window
+    // starts): opened there, it floats, and stays while another folder is picked.
+    createEffect(on(() => !app.activeId, (home) => home && layout().inspector.mode === "float" && prefs.panel && setPrefs("panel", false)));
     // A request arriving closes a floating inspector too short to sit above it.
     let cleared: string | undefined;
     let wasOpen = false;
@@ -324,6 +326,9 @@ function Reconnecting() {
 const settingsModule = () => import("./components/Settings");
 const SettingsNav = lazy(() => settingsModule().then((m) => ({ default: m.SettingsNav })));
 const SettingsPage = lazy(() => settingsModule().then((m) => ({ default: m.SettingsPage })));
+/** Pull requests and issues: fetched when first opened. */
+const GithubPage = lazy(() => import("./components/github/GithubPage"));
+const SuggestedPage = lazy(() => import("./components/SuggestedPage"));
 /** The diff reader: shown when a diff is opened, not with the window. */
 const reviewModule = () => import("./components/ReviewPane");
 const ReviewPane = lazy(() => reviewModule().then((m) => ({ default: m.ReviewPane })));
@@ -370,8 +375,6 @@ export function App() {
     createEffect(on(terminalOpen, (open) => { if (open && untrack(terminalOn) === null) terminalOpenedEarly(); }, { defer: true }));
     // For that session only: going elsewhere first, it's over.
     createEffect(on(() => app.activeId, () => terminalOpenedEarly(false), { defer: true }));
-    // None shows (another machine's session still opening): the sheet keeps no terminal row for it.
-    createEffect(() => { if (terminalShowing() === null) setTerminalShown(false); });
     const [terminalMachines, setTerminalMachines] = createSignal<{ on: string | undefined; link: Rpc }[]>([{ on: undefined, link: rpc }]);
     const addTerminalMachine = (on: string, link: Rpc) => {
         if (!untrack(terminalMachines).some((m) => m.on === on)) setTerminalMachines((all) => [...all, { on, link }]);
@@ -464,7 +467,10 @@ export function App() {
                 if (!seen) return void (seen = true);
                 if (focusMoved(from, to)) return;
                 setAgentFocus(undefined);
-                setReview(undefined);
+                if (inspectorPane() === "changes") {
+                    setInspectorPane("picker");
+                    setReview(to && prefs.panel ? {} : undefined);
+                } else setReview(undefined);
             },
         ),
     );
@@ -518,13 +524,19 @@ export function App() {
         // Bound keys (the keybindings file over the defaults); Esc's ways out stay on Esc.
         const run: Record<string, (e: KeyboardEvent) => boolean | void> = {
             "app:commandPalette": () => void setPaletteOpen(!paletteOpen()),
-            "app:settings": () => void setSettingsTab(settingsTab() ? undefined : "general"),
+            "app:settings": () => void setSettingsTab(settingsTab() && !onGithub() ? undefined : "general"),
             "app:newSession": () => void (setSettingsTab(undefined), newSession(app.homeCwd)),
             "app:toggleSidebar": () => void toggleSidebar(),
             "app:togglePanel": () => void togglePanel(),
-            // The pane opens where the title bar's Changes would: on the worktree the agent works in, if another. Over the
-            // file viewer (in the same place), it shows the diffs.
-            "app:toggleReview": () => (review() && !review()!.file ? void setReview(undefined) : active() ? void openReview() : false),
+            // The pane opens where the title bar's Changes would: on the worktree the agent works in, if another.
+            "app:toggleReview": () => {
+                // On the diffs already: the key closes the panel, as it does before a session (and as Esc does there).
+                if (active()) return review() ? void collapsePanel() : void openReview();
+                if (!app.homeCwd) return false;
+                if (prefs.panel && inspectorPane() === "changes") return togglePanel();
+                setInspectorPane("changes");
+                setPrefs("panel", true);
+            },
             // Not while Settings covers the session (it stays mounted under it): they'd act on it out of sight.
             "chat:modelPicker": () => void (!settingsTab() && setModelPickerOpen(true)),
             "chat:focusInput": () => void (!settingsTab() && requestComposerFocus()),
@@ -551,8 +563,8 @@ export function App() {
                 if (!dialog()) e.preventDefault(), setTerminalOpen(!terminalOpen());
                 return;
             }
-            // The terminal keeps its keys.
-            if ((e.target as HTMLElement)?.closest?.(".terminal-emulator")) return;
+            // The terminal keeps its keys, but for the panel it's a tab of (terminalKey).
+            if (action !== "app:togglePanel" && (e.target as HTMLElement)?.closest?.(".terminal-emulator")) return;
             if (action && run[action] && !e.defaultPrevented && (overDialogs.has(action) || !dialog())) {
                 if (run[action]!(e) !== false) e.preventDefault();
                 return;
@@ -568,7 +580,7 @@ export function App() {
                 if (agent()) return typing ? undefined : (e.preventDefault(), setAgentFocus(agent()!.parentId));
                 // Full screen first, then the reader.
                 if (panelFull() && shellLayout().inspector.open) return e.preventDefault(), setPanelFull(false);
-                if (review()) return e.preventDefault(), closeReview();
+                if (review()) return e.preventDefault(), togglePanel();
             }
             // And otherwise interrupts a working session.
             // Not while it asks something, its own or what this computer asks for it (a session on a server: lib/lent.ts):
@@ -613,9 +625,11 @@ export function App() {
     const reviewing = () => Boolean(review() && active() && !settingsTab());
     // Its column stays while a session opens (empty until it comes), rather than closing and opening again.
     // In a split it shows the focused session's views, a sub-agent's view in its pane or not.
-    // In a split, the other session's diff reader holds it open and as wide (state/split.ts besideReads).
+    // In a split, the other session's diff reader holds it open (state/split.ts besideReads).
     const heldOpen = () => Boolean(split() && besideReads() && !settingsTab());
-    const panelShown = () => Boolean((prefs.panel || heldOpen()) && (split() || (openingScreen() ? !app.opening?.error : stage())) && (split() || !agent()) && !settingsTab());
+    // Terminals also serve projects before a session starts, and sign-ins from Settings.
+    const projectPanel = () => !app.activeId && !!app.homeCwd;
+    const panelShown = () => !settingsTab() && (terminalOpen() || Boolean((prefs.panel || heldOpen()) && (projectPanel() || split() || (openingScreen() ? !app.opening?.error : stage())) && (split() || !agent())));
     const layout = () => shellLayout();
     const drawerOpen = () => layout().railMode === "overlay" && railOpen();
     // The drawer takes focus as it opens, so nothing behind it keeps it.
@@ -623,6 +637,15 @@ export function App() {
         if (open) queueMicrotask(() => document.querySelector<HTMLElement>(".win-rail button:not([disabled])")?.focus());
     }, { defer: true }));
     const inspOpen = () => reviewing() || panelShown();
+    /**
+     * The side panel's button: one, at the window's top right whether the panel is open or shut, so it can be pressed
+     * twice without moving. "bar": it lies on the title bar, which leaves it room (shell.css); "panel": on the panel's
+     * own top row. None where there's no panel to open.
+     */
+    const panelButton = () => {
+        if (settingsTab() || !(inspOpen() || (!(agent() && !split()) && (stage() || app.homeCwd)))) return undefined;
+        return inspOpen() && layout().inspector.mode !== "float" ? "panel" : "bar";
+    };
     // Under Settings the inspector's column closes, but what was in it stays mounted (covered), as the session does.
     const reviewKept = () => Boolean(review() && active());
     // Closing, the panel keeps what's in it until it has slid away: emptied at once, a blank panel slid shut.
@@ -645,6 +668,7 @@ export function App() {
     // shell.css registers them as not inherited, and nothing takes one with `inherit` (WebKit keeps a
     // stale value there): each element that reads a size has it set here, on itself.
     const railWidth = () => railDrag() ?? prefs.sidebarWidth;
+    const railOn = () => prefs.sidebar && !railYields();
     // The steps of the column's size that its contents' styles read (shell.css .main); none until it's measured.
     // In a split each pane has its own (components/Panes.tsx).
     const narrow = createMemo(() => (layout().sheet.w && !split() ? columnSteps(layout().column.w, COLUMN_NARROW) : undefined));
@@ -652,7 +676,8 @@ export function App() {
 
     return (
         <div
-            class={`app ${isDesktop ? `tauri os-${os}${isElectron ? " electron" : ""}` : "browser"} ${prefs.sidebar ? "" : "rail-off"}`}
+            class={`app ${isDesktop ? `tauri os-${os}${isElectron ? " electron" : ""}` : "browser"} ${railOn() ? "" : "rail-off"}`}
+            data-welcome={welcome() ? "" : undefined}
             data-machine={machine}
             data-rail={layout().railMode === "overlay" ? "overlay" : "docked"}
             data-railopen={layout().railMode === "overlay" && layout().railShown ? "on" : "off"}
@@ -661,11 +686,10 @@ export function App() {
             data-inspshort={layout().inspector.short ? "on" : "off"}
             data-inspfull={layout().inspector.full ? "on" : "off"}
             // Full screen with no sidebar beside it: the panel's top row starts with the sidebar's buttons (shell.css).
-            data-lead={layout().inspector.full && (!prefs.sidebar || layout().railMode === "overlay") ? "" : undefined}
+            data-lead={layout().inspector.full && (!railOn() || layout().railMode === "overlay") ? "" : undefined}
             data-inspdocking={inspectorDocking() ? "on" : undefined}
             data-sliding={tracksSliding() ? "on" : undefined}
-            data-term={layout().terminal.shown ? "on" : "off"}
-            data-tmax={layout().terminal.maximized ? "on" : "off"}
+            data-panelbtn={panelButton()}
             data-settings={settingsTab() ? "on" : "off"}
         >
             {/* A theme's scene, behind everything: loaded only once a theme is chosen, and kept so the last one fades out when it's turned off. */}
@@ -677,26 +701,25 @@ export function App() {
                     <div class="rail-scrim" aria-hidden="true" onClick={() => setRailOpen(false)} />
                     {/* The rail sits straight on the window glass; in narrow windows it's a drawer over the sheet. */}
                     <div class="win-rail" inert={!layout().railShown} style={{ "--rail-w": `${railWidth()}px` }}>
-                        <Show when={prefs.sidebar || layout().railMode === "overlay"}>
+                        <Show when={railOn() || layout().railMode === "overlay"}>
                             <div class="settings-host">
-                                <Show when={settingsTab()}>
+                                <Show when={settingsTab() && !onGithub()}>
                                     <SettingsNav />
                                 </Show>
                             </div>
                             {/* Kept under Settings, hidden, so coming back doesn't build the rail again. */}
-                            <div class="keep" classList={{ covered: !!settingsTab() }}>
+                            <div class="keep" classList={{ covered: !!settingsTab() && !onGithub() }}>
                                 <Sidebar />
                             </div>
                         </Show>
                     </div>
-                    {/* One opaque sheet: the conversation | the inspector, and the terminal under both. */}
+                    {/* One opaque sheet: the conversation and the inspector. */}
                     {/* Behind the open drawer the sheet takes no focus, clicks or keys (Enter on a focused Allow, say). */}
                     <div
                         class="sheet"
                         inert={drawerOpen()}
                         style={{
                             "--insp-col": inspOpen() && layout().inspector.mode === "dock" ? `${layout().inspector.width}px` : "0px",
-                            "--term-h": `${layout().terminal.height}px`,
                         }}
                     >
                         <main class="main" data-narrow={narrow()} data-short={short()}>
@@ -705,7 +728,7 @@ export function App() {
                             <div class="settings-host">
                                 <Show when={settingsTab()}>
                                     <RenderBoundary>
-                                        <SettingsPage />
+                                        <Show when={onGithub()} fallback={<SettingsPage />}><Show when={github().page === "suggested"} fallback={<GithubPage />}><SuggestedPage /></Show></Show>
                                     </RenderBoundary>
                                     <ErrorCards place="settings" />
                                 </Show>
@@ -751,8 +774,8 @@ export function App() {
                                 </RenderBoundary>
                             </div>
                         </main>
-                        <div class="insp" data-covered={settingsTab() ? "" : undefined} aria-hidden={settingsTab() ? "true" : undefined} inert={holding() || undefined} onFocusIn={skipCovered} style={{ "--insp-w": `${layout().inspector.width}px`, "--insp-bottom": `${layout().inspector.bottom}px` }}>
-                            <Show when={panelShown() && !reviewing() && !heldOpen() && layout().inspector.mode === "dock"}>
+                        <div class="insp" data-terminal={terminalOpen() || undefined} data-covered={settingsTab() ? "" : undefined} aria-hidden={settingsTab() ? "true" : undefined} inert={holding() || undefined} onFocusIn={skipCovered} style={{ "--insp-w": `${layout().inspector.width}px`, "--insp-bottom": `${layout().inspector.bottom}px` }}>
+                            <Show when={inspOpen() && layout().inspector.mode === "dock"}>
                                 <InspectorResizer />
                             </Show>
                             {/* Full screen covers the title bar: with the sidebar hidden, its two buttons stay here (shell.css). */}
@@ -764,23 +787,34 @@ export function App() {
                             <Show
                                 when={reviewKept()}
                                 fallback={
-                                    <Show when={panelKept() && panelFor()} keyed>
+                                    <Show when={panelKept() && panelFor()} keyed fallback={
+                                        <Show when={terminalOpen() || (projectPanel() && prefs.panel)}><ProjectPanel /></Show>
+                                    }>
                                         {(h) => <RenderBoundary resetKey={() => app.activeId}><RightPanel handle={h} /></RenderBoundary>}
                                     </Show>
                                 }
                             >
-                                {/* The reader with the panel's rail beside it: it's one of the panel's views. */}
+                                {/* The reader with the panel's tabs above it: it's one of the panel's views. */}
                                 <RenderBoundary resetKey={() => app.activeId}>
                                     <div class="insp-rv">
+                                        <ReviewTabs handle={active()!} />
                                         <ReviewPane handle={active()!} />
-                                        <ReviewRail handle={active()!} />
                                     </div>
                                 </RenderBoundary>
                             </Show>
+                            {/* Keep each emulator mounted across panel switches, including the diff reader. */}
+                            <For each={terminalMachines()}>{(m) => (
+                                <RenderBoundary><TerminalPanel on={m.on} link={m.link} current={terminalOn() === m.on} showing={terminalShowing() === m.on} cwd={terminalOn() === m.on ? (active()?.view.state.cwd ?? app.homeCwd) : undefined} hidden={!!settingsTab()} /></RenderBoundary>
+                            )}</For>
+                            <Show when={terminalOpen() && terminalShowing() === null}>
+                                <div class="blank">Connecting…</div>
+                            </Show>
                         </div>
-                        <For each={terminalMachines()}>{(m) => (
-                            <RenderBoundary><TerminalPanel on={m.on} link={m.link} current={terminalOn() === m.on} showing={terminalShowing() === m.on} cwd={terminalOn() === m.on ? (active()?.view.state.cwd ?? app.homeCwd) : undefined} hidden={!!settingsTab()} /></RenderBoundary>
-                        )}</For>
+                        <Show when={panelButton()}>
+                            <button class="icon-btn panel-btn" title={withShortcut(inspOpen() ? "Collapse side panel" : "Open side panel", "app:togglePanel")} aria-label={inspOpen() ? "Collapse side panel" : "Open side panel"} onClick={togglePanel}>
+                                <PanelRight size={16} />
+                            </button>
+                        </Show>
                     </div>
                 </div>
                 <LayoutKeeper panel={panelShown()} review={reviewing() || heldOpen()} />

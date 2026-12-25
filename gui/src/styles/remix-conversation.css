@@ -246,12 +246,6 @@
     white-space: nowrap;
 }
 
-.tools-count {
-    flex: none;
-    color: var(--text-3);
-    font-size: calc(12 * var(--sp));
-}
-
 /* No fade: the rows are on screen already when the run gets its line (#126). */
 .tools-list {
     display: flex;
@@ -478,14 +472,6 @@ span.tool-target {
     font-size: calc(12 * var(--sp));
 }
 
-.working-hint {
-    display: inline-flex;
-    align-items: center;
-    gap: calc(5 * var(--sp));
-    margin-left: calc(4 * var(--sp));
-    font-size: calc(12 * var(--sp));
-}
-
 /* ---------- jump to latest ----------
    Cavvy's pill (transcript.css .jump): over the composer, which lies over the conversation, and clear of a floating
    panel; it comes in as it's put in the page. Its look is the design's (below). */
@@ -517,11 +503,6 @@ span.tool-target {
 
 .bubble {
     border-radius: calc(14 * var(--sp)) calc(14 * var(--sp)) calc(4 * var(--sp)) calc(14 * var(--sp));
-}
-
-.bubble-command {
-    font-family: var(--font-mono);
-    font-size: calc(var(--chat-size) - 1.5 * var(--sp));
 }
 
 .bubble-more {
@@ -608,6 +589,13 @@ span.tool-target {
     align-items: center;
     gap: calc(2 * var(--sp));
     margin: calc(-4 * var(--sp)) calc(-7 * var(--sp)) 0 0;
+}
+
+/* Under a message and a reply the glyphs are the text's size (14), not a toolbar's (base.css gives icon buttons 16). */
+.msg-actions .icon-btn > .lucide,
+.turn-foot .icon-btn > .lucide {
+    width: calc(14 * var(--sp));
+    height: calc(14 * var(--sp));
 }
 
 /* A sub-agent's task (Agents.tsx): when it was handed over, its text on the bubble's edge. */
@@ -1279,6 +1267,12 @@ pre.cmd-out {
     padding: calc(3 * var(--sp)) 0;
 }
 
+/* Not known what changed: the title says it all. */
+.chg-files:empty,
+.chg-files:empty ~ .chg-note {
+    display: none;
+}
+
 .chg-file {
     display: flex;
     align-items: center;
@@ -1333,10 +1327,6 @@ pre.cmd-out {
 
 :where(.convo-wrap, .dock, .br-float, .rw, .viewer, .agentview) .live {
     margin-top: calc(2 * var(--sp));
-}
-
-.working-hint {
-    margin-left: auto;
 }
 
 .live-target {

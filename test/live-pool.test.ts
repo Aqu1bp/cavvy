@@ -8,7 +8,7 @@ import { tmpdir } from "os";
 import type { AgentEvent } from "../src/agent/agent";
 import { JsonLinesProcess } from "../src/backends/cli";
 import { agentCli, type AgentCliDef } from "../src/backends/defs";
-import { LiveCliPool, type PoolOptions } from "../src/backends/live/pool";
+import { LiveCliPool, macPressure, type PoolOptions } from "../src/backends/live/pool";
 import { CliEnded, EXIT_DRAIN_MS, LiveCliSession, spawnFingerprint } from "../src/backends/live/session";
 import { BackgroundTasks } from "../src/backends/live/tasks";
 import type { AgentCliAdapter, CliConnection, CliEvent, CliEventSink, LiveClock, LiveSettings, SessionHost, SpawnConfig, SpawnSpec, TurnInput } from "../src/backends/live/types";
@@ -127,10 +127,13 @@ class FakeAdapter implements AgentCliAdapter {
      * after its exit and the end of its stderr are seen; with nothing said, connect never settles.
      */
     exitsAtStart?: { says?: string; ended?: boolean; endsFirst?: boolean };
+    /** Accepts the prompt and closes its output, without exiting or answering. */
+    dropsOutput?: boolean;
     /** Written to stderr as it starts, which something it started then holds open for 3 s after it exits. */
     stderrAtStart?: string;
     spawn(cfg: SpawnConfig): SpawnSpec {
         const spec = { bin: this.bin, args: [FIXTURE], cwd: cfg.cwd, fingerprint: spawnFingerprint({ system: cfg.appendSystemPrompt }) };
+        if (this.dropsOutput) return { ...spec, bin: "/bin/sh", args: ["-c", `read -r line; echo '{"type":"opened","session":"kept"}'; read -r line; exec 1>&-; exec sleep 30`] };
         if (this.stderrAtStart === undefined) return spec;
         return { ...spec, bin: "/bin/sh", args: ["-c", 'printf "%s\\n" "$0" >&2; sleep 3 >/dev/null </dev/null & exec "$1" "$2"', this.stderrAtStart, this.bin, FIXTURE] };
     }
@@ -307,6 +310,52 @@ test("past maxIdle, with the machine short of memory, the cap doesn't wait", asy
     await turn(b, "hi");
     await until(() => a.state === "dead");
     expect(b.state).toBe("idle");
+});
+
+test("with the machine short of memory, any process idle a minute goes, within the cap too", async () => {
+    let short = false;
+    const { clock, fake, pool } = setup({ maxIdle: 6, keepRecentMs: 5 * 60_000, shortKeepMs: 60_000, idleMs: 15 * 60_000, memoryShort: () => short });
+    const [a, b, c] = ["a", "b", "c"].map((k) => pool.session(k, "fake")) as [LiveCliSession, LiveCliSession, LiveCliSession];
+    await turn(c, "bg t1");
+    await turn(a, "hi");
+    // Memory to spare: kept, however long past the minute.
+    clock.advance(3 * 60_000);
+    await turn(b, "hi");
+    expect([a.state, b.state, c.state]).toEqual(["idle", "idle", "idle"]);
+    // It runs short with nothing else happening: seen within a minute, and both have been idle one. The one with a task stays.
+    short = true;
+    clock.advance(60_000);
+    await until(() => a.state === "dead" && b.state === "dead");
+    clock.advance(10 * 60_000);
+    expect(c.state).toBe("idle");
+    // Its next message starts it again, in the same CLI session.
+    const pid = fake.connections[1]!.proc.pid;
+    await turn(a, "again");
+    expect(fake.connections.at(-1)!.opens).toEqual([{ resumeId: `s-${pid}`, fork: false }]);
+    // Still short: each is kept its own minute.
+    clock.advance(30_000);
+    await turn(b, "again");
+    clock.advance(30_000);
+    await until(() => a.state === "dead");
+    expect(b.state).toBe("idle");
+    clock.advance(30_000);
+    await until(() => b.state === "dead");
+});
+
+test("a provider that doesn't ask for it has none stopped sooner than the cap says, even with memory short", async () => {
+    const { clock, pool } = setup({ maxIdle: 6, keepRecentMs: 5 * 60_000, idleMs: 15 * 60_000, memoryShort: () => true });
+    const a = pool.session("a", "fake");
+    await turn(a, "hi");
+    clock.advance(14 * 60_000);
+    expect(a.state).toBe("idle");
+    clock.advance(60_000);
+    await until(() => a.state === "dead");
+});
+
+test.if(process.platform === "darwin")("a Mac's memory pressure is read from the system", () => {
+    const level = Number(Bun.spawnSync(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"]).stdout.toString());
+    expect(level).toBeGreaterThan(0);
+    expect(macPressure()).toBe(level);
 });
 
 test("new spawn settings restart an idle process, and wait while background work runs", async () => {
@@ -756,6 +805,19 @@ test("a CLI that can't be spawned ends the turn with the error and leaves the se
     fake.bin = process.execPath;
     expect((await turn(s, "two")).reason).toBe("done");
 });
+
+test("a CLI that closes its output mid-turn is reaped and the next prompt resumes its session", async () => {
+    const { fake, pool } = setup();
+    const s = pool.session("a", "fake");
+    fake.dropsOutput = true;
+    const failed = await turn(s, "one");
+    expect(failed.reason).toBe("error");
+    expect(failed.refused).toBeFalsy();
+    expect(fake.connections[0]!.proc.hasExited).toBe(true);
+    fake.dropsOutput = false;
+    expect((await turn(s, "two")).reason).toBe("done");
+    expect(fake.of(s).opens[0]?.resumeId).toBe("kept");
+}, 15_000);
 
 test("a CLI that exits as it starts: the turn ends with what it said, read after the exit, else with the exit", async () => {
     const { fake, pool } = setup();

@@ -760,6 +760,20 @@ describe("engine", () => {
         await engine.stop();
     });
 
+    test("a model's price that changed in any part is a change, and the same one again isn't", async () => {
+        const provider = getProvider("openai")!;
+        let output = 40;
+        const engine = new Engine({ listModels: async () => [{ provider, status: "ok" as const, models: [{ provider: "openai", id: "gpt-t", pricing: { input: 8, output } }] }] });
+        const events: string[] = [];
+        engine.clients.add({ subs: new Set<string>(), send: (e: { type: string }) => events.push(e.type) } as never);
+        const changes = async () => { events.length = 0; await engine.refreshListings(true); return events.filter((e) => e === "models.changed").length; };
+        await changes();
+        expect(await changes()).toBe(0);
+        output = 30;
+        expect(await changes()).toBe(1);
+        await engine.stop();
+    });
+
     test("with nothing cached, the picker waits for the providers", async () => {
         const provider = getProvider("anthropic")!;
         const engine = new Engine({ listModels: async (o) => (o?.cachedOnly ? [] : [{ provider, status: "ok" as const, models: [{ provider: "anthropic", id: "claude-new" }] }]) });
@@ -887,6 +901,7 @@ test("a delegated task's effective effort is set once and survives agent-head re
             delegatedTasks: [task],
             backgroundTasks: () => [],
             dispose: async () => {},
+            placeAsked() {},
             run: async () => {
                 session.push({ role: "user", content: [{ type: "text", text: "Delegate a review" }] });
                 (runtime as any).onEvent({ type: "tool_start", call, title: "Review" });
@@ -927,6 +942,7 @@ test("a turn a steered message ended has no call left under way once the run is 
             delegatedTasks: [],
             backgroundTasks: () => [],
             dispose: async () => {},
+            placeAsked() {},
             run: async () => {
                 session.push({ role: "user", content: [{ type: "text", text: "first" }] });
                 // One call running and the next still arriving (nothing of it here yet) when a message is steered in.
@@ -950,6 +966,63 @@ test("a turn a steered message ended has no call left under way once the run is 
     expect(first!.blocks.map((b) => [b.id, b.t === "tool" && b.status, b.t === "tool" && b.summary])).toEqual([["ran", "error", "Not run"]]);
     await engine.stop();
 });
+
+test("a reply that's over reads as working while the run goes on", async () => {
+    const engine = new Engine({ listModels: async () => [] });
+    const runtime = await engine.createSession(tempDir("reply-over-"));
+    await runtime.ready;
+    const session = runtime.session;
+    session.meta.system = "Test";
+    const activity = () => runtime.snapshot().state.activity?.label;
+    const reply = { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "On it." }], provider: "codex", model: "test" } };
+    const seen: (string | undefined)[] = [];
+    Object.assign(runtime, {
+        model: { provider: "codex", id: "test" },
+        agent: {
+            model: { provider: "codex", id: "test" },
+            delegatedTasks: [],
+            backgroundTasks: () => [],
+            dispose: async () => {},
+            placeAsked() {},
+            run: async () => {
+                const event = (e: unknown) => (runtime as any).onEvent(e);
+                session.push({ role: "user", content: [{ type: "text", text: "first" }] });
+                event({ type: "text", text: "On it." });
+                event(reply);
+                // The turn's end usually follows at once, so nothing changes yet.
+                seen.push(activity());
+                for (let i = 0; i < 100 && activity() === "Writing"; i++) await Bun.sleep(50);
+                seen.push(activity());
+                // Steered in after a reply: the new turn has nothing being written.
+                event({ type: "text", text: "On it." });
+                event(reply);
+                (runtime as any).drainedTurn("continue");
+                seen.push(activity());
+                // Steered in while one is: it goes on writing, in the new turn.
+                event({ type: "text", text: "Still " });
+                (runtime as any).drainedTurn("more");
+                seen.push(activity());
+                // Again before its next words, and past the time the reply before it would have read as over.
+                (runtime as any).drainedTurn("again");
+                seen.push(activity());
+                await Bun.sleep(1_200);
+                seen.push(activity());
+                // An ACP agent files its reply so far as a whole one before a steer: the reply goes on.
+                event({ type: "text", text: "Still " });
+                (runtime as any).steerWith([{ text: "and this", mode: "steer" }], () => event(reply));
+                seen.push(activity());
+                await Bun.sleep(1_200);
+                seen.push(activity());
+                event({ type: "turn_end", reason: "done" });
+                return "done";
+            },
+        },
+    });
+    await runtime.startTurn("first");
+    expect(seen).toEqual(["Writing", "Working", "Working", "Writing", "Writing", "Writing", "Writing", "Writing"]);
+    expect(activity()).toBeUndefined();
+    await engine.stop();
+}, 20_000);
 
 test("a reopened task comes back with its own sub-agents, whose calls are in its steps, not in a turn", () => {
     const run = (id: string, parentId?: string): AgentRun => ({ id, turnId: "old", parentId, description: id, agentType: "general-purpose", status: "running", startedAt: 1, toolCount: 0, tokens: 0, blocks: [] });

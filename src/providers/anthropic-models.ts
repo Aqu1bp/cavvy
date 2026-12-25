@@ -1,8 +1,8 @@
 // Static knowledge about Anthropic models, used when the Models API doesn't
 // tell us (pricing is never in the API; capabilities are, when it's reachable).
-// Source: Anthropic model catalog as of 2026-11.
+// Source: Anthropic model catalog as of 2026-12.
 
-import type { Effort } from "../config/settings";
+import type { EffortDepth } from "../config/settings";
 
 export interface AnthropicTraits {
     /** Accepts thinking: {type: "adaptive"}. */
@@ -10,7 +10,7 @@ export interface AnthropicTraits {
     /** Supports manual extended thinking on a non-adaptive model. */
     budget?: boolean;
     /** Native output_config.effort levels, separate from our manual budget mapping. */
-    effort: Effort[];
+    effort: EffortDepth[];
     /** Supports thinking.display = "updates" (between-tool progress notes). */
     displayUpdates: boolean;
     /** How to ask for no extended thinking, where the model allows it (Sonnet 5.5 refuses "disabled"). */
@@ -29,30 +29,35 @@ export interface AnthropicTraits {
 // Cavvy effort -> manual thinking tokens. Keep even max below the older
 // Opus 4 output ceiling (32k), leaving room for the answer at default limits.
 // https://platform.claude.com/docs/en/build-with-claude/extended-thinking
-export const ANTHROPIC_THINKING_BUDGETS: Record<Effort, number> = {
+export const ANTHROPIC_THINKING_BUDGETS: Record<EffortDepth, number> = {
     low: 1024,
     medium: 4096,
     high: 8192,
     xhigh: 16384,
     max: 24576,
 };
-export const ANTHROPIC_BUDGET_EFFORTS = Object.keys(ANTHROPIC_THINKING_BUDGETS) as Effort[];
+export const ANTHROPIC_BUDGET_EFFORTS = Object.keys(ANTHROPIC_THINKING_BUDGETS) as EffortDepth[];
 
-const ALL: Effort[] = ["low", "medium", "high", "xhigh", "max"];
-const NO_XHIGH: Effort[] = ["low", "medium", "high", "max"];
+const ALL: EffortDepth[] = ["low", "medium", "high", "xhigh", "max"];
+const NO_XHIGH: EffortDepth[] = ["low", "medium", "high", "max"];
 
-function price(input: number, output: number, cacheRead = input * 0.1): AnthropicTraits["pricing"] {
-    return { input, output, cacheRead, cacheWrite: input * 1.25 };
+/** 3 * 0.1 is 0.3, not 0.30000000000000004. */
+const exact = (n: number) => Number(n.toPrecision(12));
+function price(input: number, output: number, cacheRead = exact(input * 0.1)): AnthropicTraits["pricing"] {
+    return { input, output, cacheRead, cacheWrite: exact(input * 1.25) };
 }
 
 const TABLE: [RegExp, AnthropicTraits][] = [
     [/^claude-(fable|mythos)-5-2/, { adaptive: true, effort: ALL, displayUpdates: true, fallbacks: true, webSearchVersion: "web_search_20260209", contextWindow: 1_000_000, maxOutput: 128_000, pricing: price(8, 40, 0.2) }],
     [/^claude-(fable|mythos)-5-1/, { adaptive: true, effort: ALL, displayUpdates: true, fallbacks: true, webSearchVersion: "web_search_20260209", contextWindow: 1_000_000, maxOutput: 128_000, pricing: price(10, 50, 0.25) }],
     [/^claude-(fable|mythos)-5(?!-)/, { adaptive: true, effort: ALL, displayUpdates: true, fallbacks: false, webSearchVersion: "web_search_20260209", contextWindow: 1_000_000, maxOutput: 128_000, pricing: price(10, 50, 1) }],
+    // Thinking can't be turned off on the 5.6 models, Sonnet included: "between_tools" is refused too.
+    [/^claude-opus-5-6/, { adaptive: true, effort: ALL, displayUpdates: true, fallbacks: true, webSearchVersion: "web_search_20260209", contextWindow: 1_000_000, maxOutput: 128_000, pricing: price(4, 20, 0.2) }],
     [/^claude-opus-5-5/, { adaptive: true, effort: ALL, displayUpdates: true, fallbacks: true, webSearchVersion: "web_search_20260209", contextWindow: 1_000_000, maxOutput: 128_000, pricing: price(4, 20, 0.2) }],
     [/^claude-opus-5(?!-)/, { adaptive: true, effort: ALL, displayUpdates: false, fallbacks: true, webSearchVersion: "web_search_20260209", contextWindow: 1_000_000, maxOutput: 128_000, pricing: price(5, 25) }],
     [/^claude-opus-4-[78]/, { adaptive: true, effort: ALL, displayUpdates: false, fallbacks: false, webSearchVersion: "web_search_20260209", contextWindow: 1_000_000, maxOutput: 128_000, pricing: price(5, 25) }],
     [/^claude-opus-4-6/, { adaptive: true, effort: NO_XHIGH, displayUpdates: false, fallbacks: false, webSearchVersion: "web_search_20260209", contextWindow: 1_000_000, maxOutput: 128_000, pricing: price(5, 25) }],
+    [/^claude-sonnet-5-6/, { adaptive: true, effort: ALL, displayUpdates: true, fallbacks: true, webSearchVersion: "web_search_20260209", contextWindow: 1_000_000, maxOutput: 128_000, pricing: price(2, 10, 0.1) }],
     [/^claude-sonnet-5-5/, { adaptive: true, effort: ALL, displayUpdates: true, thinkingOff: "between_tools", fallbacks: true, webSearchVersion: "web_search_20260209", contextWindow: 1_000_000, maxOutput: 128_000, pricing: price(2, 10, 0.1) }],
     [/^claude-sonnet-5(?!-)/, { adaptive: true, effort: ALL, displayUpdates: false, fallbacks: false, webSearchVersion: "web_search_20260209", contextWindow: 1_000_000, maxOutput: 128_000, pricing: price(2, 10) }],
     [/^claude-sonnet-4-6/, { adaptive: true, effort: NO_XHIGH, displayUpdates: false, fallbacks: false, webSearchVersion: "web_search_20260209", contextWindow: 1_000_000, maxOutput: 128_000, pricing: price(3, 15) }],
@@ -78,8 +83,8 @@ const UNKNOWN: AnthropicTraits = {
 /** A newer model of a family this table knows, sized and priced like the family's latest here until the table lists it. */
 const FAMILIES: [RegExp, string][] = [
     [/^claude-(fable|mythos)-\d/, "claude-fable-5-2"],
-    [/^claude-opus-\d/, "claude-opus-5-5"],
-    [/^claude-sonnet-\d/, "claude-sonnet-5-5"],
+    [/^claude-opus-\d/, "claude-opus-5-6"],
+    [/^claude-sonnet-\d/, "claude-sonnet-5-6"],
     [/^claude-haiku-\d/, "claude-haiku-5-5"],
 ];
 
@@ -116,6 +121,8 @@ export function claudeCodeWindow(id: string | undefined): number | undefined {
 export const ANTHROPIC_FALLBACK_MODELS: { id: string; name: string }[] = [
     { id: "claude-fable-5-2", name: "Claude Fable 5.2" },
     { id: "claude-fable-5-1", name: "Claude Fable 5.1" },
+    { id: "claude-opus-5-6", name: "Claude Opus 5.6" },
+    { id: "claude-sonnet-5-6", name: "Claude Sonnet 5.6" },
     { id: "claude-opus-5-5", name: "Claude Opus 5.5" },
     { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
     { id: "claude-haiku-5-5", name: "Claude Haiku 5.5" },

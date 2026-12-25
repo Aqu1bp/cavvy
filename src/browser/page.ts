@@ -14,6 +14,7 @@ import { ConsoleLog, NetworkLog, type ConsoleLevel } from "./logs";
 import { RefTable } from "./refs";
 import { allowedPage, checkUrl, displayUrl, hostOf, type BrowserApproval } from "./url-policy";
 import { FarStream } from "./far-stream";
+import type { Weight } from "./pace";
 import { frameSize, pictureSize } from "./frame-size";
 
 /** A failure the agent can act on: its message says what to do. */
@@ -80,6 +81,16 @@ const STREAM_QUALITY = 90;
  * a page scrolling in a 549 by 642 pane at scale 2: 25 pictures a second of 146 KB, where it had been 13 of 334 KB.
  */
 const FAR_QUALITY = 45;
+/**
+ * Lighter pictures, for a phone on a slow connection (pace.ts): the stream's quality, drawn at the page's own pixels
+ * (half the browser's each way), and the still's, as WebP. A phone's page of text, measured with Chrome 158: 122 to
+ * 275 KB as it is for a window here; 22 to 51 and 51 to 130 at the first weight, 18 to 41 and 34 to 91 at the second.
+ */
+const LIGHT = { 1: { moving: FAR_QUALITY, still: 80 }, 2: { moving: 30, still: 40 } };
+/** A picture made this size, in pixels. */
+async function shrunk(data: string, width: number, height: number, quality: number): Promise<string> {
+    return Buffer.from(await new Bun.Image(Buffer.from(data, "base64")).resize(width, height, { fit: "fill" }).webp({ quality }).bytes()).toString("base64");
+}
 const SETTLE_MS = 200;
 /** How long after a still a frame may still be the repaint that taking it caused. */
 const STILL_ECHO_MS = 60;
@@ -133,21 +144,51 @@ function shown(o: RemoteObject): string {
     return o.description ?? o.type;
 }
 
-/** Why a navigation failed, with what to do about it. */
 /** The browser's own error page and a blank tab aren't places. */
 function nowhere(url: string): boolean {
     return url === "" || url === "about:blank" || url.startsWith("chrome-error:");
 }
 
-/** `person`: the one at the pane typed or clicked the address, not the agent: no advice about the agent's tools. */
-function navigationFailure(url: string, error: string, person = false): string {
+function originOf(url: string): string | undefined {
+    try {
+        return new URL(url).origin;
+    } catch {
+        return undefined;
+    }
+}
+
+/** Why a navigation failed, for the agent: with what to do about it. */
+function navigationFailure(url: string, error: string): string {
     const where = displayUrl(url);
-    if (/ERR_CONNECTION_REFUSED/.test(error)) return person ? `Nothing is running at ${where}.` : `Couldn't load ${where}: nothing is listening there (${error}). If it's a dev server, start it first (Bash with run_in_background) and wait for it to be ready.`;
-    if (/ERR_PROXY_CONNECTION_FAILED/.test(error)) return person ? `Can't reach the server right now. Try again in a moment.` : `Couldn't load ${where}: the browser tunnel to the server is temporarily down (${error}). It reconnects automatically; try again in a moment.`;
+    if (/ERR_CONNECTION_REFUSED/.test(error)) return `Couldn't load ${where}: nothing is listening there (${error}). If it's a dev server, start it first (Bash with run_in_background) and wait for it to be ready.`;
+    if (/ERR_PROXY_CONNECTION_FAILED/.test(error)) return `Couldn't load ${where}: the browser tunnel to the server is temporarily down (${error}). It reconnects automatically; try again in a moment.`;
     if (/ERR_NAME_NOT_RESOLVED/.test(error)) return `Couldn't load ${where}: the host name doesn't resolve (${error}).`;
     if (/ERR_ABORTED/.test(error)) return `Couldn't load ${where}: the load was aborted (${error}). It may be a download (downloads are blocked here), or a page that redirected itself elsewhere.`;
     if (/ERR_BLOCKED_BY_CLIENT/.test(error)) return `Couldn't load ${where}: the browser here doesn't open that kind of address.`;
     return `Couldn't load ${where}: ${error}`;
+}
+
+/** Why a page didn't load, for the person at the pane, which says it where the page would be. `error`: Chrome's (net::ERR_…), when it gave one. */
+export function loadFailure(url: string, error = ""): string {
+    const where = placeOf(url);
+    const code = /ERR_[A-Z0-9_]+/.exec(error)?.[0] ?? "";
+    if (code === "ERR_CONNECTION_REFUSED") return `Nothing is running at ${where}`;
+    if (code === "ERR_PROXY_CONNECTION_FAILED") return "Can't reach the server right now";
+    if (code === "ERR_NAME_NOT_RESOLVED") return `There's no site at ${where}`;
+    if (code === "ERR_INTERNET_DISCONNECTED") return "No internet connection";
+    if (code === "ERR_BLOCKED_BY_CLIENT") return `${where} can't be opened here`;
+    if (/TIMED_OUT$/.test(code)) return `${where} didn't answer`;
+    if (/^ERR_CERT_/.test(code)) return `${where}'s certificate isn't trusted (${code})`;
+    return `${where} didn't load${code ? ` (${code})` : ""}`;
+}
+
+/** The host of an address, with its port, or the address where it has none (a file). */
+function placeOf(url: string): string {
+    try {
+        return new URL(url).host || displayUrl(url);
+    } catch {
+        return displayUrl(url);
+    }
 }
 
 /** The objects kept in a page for the dropdown the pane shows: let go when the list closes. */
@@ -187,10 +228,39 @@ export interface PageOptions {
     hosted?: boolean;
 }
 
+/** A request held for checking (Fetch). */
+interface Paused {
+    requestId: string;
+    request: { url: string };
+    networkId?: string;
+    frameId?: string;
+    resourceType?: string;
+}
+
 /** What a page and its frames hold for checking before it goes out: documents (pages and frames) and files. */
 const CHECKED_REQUESTS = [{ resourceType: "Document", requestStage: "Request" }, { urlPattern: "file:*", requestStage: "Request" }];
-/** Frames from other sites, attached as they start and held until they're checked like the page (Page.watchFrame). */
-const FRAME_ATTACH = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: "iframe" }, { exclude: true }] };
+/**
+ * Frames from other sites, attached as they start and held until they're checked like the page (Page.watchFrame).
+ * Chrome holds a page's dedicated workers with them, and without a word when the filter leaves workers out: so they're
+ * attached too, to be let go (Page.watchWorker). Shared and service workers aren't a page's own, and are never held.
+ */
+const CHILD_ATTACH = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: "iframe" }, { type: "worker" }, { exclude: true }] };
+/** Only request events are read, never a response's body: Chrome would otherwise keep up to 200 MB of them per page. */
+const NETWORK_EVENTS = { maxTotalBufferSize: 0, maxResourceBufferSize: 0 };
+/** The longest a page's load waits to hear which service workers are saved, and for one of them to start (wakeWorker). */
+const SAVED_WAIT_MS = 500;
+const WAKE_WAIT_MS = 1000;
+/** How long a shared worker has to answer each time it's asked and then to tell of its script, and to go, if it failed, once it's let go of (sharedScript). */
+const SHARED_ASK_MS = 1000;
+const SHARED_GO_MS = 50;
+/** A page that hasn't answered for this long as it's about to be left is hung (endIfHung). */
+const HUNG_MS = 2000;
+/** A person's address waits for as long as the site takes: they can go elsewhere meanwhile. */
+const PERSON_LOAD_MS = 10 * 60_000;
+/** How long the error page of a load that failed has to show. */
+const ERROR_PAGE_MS = 2000;
+/** A shared worker's script is asked for right after the worker is made known: one known for longer than this is another tab's. */
+const SHARED_NEW_MS = 1000;
 
 export class Page {
     readonly refs = new RefTable();
@@ -201,6 +271,16 @@ export class Page {
     title = "";
     loading = false;
     crashed = false;
+    /** The page that didn't load, while the browser's error page is in its place (`url` is that one's), and Chrome's reason. */
+    failed?: { url: string; error?: string; loaderId?: string };
+    /** The last document that failed to load, by its load: told before the error page is. */
+    private lastFailure?: { loaderId: string; error: string };
+    /** The last download of the person's refused in this tab, counted. */
+    download?: { id: number; name: string };
+    /** Its page is being ended for the next one (endIfHung), then has been, until there is one: no crash to tell of. */
+    private ending?: "asked" | "ended";
+    /** It, the page that opened it and the ones it opened (openedBy), while they're open. */
+    private kin = new Set<Page>([this]);
     dialog?: PendingDialog;
     choice?: PendingChoice;
     /** The dropdown `choice` is about, held in the page; and the press that opened it, whose release isn't the page's either. */
@@ -232,12 +312,34 @@ export class Page {
     get loaded(): number {
         return this.documents;
     }
+    /** Where the tab is, for whoever reads it: the address that didn't load, not the browser's error page. */
+    get address(): string {
+        return this.failed?.url ?? this.url;
+    }
     /** Approved navigations under way (gotoApproved). */
     private approving = 0;
     private waiters = new Set<() => void>();
     private unlisten: (() => void)[] = [];
-    /** The sessions of its frames from other sites (watchFrame). */
-    private frames = new Set<string>();
+    /** The sessions of its frames from other sites (watchFrame), each with its frame. */
+    private frames = new Map<string, string>();
+    /** The requests in flight for its frames' documents, each with its frame: one from another site hears on its own session how it ended. */
+    private frameDocuments = new Map<string, string>();
+    /** The sessions of its dedicated workers, and theirs (watchWorker), each with the session it was started from. */
+    private workers = new Map<string, string>();
+    /** The requests in flight that a worker's session tells of, with that session. */
+    private workerRequests = new Map<string, string>();
+    /** The shared workers whose script is still to be asked for, by target, with its address and when it was made known; and the sessions asking one how its script loaded (sharedScript). */
+    private sharedWorkers = new Map<string, { url: string; at: number }>();
+    private sharedSessions = new Set<string>();
+    /** The scopes of the service workers saved in the profile, by registration; and when they're first known (wakeWorker). */
+    private savedWorkers = new Map<string, string>();
+    private savedKnown!: Promise<unknown>;
+    private onSaved?: () => void;
+    /** Those of them that are starting or running, and who waits for one to (wakeWorker). */
+    private awakeWorkers = new Set<string>();
+    private onAwake = new Set<() => void>();
+    /** The navigations sent round once more for a service worker: the scopes, and whether that hop is still to come (wakeWorker). */
+    private sentRound = new Map<string, { scopes: Set<string>; hopDue: boolean }>();
     private lock: Promise<unknown> = Promise.resolve();
     private streaming = false;
     private streamEpoch = 0;
@@ -246,6 +348,8 @@ export class Page {
     private settleTimer?: ReturnType<typeof setTimeout>;
     /** Taking a still can itself repaint a frame of the same picture; frames until then don't call for another. */
     private stillUntil = 0;
+    /** How many pixels the longer side of the stream's pictures is drawn at, when nobody needs more (a chat's preview). */
+    private side?: number;
     private approvedFile?: string;
     /** The host the agent was let open in this tab, or a person went to: its ask rules don't stop the page moving about on it. */
     private approvedHost?: string;
@@ -276,19 +380,27 @@ export class Page {
     static async attach(cdp: CdpClient, sessionId: string, targetId: string, o: PageOptions): Promise<Page> {
         const page = new Page(cdp, sessionId, targetId, o);
         page.listen();
+        page.savedKnown = Promise.race([new Promise<void>((resolve) => (page.onSaved = resolve)), Bun.sleep(SAVED_WAIT_MS)]);
+        // Neither is worth losing the tab over: without them a page's calls may wait longer, and its saved service worker sleep.
+        page.send("ServiceWorker.enable").catch(() => page.onSaved?.());
+        page.send("Target.setDiscoverTargets", { discover: true, filter: [{ type: "shared_worker" }, { exclude: true }] }).then(
+            // Those already there have their scripts.
+            () => page.sharedWorkers.clear(),
+            () => undefined,
+        );
         try {
             await Promise.all([
                 page.send("Page.enable"),
                 page.send("Page.setLifecycleEventsEnabled", { enabled: true }),
                 page.send("Runtime.enable"),
-                page.send("Network.enable"),
+                page.send("Network.enable", NETWORK_EVENTS),
                 // What a service worker keeps comes from it without a request to check: it isn't used (watchFrame too).
                 page.send("Network.setBypassServiceWorker", { bypass: true }),
                 page.send("Log.enable"),
                 // Pages that load from somewhere the policy refuses never start loading; nor does anything a page reads from a file.
                 page.send("Fetch.enable", { patterns: CHECKED_REQUESTS }),
                 // Nor do frames from other sites, which run apart from the page (watchFrame).
-                page.send("Target.setAutoAttach", FRAME_ATTACH),
+                page.send("Target.setAutoAttach", CHILD_ATTACH),
                 // A page nobody is looking at in a headless browser still behaves as focused: focus styles, blur handlers.
                 page.send("Emulation.setFocusEmulationEnabled", { enabled: true }),
                 ...(o.identity ? [page.send("Emulation.setUserAgentOverride", { ...o.identity })] : []),
@@ -401,7 +513,7 @@ export class Page {
         this.on("Runtime.executionContextsCleared", () => {
             this.choiceWorld = undefined;
         });
-        this.on("Page.frameNavigated", (p: { frame: { id: string; parentId?: string; url: string; loaderId?: string } }) => {
+        this.on("Page.frameNavigated", (p: { frame: { id: string; parentId?: string; url: string; loaderId?: string; unreachableUrl?: string } }) => {
             if (p.frame.parentId) return;
             // Its dropdown, and the world it was looked at in, went with the page before.
             this.setChoice(undefined);
@@ -411,8 +523,13 @@ export class Page {
             this.url = p.frame.url;
             this.title = "";
             this.crashed = false;
+            this.ending = undefined;
+            const { unreachableUrl, loaderId } = p.frame;
+            this.failed = unreachableUrl ? { url: unreachableUrl, loaderId, ...(this.lastFailure?.loaderId === loaderId ? { error: this.lastFailure?.error } : {}) } : undefined;
             this.refs.invalidate();
             this.network.forgetInflight();
+            this.frameDocuments.clear();
+            this.sentRound.clear();
             this.lastOutline = undefined;
             this.documentStatus = this.document && this.document.loaderId === p.frame.loaderId ? this.document.status : undefined;
             // Where a person goes (the tab's last driver) is theirs to go; otherwise a yes holds only while the tab stays on the host it was for. The
@@ -424,6 +541,8 @@ export class Page {
             const why = this.refusal(this.url);
             if (why) void this.block(this.url, why);
             this.changed();
+            // Now, not only once it has loaded: a page that never does is one to go back from.
+            void this.refreshHistory();
         });
         this.on("Page.navigatedWithinDocument", (p: { frameId: string; url: string }) => {
             if (!mainFrame(p)) return;
@@ -452,21 +571,49 @@ export class Page {
         this.on("Inspector.targetCrashed", () => {
             this.setChoice(undefined);
             this.choiceWorld = undefined;
-            this.crashed = true;
+            if (this.ending) this.ending = "ended";
+            else this.crashed = true;
             this.loading = false;
             this.changed();
         });
-        this.on("Fetch.requestPaused", (p: { requestId: string; request: { url: string } }) => this.paused(p, this.sessionId));
+        this.on("Fetch.requestPaused", (p: Paused) => this.paused(p, this.sessionId));
+        this.on("ServiceWorker.workerRegistrationUpdated", (p: { registrations: { registrationId: string; scopeURL: string; isDeleted: boolean }[] }) => {
+            for (const w of p.registrations) w.isDeleted ? this.savedWorkers.delete(w.registrationId) : this.savedWorkers.set(w.registrationId, w.scopeURL);
+            this.onSaved?.();
+        });
+        this.on("ServiceWorker.workerVersionUpdated", (p: { versions: { registrationId: string; runningStatus: string }[] }) => {
+            for (const v of p.versions) {
+                if (v.runningStatus === "starting" || v.runningStatus === "running") this.awakeWorkers.add(v.registrationId);
+                else this.awakeWorkers.delete(v.registrationId);
+            }
+            for (const look of [...this.onAwake]) look();
+        });
+        this.on("Target.targetCreated", (p: { targetInfo: { targetId: string; type: string; url: string } }) => {
+            if (p.targetInfo.type === "shared_worker") this.sharedWorkers.set(p.targetInfo.targetId, { url: p.targetInfo.url, at: Date.now() });
+        });
+        this.on("Target.targetDestroyed", (p: { targetId: string }) => this.sharedWorkers.delete(p.targetId));
         // Frames from other sites, and theirs in turn: their loads are checked as the page's are.
-        const ours = (sessionId: string | undefined) => sessionId === this.sessionId || (sessionId !== undefined && this.frames.has(sessionId));
+        const ours = (sessionId: string | undefined) => sessionId === this.sessionId || (sessionId !== undefined && (this.frames.has(sessionId) || this.workers.has(sessionId)));
         this.unlisten.push(
-            this.cdp.on("Target.attachedToTarget", (p: { sessionId: string; targetInfo: { type: string } }, sessionId) => {
-                if (ours(sessionId) && p.targetInfo.type === "iframe") void this.watchFrame(p.sessionId);
+            this.cdp.on("Target.attachedToTarget", (p: { sessionId: string; targetInfo: { targetId: string; type: string } }, sessionId) => {
+                if (!ours(sessionId)) return;
+                if (p.targetInfo.type === "iframe") void this.watchFrame(p.sessionId, p.targetInfo.targetId);
+                else if (p.targetInfo.type === "worker") void this.watchWorker(p.sessionId, sessionId!);
             }),
             this.cdp.on("Target.detachedFromTarget", (p: { sessionId: string }, sessionId) => {
-                if (ours(sessionId)) this.frames.delete(p.sessionId);
+                if (!ours(sessionId)) return;
+                // A frame gone before its document came whole says nothing more of it.
+                const frame = this.frames.get(p.sessionId);
+                this.frames.delete(p.sessionId);
+                for (const [id, of] of this.frameDocuments) {
+                    if (of !== frame) continue;
+                    this.frameDocuments.delete(id);
+                    this.network.fail(id, "", true);
+                    this.wake();
+                }
+                this.workerEnded(p.sessionId);
             }),
-            this.cdp.on("Fetch.requestPaused", (p: { requestId: string; request: { url: string } }, sessionId) => {
+            this.cdp.on("Fetch.requestPaused", (p: Paused, sessionId) => {
                 if (sessionId !== undefined && this.frames.has(sessionId)) this.paused(p, sessionId);
             }),
         );
@@ -487,22 +634,60 @@ export class Page {
             this.console.add(LEVELS[p.entry.level] ?? "log", `${p.entry.text}${p.entry.url ? ` (${displayUrl(p.entry.url)})` : ""}`);
             this.wake();
         });
-        this.on("Network.requestWillBeSent", (p: { requestId: string; type?: string; request: { method: string; url: string }; redirectResponse?: { status: number } }) => {
+        // A worker's requests are in the page's log, and so is its script, whose answer only the worker's session tells.
+        // Of a frame from another site, and a shared worker, only how the request the page saw start ended: the log
+        // knows no other of theirs.
+        const network = (event: string, fn: (params: any, worker?: string) => void) =>
+            this.unlisten.push(
+                this.cdp.on(event, (params, sessionId) => {
+                    if (sessionId === this.sessionId) fn(params);
+                    else if (sessionId === undefined) return;
+                    else if (this.workers.has(sessionId)) fn(params, sessionId);
+                    else if (event !== "Network.requestWillBeSent" && (this.frames.has(sessionId) || this.sharedSessions.has(sessionId))) fn(params);
+                }),
+            );
+        network("Network.requestWillBeSent", (p: { requestId: string; loaderId?: string; frameId?: string; type?: string; request: { method: string; url: string }; redirectResponse?: { status: number } }, worker) => {
+            // The page's own request, sent round by wakeWorker: the same one still, not a redirect of the site's.
+            const round = this.sentRound.get(p.requestId);
+            if (round?.hopDue && p.redirectResponse) {
+                round.hopDue = false;
+                return;
+            }
+            if (worker) this.workerRequests.set(p.requestId, worker);
+            else if (p.type === "Document" && p.frameId && !mainFrame(p)) this.frameDocuments.set(p.requestId, p.frameId);
             this.network.start(p.requestId, p.request.method, p.request.url, p.type, p.redirectResponse);
             this.wake();
+            // A worker's script is no document's request. A shared worker is made known just before its script is asked for.
+            const shared = !worker && p.type === "Script" && !p.loaderId ? [...this.sharedWorkers].findLast(([, w]) => w.url.split("#")[0] === p.request.url && Date.now() - w.at < SHARED_NEW_MS) : undefined;
+            if (!shared) return;
+            // Its one request: a later one for the same script is a dedicated worker's.
+            this.sharedWorkers.delete(shared[0]);
+            void this.sharedScript(p.requestId, shared[0]);
         });
-        this.on("Network.responseReceived", (p: { requestId: string; loaderId?: string; type?: string; frameId?: string; response: { status: number } }) => {
+        network("Network.responseReceived", (p: { requestId: string; loaderId?: string; type?: string; frameId?: string; response: { status: number } }, worker) => {
             this.network.response(p.requestId, p.response.status);
+            // Its script, asked for by what started it, is the worker's from here.
+            if (worker) this.workerRequests.set(p.requestId, worker);
             // The page's own response comes before the navigation it commits: kept until then.
-            if (p.type === "Document" && mainFrame(p) && p.loaderId) this.document = { loaderId: p.loaderId, status: p.response.status };
+            if (!worker && p.type === "Document" && mainFrame(p) && p.loaderId) this.document = { loaderId: p.loaderId, status: p.response.status };
         });
-        this.on("Network.loadingFinished", (p: { requestId: string }) => {
+        network("Network.loadingFinished", (p: { requestId: string }) => {
+            this.requestEnded(p.requestId);
             this.network.finish(p.requestId);
             this.wake();
         });
-        this.on("Network.loadingFailed", (p: { requestId: string; errorText: string; canceled?: boolean }) => {
+        network("Network.loadingFailed", (p: { requestId: string; errorText: string; canceled?: boolean }) => {
+            this.requestEnded(p.requestId);
             this.network.fail(p.requestId, p.errorText, Boolean(p.canceled));
             this.wake();
+        });
+        this.on("Network.loadingFailed", (p: { requestId: string; type?: string; errorText: string }) => {
+            if (p.type !== "Document") return;
+            this.lastFailure = { loaderId: p.requestId, error: p.errorText };
+            if (this.failed && !this.failed.error && this.failed.loaderId === p.requestId) {
+                this.failed.error = p.errorText;
+                this.changed();
+            }
         });
         // Only from the desktop app's view of the page (host.ts): its real size, and the person using it directly.
         this.on("Cavvy.viewSize", (p: { width: number; height: number; scale: number }) => {
@@ -527,11 +712,96 @@ export class Page {
     }
 
     /** A document or file request held for checking (Fetch), of the page or one of its frames (`sessionId`): let go, or failed. */
-    private paused(p: { requestId: string; request: { url: string } }, sessionId: string) {
+    private paused(p: Paused, sessionId: string) {
         const why = this.refusal(p.request.url);
+        // The page's own document, or a frame's of the same site (another's workers are kept apart).
+        const ours = p.frameId === this.targetId || originOf(p.request.url) === originOf(this.url);
+        if (!why && sessionId === this.sessionId && ours && p.networkId && p.resourceType === "Document" && hostOf(p.request.url)) return void this.wakeWorker(p, p.networkId);
         if (why) this.console.add("error", `Blocked a load of ${displayUrl(p.request.url)}: ${why}`);
         const command = why ? this.cdp.send("Fetch.failRequest", { requestId: p.requestId, errorReason: "BlockedByClient" }, sessionId) : this.cdp.send("Fetch.continueRequest", { requestId: p.requestId }, sessionId);
         command.catch(() => undefined);
+    }
+
+    /**
+     * The page's document, on its way to an address a saved service worker may be for. Chrome matches a page to its
+     * worker as the page's load begins, but, with service workers bypassed, only if the worker is loaded by then:
+     * navigator.serviceWorker.ready never came on the first visit after the browser started. So the worker is started
+     * and the request sent round once more, to begin again (307: the same method and body). The site sees it once.
+     */
+    private async wakeWorker(p: Paused, networkId: string) {
+        const go = (method: string) => this.send(method, { requestId: p.requestId }).catch(() => undefined);
+        const url = p.request.url;
+        await this.savedKnown;
+        const scope = this.savedScope(url);
+        // Once for each worker. And the page already has it loaded, if it's that page's too.
+        if (!scope || scope === this.savedScope(this.url) || this.sentRound.get(networkId)?.scopes.has(scope)) return go("Fetch.continueRequest");
+        // The command answers before the worker is loaded: that it's starting says it is. Several can have the scope: a
+        // frame's on another site is saved apart, and the command starts only the site's own.
+        const awake = await new Promise<boolean>((resolve) => {
+            const look = () => [...this.awakeWorkers].some((id) => this.savedWorkers.get(id) === scope) && done(true);
+            const done = (is: boolean) => {
+                clearTimeout(timer);
+                this.onAwake.delete(look);
+                resolve(is);
+            };
+            const timer = setTimeout(() => done(false), WAKE_WAIT_MS);
+            this.onAwake.add(look);
+            this.send("ServiceWorker.startWorker", { scopeURL: scope }).then(look, () => done(false));
+        });
+        if (!awake) {
+            // None is the site's own: not to be waited for again.
+            for (const [id, s] of this.savedWorkers) if (s === scope) this.savedWorkers.delete(id);
+            return go("Fetch.continueRequest");
+        }
+        const scopes = this.sentRound.get(networkId)?.scopes ?? new Set();
+        this.sentRound.set(networkId, { scopes: scopes.add(scope), hopDue: true });
+        // Refused when the request was given up meanwhile.
+        await this.send("Fetch.fulfillRequest", { requestId: p.requestId, responseCode: 307, responseHeaders: [{ name: "Location", value: url }] }).catch(() => this.sentRound.delete(networkId));
+    }
+
+    /** The scope of the saved service worker for an address, as Chrome picks it: the longest. */
+    private savedScope(url: string): string | undefined {
+        let best: string | undefined;
+        for (const scope of this.savedWorkers.values()) if (url.startsWith(scope) && scope.length > (best?.length ?? 0)) best = scope;
+        return best;
+    }
+
+    /** A request is over: nothing more is kept of it but its line in the log. */
+    private requestEnded(id: string) {
+        this.workerRequests.delete(id);
+        this.frameDocuments.delete(id);
+        this.sentRound.delete(id);
+    }
+
+    /**
+     * Says in the log how a shared worker's script loaded, which the page's session never hears. The worker is asked on
+     * a session of its own, which tells of it once it runs. One that failed is gone, but only when nothing is attached
+     * to it, so it's let go of between askings.
+     */
+    private async sharedScript(requestId: string, targetId: string) {
+        for (;;) {
+            const session = await this.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true }).catch(() => undefined);
+            if (!session) {
+                if (this.network.pending(requestId)) this.network.fail(requestId, "the worker didn't start", false);
+                return this.wake();
+            }
+            this.sharedSessions.add(session.sessionId);
+            const runs = await this.cdp.send("Network.enable", NETWORK_EVENTS, session.sessionId, SHARED_ASK_MS).then(
+                () => true,
+                () => false,
+            );
+            const open = () => !this.closed && this.network.pending(requestId);
+            // Its word comes right behind the answer, unless the script came while nobody was attached.
+            for (const end = Date.now() + SHARED_ASK_MS; runs && open() && Date.now() < end; ) await Bun.sleep(5);
+            if (runs && open()) {
+                this.network.finish(requestId);
+                this.wake();
+            }
+            await this.send("Target.detachFromTarget", { sessionId: session.sessionId }).catch(() => undefined);
+            this.sharedSessions.delete(session.sessionId);
+            if (!open()) return;
+            await Bun.sleep(SHARED_GO_MS);
+        }
     }
 
     /**
@@ -539,20 +809,48 @@ export class Page {
      * loads after its first page (where it navigates itself, its own frames). It waits, attached, until it is checked the
      * same way; one that can't be checked never starts.
      */
-    private async watchFrame(sessionId: string) {
+    private async watchFrame(sessionId: string, frameId: string) {
         if (this.closed) return;
-        this.frames.add(sessionId);
+        this.frames.set(sessionId, frameId);
         try {
             await Promise.all([
                 this.cdp.send("Fetch.enable", { patterns: CHECKED_REQUESTS }, sessionId),
-                this.cdp.send("Network.enable", {}, sessionId),
+                this.cdp.send("Network.enable", NETWORK_EVENTS, sessionId),
                 this.cdp.send("Network.setBypassServiceWorker", { bypass: true }, sessionId),
-                this.cdp.send("Target.setAutoAttach", FRAME_ATTACH, sessionId),
+                this.cdp.send("Target.setAutoAttach", CHILD_ATTACH, sessionId),
             ]);
         } catch {
             return;
         }
         await this.cdp.send("Runtime.runIfWaitingForDebugger", {}, sessionId).catch(() => undefined);
+    }
+
+    /**
+     * A dedicated worker of the page's, one of its workers', or one of a frame's (`parent`: the session it was started
+     * from), held as it starts: let go, whatever its session answers. The files it reads are checked where its page's or
+     * frame's are, not on its own session.
+     */
+    private async watchWorker(sessionId: string, parent: string) {
+        if (this.closed) return;
+        // A frame's requests aren't in the page's log, nor are its workers'.
+        if (!this.frames.has(parent)) {
+            this.workers.set(sessionId, parent);
+            // Its own workers are attached too: only their sessions say how their scripts loaded.
+            await Promise.allSettled([this.cdp.send("Network.enable", NETWORK_EVENTS, sessionId), this.cdp.send("Target.setAutoAttach", CHILD_ATTACH, sessionId)]);
+        }
+        await this.cdp.send("Runtime.runIfWaitingForDebugger", {}, sessionId).catch(() => undefined);
+    }
+
+    /** A worker that ended, and those it started with it, say nothing more of what they were loading. */
+    private workerEnded(sessionId: string) {
+        if (!this.workers.delete(sessionId)) return;
+        for (const [child, parent] of this.workers) if (parent === sessionId) this.workerEnded(child);
+        for (const [id, worker] of this.workerRequests) {
+            if (worker !== sessionId) continue;
+            this.workerRequests.delete(id);
+            this.network.fail(id, "", true);
+        }
+        this.wake();
     }
 
     /** Why a page may not be at (or load) this address, if it may not: the URL policy, then the permission rules' deny rules. */
@@ -583,6 +881,14 @@ export class Page {
         } catch {
             // closed meanwhile
         }
+    }
+
+    /** A download it started was refused: the agent reads it in the log, the person is told by the pane. */
+    downloadRefused(name: string) {
+        this.console.add("download", `A download was blocked: ${name}. Downloads aren't saved.`);
+        if (this.control.owner !== "human") return;
+        this.download = { id: (this.download?.id ?? 0) + 1, name };
+        this.changed();
     }
 
     /** Called with what the browser knows of the target, when it changes. */
@@ -637,11 +943,14 @@ export class Page {
     // -----------------------------------------------------------------------
     // Navigation
 
-    /** Runs `start`, which makes the page navigate, and waits for the new page to load. False if it hadn't within `timeoutMs`. */
-    private async navigate(start: () => Promise<void>, signal: AbortSignal | undefined, timeoutMs: number): Promise<boolean> {
+    /**
+     * Runs `start`, which makes the page navigate, and waits for the new page to load. False if it hadn't within
+     * `timeoutMs`. `start` answers false when there is no new page to wait for.
+     */
+    private async navigate(start: () => Promise<void | false>, signal: AbortSignal | undefined, timeoutMs: number): Promise<boolean> {
         const before = this.navigations;
-        await start();
         const deadline = Date.now() + timeoutMs;
+        if ((await start()) === false) return true;
         // A navigation that changes nothing (the same fragment) or is refused leaves the count where it was: not waited for long.
         if (!(await this.waitUntil(() => this.navigations > before, Math.min(timeoutMs, 5000), signal))) return true;
         const loaded = await this.waitUntil(() => !this.loading, deadline - Date.now(), signal);
@@ -650,16 +959,68 @@ export class Page {
     }
 
     /**
+     * Before the tab goes elsewhere: a page that hangs (an endless loop) never lets go of it, so one that doesn't
+     * answer is ended. Asked before, not after: Chrome neither asks nor ends a page that is on its way somewhere, so
+     * a load under way is stopped first.
+     */
+    private async endIfHung(signal: AbortSignal | undefined) {
+        if (signal) this.stillAgent(signal);
+        // One holding a dialog answers nothing either, and isn't hung. The page that opened it, or one it opened, would
+        // end with it (they share a process), and what was typed there: then it's left as it is.
+        if (this.crashed || this.ending || this.dialog || this.kin.size > 1) return;
+        let answered = false;
+        const answer = () => {
+            answered = true;
+            this.wake();
+        };
+        if (this.loading) this.send("Page.stopLoading").catch(() => undefined);
+        this.send("Runtime.evaluate", { expression: "0" }).then(answer, answer);
+        if ((await this.waitUntil(() => answered || this.dialog !== undefined, HUNG_MS, signal)) || this.kin.size > 1) return;
+        this.ending = "asked";
+        // Not waited for: the page is gone before it could answer.
+        this.send("Page.crash").catch(() => undefined);
+        try {
+            await this.waitUntil(() => this.ending === "ended", HUNG_MS, signal);
+        } finally {
+            if (this.ending === "asked") this.ending = undefined;
+        }
+    }
+
+    /** Opened by `opener`, a tab of the same browser. */
+    openedBy(opener: Page) {
+        this.kin = opener.kin;
+        this.kin.add(this);
+    }
+
+    /**
      * Opens `url` (already checked by the URL policy) and waits for the load. False if it was still loading after
-     * `timeoutMs`. `person`: asked for at the pane, not by the agent.
+     * `timeoutMs`. `person`: asked for at the pane, not by the agent: the pane says itself that a page didn't load
+     * (`failed`) or was a download, so neither is an error.
      */
     goto(url: string, signal?: AbortSignal, timeoutMs = LOAD_TIMEOUT_MS, person = false): Promise<boolean> {
         this.ready();
         return this.navigate(async () => {
+            await this.endIfHung(signal);
             if (signal) this.stillAgent(signal);
-            const r = await this.send<{ errorText?: string }>("Page.navigate", { url });
-            if (r.errorText) throw new BrowserError(navigationFailure(url, r.errorText, person));
+            const before = this.documents;
+            const r = await (person ? this.sentByPerson(url) : this.send<{ errorText?: string }>("Page.navigate", { url }));
+            if (!r.errorText) return;
+            if (!person) throw new BrowserError(navigationFailure(url, r.errorText));
+            // Left for another page before it came, a download, or an answer with no page: the tab stays where it is.
+            if (/ERR_ABORTED/.test(r.errorText)) return false;
+            if (!(await this.waitUntil(() => this.documents > before, ERROR_PAGE_MS, signal))) throw new BrowserError(`${loadFailure(url, r.errorText)}.`);
         }, signal, timeoutMs);
+    }
+
+    /** Page.navigate, answered once the site has: however long it takes, or as the tab is closed. */
+    private async sentByPerson(url: string): Promise<{ errorText?: string }> {
+        const over = new AbortController();
+        const left = { errorText: "net::ERR_ABORTED" };
+        try {
+            return await Promise.race([this.send<{ errorText?: string }>("Page.navigate", { url }, 2 * PERSON_LOAD_MS), this.waitUntil(() => false, PERSON_LOAD_MS, over.signal).then(() => left, () => left)]);
+        } finally {
+            over.abort();
+        }
     }
 
     /**
@@ -695,6 +1056,7 @@ export class Page {
             const h = await this.send<{ currentIndex: number; entries: { id: number }[] }>("Page.getNavigationHistory");
             const entry = h.entries[h.currentIndex + delta];
             if (!entry) throw new BrowserError(delta < 0 ? "This tab has no earlier page to go back to." : "This tab has no later page to go forward to.");
+            await this.endIfHung(signal);
             if (signal) this.stillAgent(signal);
             await this.send("Page.navigateToHistoryEntry", { entryId: entry.id });
         }, signal, timeoutMs);
@@ -704,6 +1066,7 @@ export class Page {
         if (this.closed) return Promise.reject(new BrowserError("This tab was closed."));
         return this.navigate(async () => {
             // A crashed tab and one holding a dialog are what a reload is for.
+            await this.endIfHung(signal);
             if (signal) this.stillAgent(signal);
             if (this.dialog) await this.send("Page.handleJavaScriptDialog", { accept: false }).catch(() => undefined);
             if (signal) this.stillAgent(signal);
@@ -723,6 +1086,20 @@ export class Page {
         }
         await this.applyViewport();
     }
+
+    /**
+     * The size it's streamed at (undefined: the agent's again). One in the desktop app takes it while its window doesn't
+     * show it; one it shows keeps the window's.
+     */
+    async streamedAt(v?: Viewport) {
+        if (!this.o.hosted) return this.setViewport(v ?? AGENT_VIEWPORT);
+        if (!v && !this.sizedAway) return;
+        this.sizedAway = v !== undefined;
+        // An app from before this keeps the size it has.
+        await this.send("Cavvy.setSize", v ? { width: v.width, height: v.height } : {}).catch(() => undefined);
+    }
+    /** In the desktop app, it was asked to take such a size. */
+    sizedAway = false;
 
     /** The page's size as Chrome lays it out: the latest one set, which another call may have set while this one waited. */
     private applyViewport() {
@@ -869,22 +1246,28 @@ export class Page {
      * Frames of the page go to the hooks, at the page's size and scale. `stillScale`: its pane is watched over a
      * network, so they're lighter while the page moves (FAR_QUALITY, and the page drawn at 1x: BrowserSession.drawn),
      * and the still when it stops is the sharp one, drawn again at the pane's scale, or the browser's if that's more
-     * (still).
+     * (still). `weight`: lighter ones still (LIGHT). `side`: how many pixels its longer side is drawn at, where that's less.
      */
-    async startScreencast(stillScale?: number) {
+    async startScreencast(stillScale?: number, weight: Weight = 0, side?: number) {
+        const light = weight ? LIGHT[weight] : undefined;
+        if (light) stillScale ??= this.viewport.scale;
         const far = stillScale !== undefined;
-        const [width, height] = [this.viewport.width * this.viewport.scale, this.viewport.height * this.viewport.scale];
+        const drawn = light ? 1 : this.viewport.scale;
+        // Whatever shape the page has: the agent may give it another while this runs.
+        const [width, height] = side ? [side, side] : [this.viewport.width * drawn, this.viewport.height * drawn];
+        this.side = side;
         this.streaming = true;
         this.streamEpoch++;
         this.fullFrames = 0;
         this.far?.stop();
         this.far = far
             ? new FarStream({
+                  ...(weight === 2 ? { stoppedMs: 400 } : {}),
                   show: (frame) => this.streaming && !this.closed && this.o.hooks.frame(this, frame),
                   still: async () => {
                       if (!this.streaming || this.closed) return undefined;
                       const { width, height } = this.viewport;
-                      const data = await this.still(stillScale);
+                      const data = await this.still(stillScale!, light?.still);
                       return { frame: { data, width, height }, key: Bun.hash(data) };
                   },
               })
@@ -894,7 +1277,7 @@ export class Page {
         await this.send("Runtime.evaluate", { expression: "new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))", awaitPromise: true }, 1000).catch(() => undefined);
         // One size and quality throughout: a stream that changed them while scrolling (restarting it each time) saved a
         // few milliseconds and cost a blur, a stall and a pop on every gesture.
-        await this.send("Page.startScreencast", { format: "jpeg", quality: far ? FAR_QUALITY : STREAM_QUALITY, maxWidth: Math.round(width), maxHeight: Math.round(height), everyNthFrame: 1 });
+        await this.send("Page.startScreencast", { format: "jpeg", quality: light?.moving ?? (far ? FAR_QUALITY : STREAM_QUALITY), maxWidth: Math.round(width), maxHeight: Math.round(height), everyNthFrame: 1 });
         // An idle page doesn't repaint for a new stream: it starts from a still unless a frame beats it.
         if (this.far) this.far.start();
         else this.settleLater();
@@ -940,7 +1323,7 @@ export class Page {
      * still came back, the page sent none for 24 changes of 32 at scale 1 and at 1.5 (Chrome 158 on Linux); drawn at
      * the browser's scale, none of 32 was lost. The pane draws a picture at the page's size, whatever its pixels.
      */
-    private async still(scale: number): Promise<string> {
+    private async still(scale: number, webp?: number): Promise<string> {
         const at = Math.max(scale, BROWSER_SCALE);
         const { width, height, scale: drawn } = this.viewport;
         // Drawn again at another scale: a clip, which is in the page's coordinates, so where it's scrolled to.
@@ -949,8 +1332,10 @@ export class Page {
             const { cssVisualViewport: v } = await this.send<{ cssVisualViewport: { pageX: number; pageY: number } }>("Page.getLayoutMetrics");
             clip = { x: v.pageX, y: v.pageY, width, height, scale: at / drawn };
         }
-        const { data } = await this.capture({ format: "jpeg", quality: STREAM_QUALITY, captureBeyondViewport: false, ...(clip ? { clip } : {}) });
-        return data;
+        const k = this.side ? this.side / (Math.max(width, height) * at) : 1;
+        const { data } = await this.capture({ format: webp && k >= 1 ? "webp" : "jpeg", quality: (k >= 1 && webp) || STREAM_QUALITY, captureBeyondViewport: false, ...(clip ? { clip } : {}) });
+        // Made smaller here: taken smaller, frames after it go missing (above).
+        return k < 1 ? await shrunk(data, Math.max(1, Math.round(width * at * k)), Math.max(1, Math.round(height * at * k)), webp ?? 80).catch(() => data) : data;
     }
 
     async stopScreencast() {
@@ -970,6 +1355,7 @@ export class Page {
     dispose() {
         if (this.closed) return;
         this.closed = true;
+        this.kin.delete(this);
         this.streaming = false;
         this.streamEpoch++;
         clearTimeout(this.settleTimer);

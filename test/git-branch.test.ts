@@ -1,9 +1,9 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tempDir } from "./helpers/isolate";
 
-const { gitBranch, gitSnapshot } = await import("../src/util/git");
+const { gitBranch, gitSnapshot, mainOfWorktree } = await import("../src/util/git");
 
 const root = tempDir("cavvy-git-branch-");
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -144,4 +144,45 @@ test("the main branch: origin's, else master, else main, and one git to say", as
     // A default the remote no longer has isn't claimed.
     git(dir, "update-ref", "-d", "refs/remotes/origin/team/main");
     expect((await gitSnapshot(dir))?.mainBranch).toBe("master");
+});
+
+test("a worktree names its repository's main checkout, without running git; nothing else does", () => {
+    const main = repo("main-of");
+    git(main, "commit", "-q", "--allow-empty", "-m", "one");
+    const inside = join(main, ".claude/worktrees/fix");
+    const beside = join(root, "main-of-beside");
+    git(main, "worktree", "add", "-q", "--detach", inside);
+    git(main, "worktree", "add", "-q", "-b", "beside", beside);
+    const real = realpathSync(main);
+    rmSync(log, { force: true });
+    process.env.PATH = `${shim}:${realPath}`;
+    expect([inside, beside].map(mainOfWorktree)).toEqual([real, real]);
+    mkdirSync(join(inside, "src"));
+    expect([main, join(inside, "src"), root, join(root, "nowhere")].map(mainOfWorktree)).toEqual([undefined, undefined, undefined, undefined]);
+    // A folder that says it's one of them: the repository doesn't list it.
+    const posing = join(root, "posing");
+    mkdirSync(posing);
+    writeFileSync(join(posing, ".git"), readFileSync(join(beside, ".git")));
+    expect(mainOfWorktree(posing)).toBeUndefined();
+    process.env.PATH = realPath;
+    expect(existsSync(log)).toBe(false);
+    // Moved without git: still listed at its old place.
+    renameSync(beside, `${beside}-moved`);
+    expect(mainOfWorktree(`${beside}-moved`)).toBeUndefined();
+    // A bare repository's worktree has no main checkout.
+    const bare = repo("main-of-bare", "--bare");
+    git(bare, "fetch", "-q", main, "main:main");
+    git(bare, "worktree", "add", "-q", join(root, "of-bare"), "main");
+    expect(mainOfWorktree(join(root, "of-bare"))).toBeUndefined();
+    // A main checkout with nothing checked out yet, and a config that's grown past 4 KB, is still one.
+    git(root, "clone", "-q", "--no-checkout", main, "unchecked");
+    git(join(root, "unchecked"), "worktree", "add", "-q", "--detach", join(root, "of-unchecked"));
+    writeFileSync(join(root, "unchecked/.git/config"), `${readFileSync(join(root, "unchecked/.git/config"), "utf8")}${Array.from({ length: 200 }, (_, i) => `[branch "topic-${i}"]\n\tremote = origin\n`).join("")}`);
+    expect(mainOfWorktree(join(root, "of-unchecked"))).toBe(realpathSync(join(root, "unchecked")));
+    // Nor when it's named .git, its worktrees beside it.
+    const dotted = repo("of-dotted/.git", "--bare");
+    git(dotted, "fetch", "-q", main, "main:main");
+    git(dotted, "worktree", "add", "-q", join(root, "of-dotted/feature"), "main");
+    git(dotted, "read-tree", "main");
+    expect(mainOfWorktree(join(root, "of-dotted/feature"))).toBeUndefined();
 });

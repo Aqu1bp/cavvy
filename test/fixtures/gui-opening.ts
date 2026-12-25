@@ -48,7 +48,7 @@ const App = component(source.slice(source.indexOf("export function App")), "App"
     ...noTerminal,
     ...appModule, RenderBoundary: boundary(), prefs: { sidebar: true, panel: true }, isTauri: false, isDesktop: false, isElectron: false, machine: undefined, connNote: () => undefined, serversUi: () => new Promise(() => {}), setEnterSends() {}, actionOf: () => undefined, skipCovered() {},
     gitDialog: () => undefined,
-    railDrag: () => undefined, inspectorDocking: () => false, tracksSliding: () => false, following: () => false, columnSteps, COLUMN_NARROW, COLUMN_SHORT, shellLayout: () => ({ railMode: "dock", railShown: true, sheet: { w: 1100, h: 860 }, column: { w: 1100, h: 860 }, inspector: { open: false, mode: "dock", width: 360, short: false, bottom: 8 }, terminal: { shown: false, height: 0, maximized: false, most: 560 } }), settingsTab: () => undefined, agentFocus: () => undefined, review: () => undefined, mcpOpen: () => undefined, planDialog: () => undefined, commitRequest: () => undefined, rewindOpen: () => false, archiveRequest: () => undefined, folderPickerOpen: () => undefined, viewedImage: () => undefined,
+    railDrag: () => undefined, welcome: () => false, railYields: () => false, inspectorDocking: () => false, tracksSliding: () => false, following: () => false, columnSteps, COLUMN_NARROW, COLUMN_SHORT, shellLayout: () => ({ railMode: "dock", railShown: true, sheet: { w: 1100, h: 860 }, column: { w: 1100, h: 860 }, inspector: { open: false, mode: "dock", width: 360, short: false, bottom: 8 }, terminal: { shown: false, height: 0, maximized: false, most: 560 } }), settingsTab: () => undefined, agentFocus: () => undefined, review: () => undefined, mcpOpen: () => undefined, planDialog: () => undefined, commitRequest: () => undefined, rewindOpen: () => false, archiveRequest: () => undefined, folderPickerOpen: () => undefined, viewedImage: () => undefined,
     deletedOpen: () => false,
     attentionCount: () => 0, setAgentFocus() {}, setReview() {}, panelFull: () => false, setPanelFull() {}, onMount() {},
     ...Object.fromEntries(widgets.map((tag) => [tag, () => node(tag)])),
@@ -191,6 +191,9 @@ try {
     assert.equal(app.homeCwd, "/chosen-project");
     assert.equal(app.opening, undefined);
     assert.ok(all(root).some((n) => n.tag === "Home"));
-    // New session: nothing opening, so nothing for the panel to show (as a new window opens, with it left open).
-    assert.equal(panelColumn(), "off", "no empty side panel beside New session");
+    // A chosen project keeps its tools available before the first message.
+    assert.equal(panelColumn(), "on");
+    assert.ok(all(root).some((n) => n.tag === "ProjectPanel"));
+    setApp("homeCwd", undefined);
+    assert.equal(panelColumn(), "off", "no empty side panel without a project");
 } finally { dispose(); rpc.close(); }

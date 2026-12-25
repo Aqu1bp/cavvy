@@ -6,6 +6,7 @@ import { spawnSync } from "bun";
 import type { App, QueuedDraft } from "../ui/app";
 import type { Draft } from "../ui/editor";
 import { describeTask } from "../agent/background";
+import { askedHeading, askedText } from "../agent/asked";
 import { renderTodos } from "../ui/app";
 import { InputDialog, MessageDialog, SelectDialog } from "../ui/dialogs";
 import { bold, padEnd, termCols, theme, truncate, width } from "../ui/ansi";
@@ -14,7 +15,7 @@ import { renderMarkdown } from "../ui/markdown";
 import { notificationMode, notifyAfterMs } from "../ui/notify";
 import { APP_TITLE, APP_VERSION, paths } from "../config/paths";
 import { localFolderOf } from "../config/shared-local";
-import { EFFORT_LEVELS, JsonFileError, loadScope, removePermissionRule, addPermissionRule, settingsPath, updateSettings, readJson, readJsonForUpdate, sandboxSwitch, hookConfigWarnings, type Effort, type SettingsScope, type Settings } from "../config/settings";
+import { EFFORT_LEVELS, effortFor, isEffort, JsonFileError, loadScope, removePermissionRule, addPermissionRule, settingsPath, updateSettings, readJson, readJsonForUpdate, sandboxSwitch, hookConfigWarnings, type Effort, type SettingsScope, type Settings } from "../config/settings";
 import { agentProjectConfig, isTrusted, trustedByUser, trustFolder } from "../config/trust";
 import { MODE_INFO, PERMISSION_MODES, parseMode, type PermissionMode } from "../permissions/modes";
 import { parseRule } from "../permissions/rules";
@@ -232,15 +233,17 @@ async function modelItems(app: App): Promise<SelectItem<string>[]> {
     return items;
 }
 
-function effortLine(app: App): string {
-    const e = app.settings.effort;
-    const m = app.model;
+function effortLine(m: ModelInfo | undefined, effort: Effort | undefined): string {
+    const e = effortFor(m, effort);
     const levels = m?.effortLevels?.length ? m.effortLevels : EFFORT_LEVELS;
     return `${theme.muted("Effort:")} ${e ? theme.permission(`◀ ${e} ▶`) : theme.permission("◀ model default ▶")}${m?.effortLevels?.length ? theme.subtle(`  (${m.id} supports ${levels.join(", ")})`) : ""}`;
 }
 
-function cycleEffort(cur: Effort | undefined, dir: 1 | -1): Effort | undefined {
-    const order: (Effort | undefined)[] = [undefined, ...EFFORT_LEVELS];
+/** The efforts to pick from for `m`: the steps, and persistent where it lists it. */
+const effortsFor = (m: ModelInfo | undefined): Effort[] => (effortFor(m, "persistent") ? [...EFFORT_LEVELS, "persistent"] : EFFORT_LEVELS);
+
+function cycleEffort(m: ModelInfo | undefined, cur: Effort | undefined, dir: 1 | -1): Effort | undefined {
+    const order: (Effort | undefined)[] = [undefined, ...effortsFor(m)];
     const idx = order.indexOf(cur);
     return order[(idx + dir + order.length) % order.length];
 }
@@ -280,11 +283,15 @@ async function modelCommand(app: App, args: string) {
         return;
     }
     const current = app.model ? modelRef(app.model) : undefined;
-    const initialEffort = app.settings.effort;
+    /** As picked here: nothing runs at it until the dialog closes. */
+    let effort = app.settings.effort;
     let refreshing = false;
+    /** The model of the row it's on: that's the one Enter picks. */
+    const listed = (ref: string | undefined) => app.listings.flatMap((l) => l.models).find((x) => modelRef(x) === ref) ?? app.model;
     const d: SelectDialog<string> = new SelectDialog<string>({
         title: "Select model",
-        header: [theme.muted("All models from every provider you have a key for. Type to filter."), effortLine(app)],
+        header: [theme.muted("All models from every provider you have a key for. Type to filter.")],
+        about: (on) => effortLine(listed(on), effort),
         items,
         initial: Math.max(0, items.findIndex((i) => i.value === current)),
         searchable: true,
@@ -293,8 +300,8 @@ async function modelCommand(app: App, args: string) {
         hint: "↑↓ select · type to filter · ←→ effort · ctrl+r refresh · enter confirm · esc cancel",
         onExtraKey: (k, dlg) => {
             if (k.name === "left" || k.name === "right") {
-                app.settings.effort = cycleEffort(app.settings.effort, k.name === "right" ? 1 : -1);
-                dlg.header[1] = effortLine(app);
+                const m = listed(dlg.list.current()?.value);
+                effort = cycleEffort(m, effortFor(m, effort), k.name === "right" ? 1 : -1);
                 return true;
             }
             if (k.ctrl && k.name === "r" && !refreshing) {
@@ -324,9 +331,11 @@ async function modelCommand(app: App, args: string) {
         app.renderLive();
     });
     const choice = (await app.showDialog(d)) as string | undefined;
-    const effortChanged = app.settings.effort !== initialEffort;
+    // As the row picked showed it. Closed without picking: as cycled to, if the model it stays on takes it.
+    const e = effortFor(choice ? listed(choice) : app.model, effort);
+    const effortChanged = effort !== app.settings.effort && (e === effort || choice !== undefined) && e !== app.settings.effort;
     if (effortChanged) {
-        const e = app.settings.effort;
+        app.settings.effort = e;
         updateSettings("user", app.cwd, (s) => (s.effort = e));
         app.print(["", `${theme.success("✔")} Effort set to ${bold(e ?? "model default")}`]);
     }
@@ -1200,7 +1209,7 @@ async function statusCommand(app: App) {
             : kv("API key", key ? `${maskKey(key.value)} ${theme.muted(`from ${key.source === "env" ? `$${key.envVar}` : key.source}`)}` : def?.requiresKey === false ? theme.muted("not needed") : "—"),
         kv("Context window", m?.contextWindow ? formatTokens(m.contextWindow) : theme.muted("unknown")),
         kv("Fast mode", m?.supportsFastMode ? ((app.session.fastMode ?? app.settings.fastMode) ? "on (higher usage/cost)" : "off") : "not supported"),
-        kv("Effort", app.settings.effort ?? theme.muted("model default")),
+        kv("Effort", effortFor(m, app.settings.effort) ?? theme.muted("model default")),
         kv("Thinking text", app.settings.showThinking ? "shown" : theme.muted("hidden (summaries only)")),
         kv("Permission mode", MODE_INFO[app.mode].color(MODE_INFO[app.mode].label)),
         kv("MCP servers", servers.length ? servers.map((s) => `${s.name} ${s.status === "connected" ? theme.success("✔") : s.status === "failed" ? theme.error("✘") : theme.muted(s.status)}`).join(", ") : theme.muted("none")),
@@ -1220,9 +1229,13 @@ function contextCommand(app: App) {
     const measured = app.agent?.contextTokens ?? 0;
     const total = measured || sys + tools + msgs;
     const lines = ["", heading("Context usage")];
-    if (win) {
+    // Measured to where it compacts, as the footer is.
+    const at = app.compactAt();
+    const full = win && Math.min(at || win, win);
+    if (full) {
+        const scale = Math.max(full, total);
         const W = Math.min(50, termCols() - 20);
-        const cell = (n: number) => Math.round((n / win) * W);
+        const cell = (n: number) => Math.round((n / scale) * W);
         const parts = [
             { n: sys, c: theme.accent, label: "System prompt" },
             { n: tools, c: theme.info, label: "Tool definitions" },
@@ -1231,10 +1244,13 @@ function contextCommand(app: App) {
         let bar = "";
         for (const p of parts) bar += p.c("█".repeat(cell(p.n)));
         bar += theme.subtle("░".repeat(Math.max(0, W - width(bar))));
-        lines.push(`  ${bar}  ${bold(`${Math.round((total / win) * 100)}%`)} ${theme.muted(`of ${formatTokens(win)}`)}`);
+        lines.push(`  ${bar}  ${bold(`${Math.round(Math.min(1, total / full) * 100)}%`)} ${theme.muted(`of ${formatTokens(full)}`)}`);
         for (const p of parts) lines.push(`  ${p.c("█")} ${padEnd(p.label, 18)}${formatTokens(p.n)}`);
-        const threshold = app.settings.autoCompactThreshold ?? 0.92;
-        lines.push(theme.muted(`  Auto-compact ${app.settings.autoCompact === false ? "off" : `at ~${Math.round(threshold * 100)}%`} · /compact to summarize now`));
+        const cli = agentCli(m.provider);
+        // An agent CLI compacts by itself, whatever Cavvy's setting says: where, when that's known.
+        const auto = at !== undefined ? `Auto-compact at ~${formatTokens(at)}` : cli ? undefined : "Auto-compact off";
+        const now = cli?.caps.compact === "none" ? undefined : "/compact to summarize now";
+        if (auto || now) lines.push(theme.muted(`  ${[auto, now].filter(Boolean).join(" · ")}`));
         const due = app.idleCompact.due;
         if (due !== undefined) lines.push(theme.muted(`  Left idle, it compacts in ${Math.max(1, Math.ceil((due - Date.now()) / 60_000))}m, before the prompt cache expires`));
     } else lines.push(kv("Estimated", formatTokens(total)), theme.muted("  (this model's context window is unknown)"));
@@ -1253,9 +1269,10 @@ async function exportCommand(app: App, args: string) {
                 for (const p of msg.content) if (p.type === "tool_result") out.push(`<details><summary>Result: ${p.toolName}${p.isError ? " (error)" : ""}</summary>`, "", "```", truncate(typeof p.content === "string" ? p.content : "", 4000), "```", "</details>", "");
                 continue;
             }
-            const t = (msg.meta?.display ?? textOf(msg)).replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
+            const asked = askedText(msg);
+            const t = asked ?? (msg.meta?.display ?? textOf(msg)).replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
             const note = attachmentsNote(msg.content);
-            if (t || note) out.push(kind === "summary" ? "## Summary of earlier conversation" : "## User", "", ...(t ? [t] : []), ...(note ? [`*${note}*`] : []), "");
+            if (t || note) out.push(asked !== undefined ? `## ${askedHeading(msg)}` : kind === "summary" ? "## Summary of earlier conversation" : "## User", "", ...(t ? [t] : []), ...(note ? [`*${note}*`] : []), "");
         } else {
             const t = group.map(textOf).join("").trim();
             if (t) out.push("## Assistant", "", t, "");
@@ -1301,8 +1318,9 @@ async function effortCommand(app: App, args: string) {
     if (args) {
         const a = args.trim().toLowerCase();
         if (["default", "auto", "none", "unset"].includes(a)) return set(undefined);
-        if ((EFFORT_LEVELS as string[]).includes(a)) return set(a as Effort);
-        app.notice(`Effort must be one of ${EFFORT_LEVELS.join(", ")} or default.`, "error");
+        if (a === "persistent" && !effortFor(app.model, a)) return app.notice(`${app.model?.name ?? app.model?.id ?? "This model"} doesn't have persistent effort.`, "error");
+        if (isEffort(a)) return set(a);
+        app.notice(`Effort must be one of ${effortsFor(app.model).join(", ")} or default.`, "error");
         return;
     }
     const desc: Record<Effort, string> = {
@@ -1311,6 +1329,7 @@ async function effortCommand(app: App, args: string) {
         high: "thorough reasoning; good for most coding",
         xhigh: "extra reasoning for hard problems",
         max: "maximum reasoning; slowest and most expensive",
+        persistent: "keeps at long tasks; higher usage",
     };
     type V = Effort | "default";
     const levels = app.model?.effortLevels;
@@ -1318,7 +1337,7 @@ async function effortCommand(app: App, args: string) {
         new SelectDialog<V>({
             title: "Reasoning effort",
             header: [theme.muted(levels?.length ? `${app.model!.id} supports: ${levels.join(", ")}` : "Applies to models that support reasoning; others ignore it.")],
-            items: [{ label: "Model default", value: "default" as V, description: "let the provider decide" }, ...EFFORT_LEVELS.map((e) => ({ label: e, value: e as V, description: desc[e], disabled: Boolean(levels?.length && !levels.includes(e)) }))],
+            items: [{ label: "Model default", value: "default" as V, description: "let the provider decide" }, ...effortsFor(app.model).map((e) => ({ label: e, value: e as V, description: desc[e], disabled: Boolean(levels?.length && !levels.includes(e)) }))],
             current: (x) => (x === "default" ? !app.settings.effort : x === app.settings.effort),
             numbers: true,
         }),
@@ -1424,7 +1443,7 @@ async function configCommand(app: App) {
         const onOff = (b: boolean | undefined) => (b ? theme.success("on") : theme.muted("off"));
         const items: SelectItem<K>[] = [
             { label: "Show thinking text", value: "showThinking", detail: onOff(s.showThinking), description: "full reasoning text when the provider returns it" },
-            { label: "Auto-compact", value: "autoCompact", detail: onOff(s.autoCompact !== false), description: "summarize the conversation near the context limit" },
+            { label: "Auto-compact", value: "autoCompact", detail: onOff(s.autoCompact !== false), description: "summarize an API model's conversation near its context limit" },
             {
                 label: "Compact while idle",
                 value: "idleCompaction",

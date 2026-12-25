@@ -455,6 +455,8 @@ describe("the desktop app's own process", () => {
         const printed: string[] = [];
         const error = console.error;
         console.error = (...a: unknown[]) => void printed.push(a.join(" "));
+        // What the window signs in with: redacted everywhere in this process once the app knows it, so let go of after.
+        const token = "f".repeat(64);
         try {
             const app = await import("../desktop-electron/src/problems");
             const logs = join(home, "logs");
@@ -463,7 +465,6 @@ describe("the desktop app's own process", () => {
             expect(existsSync(home)).toBe(false);
             mkdirSync(home);
             // The server is up: what waited is written, and from here on which build this is and what the window signs in with are known.
-            const token = "f".repeat(64);
             app.problemsReady(token, "abc123def456");
             expect(readProblems(logs).map((e) => e.message)).toEqual(["the server keeps stopping; not restarting it again"]);
             app.problemsReady(token, "not a build!");
@@ -502,6 +503,7 @@ describe("the desktop app's own process", () => {
             expect(printed.filter((l) => l.startsWith("[cavvy] "))).toHaveLength(2);
             expect(printed[0]).toBe("[cavvy] the server keeps stopping; not restarting it again");
         } finally {
+            unregisterSecret(token);
             console.error = error;
             if (was === undefined) delete process.env.CAVVY_HOME;
             else process.env.CAVVY_HOME = was;

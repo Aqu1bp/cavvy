@@ -3,7 +3,7 @@
 // (worktree-owners.ts) and is listed under the project it was started from.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { basename, join } from "path";
 import { isolate } from "./helpers/isolate";
@@ -14,6 +14,7 @@ const { Engine } = await import("../src/server/engine");
 const { sessionWorktreeName } = await import("../src/server/runs");
 const { enterSessionWorktree, readMarker } = await import("../src/server/worktrees");
 const { OWN_WORKTREE_NOTE } = await import("../src/server/runtime");
+const { forkSession } = await import("../src/agent/fork");
 const { madeWorktrees } = await import("../src/agent/worktree-owners");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 import type { SessionSnapshot } from "../src/server/protocol";
@@ -101,6 +102,53 @@ describe("session.create with a worktree of its own", () => {
             expect(plain.state.cwd).toBe(main);
             expect((engine.runtimes.get(plain.state.id) as any).session.meta.from).toBeUndefined();
             expect((engine.runtimes.get(plain.state.id) as any).agent.systemPrompt()).not.toContain(OWN_WORKTREE_NOTE);
+        } finally {
+            await engine.stop();
+        }
+    }, 30_000);
+
+    test("in a pull request's worktree: listed under its project, not told to make a branch, kept in a fork; another repository's folder is ignored", async () => {
+        const main = repo("pull");
+        const other = repo("pull-other");
+        const path = join(main, ".claude", "worktrees", "fix-login");
+        git(main, "worktree", "add", "-b", "fix-login", path);
+        const engine = new Engine();
+        try {
+            const c = client(engine);
+            const snap = (await engine.handle(c, "session.create", { cwd: path, project: main })) as SessionSnapshot;
+            const rt = engine.runtimes.get(snap.state.id)! as any;
+            expect(snap.state).toMatchObject({ cwd: path, from: main, projectName: basename(main) });
+            expect(engine.summaryOf(rt)).toMatchObject({ cwd: path, from: main, projectName: basename(main) });
+            expect(rt.agent.systemPrompt()).not.toContain(OWN_WORKTREE_NOTE);
+            // The user's branch, not one the session made.
+            expect(rt.session.made).toEqual([]);
+            rt.session.push({ role: "user", content: [{ type: "text", text: "Fix it" }], meta: { kind: "prompt" } });
+            expect(forkSession(rt.session, { cut: 1 }).meta).toMatchObject({ cwd: path, from: main, onBranch: true });
+
+            // From a project that's another worktree of it; and in the main checkout, from a folder inside.
+            const second = join(folders, "pull", "second");
+            git(main, "worktree", "add", "--detach", second);
+            mkdirSync(join(main, "web"));
+            for (const [cwd, project] of [[path, second], [main, join(main, "web")]] as const) {
+                const s = (await engine.handle(c, "session.create", { cwd, project })) as SessionSnapshot;
+                expect(s.state).toMatchObject({ cwd, from: project });
+            }
+
+            // Worktrees of a bare repository.
+            const bare = join(folders, "pull", "bare.git");
+            git(main, "clone", "--bare", main, bare);
+            const [one, two] = ["one", "two"].map((n) => join(folders, "pull", n)) as [string, string];
+            git(bare, "worktree", "add", "--detach", one);
+            git(bare, "worktree", "add", "--detach", two);
+            expect(((await engine.handle(c, "session.create", { cwd: two, project: one })) as SessionSnapshot).state.from).toBe(one);
+
+            for (const project of [other, path, join(main, "gone")]) {
+                const s = (await engine.handle(c, "session.create", { cwd: path, project })) as SessionSnapshot;
+                expect((engine.runtimes.get(s.state.id) as any).session.meta.from).toBeUndefined();
+            }
+            // In the project's own folder, it's an ordinary session there.
+            const plain = (await engine.handle(c, "session.create", { cwd: main, project: main })) as SessionSnapshot;
+            expect((engine.runtimes.get(plain.state.id) as any).session.meta.from).toBeUndefined();
         } finally {
             await engine.stop();
         }
@@ -330,6 +378,79 @@ describe("session.create with a worktree of its own", () => {
         }
     });
 
+    test("from a branch the user picked, local or the remote's: at its commit, its agent told which; gone: said, and nothing made", async () => {
+        const main = repo("picked");
+        const commit = (file: string) => (writeFileSync(join(main, file), "x\n"), git(main, "add", "-A"), git(main, "commit", "-m", file), git(main, "rev-parse", "HEAD"));
+        git(main, "switch", "-c", "release/2");
+        const release = commit("release.txt");
+        git(main, "switch", "main");
+        const theirs = commit("theirs.txt");
+        // A remote's branch of the same name as a local one, at another commit.
+        git(main, "update-ref", "refs/remotes/origin/release/2", theirs);
+        git(main, "reset", "--hard", "HEAD~1");
+        const engine = new Engine();
+        const make = (from: unknown, about = "fix the login") => engine.handle(client(engine), "session.create", { cwd: main, worktree: { about, from } }) as Promise<SessionSnapshot>;
+        const at = (s: SessionSnapshot) => git(s.state.cwd, "rev-parse", "HEAD");
+        try {
+            const local = await make("refs/heads/release/2");
+            expect(at(local)).toBe(release);
+            expect(git(local.state.cwd, "branch", "--show-current")).toBe("");
+            const rt = engine.runtimes.get(local.state.id) as any;
+            await rt.ready;
+            expect(rt.agent.systemPrompt()).toEndWith(`${OWN_WORKTREE_NOTE} The user chose \`release/2\` as the branch it starts from.`);
+            expect(at(await make("refs/remotes/origin/release/2"))).toBe(theirs);
+            expect(at(await make(undefined))).toBe(git(main, "rev-parse", "main"));
+            const before = engine.runtimes.size;
+            const folders = readdirSync(join(main, ".claude", "worktrees"));
+            const gone = await make("refs/heads/deleted").catch((e) => e);
+            expect([gone.code, gone.message]).toEqual(["bad_base", "There's no branch named deleted any more."]);
+            for (const from of ["release/2", "HEAD", "refs/tags/v1", "--help", "refs/heads/", "refs/heads/a\nb", "refs/heads/main~1", "refs/heads/main@{1}", "refs/heads/main^", "refs/heads/main..release/2", 5, {}]) expect((await make(from).catch((e) => e)).code).toBe("invalid");
+            expect(engine.runtimes.size).toBe(before);
+            expect(readdirSync(join(main, ".claude", "worktrees"))).toEqual(folders);
+        } finally {
+            await engine.stop();
+        }
+    });
+
+    test("the branch picked has configuration the folder doesn't: trusting the repository is asked first, then it goes ahead", async () => {
+        const main = repo("picked-trust");
+        git(main, "switch", "-c", "tools");
+        writeFileSync(join(main, ".mcp.json"), JSON.stringify({ mcpServers: {} }));
+        git(main, "add", "-A");
+        git(main, "commit", "-m", "tools");
+        git(main, "switch", "main");
+        const engine = new Engine();
+        const make = () => engine.handle(client(engine), "session.create", { cwd: main, worktree: { about: "fix it", from: "refs/heads/tools" } }) as Promise<SessionSnapshot>;
+        try {
+            const err = (await make().catch((e) => e)) as any;
+            expect([err.code, err.folder, err.message]).toEqual(["needs_trust", main, "tools has configuration (.mcp.json) that can run commands."]);
+            expect(readdirSync(join(main, ".claude", "worktrees"))).toEqual([]);
+            await engine.trustProject(main, true);
+            const snap = await make();
+            expect(existsSync(join(snap.state.cwd, ".mcp.json"))).toBe(true);
+        } finally {
+            await engine.stop();
+        }
+    });
+
+    test("a worktree trusted on its own doesn't pass its trust to one made from another branch", async () => {
+        const main = repo("picked-elsewhere", { ".mcp.json": JSON.stringify({ mcpServers: {} }) });
+        git(main, "branch", "other");
+        const side = join(folders, "picked-elsewhere", "side");
+        git(main, "worktree", "add", "--detach", side);
+        const engine = new Engine();
+        const make = (from?: string) => engine.handle(client(engine), "session.create", { cwd: side, worktree: { about: "fix it", from } }) as Promise<SessionSnapshot>;
+        try {
+            await engine.trustProject(side, true);
+            // The same files: trusted as that folder is, for this run.
+            expect((await make()).state.cwd).toBe(join(main, ".claude", "worktrees", "fix"));
+            const err = (await make("refs/heads/other").catch((e) => e)) as any;
+            expect([err.code, err.folder]).toEqual(["needs_trust", main]);
+        } finally {
+            await engine.stop();
+        }
+    });
+
     test("a folder that isn't in a repository: the session works in the folder itself, as without it", async () => {
         const plain = join(folders, "plain");
         mkdirSync(plain, { recursive: true });
@@ -348,6 +469,50 @@ describe("session.create with a worktree of its own", () => {
             git(later, "commit", "-m", "first");
             const own = (await engine.handle(client(engine), "session.create", { cwd: later, worktree: { about: "add docs" } })) as SessionSnapshot;
             expect(own.state.cwd).toBe(join(later, ".claude", "worktrees", "add-docs"));
+            // A branch was picked, and Git can't look: not what's in the folder instead.
+            const picked = await engine.handle(client(engine), "session.create", { cwd: plain, worktree: { about: "anything", from: "refs/heads/release" } }).catch((e) => e);
+            expect([(picked as any).code, (picked as any).message]).toEqual(["worktree_failed", "Couldn't make a worktree: This folder isn't in a Git repository."]);
+        } finally {
+            await engine.stop();
+        }
+    });
+
+    test("a repository with no commits yet: nothing to check out, so the folder itself, and no worktree is offered", async () => {
+        const main = join(folders, "unborn");
+        mkdirSync(join(main, "sub"), { recursive: true });
+        git(main, "init", "-b", "main");
+        const engine = new Engine();
+        const offered = (path: string) => engine.inspectProject(path).ownWorktree;
+        try {
+            // The worktree's checkout would ask about this setting first: there's no checkout here.
+            git(main, "config", "diff.algorithm", "histogram");
+            expect(engine.inspectProject(main)).toMatchObject({ git: true, branch: "main" });
+            expect([offered(main), offered(join(main, "sub"))]).toEqual([undefined, undefined]);
+            const snap = (await engine.handle(client(engine), "session.create", { cwd: main, worktree: { about: "start the app" } })) as SessionSnapshot;
+            expect(snap.state.cwd).toBe(main);
+            expect(existsSync(join(main, ".claude"))).toBe(false);
+            // From the first commit on, as any repository: on another branch with none of its own too, and packed.
+            git(main, "commit", "--allow-empty", "-m", "first");
+            expect([offered(main), offered(join(main, "sub"))]).toEqual([true, true]);
+            git(main, "checkout", "--orphan", "fresh");
+            expect(offered(main)).toBe(true);
+            git(main, "pack-refs", "--all");
+            expect(existsSync(join(main, ".git", "refs", "heads", "main"))).toBe(false);
+            expect(offered(main)).toBe(true);
+        } finally {
+            await engine.stop();
+        }
+    });
+
+    test("a repository whose commit Git can't read isn't one without commits: refused, never the folder itself unasked", async () => {
+        const main = repo("unreadable");
+        const oid = git(main, "rev-parse", "HEAD");
+        rmSync(join(main, ".git", "objects", oid.slice(0, 2), oid.slice(2)));
+        const engine = new Engine();
+        try {
+            const err = await engine.handle(client(engine), "session.create", { cwd: main, worktree: { about: "fix the login" } }).catch((e) => e);
+            expect(err).toMatchObject({ code: "worktree_failed", message: "Couldn't make a worktree: Git found no commit on the current branch to start from." });
+            expect(engine.runtimes.size).toBe(0);
         } finally {
             await engine.stop();
         }

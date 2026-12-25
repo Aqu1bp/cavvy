@@ -9,6 +9,7 @@ const line = (o: Partial<LiveInput>) => liveLine({ blocks: [], interactions: [],
 
 test("a request waiting on the user comes first, in its own words", () => {
     const blocks = [tool({ status: "running" })];
+    expect(line({ blocks, interactions: [{ kind: "question", id: "q", nonblocking: true } as any] })).toEqual(line({ blocks }));
     expect(line({ blocks, interactions: [{ kind: "question", id: "q" } as any] })).toMatchObject({ kind: "wait", label: "Waiting for your answer", key: "wait:q" });
     expect(line({ blocks, interactions: [{ kind: "plan", id: "p" } as any] })).toMatchObject({ label: "Waiting for plan review" });
     expect(line({ interactions: [{ kind: "permission", id: "a", title: "Bash", command: "rm -rf build\necho done" } as any] })).toMatchObject({ label: "Waiting for approval", detail: "rm -rf build", mono: true });
@@ -89,6 +90,8 @@ test("the step under way: its verb and target, a command by its description, an 
     // Nor does any other call under way.
     expect(line({ blocks: [tool({})] })?.opens).toBeUndefined();
     expect(line({ blocks: [{ ...cmd, input: { command: "sleep 240" } }] })).toMatchObject({ label: "Waiting", meta: "of 4m 0s" });
+    // Codex resting between checks (its clock's sleep): how long at most.
+    expect(line({ blocks: [tool({ name: "Sleep", title: "Wait(10m 0s)", input: { duration_ms: 600_000 } })] })).toMatchObject({ label: "Waiting", meta: "of 10m 0s" });
     // An approval among several calls under way wins; otherwise the latest running one.
     const a = tool({ id: "a" }), b = tool({ id: "b", name: "Grep", title: "Grep(x)" }), c = tool({ id: "c", status: "queued" });
     expect(line({ blocks: [a, b, c] })).toMatchObject({ toolId: "b", label: "Searching" });

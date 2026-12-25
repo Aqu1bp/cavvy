@@ -1,4 +1,4 @@
-// Home (gui/src/components/Home.tsx, CliSessions.tsx, ComposerMeter.tsx), rendered by Cavvy (no browser):
+// Home (gui/src/components/Home.tsx, CliSessions.tsx, ComposerMeter.tsx, ServerConnect.tsx), rendered by Cavvy (no browser):
 // the card of where it runs, the composer's prefixes under it, the cards before the first message, the sessions
 // from this project's terminal to carry on here, and the limit Home shows in place of the context.
 import { expect, test } from "bun:test";
@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import type { CliSessionInfo, CliSourceInfo, PlanLimits } from "../src/server/protocol";
 import { componentCode, elements, type Element } from "./gui-component-harness";
 import { ago } from "../gui/src/lib/format";
+import { branchName, projectFolder } from "../gui/src/lib/home-project";
 import { limitAlternatives, limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, refModel, resolvedOn, servedKey, windowLine } from "../gui/src/lib/limits";
 
 const node = (tag: any, props: Record<string, any> | null, ...children: any[]): any => (typeof tag === "function" ? tag({ ...(props ?? {}), children: children.length === 1 ? children[0] : children }) : { tag, props: props ?? {}, children });
@@ -138,7 +139,7 @@ test("a prefix goes in where the caret is, as typing would: an @ after a word ge
     const inserted: string[] = [];
     let exec = false;
     const doc = { execCommand: (_c: string, _u: boolean, t: string) => (exec && inserted.push(t), exec) };
-    const typeIn = componentCode("typeInComposer", { document: doc }, undefined, "Home") as (root: unknown, text: string) => void;
+    const typeIn = componentCode("typeInComposer", { document: doc, lazy: stub }, undefined, "Home") as (root: unknown, text: string) => void;
     const ta = { value: "fix the test", selectionStart: 3, selectionEnd: 3, focused: false, focus() { this.focused = true; }, setSelectionRange(a: number, b: number) { this.selectionStart = a; this.selectionEnd = b; }, dispatchEvent: (e: Event) => void events.push(e.type) };
     const root = { querySelector: (q: string) => (q === "textarea" ? ta : null) };
     typeIn(root, "@");
@@ -160,37 +161,53 @@ test("a prefix goes in where the caret is, as typing would: an @ after a word ge
     expect(events).toEqual(["input", "input"]);
 });
 
-function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; models?: unknown[]; providers?: unknown[]} = {}) {
+function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; models?: unknown[]; providers?: unknown[]; machine?: string; on?: string; projectsLoaded?: boolean; sessionsLoaded?: boolean; setupOpen?: boolean } = {}) {
     const trusts: unknown[] = [];
-    const connected: string[] = [];
     const tabs: string[] = [];
     const cliProps: Record<string, any>[] = [];
+    // What the servers code was asked to draw, and where (Servers.tsx: here at once); `again` runs the effects once more,
+    // as a place arriving does.
+    const mounts: [string, unknown][] = [];
+    const unmounted: string[] = [];
+    const effects: (() => void)[] = [];
+    const cleanups: (() => void)[] = [];
+    const part = (name: string) => (el: unknown) => (mounts.push([name, el]), () => void unmounted.push(name));
+    // Setting up (Setup.tsx): whether Home keeps it open, and its screen, here at once.
     const Home = componentCode("Home", {
-        node, Show, For, createSignal, onCleanup: stub, onMount: stub, React: { Fragment: "Fragment" },
+        node, Show, For, createSignal, onCleanup: (f: () => void) => void cleanups.push(f), onMount: stub, React: { Fragment: "Fragment" },
         createResource: () => [() => ({ needsTrust: o.needsTrust ?? [], askTrust: o.askTrust, git: true, branch: "main" }), { refetch: stub }],
         ChevronDown: "ChevronDown", FolderGit2: "FolderGit2", FolderOpen: "FolderOpen", KeyRound: "KeyRound", Plug: "Plug", ShieldAlert: "ShieldAlert", Shield: "Shield", ShieldQuestion: "ShieldQuestion",
-        app: { conn: "open", homeCwd: o.cwd === undefined ? "/work/cavvy" : o.cwd || undefined, providers: o.providers ?? [], projects: [], models: o.models ?? [{ models: [{}] }], modelsLoaded: true, modelsLoading: false },
-        refreshProjects: stub, reportError: stub, rpc: {}, rpcFor: () => ({}), homeOn: () => undefined, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, setHomeInspected: stub, homeSettings: () => ({}), trustRequest: () => undefined, chooseProject: stub, homeProjects: () => [],
+        app: { conn: "open", homeCwd: o.cwd === undefined ? "/work/cavvy" : o.cwd || undefined, providers: o.providers ?? [], projects: [], projectsLoaded: o.projectsLoaded ?? true, sessionsLoaded: o.sessionsLoaded ?? true, models: o.models ?? [{ models: [{}] }], modelsLoaded: true, modelsLoading: false },
+        Dynamic: tagged("Dynamic"), setupOpen: () => o.setupOpen ?? false,
+        setupUi: () => ({ then: (f: (m: { default: string }) => void) => f({ default: "Setup" }) }),
+        refreshProjects: stub, reportError: stub, rpc: {}, rpcFor: () => ({}), homeOn: () => o.on, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, setHomeInspected: stub, homeSettings: () => ({}), trustRequest: () => undefined, chooseProject: stub, homeProjects: () => [],
         noModel: () => (o.models ?? [{ models: [{}] }]).every((g: any) => !g.models.length),
         // No servers here: where a session runs isn't said (the servers code says it, when there are any).
-        createEffect: (fn: () => void) => fn(), isElectron: false, motionMs: () => 0, machine: undefined, serversUi: () => Promise.reject(new Error("not loaded here")),
-        connectCli: async (pr: { id: string }) => (connected.push(pr.id), true),
+        createEffect: (fn: () => void) => (effects.push(fn), fn()), isElectron: false, motionMs: () => 0, machine: o.machine,
+        serversUi: async () => ({ mountWhere: part("mountWhere"), mountConnect: part("mountConnect") }),
         openProject: stub,
         trustAndContinue: async (...args: unknown[]) => void trusts.push(args),
         homeJumped: () => false, inspect: stub, inspectedBefore: () => undefined, forgetInspected: stub,
         requestComposerFocus: stub, setSettingsTab: (t: string) => void tabs.push(t), homeHeld: () => false, setHomeHeld: stub,
-        ago: stub, basename: (p: string) => p.split("/").pop(), tildify: (p: string) => p, now: stub, isWindowShown: () => true,
+        ago: stub, basename: (p: string) => p.split("/").pop(), now: stub, isWindowShown: () => true,
+        gitDialog: () => undefined, homeProject: () => (o.cwd === undefined ? "/work/cavvy" : o.cwd && projectFolder(o.cwd)), homeMenus: stub, lazy: () => tagged("ProjectMenu"), Suspense: tagged("Suspense"),
         document: { execCommand: () => false },
         CliSessions: (p: Record<string, any>) => (cliProps.push(p), { tag: "CliSessions", props: p, children: [] }),
         Composer: tagged("Composer"), ErrorCards: tagged("ErrorCards"), Menu: tagged("Menu"), ProviderIcon: tagged("ProviderIcon"), WorktreePicker: tagged("WorktreePicker"),
     }) as () => Element;
     const tree = Home();
+    // Neither while setting up takes their place.
     const composer = elements(tree, "Composer")[0]!;
     const card = byClass(tree, "section", "home-card")[0]!;
-    return { tree, card, composer, hints: composer.props.under, lead: composer.props.lead, trusts, connected, tabs, cliProps };
+    const again = () => void [...effects].forEach((f) => f());
+    const leave = () => void cleanups.splice(0).forEach((f) => f());
+    return { tree, card, composer, hints: composer?.props.under, lead: composer?.props.lead, trusts, tabs, cliProps, setup: elements(tree, "Dynamic")[0], mounts, unmounted, again, leave };
 }
 
-test("Home is a card asking what to work on, with the project, its folder and its worktree, and the three prefixes under the composer", () => {
+/** A row of the card: what it's of, and its choice. */
+const row = (r: any) => `${text(byClass(r, "span", "home-label"))}: ${text(byClass(r, "button", "home-select"))}`;
+
+test("Home is a card asking what to work on, with the project and its worktree, and the three prefixes under the composer", () => {
     const h = home();
     expect(text(elements(h.card, "h1"))).toBe("What should we work on?");
     expect(elements(h.tree, "Logo")).toHaveLength(0);
@@ -198,10 +215,12 @@ test("Home is a card asking what to work on, with the project, its folder and it
     expect(h.composer.props.variant).toBe("home");
     const rows = byClass(h.card, "div", "home-row");
     // No servers: where it runs isn't asked.
-    expect(rows.map((r) => text(byClass(r, "span", "home-label")))).toEqual(["Project", "Folder", "Branch"]);
+    expect(rows.map((r) => text(byClass(r, "span", "home-label")))).toEqual(["Project"]);
     const chip = byClass(h.card, "button", "home-select")[0]!;
     expect(text(chip)).toBe("cavvy");
-    expect(text(byClass(h.card, "span", "home-value"))).toBe("/work/cavvy");
+    // The name alone: the whole path is in its tooltip.
+    expect(row(rows[0])).toBe("Project: cavvy");
+    expect(chip.props.title).toBe("/work/cavvy");
     expect(elements(h.card, "WorktreePicker")[0]!.props).toMatchObject({ cwd: "/work/cavvy", branch: "main" });
     const hints = elements(h.hints, "button");
     expect(hints.map((b) => [text(elements(b, "kbd")), text(b)])).toEqual([["/", "/commands"], ["@", "@files"], ["!", "!shell"]]);
@@ -241,7 +260,7 @@ test("/ and ! type only into an empty composer, as it is when clicked, whatever 
 });
 
 test("with no folder Home asks for one, with no folder or branch rows and no prefixes", () => {
-    const h = home({ cwd: "" });
+    const h = home({ cwd: "", projectsLoaded: false });
     expect(text(elements(h.tree, "h1"))).toBe("Choose a project to start");
     expect(h.composer.props.placeholder).toBe("Choose a project folder to start");
     expect(text(byClass(h.card, "button", "home-select")[0]!)).toBe("Choose a project");
@@ -266,26 +285,76 @@ test("the trust card lists the folder's files and keeps both answers", async () 
     expect(h.trusts).toEqual([["/work/cavvy", false], ["/work/cavvy", true]]);
 });
 
-test("with no model the question asks for one, and the ways to connect sit in a row under it", async () => {
+test("on the user's own computer with no model, setting up takes the card's and the composer's place until the user goes on", () => {
     const h = home({ models: [{ models: [] }], providers: [{ id: "claude-code", name: "Claude Code", configured: false, agentCli: { installed: true, plan: "Claude subscription" } }] });
+    expect(h.setup!.props.component).toBe("Setup");
+    expect(h.card).toBeUndefined();
+    expect(h.composer).toBeUndefined();
+    // Kept open once it says so (Setup.tsx), with a model too: connecting the first doesn't take it away from a second.
+    expect(home({ setupOpen: true }).setup).toBeDefined();
+    // With a model and a folder, Home is the card.
+    expect(home().setup).toBeUndefined();
+});
+
+test("with a model and no folder to start in, setting up takes their place; not before the lists have answered", () => {
+    const h = home({ cwd: "", projectsLoaded: true });
+    expect(h.setup!.props.component).toBe("Setup");
+    expect(h.card).toBeUndefined();
+    expect(home({ cwd: "", projectsLoaded: false }).setup).toBeUndefined();
+    // Who has used Cavvy is known from both: it's not the first run's welcome for them.
+    expect(home({ cwd: "", sessionsLoaded: false }).setup).toBeUndefined();
+    expect(home({ models: [{ models: [] }], sessionsLoaded: false }).setup).toBeUndefined();
+    // Another machine's folders are its own: Home there keeps its card, and where it runs.
+    expect(home({ cwd: "", projectsLoaded: true, on: "box" }).setup).toBeUndefined();
+    expect(home({ cwd: "", projectsLoaded: true, machine: "box" }).setup).toBeUndefined();
+});
+
+test("in a window on a server with no model the question asks for one, and the servers code puts the ways to connect in a row under it", async () => {
+    const h = home({ machine: "box", models: [{ models: [] }] });
+    expect(h.setup).toBeUndefined();
     expect(text(elements(h.tree, "h1"))).toBe("Connect a model to start");
     expect(h.composer.props.placeholder).toBe("Describe a task or ask a question");
     // A row in the card, not a card of its own.
     expect(byClass(h.tree, "section", "home-trust")).toHaveLength(0);
-    expect(byClass(h.card, "div", "home-connect")).toHaveLength(1);
-    const [plan, key] = elements(byClass(h.tree, "div", "home-connect")[0]!, "button");
+    const [row] = byClass(h.card, "div", "home-connect");
+    expect(row!.props).toMatchObject({ role: "group", "aria-label": "Connect a model" });
+    // Drawn into it once it's there, and taken away with it.
+    expect(h.mounts).toEqual([]);
+    const el = { row: true };
+    row!.props.ref(el);
+    await Bun.sleep(0);
+    expect(h.mounts).toEqual([["mountConnect", el]]);
+    h.leave();
+    await Bun.sleep(0);
+    expect(h.unmounted).toEqual(["mountConnect"]);
+    // With a model, no row; nor on the user's own computer, where setting up is a screen.
+    expect(byClass(home({ machine: "box" }).tree, "div", "home-connect")).toHaveLength(0);
+    expect(byClass(home({ models: [{ models: [] }] }).tree, "div", "home-connect")).toHaveLength(0);
+});
+
+test("the row lists each coding agent there that isn't turned on, by its plan, and the way to a key", async () => {
+    const connected: string[] = [];
+    const tabs: string[] = [];
+    const row = (providers: unknown[]) => {
+        const ServerConnect = componentCode("ServerConnect", {
+            node, For, createSignal, React: { Fragment: "Fragment" }, KeyRound: "KeyRound", ProviderIcon: tagged("ProviderIcon"), app: { providers },
+            connectCli: async (pr: { id: string }) => (connected.push(pr.id), true), setSettingsTab: (t: string) => void tabs.push(t),
+        }) as () => unknown;
+        return elements(ServerConnect(), "button");
+    };
+    const cli = (id: string, plan: string, o: { installed?: boolean; configured?: boolean } = {}) => ({ id, name: id, configured: o.configured ?? false, agentCli: { installed: o.installed ?? true, plan } });
+    const [plan, key, ...more] = row([cli("claude-code", "Claude subscription"), cli("codex", "ChatGPT plan", { configured: true }), cli("grok", "Grok plan", { installed: false }), { id: "openai", name: "OpenAI", configured: false }]);
+    expect(more).toEqual([]);
     expect(text(plan)).toBe("Claude");
     expect(plan!.props.title).toBe("Use your Claude subscription");
     expect(elements(plan, "ProviderIcon")[0]!.props.id).toBe("claude-code");
     expect(text(key)).toBe("API key");
     await plan!.props.onClick();
     key!.props.onClick();
-    expect(h.connected).toEqual(["claude-code"]);
-    expect(h.tabs).toEqual(["providers"]);
+    expect(connected).toEqual(["claude-code"]);
+    expect(tabs).toEqual(["providers"]);
     // No CLI to use: the key is the way.
-    expect(elements(byClass(home({ models: [] }).tree, "div", "home-connect"), "button").map((b) => text(b))).toEqual(["API key"]);
-    // With a model, neither.
-    expect(byClass(home().tree, "div", "home-connect")).toHaveLength(0);
+    expect(row([]).map((b) => text(b))).toEqual(["API key"]);
 });
 
 test("a folder with nothing to protect, not yet trusted, is asked about in a row at the top of the composer, by name: trusting it turns on checking edits", async () => {
@@ -305,7 +374,7 @@ test("a folder with nothing to protect, not yet trusted, is asked about in a row
     // Trusted, or never asked: nothing.
     expect(bar(home())).toBeUndefined();
     // No model yet: connecting one comes first.
-    expect(bar(home({ askTrust: true, models: [{ models: [] }] }))).toBeUndefined();
+    expect(bar(home({ machine: "box", askTrust: true, models: [{ models: [] }] }))).toBeUndefined();
     // Settings that can run commands are asked about by name, in the card: not in the composer as well.
     const settings = home({ askTrust: true, needsTrust: [".mcp.json"] });
     expect(byClass(settings.tree, "section", "home-trust").length).toBe(1);
@@ -321,51 +390,71 @@ test("Home shows the error cards over the composer, where a session has them", (
 
 // ---- The worktree picker ----------------------------------------------------------------------------
 
-function picker(cwd: string, listed: { path: string; on?: string; worktrees: unknown[] } | undefined, loading: boolean, on?: string, own: { offered?: boolean; chosen?: boolean; making?: boolean } = {}) {
+function picker(cwd: string, listed: { path: string; on?: string; worktrees: unknown[] } | undefined, loading: boolean, on?: string, own: { offered?: boolean; chosen?: boolean; making?: boolean; base?: string; branch?: string; start?: string; unknown?: boolean } = {}) {
     const opened: string[] = [];
+    const starts: unknown[] = [];
+    const homeKey = (path: string, on?: string) => `${on ?? ""}\n${path}`;
     const WorktreePicker = componentCode("WorktreePicker", {
-        node, Show, For, createSignal, React: { Fragment: "Fragment" },
+        node, Show, For, React: { Fragment: "Fragment" }, Suspense: tagged("Suspense"), createMemo: (f: (was: unknown) => unknown, was: unknown) => () => f(was),
+        // Drawn as it is once its menu has been opened.
+        createSignal: (v: unknown) => (v === false ? [() => true, stub] : createSignal(v)),
         createResource: () => [Object.assign(() => listed, { loading }), { refetch: stub }],
-        Check: "Check", ChevronDown: "ChevronDown", FolderGit2: "FolderGit2", GitBranch: "GitBranch", GitPullRequest: "GitPullRequest", Plus: "Plus", Trash2: "Trash2", Spinner: "Spinner",
-        app: { conn: "open" }, homeOn: () => on, rpcFor: () => ({}), openGit: stub,
-        homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, homeMaking: () => Boolean(own.making), homeOwnOffered: () => Boolean(own.offered), homeOwnWorktree: () => Boolean(own.offered && own.chosen), setHomeDirect: stub,
+        ChevronDown: "ChevronDown", FolderGit2: "FolderGit2", GitBranch: "GitBranch",
+        app: { conn: "open", sessions: [], archived: [] }, homeOn: () => on, rpcFor: () => ({}), openGit: stub, machine: undefined,
+        homeKey, homeInspected: () => (own.unknown ? undefined : { key: homeKey(cwd, on) }), startPicked: () => own.start, pickStart: (...s: unknown[]) => void starts.push(s), branchName, homeMaking: () => Boolean(own.making), homeOwnOffered: () => Boolean(own.offered), homeOwnWorktree: () => Boolean(own.offered && own.chosen), setHomeDirect: stub,
         openProject: async (path: string) => void opened.push(path),
-        requestComposerFocus: stub, tildify: (p: string) => p,
-        // The dialogs are fetched when first wanted (lazy): each stands in as the name its loader picks.
-        Popover: tagged("Popover"), lazy: (load: () => Promise<unknown>) => tagged(/default: m\.(\w+)/.exec(String(load))?.[1] ?? "Lazy"),
-    }) as (p: { cwd: string; branch?: string }) => Element;
-    return { tree: WorktreePicker({ cwd, branch: "main" }), opened };
+        requestComposerFocus: stub, basename: (p: string) => p.split("/").pop(),
+        // The dialogs and the menu are fetched when first wanted (lazy): each stands in as the name its loader picks.
+        lazy: (load: () => Promise<unknown>) => tagged(/default: m\.(\w+)/.exec(String(load))?.[1] ?? "Lazy"),
+    }) as (p: { cwd: string; branch?: string; base?: string }) => Element;
+    const tree = WorktreePicker({ cwd, branch: "branch" in own ? own.branch : "main", base: "base" in own ? own.base : "" });
+    return { tree, opened, starts, menu: elements(tree, "WorktreeMenu")[0]!.props, startMenu: elements(tree, "StartMenu")[0]!.props };
 }
 
 test("the worktree picker never offers another project's worktrees while this one's load", () => {
     const a = { path: "/work/a", worktrees: [{ path: "/work/a", branch: "main", main: true, current: true, exists: true }, { path: "/work/a-wt", branch: "fix", managed: true, exists: true }] };
     // Switched from A to B, B's listing not back yet: loading, nothing of A's to pick or branch from.
-    const switched = picker("/work/b", a, true);
-    const popover = elements(switched.tree, "Popover")[0]!;
-    expect(text(popover)).toContain("Loading worktrees…");
-    expect(elements(popover, "button")).toHaveLength(0);
+    expect(picker("/work/b", a, true).menu.worktrees).toBeUndefined();
     // This folder's own, kept while it lists them again: still there.
-    const same = picker("/work/a", a, true);
-    const items = byClass(elements(same.tree, "Popover"), "button", "menu-item");
-    expect(items.map(text)).toEqual(["main/work/a· main checkout", "fix/work/a-wt", "New worktree…", "Work on a pull request…"]);
+    expect(picker("/work/a", a, true).menu.worktrees).toEqual(a.worktrees);
     // Home moved to the same path on another machine, its listing not back yet: nothing of this computer's folder.
-    expect(elements(elements(picker("/work/a", a, true, "box").tree, "Popover")[0]!, "button")).toHaveLength(0);
-    expect(byClass(elements(picker("/work/a", { ...a, on: "box" }, true, "box").tree, "Popover"), "button", "menu-item")).toHaveLength(4);
+    expect(picker("/work/a", a, true, "box").menu.worktrees).toBeUndefined();
+    expect(picker("/work/a", { ...a, on: "box" }, true, "box").menu.worktrees).toEqual(a.worktrees);
 });
 
 test("where its server offers it, the picker's default is a new branch in a worktree of its own; the folder itself is the other choice", () => {
     const listed = { path: "/work/a", worktrees: [{ path: "/work/a", branch: "main", main: true, current: true, exists: true }] };
-    const choice = (o: { offered?: boolean; chosen?: boolean; making?: boolean }) => {
-        const tree = picker("/work/a", listed, false, undefined, o).tree;
-        const items = byClass(elements(tree, "Popover"), "button", "menu-item");
-        return { shown: text(elements(tree, "button")[0]!), items: items.map((b) => `${text(b)}${b.props["aria-checked"] || b.props["aria-selected"] ? " ✓" : ""}`) };
+    const choice = (o: Parameters<typeof picker>[4]) => {
+        const { tree, menu } = picker("/work/a", listed, false, undefined, o);
+        return { rows: byClass(tree, "div", "home-row").map(row), offered: menu.offered, own: menu.own };
     };
-    expect(choice({ offered: true, chosen: true })).toEqual({ shown: "Own worktree", items: ["Own worktreeA new one, from main ✓", "main/work/a· main checkout", "New worktree…", "Work on a pull request…"] });
-    expect(choice({ offered: true, chosen: true, making: true }).shown).toBe("Making a worktree…");
-    // The folder picked to work in as it is.
-    expect(choice({ offered: true }).items.slice(0, 2)).toEqual(["Own worktreeA new one, from main", "main/work/a· main checkout ✓"]);
+    expect(choice({ offered: true, chosen: true })).toEqual({ rows: ["Branch: Own worktree", "Starts from: main"], offered: true, own: true });
+    expect(choice({ offered: true, chosen: true, making: true }).rows[0]).toBe("Branch: Making a worktree…");
+    // Set to start from the remote's branch: that one, not the folder's.
+    expect(choice({ offered: true, chosen: true, base: "origin/main" }).rows[1]).toBe("Starts from: origin/main");
+    // On no branch: the commit it's at.
+    const loose = { path: "/work/a", worktrees: [{ path: "/work/a", main: true, current: true, exists: true, head: "2d73c1abb" }] };
+    expect(row(byClass(picker("/work/a", loose, false, undefined, { offered: true, chosen: true, branch: undefined }).tree, "div", "home-row")[1])).toBe("Starts from: 2d73c1a");
+    // A server too old to say which, or to start from another: not offered.
+    expect(choice({ offered: true, chosen: true, base: undefined }).rows).toEqual(["Branch: Own worktree"]);
+    // The folder picked to work in as it is: nothing to start from.
+    expect(choice({ offered: true })).toEqual({ rows: ["Branch: main"], offered: true, own: false });
     // An older server doesn't offer it: the folder, as before.
-    expect(choice({})).toEqual({ shown: "main", items: ["main/work/a· main checkout ✓", "New worktree…", "Work on a pull request…"] });
+    expect(choice({})).toEqual({ rows: ["Branch: main"], offered: false, own: false });
+    // Home just moved to this folder, its server not heard yet: no row comes and goes meanwhile.
+    expect(choice({ offered: true, chosen: true, unknown: true }).own).toBe(false);
+});
+
+test("the branch a worktree of its own starts from is picked in the card, by its full name; the usual one is no pick at all", () => {
+    const own = { offered: true, chosen: true };
+    const p = picker("/work/a", undefined, false, undefined, { ...own, start: "refs/heads/release/2" });
+    expect(byClass(p.tree, "div", "home-row").map(row)).toEqual(["Branch: Own worktree", "Starts from: release/2"]);
+    expect(p.startMenu.value).toBe("refs/heads/release/2");
+    expect(p.startMenu.usual).toEqual({ name: "main", note: "Current branch", is: "refs/heads/main" });
+    p.startMenu.onPick("refs/remotes/origin/main");
+    p.startMenu.onPick(undefined);
+    expect(p.starts).toEqual([["/work/a", undefined, "refs/remotes/origin/main"], ["/work/a", undefined, undefined]]);
+    expect(picker("/work/a", undefined, false, undefined, { ...own, base: "origin/main" }).startMenu.usual).toEqual({ name: "origin/main", note: "Default", is: "refs/remotes/origin/main" });
 });
 
 // ---- The limit pill ---------------------------------------------------------------------------------

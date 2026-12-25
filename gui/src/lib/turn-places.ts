@@ -85,12 +85,15 @@ export function workers(places: readonly TurnPlace[], o: { turnId: string; agent
     return out;
 }
 
-/** An incomplete snapshot (or warning note) in one line: how many paths it left out, else that it's incomplete (or the warning); the reasons go in its tooltip. */
+/** Of a turn or the session: nothing listed, and not all of it was recorded. */
+export const unrecorded = (v: { incomplete?: boolean; files: readonly unknown[] } | undefined, scope: string) => !!v?.incomplete && !v.files.length && ["turn", "last-turn", "session"].includes(scope);
+
+/** An incomplete snapshot (or warning note) in one line: how many paths it left out, else that it may be incomplete (or the warning); the reasons go in its tooltip. */
 export function incompleteLine(notes: readonly string[] = [], incomplete = true): { text: string; detail: string } {
     const listed = notes.filter((n) => n.startsWith("Not captured: ")).length;
     const others = notes.map((n) => /^(\d+) other paths were not captured\.$/.exec(n)?.[1]).find(Boolean);
     const left = listed + (others ? Number(others) : 0);
-    return { text: left ? `${left === 1 ? "1 path" : `${left} paths`} not captured` : incomplete ? "Snapshot incomplete" : notes[0]!, detail: notes.join("\n") };
+    return { text: left ? `${left === 1 ? "1 path" : `${left} paths`} not captured` : incomplete ? "May be incomplete" : notes[0]!, detail: notes.join("\n") };
 }
 
 /**

@@ -10,7 +10,7 @@ import { cleared, setCleared } from "../../gui/src/lib/background-cleared";
 /** Sessions whose sub-agents' list the fold asked for (loadAgentList). */
 const listAsked: string[] = [];
 const source = readFileSync(new URL("../../gui/src/components/BackgroundTasks.tsx", import.meta.url), "utf8");
-const list = source.slice(source.indexOf("/** The Agents tab:"), source.indexOf("/** In the composer"));
+const list = source.slice(source.indexOf("export function Group("));
 const icon = () => node("icon");
 const WorkList = component(list, "WorkList", {
     ...background,

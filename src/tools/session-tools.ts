@@ -5,14 +5,14 @@
 // sessions another process has open.
 
 import type { ServerTool, ServerToolResult } from "../mcp/server";
-import { checkMessage, deliveryText, farId, farListText, listText, PEER_LIMITS, PeerError, readText, type Delivery, type SessionPeers, type StartChoice } from "../agent/peers";
-import { EFFORT_LEVELS } from "../config/settings";
+import { checkMessage, deliveryText, farId, farListText, listText, PEER_LIMITS, PeerError, readText, type Delivery, type ReadChoice, type SessionPeers, type StartChoice } from "../agent/peers";
+import { EFFORTS } from "../config/settings";
 import { redactedLine } from "../util/redact";
 import type { Tool, ToolContext, ToolResult } from "./types";
 
 const LIST_DESCRIPTION = `List the user's other Cavvy sessions: each one's id, title, whether it's working, waiting for the user or idle, when it was last active, and its model. Lists this project's (its repository, worktrees included) unless all is true; with all, also the sessions on the user's other machines (servers, their computer), whose ids name the machine (box/<id>) and which ReadSession and SendToSession take as they are. Use it to find the session the user means ("the one fixing the login bug") before reading it or sending it a message.`;
 
-const READ_DESCRIPTION = `Read what was said in another Cavvy session: its prompts and the assistant's replies, with the tools used as one line, from its last ${PEER_LIMITS.readTurns} turns unless turns says otherwise. Read a session before you answer about it or send it a message.`;
+const READ_DESCRIPTION = `Read what was said in another Cavvy session: its prompts and the assistant's replies, with the tools used as one line, from its last ${PEER_LIMITS.readTurns} turns unless turns says otherwise, the one it's working on too. Read a session before you answer about it or send it a message.`;
 
 const SEND_DESCRIPTION = `Send a message to the agent in another Cavvy session. If it's idle, it starts working on it; if it's working, it reads it at its next step. It's shown there as from this session, and that agent is told it came from another session's agent, not the user. An answer, if it sends one, arrives here later as a message: don't wait or poll for it, and end your turn if there's nothing else to do. Use it when the user asks you to hand work to, coordinate with or tell something to another session.`;
 
@@ -32,6 +32,7 @@ const READ_SCHEMA = {
     properties: {
         id: { type: "string", description: "The session's id, from ListSessions." },
         turns: { type: "number", description: `How many of its latest turns. Default ${PEER_LIMITS.readTurns}, at most ${PEER_LIMITS.maxReadTurns}.` },
+        before: { type: "number", description: "Read the turns before this one instead of the latest: the number a read gives when there are earlier ones." },
     },
     required: ["id"],
 };
@@ -51,7 +52,7 @@ const START_SCHEMA = {
         prompt: { type: "string", description: "Its first message: the task, self-contained (it hasn't seen this conversation)." },
         title: { type: "string", description: "A short title for the session list (a few words). Default: the prompt's start." },
         model: { type: "string", description: "provider:model to run on, e.g. as ListSessions shows sessions'. Default: this session's model." },
-        effort: { type: "string", enum: EFFORT_LEVELS, description: "Reasoning effort, one the model takes. Default: this session's, where the model takes it." },
+        effort: { type: "string", enum: EFFORTS, description: "Reasoning effort, one the model takes. Default: this session's, where the model takes it." },
         machine: { type: "string", description: "Another of the user's machines to start it on, as ListSessions (all: true) names them before the / of an id: mac, or a server's name. Leave out for this machine." },
         folder: { type: "string", description: "With machine: the folder on that machine to start in (an absolute path, or one from ~)." },
         here: { type: "boolean", description: "true: in this session's folder itself, sharing its files. Default false: a worktree of its own." },
@@ -91,12 +92,13 @@ export async function listSessions(peers: SessionPeers | undefined, input: Recor
 export async function readSession(peers: SessionPeers | undefined, input: Record<string, unknown>): Promise<R> {
     if (!peers) return unreachable();
     const id = str(input.id).trim();
+    const which: ReadChoice = { ...(typeof input.turns === "number" ? { turns: input.turns } : {}), ...(typeof input.before === "number" ? { before: input.before } : {}) };
     if (id === peers.self) return fail("That's this session.");
     if (id && farId(id)) {
         const reach = peers.far;
         if (!reach) return unknownId(id);
         try {
-            const read = await reach.read(id, typeof input.turns === "number" ? input.turns : undefined);
+            const read = await reach.read(id, which);
             if (!read) return unknownId(id);
             return { text: read.text, summary: `Read ${read.turns} turn${read.turns === 1 ? "" : "s"} of “${read.title}”` };
         } catch (e) {
@@ -106,7 +108,7 @@ export async function readSession(peers: SessionPeers | undefined, input: Record
     }
     const found = id ? peers.read(id) : undefined;
     if (!found) return unknownId(id);
-    const r = readText(found, { turns: typeof input.turns === "number" ? input.turns : undefined });
+    const r = readText(found, which);
     return { text: r.text, summary: `Read ${r.turns} turn${r.turns === 1 ? "" : "s"} of “${found.summary.title}”` };
 }
 
@@ -191,7 +193,7 @@ export const ListSessionsTool: Tool<{ all?: boolean; query?: string; limit?: num
     run: async (input, ctx) => asResult(await listSessions(ctx.state.peers, input)),
 };
 
-export const ReadSessionTool: Tool<{ id: string; turns?: number }> = {
+export const ReadSessionTool: Tool<{ id: string; turns?: number; before?: number }> = {
     name: "ReadSession",
     description: READ_DESCRIPTION,
     parameters: READ_SCHEMA,

@@ -4,7 +4,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { app, rpc, setApp } from "../gui/src/state/app";
 import { openWaiting } from "../gui/src/state/actions";
-import { agentFocus, setAgentFocus, setSettingsTab, settingsTab, setTerminalMax, terminalMax, railOpen, setRailOpen, review, setReview, setShellLayout, shellLayout } from "../gui/src/state/ui";
+import { agentFocus, setAgentFocus, setSettingsTab, settingsTab, setPanelFull, panelFull, railOpen, setRailOpen, review, setReview, setShellLayout, shellLayout } from "../gui/src/state/ui";
 import { prefs, setPrefs } from "../gui/src/state/prefs";
 
 const original = { activeId: app.activeId, opening: app.opening };
@@ -15,25 +15,25 @@ afterEach(() => {
     setApp({ activeId: original.activeId, opening: original.opening });
     setAgentFocus(undefined);
     setSettingsTab(undefined);
-    setTerminalMax(false);
+    setPanelFull(false);
     setRailOpen(false);
     setReview(undefined);
     setShellLayout(originalLayout);
     setPrefs("panel", originalPanel);
 });
 
-test("opening a waiting session restores the maximized terminal so its request is visible", () => {
+test("opening a waiting session restores the full-screen panel so its request is visible", () => {
     const call = spyOn(rpc, "call").mockReturnValue(new Promise(() => {}));
     try {
         setApp({ activeId: "parent" });
-        setTerminalMax(true);
+        setPanelFull(true);
         void openWaiting("other");
         expect(app.activeId).toBe("other");
-        expect(terminalMax()).toBe(false);
+        expect(panelFull()).toBe(false);
 
-        setTerminalMax(true);
+        setPanelFull(true);
         void openWaiting("other");
-        expect(terminalMax()).toBe(false);
+        expect(panelFull()).toBe(false);
     } finally { call.mockRestore(); }
 });
 

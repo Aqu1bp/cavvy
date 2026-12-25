@@ -86,6 +86,7 @@ describe("the tool", () => {
         expect(seen).toEqual([["SuggestTask", input, "x1"]]);
         expect(servedSuggestTool("cavvy", "mcp__cavvy__suggest_task")).toBe(true);
         expect(servedSuggestTool("cavvy", "mcp__cavvy__start_session")).toBe(false);
+        expect(["read_suggestions", "note_suggestions"].every((t) => servedSuggestTool("cavvy", `mcp__cavvy__${t}`))).toBe(true);
         expect(nativeSuggestCall("suggest_task", { a: 1 })).toEqual({ name: "SuggestTask", input: { a: 1 } });
         expect(servedSuggestName("SuggestTask")).toBe("suggest_task");
         expect(SUGGEST_INSTRUCTIONS).toContain("suggest_task");

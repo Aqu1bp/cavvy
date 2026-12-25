@@ -1,8 +1,8 @@
-import { createEffect, createMemo, createSignal, createUniqueId, For, Match, on, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, lazy, on, onCleanup, onMount, Show, Suspense, type JSX } from "solid-js";
 import { isMod, machine, mod } from "../lib/platform";
-import { ArrowUp, CornerDownRight, Database, FileText, Folder, KeyRound, ListEnd, Maximize2, Minimize2, Slash, Sparkles, Square, SquareTerminal, Plus, X } from "lucide-solid";
+import { ArrowUp, CornerDownRight, KeyRound, ListEnd, Maximize2, Minimize2, Square, SquareTerminal, Plus, X } from "lucide-solid";
 import type { CommandInfo, FollowUpMode, McpResourceInfo, PermissionModeId } from "@shared/protocol";
-import { app, awayMachine, connFor, handleFor, homeDraftKey, homeSettings, homeShownMode, modelsFor, overLink, reportError, rpc, rpcFor, serversUi, showSending, toast, wasDeleted } from "../state/app";
+import { app, awayMachine, connFor, handleFor, homeDraftKey, homeSettings, homeShownMode, homeStartsFrom, modelsFor, overLink, pickStart, reportError, rpc, rpcFor, serversUi, showSending, toast, wasDeleted } from "../state/app";
 import { far, interrupt, send, setMode } from "../state/actions";
 import { prefs } from "../state/prefs";
 import { comparePicks, setComparePicks, composerAdd, setComposerAdd, focusComposer,modePickerOpen, modelPickerOpen, setModePickerOpen, setModelPickerOpen, setReview, settingsTab, columnHeight, glideDock, shellLayout } from "../state/ui";
@@ -43,9 +43,12 @@ import { listedSchedules } from "../lib/notices";
 import { QueueTab } from "./QueueTab";
 import { StashTray } from "./StashTray";
 import { StepsTray, stepsTrayShown } from "./StepsTray";
+import { tagText } from "../../../src/agent/suggestion-tags";
+import { tagsFor } from "../lib/tags-slot";
+import type { TagPlace } from "../lib/tags";
+import type { MenuItem, MenuStatus } from "./ComposerMenu";
 
-/** `mention`: a skill picked from the $ menu, which goes in where the $ is. */
-type MenuItem = { kind: "command"; cmd: CommandInfo; mention?: boolean } | { kind: "file"; path: string } | { kind: "resource"; res: McpResourceInfo };
+const ComposerMenu = lazy(() => import("./ComposerMenu"));
 
 /** Whether `query`'s characters are in `path` in order, as any file the @ search finds has them (ignoring case). */
 function inOrder(query: string, path: string): boolean {
@@ -59,12 +62,8 @@ function inOrder(query: string, path: string): boolean {
     return true;
 }
 
-/** A mention's own name: `email.ts` of `src/auth/email.ts`, `auth/` of `src/auth/`. */
 /** Joins a composer's draft key and a card's id: that card's answer's draft (below). */
 const CARD = "#card:";
-const fileName = (path: string) => path.replace(/\/$/, "").split("/").pop()! + (path.endsWith("/") ? "/" : "");
-/** The folder it's in, said after its name: `src/auth` of `src/auth/email.ts`; "" at the top. */
-const fileDir = (path: string) => path.replace(/\/$/, "").split("/").slice(0, -1).join("/");
 
 /** The field grows with its text in CSS (field-sizing: content, composer.css), where the engine has it. */
 const SIZED_BY_CSS = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("field-sizing", "content");
@@ -127,7 +126,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     let historyDraft = "";
     const menuId = `composer-menu-${createUniqueId()}`;
     let menuList: HTMLDivElement | undefined;
-    const [menuStatus, setMenuStatus] = createSignal<"loading" | "empty" | "error" | "no-skills">();
+    const [menuStatus, setMenuStatus] = createSignal<MenuStatus>();
     const menuOpen = () => menu().length > 0 || !!menuStatus();
     let commands: CommandInfo[] = [];
     /** The same list, for what's drawn from it: the commands and skills marked in the text. */
@@ -199,9 +198,13 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     // them in the accent and what the command takes after it, and the textarea's own letters go clear. The caret,
     // selection, typing and spellcheck stay the textarea's.
     let mirror: HTMLDivElement | undefined;
+    /** Where what's tagged is looked up. */
+    const place: TagPlace = { key: () => `${onId() ?? ""}\n${cwd()}`, call: (m, q) => rpcFor(onId()).call(m, { ...q, cwd: cwd()! }) };
     const marked = createMemo(() => {
         if (shell()) return undefined;
-        const pieces = textPieces(text(), known());
+        const tags = tagsFor(text());
+        const cut = textPieces(text(), known());
+        const pieces = tags && cwd() ? tags.withTags(cut, tags.liveTags(text(), place)) : cut;
         return pieces.some((piece) => piece.kind) ? { pieces, hint: argsHint(text(), known()) } : undefined;
     });
     /** The layer as wide as the text's lines (a scrollbar takes from them), as tall as the field, and scrolled with it. */
@@ -352,7 +355,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 commandsLoaded = false;
                 // A reply from the previous project or provider must not replace this menu.
                 const fetch = () => {
-                    if (cwd) void rpcFor(p.sessionId).call("commands.list", { cwd, provider }).then((c) => {
+                    if (cwd) void rpcFor(p.sessionId).call("commands.list", { cwd, provider, home: !p.sessionId }).then((c) => {
                         if (!current) return;
                         commands = c;
                         setKnown(c);
@@ -370,11 +373,17 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
 
     // ---- menus: /commands at the start, @files and $skills at the cursor
     const skillAtCursor = () => (ta ? skillToken(text().slice(0, ta.selectionStart ?? text().length)) : undefined);
-    const token = () => {
+    /** Words after an @ that no suggested task's title has: nor has what's typed on from them. */
+    let noTask: { start: number; words: string } | undefined;
+    const token = (): { query: string; start: number; words?: string } | undefined => {
         if (!ta) return undefined;
         const upto = text().slice(0, ta.selectionStart ?? text().length);
         const m = upto.match(/(?:^|\s)@("?[^\s"]*)$/);
-        return m ? { query: m[1]!.replace(/^"/, ""), start: upto.length - m[1]!.length - 1 } : undefined;
+        if (m) return { query: m[1]!.replace(/^"/, ""), start: upto.length - m[1]!.length - 1 };
+        // Words after it: a suggested task's title, typed on. Not after a path, nor once no title has them.
+        const words = upto.match(/(?:^|\s)@("?[^\s"@./]+ [^"@\n]{0,60})$/)?.[1];
+        const start = upto.length - (words?.length ?? 0) - 1;
+        return words && !(noTask?.start === start && words.startsWith(noTask.words)) ? { query: words.replace(/^"/, ""), start, words } : undefined;
     };
     let mentionTimer: ReturnType<typeof setTimeout> | undefined;
     let slowTimer: ReturnType<typeof setTimeout> | undefined;
@@ -440,27 +449,34 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                     setMenuSel(0);
                 }
             }
+            // Words after a space are a task's or none's: a file's row isn't what Enter takes any more.
+            if (tok.words) setMenu(menu().filter((m) => m.kind === "task"));
             // "Searching…" only for a search that's slow: a quick answer opens the menu with its rows.
-            if (!typingOn) slowTimer = setTimeout(() => version === mentionVersion && !menu().length && setMenuStatus("loading"), 180);
+            if (!typingOn && !tok.words) slowTimer = setTimeout(() => version === mentionVersion && !menu().length && setMenuStatus("loading"), 180);
             const sid = p.sessionId;
             // Only a session whose servers offer resources is asked for them.
             const hasResources = Boolean(sid) && (st()?.mcp ?? []).some((m) => m.status === "connected" && m.resources);
             mentionTimer = setTimeout(async () => {
                 try {
-                    const [found, resources] = await Promise.all([
+                    const [found, tasks, resources] = await Promise.all([
                         // Of the folder on the session's machine (another machine's, opened here: rpcFor).
-                        rpcFor(onId()).call("fs.mentions", { cwd: folder, query: tok.query }),
-                        hasResources && tok.query ? rpc.call("session.mcpResources", { id: sid!, query: tok.query }).catch(() => [] as McpResourceInfo[]) : Promise.resolve([] as McpResourceInfo[]),
+                        tok.words ? [] : rpcFor(onId()).call("fs.mentions", { cwd: folder, query: tok.query }),
+                        tok.query ? import("../lib/tags").then((m) => m.findTasks(place, tok.query)).catch(() => []) : [],
+                        hasResources && tok.query && !tok.words ? rpc.call("session.mcpResources", { id: sid!, query: tok.query }).catch(() => [] as McpResourceInfo[]) : Promise.resolve([] as McpResourceInfo[]),
                     ]);
                     if (version !== mentionVersion) return;
                     clearTimeout(slowTimer);
                     rowsFrom = folder;
                     const files = found.map((path) => ({ kind: "file" as const, path }));
+                    if (tok.words && !tasks.length) noTask = { start: tok.start, words: tok.words };
                     const res = resources.map((r) => ({ kind: "resource" as const, res: r }));
                     // "server:" asks for that server's resources first; otherwise files lead.
-                    setMenu(tok.query.includes(":") ? [...res, ...files].slice(0, 12) : [...files.slice(0, Math.max(6, 12 - res.length)), ...res].slice(0, 12));
+                    // Tasks before files whose names don't have what's typed, after a few that do.
+                    const lead = found[0]?.split("/").at(-1)?.toLowerCase().includes(tok.query.toLowerCase()) ? 4 : 0;
+                    const both = [...files.slice(0, lead), ...tasks.slice(0, 4).map((task) => ({ kind: "task" as const, task })), ...files.slice(lead)];
+                    setMenu(tok.query.includes(":") ? [...res, ...both].slice(0, 12) : [...both.slice(0, Math.max(6, 12 - res.length)), ...res].slice(0, 12));
                     setMenuSel(0);
-                    setMenuStatus(found.length || resources.length ? undefined : "empty");
+                    setMenuStatus(menu().length || tok.words ? undefined : "empty");
                     setSearchedResources(hasResources && Boolean(tok.query));
                 } catch {
                     if (version !== mentionVersion) return;
@@ -476,7 +492,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     onCleanup(dismissMenu);
     // Home keeps its draft while switching projects. Invalidate both displayed
     // suggestions and in-flight replies immediately, independently of commands.list.
-    createEffect(on(cwd, () => updateMenu(false), { defer: true }));
+    createEffect(on(cwd, () => ((noTask = undefined), updateMenu(false)), { defer: true }));
 
     const apply = (item: MenuItem, run: boolean) => {
         if (item.kind === "command" && item.mention) {
@@ -500,7 +516,9 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
             const tok = token();
             if (!tok || !ta) return;
             const end = ta.selectionStart ?? text().length;
-            const ins = item.kind === "resource" ? `@${item.res.mention} ` : `@${item.path.includes(" ") ? `"${item.path}"` : item.path}${item.path.endsWith("/") ? "" : " "}`;
+            const task = item.kind === "task" && tagText(item.task.title);
+            const ins = task ? `${task} ` : item.kind === "resource" ? `@${item.res.mention} ` : item.kind === "file" ? `@${item.path.includes(" ") ? `"${item.path}"` : item.path}${item.path.endsWith("/") ? "" : " "}` : "";
+            tagsFor("@")?.picked(place, ins);
             const next = text().slice(0, tok.start) + ins + text().slice(end);
             setText(next);
             const pos = tok.start + ins.length;
@@ -544,6 +562,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         const submitted = draft.capture();
         const { attachments: atts } = submitted.draft;
         const sessionId = p.sessionId;
+        const home = app.homeCwd;
         const sentComments = sessionId && !card && !holdsComments() ? [...comments()] : [];
         const message = withComments(t, sentComments);
         // A toast retry may finish after Home has unmounted too.
@@ -567,8 +586,12 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         const quick = !card && !picks && sessionId && !busy() && !atts.length && !sentComments.length && !message.trimStart().startsWith("/") && !shell() ? showSending(sessionId, message) : undefined;
         if (quick) sent();
         const opening = p.aside && !sessionId ? p.aside.open : undefined;
-        const ok = card ? await card.answer(t.trim(), [...atts]).catch(() => false) : picks ? await startRun({ path: app.homeCwd!, models: [...picks], text: t, attachments: atts, mode: mode() }) : opening ? await opening(message, atts) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId }, literal: true } : {}), sent, accepted: (id) => {
+        const ran = picks && { path: app.homeCwd!, models: [...picks], text: t, attachments: atts, mode: mode(), from: homeStartsFrom() };
+        const ok = card ? await card.answer(t.trim(), [...atts]).catch(() => false) : ran ? await startRun(ran) : opening ? await opening(message, atts) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId }, literal: true } : {}), sent, accepted: (id) => {
             if (!wasDeleted(id) && t.trim()) composerStorage.remember(id, t);
+            // While what was sent is still in the box: not once it's cleared (quick), from the toast's retry, or on another
+            // project's Home gone to meanwhile.
+            if (!quick && sending() && (sessionId || (!app.activeId && app.homeCwd === home))) draft.moveTyped(submitted, sessionId ? submitted.key : id);
             // Sent: out of the box and the diff. Ones added meanwhile stay for the next message.
             if (sentComments.length) reviewComments.removeSent(id, sentComments);
         } });
@@ -578,9 +601,10 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
             if (!ok) draft.putBack(submitted);
         }
         if (ok) {
-            if (picks) {
+            if (ran) {
                 composerStorage.remember(submitted.key, t);
                 setComparePicks(undefined);
+                pickStart(ran.path, undefined);
             }
             collapseSent();
             draft.clearSent(submitted, ok === "command");
@@ -690,8 +714,9 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 stashKey();
                 return;
             case "chat:submitOtherWay":
-                // While a turn runs, with the / and @ menu open too: the message goes the other way, or the first queued one now.
-                if (!busy()) return;
+                // While a turn runs, with the / and @ menu open too: the message goes the other way, or the first queued one
+                // now. With none running (it may have just ended) there's one way: it's sent.
+                if (!busy() && !hasContent()) return;
                 e.preventDefault();
                 if (hasContent()) void submit(true);
                 else sendFirstQueued();
@@ -758,10 +783,12 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     createEffect(on(composerAdd, (a) => {
         if (!a || a.sessionId !== p.sessionId) return;
         setComposerAdd(undefined);
+        // A question of its own: what was being written is put away, to come back after it (or kept above it, where the stash is full).
+        if (a.fresh && !sending() && (text().trim() || attachments().length) && draft.pushStash() !== "full") afterStash();
         if (a.attach) setAttachments((list) => [...list, a.attach!(list)]);
         else setText((t) => (t.trim() ? `${t.trimEnd()}\n\n` : "") + a.text);
         requestAnimationFrame(() => (resize(), ta?.focus()));
-    }, { defer: true }));
+    }));
     /** The model this message goes to: the session's, or (Home) the one a new session starts with. */
     /**
      * The model a new session starts on: the saved default, or what's picked with none (Automatic) when there's none or
@@ -910,76 +937,9 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
             </ComposerBoxContext.Provider>
             <div class="composer-stack">
             <Show when={menuOpen()}>
-                <div class={`suggest menu ${menu().some((m) => m.kind !== "command") ? "files" : ""}`} ref={menuList} id={menuId} role="listbox" aria-label="Composer suggestions" aria-busy={menuStatus() === "loading"}>
-                    <For each={menu()}>
-                        {(item, i) => (
-                            <button
-                                id={`${menuId}-${i()}`}
-                                role="option"
-                                aria-selected={i() === menuSel()}
-                                tabIndex={-1}
-                                class={`suggest-item ${i() === menuSel() ? "sel" : ""}`}
-                                data-active={i() === menuSel() || undefined}
-                                onMouseDown={(e) => {
-                                    e.preventDefault();
-                                    // A click fills it in; it's sent from the box.
-                                    apply(item, false);
-                                }}
-                                onMouseMove={() => setMenuSel(i())}
-                            >
-                                <Switch>
-                                    <Match when={item.kind === "command" && item}>
-                                        {(c) => (
-                                            <>
-                                                <Show when={c().cmd.skill} fallback={<Slash size={13} class="suggest-icon" />}>
-                                                    <Sparkles size={13} class="suggest-icon" />
-                                                </Show>
-                                                <span class="suggest-name">
-                                                    {c().mention ? "$" : ""}
-                                                    {c().cmd.name}
-                                                </span>
-                                                <Show when={c().cmd.args && !c().mention}>
-                                                    <span class="suggest-args">{c().cmd.args}</span>
-                                                </Show>
-                                                {/* /compact and the like answer without the model: what's attached would be lost, so the server refuses it. */}
-                                                <Show when={c().cmd.noAttachments && !c().mention && attachments().length} fallback={<span class="suggest-desc">{c().cmd.description}</span>}>
-                                                    <span class="suggest-desc warn">Send attachments on their own</span>
-                                                </Show>
-                                            </>
-                                        )}
-                                    </Match>
-                                    <Match when={item.kind === "resource" && item}>
-                                        {(r) => (
-                                            <>
-                                                <Database size={13} class="suggest-icon" aria-label="MCP resource" />
-                                                <span class="suggest-name truncate">
-                                                    {r().res.server}:{r().res.uri}
-                                                </span>
-                                                <span class="suggest-desc">{r().res.title ?? (r().res.name !== r().res.uri ? r().res.name : r().res.description)}</span>
-                                            </>
-                                        )}
-                                    </Match>
-                                    <Match when={item.kind === "file" && item}>
-                                        {(f) => (
-                                            <>
-                                                {f().path.endsWith("/") ? <Folder size={13} class="suggest-icon" /> : <FileText size={13} class="suggest-icon" />}
-                                                <span class="suggest-name file truncate">{fileName(f().path)}</span>
-                                                <span class="suggest-desc">{fileDir(f().path)}</span>
-                                            </>
-                                        )}
-                                    </Match>
-                                </Switch>
-                            </button>
-                        )}
-                    </For>
-                    <Show when={menuStatus()}>
-                        <div class="suggest-empty" role="status">
-                            {menuStatus() === "loading" ? "Searching…" : menuStatus() === "empty" ? (searchedResources() ? "No matching files or resources" : "No matching files") : menuStatus() === "no-skills" ? (
-                                <>No skills yet. Add one as <span class="mono">&lt;name&gt;/SKILL.md</span> in <span class="mono">~/.cavvy/skills</span> or the project's <span class="mono">.cavvy/skills</span>.</>
-                            ) : "Could not search files"}
-                        </div>
-                    </Show>
-                </div>
+                <Suspense>
+                    <ComposerMenu id={menuId} ref={(el) => (menuList = el)} items={menu()} sel={menuSel()} onSel={setMenuSel} status={menuStatus()} searchedResources={searchedResources()} attachments={attachments().length} onPick={(item) => apply(item, false)} />
+                </Suspense>
             </Show>
             <Show when={draft.stashes().length}>
                 <StashTray items={draft.stashes()} box={() => ta} onRestore={restoreStash} onDiscard={discardStash} />
@@ -1051,7 +1011,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                         <Show when={marked()}>
                             {(m) => (
                                 <div ref={mirror} class="composer-mirror" aria-hidden="true">
-                                    <For each={m().pieces}>{(piece) => (piece.kind ? <span class={piece.kind === "skill" ? "hl-skill" : "hl-cmd"}>{piece.text}</span> : piece.text)}</For>
+                                    <For each={m().pieces}>{(piece) => (piece.kind === "tag" ? tagsFor("@")?.drawTag(piece.text, true) : piece.kind ? <span class={piece.kind === "skill" ? "hl-skill" : "hl-cmd"}>{piece.text}</span> : piece.text)}</For>
                                     <Show when={m().hint}>{(hint) => <span class="hl-hint">{hint()}</span>}</Show>
                                     {/* A last line that's empty is a line in the textarea too. */}
                                     {"\u200b"}

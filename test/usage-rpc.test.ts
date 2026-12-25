@@ -218,6 +218,7 @@ describe("slash commands the server doesn't know", () => {
         await c.call("session.send", { id, text: "/nonsense please", literal: true });
         await c.until(() => done(c.view(id)));
         expect(prompts(c.view(id))).toEqual(["/nonsense please"]);
+        expect(c.view(id).turns[0]!.prompt?.command).toBeUndefined();
         c.close();
     });
 
@@ -250,6 +251,20 @@ describe("slash commands the server doesn't know", () => {
         const cwd = project();
         const before = await c.sessionIds();
         await expect(c.call("commands.list", { cwd, command: "nonsense" })).rejects.toMatchObject({ code: "unknown_command", message: "Unknown command /nonsense" });
+        expect(await c.sessionIds()).toEqual(before);
+        c.close();
+    });
+
+    test("the new-session screen neither offers nor takes a command that needs an open session", async () => {
+        const c = await client();
+        const cwd = project();
+        const before = await c.sessionIds();
+        const names = async (home?: boolean) => (await c.call<{ name: string }[]>("commands.list", { cwd, home })).map((x) => x.name);
+        const [home, all] = [await names(true), await names()];
+        const left = all.filter((n) => !home.includes(n));
+        expect(left.sort()).toEqual(["compact", "export", "fork", "mcp", "rename", "rewind", "schedules", "tasks"]);
+        expect(home).toEqual(expect.arrayContaining(["init", "review", "goal", "loop", "model", "settings", "cost", "hello"]));
+        for (const command of left) await expect(c.call("commands.list", { cwd, command })).rejects.toMatchObject({ code: "unknown_command", message: `/${command} needs an open session` });
         expect(await c.sessionIds()).toEqual(before);
         c.close();
     });
@@ -344,8 +359,20 @@ describe("Claude Code's own commands", () => {
             await c.until(() => done(c.view(id)), 30_000);
             // As the prompt, first (Cavvy's reminders, as for any prompt, come after it).
             expect(prompts().some((t) => t.startsWith("/code-review src"))).toBe(true);
+            expect(c.view(id).turns.at(-1)!.prompt).toMatchObject({ text: "/code-review src", command: true });
+            // Sent as a message, it's words to Claude Code too, and shown as typed.
+            const turns = c.view(id).turns.length;
+            await c.call("session.send", { id, text: "/code-review is a name I like", literal: true });
+            await c.until(() => c.view(id).turns.length > turns && done(c.view(id)), 30_000);
+            expect(prompts().filter((t) => t.includes("is a name I like")).map((t) => t.slice(0, 14))).toEqual(["\u200b /code-review"]);
+            expect(c.view(id).turns.at(-1)!.prompt?.text).toBe("/code-review is a name I like");
+            expect(c.view(id).turns.at(-1)!.prompt?.command).toBeUndefined();
             expect((await c.call<{ name: string }[]>("commands.list", { cwd, provider: "claude-code" })).map((x) => x.name)).toEqual(expect.arrayContaining(["code-review", "design:ux-copy"]));
             expect((await c.call<{ name: string }[]>("commands.list", { cwd })).map((x) => x.name)).not.toContain("code-review");
+
+            // Kept with the message, so it's one when the session is opened again too.
+            const stored = srv.engine.runtime(id).session.messages.filter((m) => m.role === "user" && m.meta?.display?.startsWith("/code-review"));
+            expect(stored.map((m) => (m.role === "user" ? m.meta?.cliCommand : undefined))).toEqual([true, undefined]);
 
             // A second workspace has its own list. Its first command is allowed even
             // though A already reported a list; its init then replaces only B's list.

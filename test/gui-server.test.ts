@@ -2,7 +2,7 @@
 // (scripts/mock-llm.ts) streaming through the real provider client, and real
 // tools working in a temp project.
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { tmpdir } from "os";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
@@ -255,6 +255,31 @@ describe("connecting", () => {
             await p.stdin.flush();
             const code = await Promise.race([p.exited, Bun.sleep(10_000).then(() => "still running")]);
             expect(code).toBe(0);
+        } finally {
+            p.kill();
+        }
+    }, 20_000);
+
+    test("a settings file that's broken as it starts is said in the first window, once", async () => {
+        const home = tempDir("cavvy-broken-settings-");
+        const file = join(home, "settings.json");
+        writeFileSync(file, '{ "model": "mock:mock-opus"');
+        const p = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "..", "src", "index.ts"), "serve", "--handshake"], { env: { ...process.env, CAVVY_HOME: home } as Record<string, string>, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+        try {
+            const reader = p.stdout.getReader();
+            let out = "";
+            while (!out.includes("\n")) out += new TextDecoder().decode((await reader.read()).value);
+            const { port, token } = JSON.parse(out.split("\n")[0]!);
+            const said: ServerEvent[][] = [];
+            for (let i = 0; i < 2; i++) {
+                const c = new Client(token, {}, port);
+                await c.opened();
+                await c.call("hello");
+                said.push(c.events.filter((e) => e.type === "toast"));
+                c.ws.close();
+            }
+            expect(said).toEqual([[{ type: "toast", level: "error", message: `${file} isn't valid JSON, so it's being ignored` }], []]);
+            expect(readFileSync(file, "utf8")).toBe('{ "model": "mock:mock-opus"');
         } finally {
             p.kill();
         }
@@ -525,9 +550,15 @@ describe("connecting", () => {
             // Wait until the normal close has released ownership, as another process must.
             await (engine as any).closing.get(id);
             expect(engine.runtimes.has(id)).toBe(false);
-            // A late turn-finally callback reads the badge after close; it must not revive the recorder.
+            // Its history is let go of once what it was saving is saved.
+            for (let i = 0; i < 100 && FileHistory.existing(rt.session); i++) await Bun.sleep(10);
+            expect(FileHistory.existing(rt.session)).toBeUndefined();
+            expect(original).toBeDefined();
+            // A late turn-finally callback reads the badge after close; it must neither revive the recorder nor reopen
+            // the history (which would then be kept for good).
             (rt as any).filesChanged();
-            expect(TurnSnapshots.for(rt.session, cwd)).toBe(original);
+            expect(TurnSnapshots.for(rt.session, cwd)).toBeUndefined();
+            expect(FileHistory.existing(rt.session)).toBeUndefined();
             const elsewhere = Session.load(rt.session.path);
             let externalId: number;
             try {
@@ -1327,26 +1358,39 @@ describe("connecting", () => {
         for (let k = 0; k < 1000 && rt.busy; k++) await Bun.sleep(10);
     }
 
-    test("a message the user interrupts while its hooks run goes back to the composer, with its image", async () => {
-        const { removeAgentConfig } = await import("../src/providers/registry");
-        const marker = join(tempDir("hook-"), "running");
-        const { engine, c, id, rt, events } = await waitingOnBackground(`grep -q 'look at' && { touch '${marker}'; sleep 3; }; exit 0`);
-        try {
-            const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
-            await engine.handle(c, "session.send", { id, text: "look at this", images: [{ mediaType: "image/png", data: png }], mode: "queue" });
-            for (let k = 0; k < 500 && !existsSync(marker); k++) await Bun.sleep(10);
-            expect(existsSync(marker)).toBe(true);
-            await engine.handle(c, "session.interrupt", { id });
-            await settled(rt);
-            const draft = events.find((e) => e.type === "draft");
-            expect(draft).toMatchObject({ text: "look at this", images: [{ mediaType: "image/png", data: png }] });
-            expect(rt.session.messages.some((m) => m.role === "user" && JSON.stringify(m.content).includes("look at this"))).toBe(false);
-        } finally {
-            await engine.stop();
-            for (const k of ["FAKE_SCENARIO", "FAKE_SECOND_SCENARIO", "FAKE_BACKGROUND_MS", "FAKE_LOG"]) delete process.env[k];
-            removeAgentConfig("claude-code");
-        }
-    }, 30_000);
+    for (const twice of [false, true])
+        test(`Esc${twice ? " twice" : ""} while the hooks of a message that waited run: the stopped turn doesn't record it, and it ${twice ? "goes back to the composer" : "goes on after it, as Claude Code has it"}, with its image`, async () => {
+            const { removeAgentConfig } = await import("../src/providers/registry");
+            const marker = join(tempDir("hook-"), "running");
+            // Only the first time: the hooks were cut short, so they run again if it goes on.
+            const { engine, c, id, rt, events } = await waitingOnBackground(`grep -q 'look at' && ! test -e '${marker}' && { touch '${marker}'; sleep 3; }; exit 0`);
+            try {
+                const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+                await engine.handle(c, "session.send", { id, text: "look at this", images: [{ mediaType: "image/png", data: png }], mode: "queue" });
+                for (let k = 0; k < 500 && !existsSync(marker); k++) await Bun.sleep(10);
+                expect(existsSync(marker)).toBe(true);
+                await engine.handle(c, "session.interrupt", { id });
+                if (twice) await engine.handle(c, "session.interrupt", { id });
+                await settled(rt);
+                const draft = events.find((e) => e.type === "draft");
+                const said = rt.session.messages.filter((m) => m.role === "user" && JSON.stringify(m.content).includes("look at this"));
+                if (twice) {
+                    expect(draft).toMatchObject({ text: "look at this", images: [{ mediaType: "image/png", data: png }] });
+                    expect(said).toEqual([]);
+                } else {
+                    expect(draft).toBeUndefined();
+                    expect(said).toHaveLength(1);
+                    expect(said[0]!.content.some((p) => p.type === "image")).toBe(true);
+                    // After the note that the turn before was stopped.
+                    expect(rt.session.messages.findIndex((m) => m.meta?.kind === "interrupt")).toBeLessThan(rt.session.messages.indexOf(said[0]!));
+                    expect(rt.snapshot().turns.at(-1)!.prompt?.text).toBe("look at this");
+                }
+            } finally {
+                await engine.stop();
+                for (const k of ["FAKE_SCENARIO", "FAKE_SECOND_SCENARIO", "FAKE_BACKGROUND_MS", "FAKE_LOG"]) delete process.env[k];
+                removeAgentConfig("claude-code");
+            }
+        }, 30_000);
 
     test("a message its hook blocks while Claude Code waits leaves the turn as it was: the report lands there and is kept", async () => {
         const { removeAgentConfig } = await import("../src/providers/registry");
@@ -2540,6 +2584,19 @@ describe("using a plan through an installed CLI", () => {
         c.close();
     });
 
+    test("a request that fails as the disk is full says so, not the file it was writing", async () => {
+        const c = await client();
+        const handle = spyOn(srv.engine, "handle").mockImplementation(async () => {
+            throw Object.assign(new Error("ENOSPC: no space left on device, open '/Users/me/.cavvy/.settings.json.1.tmp'"), { code: "ENOSPC" });
+        });
+        try {
+            await expect(c.call("settings.update", { patch: { effort: "high" } })).rejects.toThrow("The disk is full. Free some space, then try again.");
+        } finally {
+            handle.mockRestore();
+        }
+        c.close();
+    });
+
     test("removing an instance resets the defaults that name it, and its sessions' refusal names it as the user did", async () => {
         const c = await client();
         process.env.PATH = `${bin}:${PATH}`;
@@ -2781,6 +2838,8 @@ describe("sub-agents", () => {
         process.env.FAKE_SCENARIO = "mcp";
         process.env.FAKE_CODEX_SCENARIO = "subagent";
         // In the background, then a while waiting on it: the sub-agent asks during Claude Code's turn, which ends while it goes on.
+        // The turn its report starts delegates nothing more.
+        process.env.FAKE_SECOND_SCENARIO = "silent";
         process.env.FAKE_MCP_CALLS = JSON.stringify([
             { tool: "delegate", args: { task: "Count the files in src.", description: "Count", model: "codex:gpt-test", wait: false } },
             { tool: "task_status", args: { task_id: "task-1", wait_seconds: 2 } },
@@ -2804,9 +2863,12 @@ describe("sub-agents", () => {
                 ["Count", "Finished."],
                 ["Count the files", "CHILD_REPORT: 2 files."],
             ]);
+            // Its report starts a turn.
+            await c.until(id, (x) => done(x) && x.turns.length === 2, 20_000);
             c.close();
         } finally {
             delete process.env.FAKE_SCENARIO;
+            delete process.env.FAKE_SECOND_SCENARIO;
             delete process.env.FAKE_CODEX_SCENARIO;
             delete process.env.FAKE_MCP_CALLS;
             removeAgentConfig("claude-code");
@@ -3354,6 +3416,34 @@ describe("reopening a Claude Code session", () => {
         }
     }, 30_000);
 
+    test("Claude Code compacting by itself says so while it does, then goes on; the context is measured to where it says it compacts", async () => {
+        const { clearCompactCache } = await import("../src/backends/compact-at");
+        const { saveAgentConfig } = await import("../src/providers/registry");
+        clearCompactCache();
+        try {
+            saveAgentConfig("claude-code", { path: fakeClaude() });
+            Object.assign(process.env, { FAKE_SCENARIO: "compact-midway", FAKE_COMPACT_MS: "400", FAKE_AFTER_COMPACT_MS: "400" });
+            process.env.FAKE_CONTEXT_USAGE = JSON.stringify({ rawMaxTokens: 200_000, autocompactSource: "model-default", autoWindowAhead: 150_000, autoCompactThreshold: 167_000, isAutoCompactEnabled: true });
+            const c = await client();
+            await c.call("models.list", { refresh: true });
+            const [id, other] = [await c.open("session.create", { cwd: project() }), await c.open("session.create", { cwd: project() })];
+            for (const s of [id, other]) await c.call("session.setModel", { id: s, ref: "claude-code:default", persist: false });
+            await c.call("session.send", { id, text: "map the auth module" });
+            await c.until(id, (v) => v.state.activity?.label === "Compacting conversation", 15_000);
+            await c.until(id, (v) => v.state.activity?.label === "Thinking", 15_000);
+            await c.until(id, done, 15_000);
+            // Asked once the turn is over: 150K less what it keeps free of its window.
+            await c.until(id, (v) => v.state.compactAt === 117_000, 10_000);
+            // Another session open on that model, idle, shows it too.
+            await c.until(other, (v) => v.state.compactAt === 117_000, 10_000);
+            c.close();
+        } finally {
+            for (const k of ["FAKE_COMPACT_MS", "FAKE_AFTER_COMPACT_MS", "FAKE_CONTEXT_USAGE"]) delete process.env[k];
+            clearCompactCache();
+            await cleanup();
+        }
+    }, 45_000);
+
     test("after Claude Code compacts its own context, later turns still come back (the transcript itself wasn't compacted)", async () => {
         try {
             // Its later prompts (the compaction's, the next one's) run the agent scenario.
@@ -3401,6 +3491,8 @@ describe("reopening a Claude Code session", () => {
         saveAgentConfig("claude-code", { path: fakeClaude() });
         process.env.FAKE_SCENARIO = "mcp";
         // In the background: its Write asks (Manual mode) after Claude Code's turn is over.
+        // The turn its report starts delegates nothing more.
+        process.env.FAKE_SECOND_SCENARIO = "silent";
         process.env.FAKE_MCP_CALLS = JSON.stringify([{ tool: "delegate", args: { task: "Subtask: write a note in NOTES.md.", description: "Write a note", model: "mock:mock-haiku", wait: false } }]);
         const run = (a: AgentRun) => [a.id, a.description, a.status, a.blocks.map((b) => (b.t === "tool" ? `${b.name}:${b.status}` : b.t))];
         try {
@@ -3410,8 +3502,8 @@ describe("reopening a Claude Code session", () => {
             await c.call("session.send", { id, text: "get a note written" });
             await c.until(id, (v) => done(v) && v.agents[0]?.status === "waiting", 20_000);
             await c.answer(id, { kind: "permission", choice: "yes" });
-            await c.until(id, (v) => v.agents[0]?.status === "done", 20_000);
-            await Bun.sleep(200);
+            // Its report starts a turn.
+            await c.until(id, (v) => v.agents[0]?.status === "done" && done(v) && v.turns.length === 2, 20_000);
             const live = structuredClone(c.view(id));
             expect(live.agents.map(run)).toEqual([[live.agents[0]!.id, "Write a note", "done", ["text", "Write:ok", "text"]]]);
             const snap = await reopened(id);
@@ -3454,7 +3546,7 @@ describe("reopening a Claude Code session", () => {
         }
     }, 60_000);
 
-    test("the mode it was left in, changed after its turns too; but bypass isn't taken up again without being chosen", async () => {
+    test("the mode it was left in, changed after its turns too; Bypass while it's still allowed", async () => {
         try {
             const { c, id } = await claudeCodeSession("write", "acceptEdits");
             expect((await reopened(id)).state.mode).toBe("acceptEdits");
@@ -3465,9 +3557,100 @@ describe("reopening a Claude Code session", () => {
             const file = findSessionAnywhere(id)!;
             const log = join(dirname(file), "ui", `${id}.jsonl`);
             writeFileSync(log, readFileSync(log, "utf-8") + JSON.stringify({ t: "state", mode: "bypassPermissions" }) + "\n");
-            // Not even where it's allowed.
+            expect((await reopened(id, { allowBypass: true })).state.mode).toBe("bypassPermissions");
+            // Turned off since: the default, and that's what it was left in from then on.
+            expect((await reopened(id)).state.mode).toBe("default");
             expect((await reopened(id, { allowBypass: true })).state.mode).toBe("default");
         } finally {
+            await cleanup();
+        }
+    }, 60_000);
+
+    test("a file written over with a secret's placeholder: its card says it changes a secret, where the diff shows nothing", async () => {
+        const { registerSecret, unregisterSecret } = await import("../src/util/redact");
+        const key = "gui-card-secret-0123456789";
+        registerSecret(key, "demo");
+        try {
+            const { c, id, dir } = await claudeCodeSession("text", "default");
+            writeFileSync(join(dir, "out.txt"), `${key}\n`);
+            process.env.FAKE_SCENARIO = "write";
+            process.env.FAKE_CONTENT = "[REDACTED demo]\n";
+            c.call("session.close", { id });
+            const other = await c.open("session.create", { cwd: dir });
+            await c.call("session.setModel", { id: other, ref: "claude-code:default", persist: false });
+            await c.call("session.setMode", { id: other, mode: "default" });
+            await c.call("session.send", { id: other, text: "write it" });
+            await c.until(other, (v) => v.state.interactions.length > 0);
+            const it = c.view(other).state.interactions[0]!;
+            expect(it).toMatchObject({ kind: "permission", path: expect.stringContaining("out.txt"), reason: expect.stringContaining("This changes a secret, hidden here") });
+            expect(JSON.stringify(it)).not.toContain(key);
+            await c.call("session.interrupt", { id: other });
+            c.close();
+        } finally {
+            unregisterSecret(key);
+            delete process.env.FAKE_CONTENT;
+            await cleanup();
+        }
+    }, 60_000);
+
+    test("Bypass isn't taken up again once a terminal has gone on with the session, in a mode of its own", async () => {
+        try {
+            const { c, id } = await claudeCodeSession("write", "acceptEdits");
+            c.close();
+            for (let i = 0; i < 200 && srv.engine.runtimes.has(id); i++) await Bun.sleep(20);
+            const { findSessionAnywhere, Session } = await import("../src/agent/session");
+            const file = findSessionAnywhere(id)!;
+            const log = join(dirname(file), "ui", `${id}.jsonl`);
+            // Cut off part way through its turn: nothing noted of where it was left but the turn's own start.
+            const lines = readFileSync(log, "utf-8").trim().split("\n").filter((l) => !l.startsWith('{"t":"state"'));
+            writeFileSync(log, [...lines, JSON.stringify({ t: "state", mode: "bypassPermissions" })].join("\n") + "\n");
+            expect((await reopened(id, { allowBypass: true })).state.mode).toBe("bypassPermissions");
+            const there = Session.load(file);
+            there.push({ role: "user", content: [{ type: "text", text: "and from the terminal" }], meta: { kind: "prompt" } });
+            there.push({ role: "assistant", content: [{ type: "text", text: "Done." }] } as never);
+            there.release();
+            expect((await reopened(id, { allowBypass: true })).state.mode).toBe("default");
+        } finally {
+            await cleanup();
+        }
+    }, 60_000);
+
+    test("opened again in Bypass, its model hears so once: it may have been picked just before the session was left", async () => {
+        const log = join(tempDir("cavvy-gui-log-"), "claude.log");
+        try {
+            const { c, id } = await claudeCodeSession("write", "plan");
+            c.close();
+            for (let i = 0; i < 200 && srv.engine.runtimes.has(id); i++) await Bun.sleep(20);
+            const { clientFor } = await import("../src/providers/models");
+            await ((await clientFor("claude-code")) as { shutdown(): Promise<void> }).shutdown();
+            const picked = await startServer({ token: TOKEN, allowBypass: true });
+            try {
+                const c1 = new Client(TOKEN, {}, picked.port);
+                await c1.opened();
+                await c1.open("session.open", { id });
+                await c1.call("session.setMode", { id, mode: "bypassPermissions" });
+                c1.close();
+            } finally {
+                await picked.stop();
+            }
+            process.env.FAKE_LOG = log;
+            const again = await startServer({ token: TOKEN, allowBypass: true });
+            try {
+                const c2 = new Client(TOKEN, {}, again.port);
+                await c2.opened();
+                await c2.open("session.open", { id });
+                await c2.call("session.send", { id, text: "go on" });
+                await c2.until(id, (v) => done(v) && v.turns.filter((t) => t.prompt).length === 2, 30_000);
+                expect(sentPrompts(log).at(-1)).toContain(String.raw`The permission mode is \"Bypass permissions\".`);
+                await c2.call("session.send", { id, text: "and again" });
+                await c2.until(id, (v) => done(v) && v.turns.filter((t) => t.prompt).length === 3, 30_000);
+                expect(sentPrompts(log).at(-1)).not.toContain("permission mode");
+                c2.close();
+            } finally {
+                await again.stop();
+            }
+        } finally {
+            delete process.env.FAKE_LOG;
             await cleanup();
         }
     }, 60_000);

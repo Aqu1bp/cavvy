@@ -58,6 +58,16 @@ describe("what an ssh failure means", () => {
         expect(sshFailure(stderr, entry).kind).toBe(kind);
     });
 
+    test("whether it lets anyone in with a password is said only when it said so", async () => {
+        const { problemOf } = await import("../src/servers/manager");
+        const password = (stderr: string) => problemOf(sshFailure(stderr, entry), { ...entry, identityFile: "/keys/my box", knownHostsFile: "/cavvy/known_hosts" }).password;
+        // With the key that was trusted, wherever it was kept: the password goes to no other server.
+        expect(password("dev@box.example: Permission denied (publickey,password).")).toBe(`ssh-copy-id -i '/keys/my box' -o UserKnownHostsFile=/cavvy/known_hosts -o StrictHostKeyChecking=yes ${entry.destination}`.replace("UserKnownHostsFile=/cavvy/known_hosts", "'UserKnownHostsFile=/cavvy/known_hosts'").replace("StrictHostKeyChecking=yes", "'StrictHostKeyChecking=yes'"));
+        expect(password("dev@box.example: Permission denied (publickey,keyboard-interactive).")).toBeString();
+        expect(password("dev@box.example: Permission denied (publickey).")).toBeUndefined();
+        expect(password("ssh: connect to host box.example port 22: Connection refused")).toBeUndefined();
+    });
+
     test("only a server that can't be reached is worth trying again by itself", () => {
         const permanent = (stderr: string) => sshFailure(stderr, entry).permanent;
         expect(permanent("ssh: connect to host box.example port 22: Connection refused")).toBe(false);
@@ -234,6 +244,16 @@ describe("the saved servers", () => {
         for (const destination of ["", "-oProxyCommand=evil", "dev@box example", "dev@box;id", "$(id)@box", "dev@box\nx", "ssh://dev@box/path"]) expect(() => draftServer({ name: "box", destination })).toThrow(/isn't an SSH destination/);
         for (const destination of ["box", "dev@box.example", "dev@192.0.2.7", "dev@[2001:db8::1]", "my_alias-2"]) expect(draftServer({ name: "box", destination }).destination).toBe(destination);
         expect(() => draftServer({ name: "box", destination: "dev@box", port: 70000 })).toThrow(/port/);
+    });
+
+    test("an address may have its port in it, and one given apart wins", () => {
+        const at = (destination: string, port?: number) => { const e = draftServer({ name: "box", destination, port }); return [e.destination, e.port]; };
+        expect(at("dev@box.example:2222")).toEqual(["dev@box.example", 2222]);
+        expect(at("ssh://dev@box.example:2222")).toEqual(["dev@box.example", 2222]);
+        expect(at("ssh://dev@box.example/")).toEqual(["dev@box.example", undefined]);
+        expect(at("dev@box.example:2222", 2200)).toEqual(["dev@box.example", 2200]);
+        expect(at("dev@[2001:db8::1]")).toEqual(["dev@[2001:db8::1]", undefined]);
+        expect(() => at("dev@box.example:99999")).toThrow(/port/);
     });
 
     test("a key file named from the folder it was added in is kept as its full path; one from home stays from home", () => {

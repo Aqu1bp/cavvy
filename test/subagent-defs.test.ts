@@ -12,6 +12,7 @@ import { isolate, tempDir } from "./helpers/isolate";
 const { home, cleanup } = isolate();
 const { Agent } = await import("../src/agent/agent");
 const { Session } = await import("../src/agent/session");
+const { WakeQueue } = await import("../src/agent/wakes");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { BUILTIN_TOOLS } = await import("../src/tools/index");
 const trust = await import("../src/config/trust");
@@ -287,7 +288,7 @@ function defineAgent(name: string, front: string, body = "You are a test agent."
     writeFileSync(join(dir, `${name}.md`), file(`name: ${name}\ndescription: test\n${front}`, body));
 }
 
-async function makeAgent(o: { mode?: PermissionMode; settings?: any; headless?: boolean; ask?: (r: PermissionRequest) => boolean } = {}) {
+async function makeAgent(o: { mode?: PermissionMode; settings?: any; headless?: boolean; /** Reports come by themselves (WakeQueue). */ wakes?: boolean; ask?: (r: PermissionRequest) => boolean } = {}) {
     const settings = o.settings ?? {};
     const events: AgentEvent[] = [];
     const asked: PermissionRequest[] = [];
@@ -318,7 +319,7 @@ async function makeAgent(o: { mode?: PermissionMode; settings?: any; headless?: 
         checker: new PermissionChecker(() => settings, cwd),
         tools: BUILTIN_TOOLS,
         mode: { get: () => mode, set: (m) => (mode = m) },
-        toolState: { cwd, projectRoot: cwd, fileState: new Map(), todos: [], shells: new Map() },
+        toolState: { cwd, projectRoot: cwd, fileState: new Map(), todos: [], shells: new Map(), ...(o.wakes ? { wakes: new WakeQueue() } : {}) },
         // Sub-agents on gemini:gemini-test get the scripted child; so does the main model's own ref, for a child on it.
         helpers: { resolveModel: async (ref: string) => (ref === "gemini:gemini-test" ? { model: OTHER as any, client: childClient as any } : undefined) },
         listings: () => [],
@@ -666,6 +667,121 @@ describe("background", () => {
         expect(withResult[3]).toBe(true);
         expect(mainSent[3]!.split("A sub-agent you started in the background (Task task-1) has ended").length).toBe(2);
         expect(agent.delegatedTasks[0]!.delivered).toBe(true);
+    });
+
+    test("a message sent while a Task is waited on ends the wait: it goes on in the background, and its result comes once", async () => {
+        const g = gate();
+        childScript = async () => (await g.opened, say("the late report"));
+        mainSteps = [
+            () => use("t1", "Task", task("general-purpose"), "main"),
+            async () => {
+                g.open();
+                await until(() => agent.delegatedTasks[0]?.status === "done");
+                return use("g1", "Glob", { pattern: "*.x" }, "main");
+            },
+            () => say("ok", "main"),
+        ];
+        const { run, result, agent } = await makeAgent({ wakes: true });
+        const turn = run("go");
+        await until(() => childRequests.length === 1);
+        // Waited on, it's the call's own work: not one of the session's tasks.
+        expect(agent.delegatedTasks).toHaveLength(0);
+        agent.queueChanged();
+        expect(await turn).toBe("done");
+        expect(result("t1")!.isError).toBeFalsy();
+        expect(result("t1")!.content).toContain('Task task-1 "Test task" (general-purpose on gemini:gemini-test) is still running');
+        expect(result("t1")!.content).toContain("The wait ended early because the user sent a message");
+        expect(result("t1")!.content).not.toContain("the late report");
+        expect(childRequests).toHaveLength(1);
+        expect(mainSent.map((t) => t.split("the late report").length - 1)).toEqual([0, 0, 1]);
+    });
+
+    test("one the model asked for before it had read a message doesn't wait; without one it gives its result as ever", async () => {
+        const g = gate();
+        childScript = async (_req, n) => (n === 1 ? (await g.opened, say("first report")) : say("second report"));
+        mainSteps = [
+            () => (agent.queueChanged(), use("t1", "Task", task("explore"), "main")),
+            () => use("t2", "Task", task("explore"), "main"),
+            () => (g.open(), say("ok", "main")),
+        ];
+        const { run, result, agent } = await makeAgent({ wakes: true });
+        expect(await run("go")).toBe("done");
+        expect(result("t1")!.content).toContain("is still running");
+        expect(result("t2")!.content).toBe("second report");
+        expect(agent.delegatedTasks.map((t) => t.id)).toEqual(["task-1"]);
+        await agent.delegatedTasks[0]!.settled;
+    });
+
+    test("esc stops a Task that's waited on, and not one a message moved to the background", async () => {
+        const g = gate();
+        let stopped = 0;
+        childScript = async (_req, _n, signal) => {
+            const aborted = new Promise<void>((r) => signal!.addEventListener("abort", () => (stopped++, r()), { once: true }));
+            await Promise.race([g.opened, aborted]);
+            return say("made it");
+        };
+        const { run, agent } = await makeAgent({ wakes: true });
+        mainCalls(["t1", "Task", task("general-purpose")]);
+        const first = new AbortController();
+        const waited = run("go", first.signal);
+        await until(() => childRequests.length === 1);
+        first.abort();
+        expect(await waited).toBe("aborted");
+        expect([stopped, agent.delegatedTasks.length]).toEqual([1, 0]);
+
+        const second = new AbortController();
+        let asked = false;
+        mainRequests = [];
+        mainSteps = [() => use("t2", "Task", task("general-purpose"), "main"), () => ((asked = true), new Promise((r) => second.signal.addEventListener("abort", () => r(say("never", "main")))))];
+        const moved = run("again", second.signal);
+        await until(() => childRequests.length === 2);
+        agent.queueChanged();
+        await until(() => asked);
+        second.abort();
+        expect(await moved).toBe("aborted");
+        expect([stopped, agent.delegatedTasks[0]!.status]).toEqual([1, "running"]);
+        g.open();
+        await agent.delegatedTasks[0]!.settled;
+        expect(agent.delegatedTasks[0]!.result!.report).toBe("made it");
+    });
+
+    test("where no report can come by itself (an SDK run), a message leaves the wait as it was", async () => {
+        const g = gate();
+        childScript = async () => (await g.opened, say("the report"));
+        mainCalls(["t1", "Task", task("explore")]);
+        const { run, result, agent } = await makeAgent();
+        const turn = run("go");
+        await until(() => childRequests.length === 1);
+        agent.queueChanged();
+        g.open();
+        expect(await turn).toBe("done");
+        expect([result("t1")!.content, agent.delegatedTasks.length]).toEqual(["the report", 0]);
+    });
+
+    test("a Task that fails before its wait would have ended gives its failure once", async () => {
+        mainSteps = [() => (agent.queueChanged(), use("t1", "Task", { ...task("explore"), model: "unknown" }, "main")), () => use("g1", "Glob", { pattern: "*.x" }, "main"), () => say("ok", "main")];
+        const { run, result, agent } = await makeAgent({ wakes: true });
+        expect(await run("go")).toBe("done");
+        expect(result("t1")!.isError).toBe(true);
+        expect(result("t1")!.content).toStartWith("Can't run a sub-agent on unknown");
+        expect(mainSent.at(-1)!.split("Can't run a sub-agent on unknown")).toHaveLength(2);
+    });
+
+    test("a TaskStatus in the same response as a background Task finds it", async () => {
+        childScript = () => say("quick report");
+        mainCalls(["t1", "Task", task("explore", { run_in_background: true })], ["s1", "TaskStatus", { task_id: "task-1", wait_seconds: 10 }]);
+        const { run, result } = await makeAgent();
+        await run("go");
+        expect(result("s1")!.content).toContain("quick report");
+        // Also one whose type names the model the session is on.
+        const ref = `${(MAIN as any).provider}:${(MAIN as any).id}`;
+        defineAgent("same", `model: ${ref}`);
+        mainSteps = [() => ({ ...use("t2", "Task", { ...task("same", { run_in_background: true }), model: undefined }, "main"), content: [...use("t2", "Task", { ...task("same", { run_in_background: true }), model: undefined }, "main").content, ...use("s2", "TaskStatus", { task_id: "task-1", wait_seconds: 1 }, "main").content] }) as any];
+        mainRequests = [];
+        const b = await makeAgent();
+        await b.run("go");
+        expect(b.result("t2")!.content).toContain("Started background task task-1");
+        expect(b.result("s2")!.content).not.toContain("No background tasks were started");
     });
 
     test("an agent type with background: true always runs there; TaskStatus waits for it", async () => {

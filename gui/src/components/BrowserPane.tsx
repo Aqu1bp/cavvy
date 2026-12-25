@@ -2,13 +2,15 @@
 // (src/browser); the page arrives as frames drawn on a canvas, and clicks, keys and scrolls on the canvas go back to
 // it. A person using the page takes the tab from the agent (until they hand it back). The page is sized to the pane.
 
-import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { batch, createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { ArrowLeft, ArrowRight, Check, Laptop, Plus, RotateCw, X } from "lucide-solid";
 import type { BrowserCommand, BrowserInput } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, awayMachine, connOn, reportError, rpcFor } from "../state/app";
+import { app, awayMachine, connOn, homeOn, reportError, rpc, rpcFor, toast } from "../state/app";
 import { adoptBrowserState, br, browserState, loadBrowserState, setBrowserShown, type BrowserFrame } from "../state/browser";
+import { handOver } from "../state/actions";
 import { panelHold, settingsTab } from "../state/ui";
+import { electron, machine } from "../lib/platform";
 import type { Follow } from "../lib/follow-box";
 import { addressOf, currentTab, isPasteKey, isReleaseKey, keyInput, mouseInput, pagePoint, paneSize, paneStatus, placeFrame, resized, tabLabel, wheelInput, wheelPixels, type Point, type Size } from "../lib/browser";
 import type { BrowserImageFrame } from "@shared/browser-wire";
@@ -38,7 +40,67 @@ function decode(data: string | Uint8Array<ArrayBuffer>): Promise<ImageBitmap> {
 const [lentLoaded, setLentLoaded] = createSignal(false);
 
 /** A server's session: what this computer lends it is loaded first (lib/lent.ts), so the pane asks the right machine. */
-export function BrowserPane(p: { handle: SessionHandle }) {
+export function BrowserPane(p: { handle?: SessionHandle }) {
+    return <Show when={p.handle} fallback={<ProjectBrowser />}>{(handle) => <SessionBrowser handle={handle()} />}</Show>;
+}
+
+/** How long a first message waits for the new-session screen's pages to open in its session's browser: they go on opening after that. */
+const CARRY_MS = 2000;
+
+/** The new-session screen's browser, its folder and machine, and the connection it was asked for over: its pages follow the first message from there. */
+let projectAt: { id: string; cwd: string; on?: string; link: ReturnType<typeof rpcFor> } | undefined;
+
+/**
+ * The first message made session `id`: the pages open on the new-session screen open in its browser instead. One on a
+ * server gets them in this computer's browser, where they already were when it lends one (lib/lent.ts hears of them).
+ */
+async function carryProjectPages(id: string, cwd: string, on?: string): Promise<void> {
+    const from = projectAt;
+    if (!from || from.cwd !== cwd || from.on !== on || !browserState(from.id)?.tabs.length) return;
+    projectAt = undefined;
+    try {
+        const moved = await from.link.call("projects.browserMove", { sessionId: id });
+        if (!moved) return;
+        if (awayMachine(id) === undefined) return adoptBrowserState(id, moved.state);
+        await import("../lib/lent");
+        await loadBrowserState(id);
+    } catch (e) {
+        reportError(e);
+    }
+}
+
+function ProjectBrowser() {
+    const [browser, { refetch }] = createResource(
+        () => {
+            const cwd = app.homeCwd;
+            const on = homeOn();
+            return !!cwd && connOn(on) === "open" && { cwd, on, link: rpcFor(undefined) };
+        },
+        async ({ cwd, on, link }) => {
+            // A server's folder in this computer's window: its pages open here, as that server's sessions' do, when
+            // this computer lends its browser. Otherwise (lending off, or a window on the server) in the server's own.
+            const here = on && electron && !machine ? await rpc.call("projects.browser", { cwd, server: on }).catch(() => undefined) : undefined;
+            const at = here ? { id: here.id, on: undefined, link: rpc } : { id: (await link.call("projects.browser", { cwd })).id, on, link };
+            projectAt = { id: at.id, cwd, on, link: at.link };
+            handOver.pages = (session, from, there) => Promise.race([carryProjectPages(session, from, there), new Promise((r) => setTimeout(r, CARRY_MS))]);
+            return at;
+        },
+    );
+    return (
+        <Show when={!browser.error} fallback={
+            <div class="blank" role="alert">
+                <p class="blank-title">{browser.error?.message || "Couldn't open browser"}</p>
+                <button class="btn btn-sm" onClick={() => void refetch()}>Try again</button>
+            </div>
+        }>
+            <Show when={!browser.loading && browser()} keyed fallback={<div class="blank">Connecting…</div>}>
+                {(project) => <Pane handle={{ id: project.id, ready: () => true }} project={project} />}
+            </Show>
+        </Show>
+    );
+}
+
+function SessionBrowser(p: { handle: SessionHandle }) {
     const away = () => awayMachine(p.handle.id) !== undefined;
     createEffect(() => away() && !lentLoaded() && void import("../lib/lent").then(() => setLentLoaded(true), reportError));
     return (
@@ -48,16 +110,20 @@ export function BrowserPane(p: { handle: SessionHandle }) {
     );
 }
 
-function Pane(p: { handle: SessionHandle }) {
+function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?: string; link: ReturnType<typeof rpcFor> } }) {
     const id = () => p.handle.id;
-    const its = awayMachine(p.handle.id);
+    const its = p.project ? p.project.on : awayMachine(p.handle.id);
     // Real Chromium view on this Mac (local session, or a server session lent this Mac's browser); else streamed pictures.
-    const native = () => br.native(id());
-    const stream = br.stream?.(id) ?? rpcFor(id()).browserStream();
+    const native = () => (!p.project || its === undefined) && br.native(id());
+    const stream = p.project?.link.browserStream() ?? br.stream?.(id) ?? rpcFor(id()).browserStream();
     const [connected, setConnected] = createSignal(stream.state === "open");
     const state = () => browserState(id());
     const tab = () => currentTab(state());
     const status = () => paneStatus(state());
+    /** The way to where the browser is, is gone for now: the desktop app's page is out of sight meanwhile, a streamed one keeps its last picture. */
+    const away = () => (native() ? connOn(its) !== "open" : !connected());
+    /** Said where the page would be, when there's none to show. */
+    const missing = createMemo(() => tab()?.failed);
     /** The agent drove the tab last and its turn is still going: what's said beside the tabs. */
     const agentUsing = createMemo(() => status() === "agent" && app.sessions.find((s) => s.id === id())?.status === "running");
     let box: HTMLDivElement | undefined;
@@ -76,6 +142,21 @@ function Pane(p: { handle: SessionHandle }) {
     let frame: Size | undefined;
     let sized: Size | undefined;
     const [draft, setDraft] = createSignal<string>();
+    /** Where tabs were last sent from the address bar, until they're somewhere (a slow page isn't there yet): by tab, and `from` where it was. */
+    const [going, setGoing] = createSignal<{ tab?: number; url: string; from?: string }[]>([]);
+    const shownAddress = () => {
+        const at = tab();
+        const url = addressOf(at?.url ?? "");
+        // Typed with no tab open yet: the one that opened for it is the only one.
+        const to = going().find((g) => at && g.tab === at.id && g.from === at.url) ?? (!url && (state()?.tabs.length ?? 0) < 2 ? going().find((g) => g.tab === undefined) : undefined);
+        return to?.url ?? url;
+    };
+    // In any tab: another may show by the time one is refused.
+    createEffect<Map<number, number> | undefined>((was) => {
+        const now = state() && new Map(state()!.tabs.map((t) => [t.id, t.download?.id ?? 0]));
+        if (was && now && [...now].some(([id, n]) => n > (was.get(id) ?? 0))) toast("Downloads are blocked in this browser", "info");
+        return now;
+    }, undefined);
     const [movingToMac, setMovingToMac] = createSignal(false);
     const [hasPicture, setHasPicture] = createSignal(false);
     const [dialogText, setDialogText] = createSignal("");
@@ -168,10 +249,13 @@ function Pane(p: { handle: SessionHandle }) {
             if (e.type === "browser.frame") onFrame(e);
             else if (e.type === "browser.state" && e.sessionId === id()) adoptBrowserState(id(), e.state);
         });
+        // A folder's browser on another machine: how it changes is said on the connection it was asked for over.
+        const unlink = p.project && p.project.link !== rpc ? p.project.link.onEvent((e) => e.type === "browser.state" && e.sessionId === id() && adoptBrowserState(id(), e.state)) : undefined;
         const unstate = stream.onState(s => setConnected(s === "open"));
         void stream.connect();
         setBrowserShown(id(), true);
-        void loadBrowserState(id()).catch(() => undefined);
+        if (p.project) void p.project.link.call("browser.state", { id: id() }).then((s) => adoptBrowserState(id(), s), reportError);
+        else void loadBrowserState(id()).catch(() => undefined);
         const observer = new ResizeObserver(() => {
             fit();
             setPaneBox(boxSize());
@@ -187,6 +271,7 @@ function Pane(p: { handle: SessionHandle }) {
         stop = () => {
             unframe();
             unevent();
+            unlink?.();
             unstate();
             observer.disconnect();
             document.removeEventListener("visibilitychange", seen);
@@ -250,9 +335,9 @@ function Pane(p: { handle: SessionHandle }) {
         if (!native()) return;
         let gone = false;
         void import("../lib/page-follow").then((m) => {
-            if (!gone && !disposed) follow = m.followPage(box!, () => (watching() ? tab()?.targetId : undefined), () => !!panelHold()?.slide, () => view()?.device, grow);
+            if (!gone && !disposed) follow = m.followPage(box!, () => (watching() && !missing() ? tab()?.targetId : undefined), () => !!panelHold()?.slide, () => view()?.device, grow);
         }, reportError);
-        createEffect(on([() => panelHold()?.slide, () => tab()?.targetId, watching, view, grow], () => follow?.kick()));
+        createEffect(on([() => panelHold()?.slide, () => tab()?.targetId, watching, missing, view, grow], () => follow?.kick()));
         onCleanup(() => {
             gone = true;
             follow?.stop();
@@ -284,7 +369,7 @@ function Pane(p: { handle: SessionHandle }) {
         }));
     };
 
-    const tools = paneTools({ id, native, tab, view, setView, box: paneBox, giveBack, root: () => root, address: () => address, keyboard: () => keyboard, status, reload: () => command("reload", { tab: tab()?.id }), dropDraft: () => setDraft(undefined) });
+    const tools = paneTools({ id, link: p.project?.link, native, tab, view, setView, box: paneBox, giveBack, root: () => root, address: () => address, keyboard: () => keyboard, status, reload: () => command("reload", { tab: tab()?.id }), dropDraft: () => setDraft(undefined) });
 
     // The tab changed: what was drawn belongs to the one before. Its id alone, kept: `on` runs again whenever what it
     // read changes, and finding the tab reads the whole list, so another tab opening or closing would clear this one's
@@ -412,7 +497,13 @@ function Pane(p: { handle: SessionHandle }) {
     // The address bar and the tabs
 
     const call = (c: BrowserCommand, extra: { url?: string; tab?: number } = {}) => stream.call("browser.command", { id: id(), command: c, ...extra }).then((s) => adoptBrowserState(id(), s), reportError);
-    const command = (c: BrowserCommand, extra: { url?: string; tab?: number } = {}) => void call(c, extra);
+    const command = (c: BrowserCommand, extra: { url?: string; tab?: number } = {}) => {
+        const to = extra.url ? { tab: extra.tab, url: extra.url.trim(), from: tab()?.url } : undefined;
+        // Sent somewhere else, or reloaded: no longer on its way there. Another tab's stays.
+        const rest = (g: { tab?: number }) => g.tab !== extra.tab || c === "switch_tab";
+        setGoing((all) => [...all.filter(rest), ...(to ? [to] : [])]);
+        void call(c, extra).finally(() => to && setGoing((all) => all.filter((g) => g !== to)));
+    };
     const moveToMac = () => {
         if (movingToMac() || !br.move) return;
         setMovingToMac(true);
@@ -507,7 +598,7 @@ function Pane(p: { handle: SessionHandle }) {
                         autocapitalize="off"
                         aria-label="Address"
                         placeholder="Enter an address, like localhost:3000"
-                        value={draft() ?? addressOf(tab()?.url ?? "")}
+                        value={draft() ?? shownAddress()}
                         disabled={status() === "unavailable"}
                         onFocus={(e) => e.currentTarget.select()}
                         onInput={(e) => setDraft(e.currentTarget.value)}
@@ -578,8 +669,8 @@ function Pane(p: { handle: SessionHandle }) {
                         }}
                     />
                 </Show>
-                <Show when={!native() && tab() && (!connected() || !hasPicture())}>
-                    <div class="br-status" role="status">{connected() ? "Loading page…" : "Reconnecting browser…"}</div>
+                <Show when={tab() && !missing() && (away() || (!native() && !hasPicture()))}>
+                    <div class="br-status" role="status">{away() ? "Reconnecting browser…" : "Loading page…"}</div>
                 </Show>
                 <Show when={!tab()}>
                     <div class="blank">
@@ -590,6 +681,12 @@ function Pane(p: { handle: SessionHandle }) {
                         <Show when={!state()?.onMac && (status() === "unavailable" || status() === "crashed") && state()?.error}>
                             {(error) => <p class="br-fix selectable">{error()}</p>}
                         </Show>
+                    </div>
+                </Show>
+                <Show when={missing()}>
+                    <div class="blank br-missing" role="alert">
+                        <p class="blank-title">{missing()}</p>
+                        <button class="btn btn-sm" onClick={() => command("reload", { tab: tab()?.id })}>{tab()?.crashed ? "Reload" : "Try again"}</button>
                     </div>
                 </Show>
                 {/* A dropdown's options: the list the page would open takes no click from here (src/browser/interact.ts).

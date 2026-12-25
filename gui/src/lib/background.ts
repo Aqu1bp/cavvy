@@ -264,11 +264,6 @@ export function stopAllOf(rows: readonly WorkRow[]): { tasks: string[]; agents: 
     return { tasks, agents };
 }
 
-/** Where the composer's background count (and /tasks) opens the panel: on Agents if a sub-agent runs, else Commands. */
-export function workTabFor(tasks: readonly BackgroundTaskInfo[], agents: readonly AgentRun[]): WorkTab {
-    return agentRows(tasks, agents).some(rowLive) ? "agents" : "commands";
-}
-
 /**
  * The key a row is cleared by: its own, when it started (a CLI can use a task id again), and when it ended. A run
  * that goes on again (Codex's, messaged after it answered) keeps its id and start: its next end is news again.

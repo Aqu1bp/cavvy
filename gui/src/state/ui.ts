@@ -8,10 +8,25 @@ import type { InspectorPane } from "../lib/inspector";
 import type { Rpc } from "../lib/rpc";
 import type { Attachment } from "../lib/attachments";
 
-export type SettingsTab = "general" | "appearance" | "providers" | "plugins" | "usage" | "shortcuts" | "about";
+export type SettingsTab = "general" | "appearance" | "providers" | "plugins" | "usage" | "phone" | "shortcuts" | "about";
 
 export const [paletteOpen, setPaletteOpen] = createSignal(false);
-export const [settingsTab, setSettingsTab] = createSignal<SettingsTab | undefined>();
+/** What covers the conversation: a section of Settings, or the GitHub screen ("github"), which leaves the rail in view. */
+export const [settingsTab, setSettingsTab] = createSignal<SettingsTab | "github" | undefined>();
+/** What the screen over the conversation shows: the Suggested page, or GitHub's (components/github): a list, or one of its items; `cwd`, `sessionId`: whose repository (default: the one in view). */
+export interface GithubTarget { page: "pulls" | "issues" | "suggested"; number?: number; tab?: "files" | "checks" | "guide"; cwd?: string; sessionId?: string; /** The pull request meant, when its repository may not be this project's: it's opened on GitHub then. */ url?: string; /** Named in text: what it is isn't known until it's read. */ either?: boolean; /** Where Back goes. */ from?: GithubTarget }
+export const [github, setGithub] = createSignal<GithubTarget>({ page: "pulls" });
+export const openGithub = (to: GithubTarget) => batch(() => (setGithub(to), setSettingsTab("github")));
+export const onGithub = () => settingsTab() === "github";
+/**
+ * Home shows the ways to connect a model (components/Setup.tsx) in place of its card: from when this computer is
+ * found with none until the user goes on, so connecting the first doesn't take the screen away from the second.
+ */
+export const [setupOpen, setSetupOpen] = createSignal(false);
+/** Setting up fills the window (Setup.tsx): nothing of the user's is in Cavvy yet, so the sidebar has nothing to list. */
+export const [welcome, setWelcome] = createSignal(false);
+/** The sidebar gives way to setting up; but Settings' sections are in it. */
+export const railYields = () => welcome() && !settingsTab();
 /** "Add account…" in the model picker: the CLI provider whose new-account form Settings → Providers opens. */
 export const [addAccountFor, setAddAccountFor] = createSignal<string | undefined>();
 export const [rewindOpen, setRewindOpen] = createSignal(false);
@@ -57,38 +72,37 @@ export const setupObscured = () => Boolean(settingsTab() || paletteOpen() || rew
 /** Where a window that's about to load again on another machine leaves its side panel's tab (lib/machines.ts). */
 export const PANE_KEY = "cavvy.pane";
 /** The tab the window was on before it went to another machine, once. */
-function carriedPane(): InspectorPane {
+function carriedPane(): InspectorPane | "picker" {
     try {
         const was = sessionStorage.getItem(PANE_KEY);
         sessionStorage.removeItem(PANE_KEY);
-        return was === "agents" || was === "commands" || was === "browser" || was === "simulator" ? was : "agents";
+        if (was === "agents" || was === "commands") return "tasks";
+        return was === "files" || was === "tasks" || was === "browser" || was === "simulator" ? was : "picker";
     } catch {
-        return "agents";
+        return "picker";
     }
 }
-/** The side panel's pane, kept while the app runs and when the window goes to another machine. Changes isn't one: its icon opens the diff reader. */
-export const [inspectorPane, setInspectorPane] = createSignal<InspectorPane>(carriedPane());
+/** The side panel's pane, kept while the app runs and when the window goes to another machine. In a session the diff reader takes over for Changes. */
+export const [inspectorPane, setInspectorPane] = createSignal(carriedPane());
 /** The sub-agent the main view shows (an AgentRun id); none for the session itself. */
 export const [agentFocus, setAgentFocus] = createSignal<string | undefined>();
 /** The review pane docked on the right, and the file (and view) it opens on. */
 /** `token`: the file's handle when its name was shown redacted (GitFileDiff.pathToken); `path` stays the name shown. */
 /** `worktree`: another worktree of the session's repository, looked at on its branch (a turn's card naming where it worked). */
-/** `file`: the file viewer in its place instead (components/FileViewer.tsx), on a file of the session's (at `line`). */
-/** `back`: the diff reader the viewer was opened over, shown again when it closes (closeReview). */
 type ReviewTarget = { path?: string; token?: string; scope?: ReviewScope; turnId?: number; worktree?: string };
-export const [review, setReview] = createSignal<(ReviewTarget & { file?: { path: string; line?: number }; back?: ReviewTarget }) | undefined>();
-/** Close the diff reader, or the file viewer: back to the diff reader it was opened over, if it was. */
-export const closeReview = () => setReview((r) => (r?.file ? r.back : undefined));
+export const [review, setReview] = createSignal<ReviewTarget | undefined>();
 /** Bumped to ask the composer to take focus. */
 export const [focusComposer, setFocusComposer] = createSignal(0);
 export const requestComposerFocus = () => setFocusComposer((n) => n + 1);
+/** As the side panel closes with the keyboard in it or on its button: the message box takes the keys, rather than nothing. */
+export const focusOutOfPanel = () => void (typeof document !== "undefined" && document.activeElement?.closest?.(".insp, .panel-btn") && requestComposerFocus());
 /**
  * The session whose side chat was just asked for (/btw, or a question typed into its empty tab): its box takes the
  * keyboard once it's shown (SideChatPane), and only then; opening a session that has one leaves it with the session.
  */
 export const [askSideChat, setAskSideChat] = createSignal<string | undefined>(undefined, { equals: false });
-/** For a session's composer (Home's: no `sessionId`) to take and focus: text to add at its end, or an attachment made against its list. */
-export const [composerAdd, setComposerAdd] = createSignal<{ sessionId?: string; text?: string; attach?: (list: readonly Attachment[]) => Attachment }>();
+/** For a session's composer (Home's: no `sessionId`) to take and focus: text to add at its end (`fresh`: on its own), or an attachment made against its list. */
+export const [composerAdd, setComposerAdd] = createSignal<{ sessionId?: string; text?: string; fresh?: boolean; attach?: (list: readonly Attachment[]) => Attachment }>();
 
 /**
  * A plan of a session's, open in a dialog: to read it, save it, or carry it out
@@ -98,8 +112,6 @@ export const [planDialog, setPlanDialog] = createSignal<{ kind: "view" | "save" 
 /** Archiving a session that works in a managed worktree: whether to remove the worktree too. */
 export const [archiveRequest, setArchiveRequest] = createSignal<{ id: string; title: string; offer: ArchiveOffer } | undefined>();
 
-/** Bottom panel; hiding it keeps its shells running. */
-export const [terminalOpen, setTerminalOpen] = createSignal(false);
 /** The sidebar holds its rows still under the pointer (components/Sidebar.tsx): not for a change that says so here. */
 export const [railFree, setRailFree] = createSignal(false);
 export const freeRail = () => { setRailFree(true); queueMicrotask(() => setRailFree(false)); };
@@ -139,6 +151,8 @@ export const terminalActions: {
     serverSignedIn?: (server: string) => void;
     /** A sign-in on a machine other than the window's ended: what shows its accounts reads them again (state/servers.ts). */
     accountsChanged?: () => void;
+    /** While setting up shows: a sign-in in a terminal ended, and whether it's signed in now (state/setup.ts). */
+    loginEnded?: (provider: string, accountId: string) => Promise<boolean> | undefined;
     /** In a window on a server: `ask` in a terminal on the user's own computer, its panel made if there's none (App.tsx). */
     loginOnHome?: (ask: HomeLogin) => void;
     /** `server`: the sign-in is that CLI's on one of the user's servers, in a terminal here. */
@@ -169,10 +183,6 @@ export const [jumpTarget, setJumpTarget] = createSignal<{ sessionId: string; seg
 
 /** The rail's drawer, open over the sheet in narrow windows (lib/layout.ts: below 900px the rail doesn't dock). */
 export const [railOpen, setRailOpen] = createSignal(false);
-/** The terminal fills the whole sheet (the conversation and inspector wait behind it). */
-export const [terminalMax, setTerminalMax] = createSignal(false);
-/** The terminal panel is showing (open, and with a tab for this project), as the panel decides. */
-export const [terminalShown, setTerminalShown] = createSignal(false);
 /** The composer dock's height, requests included: a floating inspector ends above it. */
 export const [dockHeight, setDockHeight] = createSignal(0);
 /** Each shown view's dock (components/Panes.tsx, Agents.tsx), by a key of its own: two side by side in a split. */
@@ -197,17 +207,15 @@ export const takeDockGlide = () => {
 export const [reviewSplit, setReviewSplit] = createSignal(false);
 /** The side panel (or the diff reader in it) fills the sheet, from the sidebar to the window's edge. Off when it closes. */
 export const [panelFull, setPanelFull] = createSignal(false);
-/** The inspector's width (its resizer), when it isn't the diff reader. */
-export const [inspectorWidth, setInspectorWidth] = createSignal(INSPECTOR_DEFAULT);
+/** The inspector's width, shared by all tabs. */
+export const [inspectorWidth, setInspectorWidth] = createSignal<number>();
 
 /**
  * Sizes being dragged (lib/drag.ts), shown until the release saves them to the preferences (or
- * to inspectorWidth): the rail's width, the inspector's, the diff reader's, the terminal's height.
+ * to inspectorWidth): the rail's width and the inspector's.
  */
 export const [railDrag, setRailDrag] = createSignal<number>();
 export const [inspectorDrag, setInspectorDrag] = createSignal<number>();
-export const [reviewDrag, setReviewDrag] = createSignal<number>();
-export const [terminalDrag, setTerminalDrag] = createSignal<number>();
 
 /** The window's layout, kept by the shell (App.tsx) from lib/layout.ts's rules. */
 export const [shellLayout, setShellLayout] = createSignal<WindowLayout>({

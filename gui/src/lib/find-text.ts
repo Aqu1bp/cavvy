@@ -3,7 +3,7 @@
 // (src/server/find.ts), and both count the same way.
 
 import { foldCase, type Block, type Turn } from "@shared/protocol";
-import { cardOf } from "./cards";
+import { answerReads, answersOf, cardOf } from "./cards";
 import { planTitle } from "./plan-chat";
 import { commandDescription, sameInARow, toolLabel } from "./tool-words";
 import { commandLabel, commandMeta, firstStep, liveCommand, outputLines } from "./command-row";
@@ -94,6 +94,7 @@ function blockText(b: Block, counted = false): string | undefined {
             if (b.agent) return typeof b.input?.description === "string" && b.input.description.trim() ? b.input.description.trim() : l.arg;
             // A plan's card: its title (the rest is a faded glimpse; the plan dialog has all of it).
             if (cardOf(b) === "plan") return b.status === "streaming" || b.status === "queued" ? undefined : planTitle(String(b.input?.plan ?? "")) || "Plan";
+            if (cardOf(b) === "answer") return answersOf(b)!.map(answerReads).join("\n");
             if (cardOf(b) === "command") {
                 // As its row reads folded: its label (what it's for, or the command shortened) and what it came to;
                 // opened, all of the command and its output.

@@ -15,22 +15,49 @@ export function redactionVersion(): number {
 }
 
 export function registerSecret(value: string | undefined, label = "secret") {
-    if (!value || value.length < MIN_SECRET) return;
-    if (exact.get(value)?.label === label) return;
+    if (add(value, label)) revision++;
+}
+
+/**
+ * A value made here just now (a random token), kept out of what's shown and saved from now on. Nothing redacted
+ * before it was made can hold it, so what was redacted and kept stays good: unlike registerSecret, it doesn't make
+ * every cache of redacted text (the search's included) read everything again. Forgotten with forgetFreshSecret.
+ */
+export function registerFreshSecret(value: string, label: string) {
+    add(value, label);
+}
+
+function add(value: string | undefined, label: string): boolean {
+    if (!value || value.length < MIN_SECRET) return false;
+    if (exact.get(value)?.label === label) return false;
+    exact.set(value, { label, prefix: overlaps(value) });
+    return true;
+}
+
+/**
+ * A proper prefix equal to a suffix means occurrences can overlap. Its failure table is kept then, so repetitive
+ * inputs take linear time even for very long values.
+ */
+function overlaps(value: string): Uint32Array | undefined {
     const prefix = new Uint32Array(value.length);
     for (let i = 1, j = 0; i < value.length; i++) {
         while (j && value[i] !== value[j]) j = prefix[j - 1]!;
         if (value[i] === value[j]) j++;
         prefix[i] = j;
     }
-    // A proper prefix equal to a suffix means occurrences can overlap. Keep its
-    // failure table so repetitive inputs take linear time even for very long values.
-    exact.set(value, { label, prefix: prefix[value.length - 1] ? prefix : undefined });
-    revision++;
+    return prefix[value.length - 1] ? prefix : undefined;
 }
 
 export function unregisterSecret(value: string | undefined) {
     if (value && exact.delete(value)) revision++;
+}
+
+/**
+ * Lets go of a value registerFreshSecret took (revoked, it's of no use to anyone). Text redacted while it was known
+ * stays redacted where it's kept, which only hides more, so nothing kept is read again.
+ */
+export function forgetFreshSecret(value: string) {
+    exact.delete(value);
 }
 
 export function knownSecrets(): string[] {
@@ -91,6 +118,22 @@ export function redact(text: string): string {
  */
 export function redactPrefix(text: string, sourceLimit: number): string {
     return redactThrough(text, Math.max(0, Math.min(text.length, Math.floor(sourceLimit))));
+}
+
+/** How much more than what's shown of a program's output is kept, so a key where it's cut is still whole when it's redacted. No key is longer. */
+const CUT_ROOM = 8192;
+
+/** The end of output as it comes, of which redactEnd() shows at most the last `max` characters later. */
+export function keepEnd(text: string, max: number): string {
+    return text.length > max + CUT_ROOM ? text.slice(-(max + CUT_ROOM)) : text;
+}
+
+/**
+ * redactPrefix()'s other end: the last `max` characters, matched in all of the text, so a key the cut falls in is left
+ * out whole. `also`: values (with their labels) to hide that redact() doesn't know.
+ */
+export function redactEnd(text: string, max: number, also: [value: string, label: string][] = []): string {
+    return redactThrough(text, text.length, Math.max(0, text.length - max), also);
 }
 
 /**
@@ -184,9 +227,10 @@ interface SpanSource {
 const MIN_PATTERN = 15;
 const MIN_SECRET = 8;
 
-function redactThrough(text: string, sourceLimit: number): string {
+/** `from`: only what's from there on is returned. `also`: more values to hide, of any length. */
+function redactThrough(text: string, sourceLimit: number, from = 0, also: [value: string, label: string][] = []): string {
     if (!text || sourceLimit <= 0) return "";
-    if (text.length < MIN_SECRET) return text.slice(0, sourceLimit);
+    if (text.length < MIN_SECRET && !also.length) return text.slice(from, sourceLimit);
     // Each matcher keeps only its next span. A dense line can have millions of
     // matches, so collecting and sorting all matches would exhaust the server.
     const heap: SpanSource[] = [];
@@ -235,7 +279,8 @@ function redactThrough(text: string, sourceLimit: number): string {
         if (secret.length <= text.length && text.includes(secret)) add(exactSpans(text, secret, label, prefix));
     }
     for (const [pattern, label] of PATTERNS) if (text.length >= MIN_PATTERN && matcher(pattern).test(text)) add(patternSpans(text, pattern, label));
-    if (!heap.length) return text.slice(0, sourceLimit);
+    for (const [value, label] of also) if (value && text.includes(value)) add(exactSpans(text, value, label, overlaps(value)));
+    if (!heap.length) return text.slice(from, sourceLimit);
     const out: string[] = [];
     let parts: string[] = [];
     let partLength = 0;
@@ -254,11 +299,14 @@ function redactThrough(text: string, sourceLimit: number): string {
         if (parts.length) out.push(parts.join(""));
         return out.join("");
     };
-    let cursor = 0;
+    let cursor = from;
     const emit = (span: SecretSpan) => {
-        if (span.start >= sourceLimit) return;
-        append(text.slice(cursor, span.start));
-        append(`[REDACTED ${span.label}]`);
+        if (span.start >= sourceLimit || span.end <= from) return;
+        // One that `from` falls in is left out whole.
+        if (span.start >= from) {
+            append(text.slice(cursor, span.start));
+            append(`[REDACTED ${span.label}]`);
+        }
         cursor = span.end;
     };
     let current = take();
@@ -348,6 +396,22 @@ function opaque(holder: { type?: unknown } | undefined, key: string): boolean {
         default:
             return false;
     }
+}
+
+/** A value with every string in it redacted, keys too. Whole, before any cut for display: part of a secret can't be told later. */
+export function redactValues(value: unknown): unknown {
+    if (typeof value === "string") return redact(value);
+    if (Array.isArray(value)) return value.map(redactValues);
+    if (!value || typeof value !== "object") return value;
+    const out = new Map<string, unknown>();
+    for (const [key, v] of Object.entries(value)) {
+        // Two keys that differ only in the secret stay two entries.
+        const shown = redact(key);
+        let name = shown;
+        for (let n = 2; out.has(name); n++) name = `${shown} (${n})`;
+        out.set(name, redactValues(v));
+    }
+    return Object.fromEntries(out);
 }
 
 /**

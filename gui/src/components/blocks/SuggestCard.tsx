@@ -3,15 +3,16 @@
 // it may come while the user types in the composer, and Enter there mustn't start it. Loaded with the first one.
 
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch, untrack, type JSX } from "solid-js";
-import { Check, ChevronDown, CircleAlert, Folder, Laptop, Server, TriangleAlert, X } from "lucide-solid";
+import { Check, ChevronDown, ChevronRight, CircleAlert, Folder, Laptop, Server, TriangleAlert, X } from "lucide-solid";
 import { createStore } from "solid-js/store";
-import type { EffortLevel, SuggestionStarted, SuggestionState, Turn } from "@shared/protocol";
+import type { EffortLevel, SuggestionFrom, SuggestionStarted, SuggestionState, Turn } from "@shared/protocol";
 import { app, connOn, handleFor, loadEarlier, machineOf, type SessionHandle } from "../../state/app";
 import { chooseFolder } from "../../state/actions";
 import { setFolderPickerOpen } from "../../state/ui";
+import { sp } from "../../state/prefs";
 import { tildify } from "../../lib/format";
 import { machine as windowMachine } from "../../lib/platform";
-import { awayKey, boxName, chooseEffort, chooseModel, defaultsOf, HERE, START_LIMITS, linkOn, listServers, listsOn, loadMachine, modelsKnownOn, modelsOf, openStarted, setSuggestion, startedOn, startSuggestion, visible, whyLine, windowCalls, type MachineChoice } from "../../state/suggestions";
+import { awayKey, boxName, chooseEffort, chooseModel, defaultsOf, HERE, START_LIMITS, linkOn, listServers, listsOn, loadMachine, modelsKnownOn, modelsOf, openStarted, setSuggestion, startedOn, startSuggestion, visible, whyLine, windowCalls, type MachineChoice, type StartCalls } from "../../state/suggestions";
 import { pickerSlot } from "../../lib/picker-slot";
 import { Menu } from "../ui/Menu";
 import { Spinner, Toggle } from "../ui/bits";
@@ -96,6 +97,8 @@ export default function SuggestCard(p: { suggestion: SuggestionState; sessionId:
 const LOADING_MODELS = "Loading models…";
 /** About a dozen lines of the prompt show; a longer one scrolls. */
 const PROMPT_LINES = 12;
+/** Room the model picker wants below the bar, in px at text size 14; with less, it opens up. */
+const MENU_ROOM = 320;
 
 /** The waiting cards in sight now ("session#id"): the rest are a jump away (SuggestJump). */
 const [cardsInView, setCardsInView] = createSignal<ReadonlySet<string>>(new Set());
@@ -180,17 +183,40 @@ const leave = (e: KeyboardEvent & { currentTarget: HTMLElement }) => {
 /** " on <box>", when it isn't the suggesting session's machine. */
 const onBox = (sessionId: string, on: string | undefined) => (on !== machineOf(sessionId) ? ` on ${boxName(on)}` : "");
 
+/** A card outside its conversation (the Suggested page): what it starts from, its session not being open, and what comes of it. */
+export interface CardPlace {
+    from: SuggestionFrom;
+    /** Its top line, in "Suggested task"'s place. */
+    head?: JSX.Element;
+    /** A pane of its own: what's said of it, above its prompt, which is folded away. */
+    body?: () => JSX.Element;
+    started: (started: SuggestionStarted) => void;
+    /** Dismiss, or for several at once, Cancel. */
+    dismiss: { label: string; run: () => void };
+    /** Between them: a chat about it, instead of starting it. */
+    ask?: () => void;
+    /** For several started as one: what's said of each. */
+    calls?: Pick<StartCalls, "suggestion">;
+}
+
 /** The card while it waits: everything to set, then Start or Dismiss. Also while it's being started (Starting…). */
-function Pending(p: { suggestion: SuggestionState; sessionId: string; key: string; enter: boolean }) {
+export function Pending(p: { suggestion: SuggestionState; sessionId: string; key: string; enter: boolean; place?: CardPlace }) {
     // There by now: the composer's, which the window draws first (lib/picker-slot.ts).
     const ModelPicker = pickerSlot.ModelPicker!;
     const s = () => p.suggestion;
     const draft = drafts.get(p.key) ?? {};
     drafts.set(p.key, draft);
-    const view = () => handleFor(p.sessionId)?.view;
+    /** The suggesting session, as it's open here, or as the page read it. */
+    const from = (): (SuggestionFrom & { effort?: EffortLevel }) | undefined => {
+        const v = handleFor(p.sessionId)?.view.state;
+        const read = p.place?.from;
+        // The folder as the page read it: with the session's worktree gone, the project it was made from.
+        return v ? { title: v.title ?? "", cwd: read?.cwd ?? v.cwd, model: v.model?.ref, effort: v.effort, git: read?.git ?? Boolean(v.branch) } : read;
+    };
     const suggesterOn = () => machineOf(p.sessionId);
 
-    const [title, setTitle] = createSignal(draft.title ?? visible(s().title));
+    // The page has no field for the title: one emptied in the chat's card is the task's own there.
+    const [title, setTitle] = createSignal((p.place?.body && !draft.title?.trim() ? undefined : draft.title) ?? visible(s().title));
     const [prompt, setPrompt] = createSignal(draft.prompt ?? visible(s().prompt ?? "", true));
     const [target, setTarget] = createSignal(draft.on);
     const [folder, setFolder] = createSignal(draft.cwd);
@@ -202,7 +228,7 @@ function Pending(p: { suggestion: SuggestionState; sessionId: string; key: strin
     /** The machine it starts on: the suggesting session's, unless another is picked. */
     const on = () => (target() ? target()!.machine : suggesterOn());
     // The suggesting session's folder on its own machine; on another, one picked there.
-    const cwd = () => folder() ?? (on() === suggesterOn() ? (view()?.state.cwd ?? "") : "");
+    const cwd = () => folder() ?? (on() === suggesterOn() ? (from()?.cwd ?? "") : "");
     const models = createMemo(() => modelsOf(on()));
     // Start waits for the target's list of models, so the model and its effort are resolved from it. Another machine's
     // is asked for here when it isn't known yet (once: a failure is said, and the picker's Refresh asks again).
@@ -213,14 +239,14 @@ function Pending(p: { suggestion: SuggestionState; sessionId: string; key: strin
         void loadMachine(k).then(() => setListFailed(undefined), () => setListFailed(k));
     });
     const model = createMemo(() =>
-        chooseModel({ picked: pickedModel(), hint: s().hint?.model, suggester: view()?.state.model?.ref, targetDefault: defaultsOf(on())?.model, models: models() }),
+        chooseModel({ picked: pickedModel(), hint: s().hint?.model, suggester: from()?.model, targetDefault: defaultsOf(on())?.model, models: models() }),
     );
     const modelInfo = () => models().find((m) => m.ref === model());
     const effort = createMemo(() =>
-        chooseEffort(modelInfo(), { picked: pickedEffort(), hint: s().hint?.effort, suggester: model() === view()?.state.model?.ref ? view()?.state.effort : undefined, targetDefault: defaultsOf(on())?.effort }),
+        chooseEffort(modelInfo(), { picked: pickedEffort(), hint: s().hint?.effort, suggester: model() === from()?.model ? from()?.effort : undefined, targetDefault: defaultsOf(on())?.effort }),
     );
     // In a new worktree by default where the session's folder is a Git repository (it has a branch).
-    const inWorktree = () => worktree() ?? Boolean(view()?.state.branch);
+    const inWorktree = () => worktree() ?? Boolean(from()?.git);
 
     // Starting: this window's Start under way, or the suggestion claimed (in this window or another).
     // Kept by suggestion, as the attempts are: a card drawn again mid-Start still shows it starting.
@@ -312,6 +338,15 @@ function Pending(p: { suggestion: SuggestionState; sessionId: string; key: strin
     };
 
     const [pickerOpen, setPickerOpen] = createSignal(false);
+    const folds = Boolean(p.place?.body);
+    // The picker's short lists never change side by themselves (ModelPicker.tsx): up where there's little room below.
+    let barEl: HTMLDivElement | undefined;
+    const [side, setSide] = createSignal<"top" | "bottom">("bottom");
+    const openPicker = (v: boolean) => {
+        if (v && barEl) setSide(window.innerHeight - barEl.getBoundingClientRect().bottom < sp(MENU_ROOM) ? "top" : "bottom");
+        setPickerOpen(v);
+    };
+    const [unfolded, setUnfolded] = createSignal(false);
     const why = () => {
         const w = whyLine(s());
         return w && visible(w);
@@ -345,9 +380,9 @@ function Pending(p: { suggestion: SuggestionState; sessionId: string; key: strin
         setProblem(undefined);
         try {
             const outcome = await startSuggestion(
-                { sessionId: p.sessionId, from: { title: view()?.state.title ?? "", on: suggesterOn() }, suggestion: s(), on: on(), cwd: cwd(), title: title().trim(), prompt: prompt().trim(), model: model()!, effort: effort(), worktree: inWorktree(), resume: draft.resume },
+                { sessionId: p.sessionId, from: { title: from()?.title ?? "", on: suggesterOn() }, suggestion: s(), on: on(), cwd: cwd(), title: title().trim(), prompt: prompt().trim(), model: model()!, effort: effort(), worktree: inWorktree(), resume: draft.resume },
                 // Once the folder is trusted, Start again: unless where it starts has changed since.
-                { ...windowCalls(() => attempt === attempts() && (startOf.get(p.key) ?? run)()), alive: () => attempt === attempts(), claimed: () => clearTimeout(deadline) },
+                { ...windowCalls(() => attempt === attempts() && (startOf.get(p.key) ?? run)()), ...p.place?.calls, alive: () => attempt === attempts(), claimed: () => clearTimeout(deadline) },
             );
             if (attempt !== attempts()) return;
             if ((outcome.kind === "failed" || outcome.kind === "trust") && outcome.resume) keep({ resume: outcome.resume });
@@ -356,6 +391,7 @@ function Pending(p: { suggestion: SuggestionState; sessionId: string; key: strin
             } else if (outcome.kind === "started") {
                 drafts.delete(p.key);
                 setStartedHere(p.key, outcome.started);
+                p.place?.started(outcome.started);
             }
         } finally {
             clearTimeout(deadline);
@@ -380,10 +416,14 @@ function Pending(p: { suggestion: SuggestionState; sessionId: string; key: strin
     const fit = () => {
         const el = promptEl;
         if (!el || !el.clientWidth) return;
-        const max = parseFloat(getComputedStyle(el).lineHeight) * PROMPT_LINES;
+        // Under a body of its own the whole of it shows, and the page scrolls: held still while it's measured.
+        const max = folds ? Infinity : parseFloat(getComputedStyle(el).lineHeight) * PROMPT_LINES;
+        const page = folds ? el.closest(".sg-scroll") : null;
+        const top = page?.scrollTop ?? 0;
         el.style.height = "auto";
         const full = el.scrollHeight;
         el.style.height = `${Math.min(full, Math.round(max))}px`;
+        if (page) page.scrollTop = top;
         el.toggleAttribute("data-scrolls", full > max + 1);
         measure();
     };
@@ -409,16 +449,26 @@ function Pending(p: { suggestion: SuggestionState; sessionId: string; key: strin
         onCleanup(() => (sight.disconnect(), cardInView(p.key, false)));
     });
 
+    const pickWorktree = (v: boolean) => (setWorktree(v), forget(), edited(), keep({ worktree: v, resume: undefined }));
+
     /** This computer, not a server: its glyph says which. */
     const here = (name: string | undefined) => name === undefined;
     const folderTip = () => (cwd() ? tildify(cwd(), awayKey(on()) === undefined ? app.hello?.homeDir : undefined) : "Folder");
 
     return (
         <section ref={cardEl} data-sg={s().id} class={`card sg ${p.enter ? "sg-enter" : ""}`} role="group" aria-label={`Suggested task: ${s().title}`} aria-busy={starting() || undefined}>
-            <header class="sg-top">
-                <span class="sg-kicker">Suggested task</span>
-            </header>
+            <Show when={!folds}>
+                <header class="sg-top">{p.place?.head ?? <span class="sg-kicker">Suggested task</span>}</header>
+            </Show>
             <fieldset class="sg-body" disabled={starting()}>
+                <div class="sg-scroll">
+                <Show when={folds}>
+                    {p.place!.body!()}
+                    <button type="button" class="sg-fold" aria-expanded={unfolded()} onClick={() => setUnfolded(!unfolded())}>Instructions<ChevronRight size={14} /></button>
+                </Show>
+                <div class="sg-text" hidden={folds && !unfolded()}>
+                {/* Under a body of its own, only the prompt: the body has said the rest. */}
+                <Show when={!folds}>
                 <input
                     class="sg-title"
                     aria-label="Title"
@@ -432,6 +482,7 @@ function Pending(p: { suggestion: SuggestionState; sessionId: string; key: strin
                     onKeyDown={(e) => (e.key === "Enter" ? (e.preventDefault(), e.currentTarget.blur()) : leave(e))}
                 />
                 <Show when={why()}>{(w) => <p class="sg-why" title={w()}>{w()}</p>}</Show>
+                </Show>
                 <div
                     class="sg-prompt-box"
                     data-above={more().above ? "" : undefined}
@@ -452,11 +503,13 @@ function Pending(p: { suggestion: SuggestionState; sessionId: string; key: strin
                         onInput={(e) => (setPrompt(e.currentTarget.value), edited(), keep({ prompt: e.currentTarget.value }), fit())}
                     />
                 </div>
-                <div class="sg-bar">
+                </div>
+                </div>
+                <div ref={barEl} class="sg-bar">
                     <ModelPicker
                         open={pickerOpen()}
-                        setOpen={setPickerOpen}
-                        placement="bottom"
+                        setOpen={openPicker}
+                        placement={side()}
                         currentRef={model()}
                         effort={effort()}
                         pickTarget={{
@@ -514,10 +567,17 @@ function Pending(p: { suggestion: SuggestionState; sessionId: string; key: strin
                         <Folder size={14} />
                         <span class={cwd() ? "bar-main" : "bar-dim"}>{cwd() ? cwd().replace(/\/+$/, "").split("/").pop() || cwd() : "Choose a folder"}</span>
                     </button>
-                    <label class="sg-worktree" data-tip="Start it on a new branch, in a worktree of its own">
-                        New worktree
-                        <Toggle checked={inWorktree()} onChange={(v) => (setWorktree(v), forget(), edited(), keep({ worktree: v, resume: undefined }))} label="New worktree" />
-                    </label>
+                    <Show when={folds} fallback={
+                        <label class="sg-worktree" data-tip="Start it on a new branch, in a worktree of its own">
+                            New worktree
+                            <Toggle checked={inWorktree()} onChange={pickWorktree} label="New worktree" />
+                        </label>
+                    }>
+                        <button type="button" class="bar-btn sg-check" role="checkbox" aria-checked={inWorktree()} data-tip="Start it on a new branch, in a worktree of its own" onClick={() => pickWorktree(!inWorktree())}>
+                            <span class="sg-box"><Show when={inWorktree()}><Check size={10} stroke-width={3} /></Show></span>
+                            <span class="bar-main">New worktree</span>
+                        </button>
+                    </Show>
                 </div>
             </fieldset>
             <footer class="sg-foot">
@@ -546,9 +606,10 @@ function Pending(p: { suggestion: SuggestionState; sessionId: string; key: strin
                         </Match>
                     </Switch>
                 </p>
-                <button class="btn btn-sm btn-ghost" disabled={starting()} onClick={() => void setSuggestion(p.sessionId, s().id, "dismissed")}>
-                    Dismiss
+                <button class="btn btn-sm btn-ghost" disabled={starting()} onClick={() => (p.place ? p.place.dismiss.run() : void setSuggestion(p.sessionId, s().id, "dismissed"))}>
+                    {p.place?.dismiss.label ?? "Dismiss"}
                 </button>
+                <Show when={p.place?.ask}>{(ask) => <button class="btn btn-sm" disabled={starting()} onClick={() => ask()()}>Ask</button>}</Show>
                 <button class="btn btn-sm btn-primary" disabled={starting() || Boolean(blocked())} onClick={() => void start()}>
                     {problem()?.retry && !starting() && !blocked() ? "Try again" : "Start"}
                 </button>

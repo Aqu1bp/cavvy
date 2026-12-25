@@ -1,0 +1,76 @@
+// The work of a turn, opened in a panel over the conversation: its steps, and one of them with what came of it (a command
+// and its output, an edit, a thought).
+
+import { createEffect, createMemo, createSignal, on, untrack } from "solid-js";
+import type { Block, Turn } from "@shared/protocol";
+import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
+import { workedLabel, workSegments } from "../../../../gui/src/lib/live-line";
+import { handleFor, loadTurn } from "../../../../gui/src/state/app";
+import { itemRows, opened, runRows, turnItems, workRows, type Where } from "../rows";
+import { view } from "../view";
+
+function where(session: string, blocks: readonly Block[]): Where | undefined {
+    const v = handleFor(session)?.view;
+    if (!v) return undefined;
+    const end = v.turns.at(-1)?.blocks.at(-1);
+    const thinking = v.state.busy && end?.t === "thinking" && end.durationMs === undefined && blocks.some((b) => b.id === end.id) ? end.id : undefined;
+    return { session, state: v.state, agents: v.agents, thinking, flat: true };
+}
+
+/** A turn long past comes with what its steps show left out: asked for. Whether it's still waited for. */
+function whole(session: string, folded: () => string | undefined): { loading: () => boolean; failed: () => boolean } {
+    const [failed, setFailed] = createSignal(false);
+    createEffect(on(folded, (id) => id && void loadTurn(handleFor(session), id).then(() => setFailed(untrack(folded) === id))));
+    return { loading: () => Boolean(folded()) && !failed(), failed: () => Boolean(folded()) && failed() };
+}
+
+view<{ session: string; ids: string[] }>("step", ({ session, ids }) => {
+    // A turn put away while it's read (a compaction, a long session) leaves what was there.
+    const blocks = createMemo<Block[]>((had) => {
+        const v = handleFor(session)?.view;
+        const all = v ? [...v.turns.map((t) => t.blocks), ...v.agents.map((a) => a.blocks ?? [])] : [];
+        const list = all.find((l) => l.some((b) => b.id === ids[0]));
+        return list ? ids.flatMap((id) => list.find((b) => b.id === id) ?? []) : had;
+    }, []);
+    const folded = createMemo(() => handleFor(session)?.view.turns.find((t) => t.folded && t.blocks.some((b) => b.id === ids[0]))?.id);
+    const { loading } = whole(session, folded);
+    return () => {
+        const [first, ...also] = blocks();
+        const w = where(session, blocks());
+        const row = w && first && opened(w, first, also);
+        if (!row || !folded()) return row ?? null;
+        return { ...row, parts: loading() ? [] : [{ k: "part", id: "failed", p: "note", text: "Couldn't load this step." }], loading: loading() || undefined };
+    };
+});
+
+/** A turn's whole work, or one run of it (`run`, its row's id); a sub-agent's run, by `agent`. */
+view<{ session: string; turn?: string; agent?: string; run?: string }>("worked", ({ session, turn: id, agent, run }) => {
+    const turn = createMemo<Turn | undefined>((had) => handleFor(session)?.view.turns.find((t) => t.id === id) ?? had);
+    const blocks = createMemo<Block[]>((had) => {
+        const v = handleFor(session)?.view;
+        const t = turn();
+        return (agent ? v?.agents.find((a) => a.id === agent)?.blocks : t?.blocks) ?? had;
+    }, []);
+    const { loading, failed } = whole(session, () => (turn()?.folded ? id : undefined));
+    const segs = createMemo(() => {
+        const t = turn();
+        return workSegments(agent || !t ? groupBlocks(blocks()) : turnItems(t, t.id === handleFor(session)?.view.turns.at(-1)?.id));
+    });
+    return () => {
+        const w = where(session, blocks());
+        if (!w) return null;
+        const all = segs();
+        if (run) {
+            for (const s of all) {
+                if (s.kind !== "work") continue;
+                const head = runRows(w, s.items)[0];
+                if (head?.id === run) return { title: head.title, rows: workRows(w, s.items) };
+            }
+            return null;
+        }
+        const t = turn();
+        if (!t) return null;
+        const end = all.findLastIndex((s) => s.kind === "work") + 1;
+        return { title: workedLabel(t.startedAt, t.endedAt) ?? "Work log", loading: loading() || undefined, failed: failed() ? "Couldn't load all of it." : undefined, rows: all.slice(0, end).flatMap((s) => (s.kind === "work" ? workRows(w, s.items) : s.interim ? itemRows(w, s.item) : [])) };
+    };
+});

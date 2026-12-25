@@ -9,7 +9,7 @@ import { createHash, randomBytes, randomUUID } from "crypto";
 import type { Server } from "bun";
 import { APP_NAME, APP_TITLE, APP_VERSION } from "../config/paths";
 import type { ImagePart } from "../providers/types";
-import { redact, registerSecret } from "../util/redact";
+import { forgetFreshSecret, redact, registerFreshSecret } from "../util/redact";
 
 export interface ServerToolResult {
     text: string;
@@ -26,8 +26,8 @@ export interface ServerTool {
     annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
     /** Listed as the tool's _meta (`{ ui: { visibility: ["app"] } }` keeps it from the model). */
     meta?: Record<string, unknown>;
-    /** The signal ends when the client goes away or cancels the call. `meta` is the request's _meta. */
-    call(args: Record<string, unknown>, ctx: { signal: AbortSignal; meta: Record<string, unknown> }): Promise<ServerToolResult>;
+    /** The signal ends when the client goes away or cancels the call. `meta` is the request's _meta; `cli`, whose call it is, where the URL it was given says so (?cli=). */
+    call(args: Record<string, unknown>, ctx: { signal: AbortSignal; meta: Record<string, unknown>; cli?: string }): Promise<ServerToolResult>;
 }
 
 export interface Registration {
@@ -70,7 +70,7 @@ function ensureServer(): Server<undefined> {
 export function registerTools(tools: ServerTool[] | (() => ServerTool[]), instructions?: () => string | undefined): Registration {
     const srv = ensureServer();
     const token = randomBytes(32).toString("base64url");
-    registerSecret(token, `${APP_NAME} MCP token`);
+    registerFreshSecret(token, `${APP_NAME} MCP token`);
     const key = hash(token);
     const entry: Entry = { tools: typeof tools === "function" ? tools : () => tools, instructions, calls: new Map() };
     entries.set(key, entry);
@@ -79,6 +79,7 @@ export function registerTools(tools: ServerTool[] | (() => ServerTool[]), instru
         authorization: `Bearer ${token}`,
         close() {
             if (!entries.delete(key)) return;
+            forgetFreshSecret(token);
             for (const c of entry.calls.values()) c.abort();
             entry.calls.clear();
         },
@@ -165,7 +166,7 @@ function callTool(req: Request, srv: Server<undefined>, entry: Entry, id: unknow
     entry.calls.set(key, ac);
     req.signal.addEventListener("abort", () => ac.abort(), { once: true });
     const result = tool
-        .call(args, { signal: ac.signal, meta })
+        .call(args, { signal: ac.signal, meta, cli: new URL(req.url).searchParams.get("cli") ?? undefined })
         .then(
             (r) => ({ content: [{ type: "text", text: r.text }, ...(r.images ?? []).map((i) => ({ type: "image", data: i.data, mimeType: i.mediaType }))], isError: Boolean(r.isError) }),
             (e) => ({ content: [{ type: "text", text: `${name} failed: ${redact((e as Error).message ?? String(e))}` }], isError: true }),

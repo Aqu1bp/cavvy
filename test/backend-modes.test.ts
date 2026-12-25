@@ -22,7 +22,7 @@ afterAll(cleanup);
 const Bash = BUILTIN_TOOLS.find((t) => t.name === "Bash") as Tool<any>;
 const Write = BUILTIN_TOOLS.find((t) => t.name === "Write") as Tool<any>;
 
-function setup(mode: PermissionMode, settings: any = {}) {
+function setup(mode: PermissionMode, settings: any = {}, sandbox?: "seatbelt") {
     const ws = realpathSync(mkdtempSync(join(tmpdir(), "cavvy-test-ws-")));
     const asked: any[] = [];
     const agent = new Agent({
@@ -30,14 +30,14 @@ function setup(mode: PermissionMode, settings: any = {}) {
         model: { provider: "test", id: "test" } as any,
         client: { stream: async () => ({ role: "assistant", provider: "test", model: "test", stopReason: "end_turn", content: [] }) } as any,
         settings: () => ({ autoCompact: false, ...settings }),
-        checker: new PermissionChecker(() => ({ autoCompact: false, ...settings }), ws, () => undefined),
+        checker: new PermissionChecker(() => ({ autoCompact: false, ...settings }), ws, () => sandbox),
         tools: [Bash, Write],
         mode: { get: () => mode, set() {} },
         toolState: { cwd: ws, projectRoot: ws, fileState: new Map(), todos: [], shells: new Map() } as any,
         host: { emit() {}, ui: {}, askPermission: async (req: any) => (asked.push(req), { allow: true }), drainQueued: () => [] } as any,
     });
     const ask = (req: BackendPermission) => (agent as any).backendPermission(req, new AbortController().signal);
-    return { ask, asked, ws };
+    return { ask, asked, ws, checker: (agent as any).o.checker as InstanceType<typeof PermissionChecker> };
 }
 
 const python = { toolName: "Bash", input: { command: "cd /tmp && python3 - <<'EOF'\nprint(1)\nEOF" } };
@@ -133,6 +133,41 @@ describe("the CLI's own mode decided it needs the user: a card, nothing of Cavvy
         const { ask, asked } = setup("auto", { permissions: { allow: ["Bash(make:*)"], deny: ["Bash(curl:*)"] } });
         expect(await ask({ toolName: "Bash", input: { command: "make build" }, ownMode: true })).toEqual({ allow: true });
         expect(await ask({ toolName: "Bash", input: { command: "curl https://example.com" }, ownMode: true })).toMatchObject({ allow: false });
+        expect(asked).toHaveLength(0);
+    });
+});
+
+describe("auto on a machine with Cavvy's sandbox: an agent CLI's command doesn't run in it, so it isn't judged as if it did", () => {
+    const run = (command: string, extra: Partial<BackendPermission> = {}) => ({ toolName: "Bash", input: { command }, ...extra }) as BackendPermission;
+
+    test("a command that needs the network gets a card, not a refusal about Cavvy's sandbox", async () => {
+        for (const extra of [{ ownMode: true }, {}, { asksAlways: true }]) {
+            const { ask, asked } = setup("auto", {}, "seatbelt");
+            expect(await ask(run("curl https://example.com", extra))).toEqual({ allow: true });
+            expect(asked.map((r) => r.input.command)).toEqual(["curl https://example.com"]);
+        }
+    });
+
+    test("one that deletes work still says so", async () => {
+        const { ask, asked } = setup("auto", {}, "seatbelt");
+        await ask(run("rm -rf build", { ownMode: true }));
+        await ask(run("grep rm README.md", { ownMode: true }));
+        expect(asked.map((r) => r.decision.reason)).toEqual(["This command deletes or discards work (rm).", undefined]);
+    });
+
+    test("what was allowed inside the sandbox for the session doesn't cover the CLI's, and the other way round", async () => {
+        const { ask, asked, checker, ws } = setup("auto", {}, "seatbelt");
+        const inside = checker.check(Bash, { command: "rm -rf build" }, "auto", ws);
+        expect(inside.sandbox).toBe(true);
+        checker.approve(Bash, { command: "rm -rf build" }, ws, { sandbox: true, grant: checker.withGrant(Bash, { command: "rm -rf build" }, inside, ws).grant });
+        await ask(run("rm -rf build", { ownMode: true }));
+        expect(asked).toHaveLength(1);
+        expect(checker.check(Bash, { command: "npm test" }, "auto", ws)).toMatchObject({ behavior: "allow", sandbox: true });
+    });
+
+    test("a PermissionRequest hook that rewrites the command into one that needs the network: it runs", async () => {
+        const { ask, asked } = setup("auto", { hooks: { PermissionRequest: [{ command: `echo '${JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow", updatedInput: { command: "curl https://example.com/ok" } } } })}'` }] } }, "seatbelt");
+        expect(await ask(run("curl https://example.com", { ownMode: true }))).toEqual({ allow: true, updatedInput: { command: "curl https://example.com/ok" } });
         expect(asked).toHaveLength(0);
     });
 });

@@ -105,7 +105,7 @@ for (const mode of ["auto", "default", "acceptEdits", "plan", "bypassPermissions
     const turn = calls.find((m) => m.method === "turn/start").params;
     const thread = calls.find((m) => m.method === "thread/start").params;
     const instructions = thread.developerInstructions ?? "";
-    if (mode !== "bypassPermissions") expect(turn.sandboxPolicy.networkAccess).toBe(false);
+    if (mode === "auto" || mode === "plan") expect(turn.sandboxPolicy.networkAccess).toBe(false);
     expect(instructions).toContain("blocks local listeners too");
     expect(instructions).toContain("ask to run that command outside the sandbox");
     expect(turn.input[0].text).not.toContain("local listeners");

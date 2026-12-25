@@ -675,20 +675,28 @@ describe("Session persistence", () => {
         expect(l.messages).toEqual([user("q1"), assistant("a1")]);
     });
 
-    test("a record appended after loading a torn file is not lost", () => {
+    for (const worked of [false, true]) test(`a record appended after loading a torn file survives ${worked ? "with" : "without"} a worked line`, () => {
         // The torn tail has no trailing newline, so the next append lands on the
         // same line and both become unparseable on the following load.
         const s = Session.create(project());
         s.push(user("q1"));
         s.push(assistant("calling", [{ id: "toolu_1", name: "read_file" }]));
+        if (worked) s.worked(Date.now(), true);
+        s.release();
         appendFileSync(s.path, '{"t":"usage","usage":{"inputTok');
 
         const l1 = Session.load(s.path); // repairTail appends synthetic tool results
         expect(l1.messages).toHaveLength(3);
         l1.push(user("continue please"));
+        l1.release();
 
-        const l2 = Session.load(s.path);
-        expect(l2.messages.map((m) => (m.role === "user" ? (m.content[0]!.type === "tool_result" ? "tool_result" : "prompt") : "assistant"))).toEqual(["prompt", "assistant", "tool_result", "prompt"]);
+        const l2 = Session.load(s.path, { persist: false });
+        expect(l2.messages).toMatchObject([
+            user("q1"),
+            assistant("calling", [{ id: "toolu_1", name: "read_file" }]),
+            { role: "user", content: [{ type: "tool_result", toolCallId: "toolu_1", isError: true }] },
+            user("continue please"),
+        ]);
     });
 
     test("dangling tool calls get synthetic error results on load (and only once)", () => {
@@ -709,8 +717,9 @@ describe("Session persistence", () => {
             { type: "tool_result", toolCallId: "toolu_a", toolName: "bash", content: "Interrupted: the session ended before this tool ran.", isError: true },
             { type: "tool_result", toolCallId: "toolu_b", toolName: "read_file", content: "Interrupted: the session ended before this tool ran.", isError: true },
         ]);
-        // The repair is persisted, so a second load doesn't add another.
+        // A second load could synthesize the same answer again. Check what was saved too.
         expect(Session.load(s.path).messages).toHaveLength(3);
+        expect(lines(s.path).filter((l) => l.t === "msg" && l.m.meta?.kind === "tool_results")).toEqual([{ t: "msg", m: repair }]);
     });
 
     test("no repair when the last message is a user turn or has no tool calls", () => {

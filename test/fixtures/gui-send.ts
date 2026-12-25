@@ -15,6 +15,9 @@ let failure: unknown = new RpcError("Unknown command /oops", "unknown_command");
 let created = 0;
 /** Where the last session made from Home was asked for, and in which mode (actions.ts send). */
 let createdAt: { mode?: string } | undefined;
+/** What the session's own worktree was asked to start from, and Home's pick of it. */
+let createdFrom: string | undefined;
+let picked: string | undefined;
 let commandFailure: unknown;
 let pendingSend: Promise<void> | undefined;
 const rpc = { call: async (method: string, params: any) => {
@@ -43,32 +46,35 @@ function submit() {
     }).then((ok) => { if (ok) draft.clearSent(submitted, ok === "command"); return ok; });
 }
 mock.module("../../gui/src/state/app", () => ({
-    app, rpc, rpcFor: () => rpc, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: noop, connFor: () => app.conn, awayMachine: () => undefined, overLink: () => false, machineFor: () => undefined, homeCwdAfter: () => app.homeCwd, awayUnopened: () => false, homeHere: () => {}, homeOnMachine: () => false, homeModeOf: () => app.homeMode, homeShownMode: () => "plan", homeAt: () => ({}), homeDraftKey: () => "home", homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, asksOwnWorktree: () => true, setHomeDirect: () => {}, setHomeMaking: () => {}, setHomeAwayMode: () => false, updateHomeSettings: () => undefined, homeOn: () => undefined, homeSettings: () => app.settings, reportError: (e: unknown) => errors.push(e),
+    app, rpc, rpcFor: () => rpc, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: noop, connFor: () => app.conn, awayMachine: () => undefined, overLink: () => false, machineFor: () => undefined, homeCwdAfter: () => app.homeCwd, awayUnopened: () => false, homeHere: () => {}, homeOnMachine: () => false, homeModeOf: () => app.homeMode, homeShownMode: () => "plan", homeAt: () => ({}), homeDraftKey: () => "home", homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, asksOwnWorktree: () => true, unmadeWorktree: noop, startPicked: () => picked, clearHomeChoice: (_cwd: string, _on: unknown, sent: { start?: string }) => { assert.equal(app.activeId, "created"); if (sent.start === picked) picked = undefined; }, startGone: noop, setHomeDirect: () => {}, setHomeMaking: () => {}, setHomeAwayMode: () => false, updateHomeSettings: () => undefined, homeOn: () => undefined, homeSettings: () => app.settings, reportError: (e: unknown) => errors.push(e),
     toast: (text: string, _level: string, action: any) => notices.push({ text, action }),
-    createSession: async (_cwd: string, at: { mode?: string }) => { created++; createdAt = at; return { id: "created" }; }, setApp: (key: string, value: any) => {
+    createSession: async (_cwd: string, at: { mode?: string }, own?: { from?: string }) => { created++; createdAt = at; createdFrom = own?.from; return { id: "created" }; }, setApp: (key: string, value: any) => {
         Object.assign(app, { [key]: value });
         if (key === "activeId" && composer) {
             composer.dispose();
             composer = mount(value ?? "home");
         }
     },
-    activate: noop, agentReady: async () => {}, dropHandle: noop, forkMakingOf: () => undefined, forkSession: noop, handleFor: noop, importCliSession: noop, markSeen: noop, noModel: () => false, refreshModels: noop, refreshProjects: noop,
+    activate: noop, agentReady: async () => {}, dropHandle: noop, rowOf: noop, forkMakingOf: () => undefined, forkSession: noop, handleFor: noop, importCliSession: noop, markSeen: noop, noModel: () => false, refreshModels: noop, refreshProjects: noop,
     refreshProviders: noop, refreshSessions: noop, refreshSettings: noop, requestTrust: noop, revealBackground: noop, serversUi: noop,
 }));
 // No servers here: the window is on this computer.
-mock.module("../../gui/src/lib/platform", () => ({ copyText: noop, pickFolder: noop, machine: undefined, electron: undefined }));
+mock.module("../../gui/src/lib/platform", () => ({ copyText: noop, pickFolder: noop, machine: undefined, isPhone: false, electron: undefined }));
 mock.module("../../gui/src/state/prefs", () => ({ prefs: {}, setPrefs: noop }));
 mock.module("../../gui/src/state/ui", () => ({
     setContextCardOpen: (open: boolean) => contextOpenings.push(open),
     setMcpOpen: (value: { focus?: string }) => mcpOpenings.push(value),
     ...Object.fromEntries([
-        "requestComposerFocus", "setAgentFocus", "setArchiveRequest", "setFolderPickerOpen", "setModePickerOpen",
-        "setModelPickerOpen", "review", "setReview", "setRewindOpen", "setInspectorPane", "setAskSideChat", "setSettingsTab", "setTerminalMax", "railOpen", "setRailOpen", "freeRail",
+        "focusOutOfPanel", "requestComposerFocus", "setAgentFocus", "setArchiveRequest", "setFolderPickerOpen", "setModePickerOpen",
+        "setModelPickerOpen", "review", "setReview", "setRewindOpen", "setInspectorPane", "setAskSideChat", "setSettingsTab", "setPanelFull", "railOpen", "setRailOpen", "freeRail",
     ].map((name) => [name, noop])),
     shellLayout: () => ({ railMode: "dock" }),
     splitActions: {},
 }));
-const { send } = await import("../../gui/src/state/actions");
+const { send, handOver } = await import("../../gui/src/state/actions");
+/** Each hand-over of the new-session screen's pages (BrowserPane's hook). */
+const carried: unknown[][] = [];
+handOver.pages = async (...a) => void carried.push(a);
 const textFile = "# attached notes\n";
 const pdf = "%PDF-1.4\n%%EOF\n";
 const longPaste = "pasted line\n".repeat(101);
@@ -105,8 +111,9 @@ assert.deepEqual(calls.at(-1), { method: "session.send", params: {
 
 failure = new RpcError("Disconnected", "disconnected");
 assert.equal(await send("/oops"), false);
-assert.deepEqual(errors, [failure]);
-assert.equal(notices.length, 1);
+// The message is back in the box: a notice that goes by itself, not an error that stays once the link is back.
+assert.deepEqual(errors, []);
+assert.deepEqual(notices.slice(1), [{ text: "Connection lost. It may not have been sent.", action: undefined }]);
 
 // Home checks before creating a session. Exercise actual drafts and cleanup,
 // including typing while a literal retry's RPC is still pending.
@@ -168,11 +175,18 @@ composer.setText("/oops");
 composer.setAttachments(attachments);
 commandFailure = undefined;
 failure = new RpcError("Unknown command /oops", "unknown_command");
+picked = "refs/heads/release";
 const before = created;
+carried.length = 0;
 assert.equal(await submit(), false);
 assert.equal(created, before + 1);
+// The session is made but its message refused: Home keeps its pages with its draft.
+assert.deepEqual(carried, []);
 // Asked for in the mode Home shows (homeShownMode), not left to the server: it starts in it.
 assert.equal(createdAt?.mode, "plan");
+// And from the branch picked there, which stays picked until its message is taken: then the next one is the usual.
+assert.equal(createdFrom, "refs/heads/release");
+assert.equal(picked, "refs/heads/release");
 assert.equal(app.activeId, undefined);
 assert.equal(composer.text(), "/oops");
 assert.equal(composer.attachments(), attachments);
@@ -181,6 +195,9 @@ notices.at(-1)!.action!.run();
 await Bun.sleep(0);
 assert.equal(created, before + 1);
 assert.equal(app.activeId, "created");
+assert.equal(picked, undefined);
+// Accepted: the pages go with it, from the folder it was sent from.
+assert.deepEqual(carried, [["created", "/project", undefined]]);
 composer.dispose();
 composer = mount("home");
 assert.equal(composer.text(), "");
@@ -199,13 +216,33 @@ for (const model of ["claude-code:default", undefined, "mock:model"]) {
     assert.deepEqual(calls[0]!.params, { cwd: "/project", command: "project-skill" });
 }
 
+// A plain first message can't be refused once its session is made: Home's pages are in the session's browser before
+// the turn starts, so the agent finds them there. A command's go once it's accepted (above).
+app.activeId = undefined;
+calls.length = 0;
+carried.length = 0;
+handOver.pages = async (...a) => void carried.push([...a, calls.map((c) => c.method)]);
+assert.equal(await send("read the page I have open"), true);
+assert.deepEqual(carried, [["created", "/project", undefined, []]]);
+assert.deepEqual(calls.map((c) => c.method), ["session.send"]);
+// A path is a message too, read as the server reads it (slashName).
+carried.length = 0;
+calls.length = 0;
+app.activeId = undefined;
+assert.equal(await send("/docs/setup.md matches the page I have open?"), true);
+assert.deepEqual(carried.map((c) => c[3]), [[]]);
+carried.length = 0;
+app.activeId = undefined;
+assert.equal(await send("/project-skill"), true);
+assert.deepEqual(carried.map((c) => c[3]), [["session.send", "commands.list", "session.send"]]);
+
 // A failed preflight retains Home without starting a session or hiding the error.
 app.activeId = undefined;
 commandFailure = new RpcError("Disconnected", "disconnected");
 const beforeFailure = created;
 assert.equal(await send("/oops"), false);
 assert.equal(created, beforeFailure);
-assert.equal(errors.at(-1), commandFailure);
+assert.equal(notices.at(-1)?.text, "Connection lost. It may not have been sent.");
 
 // Local commands do not send files. They keep the attachment draft even when
 // /new unmounts its composer, while removing the handled command text.
@@ -240,12 +277,26 @@ assert.equal(await send("/mcp"), "command");
 assert.equal(await send("/mcp server-name"), "command");
 assert.deepEqual(mcpOpenings, [{ focus: undefined }, { focus: "server-name" }]);
 assert.deepEqual(calls, []);
-app.activeId = undefined;
-const beforeMcp = created;
-assert.equal(await send("/mcp"), "command");
-assert.equal(created, beforeMcp);
+
+// On Home there's no session for these to work on: nothing is made, the text stays in the box, and the server's words say why.
+for (const command of ["compact", "rewind", "fork", "mcp", "tasks", "rename", "export", "schedules"]) {
+    app.activeId = undefined;
+    composer = mount("home");
+    composer.setText(`/${command} it`);
+    commandFailure = new RpcError(`/${command} needs an open session`, "unknown_command");
+    calls.length = 0;
+    const before = created;
+    assert.equal(await submit(), false);
+    assert.equal(created, before);
+    assert.deepEqual(calls, [{ method: "commands.list", params: { cwd: "/project", command } }]);
+    assert.equal(notices.at(-1)?.text, `/${command} needs an open session`);
+    assert.equal(composer.text(), `/${command} it`);
+    composer.setText("");
+    composer.dispose();
+    composer = undefined;
+}
+commandFailure = undefined;
 assert.equal(mcpOpenings.length, 2);
-assert.deepEqual(calls, []);
 
 // /context must open the shared composer usage card without a server call.
 app.activeId = "original";

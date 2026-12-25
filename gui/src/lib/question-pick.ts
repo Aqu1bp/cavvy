@@ -10,3 +10,18 @@ export function pickOption(label: string, o: { multi?: boolean; reviewing: boole
     if (o.picked.includes(label)) return { picked: o.picked.filter((x) => x !== label) };
     return { picked: o.multi ? [...o.picked, label] : [label] };
 }
+
+/** Picks not sent yet, of questions whose card another one took the place of: by session and question. */
+const held = new Map<string, string[]>();
+
+export function holdPicks(session: string, id: string, picked: string[]) {
+    if (picked.length) held.set(`${session} ${id}`, picked);
+}
+
+/** The question's picks, for its card to hold again. */
+export function heldPicks(session: string, id: string): string[] {
+    const key = `${session} ${id}`;
+    const picked = held.get(key) ?? [];
+    held.delete(key);
+    return picked;
+}

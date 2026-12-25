@@ -42,9 +42,13 @@ export const paths = {
     /** What the login shell last said PATH is (server/login-env.ts). */
     loginPath: () => join(cavvyHome(), "login-path"),
     modelCache: () => join(cavvyHome(), "cache", "models.json"),
+    /** models.dev's price list as last fetched (src/providers/live-prices.ts). */
+    livePrices: () => join(cavvyHome(), "cache", "prices.json"),
     /** Parsed transcript usage records, kept across restarts (src/server/usage-reader.ts). */
     usageCache: () => join(cavvyHome(), "cache", "usage.json"),
     /** The last plan limits the agent CLIs reported (src/server/limits-store.ts). */
+    /** Where each agent CLI last said it compacts (src/backends/compact-at.ts). */
+    cliCompactAt: () => join(cavvyHome(), "cache", "cli-compact-at.json"),
     planLimits: () => join(cavvyHome(), "limits.json"),
     userCommands: () => join(cavvyHome(), "commands"),
     userAgents: () => join(cavvyHome(), "agents"),

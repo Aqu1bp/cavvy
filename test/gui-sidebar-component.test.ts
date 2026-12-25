@@ -40,6 +40,7 @@ function fixture(count = 60, o: { actionOf?: (e: KeyboardEvent, contexts: readon
     const [foldedRuns, setFoldedRuns] = solid.createSignal<string[]>([]);
     const [motion, setMotion] = solid.createSignal("instant");
     const [settingsTab, setSettingsTab] = solid.createSignal<string>();
+    const [onGithub, setOnGithub] = solid.createSignal(false);
     const [agentFocus, setAgentFocus] = solid.createSignal<string>();
     const [railSelection, setRailSelection] = solid.createSignal<railSelect.RailSelection>(railSelect.NO_SELECTION);
     const bulk = { settle: mock((_ids: readonly string[], _on: boolean) => Promise.resolve([] as string[])), archive: mock((_ids: readonly string[], _on: boolean) => Promise.resolve([] as string[])), deleteSessions: mock((_ids: readonly string[]) => Promise.resolve([] as string[])) };
@@ -62,7 +63,7 @@ function fixture(count = 60, o: { actionOf?: (e: KeyboardEvent, contexts: readon
             nodes.push(node); return node;
         },
         createTextNode: (text: string) => ({ text }), insertNode(parent: any, child: any) { parent.children.push(child); },
-        setProp: (node: any, key: string, value: any) => { node.props[key] = value; if (key === "data-session-row") node.dataset.sessionRow = value; },
+        setProp: (node: any, key: string, value: any) => { node.props[key] = value; if (key === "data-session-row") node.dataset.sessionRow = value; return value; },
         insert: (node: any, value: any) => {
             const slot: any = {};
             node.children.push(slot);
@@ -96,7 +97,7 @@ function fixture(count = 60, o: { actionOf?: (e: KeyboardEvent, contexts: readon
         requestAnimationFrame: (fn: () => void) => { frames.set(++sequence, fn); return sequence; },
         cancelAnimationFrame: (id: number) => frames.delete(id),
         matchMedia: () => ({ matches: reduced }),
-        settingsTab: () => settingsTab(), agentFocus: () => agentFocus(), railFree: () => false, ResizeObserver: class { observe() {} disconnect() {} },
+        settingsTab: () => settingsTab(), onGithub: () => onGithub(), github: () => ({ page: "pulls" }), openGithub() {}, GitPullRequestArrow: () => null, CircleDot: () => null, Lightbulb: () => null, agentFocus: () => agentFocus(), railFree: () => false, ResizeObserver: class { observe() {} disconnect() {} },
     };
     const render = new Function(...Object.keys(scope), `${js}; return Sidebar;`)(...Object.values(scope));
     let dispose!: () => void;
@@ -105,7 +106,7 @@ function fixture(count = 60, o: { actionOf?: (e: KeyboardEvent, contexts: readon
     const update = (id: string, patch: Partial<SessionSummary>) => setSessions((list) => list.map((s) => s.id === id ? { ...s, ...patch } : s));
     const flushFrames = () => { for (const [id, fn] of [...frames]) { frames.delete(id); fn(); } };
     const contextMenu = (row: any) => row.props.onContextMenu({ target: row.querySelector(), currentTarget: row, button: 2, clientX: 40, clientY: 60, preventDefault() {} });
-    return { extras, railSelection, setRailSelection, bulk, setSettingsTab, setAgentFocus, collapsedProjects, setCollapsedProjects, foldedDays, setFoldedDays, setSessionsError, refreshSessions, reportError, setSessionsLoaded, setConn, nodes, menus, descendants, contextMenu, nav, update, setGroupBy, setSettledOpen, setActiveId, setSessions, sessions, archived, setArchived, setMotion, animations,
+    return { extras, railSelection, setRailSelection, bulk, setSettingsTab, setOnGithub, setAgentFocus, collapsedProjects, setCollapsedProjects, foldedDays, setFoldedDays, setSessionsError, refreshSessions, reportError, setSessionsLoaded, setConn, nodes, menus, descendants, contextMenu, nav, update, setGroupBy, setSettledOpen, setActiveId, setSessions, sessions, archived, setArchived, setMotion, animations,
         resetEntryKeyReads: () => { entryKeyReads = 0; }, get entryKeyReads() { return entryKeyReads; },
         setReduced: (value: boolean) => { reduced = value; }, flushFrames, dispose, get ids() { return [...ids]; } };
 }
@@ -198,6 +199,15 @@ test("rail rows: needs-you rows get an amber dot; on hover a row offers More alo
         // Rows are buttons; the open one says so.
         expect(waiting.querySelector().props["aria-current"]).toBe("page");
         expect(idle.querySelector().props["aria-current"]).toBeUndefined();
+        // Pull requests or Issues in the session's place: only that page's row says so.
+        const page = () => f.nodes.find((n) => n.props.class === "nav-row" && n.props["aria-current"] === "page");
+        expect(page()).toBeUndefined();
+        f.setOnGithub(true);
+        expect(page()).toBeDefined();
+        expect(waiting.querySelector().props["aria-current"]).toBeUndefined();
+        f.setOnGithub(false);
+        expect(page()).toBeUndefined();
+        expect(waiting.querySelector().props["aria-current"]).toBe("page");
         f.setGroupBy("project");
         // Open, a project's heading is its name: its rows show how many.
         expect(f.nodes.filter((n) => n.props.class === "sgroup-count" && f.nodes.some((h) => h.props.class === "sgroup-toggle" && f.descendants(h).includes(n)))).toEqual([]);

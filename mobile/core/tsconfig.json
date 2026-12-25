@@ -1,0 +1,15 @@
+{
+    "extends": "../../gui/tsconfig.json",
+    "compilerOptions": {
+        "lib": ["ESNext", "DOM", "DOM.Iterable"],
+        "paths": {
+            "@shared/*": ["../../src/server/*"],
+            "solid-js": ["../../gui/node_modules/solid-js"],
+            "solid-js/*": ["../../gui/node_modules/solid-js/*"],
+            "marked": ["../../gui/node_modules/marked"]
+        },
+        "types": ["../../gui/node_modules/vite/client.d.ts", "../../node_modules/bun-types"],
+        "noEmit": true
+    },
+    "include": ["src", "build.ts"]
+}

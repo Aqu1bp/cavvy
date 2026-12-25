@@ -12,6 +12,7 @@ import { app, awayMachine, awayUnopened, linkFor, machineOf, reportError, rpc, t
 import { machine as windowMachine, os } from "../lib/platform";
 import { ago, tildify } from "../lib/format";
 import { openExternal } from "../lib/platform";
+import { logoFor } from "../lib/avatars";
 import { categoryOf, logoOwner, type CategoryIcon } from "../lib/plugins";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { Dialog } from "./ui/Dialog";
@@ -19,18 +20,18 @@ import { Menu } from "./ui/Menu";
 import { Segmented, Spinner, Toggle } from "./ui/bits";
 
 /** Offered when no marketplace is added yet. */
-const SUGGESTED = "anthropics/claude-plugins-official";
+export const SUGGESTED = "anthropics/claude-plugins-official";
 
 type View = "installed" | "discover" | "marketplaces";
 type Act = (key: string, params: PluginActionParams, done?: () => void) => Promise<void>;
 type Confirm = { title: string; body: string; label: string; run: () => Promise<void> };
 
-const SCOPES: { value: PluginScope; label: string; title: (project?: string) => string }[] = [
+export const SCOPES: { value: PluginScope; label: string; title: (project?: string) => string }[] = [
     { value: "user", label: "For me", title: () => "On in every project, just for you" },
     { value: "project", label: "This project", title: (p) => `Shared with everyone in ${p ?? "the project"}` },
     { value: "local", label: "Just me, here", title: (p) => `Only you, only in ${p ?? "this project"}` },
 ];
-const SCOPE_DONE: Record<PluginScope, string> = { user: "for me", project: "for this project", local: "just for me, here" };
+export const SCOPE_DONE: Record<PluginScope, string> = { user: "for me", project: "for this project", local: "just for me, here" };
 
 export function countsText(c: NonNullable<PluginInfo["installed"]>["counts"]): string {
     const parts: string[] = [];
@@ -48,23 +49,6 @@ const projectName = (cwd?: string) => (cwd ? (cwd.split(/[\\/]/).filter(Boolean)
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 const ICONS: Record<CategoryIcon, typeof Puzzle> = { code: CodeXml, briefcase: Briefcase, palette: Palette, shield: Shield, flask: FlaskConical, database: Database, graduation: GraduationCap, activity: Activity, rocket: Rocket, puzzle: Puzzle };
-
-/** Makers' logos, fetched by the server once per account (the page loads no outside images itself). */
-const logos = new Map<string, Promise<string | undefined>>();
-function logoFor(owner: string): Promise<string | undefined> {
-    let hit = logos.get(owner);
-    if (!hit) {
-        // Only a logo is kept here. Without one (none, GitHub busy, offline) it's asked again the next time the
-        // page shows it, and the server answers an account without an avatar from its own memory.
-        hit = rpc.call("plugins.logo", { owner }).then(
-            (l) => (l ? `data:${l.mediaType};base64,${l.data}` : undefined),
-            () => undefined,
-        );
-        void hit.then((src) => src || logos.delete(owner));
-        logos.set(owner, hit);
-    }
-    return hit;
-}
 
 /** A plugin's mark: its maker's logo when it has one, else its category's icon. */
 function PluginMark(p: { plugin: PluginInfo; markets: PluginMarketplaceInfo[] }) {
@@ -507,14 +491,14 @@ function PluginDetails(p: { plugin: PluginInfo; markets: PluginMarketplaceInfo[]
 }
 
 /** Where an installed plugin is on: "On for you everywhere", "Off here". */
-function whereText(pl: PluginInfo): string {
+export function whereText(pl: PluginInfo): string {
     if (!pl.enabled) return "Off here";
     const on = (["local", "project", "user"] as const).find((s) => pl.scopes[s]);
     return on === "local" ? "On just for you here" : on === "project" ? "On for everyone in this project" : "On for you everywhere";
 }
 
 /** What uninstalling takes it out of: the settings it's set in (as the server removes it: every scope that names it, on or off). */
-function uninstallText(pl: PluginInfo): string {
+export function uninstallText(pl: PluginInfo): string {
     const here = pl.scopes.project !== undefined || pl.scopes.local !== undefined;
     return here && pl.scopes.user !== undefined ? "It's removed from this project and from your own settings." : here ? "It's removed from this project." : "It's removed from your own settings.";
 }

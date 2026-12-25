@@ -9,7 +9,7 @@ import type { GitBranchEntry, GitBranchList, GitPrListInfo, GitPrWorktree, GitSy
 import { workingBranch } from "../lib/working-in";
 import { RpcError } from "../lib/rpc";
 import type { SessionHandle } from "../state/app";
-import { activate, app, connFor, createSession, handleFor, homeAt, homeKey, homeOn, linkedMachine, machineFor, machineOf, requestTrust, rpc, setApp, setHomeDirect, toast, type HomeAt } from "../state/app";
+import { activate, app, connFor, createSession, handleFor, homeAt, homeFolderOf, homeKey, homeOn, linkedMachine, machineFor, machineOf, requestTrust, rowOf, rpc, setApp, setHomeDirect, toast, type HomeAt } from "../state/app";
 import { newSession, openProject } from "../state/actions";
 import { changedOutside, refreshGitChanges, sessionReadReady } from "../state/changes";
 import { withShortcut } from "../state/keybindings";
@@ -22,7 +22,7 @@ import "../styles/palette-dialogs.css";
 
 /** Bumped after a fetch, pull, switch or new branch: every chip reads its counts again. */
 const [moved, setMoved] = createSignal(0);
-const afterGit = () => {
+export const afterGit = () => {
     setMoved((n) => n + 1);
     refreshGitChanges();
 };
@@ -31,7 +31,7 @@ const afterGit = () => {
  * The machine the dialog's folder is on, as it was when the dialog opened: the session's (another machine's, opened
  * here), else Home's. `link` takes its calls; a pull request's session is made there too.
  */
-function folderAt(sessionId: string | undefined): HomeAt & { link: typeof rpc } {
+export function folderAt(sessionId: string | undefined): HomeAt & { link: typeof rpc } {
     const home = homeAt();
     const at = sessionId === undefined ? home : { ...home, there: linkedMachine(sessionId) };
     return { ...at, link: at.there?.link ?? rpc };
@@ -130,13 +130,13 @@ export function GitDialogs() {
 type Row = { key: string; label: string; verb?: string; desc?: string; end?: string; action?: string; title?: string; icon: "local" | "remote" | "current" | "create" | "worktree" | "pr"; run: () => void; disabled?: boolean };
 
 /** The number of the pull request `s` names (#123, 123, or its github.com URL); git-pr.ts checks it again. */
-function prRef(s: string): number | undefined {
+export function prRef(s: string): number | undefined {
     const m = /^#(\d{1,9})$/.exec(s.trim()) ?? /^(?:https?:\/\/)?(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d{1,9})(?:[/?#].*)?$/i.exec(s.trim());
     return m ? Number(m[1]) : undefined;
 }
 
 /** The same, a bare number too: what the pull request dialog takes. */
-const prNumber = (s: string) => prRef(s) ?? (/^\d{1,9}$/.test(s.trim()) ? Number(s.trim()) : undefined);
+export const prNumber = (s: string) => prRef(s) ?? (/^\d{1,9}$/.test(s.trim()) ? Number(s.trim()) : undefined);
 
 function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
     const [q, setQ] = createSignal(p.query ?? "");
@@ -369,16 +369,18 @@ function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
     );
 }
 
-/** A new session in the pull request's worktree, its composer holding the pull request to work on. */
-async function openPrSession(made: GitPrWorktree, at: HomeAt): Promise<void> {
+/** The project a dialog opened from session `id` is in, as its row is listed (projectOf); none: `cwd`, Home's. */
+export const projectAt = (id: string | undefined, cwd: string) => id === undefined ? cwd : (rowOf(id)?.run?.cwd ?? homeFolderOf(id, cwd));
+/** A new session in the pull request's worktree, listed under `project`. `text`: what its message box starts with (default: which pull request it is). */
+export async function openPrSession(made: GitPrWorktree, at: HomeAt, project: string, text?: string): Promise<void> {
     try {
-        const h = await createSession(made.path, at);
+        const h = await createSession(made.path, at, undefined, project);
         setApp("activeId", h.id);
-        h.addDraft({ text: `Pull request #${made.pr.number}: ${made.pr.title}\n${made.pr.url}\n\n` });
+        h.addDraft({ text: text ?? `Pull request #${made.pr.number}: ${made.pr.title}\n${made.pr.url}\n\n` });
         requestComposerFocus();
     } catch (e) {
         // The worktree has project configuration of its own: trusted first, then the session.
-        if (e instanceof RpcError && e.code === "needs_trust") return requestTrust(made.path, () => void openPrSession(made, at), undefined, undefined, at.there?.link ?? rpc, at.there?.on);
+        if (e instanceof RpcError && e.code === "needs_trust") return requestTrust(made.path, () => void openPrSession(made, at, project, text), undefined, undefined, at.there?.link ?? rpc, at.there?.on);
         throw e;
     }
 }
@@ -419,7 +421,7 @@ function PrDialog(p: { cwd: string; sessionId?: string; query?: string; start?: 
             setGitDialog(undefined);
             toast(made.reused ? `Opened #${made.pr.number} in ${made.branch}` : `Checked out #${made.pr.number} on ${made.branch}`, "success");
             afterGit();
-            await openPrSession(made, at);
+            await openPrSession(made, at, projectAt(p.sessionId, p.cwd));
         } catch (e) {
             setFailure({ text: e instanceof Error ? e.message : String(e), code: e instanceof RpcError ? e.code : undefined, folder: e instanceof RpcError ? e.folder : undefined, ref });
         } finally {

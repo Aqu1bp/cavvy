@@ -34,7 +34,9 @@
 //   [[slow]]          starts a command and waits for session/cancel: answers cancelled
 //   [[stall]]         as OpenCode on a model that refuses: says "Before", logs its title's and its reply's stream
 //                     errors (to stderr, with --print-logs) and says nothing more until session/cancel.
-//                     [[stall:resume]]: then, a moment later, goes on: " after" and ends end_turn
+//                     [[stall:resume]]: then, a moment later, gives the whole reply again, as the same message
+//                     ("Before after"), and ends end_turn. [[stall:write]]: the same, its connection lost while it
+//                     writes a file's content: that call never runs, and is said to have failed at the end
 //   [[crash]]         starts a command, says something, then writes "fatal: boom" to stderr and exits 3
 //   [[auth]]          answers -32000 Authentication required. [[disabled]]: -32603 Model access is disabled
 //   [[late]]          ends, then sends a message chunk after its answer
@@ -73,6 +75,12 @@
 //   [[changed:JSON]]  {name, hook, ask, cut?} (URI-encoded): tool `name` (kind edit) held at the gate with input `hook` (cut:
 //                     toolInputTruncated), then asked about with input `ask`; runs nothing ("done")
 //   [[todo]]          todo_write, its own bookkeeping: never asked about
+//   [[plan]]          exit_plan_mode, as grok 1.0.112: _x.ai/exit_plan_mode {planContent} waits for the user (logs
+//                     {userAnswer}). approved: out of plan mode, "Building"; rejected with feedback: the plan again
+//                     with it; rejected without: "What should change?"; refused (an error): the turn ends cancelled.
+//                     [[plan:CMD]] runs CMD once approved
+//   [[ask]]           ask_user_question, as grok 1.0.112: _x.ai/ask_user_question {questions} waits for the user
+//                     (logs {userAnswer}); says what it was answered
 //   [[subagent:PATH]] spawn_subagent, whose subagent (its own session, subagent_spawned first) writes PATH: asked
 //                     about, unless the session is auto
 //   [[slow]]          `sleep 20`, unasked, until session/cancel: answers cancelled, the tool never ends
@@ -82,9 +90,12 @@
 //   [[steps:N]]       as OpenCode's; _x.ai/interject joins it (the next step takes the text), as Grok's
 //                     (grok-1.0.70-steer.jsonl); a stop drops one not yet taken (-steer-taken.jsonl). Each step
 //                     thinks first; nothing says when one is taken
+//   [[broke]]         says "Before", says its connection broke (grok-1.0.112-retry.jsonl), then half a second later the
+//                     whole reply again: "Before after"
 //   [[requeue]]       answers as soon as an interjection comes, without it; that runs as a prompt of its own
 // _x.ai/interject with nothing running runs as a prompt of its own (grok-1.0.70-steer-params.jsonl): its
 // queue/changed names it running, it says "Fallback: TEXT", and its turn_completed carries its tokens.
+// FAKE_GROK_INTERJECT_REFUSED=1: an interjection is refused (an error).
 // FAKE_GROK_INTERJECT_MS: an interjection is taken (and answered) that long after it comes.
 // With GROK_HOME set, a session resumed (or loaded) in another folder than its own isn't found there: -32603 Path not
 // found (FS_NOT_FOUND), as Grok 1.0.70 answers, its sessions being kept by folder.
@@ -280,7 +291,18 @@ async function prompt(id: number, p: any) {
             if (await untilCancel(10_000)) return end("cancelled");
             break;
         case "stall": {
+            const call = (id: string, o: object) => update(sid, { sessionUpdate: "tool_call_update", toolCallId: id, kind: "edit", title: "write", locations: [], rawInput: {}, ...o });
+            const pending = (id: string) => update(sid, { sessionUpdate: "tool_call", toolCallId: id, kind: "edit", title: "write", status: "pending", locations: [], rawInput: {} });
+            if (arg === "write") {
+                // A step before it, finished: its words and its command stay.
+                update(sid, { sessionUpdate: "agent_message_chunk", messageId: "m0", content: { type: "text", text: "Looking." } });
+                update(sid, { sessionUpdate: "tool_call", toolCallId: "call_ls", title: "bash", kind: "execute", status: "pending", locations: [], rawInput: {} });
+                update(sid, { sessionUpdate: "tool_call_update", toolCallId: "call_ls", status: "in_progress", kind: "execute", title: "bash", rawInput: { command: "ls" } });
+                update(sid, { sessionUpdate: "tool_call_update", toolCallId: "call_ls", status: "completed", kind: "execute", title: "ls", rawInput: { command: "ls" }, content: [{ type: "content", content: { type: "text", text: "a.txt" } }] });
+                update(sid, { sessionUpdate: "agent_thought_chunk", messageId: "p1", content: { type: "text", text: "Hm" } });
+            }
             update(sid, { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Before" } });
+            if (arg === "write") pending("call_cut");
             await sleep(50);
             if (process.argv.includes("--print-logs")) {
                 const line = (small: boolean) => `timestamp=2026-11-28T00:12:19.614Z level=ERROR run=e01524ae message="stream error" providerID=opencode modelID=big-pickle session.id=${sid} small=${small} agent=${small ? "title" : "build"} mode=primary error.error="AI_APICallError: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go"\n`;
@@ -289,8 +311,23 @@ async function prompt(id: number, p: any) {
                 process.stderr.write(line(false));
             }
             if (arg === "resume") {
-                await sleep(300);
+                // The cut reply's last words, read after the line that said it was cut.
+                await sleep(20);
+                update(sid, { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: " af" } });
+                await sleep(500);
+                update(sid, { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Before" } });
                 update(sid, { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: " after" } });
+                return end();
+            }
+            if (arg === "write") {
+                await sleep(300);
+                update(sid, { sessionUpdate: "agent_thought_chunk", messageId: "p2", content: { type: "text", text: "Hm" } });
+                update(sid, { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Before" } });
+                pending("call_whole");
+                const rawInput = { filePath: "/tmp/b.txt", content: "x" };
+                call("call_whole", { status: "in_progress", rawInput });
+                call("call_whole", { status: "completed", rawInput, title: "b.txt", content: [{ type: "content", content: { type: "text", text: "Wrote file successfully." } }] });
+                call("call_cut", { status: "failed", content: [{ type: "content", content: { type: "text", text: "Tool execution aborted" } }], rawOutput: { error: "Tool execution aborted" } });
                 return end();
             }
             if (await untilCancel(10_000)) return end("cancelled");
@@ -354,6 +391,7 @@ function handle(msg: any) {
         return w?.(msg);
     }
     const { id, method, params: p } = msg;
+    if (method === process.env.FAKE_ACP_SILENT) return;
     switch (method) {
         case "initialize":
             return out({
@@ -363,12 +401,17 @@ function handle(msg: any) {
                     agentCapabilities: {
                         loadSession: true,
                         promptCapabilities: { image: process.env.FAKE_ACP_IMAGES !== "0", embeddedContext: true },
-                        sessionCapabilities: { ...(process.env.FAKE_ACP_RESUME === "load" ? { close: {} } : { close: {}, resume: {} }), ...(FOLDERS ? { list: {} } : {}) },
+                        sessionCapabilities: { ...(process.env.FAKE_ACP_RESUME === "load" ? { close: {} } : { close: {}, resume: {} }), ...(FOLDERS ? { list: {} } : {}), ...(process.env.FAKE_ACP_FORK ? { fork: {} } : {}) },
                         mcpCapabilities: { http: true, sse: true },
                     },
                     agentInfo: { name: "OpenCode", version: "0.0.0-fake" },
                 },
             });
+        case "session/fork":
+            if (process.env.FAKE_ACP_FORK === "same") return out({ id, result: { sessionId: p.sessionId } });
+            if (process.env.FAKE_ACP_FORK === "busy") return out({ id, error: { code: -32603, message: "session busy" } });
+            if (process.env.FAKE_ACP_FORK === "unsupported") return out({ id, error: { code: -32601, message: "Method not found" } });
+            // A fork opens like a new session, with the same MCP and folder settings.
         case "session/new": {
             cwd = p.cwd;
             noteMcp(p);
@@ -377,9 +420,18 @@ function handle(msg: any) {
             return out({ id, result: { sessionId: sid, configOptions: configOptions() } });
         }
         case "session/list":
+            if (process.env.FAKE_ACP_LIST === "busy") return out({ id, error: { code: -32603, message: "service busy" } });
+            if (process.env.FAKE_ACP_LIST === "malformed") return out({ id, result: { sessions: [{ cwd: p.cwd }] } });
+            if (process.env.FAKE_ACP_LIST === "loop") return out({ id, result: { sessions: [], nextCursor: "same" } });
+            if (process.env.FAKE_ACP_LIST === "deep" && Number(p.cursor ?? 0) < 21) return out({ id, result: { sessions: [], nextCursor: String(Number(p.cursor ?? 0) + 1) } });
             return out({ id, result: { sessions: Object.entries(folders()).flatMap(([sessionId, dir]) => (dir === p.cwd ? [{ sessionId, cwd: dir }] : [])) } });
         case "session/resume":
         case "session/load":
+            if (process.env.FAKE_ACP_RESUME === "busy") return out({ id, error: { code: -32603, message: "session busy" } });
+            if (process.env.FAKE_ACP_RESUME === "another") return out({ id, error: { code: -32002, message: "Session not found: different" } });
+            if (process.env.FAKE_ACP_RESUME === "missing-file") return out({ id, error: { code: -32603, message: "Extension unavailable", data: { code: "FS_NOT_FOUND" } } });
+            if (process.env.FAKE_ACP_RESUME === "signed-out") return out({ id, error: { code: -32000, message: "Authentication required" } });
+            if (method === "session/resume" && process.env.FAKE_ACP_RESUME === "suggest-load") return out({ id, error: { code: -32603, message: "Failed to read session. Retry, or load it with session/load" } });
             if (String(p.sessionId).startsWith("gone")) return out({ id, error: { code: -32602, message: `Invalid params: session not found: ${p.sessionId}` } });
             cwd = folders()[p.sessionId] ?? p.cwd;
             if (cwd !== p.cwd) log({ keptIn: cwd });
@@ -617,6 +669,47 @@ async function grokPrompt(id: number, p: any) {
         case "todo":
             await tool("call-todo", "todo_write", "other", "Update to-dos", { todos: [{ content: "x", status: "pending" }] }, { unasked: true, run: () => "Updated", options: [] });
             break;
+        case "plan":
+        case "ask": {
+            const [name, title] = what === "plan" ? ["exit_plan_mode", "Plan: Exit"] : ["ask_user_question", "Ask user"];
+            const questions = [
+                { question: "Tea or coffee?", options: [{ label: "Tea", description: "A cup of tea." }, { label: "Coffee", description: "" }], multiSelect: null },
+                { question: "Which snacks?", options: [{ label: "Nuts", description: "" }, { label: "Figs", description: "" }], multiSelect: true },
+            ];
+            for (let n = 1, plan = "# Add z.txt\n\n1. Create it."; ; n++) {
+                const callId = `call-${what}-${n}`;
+                const meta = { "x.ai/tool": { version: 1, name, kind: what === "plan" ? "exit_plan" : "other", read_only: true } };
+                gUpdate(sid, { sessionUpdate: "tool_call", toolCallId: callId, title: name, rawInput: {}, _meta: meta });
+                gUpdate(sid, { sessionUpdate: "tool_call_update", toolCallId: callId, kind: "other", title, _meta: meta });
+                xai("session_notification", { sessionId: sid, update: { sessionUpdate: "pending_interaction", tool_call_id: callId, kind: what === "plan" ? "plan_approval" : "question" } });
+                const answer = await Promise.race([ask(`_x.ai/${name}`, what === "plan" ? { sessionId: sid, toolCallId: callId, planContent: plan } : { sessionId: sid, toolCallId: callId, questions, mode: s.mode }), untilCancel(10_000).then(() => undefined)]);
+                log({ userAnswer: answer?.result ?? answer?.error ?? null });
+                const r = answer?.result;
+                const over = (status: string, text: string) => gUpdate(sid, { sessionUpdate: "tool_call_update", toolCallId: callId, status, content: [{ type: "content", content: { type: "text", text } }] });
+                if (!r) {
+                    over("failed", "Plan approval could not be completed because the client disconnected.");
+                    return end("cancelled");
+                }
+                if (what === "ask") {
+                    over("completed", r.outcome === "accepted" ? "User has answered your questions." : "User declined to answer the questions.");
+                    gUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: r.outcome === "accepted" ? JSON.stringify(r.answers) : "No answer" } });
+                    return end("end_turn");
+                }
+                over("completed", r.outcome === "approved" ? "Your plan has been approved." : "The user wants to revise the plan.");
+                if (r.outcome === "approved") {
+                    s.mode = "default";
+                    gUpdate(sid, { sessionUpdate: "current_mode_update", currentModeId: "default" });
+                } else if (r.feedback) {
+                    plan += `\n2. ${r.feedback}`;
+                    continue;
+                }
+                // Told to stop (a no without a word), it does.
+                if (await untilCancel(50)) return end("cancelled");
+                if (r.outcome === "approved" && arg && !(await tool("call-run", "run_terminal_command", "execute", `Execute \`${arg}\``, { variant: "Bash", command: arg, description: "x", is_background: false }, { unasked: s.auto || /^(ls|cat|sleep)\b/.test(arg), run: () => `ran ${arg}`, options: GROK_BASH_OPTIONS }))) return;
+                gUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: r.outcome === "approved" ? "Building" : "What should change?" } });
+                return end("end_turn");
+            }
+        }
         case "mcp": {
             const c = mcpCall(arg);
             const name = `${c.server}__${c.tool}`;
@@ -691,6 +784,12 @@ async function grokPrompt(id: number, p: any) {
             if (await untilCancel(Number(arg || 10_000))) return end("cancelled");
             break;
         }
+        case "broke":
+            gUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Before" } });
+            xai("session_notification", { sessionId: sid, update: { sessionUpdate: "retry_state", type: "retrying", attempt: 1, max_retries: 50, reason: "connection lost", error_type: "http" } });
+            await sleep(500);
+            gUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Before after" } });
+            return end();
         case "requeue": {
             const r = grokRunning!;
             if (!r.pending.length) await new Promise<void>((resolve) => ((r.arrived = resolve), setTimeout(resolve, 3000)));
@@ -772,9 +871,10 @@ function grokHandle(msg: any) {
         case "session/prompt":
             return void grokPrompt(id, p);
         case "_x.ai/interject": {
+            if (process.env.FAKE_GROK_INTERJECT_REFUSED === "1") return out({ id, error: { code: -32000, message: "Not now" } });
             if (typeof p?.text !== "string") return out({ id, error: { code: -32602, message: "Invalid params", data: "invalid params: missing field `text`" } });
             const take = () => {
-                out({ id, result: { status: "queued" } });
+                if (!process.env.FAKE_GROK_SILENT_ACK) out({ id, result: { status: "queued" } });
                 xai("session/interjection", { sessionId: p.sessionId, text: p.text });
                 // Taken late, it starts a moment after its answer.
                 if (!grokRunning) return void (later ? setTimeout(() => grokFallback(p.sessionId, p.text), 50) : grokFallback(p.sessionId, p.text));
