@@ -2298,7 +2298,7 @@ export class ClaudeLive {
         o: Partial<LiveOptions> & { maxIdle?: number } = {},
     ) {
         // An adapter per session (the pool makes one with each): it's told what turn is under way.
-        this.pool = new LiveCliPool(() => new ClaudeCliAdapter(provider, shared.spending, shared.limitSeen, statusOf, models), { idleMs: liveTiming.idleMs, stopConfirmMs: liveTiming.stopConfirmMs, ...o });
+        this.pool = new LiveCliPool(() => new ClaudeCliAdapter(provider, shared.spending, shared.limitSeen, statusOf, models), { idleMs: liveTiming.idleMs, stopConfirmMs: liveTiming.stopConfirmMs, shortKeepMs: 60_000, ...o });
     }
 
     get(key: string): LiveCliSession | undefined {
