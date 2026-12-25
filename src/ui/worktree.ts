@@ -1,6 +1,6 @@
 // `cavvy --worktree [name]`: start the session in a worktree of its own,
 // and on exit remove it when nothing was done there, or ask, or keep it.
-// The Git side is src/server/worktrees.ts (shared with the GUI); this is the
+// The Git side is src/git/worktrees.ts (shared with the GUI); this is the
 // terminal side: the questions, and what's printed.
 
 import { realpathSync } from "fs";
@@ -8,10 +8,10 @@ import { relative } from "path";
 import { APP_NAME } from "../config/paths";
 import { forgetTrustInside, projectConfigSummary, trustedByUser, trustFolder, trustUntilExit } from "../config/trust";
 import { askOnce } from "./ask";
-import type { CleanupMode, SessionWorktree, WorktreeMarker, WorktreeWork } from "../server/worktrees";
-import { enterSessionWorktree, isPristine, markPresent, othersPresent, readMarker, removeSessionWorktree, worktreeWork, type BaseRef } from "../server/worktrees";
-import { RpcError } from "../server/rpc-error";
-import { heldSessionFolders } from "../agent/session";
+import type { CleanupMode, SessionWorktree, WorktreeMarker, WorktreeWork } from "../git/worktrees";
+import { enterSessionWorktree, isPristine, markPresent, othersPresent, readMarker, removeSessionWorktree, worktreeWork, type BaseRef } from "../git/worktrees";
+import { RpcError } from "../util/rpc-error";
+import { heldSessionFolders } from "../agent/session-list";
 import { isInside, tildePath } from "../util/files";
 import { redact } from "../util/redact";
 import { bold, theme } from "./ansi";

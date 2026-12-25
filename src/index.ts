@@ -14,14 +14,13 @@
 //   cavvy problems             what Cavvy noticed going wrong (see src/util/problems.ts)
 
 import { basename, dirname, join, resolve } from "path";
-import { existsSync, readFileSync } from "fs";
 import { APP_NAME, APP_TITLE, APP_VERSION, cavvyHome, paths } from "./config/paths";
 import { loadCavvyEnv, preloadKeys, getKey, setKey, removeKey, storageDescription } from "./auth/credentials";
 import { detectKeyProvider, validateKey } from "./auth/detect";
 import { EFFORTS, isEffort, loadScope, loadSettings, worktreeSettings, readJson, readJsonForUpdate, settingsPath, updateSettings, writeJson, type Effort, type McpServerConfig, type SettingsScope } from "./config/settings";
 import { isTrusted, projectConfigSummary, trustFolder, trustForSession } from "./config/trust";
 import { MODE_INFO, parseMode, startMode, type PermissionMode } from "./permissions/modes";
-import { onServer as thisIsAServer } from "./servers/role";
+import { onServer as thisIsAServer } from "./config/role";
 import { allProviders, getProvider, readAgentConfig, readVertexConfig, removeVertexConfig, saveAgentConfig, saveVertexConfig, SEARCH_PROVIDERS, validGoogleAccount, validVertexLocation, validVertexProject } from "./providers/registry";
 import { checkAgentCli, vendorOf } from "./backends/index";
 import { agentCli } from "./backends/defs";
@@ -31,14 +30,14 @@ import { forgetRemovedProvider, resetNote } from "./providers/model-refs";
 import { turnOffAgent } from "./providers/agent-env";
 import { formatPrice, formatTokens } from "./providers/pricing";
 import { modelRef } from "./providers/types";
-import { findSession, listSessions } from "./agent/session";
+import { findSession, listSessions } from "./agent/session-list";
 import { pruneFileHistory } from "./agent/checkpoints";
 import { McpManager } from "./mcp/manager";
 import { mcpFingerprint, saveApproval, visible } from "./mcp/approval";
 import { maskKey, redact } from "./util/redact";
 import { bold, padEnd, theme, truncate } from "./ui/ansi";
 import type { OutputFormat } from "./headless";
-import { looksLikeWorktreeName } from "./server/worktrees";
+import { looksLikeWorktreeName } from "./git/worktrees";
 
 const HELP = `${bold(`${APP_TITLE} v${APP_VERSION}`)} — a coding agent for your terminal that works with any model provider.
 
@@ -676,7 +675,7 @@ async function askTrust(cwd: string, found: string[]): Promise<boolean> {
 }
 
 /** What the TUI needs for --worktree: its line in the welcome box, and what to do with it on exit. */
-async function worktreeHooks(wt: import("./server/worktrees").SessionWorktree, cleanup: import("./server/worktrees").CleanupMode) {
+async function worktreeHooks(wt: import("./git/worktrees").SessionWorktree, cleanup: import("./git/worktrees").CleanupMode) {
     const { decideWorktree, endingLines, resumeCommand, worktreeLine } = await import("./ui/worktree");
     return {
         line: worktreeLine(wt),
@@ -691,21 +690,9 @@ async function worktreeHooks(wt: import("./server/worktrees").SessionWorktree, c
 
 // ---------------------------------------------------------------------------
 
-async function main() {
-    const argv = process.argv.slice(2);
-    let cwd = process.cwd();
-
-    // Only Cavvy's own env files (never the project's .env; Bun's auto-load is off).
-    const installDir = dirname(import.meta.dir);
-    const env = loadCavvyEnv([join(cavvyHome(), ".env"), join(installDir, ".env")]);
+/** Dispatch subcommands and `--server` forwarding; returns true when the invocation is already handled. */
+async function dispatchSubcommand(argv: string[], cwd: string, env: ReturnType<typeof loadCavvyEnv>): Promise<boolean> {
     const sub = argv[0];
-    // Reads a file, or a server's: no keys, and its own --server.
-    if (sub === "problems") process.exit(await (await import("./problems-cli")).problemsCommand(argv.slice(1)));
-    // What a server runs for others keeps its keys in the 0600 file: a keyring there is only reachable while someone
-    // is signed in to the machine, and this runs when nobody is. Decided before the first key is looked up.
-    if (sub === "host") process.env.CAVVY_NO_KEYCHAIN ??= "1";
-    await preloadKeys();
-
     if (sub === "auth") process.exit(await authCommand(argv.slice(1)));
     if (sub === "models") process.exit(await modelsCommand(argv.slice(1)));
     if (sub === "mcp") process.exit(await mcpCli(argv.slice(1), cwd));
@@ -729,120 +716,146 @@ async function main() {
     }
     if (sub === "gui" || sub === "serve") {
         const { serveCommand } = await import("./server/cli");
-        return serveCommand(sub, argv.slice(1), { fallbackModel: env.legacyModel, notes: env.notes });
+        await serveCommand(sub, argv.slice(1), { fallbackModel: env.legacyModel, notes: env.notes });
+        return true;
     }
     if (sub === "host") {
         const { hostCommand } = await import("./servers/host");
         process.exit(await hostCommand(argv.slice(1), { fallbackModel: env.legacyModel, notes: env.notes }));
     }
+    return false;
+}
 
-    const f = parseFlags(argv);
-    const interactive = !f.print && Boolean(process.stdin.isTTY && process.stdout.isTTY);
-
+async function readInitialPrompt(f: Flags, interactive: boolean): Promise<string> {
     let prompt = f.rest.join(" ").trim();
     if (!process.stdin.isTTY && (f.print || !interactive)) {
         const piped = await readPipedStdin(Boolean(prompt));
         if (piped) prompt = prompt ? `${prompt}\n\n<stdin>\n${piped}\n</stdin>` : piped;
     }
     if (!interactive && !prompt) die('no prompt given. Use -p "your prompt" (or pipe text on stdin) for non-interactive runs.');
+    return prompt;
+}
 
-    // Trust
-    const decideTrust = async (dir: string): Promise<boolean> => {
-        const found = projectConfigSummary(dir);
-        if (isTrusted(dir)) return true;
-        if (!found.length) {
-            // Nothing to protect yet. Anything created later this session (like a
-            // "don't ask again" rule) comes from the user, so honor it.
-            trustForSession(dir);
-            return true;
-        }
-        if (!interactive) {
-            process.stderr.write(`warning: this folder isn't trusted, so ${found.join(", ")} and its memory files are ignored (except deny/ask rules). Run ${APP_NAME} interactively once to trust it.\n`);
-            return false;
-        }
-        if (!(await askTrust(dir, found))) return false;
-        try {
-            trustFolder(dir);
-        } catch (e) {
-            env.notes.push(`Trusted for this session only. ${(e as Error).message}`);
-        }
+async function decideTrust(dir: string, interactive: boolean, notes: string[]): Promise<boolean> {
+    const found = projectConfigSummary(dir);
+    if (isTrusted(dir)) return true;
+    if (!found.length) {
+        // Nothing to protect yet. Anything created later this session (like a
+        // "don't ask again" rule) comes from the user, so honor it.
+        trustForSession(dir);
         return true;
-    };
-    // --worktree: the session moves into it before anything reads the folder's settings or sessions,
-    // so trust is decided (and asked about) there, once; here only the user's own word counts.
-    let trusted = f.worktree ? isTrusted(cwd) : await decideTrust(cwd);
-    let worktree: import("./server/worktrees").SessionWorktree | undefined;
-    // From where it was started (local settings aren't in the new checkout), for both ends of its life.
-    let cleanup: import("./server/worktrees").CleanupMode = "auto";
-    if (f.worktree) {
-        const { carryTrust, startWorktree, worktreeLine } = await import("./ui/worktree");
-        const ws = worktreeSettings(loadSettings(cwd, { trusted }));
-        cleanup = ws.cleanup;
-        try {
-            worktree = await startWorktree({ cwd, name: f.worktree === true ? undefined : f.worktree, branchPrefix: ws.branchPrefix, baseRef: ws.baseRef, interactive });
-        } catch (e) {
-            die(redact((e as Error).message));
-        }
-        carryTrust(cwd, worktree, ws.baseRef);
-        cwd = worktree.cwd;
-        process.chdir(cwd);
-        trusted = await decideTrust(cwd);
-        if (worktree.note) env.notes.push(worktree.note);
-        if (!interactive) process.stderr.write(`${APP_NAME}: ${worktreeLine(worktree)} (${worktree.path})\n`);
     }
-
-    // Permission mode: flags > settings. Bypass from settings only counts from the user's own file.
-    const settings = loadSettings(cwd, { trusted });
-    const notes = [...env.notes];
-    let { mode, ignoredBypass } = startMode(f.mode, settings, cwd);
-    if (ignoredBypass) notes.push("Ignored defaultMode bypassPermissions from project settings; only your user settings or --dangerously-skip-permissions can enable it.");
-    if (f.skipPermissions) mode = "bypassPermissions";
-    const allowBypass = f.skipPermissions || f.mode === "bypassPermissions" || Boolean(loadScope("user", cwd).permissions?.allowBypass) || mode === "bypassPermissions" || thisIsAServer();
-
-    // Session to resume
-    let resumeFile: string | undefined;
-    if (f.continue) {
-        resumeFile = listSessions(cwd, 1)[0]?.file;
-        if (!resumeFile) notes.push("No earlier session in this directory to continue; starting a new one.");
-    } else if (typeof f.resume === "string") {
-        resumeFile = findSession(cwd, f.resume);
-        if (!resumeFile) die(`no session matching "${f.resume}" in this directory`);
-    }
-    // File snapshots of sessions untouched for 30 days (the one being resumed stays).
-    void pruneFileHistory({ keep: resumeFile && basename(resumeFile, ".jsonl") });
-
     if (!interactive) {
-        if (f.resume === true) die("--resume without an id needs an interactive terminal; pass a session id or use --continue");
-        const { runHeadless } = await import("./headless");
-        const code = await runHeadless({
-            cwd,
-            prompt,
-            trusted,
-            modelRef: f.model,
-            mode,
-            outputFormat: f.outputFormat,
-            verbose: f.verbose,
-            maxTurns: f.maxTurns,
-            allowedTools: f.allowed,
-            disallowedTools: f.disallowed,
-            appendSystemPrompt: f.append,
-            resumeFile,
-            addDirs: f.addDirs,
-            startupNotes: notes,
-            effort: f.effort,
-            fastMode: f.fastMode,
-            fallbackModel: env.legacyModel,
-        });
-        if (worktree) {
-            // Nobody to ask: one nothing was done in goes, anything else stays (and says where).
-            const { decideWorktree, endingLines } = await import("./ui/worktree");
-            const { stripAnsi } = await import("./ui/ansi");
-            const end = await (await decideWorktree(worktree, { cleanup: cleanup === "ask" ? "keep" : cleanup }))();
-            for (const line of endingLines(worktree, end)) process.stderr.write(`${APP_NAME}: ${stripAnsi(line)}\n`);
-        }
-        process.exit(code);
+        process.stderr.write(`warning: this folder isn't trusted, so ${found.join(", ")} and its memory files are ignored (except deny/ask rules). Run ${APP_NAME} interactively once to trust it.\n`);
+        return false;
     }
+    if (!(await askTrust(dir, found))) return false;
+    try {
+        trustFolder(dir);
+    } catch (e) {
+        notes.push(`Trusted for this session only. ${(e as Error).message}`);
+    }
+    return true;
+}
 
+/** Move the session into a Git worktree before settings or sessions are read there. */
+async function enterWorktree(
+    cwd: string,
+    flag: string | true,
+    trusted: boolean,
+    interactive: boolean,
+    notes: string[],
+): Promise<{ cwd: string; trusted: boolean; worktree: import("./git/worktrees").SessionWorktree; cleanup: import("./git/worktrees").CleanupMode }> {
+    const { carryTrust, startWorktree, worktreeLine } = await import("./ui/worktree");
+    // From where it was started (local settings aren't in the new checkout), for both ends of its life.
+    const ws = worktreeSettings(loadSettings(cwd, { trusted }));
+    let worktree: import("./git/worktrees").SessionWorktree;
+    try {
+        worktree = await startWorktree({ cwd, name: flag === true ? undefined : flag, branchPrefix: ws.branchPrefix, baseRef: ws.baseRef, interactive });
+    } catch (e) {
+        die(redact((e as Error).message));
+    }
+    carryTrust(cwd, worktree, ws.baseRef);
+    const nextCwd = worktree.cwd;
+    process.chdir(nextCwd);
+    const nextTrusted = await decideTrust(nextCwd, interactive, notes);
+    if (worktree.note) notes.push(worktree.note);
+    if (!interactive) process.stderr.write(`${APP_NAME}: ${worktreeLine(worktree)} (${worktree.path})\n`);
+    return { cwd: nextCwd, trusted: nextTrusted, worktree, cleanup: ws.cleanup };
+}
+
+function resolveResumeFile(f: Flags, cwd: string, notes: string[]): string | undefined {
+    if (f.continue) {
+        const resumeFile = listSessions(cwd, 1)[0]?.file;
+        if (!resumeFile) notes.push("No earlier session in this directory to continue; starting a new one.");
+        return resumeFile;
+    }
+    if (typeof f.resume === "string") {
+        const resumeFile = findSession(cwd, f.resume);
+        if (!resumeFile) die(`no session matching "${f.resume}" in this directory`);
+        return resumeFile;
+    }
+    return undefined;
+}
+
+async function runNonInteractive(o: {
+    f: Flags;
+    cwd: string;
+    prompt: string;
+    trusted: boolean;
+    mode: PermissionMode;
+    resumeFile?: string;
+    notes: string[];
+    fallbackModel?: string;
+    worktree?: import("./git/worktrees").SessionWorktree;
+    cleanup: import("./git/worktrees").CleanupMode;
+}): Promise<never> {
+    const { f, cwd, prompt, trusted, mode, resumeFile, notes, fallbackModel, worktree, cleanup } = o;
+    if (f.resume === true) die("--resume without an id needs an interactive terminal; pass a session id or use --continue");
+    const { runHeadless } = await import("./headless");
+    const code = await runHeadless({
+        cwd,
+        prompt,
+        trusted,
+        modelRef: f.model,
+        mode,
+        outputFormat: f.outputFormat,
+        verbose: f.verbose,
+        maxTurns: f.maxTurns,
+        allowedTools: f.allowed,
+        disallowedTools: f.disallowed,
+        appendSystemPrompt: f.append,
+        resumeFile,
+        addDirs: f.addDirs,
+        startupNotes: notes,
+        effort: f.effort,
+        fastMode: f.fastMode,
+        fallbackModel,
+    });
+    if (worktree) {
+        // Nobody to ask: one nothing was done in goes, anything else stays (and says where).
+        const { decideWorktree, endingLines } = await import("./ui/worktree");
+        const { stripAnsi } = await import("./util/ansi-text");
+        const end = await (await decideWorktree(worktree, { cleanup: cleanup === "ask" ? "keep" : cleanup }))();
+        for (const line of endingLines(worktree, end)) process.stderr.write(`${APP_NAME}: ${stripAnsi(line)}\n`);
+    }
+    process.exit(code);
+}
+
+async function runInteractive(o: {
+    f: Flags;
+    cwd: string;
+    prompt: string;
+    trusted: boolean;
+    mode: PermissionMode;
+    allowBypass: boolean;
+    resumeFile?: string;
+    notes: string[];
+    fallbackModel?: string;
+    worktree?: import("./git/worktrees").SessionWorktree;
+    cleanup: import("./git/worktrees").CleanupMode;
+}): Promise<void> {
+    const { f, cwd, prompt, trusted, mode, allowBypass, resumeFile, notes, fallbackModel, worktree, cleanup } = o;
     if (mode === "bypassPermissions")
         notes.push(
             `${MODE_INFO.bypassPermissions.label} is on: tools run without asking (deny rules still apply).`,
@@ -865,7 +878,7 @@ async function main() {
         addDirs: f.addDirs,
         effort: f.effort,
         fastMode: f.fastMode,
-        fallbackModel: env.legacyModel,
+        fallbackModel,
         worktree: worktree && (await worktreeHooks(worktree, cleanup)),
     });
     process.on("uncaughtException", (e) => {
@@ -877,6 +890,57 @@ async function main() {
         app.notice(`Internal error: ${redact((e as Error)?.message ?? String(e))}`, "error");
     });
     await app.run();
+}
+
+async function main() {
+    const argv = process.argv.slice(2);
+    let cwd = process.cwd();
+
+    // Only Cavvy's own env files (never the project's .env; Bun's auto-load is off).
+    const installDir = dirname(import.meta.dir);
+    const env = loadCavvyEnv([join(cavvyHome(), ".env"), join(installDir, ".env")]);
+    const sub = argv[0];
+    // Reads a file, or a server's: no keys, and its own --server.
+    if (sub === "problems") process.exit(await (await import("./problems-cli")).problemsCommand(argv.slice(1)));
+    // What a server runs for others keeps its keys in the 0600 file: a keyring there is only reachable while someone
+    // is signed in to the machine, and this runs when nobody is. Decided before the first key is looked up.
+    if (sub === "host") process.env.CAVVY_NO_KEYCHAIN ??= "1";
+    await preloadKeys();
+
+    if (await dispatchSubcommand(argv, cwd, env)) return;
+
+    const f = parseFlags(argv);
+    const interactive = !f.print && Boolean(process.stdin.isTTY && process.stdout.isTTY);
+    const prompt = await readInitialPrompt(f, interactive);
+
+    // Trust
+    // --worktree: the session moves into it before anything reads the folder's settings or sessions,
+    // so trust is decided (and asked about) there, once; here only the user's own word counts.
+    let trusted = f.worktree ? isTrusted(cwd) : await decideTrust(cwd, interactive, env.notes);
+    let worktree: import("./git/worktrees").SessionWorktree | undefined;
+    // From where it was started (local settings aren't in the new checkout), for both ends of its life.
+    let cleanup: import("./git/worktrees").CleanupMode = "auto";
+    if (f.worktree) {
+        ({ cwd, trusted, worktree, cleanup } = await enterWorktree(cwd, f.worktree, trusted, interactive, env.notes));
+    }
+
+    // Permission mode: flags > settings. Bypass from settings only counts from the user's own file.
+    const settings = loadSettings(cwd, { trusted });
+    const notes = [...env.notes];
+    let { mode, ignoredBypass } = startMode(f.mode, settings, cwd);
+    if (ignoredBypass) notes.push("Ignored defaultMode bypassPermissions from project settings; only your user settings or --dangerously-skip-permissions can enable it.");
+    if (f.skipPermissions) mode = "bypassPermissions";
+    const allowBypass = f.skipPermissions || f.mode === "bypassPermissions" || Boolean(loadScope("user", cwd).permissions?.allowBypass) || mode === "bypassPermissions" || thisIsAServer();
+
+    // Session to resume
+    const resumeFile = resolveResumeFile(f, cwd, notes);
+    // File snapshots of sessions untouched for 30 days (the one being resumed stays).
+    void pruneFileHistory({ keep: resumeFile && basename(resumeFile, ".jsonl") });
+
+    if (!interactive) {
+        await runNonInteractive({ f, cwd, prompt, trusted, mode, resumeFile, notes, fallbackModel: env.legacyModel, worktree, cleanup });
+    }
+    await runInteractive({ f, cwd, prompt, trusted, mode, allowBypass, resumeFile, notes, fallbackModel: env.legacyModel, worktree, cleanup });
 }
 
 void main();

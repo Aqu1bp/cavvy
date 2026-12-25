@@ -1,6 +1,7 @@
 // Reusable UI pieces: spinner, diff view, select lists, boxes, tool lines.
 
-import { bold, dim, inverse, padEnd, theme, truncate, width, wrapLine, stripAnsi } from "./ansi";
+import { bold, dim, inverse, padEnd, theme, truncate, width, wrapLine } from "./ansi";
+import { stripAnsi } from "../util/ansi-text";
 import { diffLines, hunks, diffStats, type DiffOp } from "../util/diff";
 import { Highlighter, langFromPath } from "./highlight";
 import { summaryLine, type DiagnosticReport } from "../lsp/diagnostics";

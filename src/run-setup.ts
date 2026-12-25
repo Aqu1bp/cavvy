@@ -3,6 +3,7 @@
 // MCP servers, and the agent on top. `cavvy -p` (headless.ts) and the SDK
 // (src/sdk) both start here, so a feature added to one reaches the other.
 
+import { agentHelpers, builtinTools, searchesNatively } from "./agent/agent-setup";
 import { Agent, type AgentHost } from "./agent/agent";
 import { fireHooks, type HookNotice } from "./agent/hooks";
 import { sessionHookServices, sessionStartHooks } from "./agent/session-hooks";
@@ -14,15 +15,13 @@ import type { PermissionMode } from "./permissions/modes";
 import { PermissionChecker } from "./permissions/checker";
 import { AutoClassifier, REVIEW_REQUEST, reviewText, type ReviewStage } from "./permissions/classifier";
 import { McpManager } from "./mcp/manager";
-import { BUILTIN_TOOLS, offered } from "./tools/index";
 import { skillTool } from "./tools/skill-tool";
 import { loadSkills, type Skill } from "./agent/skills";
 import type { Tool, ToolState } from "./tools/types";
 import { killAllShells } from "./tools/bash";
-import { availableSearchBackend, formatHits, searchWeb } from "./tools/web-tools";
 import { cachedListings, clientFor, defaultModelFrom, listAllModels, lookupModel, resolveModelInfo, reviewTarget, smallModelFor } from "./providers/models";
 import { fallbackNotice, unavailableReason } from "./providers/model-refs";
-import { getProvider, resolveBaseUrl, type ProviderDef } from "./providers/registry";
+import { getProvider, type ProviderDef } from "./providers/registry";
 import type { ProviderListing } from "./providers/models";
 import { modelRef, parseModelRef, textOf, type ModelInfo, type ProviderClient, type Usage } from "./providers/types";
 import { costOf } from "./providers/pricing";
@@ -199,14 +198,11 @@ async function setupWith(o: RunSetupOptions, settings: Settings, resumed: Sessio
     }
 
     const provider = getProvider(model.provider)!;
-    const pref = settings.webSearch ?? "auto";
-    const nativeWebSearch = provider.kind === "anthropic" && /^https:\/\/api\.anthropic\.com$/.test(resolveBaseUrl(provider)) && (pref === "auto" || pref === "anthropic");
+    const nativeWebSearch = searchesNatively(provider.id, settings);
     const skills = loadSkills(o.cwd, o.trusted);
-    const skill = skillTool(skills);
     const tools = (): Tool<any>[] => [
         // Nobody can answer a question here.
-        ...BUILTIN_TOOLS.filter((t) => t.name !== "AskUserQuestion" && !(t.name === "WebSearch" && (nativeWebSearch || pref === "off")) && offered(t, settings)),
-        ...(skill ? [skill] : []),
+        ...builtinTools(provider.id, settings, skillTool(skills)).filter((t) => t.name !== "AskUserQuestion"),
         ...mcp.tools(),
     ];
 
@@ -278,24 +274,7 @@ export function createRunAgent(s: RunSetup, o: RunAgentOptions): Agent {
         appendSystemPrompt: o.appendSystemPrompt,
         systemPrompt: s.system,
         host: o.host,
-        helpers: {
-            complete: s.complete,
-            webSearch: async (query, signal) => {
-                const backend = await availableSearchBackend(settings.webSearch);
-                if (!backend) throw new Error("Web search is turned off (settings.webSearch = off)");
-                return formatHits(query, await searchWeb(query, backend, signal));
-            },
-            resolveModel: async (r) => {
-                const p = parseModelRef(r);
-                const m = resolveModelInfo(r);
-                if (!p || !m) return undefined;
-                try {
-                    return { model: m, client: await clientFor(p.provider) };
-                } catch {
-                    return undefined;
-                }
-            },
-        },
+        helpers: agentHelpers(() => settings, { complete: s.complete }),
     });
 }
 

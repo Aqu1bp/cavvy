@@ -6,7 +6,7 @@ import type { App } from "../ui/app";
 import { bold, theme, truncate } from "../ui/ansi";
 import { MessageDialog, SelectDialog, InputDialog } from "../ui/dialogs";
 import type { SelectItem } from "../ui/components";
-import { loadCustomCommands } from "./custom";
+import { loadCustomCommands } from "../agent/custom-commands";
 import { loadSkills, sameSkills } from "../agent/skills";
 import { countsText, runPluginCli, scopesText, type Style } from "../plugins/cli";
 import { listPlugins, type PluginInfo, type PluginListing } from "../plugins/install";
@@ -43,16 +43,16 @@ export async function reload(app: App, restart?: string[]) {
 async function run(app: App, argv: string[]): Promise<boolean> {
     let card: MessageDialog | undefined;
     const progress = (msg: string) => {
-        if (card) app.popDialog(card);
+        if (card) app.requests.popDialog(card);
         card = new MessageDialog([theme.permission(bold(msg)), theme.muted("Fetching from git or npm can take a moment.")], theme.permission);
-        app.pushDialog(card);
+        app.requests.pushDialog(card);
         app.renderLive();
     };
     let r;
     try {
         r = await runPluginCli(argv, app.cwd, app.init.trusted, style, progress);
     } finally {
-        if (card) app.popDialog(card);
+        if (card) app.requests.popDialog(card);
     }
     app.print(["", ...r.lines.map((l) => "  " + redact(l))]);
     if (r.changed) {
@@ -97,7 +97,7 @@ async function browse(app: App) {
         const header = !l.marketplaces.length
             ? [theme.muted("Plugins bundle commands, agents, skills, hooks and MCP servers. They come from marketplaces:"), theme.muted("add one to browse what it offers. Claude Code plugins work as they are.")]
             : [theme.muted(`${installed.length} installed · ${available.length} more in ${l.marketplaces.length} marketplace${l.marketplaces.length === 1 ? "" : "s"} · type to filter`)];
-        const pick = (await app.showDialog(new SelectDialog<Pick>({ title: "Plugins", header, items, searchable: true, initial: Math.min(initial, items.length - 1), maxRows: 16 }))) as Pick | undefined;
+        const pick = (await app.requests.showDialog(new SelectDialog<Pick>({ title: "Plugins", header, items, searchable: true, initial: Math.min(initial, items.length - 1), maxRows: 16 }))) as Pick | undefined;
         if (!pick) return;
         initial = Math.max(0, items.findIndex((i) => JSON.stringify(i.value) === JSON.stringify(pick)));
         if (pick.kind === "suggest") await run(app, ["marketplace", "add", SUGGESTED_MARKETPLACE]);
@@ -109,7 +109,7 @@ async function browse(app: App) {
 }
 
 async function addMarketplace(app: App) {
-    const src = (await app.showDialog(
+    const src = (await app.requests.showDialog(
         new InputDialog({
             title: "Add a marketplace",
             header: [theme.muted("A GitHub owner/repo, a git URL (add #branch for a branch or tag), a folder on this computer,"), theme.muted("or a path or https URL to a marketplace.json.")],
@@ -124,7 +124,7 @@ async function markets(app: App) {
     for (;;) {
         const l: PluginListing = listPlugins(app.cwd, app.init.trusted);
         if (!l.marketplaces.length) return;
-        const name = (await app.showDialog(
+        const name = (await app.requests.showDialog(
             new SelectDialog<string>({
                 title: "Marketplaces",
                 items: l.marketplaces.map((m) => ({ label: bold(m.name), value: m.name, description: m.error ? theme.error(truncate(m.error, 60)) : theme.muted(`${m.plugins} plugin${m.plugins === 1 ? "" : "s"} · ${m.source}`), detail: m.kind })),
@@ -134,7 +134,7 @@ async function markets(app: App) {
         if (!name) return;
         const m = l.marketplaces.find((x) => x.name === name)!;
         const local = m.kind === "directory" || m.kind === "file";
-        const a = (await app.showDialog(
+        const a = (await app.requests.showDialog(
             new SelectDialog<"update" | "remove">({
                 title: m.name,
                 header: [theme.muted(m.source), ...(m.description ? [theme.muted(m.description)] : []), ...(m.lastUpdated ? [theme.subtle(`updated ${m.lastUpdated.slice(0, 16).replace("T", " ")}`)] : []), ...m.warnings.map((w) => theme.warning(w))],
@@ -148,7 +148,7 @@ async function markets(app: App) {
         if (a === "update") await run(app, ["marketplace", "update", name]);
         if (a === "remove") {
             const installedFrom = l.plugins.filter((p) => p.marketplace === name && p.installed).map((p) => p.name);
-            const sure = (await app.showDialog(new SelectDialog<boolean>({ title: `Remove ${name}?`, header: installedFrom.length ? [theme.warning(`This uninstalls ${installedFrom.join(", ")}.`)] : [], items: [{ label: "Remove", value: true }, { label: "Keep", value: false }], numbers: true }))) === true;
+            const sure = (await app.requests.showDialog(new SelectDialog<boolean>({ title: `Remove ${name}?`, header: installedFrom.length ? [theme.warning(`This uninstalls ${installedFrom.join(", ")}.`)] : [], items: [{ label: "Remove", value: true }, { label: "Keep", value: false }], numbers: true }))) === true;
             if (sure) await run(app, ["marketplace", "remove", name]);
         }
     }
@@ -184,7 +184,7 @@ async function pluginCard(app: App, id: string) {
             if (!p.orphaned) items.push({ label: "Update", value: { do: "update" }, description: theme.muted("fetch the newest version") });
             items.push({ label: "Uninstall", value: { do: "uninstall" }, description: theme.muted("from every scope in this folder") });
         }
-        const a = (await app.showDialog(new SelectDialog<Action>({ title: p.name, header, items, numbers: true }))) as Action | undefined;
+        const a = (await app.requests.showDialog(new SelectDialog<Action>({ title: p.name, header, items, numbers: true }))) as Action | undefined;
         if (!a) return;
         if (a.do === "update") await run(app, ["update", id]);
         else await run(app, [a.do, id, ...(a.scope ? ["--scope", a.scope] : [])]);
