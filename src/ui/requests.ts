@@ -25,7 +25,7 @@ import { COMPUTER_TOOL_HEADINGS } from "../tools/computer-tools";
 import { SIMULATOR_TOOL_HEADINGS } from "../tools/simulator-tools";
 import { renderDiff, renderFilePreview, BULLET, type SelectItem } from "./components";
 import { displayPath } from "../util/files";
-import { permissionAnswer, permissionChoices, type AlwaysAllow, type PermissionChoice } from "../permissions/choices";
+import { permissionAnswer, permissionChoices, workflowAsked, type AlwaysAllow, type PermissionChoice } from "../permissions/choices";
 import { toolPath } from "../permissions/rules";
 import { isShellTool, type ConfirmRequest, type ToolState } from "../tools/types";
 import { localFolderOf } from "../config/shared-local";
@@ -188,6 +188,13 @@ export class Requests {
             const body = (preview?.body ?? "").split("\n");
             if (preview?.body) header.push("", ...body.slice(0, 16).map((l) => "  " + l));
             if (body.length > 16) header.push(theme.subtle(`  … +${body.length - 16} lines`));
+        } else if (tool.name === "Workflow") {
+            title = "Run workflow";
+            const { script, what } = workflowAsked(input);
+            const lines = (script ?? askedTitle!).split("\n");
+            header.push(...lines.slice(0, 16).map((l) => "  " + l));
+            if (lines.length > 16) header.push(theme.subtle(`  … +${lines.length - 16} lines`));
+            if (what) header.push(theme.muted(`  ${what}`));
         } else if (tool.category === "mcp") {
             title = "MCP tool";
             header.push(bold(askedTitle!));

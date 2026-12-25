@@ -56,3 +56,9 @@ export function permissionAnswer(choice: PermissionChoice | undefined, { session
     if (choice === "session-edits" && acceptEdits) return { allow: true, setMode: "acceptEdits" };
     return { allow: false };
 }
+
+/** An agent CLI's workflow asked about (Antigravity's run_workflow): the script it would run, or where it is, and what it says of it. */
+export function workflowAsked(input: Record<string, unknown>): { script?: string; what?: string } {
+    const first = (...of: unknown[]) => of.find((v): v is string => typeof v === "string" && v.trim() !== "");
+    return { script: first(input.Script, input.script, input.ScriptPath, input.scriptPath), what: first(input.Description, input.description) };
+}

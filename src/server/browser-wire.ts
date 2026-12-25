@@ -39,7 +39,7 @@ function readFrame(packet: ArrayBuffer) {
 
 export function decodeBrowserFrame(packet: ArrayBuffer): BrowserImageFrame | undefined {
     const got = readFrame(packet);
-    return got && Number.isSafeInteger(got.h.tab) ? { ...got.frame, tab: got.h.tab } : undefined;
+    return got && Number.isSafeInteger(got.h.tab) && got.h.tab >= 0 ? { ...got.frame, tab: got.h.tab } : undefined;
 }
 
 /** A picture of a session's simulator screen, on the same socket: told apart from a browser frame by its header's `simulator`. */
@@ -57,8 +57,8 @@ export function encodeSimulatorFrame(frame: Omit<SimulatorImageFrame, "data">, d
     return encodeBrowserFrame({ ...frame, tab: -1, simulator: true } as Omit<BrowserImageFrame, "data">, data);
 }
 
-/** A simulator picture, or undefined when the packet isn't one. */
-export function decodeSimulatorFrame(packet: ArrayBuffer): SimulatorImageFrame | undefined {
+/** A simulator picture, or undefined when the packet isn't one. A video's frame isn't: only who asked for a video gets those (the phone, which reads them itself). */
+export function decodeSimulatorFrame(packet: ArrayBuffer): Omit<SimulatorImageFrame, "video"> | undefined {
     const got = readFrame(packet);
-    return got?.h.simulator === true ? got.frame : undefined;
+    return got?.h.simulator === true && !got.h.video ? got.frame : undefined;
 }

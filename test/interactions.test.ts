@@ -120,3 +120,22 @@ test("the terminal and the window offer the same rules to keep: none that would 
         expect(await inTerminal(req), what).toEqual([...offered, "no"]);
     }
 });
+
+test("a workflow an agent CLI asks to run shows its script, in the window and in the terminal", async () => {
+    const { Requests } = await import("../src/ui/requests");
+    const tool = { name: "Workflow", category: "agent" } as unknown as Tool<any>;
+    const req = { tool, input: { Script: "step one\nstep two", Description: "Two steps" }, title: "Workflow: Two steps", decision: { behavior: "ask" as const, suggestions: [] } };
+    const { asks, shown } = fixture();
+    void asks.askPermission(req);
+    expect(shown()[0]).toMatchObject({ heading: "Run a workflow", command: "step one\nstep two", description: "Two steps" });
+    asks.dispose();
+    const requests = new Requests({ cwd: iso.home, toolState: { cwd: iso.home }, notifier: { async notify() {} }, schedules: { poke() {} }, renderLive() {} } as never);
+    const asked = requests.askPermission(req);
+    while (!requests.dialogs.length) await Bun.sleep(1);
+    const dialog = requests.dialogs[0] as unknown as { o: { title: string; header: string[] }; cancel(): void };
+    const said = Bun.stripANSI(dialog.o.header.join("\n"));
+    expect(dialog.o.title).toBe("Run workflow");
+    for (const part of ["step one", "step two", "Two steps"]) expect(said).toContain(part);
+    dialog.cancel();
+    await asked;
+});

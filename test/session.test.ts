@@ -130,6 +130,31 @@ describe("Session persistence", () => {
     }
     const said = (path: string) => Session.load(path, { persist: false }).messages.map((m) => (m.content[0] as { text: string }).text);
 
+    test("a new session whose first message a full disk kept from being saved is saved once there's room, whole", async () => {
+        const was = savingRetry.ms;
+        savingRetry.ms = 50;
+        onTestFinished(() => void (savingRetry.ms = was));
+        const s = Session.create(project());
+        const told: (string | undefined)[] = [];
+        s.onSaving = (e) => told.push(e?.message);
+        s.setTitle("Kept back");
+        const disk = fullDisk();
+        try {
+            s.push(user("the first"));
+            // Nothing half made is left for the next try to go on from.
+            expect(fs.existsSync(s.path)).toBe(false);
+        } finally {
+            disk.room();
+        }
+        for (let i = 0; i < 80 && told.length < 2; i++) await Bun.sleep(25);
+        expect(told).toEqual(["ENOSPC: no space left on device", undefined]);
+        expect(s.unsaved).toBe(false);
+        expect(said(s.path)).toEqual(["the first"]);
+        const back = Session.load(s.path, { persist: false });
+        expect([back.meta.id, back.title]).toEqual([s.meta.id, "Kept back"]);
+        s.release();
+    });
+
     test("what a full disk kept from being saved is saved once there's room, with nothing more written", async () => {
         const was = savingRetry.ms;
         savingRetry.ms = 50;

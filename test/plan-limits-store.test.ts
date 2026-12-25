@@ -155,6 +155,12 @@ test("Codex on a ChatGPT plan is asked for its limits without a turn; on an API 
     expect(readFileSync(process.env.FAKE_LOG, "utf8")).not.toContain("account/rateLimits/read");
 });
 
+test("a Codex that doesn't say how it's signed in isn't shown as signed in", async () => {
+    saveAgentConfig("codex", { path: codexBin });
+    process.env.FAKE_ACCOUNT = "unsaid";
+    await expect(codexPlan("codex", undefined, "default")).rejects.toThrow("Codex didn't say how it's signed in");
+});
+
 test("at start, a Codex plan's limits and each CLI's sign-in are read, and every window hears of them", async () => {
     saveAgentConfig("codex", { path: codexBin });
     saveAgentConfig("claude-code", { path: claudeBin });

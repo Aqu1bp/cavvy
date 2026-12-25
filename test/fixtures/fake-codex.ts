@@ -1063,6 +1063,7 @@ async function handle(m: any) {
             return reply({ authMethod: a === "none" ? null : a === "apikey" ? "apiKey" : "chatgpt", requiresOpenaiAuth: true });
         }
         case "account/read": {
+            if (process.env.FAKE_ACCOUNT === "unsaid") return reply({});
             const a = process.env.FAKE_ACCOUNT ?? "chatgpt";
             return reply(a === "none" ? { account: null, requiresOpenaiAuth: true } : a === "apikey" ? { account: { type: "apiKey" }, requiresOpenaiAuth: true } : { account: { type: "chatgpt", email: process.env.FAKE_EMAIL ?? "me@example.com", planType: process.env.FAKE_PLAN ?? "plus" }, requiresOpenaiAuth: true });
         }

@@ -8,7 +8,7 @@ import { SessionSignIns, signInAction, signInAsks, type SessionSignInsOptions, t
 import { localFolderOf } from "../config/shared-local";
 import { fileDiff } from "../git/diffs";
 import { PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
-import { permissionAnswer, permissionChoices, type AlwaysAllow } from "../permissions/choices";
+import { permissionAnswer, permissionChoices, workflowAsked, type AlwaysAllow } from "../permissions/choices";
 import { toolPath } from "../permissions/rules";
 import type { AttachedPart } from "../providers/types";
 import { BROWSER_TOOL_HEADINGS } from "../tools/browser-tools";
@@ -314,10 +314,9 @@ export class Interactions {
         } else if (tool.name === "Workflow") {
             // An agent CLI's workflow (Antigravity's run_workflow): the script it would run, as a command's card shows it.
             it.heading = "Run a workflow";
-            const script = [input.Script, input.script, input.ScriptPath, input.scriptPath].find((v) => typeof v === "string" && v.trim());
-            if (script) it.command = redact(String(script));
-            const what = [input.Description, input.description].find((v) => typeof v === "string" && v.trim());
-            if (what) it.description = redact(String(what));
+            const { script, what } = workflowAsked(input);
+            if (script) it.command = redact(script);
+            if (what) it.description = redact(what);
         } else if (tool.category === "mcp") {
             // Its own name in words ("Create issue"), and the server it's from.
             const m = /^mcp__(.+?)__(.+)$/.exec(tool.name);

@@ -14,7 +14,7 @@ const BLOCKS: { [T in Block["t"]]: Needed<Extract<Block, { t: T }>, "t"> } = {
     compact: { summary: TEXT },
     imported: { source: TEXT },
     shell: { command: TEXT, output: TEXT },
-    peer: { from: { title: TEXT }, text: TEXT },
+    peer: { from: { id: TEXT, title: TEXT }, text: TEXT },
 };
 export const BLOCK: Test = (v) => fits(v, { t: TEXT, id: TEXT }) && whole(v as Fields, (v as Fields).t, BLOCKS);
 

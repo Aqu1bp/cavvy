@@ -20,6 +20,13 @@ function parseAccount(r: any): CodexAccount {
     return { type: cliStatusString(a?.type), email: cliStatusString(a?.email), planType: cliStatusString(a?.planType), requiresAuth: r?.requiresOpenaiAuth === true };
 }
 
+/** The same for what's shown of an account: a reply that says neither who's signed in nor whether anyone has to be isn't taken for a sign-in. */
+function shownAccount(r: any): CodexAccount {
+    const account = parseAccount(r);
+    if (!account.type && typeof r?.requiresOpenaiAuth !== "boolean") throw new Error("Codex didn't say how it's signed in");
+    return account;
+}
+
 /**
  * The turn needs just the billing method and whether a sign-in is required. On 0.177.4, in four fresh app-servers
  * getAuthStatus took 2–3 ms and account/read 1.2–1.5 s. Check every turn, including after a change of sign-in.
@@ -51,7 +58,7 @@ export async function codexAccount(providerId = "codex", signal?: AbortSignal, a
     const kill = () => void rpc.proc.kill();
     signal?.addEventListener("abort", kill, { once: true });
     try {
-        return parseAccount(await withTimeout(rpc.request("account/read", {}), 20_000, "Codex didn't answer account/read"));
+        return shownAccount(await withTimeout(rpc.request("account/read", {}), 20_000, "Codex didn't answer account/read"));
     } finally {
         signal?.removeEventListener("abort", kill);
         void rpc.proc.kill();
@@ -89,7 +96,7 @@ export async function codexPlan(providerId = "codex", signal?: AbortSignal, acco
 }
 
 export async function planOf(rpc: Rpc, accountId: string): Promise<{ account: CodexAccount; limits?: PlanLimits }> {
-    const account = parseAccount(await withTimeout(rpc.request("account/read", {}), 20_000, "Codex didn't answer account/read"));
+    const account = shownAccount(await withTimeout(rpc.request("account/read", {}), 20_000, "Codex didn't answer account/read"));
     if (account.type !== "chatgpt") return { account };
     const at = Date.now();
     // An older CLI may have no read; its limits then come with its turns.

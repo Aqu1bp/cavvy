@@ -200,6 +200,9 @@ export class SnapshotStore {
      * repository still has them, so its diff doesn't depend on them later.
      */
     async keep(changes: Change[], root: string, deadline: number, trees: string[] = []) {
+        // What's there already counts toward the limit, on a reopened session with nothing captured yet too.
+        this.ensure();
+        await this.measureStore(() => {});
         const borrowed = new Set<string>();
         const mine = (oid: string) => this.stored.has(oid) || this.unwritten.has(oid) || !!this.pack?.oids.has(oid);
         for (const c of changes) for (const e of [c.old, c.now]) if (e && e.mode !== "160000" && !mine(e.oid)) borrowed.add(e.oid);

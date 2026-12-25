@@ -821,7 +821,7 @@ export class TurnSnapshots {
         this.active = undefined;
         // Its agent's host (the session's runtime) is reached through this: let go of, so whatever still reaches these
         // snapshots for a while (the collector takes a stale word on the stack for one) doesn't keep the session with them.
-        this.others = undefined;
+        this.others = this.anothers = this.madeSince = this.backgroundSince = undefined;
         this.folder.cancelWarming();
         await Promise.allSettled([...this.pending]);
         this.objects.closeReader();

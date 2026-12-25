@@ -30,7 +30,7 @@ const patch = (kept: string[], fields: Record<string, Shape>): Test => {
     const shape = some(fields, "~");
     return (v) => isObject(v) && !kept.some((k) => k in v) && fits(v, shape);
 };
-const BLOCK_PATCH = patch(["id", "t"], { text: TEXT, name: TEXT, title: TEXT, status: TEXT, command: TEXT, "output?": TEXT, "summary?": TEXT, "progress?": TEXT, "approval?": TEXT, "sub?": { tools: [BLOCK] }, "answers?": THINGS, "imageKeys?": WORDS, "details?": WORDS });
+const BLOCK_PATCH = patch(["id", "t"], { text: TEXT, name: TEXT, title: TEXT, status: TEXT, command: TEXT, "output?": TEXT, "summary?": TEXT, "progress?": TEXT, "approval?": TEXT, "sub?": { tools: [BLOCK] }, "answers?": THINGS, "imageKeys?": WORDS, "details?": WORDS, source: TEXT, from: { id: TEXT, title: TEXT } });
 const TURN_PATCH = patch(["id", "blocks"], { status: TEXT, "prompt?": PROMPT });
 const AGENT_PATCH = patch(["id", "blocks"], { status: TEXT, ...AGENT_TEXTS });
 

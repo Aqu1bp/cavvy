@@ -254,15 +254,15 @@ export const sessionList = {
         return p.thumb === true ? await thumbOf(image) : image;
     },
     async "session.pin"(engine, client, p) {
-        engine.flags.setFlag(str(p.id, "id"), "pinned", flag(p.pinned, "pinned"));
+        engine.flags.setFlag(checkId(p.id), "pinned", flag(p.pinned, "pinned"));
         return null;
     },
     async "session.settle"(engine, client, p) {
-        engine.flags.setFlag(str(p.id, "id"), "settled", flag(p.settled, "settled"));
+        engine.flags.setFlag(checkId(p.id), "settled", flag(p.settled, "settled"));
         return null;
     },
     async "session.archive"(engine, client, p) {
-        const id = str(p.id, "id");
+        const id = checkId(p.id);
         const on = flag(p.archived, "archived");
         if (!on && engine.removing.size) {
             const { cwd } = engine.archive.sessionWhere(id);

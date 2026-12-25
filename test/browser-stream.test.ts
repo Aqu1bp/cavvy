@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { BrowserSession } from "../src/browser/session";
-import { decodeBrowserFrame, encodeBrowserFrame } from "../src/server/browser-wire";
+import { decodeBrowserFrame, decodeSimulatorFrame, encodeBrowserFrame, encodeSimulatorFrame } from "../src/server/browser-wire";
 
 const header = { sessionId: "session", frameId: "frame", tab: 2, width: 900, height: 600 };
 describe("browser binary transport", () => {
@@ -11,6 +11,16 @@ describe("browser binary transport", () => {
         expect(frame).toEqual({ ...header, data: image });
         // Decoding retains a view of the packet rather than copying a whole image.
         expect(frame.data.buffer).toBe(packet.buffer);
+    });
+    test("a simulator's picture comes back whole, and neither kind is taken for the other, or a video's frame for a picture", () => {
+        const { tab: _, ...screen } = header;
+        const image = Uint8Array.of(255, 216, 255);
+        const picture = encodeSimulatorFrame(screen, image);
+        expect(decodeSimulatorFrame(picture.buffer)).toEqual({ ...screen, data: image });
+        expect(decodeBrowserFrame(picture.buffer)).toBeUndefined();
+        expect(decodeSimulatorFrame(encodeBrowserFrame(header, image).buffer)).toBeUndefined();
+        const video = encodeSimulatorFrame({ ...screen, video: { key: true, sets: ["AA=="] } }, image);
+        expect([decodeSimulatorFrame(video.buffer), decodeBrowserFrame(video.buffer)]).toEqual([undefined, undefined]);
     });
     test("rejects truncated headers, absent images and invalid coordinate metadata", () => {
         expect(decodeBrowserFrame(new ArrayBuffer(3))).toBeUndefined();

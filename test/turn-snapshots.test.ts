@@ -182,6 +182,15 @@ describe("per-turn snapshots", () => {
         expect((await reopened.changes({ scope: "turn", turnId: 2 })).incomplete).toBe(true);
     });
 
+    test("versions kept for a restore's undo count toward the quota, on a session just reopened too", async () => {
+        const { cwd, dir, snapshots } = setup({ "a.txt": "before\n" });
+        await snapshots.begin(1, "saved");
+        await snapshots.end();
+        const { oid } = (await snapshots.entriesIn(snapshots.list()[0]!.start, ["a.txt"])).get("a.txt")!;
+        const reopened = new TurnSnapshots(dir, cwd, { maxStoreBytes: 1 });
+        await expect(reopened.keepVersions([{ mode: "100644", oid }])).rejects.toThrow("Snapshot storage limit reached");
+    });
+
     test("tree objects and blobs left by failed captures count toward the quota", async () => {
         const { cwd, dir } = setup({ "a.txt": "before\n" }, "sha1", { untracked: true });
         // A loose blob fits, but its containing tree does not.

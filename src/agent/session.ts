@@ -3,7 +3,7 @@
 // "rewind" record cuts it back (/rewind).
 // Everything is passed through the redactor before it touches disk.
 
-import { appendFileSync, existsSync, statSync, chmodSync } from "fs";
+import { appendFileSync, existsSync, rmSync, statSync, chmodSync } from "fs";
 import { join } from "path";
 import { randomBytes } from "crypto";
 import { readCheckpoint, CHANGES_MESSAGES, checkpointing, writeCheckpoint, type SessionState } from "./session-checkpoint";
@@ -344,11 +344,23 @@ export class Session {
         this.retry = undefined;
     }
 
+    /** The file, with its first line. None is left by a failed try: half a first line would be taken for a whole one by the next. */
+    private begin() {
+        if (existsSync(this.file)) return;
+        try {
+            appendFileSync(this.file, redactedJson({ t: "meta", ...this.meta }) + "\n", { mode: 0o600 });
+            chmodSync(this.file, 0o600);
+        } catch (error) {
+            rmSync(this.file, { force: true });
+            throw error;
+        }
+    }
+
     /** Whether it's on disk now. Without a line: what waits (saving failed) is written, if it can be now. */
     private write(line?: Line): boolean {
         if (!this.persist || this.released) return false;
         if (!line && !this.pending.length) return true;
-        if (!this.started && line?.t !== "msg" && !existsSync(this.file)) {
+        if (!this.started && !this.failing && line?.t !== "msg" && !existsSync(this.file)) {
             if (line) this.pending.push(line);
             return false;
         }
@@ -364,10 +376,7 @@ export class Session {
             if (!this.started) {
                 ensureDir(projectStateDir(this.meta.cwd));
                 this.claim();
-                if (!existsSync(this.file)) {
-                    appendFileSync(this.file, redactedJson({ t: "meta", ...this.meta }) + "\n", { mode: 0o600 });
-                    chmodSync(this.file, 0o600);
-                }
+                this.begin();
                 this.started = true;
             }
             // A line at a time: where one fails (a full disk), it and the ones after are written with the next, in order,
@@ -524,10 +533,7 @@ export class Session {
             try {
                 ensureDir(projectStateDir(this.meta.cwd));
                 this.claim();
-                if (!existsSync(this.file)) {
-                    appendFileSync(this.file, redactedJson({ t: "meta", ...this.meta }) + "\n", { mode: 0o600 });
-                    chmodSync(this.file, 0o600);
-                }
+                this.begin();
                 this.started = true;
             } catch {
                 return false;
