@@ -3,8 +3,8 @@
 // fake gh: no network. Also who may run them in which permission mode.
 
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "fs";
-import { join } from "path";
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "fs";
+import { dirname, join } from "path";
 import { isolate } from "./helpers/isolate";
 import { publishFixtures } from "./helpers/git-publish";
 setDefaultTimeout(120_000);
@@ -13,6 +13,7 @@ const iso = isolate();
 const fixture = publishFixtures(iso.home);
 const { git, repo, calls } = fixture;
 const { GitCommitTool, GitPushTool, CreatePullRequestTool, WatchPullRequestTool, UnwatchPullRequestTool, gitToolDeps } = await import("../src/tools/git-tools");
+const { canonical } = await import("../src/util/files");
 const { WakeQueue, WatcherMap } = await import("../src/agent/wakes");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { BUILTIN_TOOLS } = await import("../src/tools/index");
@@ -129,6 +130,23 @@ describe("GitCommit", () => {
         expect(r.isError).toBeFalsy();
         expect(git(cwd, "show", "--name-only", "--format=", "HEAD").split("\n").sort()).toEqual(["src/a.ts", "top.txt"]);
         expect(git(cwd, "status", "--porcelain")).toBe("?? src/src/");
+    });
+
+    test("a deleted file in a folder that's gone too is the one named, however its path is written", async () => {
+        const { cwd } = repo();
+        // Where a path read wrong would lead: "/repo/./src/gone" cut to the length of "/repo/src" leaves "c/gone".
+        for (const f of ["src/gone/a.ts", "src/c/gone/a.ts"]) {
+            mkdirSync(join(cwd, dirname(f)), { recursive: true });
+            writeFileSync(join(cwd, f), "one\n");
+        }
+        git(cwd, "add", ".");
+        git(cwd, "commit", "-qm", "both");
+        rmSync(join(cwd, "src/gone"), { recursive: true });
+        writeFileSync(join(cwd, "src/c/gone/a.ts"), "two\n");
+        const r = await run(GitCommitTool, { message: "Remove a", paths: [`${cwd}/./src/gone/a.ts`] }, ctxFor(cwd));
+        expect(r.isError).toBeFalsy();
+        expect(git(cwd, "show", "--name-status", "--format=", "HEAD").trim()).toBe("D\tsrc/gone/a.ts");
+        for (const p of ["/./src/gone/x", "/src/./gone/x", "//src//gone/x", "/src/gone/../gone/x"]) expect(canonical(cwd + p)).toBe(join(canonical(cwd), "src/gone/x"));
     });
 
     test("more changed files than one commit takes is refused up front, not cut short", async () => {

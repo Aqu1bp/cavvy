@@ -1,5 +1,5 @@
 import { homedir } from "os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { lstatSync, readlinkSync, realpathSync, closeSync, openSync, readSync, statSync } from "fs";
 
 export function expandPath(p: string, cwd: string): string {
@@ -25,9 +25,10 @@ export function canonical(p: string, hops = 0): string {
                 // not there at all
             }
         }
-        const parent = resolve(p, "..");
-        if (parent === p) return p;
-        return join(canonical(parent, hops), p.slice(parent.length + (parent.endsWith(sep) ? 0 : 1)));
+        // Its name is taken from the path in full: one with "/./" or "//" in it is longer than its folder's says.
+        const full = resolve(p);
+        const parent = dirname(full);
+        return parent === full ? full : join(canonical(parent, hops), basename(full));
     }
 }
 
