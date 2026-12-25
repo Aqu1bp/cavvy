@@ -349,11 +349,14 @@ export class Session {
         if (existsSync(this.file)) return;
         try {
             appendFileSync(this.file, redactedJson({ t: "meta", ...this.meta }) + "\n", { mode: 0o600 });
-            chmodSync(this.file, 0o600);
         } catch (error) {
             rmSync(this.file, { force: true });
             throw error;
         }
+        // Made so already (mode, above). A drive without permissions can refuse this, and it's saved all the same.
+        try {
+            chmodSync(this.file, 0o600);
+        } catch {}
     }
 
     /** Whether it's on disk now. Without a line: what waits (saving failed) is written, if it can be now. */

@@ -155,6 +155,23 @@ describe("Session persistence", () => {
         s.release();
     });
 
+    test("a session is saved where the file's permissions can't be set (some drives have none)", () => {
+        const refused = spyOn(fs, "chmodSync").mockImplementation(() => {
+            throw Object.assign(new Error("EPERM: operation not permitted, chmod"), { code: "EPERM" });
+        });
+        const s = Session.create(project());
+        const told: (string | undefined)[] = [];
+        s.onSaving = (e) => told.push(e?.message);
+        try {
+            s.push(user("the first"));
+            s.push(assistant("the second"));
+        } finally {
+            refused.mockRestore();
+        }
+        s.release();
+        expect([said(s.path), told, s.unsaved]).toEqual([["the first", "the second"], [], false]);
+    });
+
     test("what a full disk kept from being saved is saved once there's room, with nothing more written", async () => {
         const was = savingRetry.ms;
         savingRetry.ms = 50;
