@@ -215,6 +215,39 @@ test("a sign-in the phone makes is taken with what it's for, and is only that ph
     expect(link.check(mine)).toBeUndefined();
 });
 
+test("a phone's window over a new connection ends the one it left without a word, and nobody else's", async () => {
+    let open = 0;
+    const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req, s) => (s.upgrade(req) ? undefined : new Response("")), websocket: { open: () => void open++, close: () => void open--, message() {} } });
+    cleanup.push(() => srv.stop(true));
+    const { link } = machine({ port: () => srv.port! });
+    const [a, b] = [await phone(link), await phone(link)];
+    await link.allow({ id: a.id, name: "a" });
+    await link.allow({ id: b.id, name: "b" });
+    // Held until the end: one nobody holds is collected, and closed.
+    const held: BiStream[] = [];
+    const window = async (c: Connection, head: object = {}) => {
+        const was = open;
+        const s = await c.openBi();
+        held.push(s);
+        await s.send.writeAll(enc.encode(JSON.stringify({ open: "cavvy", ...head }) + "\nGET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"));
+        for (let i = 0; i < 100 && open === was; i++) await Bun.sleep(10);
+    };
+    const [left, other] = [await a.connect(LINK_ALPN), await b.connect(LINK_ALPN)];
+    await window(left);
+    await window(other);
+    expect(open).toBe(2);
+    // Pictures alone, or a question, say nothing of where its window is.
+    const now = await a.connect(LINK_ALPN);
+    await ask(now, { open: "hello" });
+    await window(now, { pictures: true });
+    expect([open, left.closeReason()]).toEqual([3, null]);
+    await window(now);
+    expect(await left.closed()).toContain("replaced");
+    for (let i = 0; i < 100 && open > 3; i++) await Bun.sleep(10);
+    expect(open).toBe(3);
+    expect([now.closeReason(), other.closeReason(), held.length]).toEqual([null, null, 4]);
+});
+
 test("nothing listens until there's a phone or a code, and its key stays the same", async () => {
     const { link } = machine();
     await link.start();

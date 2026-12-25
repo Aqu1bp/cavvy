@@ -520,6 +520,18 @@ export class PhoneLink {
         }
     }
 
+    /**
+     * The phone's window is on `c` now. An app has one connection to a machine, so the ones before it are left from a
+     * line that went away or an app that was closed, which say no goodbye: for up to half a minute they'd still count as
+     * a window that watches a page or has a draft.
+     */
+    private replaced(c: Connection, phone: string) {
+        for (const [old, of] of [...this.conns]) {
+            if (old === c) return;
+            if (of === phone) this.hangUp(old, "replaced");
+        }
+    }
+
     private async stream(c: Connection, phone: string, s: BiStream) {
         const { line, rest } = await within(firstLine(s), LINE_MS);
         const head = JSON.parse(line) as Head;
@@ -542,6 +554,7 @@ export class PhoneLink {
                 // Its key has said who it is: the sign-in it brings saves it a round trip for one of ours.
                 const brought = typeof head.token === "string" && /^[0-9a-f]{64}$/.test(head.token) ? head.token : undefined;
                 if (brought) this.admit(brought, phone, c);
+                if (head.pictures !== true) this.replaced(c, phone);
                 // Pictures give way: an answer or a list isn't to wait in line behind them.
                 if (head.pictures === true) await s.send.setPriority(-1);
                 return splice(s, this.host.port(), rest, [this.host.address ?? "127.0.0.1"], brought ? { ok: true, in: true } : undefined);
