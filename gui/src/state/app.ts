@@ -1634,6 +1634,20 @@ export async function openBeside(id: string): Promise<SessionHandle> {
     return openSession(id);
 }
 
+/**
+ * A session of machine `on`'s as it was kept when it was last open, in the window before that machine is asked: what
+ * came since follows, as it does after its connection dropped (reopen), as soon as there is one. Not `ready` until then.
+ */
+export async function showKept(snap: SessionSnapshot, on: string): Promise<void> {
+    const id = snap.state.id;
+    const link = await linkMade(on);
+    if (handles.has(id)) return;
+    linked(id, on, link);
+    const h = adopt(snap);
+    h.setReady(false);
+    if (link.state === "open") void reopen(h);
+}
+
 /** Show a session in the main view. Select immediately; only the newest request may finish navigation. */
 export async function activate(id: string | undefined, cwd?: string) {
     // One on another machine: opened here, over a connection to that machine's Cavvy (linkFor), as one of the window's

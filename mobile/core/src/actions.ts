@@ -27,6 +27,7 @@ import { copyText, openExternal } from "./platform";
 import { ask } from "./shims";
 import { dropCard, dropPage, openPageOf } from "./sign-in-open";
 import { dismiss, editSuggestion, openIt, pickFolder, restore, startIt } from "./suggest";
+import * as saved from "./saved";
 import { keyOf, plainTitle, waiting } from "../../../gui/src/state/suggested";
 import { tagText } from "../../../src/agent/suggestion-tags";
 import { signInAt } from "./views/terminal";
@@ -96,8 +97,11 @@ act({
     "machine.ask": (p) => askAgain(machineOfKey(p.key)!),
 
     // ---- sessions
-    activate: (p) => (homing++, setGoing(undefined), renew(machineOf(p.id)), activate(p.id)),
-    leave: () => setApp("activeId", undefined),
+    async activate(p) {
+        homing++, setGoing(undefined), renew(machineOf(p.id));
+        if (await saved.show(p.id)) await activate(p.id);
+    },
+    leave: () => (saved.elsewhere(), setApp("activeId", undefined)),
     interrupt: (p) => interrupt(p.id),
     rename: (p) => (p.text ?? p.title)?.trim() && rename(p.id, (p.text ?? p.title).trim()),
     regenerateTitle: (p) => regenerateTitle(p.id),
