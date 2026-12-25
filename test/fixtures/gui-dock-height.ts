@@ -22,7 +22,7 @@ test("the composer dock's measured height is the transcript's dock prop, and the
         usePane: () => ({ focused: () => true, parked, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }),
         Header: () => node("header"),
         Transcript: (p: { dock?: number }) => { transcript = p; return node("transcript"); },
-        FloatingBrowser: () => node("floating-browser"),
+        FloatingScreens: () => node("floating-screens"),
         Composer: () => node("composer"),
         ErrorCards: () => node("error-cards"),
         paneDock: (_key: object, h?: number) => windowDock.push(h),

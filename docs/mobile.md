@@ -29,6 +29,7 @@ A machine listens for phones only while a code is showing or it has a phone, and
 
 - **Sessions** lists every machine's, or one's: tap the title. What needs you, what has finished since you looked and what's working come first, then the rest by day. Swipe a row to pin, snooze or archive it, and hold it for the rest.
 - **A session** has the conversation, approvals, questions, plans, the queue, steering and Stop as on the desktop. The panels button opens its changes, files, terminal, browser, simulator, side chats and background work.
+- **Live previews** show the browser page or simulator the agent is using. They float over the chat: drag one to either side, pinch it or pull its corner to resize it, and the app remembers. Tap the picture to open the full panel, or tap **×** to hide that preview for the rest of the turn. Pages available only on your Mac have no preview.
 - **The browser** is the one on the machine the session runs on, as in the desktop's pane: what you open there, the agent can see. A page can be shown at the phone's width or a desktop's (one also open in the Mac's window keeps that window's), and **Open on this iPhone** opens it in Safari. A link to `localhost` in a conversation or a terminal opens on the phone too: the port is brought over the connection.
 - **The simulator** needs a Mac with Xcode, as on the desktop.
 - Pictures in a reply come as large as the phone draws them, beside the conversation, so a message never waits behind one. Tap one for all of its pixels. One the connection cut off comes by itself once it's back.
