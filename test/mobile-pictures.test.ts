@@ -47,6 +47,19 @@ test("one opened after its file changed isn't another picture under the same nam
     expect(await run("fileImage", { session, path: "later.png", closely: true, version: drawn.version }).catch((e) => e.code)).toBe("changed");
 });
 
+test("one kept on the phone isn't sent again until its file is another", async () => {
+    const file = join(machine.cwd, "kept.png");
+    copyFileSync(join(machine.cwd, "shot.png"), file);
+    const drawn = await run("fileImage", { session, path: "kept.png", have: "" });
+    expect(await run("fileImage", { session, path: "kept.png", have: drawn.version })).toEqual({ same: true });
+    copyFileSync(join(import.meta.dir, "..", "desktop", "src-tauri", "icons", "128x128.png"), file);
+    const now = await run("fileImage", { session, path: "kept.png", have: drawn.version });
+    expect(now.version).not.toBe(drawn.version);
+    expect((await size(now)).width).toBe(128);
+    expect(await run("roomFor", { session })).toBe("Mac");
+    expect(await run("roomFor", { session: "nobody's" })).toBeFalsy();
+});
+
 test("nothing that happens is told on it a second time", async () => {
     await run("rename", { id: session, title: "Pictures" });
     await until(() => phone.views.get("s")?.title === "Pictures");

@@ -174,10 +174,15 @@ act({
     },
     promptThumbs: async (p) => (await promptImages(p.session, p.pos, p.key)).map((i) => i.thumb),
     promptImages: async (p) => (await wholePromptImages(p.session, p.pos, p.key)).map((i) => ({ type: i.mediaType, data: i.data })),
-    /** A reply's picture as large as it's drawn there, or (`closely`) with all of its pixels: of the same file, by its `version`. */
+    /** Where what's kept of a session goes on the phone: nowhere when it, or its machine, is gone. */
+    roomFor: (p) => saved.roomFor(p.session),
+    /**
+     * A reply's picture as large as it's drawn there, or (`closely`) with all of its pixels: of the same file, by its
+     * `version`. `have`: the version of the one kept on the phone, which isn't sent again (`same`).
+     */
     async fileImage(p) {
-        const i = await rpc.call("fs.image", { sessionId: p.session, path: p.path, ...(p.closely ? { version: p.version || undefined } : { box: DRAWN }) });
-        return { data: i.data, copy: i.copy, version: i.version };
+        const i = await rpc.call("fs.image", { sessionId: p.session, path: p.path, ...(p.closely ? { version: p.version || undefined } : { box: DRAWN, have: p.have || undefined }) });
+        return i.same ? { same: true } : { data: i.data, copy: i.copy, version: i.version };
     },
     backOn: (p) => backOn(p.session),
 

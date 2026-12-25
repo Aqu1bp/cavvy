@@ -7,7 +7,7 @@ enum Drawer {
     /// As many as are worth finding again; the ones kept longest ago go first.
     private static let most = 60
     private static let folder = URL.cachesDirectory.appending(path: "conversations")
-    private static func plain(_ s: String) -> String { Data(s.utf8).base64EncodedString().replacingOccurrences(of: "/", with: "_") }
+    static func plain(_ s: String) -> String { Data(s.utf8).base64EncodedString().replacingOccurrences(of: "/", with: "_") }
     private static func at(_ machine: String, _ name: String) -> URL { folder.appending(path: plain(machine)).appending(path: plain(name)) }
 
     static func put(_ machine: String, _ name: String, _ text: String) throws {

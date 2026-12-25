@@ -109,13 +109,15 @@ private struct PromptImages: View {
         ViewThatFits(in: .horizontal) { pictures; ScrollView(.horizontal) { pictures }.scrollIndicators(.hidden).defaultScrollAnchor(.trailing) }
             .whenNear {
                 guard thumbs.isEmpty else { return }
-                do { thumbs = try await Shown.bring("promptThumbs", ask, session: session, key: key("thumbs"), waits: { _ in }).map(\.im); lost = false } catch { lost = !Task.isCancelled }
+                do { thumbs = try await Shown.bring("promptThumbs", ask, session: session, key: key("thumbs"), disk: kept("thumbs"), waits: { _ in }).map(\.im); lost = false } catch { lost = !Task.isCancelled }
             }
     }
     private func key(_ what: String) -> String { "\(session)\n\(jsonText(["pos": v.pos.v ?? 0, "key": v["key"].v ?? ""]))\n\(what)" }
+    /// They're named by what they are.
+    private func kept(_ what: String) -> String? { v["key"].string.map { "prompt\n\($0)\n\(what)" } }
     private func open(_ i: Int) {
-        let n = session, a = ask, k = key("whole")
-        let whole: Viewer.Whole = { waits in try await Shown.bring("promptImages", a, session: n, key: k, waits: waits).map(\.im) }
+        let n = session, a = ask, k = key("whole"), d = kept("whole")
+        let whole: Viewer.Whole = { waits in try await Shown.bring("promptImages", a, session: n, key: k, disk: d, waits: waits).map(\.im) }
         Viewer.show((0..<max(v.n.int ?? 1, 1)).map { thumbs.indices.contains($0) ? thumbs[$0] : nil }, at: i, whole: whole)
     }
     private var pictures: some View {
@@ -134,7 +136,7 @@ struct ToolThumbs: View {
     @State private var lost: Set<String> = []
     private func open(_ k: String) {
         let n = session
-        let whole: Viewer.Whole = { waits in try await Shown.bring("toolImage", ["session": n, "key": k], session: n, key: "\(n)\n\(k)\nwhole", waits: waits).map(\.im) }
+        let whole: Viewer.Whole = { waits in try await Shown.bring("toolImage", ["session": n, "key": k], session: n, key: "\(n)\n\(k)\nwhole", disk: "tool\n\(k)\nwhole", waits: waits).map(\.im) }
         Viewer.show([got[k]], whole: whole)
     }
     @Environment(\.p) private var p
@@ -144,7 +146,7 @@ struct ToolThumbs: View {
                 .onTapGesture { open(k) }
                 .whenNear {
                     guard got[k] == nil else { return }
-                    do { got[k] = try await Shown.bring("toolThumb", ["session": session, "key": k], session: session, key: "\(session)\n\(k)", waits: { _ in }).first?.im; lost.remove(k) } catch { if !Task.isCancelled { lost.insert(k) } }
+                    do { got[k] = try await Shown.bring("toolThumb", ["session": session, "key": k], session: session, key: "\(session)\n\(k)", disk: "tool\n\(k)", waits: { _ in }).first?.im; lost.remove(k) } catch { if !Task.isCancelled { lost.insert(k) } }
                 }
                 .accessibilityLabel(v.name.str).accessibilityAddTraits(.isButton)
         } } }.scrollIndicators(.hidden).scrollClipDisabled()

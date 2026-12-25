@@ -280,6 +280,9 @@ describe("fs.image", () => {
         expect(await size(all)).toMatchObject({ width: whole.width, height: whole.height });
         expect(all.data.length).toBeLessThan(shot.toString("base64").length);
         // What isn't a box isn't one.
+        // Held already: only said to be the same, until the file is another.
+        expect(await call("fs.image", { sessionId: id, path: "shot.png", box: { width: 300, height: 300 }, have: small.version })).toEqual({ mediaType: "image/png", data: "", version: small.version, same: true });
+        expect(await call("fs.image", { sessionId: id, path: "shot.png", box: { width: 300, height: 300 }, have: "0".repeat(24) })).toEqual(small);
         for (const box of [{ width: 0, height: 9 }, { width: "9", height: 9 }, 4, null]) expect(await call("fs.image", { sessionId: id, path: "shot.png", box })).toMatchObject({ mediaType: "image/png" });
     });
 
