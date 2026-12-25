@@ -161,14 +161,18 @@ async function connect(key: string): Promise<ConnectResult> {
         const r = await ask<{ port: number; token: string; brings?: boolean; machine?: MachineCardInfo }>("connect", { id: m.id, relay: m.relay, brings: m.brings });
         if (r.machine) met(key, r);
         // Nothing was asked of it on the way in: where it is now is, behind what's waited for.
-        else if (Date.now() - (asked.get(key) ?? 0) > ASK_CARD_MS) asked.set(key, Date.now()), void ask<{ brings?: boolean; machine?: MachineCardInfo }>("card", { id: m.id, relay: m.relay }).then((c) => met(key, c)).catch(() => asked.delete(key));
+        else if (Date.now() - (asked.get(key) ?? 0) > ASK_CARD_MS) asked.set(key, Date.now()), void ask<{ brings?: boolean; machine?: MachineCardInfo }>("card", { id: m.id, relay: m.relay }).then((c) => met(key, c)).catch((e) => lost(key, e));
         return { status: "connected", url: `ws://127.0.0.1:${r.port}/ws`, token: r.token };
     } catch (e) {
-        if (e instanceof AskError && e.code === "removed" && !m.removed) keep(machines.map((x) => (x.key === key ? { ...x, removed: true as const } : x)));
+        lost(key, e);
         return { status: "failed", problem: { message: (e as Error).message } };
     }
 }
 
+/** It couldn't be asked: said of it when that's because this phone isn't let in there any more. */
+function lost(key: string, e: unknown) {
+    if (e instanceof AskError && e.code === "removed" && !machineOfKey(key)?.removed) keep(machines.map((x) => (x.key === key ? { ...x, removed: true as const } : x)));
+}
 /** When each was last asked where it is, connected to without asking. */
 const asked = new Map<string, number>();
 const ASK_CARD_MS = 10 * 60_000;
