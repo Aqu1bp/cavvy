@@ -175,6 +175,44 @@ test("a sign-in goes with the connection it was made for", async () => {
     expect(link.check(token)).toBeUndefined();
 });
 
+test("a sign-in the phone makes is taken with what it's for, and is only that phone's", async () => {
+    const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("in") });
+    cleanup.push(() => srv.stop(true));
+    const { link } = machine({ port: () => srv.port! });
+    const [a, b] = [await phone(link), await phone(link)];
+    await link.allow({ id: a.id, name: "a" });
+    await link.allow({ id: b.id, name: "b" });
+    const mine = "ab".repeat(32);
+    const get = async (c: Connection, head: object) => {
+        const s = await c.openBi();
+        // All at once: nothing's waited for before the request.
+        await s.send.writeAll(enc.encode(JSON.stringify(head) + "\nGET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"));
+        return all(s);
+    };
+    const c = await a.connect(LINK_ALPN);
+    expect((await ask(c, { open: "hello" })).brings).toBe(true);
+    const got = await get(c, { open: "cavvy", token: mine });
+    expect(got.startsWith('{"ok":true,"in":true}\nHTTP/1.1 200')).toBe(true);
+    expect(link.check(mine)).toEqual({ machine: a.id });
+    // Another phone can't take it over, or use one that isn't a whole one.
+    const other = await b.connect(LINK_ALPN);
+    await get(other, { open: "cavvy", token: mine }).catch(() => "");
+    expect(link.check(mine)).toEqual({ machine: a.id });
+    expect((await get(other, { open: "cavvy", token: "short" })).startsWith('{"ok":true}\n')).toBe(true);
+    expect(link.check("short")).toBeUndefined();
+    // A phone from before says none, and is answered as it was.
+    expect((await get(other, { open: "cavvy" })).startsWith('{"ok":true}\n')).toBe(true);
+
+    // Connected anew before the old connection is given up: the sign-in goes on with the new one.
+    const again = await a.connect(LINK_ALPN);
+    expect((await get(again, { open: "cavvy", token: mine })).startsWith('{"ok":true,"in":true}')).toBe(true);
+    c.close(0n, enc.encode("bye"));
+    await Bun.sleep(200);
+    expect(link.check(mine)).toEqual({ machine: a.id });
+    link.remove(a.id);
+    expect(link.check(mine)).toBeUndefined();
+});
+
 test("nothing listens until there's a phone or a code, and its key stays the same", async () => {
     const { link } = machine();
     await link.start();
