@@ -236,7 +236,7 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
         asked = bounds.size
         if kind == .device { pictures.call("simulator.watch", ["side": Int(max(bounds.width, bounds.height) * min(traitCollection.displayScale, 2.5)), "video": true]) }
         // Follow the viewport the agent sees. A machine from before previews gets the agent's usual size.
-        else if preview { pictures.call("browser.watch", ["preview": true, "width": 1280, "height": 800, "scale": 1, "adapt": true]) }
+        else if preview { pictures.call("browser.watch", ["preview": true, "width": 1280, "height": 800, "scale": 1, "adapt": true, "pixels": Int(bounds.width * min(traitCollection.displayScale, 2.5))]) }
         // At 2, the scale its browser draws at (chrome.ts BROWSER_SCALE): at another, a reload could bring a picture cut from the wrong one.
         else if wide { pictures.call("browser.watch", ["width": 1280, "height": Int(bounds.height * 1280 / bounds.width), "scale": 2, "adapt": true]) }
         else { pictures.call("browser.watch", ["width": Int(bounds.width), "height": Int(bounds.height), "scale": 2, "adapt": true]) }

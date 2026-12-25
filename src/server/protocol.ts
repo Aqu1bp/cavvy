@@ -2980,9 +2980,10 @@ export interface Methods {
      * The window shows the session's current tab, in a pane of this size (CSS pixels; `scale`: device pixels per CSS pixel):
      * the page takes that size, and frames come as browser.frame until browser.unwatch. Another call with a new size resizes. `adapt`: they're as heavy as its
      * connection takes, and may be WebP (src/browser/pace.ts); it says in its browser.ack how long a word there and back takes, in ms.
-     * A chat preview follows the existing viewport. Its dimensions are a fallback for older machines.
+     * A chat preview follows the existing viewport. Its dimensions are a fallback for older machines. `pixels`: how many across it's
+     * drawn, so its pictures needn't have more; they may be WebP.
      */
-    "browser.watch": { params: { id: string; width: number; height: number; scale: number; adapt?: boolean; preview?: boolean }; result: BrowserState };
+    "browser.watch": { params: { id: string; width: number; height: number; scale: number; adapt?: boolean; preview?: boolean; pixels?: number }; result: BrowserState };
     "browser.unwatch": { params: { id: string }; result: null };
     /** The window has received this frame; decoding independently retains only the latest waiting picture. */
     "browser.ack": { params: { id: string; frameId: string; trip?: number }; result: null };
