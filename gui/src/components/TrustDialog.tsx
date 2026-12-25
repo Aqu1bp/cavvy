@@ -1,8 +1,9 @@
 import { createResource, For, Show } from "solid-js";
 import { ShieldQuestion } from "lucide-solid";
 import { machine } from "../lib/platform";
-import { tildify } from "../lib/format";
-import { app, reportError, rpc, setTrustRequest, trustRequest } from "../state/app";
+import { tildify } from "@words/format";
+import { app, rpc, setTrustRequest, trustRequest } from "../state/app";
+import { reportError } from "../state/toasts";
 import { trustAndContinue } from "../state/actions";
 import { Dialog } from "./ui/Dialog";
 

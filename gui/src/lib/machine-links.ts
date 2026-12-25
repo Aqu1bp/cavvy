@@ -1,4 +1,4 @@
-// Connections from this window to the Cavvy on other machines, for their sessions opened here (state/app.ts
+// Connections from this window to the Cavvy on other machines, for their sessions opened here (state/navigation.ts
 // activate): picking one doesn't load the window again on that machine, it's opened in this page over a connection of
 // its own, kept for as long as the page (going back to it is then as quick as to any session already open). This
 // computer's Cavvy says where each server's is and signs the window in there (servers.connect), as it does for a

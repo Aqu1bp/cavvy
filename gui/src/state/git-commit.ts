@@ -1,6 +1,7 @@
 // What the commit dialog does, loaded with it: none of it is needed when the window starts.
 import type { GitCommitHead } from "@shared/protocol";
-import { rpc, toast } from "./app";
+import { rpc } from "./app";
+import { toast } from "./toasts";
 import { refreshGitChanges } from "./changes";
 
 /** Only the commit dialog's explicit Commit click calls this. Errors stay in the dialog. */

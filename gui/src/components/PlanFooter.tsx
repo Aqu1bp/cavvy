@@ -2,12 +2,16 @@
 // after the window (Sidebar.tsx), with the plans' computations (lib/rail-plans.ts), not with it.
 
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
-import { app, checkLimits, handleFor, limitsFor, providersFor } from "../state/app";
+import { app } from "../state/app";
+import { checkLimits } from "../state/events";
+import { handleFor } from "../state/handles";
+import { limitsFor, providersFor } from "../state/machines";
 import { setSettingsTab } from "../state/ui";
 import { prefs } from "../state/prefs";
+import { sessionAccount } from "../lib/account-pick";
 import { now } from "../lib/clock";
 import { foldOrder, planFit, railFoot, type RailPlan } from "../lib/rail-plans";
-import { windowWords } from "../lib/limits";
+import { windowWords } from "@words/limits";
 import { heldOrder, planKey } from "../lib/plan-card";
 import { Menu } from "./ui/Menu";
 import { ProviderIcon } from "./ui/ProviderIcon";
@@ -19,7 +23,7 @@ export function PlanFooter(p: { recent: () => string[] }) {
         const st = handleFor(app.activeId)?.view.state;
         const provider = st?.model?.provider;
         // The session's machine's plans and limits: its account ("Default" there) isn't this computer's of that name.
-        return railFoot({ limits: limitsFor(app.activeId), providers: providersFor(app.activeId), provider, account: provider ? st?.accounts?.[provider] : undefined, recent: p.recent(), now: now() });
+        return railFoot({ limits: limitsFor(app.activeId), providers: providersFor(app.activeId), provider, account: sessionAccount(st?.accounts, provider), recent: p.recent(), now: now() });
     });
     return (
         <Show when={plans().length}>

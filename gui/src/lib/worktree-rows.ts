@@ -1,8 +1,8 @@
 // The worktrees Home's Branch menu lists (HomeMenus.tsx): a line each, by what tells them apart.
 
 import type { SessionSummary, WorktreeInfo } from "@shared/protocol";
-import { normalPath, worktreeOf } from "@shared/worktree-agents";
-import { basename, tildify } from "./format";
+import { normalPath, worktreeOf } from "../../../src/git/worktree-agents";
+import { basename, tildify } from "@words/format";
 
 export interface WorktreeRow {
     w: WorktreeInfo;

@@ -4,7 +4,7 @@ import { ArrowRight, ExternalLink, GitPullRequestDraft, Link, MoreHorizontal, Pe
 import type { GhIssue, GhIssueRow, GhPull, GhPullRow, GhThread } from "@shared/protocol";
 import { copyText, openExternal } from "../../lib/platform";
 import { readIn, type Job } from "../../lib/github";
-import { plural } from "../../lib/format";
+import { plural } from "@words/format";
 import { github, openGithub, setSettingsTab } from "../../state/ui";
 import { act, doing, filesEntry, issueEntry, pullEntry, rowOf, startIssue, workOn, type Entry, type Place } from "../../state/github";
 import { Counts } from "../blocks/DiffView";

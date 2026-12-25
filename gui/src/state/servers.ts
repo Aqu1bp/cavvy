@@ -9,7 +9,8 @@ import { createSignal } from "solid-js";
 import type { ServerSummary, ServerSyncItemResult } from "@shared/protocol";
 import { homeRpc } from "../lib/machines";
 import { os } from "../lib/platform";
-import { reportError, rpc, toast } from "./app";
+import { reportError, toast } from "./toasts";
+import { rpc } from "./app";
 import { terminalActions } from "./ui";
 
 /** What the user's own machine is called beside its servers. */

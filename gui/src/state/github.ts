@@ -5,12 +5,16 @@ import { batch, createMemo, createRoot, createSignal, untrack } from "solid-js";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import type { DiffLine, FileDiff, GhAction, GhActed, GhChoices, GhFile, GhFiles, GhGuide, GhIssue, GhIssueRow, GhLabel, GhList, GhPull, GhPullRow, GhView } from "@shared/protocol";
 import { RpcError } from "../lib/rpc";
-import { app, createSession, dismissToast, handleFor, homeAt, homeOn, homeProjects, linkedMachine, machineProjectsAgain, refreshProjects, requestTrust, rpc, rpcFor, setApp, toast, toasts, type HomeAt } from "./app";
+import { app, homeOn, linkedMachine, requestTrust, rpc, rpcFor, setApp } from "./app";
+import { createSession, homeAt, refreshProjects, type HomeAt } from "./home";
+import { handleFor } from "./handles";
+import { dismissToast, toast, toasts } from "./toasts";
+import { homeProjects, machineProjectsAgain } from "./machines";
 import { chooseProject } from "./actions";
 import { github, gitModule, openGithub, requestComposerFocus, setSettingsTab } from "./ui";
-import { basename, plural } from "../lib/format";
+import { basename, plural } from "@words/format";
 import { draftOf, issuePrompt, jobPrompt, landed, OPEN, reviewParts, type Job } from "../lib/github";
-import { buildComment, type ReviewComment } from "../lib/review-comments";
+import { buildComment, type ReviewComment } from "@words/review-comments";
 
 // ---- Whose repository ----
 
@@ -498,7 +502,7 @@ export async function setViewed(p: Place, number: number, path: string, on: bool
     }
 }
 
-/** As the machine says it too (src/server/github/act.ts). */
+/** As the machine says it too (src/github/act.ts). */
 const MOVED = "New commits were pushed since you looked. Check them, then try again.";
 export type Verdict = "comment" | "approve" | "changes";
 /** Sends the review: its verdict, what's written for it, and the comments waiting. `seen`: the commit it was begun on. Whether it went; if not, why is said ("moved": there are new commits, and it's of those from now on). */

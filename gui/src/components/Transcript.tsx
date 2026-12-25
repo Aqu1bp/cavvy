@@ -2,7 +2,10 @@ import { createEffect, createMemo, createSignal, For, lazy, on, onCleanup, onMou
 import { ArrowDown, ArrowUpLeft, GitFork } from "lucide-solid";
 import type { Turn } from "@shared/protocol";
 import { fork, forkAnchor } from "../state/actions";
-import { activate, app, earlierArriving, fillGap, forgetEarlier, loadEarlier, loadEarlierTo, loadTurn, onRenew, onReset, rpc, toast, transcriptMounted, type SessionHandle } from "../state/app";
+import { activate } from "../state/navigation";
+import { app, rpc, type SessionHandle } from "../state/app";
+import { earlierArriving, fillGap, forgetEarlier, loadEarlier, loadEarlierTo, loadTurn, onRenew, onReset, transcriptMounted } from "../state/handles";
+import { toast } from "../state/toasts";
 import { findOpen, jumpTarget, openFind, panelHold, setFindQuery, rewindTarget, setJumpTarget, setRewindOpen, shellLayout, takeDockGlide } from "../state/ui";
 import { GROW_EASE, GROW_MS } from "../lib/composer-size";
 import { prefs } from "../state/prefs";
@@ -10,7 +13,7 @@ import { AGAIN, anchoredTop, atBottom, FAR, STAGED, onBuildAgain, firstBelow, fi
 import { turnAt } from "../lib/find";
 import { FOLLOW_ROOM, ROOM_KEPT, ROOM_WRITTEN_MS, roomFor, roomLeft } from "../lib/follow";
 import { GLIDE_MAX, glideFrom, heldTurns, liveLine, specialActivity } from "../lib/live-line";
-import { isLive } from "../lib/tool-words";
+import { isLive } from "@words/tool-words";
 import { BuiltFromEnd, DrawnAgain, revealing, wordsFlowing } from "../lib/reveal";
 import { onStep } from "../lib/stream-clock";
 import { observeWorkRendering } from "../lib/work-rendering";
@@ -125,7 +128,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
     // SessionView is keyed by handle; save on disposal, restore on the next mount.
     const id = p.handle.id;
     const viewed = p.handle;
-    // In the window (shown, parked or held): its session keeps what it has (state/app.ts letGoOutOfSight).
+    // In the window (shown, parked or held): its session keeps what it has (state/handles.ts letGoOutOfSight).
     transcriptMounted(viewed, true);
     const saved = p.saved;
     const openWork = new Set(saved?.openWork);

@@ -5,9 +5,11 @@
 
 import { createEffect, createSignal, For, on, Show } from "solid-js";
 import type { TrashedSessionSummary } from "@shared/protocol";
-import { activate, reportError, restoredFrom, rpc } from "../state/app";
+import { activate } from "../state/navigation";
+import { reportError } from "../state/toasts";
+import { restoredFrom, rpc } from "../state/app";
 import { deletedOpen, setDeletedOpen } from "../state/ui";
-import { ago } from "../lib/format";
+import { ago } from "@words/format";
 import { Dialog } from "./ui/Dialog";
 
 export function RecentlyDeleted() {

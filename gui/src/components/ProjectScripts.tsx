@@ -7,10 +7,12 @@ import { createEffect, createSignal, For, lazy, on, onCleanup, Show, Suspense } 
 import { Dynamic } from "solid-js/web";
 import { ArrowUp, Bug, ChevronDown, Download, FlaskConical, Hammer, ListChecks, Pencil, Play, Plus, Trash2 } from "lucide-solid";
 import { SCRIPT_LIMITS, type ProjectScript, type ProjectScripts as ScriptList, type ScriptIcon } from "@shared/protocol";
-import { app, connFor, reportError, rpcFor } from "../state/app";
+import { app, rpcFor } from "../state/app";
+import { connFor } from "../state/machines";
+import { reportError } from "../state/toasts";
 import { terminalActions } from "../state/ui";
 import { Popover } from "./ui/Popover";
-import { tildify } from "../lib/format";
+import { tildify } from "@words/format";
 
 /** Not in the startup bundle: fetched as the pointer or the keyboard reaches what opens it. */
 const dialog = () => import("./ScriptDialog");

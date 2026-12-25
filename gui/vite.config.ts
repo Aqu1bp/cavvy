@@ -5,6 +5,7 @@ import solid from "vite-plugin-solid";
 import { fileURLToPath } from "node:url";
 
 const shared = fileURLToPath(new URL("../src/server", import.meta.url));
+const words = fileURLToPath(new URL("../src/words", import.meta.url));
 
 /** public/theme-boot.js runs before the first paint, as written, so it's copied as it is: minified here, it's fetched and parsed in half the bytes. */
 function minifyBoot(): Plugin {
@@ -37,7 +38,7 @@ export default defineConfig({
     envDir: false,
     // Relative URLs: the same build loads from the desktop app (tauri://) and from `cavvy gui` (http://).
     base: "./",
-    resolve: { alias: { "@shared": shared } },
+    resolve: { alias: { "@shared": shared, "@words": words } },
     clearScreen: false,
     worker: { format: "es" },
     server: {
@@ -53,5 +54,7 @@ export default defineConfig({
         sourcemap: false,
         chunkSizeWarningLimit: 900,
         assetsInlineLimit: 0,
+        // What the window needs at startup in one file: otherwise each piece a lazy one shares with it is a file and a request of its own.
+        rolldownOptions: { output: { codeSplitting: { groups: [{ name: "window", tags: ["$initial"] }] } } },
     },
 });

@@ -13,7 +13,7 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
     "types": ["vite/client"],
-    "paths": { "@shared/*": ["../src/server/*"] }
+    "paths": { "@shared/*": ["../src/server/*"], "@words/*": ["../src/words/*"] }
   },
   "include": ["src", "../src/server/protocol.ts", "../src/server/timeline.ts"]
 }

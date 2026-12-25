@@ -1,11 +1,12 @@
-// What the server says about themes, handled once one comes: the window's first load carries none of it (state/app.ts
+// What the server says about themes, handled once one comes: the window's first load carries none of it (state/events.ts
 // only hands these on).
 
 import { createEffect, createRoot, createSignal } from "solid-js";
 import type { ServerEvent, ThemeEntry, ThemeReplaced, ThemeReport } from "@shared/protocol";
 import { machine } from "../lib/platform";
 import type { Rpc } from "../lib/rpc";
-import { app, reportError, rpc, toast } from "./app";
+import { app, rpc } from "./app";
+import { reportError, toast } from "./toasts";
 import { activeTheme, prefs } from "./prefs";
 import { addThemeEntry, afterFade, applyTheme, listKnown, localThemes, setThemeEntries, shown, themeName, whenDrawn } from "./theme";
 import { setSettingsTab } from "./ui";
@@ -39,7 +40,7 @@ createRoot(() => {
         const scheme = activeTheme();
         if (up()) void themeRpc().then((r) => r.call("themes.showing", { id, scheme })).catch(() => undefined);
     });
-    // A window on a server lists this computer's themes when it reaches it, and again after it's been away (state/app.ts
+    // A window on a server lists this computer's themes when it reaches it, and again after it's been away (state/events.ts
     // does it for a window's own connection).
     if (machine)
         createEffect(() => {
@@ -54,7 +55,7 @@ export async function refreshThemes() {
     setThemeEntries(await (await themeRpc()).call("themes.list", {}));
 }
 
-/** One of this computer's events about themes (state/app.ts and lib/machines.ts hand them on). */
+/** One of this computer's events about themes (state/events.ts and lib/machines.ts hand them on). */
 export function onThemeEvent(ev: ServerEvent) {
     if (ev.type === "themes.changed") return void themesChanged(ev.themes);
     if (ev.type === "theme.apply") void themeApplied(ev.id, ev.entry, ev.request, ev.replaced);

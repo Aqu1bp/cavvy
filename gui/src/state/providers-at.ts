@@ -5,7 +5,8 @@
 import { createContext, useContext } from "solid-js";
 import type { ProviderInfo } from "@shared/protocol";
 import type { Rpc } from "../lib/rpc";
-import { app, refreshModels, refreshProviders, refreshSettings, rpc } from "./app";
+import { app, rpc } from "./app";
+import { refreshModels, refreshProviders, refreshSettings } from "./events";
 
 export interface ProvidersAt {
     /** The server's name; left out for the machine the window is on. */

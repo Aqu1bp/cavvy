@@ -4,12 +4,12 @@ import { createComputed, createEffect, createMemo, createResource, createSignal,
 import { AlertTriangle, ArrowUpRight, ChevronRight, Clock, CornerDownRight, Folder, FolderGit2, GitFork, MessageSquareText, RotateCcw, Square, ExternalLink, SquareTerminal } from "lucide-solid";
 import { tip } from "../lib/tip";
 import type { AgentRun, Block, CompactBlock, FileDiff as Diff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, Turn, TurnPlace } from "@shared/protocol";
-import { basename, firstChangedLine, plural, promptTime, shortPrompt, stripAnsi, tildify } from "../lib/format";
+import { basename, firstChangedLine, plural, promptTime, shortPrompt, stripAnsi, tildify } from "@words/format";
 import { cardShape, incompleteLine, placeName, PLACES_SHOWN, placeSub, placeRows, placesTotal, sharedLine, WHO_NAMED, workers, type OwnPlace } from "../lib/turn-places";
 import { agentProvider } from "../lib/agent-marks";
 import { liveLine, workedLabel, workSegments } from "../lib/live-line";
 import { formatSize } from "../lib/attachments";
-import { linesLabel, linesPhrase, splitComments } from "../lib/review-comments";
+import { linesLabel, linesPhrase, splitComments } from "@words/review-comments";
 import { prefs } from "../state/prefs";
 import { changedOutside, fetchGitChanges, gitRefreshGen, lastEnded, sessionReadReady, type GitView } from "../state/changes";
 import { openInEditor, openReview, openWorktreeReview } from "../state/actions";
@@ -19,12 +19,15 @@ import { ActivityGroup, groupBlocks, Stat, Thinking, WorkRun, type Item } from "
 import { Markdown } from "./blocks/Markdown";
 import { CopyButton, Spinner } from "./ui/bits";
 import { ProviderIcon } from "./ui/ProviderIcon";
-import { activate, app, awayMachine, editorReaches, handleFor, handleVersion, loadTurn, openFileLabel, restoredFrom, toast } from "../state/app";
+import { activate } from "../state/navigation";
+import { app, awayMachine, editorReaches, openFileLabel, restoredFrom } from "../state/app";
+import { handleFor, handleVersion, loadTurn } from "../state/handles";
+import { toast } from "../state/toasts";
 import { machine, os } from "../lib/platform";
 import { Notice } from "./blocks/Notices";
 import { tagsFor } from "../lib/tags-slot";
-import { commandLead } from "../lib/commands";
-import { hasCompactSummary, hasErrorCard, isWorkRow, leadingNotices, onlyLimit, quietBlocks, quietWake, shownBlocks } from "../lib/notices";
+import { commandLead } from "@words/commands";
+import { hasCompactSummary, hasErrorCard, isWorkRow, leadingNotices, onlyLimit, quietBlocks, quietWake, shownBlocks } from "@words/notices";
 import { LiveLine, motionMs } from "./LiveLine";
 
 /** A work log opened by a click: segments drawn at once, then in each frame after. */

@@ -7,7 +7,8 @@ import { reconcile } from "solid-js/store";
 import type { ServerProblem, SessionSearchResult, UnknownHost } from "@shared/protocol";
 import { credentials, electron, machine, MACHINE_KEY, windowKey } from "./platform";
 import { Rpc, type Credentials } from "./rpc";
-import { app, pendingPicked, rpc, setApp, setConnNote, themeEvents } from "../state/app";
+import { app, rpc, setApp, setConnNote } from "../state/app";
+import { pendingPicked, themeEvents } from "../state/events";
 import { PICKED_KEY } from "./picked";
 import { pickedOf } from "./picked-leaving";
 import { inspectorPane, PANE_KEY } from "../state/ui";
@@ -68,7 +69,7 @@ if (home) {
     /** The window's own server's hits: its own, whatever it says of them (one can't be opened on another machine). */
     const ownSearch = (params: unknown): Promise<SessionSearchResult> => {
         own = true;
-        const here = rpc.call("sessions.search", params as never).then((r) => (Array.isArray(r.hits) ? { ...r, hits: r.hits.filter((h) => h && typeof h === "object" && typeof h.id === "string" && typeof h.at === "number").map(({ machine: _, ...h }) => h) } : r));
+        const here = rpc.call("sessions.search", params as never).then((r) => ({ ...r, hits: r.hits.map(({ machine: _, ...h }) => h) }));
         own = false;
         return here;
     };
@@ -77,12 +78,12 @@ if (home) {
         // Not waited on past a server's own time to answer (far-search.ts FAR_SEARCH_MS): one that's stuck doesn't hold the window's own hits.
         const there = Promise.race([(ask("sessions.search", { ...(params as object), others: machine }) as Promise<SessionSearchResult>).catch(() => undefined), new Promise<undefined>((done) => setTimeout(done, HOME_SEARCH_MS))]);
         return Promise.all([here, there]).then(([a, b]) => {
-            if (a.stale || !b || b.stale || !Array.isArray(b.hits)) return a;
+            if (a.stale || !b || b.stale) return a;
             // As many as were asked for, as the Cavvys count them (engine.ts searchSessions).
             const asked = Number((params as { limit?: unknown }).limit);
             const limit = Math.max(1, Math.min(Math.floor(Number.isFinite(asked) ? asked : 50), 200));
-            // Only what can be shown and opened; the window's own server's are its own to find.
-            const theirs = b.hits.filter((h) => h && typeof h === "object" && typeof h.id === "string" && typeof h.at === "number" && h.machine !== machine).map((h) => ({ ...h, machine: h.machine ?? "" }));
+            // The window's own server's are its own to find.
+            const theirs = b.hits.filter((h) => h.machine !== machine).map((h) => ({ ...h, machine: h.machine ?? "" }));
             return { partial: a.partial || b.partial === true, ...(a.pending || b.pending === true ? { pending: true } : {}), hits: [...a.hits, ...theirs].sort((x, y) => y.at - x.at).slice(0, limit) };
         });
     };

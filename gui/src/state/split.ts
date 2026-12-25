@@ -6,7 +6,10 @@
 
 import { batch, createContext, createRoot, createSignal, useContext } from "solid-js";
 import { createStore, unwrap } from "solid-js/store";
-import { activate, app, forgetSession, handleFor, machineOf, onScreen, openBeside, restoredFrom, wasDeleted } from "./app";
+import { activate, openBeside } from "./navigation";
+import { app, machineOf, restoredFrom } from "./app";
+import { forgetSession } from "./sessions";
+import { handleFor, onScreen, wasDeleted } from "./handles";
 import { RpcError } from "../lib/rpc";
 import { safeRenderText } from "../lib/render-error";
 import { agentFocus, inspectorPane, review, setAgentFocus, setInspectorPane, setReview, splitActions } from "./ui";

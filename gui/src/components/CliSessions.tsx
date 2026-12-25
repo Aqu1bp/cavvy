@@ -10,7 +10,7 @@ import { app, rpc } from "../state/app";
 import { continueCliSession } from "../state/actions";
 import { cliListedBefore, listCli } from "../state/home-ahead";
 import { setSettingsTab } from "../state/ui";
-import { ago } from "../lib/format";
+import { ago } from "@words/format";
 import { now } from "../lib/clock";
 import { Dialog } from "./ui/Dialog";
 import { ProviderIcon } from "./ui/ProviderIcon";

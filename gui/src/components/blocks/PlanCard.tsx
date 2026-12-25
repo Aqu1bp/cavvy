@@ -1,11 +1,14 @@
 import { createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { Copy, Ellipsis, FolderGit2, GitBranch, Save } from "lucide-solid";
 import type { ToolBlock } from "@shared/protocol";
-import { activate, app, handleFor, reportError, rpc, toast } from "../../state/app";
+import { activate } from "../../state/navigation";
+import { app, rpc } from "../../state/app";
+import { handleFor } from "../../state/handles";
+import { reportError, toast } from "../../state/toasts";
 import { setPlanDialog } from "../../state/ui";
 import { copyText } from "../../lib/platform";
-import { tildify } from "../../lib/format";
-import { linkOwner, planBody, planCalls, planState, planTitle } from "../../lib/plan-chat";
+import { tildify } from "@words/format";
+import { linkOwner, planBody, planCalls, planState, planTitle } from "@words/plan-chat";
 import { Menu } from "../ui/Menu";
 import { Markdown } from "./Markdown";
 

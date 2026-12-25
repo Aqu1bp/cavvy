@@ -1,7 +1,11 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, on, Show } from "solid-js";
 import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, Infinity as InfinityIcon, Layers, Plus, RefreshCw, Search, Settings2, Star, Zap } from "lucide-solid";
 import { planLimitKey, type AccountInfo, type EffortLevel, type ModelSummary, type PlanLimits, type ProviderInfo, type ProviderModels } from "@shared/protocol";
-import { app, awayMachine, handleFor, limitsFor, modelsFor, noModel, providersFor, refreshModels, refreshModelsFor, servedFor, toast } from "../state/app";
+import { app, awayMachine, noModel } from "../state/app";
+import { handleFor } from "../state/handles";
+import { limitsFor, modelsFor, providersFor, servedFor } from "../state/machines";
+import { refreshModels, refreshModelsFor } from "../state/events";
+import { toast } from "../state/toasts";
 import { setEffort, setModel, setFastMode, setAccount } from "../state/actions";
 import { prefs, setPrefs } from "../state/prefs";
 import { comparePicks, setAddAccountFor, setComparePicks, setSettingsTab } from "../state/ui";
@@ -11,9 +15,9 @@ import { Menu } from "./ui/Menu";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { withShortcut } from "../state/keybindings";
 import { effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, effortStep, takesEffort, type Effort } from "../lib/effort";
-import { offeredAccounts, sendsAccountPick } from "../lib/account-pick";
-import { limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, windowShort, type NearLimit } from "../lib/limits";
-import { covers } from "@shared/plan-meter";
+import { cliOf, offeredAccounts, sendsAccountPick, sessionAccount } from "../lib/account-pick";
+import { limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, windowShort, type NearLimit } from "@words/limits";
+import { covers } from "../../../src/backends/plan-meter";
 import { now } from "../lib/clock";
 import { pickerSlot } from "../lib/picker-slot";
 import "../styles/model-picker.css";
@@ -165,11 +169,11 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
 
     // The accounts of the machine the session is on: another machine's session opened here has that machine's.
     const away = () => machineOn() !== undefined;
-    const accountInfo = (provider = currentProvider()) => providers().find((p) => p.id === provider)?.agentCli;
+    const accountInfo = (provider = currentProvider()) => (provider ? providers().find((p) => p.id === cliOf(provider))?.agentCli : undefined);
     /** The session whose model, effort, speed and account it sets: the one it's for, else the one shown (none on Home). */
     // A pick target has no session: nothing here is sent to one, and its accounts are the machine's defaults.
     const target = () => (p.pickTarget ? undefined : (p.sessionId ?? app.activeId));
-    const selectedAccount = (provider = currentProvider()) => target() ? handleFor(target()!)?.view.state.accounts?.[provider ?? ""] ?? "default" : accountInfo(provider)?.defaultAccount ?? "default";
+    const selectedAccount = (provider = currentProvider()) => target() ? sessionAccount(handleFor(target()!)?.view.state.accounts, provider) ?? "default" : accountInfo(provider)?.defaultAccount ?? "default";
     /** Every account the machine has for it. */
     const allAccounts = (provider = currentProvider()) => accountInfo(provider)?.accounts ?? [{ id: "default", name: "Default" }];
     /** The ones to offer (lib/account-pick.ts): not one that isn't signed in on this machine. */
@@ -289,25 +293,26 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     // The provider whose heading has its accounts: a CLI provider, in its own list.
     const acctProvider = () => (!p.pickTarget && !q() && filter() !== FAVORITES && accountInfo(filter()) && accountInfo(filter())!.multiAccount !== false ? filter() : undefined);
     /** A plan nearing or at its limit: its fullest window's percentage, from 80%; 100 once reached. */
-    // The limits of the session's machine's accounts: another machine's "Default" isn't this computer's.
+    // The limits of the session's machine's accounts: another machine's "Default" isn't this computer's. A named
+    // instance has none of its own: it may bill elsewhere, so only its CLI's accounts say theirs, not its models.
     const limitOf = (provider: string, id: string) => (p.pickTarget ? p.pickTarget.limits() : limitsFor(p.sessionId))[planLimitKey(provider, id)];
     const accountLimit = (provider: string, id: string) => {
-        return nearLimit(meterOf(limitOf(provider, id), now()));
+        return nearLimit(meterOf(limitOf(cliOf(provider), id), now()));
     };
     const accountTip = (provider: string, a: Partial<AccountInfo> & { id: string }) => {
-        const m = meterOf(limitOf(provider, a.id), now());
+        const m = meterOf(limitOf(cliOf(provider), a.id), now());
         const limits = m?.reached ? `Limit reached${m.resets ? `, resets ${m.resets}` : ""}` : m?.windows.map(windowShort).filter(Boolean).join(", ");
         // Named as every surface names a plan (planTitle), then its email and whether it can be used.
-        const title = planTitle(providers().find((x) => x.id === provider), a.id).title;
+        const title = planTitle(providers().find((x) => x.id === cliOf(provider)), a.id).title;
         return [[title, accountDetail({ ...a, plan: undefined })].filter(Boolean).join(" · "), limits].filter(Boolean).join(". ") || undefined;
     };
     const pickAccount = (provider: string, a: { id: string }) => {
-        const needed = Boolean(target() && handleFor(target()!)?.view.state.accountNeeded === provider);
+        const needed = Boolean(target() && handleFor(target()!)?.view.state.accountNeeded === cliOf(provider));
         if (sendsAccountPick(a.id, selectedAccount(provider), { missing: missingAccount(provider), needed })) void setAccount(provider, a.id, target());
     };
     const addAccount = (provider: string) => {
         p.setOpen(false);
-        setAddAccountFor(provider);
+        setAddAccountFor(cliOf(provider));
         setSettingsTab("providers");
     };
 
@@ -875,9 +880,9 @@ function EffortSlider(p: { levels: Effort[]; value?: EffortLevel; back?: EffortL
                 role="slider"
                 tabIndex={0}
                 aria-label="Reasoning effort"
-                aria-valuemin={1}
+                aria-valuemin={at() < 0 ? 0 : 1}
                 aria-valuemax={p.levels.length}
-                aria-valuenow={at() >= 0 ? at() + 1 : undefined}
+                aria-valuenow={at() + 1}
                 aria-valuetext={p.levels[at()]?.label ?? "Default"}
                 onPointerDown={(e) => {
                     // Only the primary button picks; a right- or middle-click leaves the level alone.
@@ -912,7 +917,7 @@ function EffortSlider(p: { levels: Effort[]; value?: EffortLevel; back?: EffortL
                 <For each={steps()}>
                     {(l, i) => <span class="effort-stop" data-on={i() <= at() || undefined} data-hov={(i() === hover() && i() !== at() && !down()) || undefined} title={l.label} style={{ left: place(i()) }} aria-hidden="true" />}
                 </For>
-                <span class="effort-thumb" style={{ left: place(at()) }} aria-hidden="true" />
+                <span class="effort-thumb" hidden={at() < 0} style={{ left: place(at()) }} aria-hidden="true" />
                 <Show when={tip()}><span class="effort-inf" title={`Persistent: ${tip()}`} aria-hidden="true"><InfinityIcon size={15} /></span></Show>
             </div>
             {/* Each level's name under its stop: a click there picks it, as a click on the track does. */}

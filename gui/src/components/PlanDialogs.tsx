@@ -7,9 +7,11 @@
 import { createResource, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import { IMPLEMENT_MODES, type ImplementMode, type ImplementPlanResult, type PlanInfo } from "@shared/protocol";
 import { RpcError } from "../lib/rpc";
-import { basename, tildify } from "../lib/format";
+import { basename, tildify } from "@words/format";
 import { copyText, revealPath } from "../lib/platform";
-import { activate, app, awayMachine, revealsIn, rpc, rpcFor, sameMachine, toast } from "../state/app";
+import { activate } from "../state/navigation";
+import { app, awayMachine, revealsIn, rpc, rpcFor, sameMachine } from "../state/app";
+import { toast } from "../state/toasts";
 import { chooseFolder } from "../state/actions";
 import { planDialog, setFolderPickerOpen, setPlanDialog } from "../state/ui";
 import { errorOf, type FormError } from "./WorktreeDialogs";

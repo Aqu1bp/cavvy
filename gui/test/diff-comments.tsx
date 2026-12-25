@@ -6,7 +6,7 @@ import { createSignal } from "solid-js";
 import type { DiffLine, FileDiff } from "@shared/protocol";
 import { CommentBox, CommentCard } from "../src/components/blocks/DiffComments";
 import { DiffView, type DiffComments } from "../src/components/blocks/DiffView";
-import { buildComment, type ReviewComment } from "../src/lib/review-comments";
+import { buildComment, type ReviewComment } from "@words/review-comments";
 import { textRanges } from "../src/lib/find";
 import "../src/styles/tokens.css";
 import "../src/styles/base.css";

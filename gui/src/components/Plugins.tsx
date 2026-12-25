@@ -8,9 +8,11 @@ import { createMemo, createSignal, For, Match, onMount, Show, Switch, type JSX }
 import { Activity, Briefcase, CodeXml, Database, Ellipsis, ExternalLink, FlaskConical, GraduationCap, Palette, Puzzle, RefreshCw, Rocket, RotateCw, Search, Shield, Trash2, X } from "lucide-solid";
 import "../styles/plugins.css";
 import type { PluginActionParams, PluginInfo, PluginMarketplaceInfo, PluginScope, PluginsInfo } from "@shared/protocol";
-import { app, awayMachine, awayUnopened, linkFor, machineOf, reportError, rpc, toast } from "../state/app";
+import { app, awayMachine, awayUnopened, machineOf, rpc } from "../state/app";
+import { linkFor } from "../state/machines";
+import { reportError, toast } from "../state/toasts";
 import { machine as windowMachine, os } from "../lib/platform";
-import { ago, tildify } from "../lib/format";
+import { ago, tildify } from "@words/format";
 import { openExternal } from "../lib/platform";
 import { logoFor } from "../lib/avatars";
 import { categoryOf, logoOwner, type CategoryIcon } from "../lib/plugins";

@@ -1,12 +1,12 @@
 // The diff reader's worktree picker: which Cavvy sessions work in each
 // worktree (by their folder; the server says which sub-agents do, see
-// src/server/worktree-agents.ts), and the reader's choice of worktree, with
+// src/git/worktree-agents.ts), and the reader's choice of worktree, with
 // the views each worktree has.
 
 import type { SessionSummary, WorkingIn, WorktreeAgent } from "@shared/protocol";
-import { normalPath, worktreeOf } from "@shared/worktree-agents";
+import { normalPath, worktreeOf } from "../../../src/git/worktree-agents";
 import type { ReviewScope } from "../state/changes";
-import { plural } from "./format";
+import { plural } from "@words/format";
 
 export interface WorktreeWork {
     /** Cavvy sessions in it: running ones first, then the latest. */

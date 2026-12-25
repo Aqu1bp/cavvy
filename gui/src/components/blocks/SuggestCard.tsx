@@ -6,11 +6,13 @@ import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount,
 import { Check, ChevronDown, ChevronRight, CircleAlert, Folder, Laptop, Server, TriangleAlert, X } from "lucide-solid";
 import { createStore } from "solid-js/store";
 import type { EffortLevel, SuggestionFrom, SuggestionStarted, SuggestionState, Turn } from "@shared/protocol";
-import { app, connOn, handleFor, loadEarlier, machineOf, type SessionHandle } from "../../state/app";
+import { app, machineOf, type SessionHandle } from "../../state/app";
+import { connOn } from "../../state/machines";
+import { handleFor, loadEarlier } from "../../state/handles";
 import { chooseFolder } from "../../state/actions";
 import { setFolderPickerOpen } from "../../state/ui";
 import { sp } from "../../state/prefs";
-import { tildify } from "../../lib/format";
+import { tildify } from "@words/format";
 import { machine as windowMachine } from "../../lib/platform";
 import { awayKey, boxName, chooseEffort, chooseModel, defaultsOf, HERE, START_LIMITS, linkOn, listServers, listsOn, loadMachine, modelsKnownOn, modelsOf, openStarted, setSuggestion, startedOn, startSuggestion, visible, whyLine, windowCalls, type MachineChoice, type StartCalls } from "../../state/suggestions";
 import { pickerSlot } from "../../lib/picker-slot";

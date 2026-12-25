@@ -2,7 +2,7 @@
 // first). Plain functions of the server's data, tested from test/.
 
 import type { UsageRow, UsageSummary } from "@shared/protocol";
-import type { Meter, MeterWindow } from "./limits";
+import type { Meter, MeterWindow } from "@words/limits";
 
 /**
  * "40%, resets 4:40 PM": a window's bar caption in Usage (its name is beside it). A reached one isn't called reached

@@ -2,7 +2,7 @@
 // (src/providers/model-refs.ts): said once, in a toast.
 
 import type { ModelSettingName } from "@shared/protocol";
-import { toast } from "../state/app";
+import { toast } from "../state/toasts";
 
 export function resetToast(reset: readonly ModelSettingName[] | undefined) {
     if (!reset?.length) return;

@@ -9,12 +9,17 @@ import type { GitBranchEntry, GitBranchList, GitPrListInfo, GitPrWorktree, GitSy
 import { workingBranch } from "../lib/working-in";
 import { RpcError } from "../lib/rpc";
 import type { SessionHandle } from "../state/app";
-import { activate, app, connFor, createSession, handleFor, homeAt, homeFolderOf, homeKey, homeOn, linkedMachine, machineFor, machineOf, requestTrust, rowOf, rpc, setApp, setHomeDirect, toast, type HomeAt } from "../state/app";
+import { activate } from "../state/navigation";
+import { app, homeOn, linkedMachine, machineFor, machineOf, requestTrust, rowOf, rpc, setApp } from "../state/app";
+import { connFor } from "../state/machines";
+import { createSession, homeAt, homeKey, setHomeDirect, type HomeAt } from "../state/home";
+import { handleFor, homeFolderOf } from "../state/handles";
+import { toast } from "../state/toasts";
 import { newSession, openProject } from "../state/actions";
 import { changedOutside, refreshGitChanges, sessionReadReady } from "../state/changes";
 import { withShortcut } from "../state/keybindings";
 import { gitDialog, requestComposerFocus, setGitDialog } from "../state/ui";
-import { ago, plural, tildify } from "../lib/format";
+import { ago, plural, tildify } from "@words/format";
 import { openExternal } from "../lib/platform";
 import { Dialog } from "./ui/Dialog";
 import { Spinner } from "./ui/bits";
@@ -129,7 +134,7 @@ export function GitDialogs() {
  */
 type Row = { key: string; label: string; verb?: string; desc?: string; end?: string; action?: string; title?: string; icon: "local" | "remote" | "current" | "create" | "worktree" | "pr"; run: () => void; disabled?: boolean };
 
-/** The number of the pull request `s` names (#123, 123, or its github.com URL); git-pr.ts checks it again. */
+/** The number of the pull request `s` names (#123, 123, or its github.com URL); src/git/pr.ts checks it again. */
 export function prRef(s: string): number | undefined {
     const m = /^#(\d{1,9})$/.exec(s.trim()) ?? /^(?:https?:\/\/)?(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d{1,9})(?:[/?#].*)?$/i.exec(s.trim());
     return m ? Number(m[1]) : undefined;

@@ -3,10 +3,13 @@
 // model's result, started or why not.
 
 import { For, Match, Show, Switch } from "solid-js";
-import { activate, app, refreshProjects, refreshSessions, rpc } from "../state/app";
+import { activate } from "../state/navigation";
+import { app, rpc } from "../state/app";
+import { refreshProjects } from "../state/home";
+import { refreshSessions } from "../state/sessions";
 import { toWire } from "../lib/attachments";
 import { createRunSheet, type RunPhase as Phase } from "../lib/run-sheet";
-import { basename, tildify } from "../lib/format";
+import { basename, tildify } from "@words/format";
 import { branchName } from "../lib/home-project";
 import { modelName, runModelName } from "../lib/model-name";
 import { Dialog } from "./ui/Dialog";

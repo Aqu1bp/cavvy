@@ -1,5 +1,5 @@
 import type { SessionState, SessionSummary } from "@shared/protocol";
-import { duration } from "./format";
+import { duration } from "@words/format";
 
 export function sessionStatus(s: SessionSummary, now: number): { text: string; tone: string } | undefined {
     if (s.status === "waiting") {

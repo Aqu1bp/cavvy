@@ -4,7 +4,9 @@
 // (parked): switched back to, it's there as it was, nothing built or laid out again.
 
 import { batch, createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, Show, Switch, untrack } from "solid-js";
-import { activate, app, handleFor, type SessionHandle } from "../state/app";
+import { activate } from "../state/navigation";
+import { app, type SessionHandle } from "../state/app";
+import { handleFor } from "../state/handles";
 import { paneDock, shellLayout } from "../state/ui";
 import { canDrop, draggedSession, dropSession, endPaneOpen, focusPane, openPane, paneOpening, paneAgent, PaneContext, saveSplitRatio, setDraggedSession, setSplitDrag, split, splitDrag, splitIds, splitRatio, usePane, SESSION_DRAG, type Side } from "../state/split";
 import { columnSteps, splitShare, BAR_RAIL_ROOM, BAR_RUN_ROOM, PANE_NARROW } from "../lib/layout";
@@ -66,7 +68,7 @@ function SessionView(p: { handle: SessionHandle }) {
 /** A pane whose session isn't open here yet: its title, then (after a moment) that it's opening, or why it couldn't. */
 function OpeningPane(p: { id: string }) {
     const focusedOpen = () => app.opening?.id === p.id;
-    // The focused one opens as any session does (state/app.ts activate); the other, here.
+    // The focused one opens as any session does (state/navigation.ts activate); the other, here.
     const opening = () => (focusedOpen() ? app.opening : paneOpening[p.id]);
     createEffect(() => {
         if (focusedOpen()) return;

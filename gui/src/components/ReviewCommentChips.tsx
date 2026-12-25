@@ -1,7 +1,7 @@
 import { For, Show } from "solid-js";
 import { X } from "lucide-solid";
-import { linesLabel, linesPhrase, type ReviewComment } from "../lib/review-comments";
-import { basename, plural } from "../lib/format";
+import { linesLabel, linesPhrase, type ReviewComment } from "@words/review-comments";
+import { basename, plural } from "@words/format";
 
 /**
  * The review comments that go with the next message, one chip each: which lines, what it

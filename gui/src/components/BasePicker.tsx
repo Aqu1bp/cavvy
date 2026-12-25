@@ -5,7 +5,7 @@
 import { createEffect, createMemo, createResource, createSignal, For, on, Show } from "solid-js";
 import { Check, ChevronDown, Search } from "lucide-solid";
 import type { GitLogEntry } from "@shared/protocol";
-import { since } from "../lib/format";
+import { since } from "@words/format";
 import { Popover } from "./ui/Popover";
 
 /** Shown at once; typing narrows the rest. */

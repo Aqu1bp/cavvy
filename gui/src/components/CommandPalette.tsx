@@ -2,12 +2,15 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from
 import { Search } from "lucide-solid";
 import { MODE_LABELS, type SessionSearchHit } from "@shared/protocol";
 import { machine as windowMachine, os } from "../lib/platform";
-import { activate, app, handleFor, reportError, restoredFrom, rpc, sessionPresenceVersion } from "../state/app";
+import { activate } from "../state/navigation";
+import { app, restoredFrom, rpc } from "../state/app";
+import { handleFor, sessionPresenceVersion } from "../state/handles";
+import { reportError } from "../state/toasts";
 import { archive, chooseProject, exportSession, fork, newSession, openProject, openReview, setMode, togglePanel, toggleSidebar } from "../state/actions";
 import { prefs, setPrefs } from "../state/prefs";
 import { terminalOpen, setTerminalOpen } from "../state/terminal";
 import { openGithub, openGit, paletteOpen, setAgentFocus, setJumpTarget, setModelPickerOpen, setPaletteOpen, setRewindOpen, setSettingsTab } from "../state/ui";
-import { ago, tildify } from "../lib/format";
+import { ago, tildify } from "@words/format";
 import { recentProjects } from "../lib/home-project";
 import { MODES } from "./ModePicker";
 import { Dialog } from "./ui/Dialog";

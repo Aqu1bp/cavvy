@@ -1,7 +1,9 @@
 import { createEffect, createSignal, on, Show } from "solid-js";
 import { Check as CheckIcon, CircleAlert, GitPullRequest, Sparkles, TriangleAlert } from "lucide-solid";
 import type { GitPublishInfo, GitPrInfo } from "@shared/protocol";
-import { handleFor, rpc, toast } from "../state/app";
+import { handleFor } from "../state/handles";
+import { rpc } from "../state/app";
+import { toast } from "../state/toasts";
 import { commitUnavailable, refreshGitChanges } from "../state/changes";
 import { openExternal } from "../lib/platform";
 import { draftedBy } from "../lib/model-name";

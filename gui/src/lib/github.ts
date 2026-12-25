@@ -1,9 +1,9 @@
 // What the Pull requests and Issues screens work out from what GitHub said (components/github): how a list is grouped,
 // where a comment sits in a diff, when each check ran, and what an agent is asked. Pure, so it's tested without a page.
 import type { DiffLine, FileDiff, GhAction, GhCheck, GhCheckCounts, GhDraftComment, GhEvent, GhFile, GhIssue, GhMergeMethod, GhPull, GhPullRow, GhThread } from "@shared/protocol";
-import { stackOf } from "../../../src/server/github/stack";
-import { plural } from "./format";
-import { AROUND, buildComment, lineRef, locate, type ReviewComment } from "./review-comments";
+import { stackOf } from "../../../src/github/stack";
+import { plural } from "@words/format";
+import { AROUND, buildComment, lineRef, locate, type ReviewComment } from "@words/review-comments";
 
 // ---- Lists ----
 

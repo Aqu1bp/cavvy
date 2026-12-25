@@ -3,7 +3,7 @@
 // the session's folder first, then the busiest, with who worked there.
 
 import type { AgentRun, Block, TurnOther, TurnPlace } from "@shared/protocol";
-import { agentWorktree, normalPath } from "@shared/worktree-agents";
+import { agentWorktree, normalPath } from "../../../src/git/worktree-agents";
 
 /** The places shown before "N more places". */
 export const PLACES_SHOWN = 4;
@@ -61,7 +61,7 @@ export interface Worker {
 }
 
 /**
- * Who worked in each place this turn: its sub-agents, by the paths their calls name (worktree-agents.ts), and
+ * Who worked in each place this turn: its sub-agents, by the paths their calls name (src/git/worktree-agents.ts), and
  * the session itself when its own calls went there. Keyed by the place's path as the server gave it.
  */
 export function workers(places: readonly TurnPlace[], o: { turnId: string; agents?: readonly AgentRun[]; blocks?: readonly Block[]; home?: string; provider?: (a: AgentRun) => string | undefined; own?: string }): Map<string, Worker[]> {

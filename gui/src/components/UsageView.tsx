@@ -2,13 +2,14 @@
 import { machine as windowMachine } from "../lib/platform";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { Info, KeyRound, RotateCw } from "lucide-solid";
-import { creditLabel } from "@shared/plan-credits";
+import { creditLabel } from "../../../src/backends/plan-credits";
 import { planLimitKey, type UsageBucket, type UsageDays, type UsageSource, type UsageSummary, type UsageTotals } from "@shared/protocol";
-import { app, checkLimits, noModel, refreshLimits, rpc } from "../state/app";
+import { app, noModel, rpc } from "../state/app";
+import { checkLimits, refreshLimits } from "../state/events";
 import { setSettingsTab } from "../state/ui";
 import { now } from "../lib/clock";
-import { plural, tokens } from "../lib/format";
-import { meterOf, planTitle, resetsBrief, windowTone } from "../lib/limits";
+import { plural, tokens } from "@words/format";
+import { meterOf, planTitle, resetsBrief, windowTone } from "@words/limits";
 import { costText, emptyText, liftsAt, rangeLabel, usd } from "../lib/usage-limits";
 import { scopedSummary, windowRow } from "../lib/rail-plans";
 import { axisTicks, byAccount, pct, periodName, processed, share, sourceOf, SOURCES, type AccountTotal } from "../lib/usage";

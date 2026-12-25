@@ -3,7 +3,7 @@
 // the same minute (the same one sent three times, say) can be told apart. Only there: the rest stay as they read
 // in the conversation.
 
-import { promptTime } from "./format";
+import { promptTime } from "@words/format";
 
 /** `promptTime`, to the second. Asked for only for the few entries that need it, as the dialog opens. */
 export function promptTimeSeconds(ms: number, now = Date.now()): string {

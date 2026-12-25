@@ -3,7 +3,9 @@
 // another machine). Quitting asks first while edits are unsaved.
 import { batch, createSignal } from "solid-js";
 import type { Methods } from "@shared/protocol";
-import { app, awayMachine, editorReaches, handleFor, reportError, rpc, rpcFor, toast } from "./app";
+import { app, awayMachine, editorReaches, rpc, rpcFor } from "./app";
+import { handleFor } from "./handles";
+import { reportError, toast } from "./toasts";
 import { openInEditor } from "./actions";
 import { setAgentFocus, setInspectorPane, setReview, setSettingsTab } from "./ui";
 import { split } from "./split";

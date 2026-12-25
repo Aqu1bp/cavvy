@@ -6,7 +6,10 @@ import { ClipboardPaste, Copy, Eraser, MessageSquarePlus, TextSelect } from "luc
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import { app, awayMachine, handleFor, refreshProviders, reportError, rpc, toast, trustRequest } from "../state/app";
+import { app, awayMachine, rpc, trustRequest } from "../state/app";
+import { handleFor } from "../state/handles";
+import { refreshProviders } from "../state/events";
+import { reportError, toast } from "../state/toasts";
 import { openInEditor } from "../state/actions";
 import { adoptBrowserState, browserState, loadBrowserState, showBrowser } from "../state/browser";
 import { RpcError, type ConnectionState, type Rpc } from "../lib/rpc";

@@ -1,7 +1,7 @@
 // The branches Home's "Starts from" menu lists (HomeMenus.tsx): what a new chat's own worktree can start from.
 
 import type { GitBranchList } from "@shared/protocol";
-import { since } from "./format";
+import { since } from "@words/format";
 
 export interface StartRow {
     /** The branch's full name; none: what one starts from with nothing picked. */

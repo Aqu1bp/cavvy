@@ -7,6 +7,7 @@ interface Draft {
     attachments: Attachment[];
 }
 
+/** Unsent text and images per session (the input box keeps them here), so switching sessions doesn't lose them. */
 export const composerDrafts = new Map<string, Draft>();
 /**
  * Each composer's stashed prompts, newest first, with what's attached. Their texts are in composerStorage too, so they

@@ -2,10 +2,10 @@ import "../styles/cli-env.css";
 import { createMemo, createSignal, createUniqueId, Index, Show } from "solid-js";
 import { ChevronRight, Lock, LockOpen, Plus, X } from "lucide-solid";
 import type { AgentEnvVar, AgentInstanceInfo, ProviderInfo } from "@shared/protocol";
-import { toast } from "../state/app";
+import { toast } from "../state/toasts";
 import { useProvidersAt } from "../state/providers-at";
 import { Dialog } from "./ui/Dialog";
-import { envNameProblem, looksSecret } from "@shared/env-names";
+import { envNameProblem, looksSecret } from "../../../src/util/env-names";
 import { resetToast, shortName } from "../lib/reset-toast";
 
 /**

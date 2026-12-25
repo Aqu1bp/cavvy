@@ -1,9 +1,15 @@
 import { RenderBoundary } from "./components/ui/ErrorBoundary";
 import { watchCodeMetrics } from "./lib/code-metrics";
 import { batch, createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Switch, untrack, type JSX } from "solid-js";
-import { PanelRight, Unplug } from "lucide-solid";
+import { PanelRight } from "lucide-solid";
 import { ErrorCards } from "./components/ErrorCards";
-import { activate, app, attentionCount, awayUnopened, themeEvents, connFor, connNote, handleFor, homeOn, linkedMachine, machineLink, problemFor, reportError, restoreActiveSession, rpc, rpcFor, serversUi, type SessionHandle } from "./state/app";
+import { activate, restoreActiveSession } from "./state/navigation";
+import { app, awayUnopened, homeOn, linkedMachine, rpc, rpcFor, type SessionHandle } from "./state/app";
+import { attentionCount } from "./state/sessions";
+import { themeEvents } from "./state/events";
+import { machineLink } from "./state/machines";
+import { handleFor } from "./state/handles";
+import { reportError } from "./state/toasts";
 import { tabMachines } from "./lib/terminal";
 import type { Rpc } from "./lib/rpc";
 import { collapsePanel, cycleSession, far, interrupt, newSession, openReview, togglePanel, toggleSidebar } from "./state/actions";
@@ -19,7 +25,7 @@ import { actionOf, setEnterSends, withShortcut } from "./state/keybindings";
 import { INSPECTOR_DEFAULT, clampInspectorWidth, closesOnShrink, columnSteps, conversationLeast, docksInPlace, heldSizes, inspectorMode, requestCloses, tracks, COLUMN_NARROW, COLUMN_SHORT, INSPECTOR_MOVES, windowLayout } from "./lib/layout";
 import { asideFocused, besideReads, focusMoved, prune, restoreSplit, split } from "./state/split";
 import { warmUp } from "./lib/highlight";
-import { warmMarkdown } from "./lib/markdown";
+import { warmMarkdown } from "@words/markdown";
 import { frameDrag } from "./lib/drag";
 import { skipCovered } from "./lib/cover";
 import { Sidebar } from "./components/Sidebar";
@@ -34,60 +40,8 @@ import { Home } from "./components/Home";
 import { CommandPalette } from "./components/CommandPalette";
 import { TrustDialog } from "./components/TrustDialog";
 import { RunSheet } from "./components/RunSheet";
-import { Mark, Spinner } from "./components/ui/bits";
-
-function Disconnected() {
-    // On a server, what's being reached is that server, through this computer's own Cavvy.
-    if (machine) return <div class="splash" ref={(el) => void serversUi().then((m) => m.mountCover(el, () => rpc.reconnectNow()), reportError)} />;
-    return (
-        <div class="splash">
-            <div class="splash-body">
-                <Switch
-                    fallback={
-                        <>
-                            <Mark size={40} />
-                            <p class="splash-text splash-line" role="status">
-                                <Spinner size={13} />
-                                <span>{app.conn === "reconnecting" ? "Reconnecting to Cavvy server…" : "Starting…"}</span>
-                            </p>
-                            <button type="button" class="btn" onClick={() => rpc.reconnectNow()}>
-                                Reconnect now
-                            </button>
-                        </>
-                    }
-                >
-                    <Match when={app.conn === "unauthorized"}>
-                        <Mark size={40} />
-                        <h1 class="splash-title">Open Cavvy from your terminal</h1>
-                        <p class="splash-text">
-                            Run <code>cavvy gui</code> and use the link it opens or prints.
-                        </p>
-                    </Match>
-                    <Match when={app.conn === "unavailable"}>
-                        <Unplug size={32} class="splash-glyph" />
-                        <h1 class="splash-title">Can't reach Cavvy server</h1>
-                        <Show
-                            when={isDesktop}
-                            fallback={
-                                <p class="splash-text splash-line">
-                                    <Spinner size={13} />
-                                    <span>
-                                        Is <code>cavvy gui</code> still running? Still trying to reconnect…
-                                    </span>
-                                </p>
-                            }
-                        >
-                            <p class="splash-text">The background process stopped. Quit and reopen the app.</p>
-                        </Show>
-                        <button type="button" class="btn" onClick={() => rpc.reconnectNow()}>
-                            Reconnect now
-                        </button>
-                    </Match>
-                </Switch>
-            </div>
-        </div>
-    );
-}
+import { Spinner } from "./components/ui/bits";
+import { Disconnected, Reconnecting } from "./AppConnection";
 
 /** The docked inspector's left edge: drag (or arrow keys) to resize; double-click for the default. */
 function InspectorResizer() {
@@ -276,49 +230,6 @@ function LayoutKeeper(p: { panel: boolean; review: boolean }) {
     return null;
 }
 
-function Reconnecting() {
-    return (
-        <>
-            {/* The window's own connection, or the one the session on screen is shown over (another machine's). */}
-            <Show when={app.conn !== "open" || connFor(app.activeId) !== "open"}>
-                <div class="banner" role="status">
-                    <Show
-                        when={app.conn === "open" && problemFor(app.activeId)}
-                        fallback={
-                            <>
-                                <Spinner size={12} /> {(app.conn !== "open" && connNote()) || "Not connected"} · Reconnecting…
-                                <button class="link-btn" onClick={() => (app.conn !== "open" ? rpc : rpcFor(app.activeId)).reconnectNow()}>
-                                    Reconnect now
-                                </button>
-                            </>
-                        }
-                    >
-                        {(issue) => (
-                            <>
-                                {/* Tried again by itself; or that machine needs the user's word (its key, an update, starting it), asked there. */}
-                                <Show when={issue().status === "failed"}><Spinner size={12} /></Show> {issue().message}
-                                <Show
-                                    when={issue().status !== "failed"}
-                                    fallback={<button class="link-btn" onClick={() => rpcFor(app.activeId).reconnectNow()}>Reconnect now</button>}
-                                >
-                                    <button class="link-btn" onClick={() => void serversUi().then((m) => m.switchMachine(issue().machine || undefined, app.activeId), reportError)}>
-                                        Go to {issue().machine}
-                                    </button>
-                                </Show>
-                            </>
-                        )}
-                    </Show>
-                </div>
-            </Show>
-            <Show when={app.conn === "open" && app.slowRequest}>
-                <div class="banner" role="status">
-                    The server is taking a while…
-                </div>
-            </Show>
-        </>
-    );
-}
-
 /**
  * Settings and what only it shows (plugins, usage, accounts): a chunk of their own, not loaded before anything is on
  * screen. Fetched once the window is idle after it opens (App), so opening Settings is as quick as when it came with it.
@@ -347,9 +258,39 @@ const FolderPicker = lazy(() => import("./components/FolderPicker").then((m) => 
 const QuitDialog = lazy(() => import("./components/QuitDialog").then((m) => ({ default: m.QuitDialog })));
 
 export function App() {
-    /** Go to file or Search in project (FileFinder.tsx, in the reader's chunk); the same again closes it. */
-    const openFinder = (mode: "files" | "search") => void reviewModule().then((m) => m.openFinder(mode));
+    const terminals = useTerminals();
+    useIdlePreload();
+    const Dialogs = useDialogs();
+    const sceneWanted = useThemeScene();
+    const session = useSessionStage();
+    const [quitAsk, setQuitAsk] = useWindow();
 
+    return (
+        <AppLayout session={session} terminals={terminals} sceneWanted={sceneWanted}>
+            <CommandPalette files={openFinder} />
+            <Dialogs />
+            <Show when={quitAsk()} keyed>
+                {(q) => <QuitDialog ask={q} onDone={() => quitAsk() === q && setQuitAsk(undefined)} />}
+            </Show>
+            <Show when={isElectron && HostLayer()} keyed>
+                {(Layer) => <Layer />}
+            </Show>
+            {/* Errors' last resort: shows only when none of the places above is on screen (ErrorCards.tsx). */}
+            <ErrorCards place="window" />
+        </AppLayout>
+    );
+}
+
+/** Go to file or Search in project (FileFinder.tsx, in the reader's chunk); the same again closes it. */
+const openFinder = (mode: "files" | "search") => void reviewModule().then((m) => m.openFinder(mode));
+
+const active = () => handleFor(app.activeId);
+const agent = () => {
+    const id = agentFocus();
+    return id ? active()?.view.agents.find((a) => a.id === id) : undefined;
+};
+
+function useTerminals() {
     // A terminal panel for each machine whose sessions the window has shown, each with its own shells there: a session
     // of another machine's opens its terminal on that machine, over the connection its session is shown over.
     /** The machine of what's in view and the connection to it; "pending" while another machine's session is opening. */
@@ -399,6 +340,10 @@ export function App() {
     onMount(() => {
         for (const on of tabMachines()) if (on !== (machine ?? "")) void machineLink(on).then((link) => addTerminalMachine(on, link), () => undefined);
     });
+    return [terminalMachines, terminalOn, terminalShowing] as const;
+}
+
+function useIdlePreload() {
     // Settings', the diff reader's and the terminal's chunks, once nothing more pressing is left to do after the window opened:
     // there by the time either is first opened.
     onMount(() => {
@@ -415,6 +360,9 @@ export function App() {
             onCleanup(() => clearTimeout(t));
         }
     });
+}
+
+function useDialogs() {
     // Put in the first time each opens, and kept (to close as it closes).
     const mcpShown = createMemo<boolean>((was) => was || Boolean(mcpOpen()), false);
     const planShown = createMemo<boolean>((was) => was || Boolean(planDialog()), false);
@@ -422,16 +370,33 @@ export function App() {
     const commitShown = createMemo<boolean>((was) => was || Boolean(commitRequest()), false);
     const rewindShown = createMemo<boolean>((was) => was || rewindOpen(), false);
     const imageShown = createMemo<boolean>((was) => was || Boolean(viewedImage()), false);
+    const folderShown = createMemo<boolean>((was) => was || Boolean(folderPickerOpen()), false);
+    const deletedShown = createMemo<boolean>((was) => was || deletedOpen(), false);
+    return function Dialogs() {
+        return <>
+            <Show when={rewindShown()}><RewindDialog /></Show>
+            <Show when={mcpShown()}><McpDialog /></Show>
+            <Show when={folderShown()}><FolderPicker /></Show>
+            <TrustDialog />
+            <Show when={planShown()}><PlanDialogs /></Show>
+            <Show when={archiveShown()}><ArchiveDialog /></Show>
+            <Show when={deletedShown()}><RecentlyDeleted /></Show>
+            <RunSheet />
+            <Show when={commitShown()}><CommitDialog /></Show>
+            <Show when={gitDialog()}><GitDialogs /></Show>
+            <Show when={imageShown()}><ImageViewer /></Show>
+        </>;
+    };
+}
+
+function useThemeScene() {
     /** Whether a theme has been chosen since the window started: from then on the scene stays, empty while none is. */
     let themed = false;
     const sceneWanted = () => (themed ||= Boolean(prefs.themeId));
-    const folderShown = createMemo<boolean>((was) => was || Boolean(folderPickerOpen()), false);
-    const deletedShown = createMemo<boolean>((was) => was || deletedOpen(), false);
-    const active = () => handleFor(app.activeId);
-    const agent = () => {
-        const id = agentFocus();
-        return id ? active()?.view.agents.find((a) => a.id === id) : undefined;
-    };
+    return sceneWanted;
+}
+
+function useSessionStage() {
     /**
      * The session the stage shows: the one picked or, while one that isn't open here yet opens (until "Opening
      * session…" would show), the one it was picked from, held as it was and inert: the stage doesn't go empty, and
@@ -450,11 +415,10 @@ export function App() {
     const holding = () => !split() && Boolean(stage() && stage() !== active());
     /**
      * The opening screen: a session opening, with none held while it does (or past the moment one is). Not New session's.
-     * Not once it's here and "Opening session…" never showed: that's only to be kept up its least time (state/app.ts),
+     * Not once it's here and "Opening session…" never showed: that's only to be kept up its least time (state/navigation.ts),
      * and in between the stage would be let go of and made again (the session left with it, not kept: Panes.tsx).
      */
     const openingScreen = () => !split() && app.opening !== undefined && app.opening.id === app.activeId && !holding() && (app.opening.visible || !active());
-    const blocked = () => Boolean(document.querySelector(".dialog-backdrop, .popover"));
 
     // Another session: its own view, not the last one's sub-agent or review. Between a split's two, each one's own
     // comes back (state/split.ts); anywhere else, the split ends.
@@ -478,7 +442,10 @@ export function App() {
     createEffect(() => prune());
     // After a reload, the split's other session opens too, once the lists say what's there.
     createEffect(on(() => app.sessionsLoaded, (loaded) => loaded && restoreSplit()));
+    return { stage, holding, openingScreen };
+}
 
+function useWindow() {
     // Enter-sends decides what Enter and Mod+Enter are bound to.
     createEffect(() => setEnterSends(prefs.enterSends));
 
@@ -518,7 +485,19 @@ export function App() {
     onMount(() => {
         if (isTauri) onCleanup(installWindowDrag({ invoke: windowCommand, mac: os === "macos" }));
     });
+    useShortcuts();
 
+    // "(2) Cavvy" while sessions wait for you.
+    createEffect(() => {
+        const n = attentionCount();
+        const title = active()?.view.state.title;
+        document.title = `${n ? `(${n}) ` : ""}${title ? `${title} · ` : ""}Cavvy`;
+    });
+    return [quitAsk, setQuitAsk] as const;
+}
+
+function useShortcuts() {
+    const blocked = () => Boolean(document.querySelector(".dialog-backdrop, .popover"));
     // Global shortcuts.
     onMount(() => {
         // Bound keys (the keybindings file over the defaults); Esc's ways out stay on Esc.
@@ -613,14 +592,11 @@ export function App() {
         setTimeout(warmUp, 1500);
         setTimeout(warmMarkdown, 1500);
     });
+}
 
-    // "(2) Cavvy" while sessions wait for you.
-    createEffect(() => {
-        const n = attentionCount();
-        const title = active()?.view.state.title;
-        document.title = `${n ? `(${n}) ` : ""}${title ? `${title} · ` : ""}Cavvy`;
-    });
-
+function AppLayout(p: { session: ReturnType<typeof useSessionStage>; terminals: ReturnType<typeof useTerminals>; sceneWanted: () => boolean; children: JSX.Element }) {
+    const { stage, holding, openingScreen } = p.session;
+    const [terminalMachines, terminalOn, terminalShowing] = p.terminals;
     // The inspector column shows the diff reader while a review is open, else the session's panel.
     const reviewing = () => Boolean(review() && active() && !settingsTab());
     // Its column stays while a session opens (empty until it comes), rather than closing and opening again.
@@ -693,7 +669,7 @@ export function App() {
             data-settings={settingsTab() ? "on" : "off"}
         >
             {/* A theme's scene, behind everything: loaded only once a theme is chosen, and kept so the last one fades out when it's turned off. */}
-            {sceneWanted() && <ThemeBackdrop />}
+            {p.sceneWanted() && <ThemeBackdrop />}
             <Show when={app.conn === "open" || app.hello} fallback={<Disconnected />}>
                 <div class="win" style={{ "--rail-w": `${railWidth()}px` }}>
                     {/* The window's edges move it, under the rail and the sheet (and so does its whole top strip: lib/window-drag.ts). */}
@@ -736,42 +712,7 @@ export function App() {
                             {/* What the settings page covers stays mounted and laid out under it: coming back shows it
                                 as it was (scrolled where it was, nothing to build, lay out or fetch again). See lib/cover.ts. */}
                             <div class="keep" data-covered={settingsTab() ? "" : undefined} aria-hidden={settingsTab() ? "true" : undefined} inert={holding() || undefined} onFocusIn={skipCovered}>
-                                <RenderBoundary resetKey={() => `${app.activeId}:${agentFocus()}`}>
-                                    <Switch
-                                        fallback={
-                                            <>
-                                                <Header />
-                                                <Home />
-                                            </>
-                                        }
-                                    >
-                                        <Match when={!split() && openingScreen() && app.opening}>
-                                            {(opening) => <>
-                                                <Header title={(app.sessions.find((s) => s.id === opening().id) ?? app.archived.find((s) => s.id === opening().id))?.title} />
-                                                <div class="session-opening" aria-busy={!opening().error}>
-                                                    <Show when={opening().error} fallback={<Show when={opening().visible}><div role="status"><Spinner size={16} /> Opening session…</div><div class="session-skeleton" aria-hidden="true"><i /><i /><i /></div></Show>}>
-                                                        <p role="alert" class="selectable">Couldn't open this session: {opening().error}</p>
-                                                        <button class="ghost-btn" disabled={app.conn !== "open"} onClick={() => void activate(opening().id)}>Retry opening session</button>
-                                                    </Show>
-                                                </div>
-                                            </>}
-                                        </Match>
-                                        <Match when={!split() && active() && agent()}>
-                                            <AgentView handle={active()!} agent={agent()!} />
-                                        </Match>
-                                        {/* Not keyed: a second session coming or going leaves the first one's pane as it was. */}
-                                        <Match when={split() || stage()}>
-                                            <Panes single={stage()} />
-                                        </Match>
-                                        <Match when={app.activeId}>
-                                            <Header />
-                                            <div class="home-wait">
-                                                <p class="muted" role="status">Waiting to reopen your session…</p>
-                                                <button class="ghost-btn" disabled={app.conn !== "open"} onClick={() => void restoreActiveSession()}>Retry opening session</button>
-                                            </div>
-                                        </Match>
-                                    </Switch>
-                                </RenderBoundary>
+                                <Conversation session={p.session} />
                             </div>
                         </main>
                         <div class="insp" data-terminal={terminalOpen() || undefined} data-covered={settingsTab() ? "" : undefined} aria-hidden={settingsTab() ? "true" : undefined} inert={holding() || undefined} onFocusIn={skipCovered} style={{ "--insp-w": `${layout().inspector.width}px`, "--insp-bottom": `${layout().inspector.bottom}px` }}>
@@ -819,26 +760,49 @@ export function App() {
                 </div>
                 <LayoutKeeper panel={panelShown()} review={reviewing() || heldOpen()} />
             </Show>
-            <CommandPalette files={openFinder} />
-            <Show when={rewindShown()}><RewindDialog /></Show>
-            <Show when={mcpShown()}><McpDialog /></Show>
-            <Show when={folderShown()}><FolderPicker /></Show>
-            <TrustDialog />
-            <Show when={planShown()}><PlanDialogs /></Show>
-            <Show when={archiveShown()}><ArchiveDialog /></Show>
-            <Show when={deletedShown()}><RecentlyDeleted /></Show>
-            <RunSheet />
-            <Show when={commitShown()}><CommitDialog /></Show>
-            <Show when={gitDialog()}><GitDialogs /></Show>
-            <Show when={imageShown()}><ImageViewer /></Show>
-            <Show when={quitAsk()} keyed>
-                {(q) => <QuitDialog ask={q} onDone={() => quitAsk() === q && setQuitAsk(undefined)} />}
-            </Show>
-            <Show when={isElectron && HostLayer()} keyed>
-                {(Layer) => <Layer />}
-            </Show>
-            {/* Errors' last resort: shows only when none of the places above is on screen (ErrorCards.tsx). */}
-            <ErrorCards place="window" />
+            {p.children}
         </div>
+    );
+}
+
+function Conversation(p: { session: ReturnType<typeof useSessionStage> }) {
+    const { stage, openingScreen } = p.session;
+    return (
+        <RenderBoundary resetKey={() => `${app.activeId}:${agentFocus()}`}>
+            <Switch
+                fallback={
+                    <>
+                        <Header />
+                        <Home />
+                    </>
+                }
+            >
+                <Match when={!split() && openingScreen() && app.opening}>
+                    {(opening) => <>
+                        <Header title={(app.sessions.find((s) => s.id === opening().id) ?? app.archived.find((s) => s.id === opening().id))?.title} />
+                        <div class="session-opening" aria-busy={!opening().error}>
+                            <Show when={opening().error} fallback={<Show when={opening().visible}><div role="status"><Spinner size={16} /> Opening session…</div><div class="session-skeleton" aria-hidden="true"><i /><i /><i /></div></Show>}>
+                                <p role="alert" class="selectable">Couldn't open this session: {opening().error}</p>
+                                <button class="ghost-btn" disabled={app.conn !== "open"} onClick={() => void activate(opening().id)}>Retry opening session</button>
+                            </Show>
+                        </div>
+                    </>}
+                </Match>
+                <Match when={!split() && active() && agent()}>
+                    <AgentView handle={active()!} agent={agent()!} />
+                </Match>
+                {/* Not keyed: a second session coming or going leaves the first one's pane as it was. */}
+                <Match when={split() || stage()}>
+                    <Panes single={stage()} />
+                </Match>
+                <Match when={app.activeId}>
+                    <Header />
+                    <div class="home-wait">
+                        <p class="muted" role="status">Waiting to reopen your session…</p>
+                        <button class="ghost-btn" disabled={app.conn !== "open"} onClick={() => void restoreActiveSession()}>Retry opening session</button>
+                    </div>
+                </Match>
+            </Switch>
+        </RenderBoundary>
     );
 }

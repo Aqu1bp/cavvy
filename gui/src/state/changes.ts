@@ -1,9 +1,11 @@
 import { batch, createMemo, createResource, createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
 import type { ChangesInfo, GitChangesInfo, GitScope, Turn } from "@shared/protocol";
-import { coalesce, type Slot } from "@shared/coalesce";
+import { coalesce, type Slot } from "../../../src/util/coalesce";
 import type { SessionHandle } from "./app";
-import { app, connFor, overLink, reportError, rpc } from "./app";
+import { app, overLink, rpc } from "./app";
+import { connFor } from "./machines";
+import { reportError } from "./toasts";
 import { prefs } from "./prefs";
 import { defaultScope, refusesScope, sessionShownBy } from "../lib/review-stack";
 

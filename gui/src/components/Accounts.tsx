@@ -3,7 +3,7 @@ import { createEffect, createSignal, createUniqueId, For, onMount, Show } from "
 import { Check, ChevronRight, Ellipsis, ExternalLink, Info } from "lucide-solid";
 import { app } from "../state/app";
 import { now } from "../lib/clock";
-import { providerCredits } from "@shared/plan-credits";
+import { providerCredits } from "../../../src/backends/plan-credits";
 import { planLimitKey, type AccountInfo, type AgentInstanceInfo, type ProviderInfo } from "@shared/protocol";
 import { useProvidersAt } from "../state/providers-at";
 import { addAccountFor, setAddAccountFor, terminalActions } from "../state/ui";

@@ -6,7 +6,7 @@ import type { FileDiff, GhFile, GhFiles, GhPull } from "@shared/protocol";
 import { unwrap } from "solid-js/store";
 import { DiffView, Counts, type DiffComments } from "../blocks/DiffView";
 import { fileTree, reviewParts, reviewWords, threadComment } from "../../lib/github";
-import { plural } from "../../lib/format";
+import { plural } from "@words/format";
 import { openExternal } from "../../lib/platform";
 import { reviewSplit, setReviewSplit } from "../../state/ui";
 import { comment, filesEntry, freshMarks, isGoing, moved, reviewBody, reviewDrafts, sendReview, setReviewBody, setReviewDrafts, setViewed, waitingFor, type Place, type Verdict } from "../../state/github";

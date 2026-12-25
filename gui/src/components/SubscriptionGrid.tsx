@@ -6,9 +6,12 @@
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { now } from "../lib/clock";
-import { providerCredits } from "@shared/plan-credits";
+import { providerCredits } from "../../../src/backends/plan-credits";
 import { planLimitKey, type AccountInfo, type PlanLimits, type ProviderInfo } from "@shared/protocol";
-import { app, linkFor, refreshProviders, reportError, rpc } from "../state/app";
+import { app, rpc } from "../state/app";
+import { linkFor } from "../state/machines";
+import { refreshProviders } from "../state/events";
+import { reportError } from "../state/toasts";
 import { connectCli } from "../state/connect";
 import { addAccountFor, terminalActions } from "../state/ui";
 import { machine, openExternal } from "../lib/platform";

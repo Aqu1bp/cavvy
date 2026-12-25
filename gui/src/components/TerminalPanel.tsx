@@ -1,12 +1,14 @@
 import { createEffect, createMemo, createSignal, For, lazy, on, onCleanup, Show, untrack } from "solid-js";
 import { KeyRound, Play, Plus, X } from "lucide-solid";
 import "../styles/terminal.css";
-import { app, connOn, reportError, rpc, toast } from "../state/app";
+import { app, rpc } from "../state/app";
+import { connOn } from "../state/machines";
+import { reportError, toast } from "../state/toasts";
 import { RpcError, type Rpc } from "../lib/rpc";
 import { machine } from "../lib/platform";
 import { terminalOpen, setTerminalOpen } from "../state/terminal";
 import { homeLogin, setHomeLogin, setTerminalLogin, terminalActions, setSettingsTab, type SetupRun } from "../state/ui";
-import { basename, tildify } from "../lib/format";
+import { basename, tildify } from "@words/format";
 import { loadTabs, restoreTabs, saveTabs, TerminalClosures } from "../lib/terminal";
 import { terminalAsked, terminalScreenCame } from "../lib/terminal-keys";
 import { setupTickets, signInTabs, type Tab } from "../lib/terminal-tabs";

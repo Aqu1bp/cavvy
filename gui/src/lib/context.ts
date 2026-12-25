@@ -1,6 +1,6 @@
 // What the composer's context ring and card show (no DOM, so it's tested from test/).
 
-import { tokens } from "./format";
+import { tokens } from "@words/format";
 
 export interface ContextView {
     /** The ring is drawn: the window's size is known, or the card was asked for (/context). */

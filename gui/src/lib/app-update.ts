@@ -3,7 +3,7 @@
 // app built from a checkout, to the latest release for a downloaded one.
 
 import type { AppUpdateInfo } from "@shared/protocol";
-import { ago } from "./format";
+import { ago } from "@words/format";
 
 export interface UpdateView {
     title: string;

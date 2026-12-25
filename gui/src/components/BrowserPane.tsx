@@ -6,7 +6,9 @@ import { batch, createEffect, createMemo, createResource, createSignal, For, on,
 import { ArrowLeft, ArrowRight, Check, Laptop, Plus, RotateCw, X } from "lucide-solid";
 import type { BrowserCommand, BrowserInput } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, awayMachine, connOn, homeOn, reportError, rpc, rpcFor, toast } from "../state/app";
+import { app, awayMachine, homeOn, rpc, rpcFor } from "../state/app";
+import { connOn } from "../state/machines";
+import { reportError, toast } from "../state/toasts";
 import { adoptBrowserState, br, browserState, loadBrowserState, setBrowserShown, type BrowserFrame } from "../state/browser";
 import { handOver } from "../state/actions";
 import { panelHold, settingsTab } from "../state/ui";

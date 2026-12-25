@@ -10,7 +10,8 @@ import { createEffect, createResource, createUniqueId, createSignal, For, lazy, 
 import { AlertTriangle, Eye, EyeOff } from "lucide-solid";
 import type { ConfirmInteraction, Interaction, PermissionInteraction, PlanInteraction, QuestionInteraction, SecretInteraction, SignInInteraction } from "@shared/protocol";
 import { openAgents, respond } from "../state/actions";
-import { handleFor, rpc } from "../state/app";
+import { handleFor } from "../state/handles";
+import { rpc } from "../state/app";
 import { agentProvider } from "../lib/agent-marks";
 import { approvalChoices, approvalQuestion } from "../lib/approval";
 import { cardsKey, typingIn } from "../lib/card-keys";

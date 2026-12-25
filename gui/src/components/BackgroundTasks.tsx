@@ -4,11 +4,12 @@
 import { createEffect, createMemo, createSignal, For, Show, type JSX } from "solid-js";
 import { Bot, ChevronRight, Radar, Square, SquareTerminal, Workflow } from "lucide-solid";
 import type { SessionHandle } from "../state/app";
-import { app, loadAgentList } from "../state/app";
+import { app } from "../state/app";
+import { loadAgentList } from "../state/handles";
 import { clearBackground, openAgents, stopAgent, stopBackground } from "../state/actions";
 import { agentRows, backgroundOf, clearKey, commandRows, endedAllCleared, kindName, rowLive, rowMeta, rowProvider, rowTone, runnerName, stopAllOf, stopTarget, workSection, type Placed, type WorkRow, type WorkTab } from "../lib/background";
-import { shortModelRef } from "../lib/tool-words";
-import { duration, plural } from "../lib/format";
+import { shortModelRef } from "@words/tool-words";
+import { duration, plural } from "@words/format";
 import { now } from "../lib/clock";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { AgentMark } from "./ui/AgentMark";

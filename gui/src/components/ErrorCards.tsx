@@ -1,6 +1,6 @@
 // What the app tells you, in one place: right above the composer, where you're looking. Errors are
 // cards: the whole message shows, and it stays until it's dismissed or its cause is fixed
-// (state/app.ts). Two show, then "N more"; a repeat bumps the card's count and nudges it instead of
+// (state/toasts.ts). Two show, then "N more"; a repeat bumps the card's count and nudges it instead of
 // stacking another. Confirmations (an Undo, "Copied") are pills over them that go on their own
 // (Toasts.tsx). In Settings, where there's no composer, they sit at the foot of the page; with
 // neither on screen (or the composer covered: a maximized terminal, a short floating inspector), at
@@ -10,7 +10,8 @@
 import { Portal } from "solid-js/web";
 import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { CircleAlert, Copy, X } from "lucide-solid";
-import { dismissToast, runToastChoice, toast, toasts, type Toast } from "../state/app";
+import { dismissToast, runToastChoice, toast, toasts } from "../state/toasts";
+import type { Toast } from "../lib/toasts";
 import { settingsTab, shellLayout } from "../state/ui";
 import { copyText } from "../lib/platform";
 import { errorPlace, messageParts, splitError, type ErrorPlace } from "../lib/error-text";

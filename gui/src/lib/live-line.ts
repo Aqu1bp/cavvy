@@ -6,10 +6,10 @@
 // pace at which rows that land together come in.
 
 import type { Block, Interaction, ThinkingBlock, ToolBlock, Turn } from "@shared/protocol";
-import { sleepSeconds, tildify, turnDuration } from "./format";
-import { firstStep, liveCommand } from "./command-row";
-import { commandDescription, isLive, runningVerb, toolLabel } from "./tool-words";
-import { staysInTurn } from "./cards";
+import { sleepSeconds, tildify, turnDuration } from "@words/format";
+import { firstStep, liveCommand } from "@words/command-row";
+import { commandDescription, isLive, runningVerb, toolLabel } from "@words/tool-words";
+import { staysInTurn } from "@words/cards";
 
 export type LiveKind = "think" | "tool" | "wait" | "bg" | "special" | "work";
 

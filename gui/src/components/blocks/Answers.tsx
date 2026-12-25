@@ -1,7 +1,7 @@
 import { createEffect, Index, on, type JSX } from "solid-js";
 import { ChevronRight, MessageCircleCheck } from "lucide-solid";
 import type { AnsweredQuestion } from "@shared/protocol";
-import { answerWords } from "../../lib/cards";
+import { answerWords } from "@words/cards";
 import { findReveal } from "../../state/ui";
 
 /** What the user answered, a row for each question: "You chose Pear", opening to the question. `part`: the block they're in, for find. */

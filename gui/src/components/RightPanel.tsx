@@ -2,7 +2,9 @@ import { batch, createEffect, createMemo, createResource, createSignal, For, laz
 import { GalleryVerticalEnd, Check, FileDiff, Folder, Globe, MessageSquareText, Plus, Smartphone, SquareTerminal, X } from "lucide-solid";
 import type { ChangesInfo, GitFileDiff } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, awayMachine, connOn, homeOn, reportError, rpc, rpcFor } from "../state/app";
+import { app, awayMachine, homeOn, rpc, rpcFor } from "../state/app";
+import { connOn } from "../state/machines";
+import { reportError } from "../state/toasts";
 import { prefs, setPrefs } from "../state/prefs";
 import { inspectorPane, setInspectorPane, setReview } from "../state/ui";
 import { collapsePanel } from "../state/actions";

@@ -1,7 +1,7 @@
 // A folder and the project it belongs to: a worktree isn't a project of its own.
 
 import type { ProjectInfo } from "@shared/protocol";
-import { basename, tildify } from "./format";
+import { basename, tildify } from "@words/format";
 
 /** Where Cavvy, like Claude Code, keeps a repository's worktrees. */
 const OWN = /[\\/]\.claude[\\/]worktrees[\\/][^\\/]+$/;

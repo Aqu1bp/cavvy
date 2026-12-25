@@ -14,7 +14,10 @@ import { createEffect, createResource, createSignal, on, onCleanup, onMount, Sho
 import { lastAnswer } from "../lib/side-chat";
 import { columnSteps, PANE_NARROW } from "../lib/layout";
 import { sideChatText, type Attachment } from "../lib/attachments";
-import { dismissToast, openSession, reportError, rpcFor, sameMachine, toast, toasts, type SessionHandle } from "../state/app";
+import { dismissToast, reportError, toast, toasts } from "../state/toasts";
+import { openSession } from "../state/navigation";
+import { rpcFor, sameMachine } from "../state/app";
+import type { SessionHandle } from "../state/app";
 import { send } from "../state/actions";
 import { askSideChat, setAskSideChat, setComposerAdd } from "../state/ui";
 import { asideFocused, PaneContext, setAsideFocused, showAside } from "../state/split";

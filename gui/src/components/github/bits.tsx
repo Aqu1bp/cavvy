@@ -5,7 +5,7 @@ import type { GhActor, GhCheck, GhCheckCounts, GhIssueRow, GhLabel, GhPullState,
 import { logoFor } from "../../lib/avatars";
 import { checksTotal, checkWords, githubWords, labelHue, refOf } from "../../lib/github";
 import { github, openGithub } from "../../state/ui";
-import { ago, promptTime } from "../../lib/format";
+import { ago, promptTime } from "@words/format";
 import { now } from "../../lib/clock";
 import { composingKey } from "../../lib/composer-menu";
 import { isMod, machine, mod } from "../../lib/platform";

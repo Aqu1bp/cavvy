@@ -1,7 +1,7 @@
 import { createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import { ArrowDown, FileX, File as FileIcon, Image as ImageIcon, MessageSquareText, Type, X } from "lucide-solid";
 import { extensionOf, formatSize, previewNow, previewOf, type Attachment, type ImageAttachment } from "../lib/attachments";
-import { plural } from "../lib/format";
+import { plural } from "@words/format";
 import { setViewedImage } from "../state/ui";
 import { Markdown } from "./blocks/Markdown";
 

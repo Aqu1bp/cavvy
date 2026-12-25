@@ -1,6 +1,6 @@
-import { modelsFor } from "../state/app";
+import { modelsFor } from "../state/machines";
 import { modelName as named } from "../components/ModelPicker";
-import { shortModelRef } from "./tool-words";
+import { shortModelRef } from "@words/tool-words";
 
 /** A model as the model picker names it ("Mock Haiku" for "mock:mock-haiku"); the ref's model part when it isn't listed. */
 export function modelName(ref: string, sessionId?: string): string {

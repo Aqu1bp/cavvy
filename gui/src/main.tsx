@@ -29,7 +29,7 @@ import "./styles/markdown.css";
 import "./styles/remix-conversation.css";
 import "./styles/theme.css";
 import "./state/prefs";
-import { start } from "./state/app";
+import { start } from "./state/events";
 import { alignAnimations } from "./lib/stream-clock";
 import { gateLoops } from "./lib/loops";
 import { RenderBoundary } from "./components/ui/ErrorBoundary";

@@ -6,12 +6,16 @@
 
 import { createEffect, createMemo, createSignal, For, Index, Match, on, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
 import { AlertCircle, AlertTriangle, BellRing, ChevronRight, CircleStop, ExternalLink, Hourglass, Info } from "lucide-solid";
-import { stoppedTasksTip, switchMeaning, switchWord, type AccountInfo, type NoticeBlock, type SessionState, type StoppedTask } from "@shared/protocol";
-import { codeRuns, COMPACTED_LABEL, errorParts, isLatestLimitCard, noticeKind, untilLabel, waitingResume, warnParts } from "../../lib/notices";
-import { limitAlternatives, until } from "../../lib/limits";
+import { type AccountInfo, type NoticeBlock, type SessionState, type StoppedTask } from "@shared/protocol";
+import { stoppedTasksTip, switchMeaning, switchWord } from "../../../../src/providers/account-notice";
+import { codeRuns, COMPACTED_LABEL, errorParts, isLatestLimitCard, noticeKind, untilLabel, waitingResume, warnParts } from "@words/notices";
+import { limitAlternatives, until } from "@words/limits";
+import { cliOf, sessionAccount } from "../../lib/account-pick";
 import { now } from "../../lib/clock";
 import { copyText, openExternal } from "../../lib/platform";
-import { app, handleFor, reportError, rpc, toast } from "../../state/app";
+import { app, rpc } from "../../state/app";
+import { handleFor } from "../../state/handles";
+import { reportError, toast } from "../../state/toasts";
 import { findReveal } from "../../state/ui";
 import { ProviderIcon } from "../ui/ProviderIcon";
 import { Answers } from "./Answers";
@@ -270,13 +274,13 @@ function LimitActions(p: { provider: string; accountId: string; resetsAt?: numbe
     const [accounts, setAccounts] = createSignal<AccountInfo[]>([]);
     const [switching, setSwitching] = createSignal(false);
     const [toggling, setToggling] = createSignal(false);
-    const current = () => p.state && (p.state.accounts?.[p.provider] ?? "default") === p.accountId && p.state.model?.provider === p.provider;
+    const current = () => p.state && (sessionAccount(p.state.accounts, p.provider) ?? "default") === p.accountId && p.state.model?.provider === p.provider;
     // A memo: it reads the clock, and what follows should run when its answer changes, not at each tick.
     const live = createMemo(() => p.latest && Boolean(current()) && (p.resetsAt === undefined || p.resetsAt > now()));
     // The CLI's accounts as the app lists them, once it has (a named instance, codex@work, has its CLI's): one added or
     // signed in while the card is up (Settings) is offered too.
     // (JSON.stringify gives undefined for a list not there yet.)
-    const listed = createMemo(() => JSON.stringify(app.providers.find((x) => x.id === p.provider.split("@")[0])?.agentCli?.accounts?.map((a) => [a.id, a.name, a.signedIn])));
+    const listed = createMemo(() => JSON.stringify(app.providers.find((x) => x.id === cliOf(p.provider))?.agentCli?.accounts?.map((a) => [a.id, a.name, a.signedIn])));
     // Asked each time the card has something to offer, and when those accounts change (as the plan meter asks once a
     // limit is reached): only a signed-in account helps. A window that has just loaded asks once it has them.
     createEffect(

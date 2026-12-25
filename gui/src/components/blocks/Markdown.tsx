@@ -1,6 +1,6 @@
 import { RenderBoundary } from "../ui/ErrorBoundary";
 import { createEffect, createMemo, createRenderEffect, createSignal, For, Index, Match, onCleanup, Switch, untrack, useContext, type Accessor } from "solid-js";
-import { MarkdownRenderer, type Segment } from "../../lib/markdown";
+import { MarkdownRenderer, type Segment } from "@words/markdown";
 import { BuiltFromEnd, createReveal, DrawnAgain } from "../../lib/reveal";
 import { paint } from "../../lib/stream-dom";
 import { openExternal } from "../../lib/platform";

@@ -5,7 +5,7 @@ import { createSignal, createUniqueId, For, Show } from "solid-js";
 import { Paperclip, X } from "lucide-solid";
 import { Popover } from "./ui/Popover";
 import type { Attachment } from "../lib/attachments";
-import { plural } from "../lib/format";
+import { plural } from "@words/format";
 
 interface Stashed {
     text: string;

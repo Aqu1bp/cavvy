@@ -4,9 +4,10 @@
 import { createSignal, Show } from "solid-js";
 import { ChevronRight, Pause, Play, Target, X } from "lucide-solid";
 import type { GoalState } from "@shared/protocol";
-import { reportError, rpc } from "../state/app";
+import { reportError } from "../state/toasts";
+import { rpc } from "../state/app";
 import { now } from "../lib/clock";
-import { plural, tokens, turnDuration } from "../lib/format";
+import { plural, tokens, turnDuration } from "@words/format";
 import { Spinner } from "./ui/bits";
 
 /** "Working · 4m 10s · 3 checks · 120k tokens" and the like. */
