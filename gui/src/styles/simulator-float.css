@@ -1,6 +1,6 @@
 /* ---- The simulator over the conversation (FloatingSimulator) ----
    No card: the device is its own frame, in the bezel the Simulator pane draws (simulator.css). Its sizes follow its
-   width (cqw), so the bezel and corners keep their shape as it's resized. */
+   width (cqi), so the bezel and corners keep their shape as it's resized. */
 
 .sim-float {
     container-type: inline-size;
@@ -12,9 +12,9 @@
 }
 
 .sim-float-device {
-    --bezel: calc(2.7cqw * var(--short));
-    padding: calc(var(--bezel) + 2px);
-    border-radius: calc(var(--round) * 94cqw * var(--short) + var(--bezel) + 2px);
+    --bezel: calc(2.7cqi * var(--short));
+    padding: calc(var(--bezel) + 2 * var(--sp));
+    border-radius: calc(var(--round) * 94cqi * var(--short) + var(--bezel) + 2 * var(--sp));
     background: #1b1b1d;
     box-shadow:
         inset 0 0 0 1px #0c0c0d,
@@ -26,7 +26,7 @@
 .sim-float-device canvas {
     display: block;
     width: 100%;
-    border-radius: calc(var(--round) * 94cqw * var(--short));
+    border-radius: calc(var(--round) * 94cqi * var(--short));
     background: #000;
 }
 
