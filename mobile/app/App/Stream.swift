@@ -18,6 +18,7 @@ import UIKit.UIGestureRecognizerSubclass
     private var format: CMVideoFormatDescription?
     /// The socket's open: what to ask for is asked again.
     var opened: () -> Void = {}
+    var disconnected: () -> Void = {}
     private var socket: URLSessionWebSocketTask?
     private var n = 0
     private var on = false
@@ -82,7 +83,11 @@ import UIKit.UIGestureRecognizerSubclass
         guard n > 0, n < 65_536, d.count > 4 + n, let h = try? JSONSerialization.jsonObject(with: d.subdata(in: 4..<(4 + n))) as? [String: Any], let f = h["frameId"] as? String else { return nil }
         return Came(id: f, head: h, body: d.subdata(in: (4 + n)..<d.count))
     }
-    private func ended(_ t: URLSessionWebSocketTask) { if t === socket { socket = nil; again() } }
+    private func ended(_ t: URLSessionWebSocketTask) {
+        guard t === socket else { return }
+        socket = nil; waiting = nil; other = nil
+        disconnected(); again()
+    }
     private func said(_ m: URLSessionWebSocketTask.Message, _ t: URLSessionWebSocketTask) {
         guard on, t === socket, case .string(let s) = m else { return }
         if let r = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any], let n = r["id"] as? Int, let f = asked.removeValue(forKey: n), let v = r["result"] as? [String: Any] { f(v) }
@@ -123,12 +128,16 @@ import UIKit.UIGestureRecognizerSubclass
         played(sample, s)
     }
     private func decode() {
-        guard !decoding, let shot = waiting else { return }
+        guard !decoding, let shot = waiting, let source = socket else { return }
         let d = shot.data, s = shot.size
         waiting = nil; decoding = true
         Self.work.async {
             let im = CGImageSourceCreateWithData(d as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) }
-            DispatchQueue.main.async { [self] in decoding = false; if let im, on, shot.tab == nil || tab == nil || shot.tab == tab { size = s; drew(im, s) }; decode() }
+            DispatchQueue.main.async { [self] in
+                decoding = false
+                if let im, source === socket, shot.tab == nil || tab == nil || shot.tab == tab { size = s; drew(im, s) }
+                decode()
+            }
         }
     }
 }
@@ -153,6 +162,7 @@ private final class Holding: UIGestureRecognizer {
 final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDelegate {
     enum Kind { case page, device }
     let kind: Kind; let pictures: Pictures
+    private let preview: Bool
     private let picture = CALayer()
     /// Over the picture, while it comes as video.
     private let film = AVSampleBufferDisplayLayer()
@@ -166,13 +176,15 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
     var corner: CGFloat = 0
     var typing: (Bool) -> Void = { _ in }
     var first: () -> Void = {}
+    /// Its pictures have another size now.
+    var sized: (CGSize) -> Void = { _ in }
     private var zoom: CGFloat = 1, shift = CGPoint.zero
     private var asked = CGSize.zero
     private var due: DispatchWorkItem?
     private var coast: CADisplayLink?, speed = CGPoint.zero, coastAt = CGPoint.zero
 
-    init(kind: Kind, pictures: Pictures) {
-        self.kind = kind; self.pictures = pictures
+    init(kind: Kind, pictures: Pictures, preview: Bool) {
+        self.kind = kind; self.pictures = pictures; self.preview = preview
         super.init(frame: .zero)
         layer.addSublayer(picture); picture.contentsGravity = .resize; picture.masksToBounds = true; clipsToBounds = true
         picture.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "transform": NSNull(), "cornerRadius": NSNull()]
@@ -189,6 +201,7 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
             r.enqueue(b); if film.isHidden { film.isHidden = false; picture.contents = nil }; came(s)
         }
         pictures.opened = { [weak self] in self?.asked = .zero; self?.watch() }
+        if preview { isUserInteractionEnabled = false; return }
         isAccessibilityElement = true; accessibilityTraits = .allowsDirectInteraction
         accessibilityLabel = kind == .page ? "Page" : "Simulator screen"
         guard kind == .page else { let hold = Holding(); hold.mine = { [weak self] in self?.on($0) ?? false }; addGestureRecognizer(hold); return }
@@ -211,7 +224,7 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
             let k = min(bounds.width / shown.width, bounds.height / shown.height)
             let w = shown.width * k * zoom, h = shown.height * k * zoom
             shift.x = min(max(shift.x, min(0, bounds.width - w)), 0); shift.y = min(max(shift.y, min(0, bounds.height - h)), 0)
-            at = CGRect(x: w <= bounds.width ? (bounds.width - w) / 2 : shift.x, y: h <= bounds.height ? (kind == .page ? 0 : (bounds.height - h) / 2) : shift.y, width: w, height: h)
+            at = CGRect(x: w <= bounds.width ? (bounds.width - w) / 2 : shift.x, y: h <= bounds.height ? (kind == .page && !preview ? 0 : (bounds.height - h) / 2) : shift.y, width: w, height: h)
             picture.frame = at; picture.cornerRadius = min(at.width, at.height) * corner; film.frame = picture.bounds
         }
         // After a drag of the keyboard or a turn has settled.
@@ -222,12 +235,14 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
         guard bounds.width > 40, bounds.height > 40 else { return }
         asked = bounds.size
         if kind == .device { pictures.call("simulator.watch", ["side": Int(max(bounds.width, bounds.height) * min(traitCollection.displayScale, 2.5)), "video": true]) }
+        // Follow the viewport the agent sees. A machine from before previews gets the agent's usual size.
+        else if preview { pictures.call("browser.watch", ["preview": true, "width": 1280, "height": 800, "scale": 1, "adapt": true]) }
         // At 2, the scale its browser draws at (chrome.ts BROWSER_SCALE): at another, a reload could bring a picture cut from the wrong one.
         else if wide { pictures.call("browser.watch", ["width": 1280, "height": Int(bounds.height * 1280 / bounds.width), "scale": 2, "adapt": true]) }
         else { pictures.call("browser.watch", ["width": Int(bounds.width), "height": Int(bounds.height), "scale": 2, "adapt": true]) }
     }
     private var restarting = false
-    private func came(_ s: CGSize) { let new = shown == .zero; if s != shown { shown = s; setNeedsLayout() }; if new { first() }; if lifted { undot() } }
+    private func came(_ s: CGSize) { let new = shown == .zero; if s != shown { shown = s; setNeedsLayout(); sized(s) }; if new { first() }; if lifted { undot() } }
     func clear() { picture.contents = nil; film.isHidden = true; film.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil); shown = .zero; at = .zero }
 
     private var lifted = false
@@ -382,11 +397,205 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
 
 private struct GlassView: UIViewRepresentable {
     let kind: Glass.Kind, session: String
-    var tab: Int?; var wide = false; var corner: CGFloat = 0
+    var tab: Int?; var wide = false; var corner: CGFloat = 0; var preview = false
     var made: (Glass) -> Void
-    func makeUIView(context _: Context) -> Glass { let g = Glass(kind: kind, pictures: Pictures(session: session)); g.tab = tab; g.wide = wide; g.corner = corner; g.pictures.start(); DispatchQueue.main.async { made(g) }; return g }
+    func makeUIView(context _: Context) -> Glass { let g = Glass(kind: kind, pictures: Pictures(session: session), preview: preview); g.tab = tab; g.wide = wide; g.corner = corner; g.pictures.start(); DispatchQueue.main.async { made(g) }; return g }
     func updateUIView(_ g: Glass, context _: Context) { g.tab = tab; g.wide = wide; g.corner = corner }
     static func dismantleUIView(_ g: Glass, coordinator _: ()) { g.gone() }
+}
+
+/// The agent's screen, floating over the conversation: a page under its title, or the device itself. A finger moves it to
+/// either side, at any height; two, or its corner, resize it. Only the full pane takes input.
+struct ChatPreview: View {
+    let session: String, preview: J
+    /// Beside the conversation, which leaves it this much: on its side, an approval takes the room over the composer.
+    var beside: CGFloat?
+    @Environment(\.nav) private var nav
+    @Environment(\.p) private var p
+    @Environment(\.scenePhase) private var phase
+    @Environment(Store.self) private var store
+    /// Where it was put, and how large: its side, how far down its room, and its longer side by kind.
+    @AppStorage("preview.left") private var left = false
+    @AppStorage("preview.down") private var down = 0.0
+    @AppStorage("preview.page") private var pageLong = 236.0
+    @AppStorage("preview.device") private var deviceLong = 270.0
+    /// The shape its pictures have.
+    @State private var shape: CGFloat?
+    /// Under a finger: how far it's been taken, and its box while it's resized.
+    @State private var moved = CGSize.zero
+    @State private var sizing: CGRect?
+    @State private var held = false
+    private static let gap: CGFloat = 12, bar: CGFloat = 36, bezel: CGFloat = 5
+    private var page: Bool { preview.kind.str == "browser" }
+    private var ipad: Bool { preview.ipad.bool }
+    private var name: String { page ? "Browser" : "Simulator" }
+    private var which: String { "\(preview.kind.str):\(preview.device.str):\(preview.tab.int ?? 0)" }
+    /// Width over height: the agent's page is 1280×800 unless it's made another.
+    private var ratio: CGFloat { shape ?? preview.ratio.double.map { CGFloat($0) } ?? (page ? 1.6 : ipad ? 0.75 : 0.46) }
+
+    var body: some View {
+        GeometryReader { g in
+            let room = CGRect(origin: .zero, size: g.size).insetBy(dx: Self.gap, dy: 8)
+            // What's docked can fill the space above the composer: it's what's needed then.
+            if room.height > 90 {
+                let box = sizing ?? rest(in: room)
+                Group { if page { browser } else { device } }
+                    .frame(width: box.width, height: box.height)
+                    .contentShape(.rect).onTapGesture(perform: open)
+                    .overlay { Arc(left: left, round: round(box.size)).stroke(p.fg3.opacity(sizing == nil ? 0.6 : 1), style: .init(lineWidth: 3, lineCap: .round)).allowsHitTesting(false) }
+                    .overlay(alignment: left ? .bottomTrailing : .bottomLeading) { corner(room) }
+                    .overlay(alignment: left ? .topTrailing : .topLeading) { if !page { close.frame(width: 30, height: 30).pane().frame(width: 44, height: 44).offset(x: left ? 46 : -46, y: -4) } }
+                    .gesture(Pan { ph, by, speed in move(ph, by, speed, room) })
+                    .simultaneousGesture(MagnifyGesture(minimumScaleDelta: 0.02).onChanged { m in resize(from: rest(in: room), by: m.magnification, room) }.onEnded { _ in keep(room) })
+                    .shadow(color: .black.opacity(held ? 0.26 : 0.16), radius: held ? 22 : 14, y: held ? 12 : 6)
+                    .offset(x: box.minX + moved.width, y: box.minY + moved.height)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityAction(named: "Move to the other side") { withAnimation(.snappy) { left.toggle() } }
+                    .accessibilityAction(named: "Larger") { step(1.2, room) }.accessibilityAction(named: "Smaller") { step(1 / 1.2, room) }
+            }
+        }.onChange(of: which) { shape = nil }
+    }
+
+    // MARK: Its size and place
+
+    /// Its box for a picture this wide: a page has its title over it, a device its bezel around it.
+    private func size(_ wide: CGFloat) -> CGSize { page ? CGSize(width: wide, height: wide / ratio + Self.bar) : CGSize(width: wide + 2 * Self.bezel, height: wide / ratio + 2 * Self.bezel) }
+    /// The widest its picture can be in a room, and the narrowest that can still be read.
+    private func fit(_ wide: CGFloat, _ room: CGSize) -> CGFloat {
+        let edge = page ? 0 : 2 * Self.bezel, over = page ? Self.bar : edge
+        // A device keeps room for its button beside it.
+        let most = min(room.width - edge - (page ? 0 : 46), (room.height - over) * ratio)
+        return max(min(wide, most), min(most, page ? 150 : 130 * min(ratio, 1)))
+    }
+    private func wide(_ long: CGFloat) -> CGFloat { long * min(ratio, 1) }
+    private func rest(in room: CGRect) -> CGRect {
+        let s = size(fit(wide(page ? pageLong : deviceLong), CGSize(width: beside ?? room.width, height: room.height)))
+        return CGRect(x: left ? room.minX : room.maxX - s.width, y: room.minY + down * max(0, room.height - s.height), width: s.width, height: s.height)
+    }
+    /// To the side it was let go toward, as far down as it would have gone.
+    private func move(_ ph: UIGestureRecognizer.State, _ by: CGPoint, _ speed: CGPoint, _ room: CGRect) {
+        switch ph {
+        case .began, .changed: held = true; moved = CGSize(width: by.x, height: by.y)
+        default:
+            let box = rest(in: room), free = room.height - box.height, on = ph == .ended ? 0.12 : 0
+            withAnimation(.spring(duration: 0.38, bounce: 0.16)) {
+                held = false; moved = .zero
+                guard ph == .ended else { return }
+                left = box.midX + by.x + speed.x * on < room.midX
+                if free > 1 { down = min(1, max(0, (box.minY + by.y + speed.y * on - room.minY) / free)) }
+            }
+        }
+    }
+    /// It grows from its side and its top, and upward once it reaches the bottom.
+    private func resize(from box: CGRect, by k: CGFloat, _ room: CGRect) {
+        let was = page ? box.width : box.width - 2 * Self.bezel
+        let s = size(fit(was * k, CGSize(width: beside ?? room.width, height: room.height)))
+        held = true
+        sizing = CGRect(x: left ? box.minX : box.maxX - s.width, y: min(box.minY, room.maxY - s.height), width: s.width, height: s.height)
+    }
+    private func keep(_ room: CGRect) {
+        guard let b = sizing else { held = false; return }
+        let long = (page ? b.width : b.width - 2 * Self.bezel) / min(ratio, 1), free = room.height - b.height
+        if page { pageLong = long } else { deviceLong = long }
+        if free > 1 { down = min(1, max(0, (b.minY - room.minY) / free)) }
+        withAnimation(.snappy) { sizing = nil; held = false }
+    }
+    private func step(_ k: CGFloat, _ room: CGRect) { resize(from: rest(in: room), by: k, room); keep(room) }
+
+    // MARK: What it draws
+
+    private func open() { nav.go(page ? .browser(session) : .simulator(session)) }
+    private var browser: some View {
+        VStack(spacing: 0) {
+            Text(preview.title.str).font(.ui(12.5, .medium)).foregroundStyle(p.fg2).lineLimit(1).padding(.leading, 12).padding(.trailing, 36).frame(maxWidth: .infinity, alignment: .leading).frame(height: Self.bar - 1)
+            Rectangle().fill(p.cardStroke).frame(height: 1)
+            picture.background(p.well)
+        }.background(p.card).clipShape(.rect(cornerRadius: 14, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(p.cardStroke, lineWidth: 1) }
+            .modifier(Opens(label: "Open \(name), \(preview.title.str)", go: open))
+            .overlay(alignment: .topTrailing) { close.frame(width: 40, height: Self.bar) }
+    }
+    private var device: some View {
+        picture.padding(Self.bezel).background {
+            GeometryReader { g in
+                let r = RoundedRectangle(cornerRadius: round(g.size), style: .continuous)
+                r.fill(Color(white: 0.11)).overlay { r.strokeBorder(Color(white: 0.27), lineWidth: 1) }
+            }
+        }.modifier(Opens(label: "Open \(name), \(preview.title.str)", go: open))
+    }
+    private var picture: some View {
+        ZStack {
+            Color.clear
+            if phase == .active, nav.path.last == .session(session), store.sheets.isEmpty {
+                ScreenPicture(session: session, preview: preview) { s in if s.height > 0 { shape = s.width / s.height } }.id(which)
+            }
+        }
+    }
+    private var close: some View {
+        Button { store.act("toggle", ["session": session, "key": preview.key.str, "on": false]) } label: {
+            Image(systemName: "xmark").font(.system(size: 11.5, weight: .bold)).foregroundStyle(p.fg3).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(.rect)
+        }.buttonStyle(.plain).accessibilityLabel("Dismiss \(name) preview for this turn")
+    }
+    /// The corner toward the middle, with an arc around it: pulled, it resizes.
+    private func corner(_ room: CGRect) -> some View {
+        Color.clear.frame(width: 44, height: 44).contentShape(.rect)
+            .gesture(Pan { ph, by, _ in
+                let box = rest(in: room)
+                guard ph == .began || ph == .changed else { return keep(room) }
+                resize(from: box, by: max((box.width + (left ? by.x : -by.x)) / box.width, (box.height + by.y) / box.height), room)
+            })
+            .offset(x: left ? 18 : -18, y: 18).accessibilityHidden(true)
+    }
+    /// How round its corners are drawn.
+    private func round(_ box: CGSize) -> CGFloat { page ? 14 : (min(box.width, box.height) - 2 * Self.bezel) * (ipad ? 0.03 : 0.12) + Self.bezel }
+    /// Just outside that corner, around its own center.
+    private struct Arc: Shape {
+        var left: Bool, round: CGFloat
+        func path(in r: CGRect) -> Path {
+            Path { $0.addArc(center: .init(x: left ? r.maxX - round : r.minX + round, y: r.maxY - round), radius: round + 6, startAngle: .degrees(left ? 14 : 104), endAngle: .degrees(left ? 76 : 166), clockwise: false) }
+        }
+    }
+    private struct Opens: ViewModifier {
+        var label: String, go: () -> Void
+        func body(content: Content) -> some View { content.accessibilityElement(children: .ignore).accessibilityLabel(label).accessibilityAddTraits(.isButton).accessibilityAction(.default, go) }
+    }
+    /// A finger's drag of it. iOS takes a swipe anywhere as the way back, and one here is this view's.
+    private struct Pan: UIGestureRecognizerRepresentable {
+        var on: (UIGestureRecognizer.State, CGPoint, CGPoint) -> Void
+        final class First: NSObject, UIGestureRecognizerDelegate {
+            func gestureRecognizer(_ a: UIGestureRecognizer, shouldBeRequiredToFailBy b: UIGestureRecognizer) -> Bool { b is UIPanGestureRecognizer && !(b.delegate is First) }
+        }
+        func makeCoordinator(converter _: CoordinateSpaceConverter) -> First { First() }
+        func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer { let g = UIPanGestureRecognizer(); g.maximumNumberOfTouches = 1; g.delegate = context.coordinator; return g }
+        // In the window's space: the view it's on moves with it.
+        func handleUIGestureRecognizerAction(_ g: UIPanGestureRecognizer, context _: Context) { if g.state != .possible { on(g.state, g.translation(in: g.view?.window), g.velocity(in: g.view?.window)) } }
+    }
+}
+
+private struct ScreenPicture: View {
+    let session: String, preview: J
+    var sized: (CGSize) -> Void
+    @Environment(\.p) private var p
+    @State private var drawn = false
+    @State private var slow = false
+    var body: some View {
+        let page = preview.kind.str == "browser"
+        GlassView(kind: page ? .page : .device, session: session, tab: preview.tab.int, corner: page ? 0 : preview.ipad.bool ? 0.03 : 0.12, preview: true) { g in
+            g.first = { drawn = true }
+            g.sized = sized
+            g.pictures.disconnected = { [weak g] in g?.clear(); drawn = false }
+        }.allowsHitTesting(false).accessibilityHidden(true)
+            .overlay {
+                if !drawn {
+                    if slow { Text("Preview unavailable").font(.ui(14)).multilineTextAlignment(.center).foregroundStyle(page ? p.fg3 : .white.opacity(0.6)).padding(8) }
+                    else { Late { Waiting() } }
+                }
+            }
+            .task(id: drawn) {
+                slow = false
+                if !drawn { try? await Task.sleep(for: .seconds(8)); if !Task.isCancelled { slow = true } }
+            }
+    }
 }
 
 /// The session's browser, on its machine: the agent's tabs and yours.

@@ -2,6 +2,8 @@
 // Swift opens the machine's picture socket itself (`stream`), as the window's panes do (BrowserPane, SimulatorPane).
 
 import { createEffect, createSignal, on, onCleanup } from "solid-js";
+import type { BrowserState, SimulatorState } from "@shared/protocol";
+import { latestScreen, workTurns } from "../../../../gui/src/lib/agent-screen";
 import { addressOf, currentTab, paneStatus, tabLabel } from "../../../../gui/src/lib/browser";
 import { AGENT_ACTIVE_MS, deviceDetail, paneNote, takenNote } from "../../../../gui/src/lib/simulator";
 import { handOver } from "../../../../gui/src/state/actions";
@@ -9,6 +11,7 @@ import { app, awayMachine, connFor, connOn, handleFor, homeOn, reportError, rpc,
 import { adoptBrowserState, browserState, browserUnseen, loadBrowserState, setBrowserShown } from "../../../../gui/src/state/browser";
 import { adoptSimulatorState, loadSimulatorState, setSimulatorShown, simulatorOffered, simulatorState, simulatorUnseen } from "../../../../gui/src/state/simulator";
 import { act } from "../act";
+import { isOpen } from "../folds";
 import { machineOfKey } from "../hub";
 import { openAt } from "../links";
 import { windowKey } from "../platform";
@@ -35,14 +38,37 @@ handOver.pages = (session, cwd, on) => {
 
 const ready = (id: string) => (id.startsWith("project-") ? connOn(folderOf(id)?.on) === "open" : false) || connFor(id) === "open" && Boolean(handleFor(id)?.ready());
 
-/** What a session has open beside the conversation: for the marks on its panels' buttons. */
+/** One picture in chat, of the last screen the agent used (`screen`). `ratio`: its width over its height, so it takes its room before its first picture comes. */
+function chatPreview(screen: ReturnType<typeof latestScreen>, browser?: BrowserState, simulator?: SimulatorState) {
+    if (screen === "browser") {
+        const tab = currentTab(browser);
+        if (browser?.status === "ready" && !browser.onMac && tab?.owner === "agent" && !tab.failed && !tab.crashed && addressOf(tab.url)) return { kind: screen, tab: tab.id, title: tabLabel(tab) };
+    } else if (screen && simulator?.status === "ready" && simulator.device) {
+        const { device, screen: s } = simulator;
+        return { kind: screen, device: device.udid, ipad: device.kind === "ipad", title: device.name, ratio: s && s.width / s.height };
+    }
+}
+
+/** What a session has open beside the conversation: its preview and the marks on its panels' buttons. */
 view<{ id: string }>("panels", ({ id }) => {
     createEffect(on(() => ready(id), (r) => {
         if (!r) return;
         void loadBrowserState(id).catch(() => undefined);
         void loadSimulatorState(id).catch(() => undefined);
     }));
-    return () => ({ browser: { tabs: browserState(id)?.tabs.length || undefined, unseen: browserUnseen(id) || undefined }, simulator: { offered: simulatorOffered(id) || undefined, on: simulatorState(id)?.status === "ready" || undefined, unseen: simulatorUnseen(id) || undefined } });
+    const preview = () => {
+        const turns = handleFor(id)?.view.turns;
+        if (turns?.at(-1)?.status !== "running" || !ready(id)) return;
+        const picture = chatPreview(latestScreen(turns, simulatorState(id)?.agentAt, browserState(id)?.agentAt), browserState(id), simulatorState(id));
+        if (!picture) return;
+        const key = (turn: string) => `preview:${turn}:${picture.kind}`;
+        if (workTurns(turns).every((t) => isOpen(id, key(t.id), true))) return { ...picture, key: key(turns.at(-1)!.id) };
+    };
+    return () => ({
+        preview: preview(),
+        browser: { tabs: browserState(id)?.tabs.length || undefined, unseen: browserUnseen(id) || undefined },
+        simulator: { offered: simulatorOffered(id) || undefined, on: simulatorState(id)?.status === "ready" || undefined, unseen: simulatorUnseen(id) || undefined },
+    });
 });
 
 view<{ id: string }>("browser", ({ id }) => {

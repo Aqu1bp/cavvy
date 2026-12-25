@@ -168,6 +168,7 @@ action: goto (default; needs url), back, forward, reload, new_tab (url optional)
             if (action === "list_tabs") return { content: b.tabsText() };
             if (action === "switch_tab") {
                 await b.switchTab(input.tab!);
+                b.agentUsed();
                 return { content: await pageReport(b, await b.page(input.tab)) };
             }
             if (action === "close_tab") {
