@@ -101,8 +101,10 @@
 // FAKE_TERMINATE_LATE  1: a terminated command had finished by itself (terminated: false); fail: failed by itself;
 //                     after: not terminated, gone from the list, and its own end (a failure) comes after the answer
 //                     refuse-once: the first terminate isn't done (terminated: false) and the command goes on;
+//                     unsaid: the same, answered without saying which; unsaid-fail: failed by itself, answered so
 //                     refuse-then-ends: the same, and it finishes by itself 400 ms later
 // FAKE_WHOLE_TURN_AT=n  the nth turn/start's turn runs to its end before turn/start answers
+// FAKE_CHILD_END     the status a bgagent sub-agent's turn ends in by itself (default "completed")
 // FAKE_CHILD_REPORT   a bgagent sub-agent's last answer, said as it ends
 // FAKE_STARTED_FIRST=1  a turn's turn/started goes out before turn/start's answer
 // FAKE_STARTED_FIRST_AT=n:ms  the nth turn/start's turn/started goes out first, and its answer ms later
@@ -573,7 +575,7 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
         };
         childTurns.set(child, { turnId: childTurn, stop });
         log({ childStarted: { thread: child, turn: childTurn } });
-        if (process.env.FAKE_BG_MS !== "never") timer = setTimeout(() => stop("completed"), Number(process.env.FAKE_BG_MS ?? 300));
+        if (process.env.FAKE_BG_MS !== "never") timer = setTimeout(() => stop(process.env.FAKE_CHILD_END ?? "completed"), Number(process.env.FAKE_BG_MS ?? 300));
         if (process.env.FAKE_CHILD_ASK === "1")
             setTimeout(async () => {
                 if (!childTurns.has(child)) return;
@@ -1231,10 +1233,11 @@ async function handle(m: any) {
             }
             log({ terminated: pid });
             // It had just finished by itself (=fail: failed by itself, exit code 1).
-            if (process.env.FAKE_TERMINATE_LATE === "1" || process.env.FAKE_TERMINATE_LATE === "fail") {
-                const failed = process.env.FAKE_TERMINATE_LATE === "fail";
+            const late = process.env.FAKE_TERMINATE_LATE;
+            if (late === "1" || late === "fail" || late === "unsaid-fail") {
+                const failed = late !== "1";
                 endTerminal(pid, failed ? "failed" : "completed", failed ? 1 : 0, failed ? "boom\n" : "finished first\n");
-                return reply({ terminated: false });
+                return reply(late === "unsaid-fail" ? {} : { terminated: false });
             }
             // =after: it's ending by itself: not terminated, gone from the list, and its end comes a moment later.
             if (process.env.FAKE_TERMINATE_LATE === "after") {

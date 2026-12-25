@@ -519,11 +519,11 @@ export class CodexLiveConnection extends CodexTurn {
                 if (/experimentalApi/i.test((e as Error).message)) this.terminalsApi = false;
                 throw e;
             }
-            const took = r?.terminated !== false;
+            const took = r?.terminated === true;
             term.answer = took ? "terminated" : "refused";
-            // An end said before the answer: the stop's (terminated), or its own (refused).
+            // An end said before the answer: the stop's (terminated), or its own (refused, or not said).
             this.releaseEnd(term, took);
-            if (!took) {
+            if (r?.terminated === false || (!took && term.ended)) {
                 // Ended or ending by itself: its own end is how it ended (a moment for it to come), and the stop
                 // didn't end it (BackgroundStop "ended" once that end is in).
                 if (!term.ended) await new Promise<void>((resolve) => {
@@ -533,7 +533,7 @@ export class CodexLiveConnection extends CodexTurn {
                 throw new Error("Codex didn't terminate the command: it had ended, or was ending, by itself");
             }
             if (term.ended) return;
-            // Terminated: its end comes, or (if the list no longer has it) it's gone without one.
+            // Its end comes, or (if the list no longer has it) it's gone without one.
             const listed = await this.listTerminals(term.threadId);
             if (!term.ended && listed && !listed.has(term.processId)) this.terminalGone(term, "stopped");
             return;

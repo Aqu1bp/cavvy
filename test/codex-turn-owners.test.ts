@@ -115,6 +115,29 @@ test("a sub-agent that outlives its parent reports under the original call", () 
     ]);
 });
 
+test("a sub-agent's end in words we don't know is no success: neither its chip nor the user's hook says it's done", () => {
+    const ended = (status?: string) => {
+        const events: AgentEvent[] = [];
+        const hooks: string[] = [];
+        const agents = new CodexAgents({
+            threadId: "main", labels: new Map(), def: { id: "codex" }, t: {}, rpc,
+            cliSession: { mode: () => "default", hooks: async (name: string) => void hooks.push(name) },
+            modes: { restarting: false, interruptForMode() {}, async sendInterrupt() {}, subMode: () => "default" },
+            requests: { hooked: () => true, nativeHooks: false },
+            sink: { ...sink, emit: (e: AgentEvent) => events.push(e) },
+            stream: { items: new Map(), endItem() {}, patchUpdated() {} },
+            forgetSub() {}, sayStoppedSubs() {}, onItemStarted() {}, onItemCompleted() {},
+        } as unknown as ConstructorParameters<typeof CodexAgents>[0]);
+        agents.claimThreads(["child"], "spawn", "Check tests");
+        agents.onSubThread(decodeNotification("turn/started", { threadId: "child", turn: { id: "child-turn" } })!, "child");
+        agents.onSubThread(decodeNotification("turn/completed", { threadId: "child", turn: { id: "child-turn", status } })!, "child");
+        agents.stop();
+        const end = events.at(-1) as { event?: AgentEvent };
+        return [(end.event as { reason?: string }).reason, hooks.includes("SubagentStop")];
+    };
+    expect(["completed", "interrupted", "failed", "expired", undefined].map(ended)).toEqual([["done", true], ["aborted", false], ["error", false], ["error", false], ["error", false]]);
+});
+
 test("a stricter mode stops the announced turn before turn/start answers and requests a restart", () => {
     let mode: PermissionMode = "bypassPermissions";
     const sent: unknown[] = [];
@@ -215,7 +238,7 @@ test("what Codex may leave out or word its own way still arrives", () => {
     // A warning about no thread in particular.
     expect(decodeNotification("warning", { threadId: null, message: "Slow network" })).toMatchObject({ method: "warning", params: { message: "Slow network" } });
     // A turn's end is never missed: the session would wait for it for good.
-    expect(decodeNotification("turn/completed", { ...ids, turn: { id: "one", status: "expired", error: "?", rootTurnId: 4 } })).toMatchObject({ params: { turn: { id: "one", status: "completed" } } });
+    expect(decodeNotification("turn/completed", { ...ids, turn: { id: "one", status: "expired", error: "?", rootTurnId: 4 } })).toMatchObject({ params: { turn: { id: "one", status: "unknown" } } });
     expect(decodeNotification("turn/completed", { ...ids, turn: { id: "one", status: "failed", error: { message: "No" } } })).toMatchObject({ params: { turn: { status: "failed", error: { message: "No" } } } });
     // No goal any more, whichever way it's said; counts Codex doesn't know.
     expect(decodeNotification("thread/goal/updated", { ...ids, goal: null })).toMatchObject({ params: { goal: null } });

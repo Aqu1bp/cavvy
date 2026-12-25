@@ -9,7 +9,7 @@ const SAID: { text: typeof TEXT } = { text: TEXT };
 export const SENDER: { id: typeof TEXT; title: typeof TEXT } = { id: TEXT, title: TEXT };
 /** Written out rather than as a shape: a diff has thousands. */
 const LINE: Test = (v) => typeof (v as Fields | null)?.text === TEXT;
-const DIFF = { path: TEXT, hunks: [{ lines: [LINE] }] } satisfies ShapeOf<FileDiff>;
+export const DIFF = { path: TEXT, hunks: [{ lines: [LINE] }] } satisfies ShapeOf<FileDiff>;
 const ANSWER = { question: TEXT, answer: TEXT } satisfies ShapeOf<AnsweredQuestion>;
 const STOPPED = [{ label: TEXT }] satisfies ShapeOf<StoppedTask[]>;
 /** What each kind of block is drawn from. One not known here (a newer server's) is drawn by nothing. */

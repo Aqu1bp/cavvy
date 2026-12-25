@@ -149,8 +149,8 @@ export function decodeNotification(method: string, x: unknown) {
             const turn = decodeTurn(x);
             if (!turn) return;
             if (method === "turn/started") return { method, params: { threadId, turnId, turn } } as const;
-            // Codex says it's over, whatever it calls how.
-            return { method, params: { threadId, turnId, turn: { ...turn, status: turn.status && turn.status !== "inProgress" ? turn.status : ("completed" as const) } } } as const;
+            // Codex says it's over, whatever it calls how: "unknown" ends the turn, and is no success for a sub-agent.
+            return { method, params: { threadId, turnId, turn: { ...turn, status: turn.status && turn.status !== "inProgress" ? turn.status : ("unknown" as const) } } } as const;
         }
         case "item/started":
         case "item/completed": {

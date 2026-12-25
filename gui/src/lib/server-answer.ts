@@ -1,7 +1,7 @@
 // What the server answers a call with, checked before its caller goes through it (rpc.ts). The protocol's types say what each
 // answer has; the compiler holds the names here to them, so a call added there is added here.
-import type { GitBranchEntry, Method, ProviderModels, ResultOf, ServersTrash, TrashedSessionSummary } from "@shared/protocol";
-import { BLOCK, fits, HIT, isObject, RANGE, TEXT, THINGS, WORDS, type Fields, type Shape, type ShapeOf, type Test } from "@shared/shape";
+import type { FileDiff, GitBranchEntry, Method, ProviderModels, ResultOf, ServersTrash, TrashedSessionSummary } from "@shared/protocol";
+import { BLOCK, DIFF, fits, HIT, isObject, RANGE, TEXT, THINGS, WORDS, type Fields, type Shape, type ShapeOf, type Test } from "@shared/shape";
 import { AGENT, BROWSER, LENT, LIMITS, MACHINE, PHONES, RESUMED, ROW, SERVED, SIMULATOR, SNAPSHOT, steps, TURN, UPDATE } from "./server-message";
 
 const MODELS = { provider: TEXT, models: [{ ref: TEXT, id: TEXT, name: TEXT }] } satisfies ShapeOf<ProviderModels>;
@@ -95,7 +95,8 @@ const OBJECT = {
 /** All of them, and no other: a `false` here is a name missing or too many (the last: an answer of another kind, for ANSWERS). */
 export const NAMED: [Same<Names<typeof OF_THINGS>, Of<"things">>, Same<Names<typeof OF_WORDS>, Of<"words">>, Same<In<typeof OBJECT> | "hello", Exclude<Of<"object">, WithLists>>, Same<Of<"other">, never>] = [true, true, true, true];
 
-/** The lists in an answer, or in each of a list of them ("$": of text; "?": not always there). */
+const GIT_CHANGES = "&files $allNames? turns? $notes? $bases baseTokens? places? others?";
+/** The lists in an answer, or in each of a list of them ("$": of text; "&": of diffs; "?": not always there). */
 const LISTS = {
     providers: { removeKey: "$reset", updateInstance: "$reset", removeInstance: "$reset" },
     server: { lag: "worst", memory: "types?", unsaved: "sessions" },
@@ -104,8 +105,8 @@ const LISTS = {
     fs: { dirs: "$dirs", files: "$paths" },
     editors: { list: "editors" },
     session: {
-        changes: "files",
-        gitChanges: "files $allNames? turns? $notes? $bases baseTokens? places? others?",
+        changes: "&files",
+        gitChanges: GIT_CHANGES,
         gitLog: "commits",
         worktrees: "agents?",
         mcp: "servers",
@@ -121,11 +122,11 @@ const LISTS = {
         promptImages: "images",
         dequeue: "images? files?",
     },
-    git: { branches: "local remote", changes: "files $allNames? turns? $notes? $bases baseTokens? places? others?", pullRequests: "prs" },
+    git: { branches: "local remote", changes: GIT_CHANGES, pullRequests: "prs" },
     github: {
         list: "pulls? issues?",
         pull: "reviewers assignees checkRuns threads events issues stack labels",
-        files: "files",
+        files: "&files",
         issue: "events labels assignees pulls",
         choices: "$people labels",
         act: "moved?",
@@ -147,7 +148,7 @@ const LISTS = {
 } as const;
 type ListsOf<R> = [R] extends [readonly (infer E)[]] ? ListsOf<E> : ListsIn<R, keyof R>;
 /** `Always`: what each kind of answer has, where there's more than one. */
-type ListsIn<R, Always> = R extends object ? { [K in keyof R & string]-?: NonNullable<R[K]> extends readonly (infer E)[] ? `${[E] extends [string] ? "$" : ""}${K}${undefined extends R[K] ? "?" : K extends Always ? "" : "?"}` : never }[keyof R & string] : never;
+type ListsIn<R, Always> = R extends object ? { [K in keyof R & string]-?: NonNullable<R[K]> extends readonly (infer E)[] ? `${[E] extends [string] ? "$" : [E] extends [Pick<FileDiff, "path" | "hunks">] ? "&" : ""}${K}${undefined extends R[K] ? "?" : K extends Always ? "" : "?"}` : never }[keyof R & string] : never;
 type WithLists = { [N in keyof typeof LISTS]: `${N}.${keyof (typeof LISTS)[N] & string}` }[keyof typeof LISTS];
 type Named<M> = M extends `${infer N}.${infer K}` ? (typeof LISTS)[N & keyof typeof LISTS][K & keyof (typeof LISTS)[N & keyof typeof LISTS]] : never;
 type Unlisted = { [M in Method]: M extends keyof typeof ANSWERS ? never : Same<M extends WithLists ? Names<Named<M> & string> : never, ListsOf<ResultOf<M>>> extends true ? never : M }[Method];
@@ -167,11 +168,11 @@ for (const [of, names] of Object.entries(OBJECT)) for (const n of names.split(" 
 function withLists(o: Fields, names: string): Fields | undefined {
     let out = o;
     for (const n of names.split(" ")) {
-        const name = n.replace(/[$?]/g, "");
+        const name = n.replace(/\W/g, "");
         const v = o[name];
         if (v === undefined || v === null) {
             if (!n.endsWith("?")) out = { ...out, [name]: [] };
-        } else if (!fits(v, n[0] === "$" ? WORDS : HOLDS[name] ?? THINGS)) return undefined;
+        } else if (!fits(v, n[0] === "$" ? WORDS : n[0] === "&" ? [DIFF] : HOLDS[name] ?? THINGS)) return undefined;
     }
     return out;
 }

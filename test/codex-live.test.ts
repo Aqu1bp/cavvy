@@ -1337,10 +1337,10 @@ describe("review round 2 (#293)", () => {
         expect(a.wakes).toEqual([]);
     });
 
-    test("a stop Codex refuses because the command failed by itself first: its failure and output stand, not a user stop", async () => {
+    for (const answer of ["fail", "unsaid-fail"]) test(`a stop Codex refuses (${answer}) because the command failed by itself first: its failure and output stand, not a user stop`, async () => {
         process.env.FAKE_CODEX_SCENARIOS = "bg,cmd";
         process.env.FAKE_BG_MS = "never";
-        process.env.FAKE_TERMINATE_LATE = "fail";
+        process.env.FAKE_TERMINATE_LATE = answer;
         const a = await makeAgent();
         expect(await a.run("start it")).toBe("done");
         expect(await a.agent.stopBackground(["exec-turn-1-1"])).toEqual({ "exec-turn-1-1": "ended" });
@@ -1371,6 +1371,14 @@ describe("review round 2 (#293)", () => {
         const before = a.events.length;
         await until(() => a.task("thr-bg-1")?.status === "done", "the sub-agent's end");
         await until(() => JSON.stringify(a.events.slice(before)).includes("Tests failed; do not deploy"), "its report");
+    });
+
+    test("a background sub-agent whose turn ends in words we don't know didn't finish its work", async () => {
+        Object.assign(process.env, { FAKE_CODEX_SCENARIOS: "bgagent,cmd", FAKE_CHILD_END: "expired" });
+        const a = await makeAgent();
+        expect(await a.run("watch the build")).toBe("done");
+        await until(() => a.task("thr-bg-1")?.status !== "running", "the sub-agent's end");
+        expect(a.task("thr-bg-1")?.status).toBe("failed");
     });
 
     test("a disposed agent passes on no wake its backend still reports (a new session took its place)", async () => {
