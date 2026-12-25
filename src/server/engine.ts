@@ -179,7 +179,8 @@ import { PermissionChecker } from "../permissions/checker";
 import { BrowserError } from "../browser/page";
 import { askForAccess, computerAccess, helperLikely } from "../computer/helper";
 import { SimulatorError } from "../simulator/simctl";
-import { simulatorOutlook, type ScreenFrame } from "../simulator/session";
+import { Leftovers } from "../simulator/leftovers";
+import { shutDownDevice, simulatorOutlook, simulatorUsed, type ScreenFrame } from "../simulator/session";
 import { TitleQueue } from "./title-queue";
 import { autoSettleDays, AUTO_SETTLE_DAYS, forgetPlay, notePlay, settleable, settleDue, type SettleStore } from "./auto-settle";
 import { Alarm, checkSnoozeUntil, dueWakes, forget, nextWake, woken, type SnoozeEntry, type SnoozeStore } from "./snooze";
@@ -728,6 +729,8 @@ export class Engine {
     private puttingBack = new Map<string, Promise<{ path: string; at?: number }>>();
     private purgeTimer?: ReturnType<typeof setInterval>;
     private limitTimer?: ReturnType<typeof setInterval>;
+    /** The simulators agents started, shut down once nothing uses them. */
+    private simulators?: Leftovers;
     /** Wakes snoozed sessions: the one timer, set for the next one due (snooze.ts). */
     private readonly alarm = new Alarm({ now: () => this.now(), fire: () => this.sweep(), maxDelayMs: ALARM_MAX_MS });
     private now(): number {
@@ -807,6 +810,18 @@ export class Engine {
         // Plans are kept current while a window is there to show them (limitsTick).
         this.limitTimer = setInterval(() => void this.limitsTick(), limitTiming.tickMs);
         this.limitTimer.unref?.();
+        if (process.platform === "darwin")
+            this.simulators = new Leftovers({
+                used: simulatorUsed,
+                // One another machine's session uses this Mac's simulators through (guest) works there: as long as it's here.
+                working: (project) => [...this.runtimes.values()].some((rt) => (!rt.idle || rt.guest) && projectOf(rt.ws.cwd) === project),
+                shutdown: shutDownDevice,
+            });
+    }
+
+    /** A session's agent started a simulator that was off. */
+    simulatorStarted(udid: string, cwd: string) {
+        void this.simulators?.started(udid, projectOf(cwd));
     }
 
     /**
@@ -934,6 +949,7 @@ export class Engine {
         const terminalsStopped = this.terminals.stop();
         clearInterval(this.purgeTimer);
         clearInterval(this.limitTimer);
+        this.simulators?.stop();
         this.alarm.stop();
         clearTimeout(this.shrinkTimer);
         this.stopKeybindings?.();

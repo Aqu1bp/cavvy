@@ -119,6 +119,8 @@ let listedAt = 0;
 const booting = new Set<string>();
 const stopping = new Set<string>();
 const everySession = new Set<SimulatorSession>();
+/** When each device was last used through Cavvy: a tool call, a person's touch, a window opening on it. */
+const used = new Map<string, number>();
 /** When each device's bridge was last restarted to get its accessibility service answering (describe). */
 const bridgeRestarted = new Map<string, number>();
 
@@ -166,6 +168,7 @@ async function helperFor(udid: string, session: SimulatorSession): Promise<SimHe
     let a = attached.get(udid);
     if (!a) attached.set(udid, (a = { udid, sessions: new Set(), takenBack: 0, sending: { touch: 0, keys: 0, buttons: 0 }, restartsBegun: 0 }));
     a.sessions.add(session);
+    used.set(udid, Date.now());
     if (a.helper?.running) {
         idleCheck(a);
         return a.helper;
@@ -431,6 +434,26 @@ function updateStream(a: Attached, fresh = false, freshVideo = fresh) {
     idleCheck(a);
 }
 
+/** When the device was last used through Cavvy, or `true` while a window shows it (leftovers.ts). */
+export function simulatorUsed(udid: string): number | true | undefined {
+    if ([...(attached.get(udid)?.sessions ?? [])].some((s) => s.watched)) return true;
+    return used.get(udid);
+}
+
+/** Shuts a device down: the windows on it see it going, then off. */
+export async function shutDownDevice(udid: string, signal?: AbortSignal): Promise<void> {
+    stopping.add(udid);
+    announceAll();
+    try {
+        stopHelper(udid);
+        await simctl.shutdown(udid, signal);
+    } finally {
+        stopping.delete(udid);
+        await refreshDevices(true).catch(() => undefined);
+        announceAll();
+    }
+}
+
 /** A helper nobody watches stops a while after its last use; the next use starts it again. */
 function idleCheck(a: Attached) {
     if (a.idle) clearTimeout(a.idle);
@@ -457,6 +480,8 @@ function stopHelper(udid: string) {
 
 export interface SimulatorSessionOptions {
     settings: () => Settings;
+    /** Its agent started a device that was off. */
+    started?: (udid: string) => void;
 }
 
 export class SimulatorSession {
@@ -764,17 +789,8 @@ export class SimulatorSession {
         await this.adopt(d.udid);
     }
 
-    private async shutdownDevice(d: SimulatorDevice, signal?: AbortSignal): Promise<void> {
-        stopping.add(d.udid);
-        announceAll();
-        try {
-            stopHelper(d.udid);
-            await simctl.shutdown(d.udid, signal);
-        } finally {
-            stopping.delete(d.udid);
-            await refreshDevices(true).catch(() => undefined);
-            announceAll();
-        }
+    private shutdownDevice(d: SimulatorDevice, signal?: AbortSignal): Promise<void> {
+        return shutDownDevice(d.udid, signal);
     }
 
     /** Uses a booted device: its helper runs for this session. */
@@ -852,6 +868,7 @@ export class SimulatorSession {
         this.agentActs();
         const started = d.state !== "booted";
         await this.bootDevice(d, signal);
+        if (started) this.o.started?.(d.udid);
         return { device: this.device()!, started };
     }
 
@@ -1611,4 +1628,5 @@ export function resetSimulators() {
     booting.clear();
     stopping.clear();
     bridgeRestarted.clear();
+    used.clear();
 }
