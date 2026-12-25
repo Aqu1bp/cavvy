@@ -312,7 +312,7 @@ test("past maxIdle, with the machine short of memory, the cap doesn't wait", asy
     expect(b.state).toBe("idle");
 });
 
-test("with the machine short of memory, any process idle a minute goes, past the cap or not", async () => {
+test("with the machine short of memory, any process idle a minute goes, within the cap too", async () => {
     let short = false;
     const { clock, fake, pool } = setup({ maxIdle: 6, keepRecentMs: 5 * 60_000, shortKeepMs: 60_000, idleMs: 15 * 60_000, memoryShort: () => short });
     const [a, b, c] = ["a", "b", "c"].map((k) => pool.session(k, "fake")) as [LiveCliSession, LiveCliSession, LiveCliSession];
