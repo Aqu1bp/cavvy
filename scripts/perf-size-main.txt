@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { heapStats } from "bun:jsc";
 import { isolate, tempDir } from "./helpers/isolate";
+import { numberOfDFGCompiles, memoryUsage } from "bun:jsc";
 import { paths } from "./helpers/heap-path";
 
 const iso = isolate();
@@ -98,7 +99,8 @@ const settledHeap = async () => {
 const WAIT_GONE_MS = 2000;
 /** A new function each time, run until it tiers up: one that has doesn't again, nor one with the same source. */
 let compiles = 0;
-const finishCompiles = () => new Function(`let s = ${compiles++}; for (let i = 0; i < 200000; i++) s = (s + i) | 0; return s;`)();
+let lastFn: any;
+const finishCompiles = () => (lastFn = new Function(`let s = ${compiles++}; for (let i = 0; i < 200000; i++) s = (s + i) | 0; return s;`))();
 const heapWithout = async (dropped: WeakRef<object>, what: string) => {
     const until = performance.now() + WAIT_GONE_MS;
     for (let first = true; ; first = false) {
@@ -110,6 +112,7 @@ const heapWithout = async (dropped: WeakRef<object>, what: string) => {
             late[what] = (late[what] ?? 0) + 1;
             const at = performance.now();
             await Bun.sleep(1);
+            console.log("LATE tier", numberOfDFGCompiles(lastFn), compiles, JSON.stringify(memoryUsage()));
             console.log("LATE", what, JSON.stringify(paths("Runtime")));
             const tries: Record<string, number | boolean> = {};
             const go = async (name: string, ms: number, f: () => void) => {
@@ -230,7 +233,7 @@ async function keptOpen(kind: "cli" | "native", items: number): Promise<number |
  */
 const keptFigure = (xs: number[], missing: number) => (xs.length > KEPT_SAMPLES / 2 ? median([...xs, ...Array<number>(KEPT_SAMPLES - xs.length).fill(missing)]) : NaN);
 /** Each session's first open, this many times (a new one each time): the heap after a collection moves by a megabyte or so from one to the next. */
-const KEPT_SAMPLES = 5;
+const KEPT_SAMPLES = 20;
 
 const measured: Record<string, { small: Cost; large: Cost }> = {};
 const within = (small: number, large: number) => large <= small * RATIO + SLACK;
@@ -275,9 +278,10 @@ beforeAll(async () => {
         measured[kind]!.large.keptOpen = keptFigure(kept[kind]!.large, Infinity);
     }
     console.log(JSON.stringify({ keptOpenSamples: kept, waited, late }));
+    console.log("TIER end", numberOfDFGCompiles(lastFn), compiles);
     // What it came to, for whoever reads the log (and the PR that changes it).
     console.log(JSON.stringify(measured));
-}, 180_000);
+}, 600_000);
 
 afterAll(async () => {
     // Other test files run in the same process (a CI shard): as it was.

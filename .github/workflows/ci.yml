@@ -32,7 +32,7 @@ jobs:
       (github.event.action != 'closed' && !github.event.pull_request.draft) ||
       (github.event.action == 'closed' && github.event.pull_request.merged && github.event.pull_request.base.ref != 'main')
     runs-on: ubuntu-latest
-    timeout-minutes: 14
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -97,4 +97,5 @@ jobs:
           done
       - run: |
           while read -r f; do [ -f "$f" ] && echo "./$f"; done < scripts/probe-files.txt > files || true
-          bun --no-env-file test $(cat files) 2>&1 | grep -a -E 'keptOpenSamples|LATE|FREED|^ *[0-9]+ (pass|fail)|\(fail\)'
+          one() { bun --no-env-file test $(cat files) > "out$1" 2>&1 || true; grep -a -E 'keptOpenSamples|LATE|FREED|TIER|^ *[0-9]+ (pass|fail)|\(fail\)' "out$1" | sed "s/^/copy$1 /" || true; }
+          one 1 & one 2 & wait
