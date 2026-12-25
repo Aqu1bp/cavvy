@@ -20,7 +20,7 @@ const PhoneSettings = lazy(() => import("./PhoneSettings").then((m) => ({ defaul
 const SubscriptionGrid = lazy(() => import("./SubscriptionGrid"));
 import { setSettingsTab, settingsTab, type SettingsTab } from "../state/ui";
 import { loadSimulatorState } from "../state/simulator";
-import { canReveal, copyText, isDesktop, machine, mod, openExternal, os, revealPath } from "../lib/platform";
+import { canReveal, copyText, electron, isDesktop, machine, mod, openExternal, os, revealPath } from "../lib/platform";
 import { keybindingsFile, keymap, keyText, withShortcut } from "../state/keybindings";
 import { ACTIONS, CONTEXTS, KEYBINDINGS_DOCS, formatKeys } from "../../../src/keybindings/core";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
@@ -479,6 +479,13 @@ function Appearance() {
     const pickAccent = (id: AccentId) => setPrefs("accent", id === "blue" ? undefined : id);
     // What a theme sets, the settings for it step aside for: the window's glass and tint under a scene, the accent it chooses.
     const scened = () => Boolean(themeTraits()?.scened);
+    const reduce = matchMedia("(prefers-reduced-transparency: reduce)");
+    const [reduced, setReduced] = createSignal(reduce.matches);
+    const sync = () => setReduced(reduce.matches);
+    reduce.addEventListener("change", sync);
+    onCleanup(() => reduce.removeEventListener("change", sync));
+    /** The window was opened opaque: the desktop shows through the next one. */
+    const glassWaits = () => electron?.seeThrough === false && prefs.glass !== "solid" && !reduced();
     const themeAccent = () => Boolean(themeTraits()?.accent);
     return (
         <>
@@ -519,7 +526,10 @@ function Appearance() {
                     </Row>
                 </Show>
                 <Show when={!scened()}>
-                    <Row title="Window" changed={prefs.glass !== PREF_DEFAULTS.glass} reset={() => setPrefs("glass", PREF_DEFAULTS.glass)}>
+                    <Row title="Window" desc={glassWaits() ? "Shows after a restart." : undefined} changed={prefs.glass !== PREF_DEFAULTS.glass} reset={() => setPrefs("glass", PREF_DEFAULTS.glass)}>
+                        <Show when={glassWaits()}>
+                            <button class="btn btn-sm" onClick={() => electron?.restart?.()}>Restart</button>
+                        </Show>
                         <Segmented
                             label="Window"
                             value={prefs.glass}
