@@ -131,6 +131,8 @@ test("what counts as something else using it", () => {
     expect(usedElsewhere(ps(line("/Applications/Xcode.app/Contents/Developer/usr/bin/simctl io booted recordVideo a.mov")), "AAAA")).toBe(true);
     expect(usedElsewhere(ps(line("node /p/node_modules/.bin/expo start --ios")), "AAAA")).toBe(true);
     expect(usedElsewhere(ps(line("java -classpath /Users/me/.maestro/lib/maestro/cli.jar maestro.cli.AppKt test flow.yaml")), "AAAA")).toBe(true);
+    expect(usedElsewhere(ps(line("/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/simctl list devices -j")), "AAAA")).toBe(false);
+    expect(usedElsewhere(ps(line("xcrun simctl help")), "AAAA")).toBe(false);
     // An agent CLI's arguments hold its instructions.
     expect(usedElsewhere(ps(line("/Users/me/.local/bin/claude -p --append-system-prompt Use the simulator tools, not xcrun simctl or /Applications/Simulator.app/Contents/MacOS/Simulator")), "AAAA")).toBe(false);
     expect(usedElsewhere(ps(line("vim notes-BBBB.md"), line("/usr/sbin/cfprefsd agent")), "AAAA")).toBe(false);

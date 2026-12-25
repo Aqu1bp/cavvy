@@ -89,6 +89,8 @@ const WINDOW = /^\/(?:(?! -).)*\/(DeviceHub|Simulator)\.app\/Contents\/MacOS\//;
  * Cavvy's instructions as an argument, and they speak of simctl.
  */
 const TOOL = /(^|[/\s])(simctl|xcodebuild|debugserver|maestro|appium|detox|idb_companion)([/\s.]|$)|[/\s](expo|react-native|flutter\S*)\s+(start|run)/;
+/** Only asks what there is: Cavvy does too, and so do editors. */
+const LOOKS = /\bsimctl\s+(list|help)(\s|$)/;
 const program = (p: Proc) => p.args.split(/\s+/, 3).join(" ");
 
 /** Something outside Cavvy that may be using it: Apple's window, a tool that works on simulators, or a program given the device. */
@@ -96,7 +98,7 @@ export function usedElsewhere(all: Proc[], udid: string): boolean {
     const launchd = launchdOf(all, udid);
     return all.some((p) => {
         if (p === launchd || p.ppid === launchd?.pid) return false;
-        return WINDOW.test(p.args) || TOOL.test(program(p)) || p.args.includes(udid);
+        return WINDOW.test(p.args) || (TOOL.test(program(p)) && !LOOKS.test(program(p))) || p.args.includes(udid);
     });
 }
 
