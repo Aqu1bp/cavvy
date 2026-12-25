@@ -5034,23 +5034,30 @@ export class Runtime {
         return given.map((s) => s.id);
     }
 
+    /** Messages sent with a mark of their sender's (session.send's `once`), the latest few, and what was answered. */
+    private marks = new Map<string, Promise<{ queued: boolean }>>();
+    /** What a message with this mark was answered, if one came. */
+    had(mark: string): Promise<{ queued: boolean }> | undefined {
+        return this.marks.get(mark);
+    }
+    /** `send`, remembered under its mark. One that was refused can come again. */
+    once(mark: string, send: () => Promise<{ queued: boolean }>): Promise<{ queued: boolean }> {
+        const run = send();
+        this.marks.set(mark, run);
+        if (this.marks.size > 20) this.marks.delete(this.marks.keys().next().value!);
+        run.catch(() => this.marks.delete(mark));
+        return run;
+    }
+    /** The conversation went on since the turn `after`, or waits for an answer. */
+    movedOn(after: { id: string; at?: number } | null): boolean {
+        const last = this.view.turns.at(-1);
+        return this.view.state.interactions.length > 0 || (after ? !last || (last.id !== after.id && last.startedAt !== after.at) : last !== undefined);
+    }
+
     /**
      * A message from the GUI: a prompt, a slash command, or `!command`. Queued while busy: to steer
      * the running turn with or to wait for its end (`mode`, else the followUpBehavior setting).
      */
-    /** Messages sent with a mark of their sender's (session.send's `once`), the latest few, and what was answered. */
-    private had = new Map<string, Promise<{ queued: boolean }>>();
-    /** `send`, unless a message with this mark has come already: then what that one was answered. One that was refused can come again. */
-    once(mark: string, send: () => Promise<{ queued: boolean }>): Promise<{ queued: boolean }> {
-        const had = this.had.get(mark);
-        if (had) return had;
-        const run = send();
-        this.had.set(mark, run);
-        if (this.had.size > 20) this.had.delete(this.had.keys().next().value!);
-        run.catch(() => this.had.delete(mark));
-        return run;
-    }
-
     async send(text: string, attachments?: AttachedPart[], literal = false, mode?: FollowUp): Promise<{ queued: boolean }> {
         // Another switch can start while it waits for one.
         while (this.switching) await this.switching.catch(() => undefined);

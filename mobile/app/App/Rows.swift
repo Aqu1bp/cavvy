@@ -51,8 +51,9 @@ struct Unsent: View {
             VStack(alignment: .trailing, spacing: 0) {
                 Text(v.text.str).font(.ui(16.5)).lineSpacing(4).lineLimit(12).foregroundStyle(p.fg2).padding(.horizontal, 16).padding(.vertical, 11).background(p.bubble.opacity(0.6), in: bubble.shape)
                 HStack(spacing: 0) {
-                    Text("Sends when connected").foregroundStyle(p.fg3)
-                    Button("Cancel") { Store.shared.act("unsend", ["id": session]) }.buttonStyle(.plain).foregroundStyle(p.fg2).fontWeight(.medium).padding(.leading, 12).frame(height: 44).contentShape(.rect)
+                    // Its machine may have it already: it can't be taken back until that's known.
+                    Text(v.maybe.bool ? "Checking when connected" : "Sends when connected").foregroundStyle(p.fg3).frame(height: 44)
+                    if !v.maybe.bool { Button("Cancel") { Store.shared.act("unsend", ["id": session]) }.buttonStyle(.plain).foregroundStyle(p.fg2).fontWeight(.medium).padding(.leading, 12).frame(height: 44).contentShape(.rect) }
                 }.font(.ui(13))
             }
         }

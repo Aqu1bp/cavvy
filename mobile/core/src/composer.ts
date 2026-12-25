@@ -4,7 +4,7 @@
 import { batch, createEffect, createRoot, createSignal, on, untrack } from "solid-js";
 import { cutOff } from "./hub";
 import { fromBefore } from "./saved";
-import { fate, lastOf, marked, unsentOf, unwait, wait, type Unsent } from "./unsent";
+import { came, lastOf, marked, still, unsentOf, unwait, wait, waited, type Unsent } from "./unsent";
 import type { CommandInfo, Interaction, InteractionResponse } from "@shared/protocol";
 import { followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft } from "../../../gui/src/lib/queue";
 import { blockedBy, extensionOf, formatSize, fromBase64, fromWire, isLongPaste, pastedText, readAttachment, tintOf, toWire, type Attachment } from "../../../gui/src/lib/attachments";
@@ -17,7 +17,7 @@ import { composerDrafts, createComposerDraft } from "../../../gui/src/lib/compos
 import { composerStorage, privateText } from "../../../gui/src/lib/drafts";
 import { splitComments, takesComments, withComments } from "../../../gui/src/lib/review-comments";
 import { respond, send } from "../../../gui/src/state/actions";
-import { app, connFor, connOn, handleFor, homeDraftKey, homeOn, homeSettings, machineOf, machinesInside, modelsFor, rpc, rpcFor, setApp, showSending, toast, wasDeleted } from "../../../gui/src/state/app";
+import { app, connFor, connOn, handleFor, homeDraftKey, homeOn, homeSettings, machineOf, machinesInside, modelsFor, openSession, reportError, rpc, rpcFor, setApp, showSending, toast, wasDeleted } from "../../../gui/src/state/app";
 import { RpcError } from "../../../gui/src/lib/rpc";
 import { aroundOf, reviewComments } from "../../../gui/src/state/review-comments";
 
@@ -140,34 +140,18 @@ function makeBox(session: string | undefined) {
             if (back.text || files.length) draft.edit(base(), (now) => ({ text: back.text ? withDraft(now.text, back.text, d.after) : now.text, attachments: [...now.attachments, ...files] }));
             setRev((n) => n + 1);
         });
-        // Sent as the app ended, and the machine never had it: back in the box.
+        // One that waited, or was on its way, as the app was ended: it waits on.
+        if (session && !unsentOf(session)) {
+            const u = kept(session);
+            if (u) wait(session, u);
+        }
+        // It goes once there's a connection, or is back in the box.
         if (session) createEffect(() => {
-            const h = handleFor(session);
-            if (!h?.ready() || showing.has(session) || unsentOf(session)) return;
-            const kept = localStorage.getItem(SENT + session);
-            if (kept === null) return;
-            localStorage.removeItem(SENT + session);
-            const { text, after } = JSON.parse(kept) as { text: string; after?: string };
-            const turns = untrack(() => h.view.turns);
-            const since = turns.slice(turns.findIndex((t) => t.id === after) + 1);
-            if (since.some((t) => t.prompt?.text.trim() === text.trim()) || untrack(() => h.view.state.queued)?.some((q) => q.trim() === text.trim())) return;
-            draft.edit(base(), (now) => ({ ...now, text: now.text.trim() ? withDraft(now.text, text, false) : text }));
-            setRev((n) => n + 1);
-            toast("Not sent: back in the box", "warn");
-        });
-        // One that waited for a connection.
-        if (session) createEffect(() => {
-            const u = unsentOf(session), h = handleFor(session);
-            if (!u || !h?.ready() || sending() || !connected(session)) return;
-            untrack(() => {
-                const s = h.view.state, what = fate(u, h.view.turns, s.queued ?? [], s.interactions.length > 0);
-                if (what === "send") return void deliver(boxFor(session), session, u);
-                localStorage.removeItem(SENT + session);
-                unwait(session);
-                if (what === "there") return;
-                putBack(boxFor(session), u.text);
-                toast("Not sent: back in the box", "warn");
-            });
+            const u = unsentOf(session), h = handleFor(session), on = connected(session);
+            // Closed to make room for others meanwhile.
+            if (u && on && !h) return void openSession(session).catch(() => undefined);
+            if (!u || !h?.ready() || sending() || !on) return;
+            untrack(() => void settle(boxFor(session), session, u));
         });
         const setText = (t: string) => (draft.setText(t), setRev((n) => n + 1));
         return { session, state, card, base, key, draft, rev, setRev, sending, setSending, picked, setPicked, setText, late, unanswered, answering: (k?: string) => void (answered = k) };
@@ -181,35 +165,72 @@ function putBack(b: Box, text: string) {
     b.draft.edit(b.base(), (now) => ({ ...now, text: now.text.trim() ? withDraft(now.text, text, false) : text }));
     b.setRev((n) => n + 1);
 }
+/** It waits no longer: not here, nor for the app's next start. (The latter first: what waits is looked for as this one goes.) */
+const done = (session: string) => (localStorage.removeItem(SENT + session), unwait(session));
 /** Taken back by who wrote it. */
 export function takeBack(session: string) {
     const u = unsentOf(session);
-    if (!u) return;
-    unwait(session);
-    localStorage.removeItem(SENT + session);
+    // Its machine may have it: that's found out first.
+    if (!u || u.maybe) return;
+    done(session);
     putBack(boxFor(session), u.text);
 }
 /** Kept in case the app is ended before it's known to be there. As with a draft: what looks like a key is never on disk. */
-const remember = (session: string, u: Unsent) => { if (!privateText(u.text)) localStorage.setItem(SENT + session, JSON.stringify({ text: u.text, after: u.after?.id })); };
+const remember = (session: string, u: Unsent) => { if (!privateText(u.text)) localStorage.setItem(SENT + session, JSON.stringify(u)); };
+/** What was. As an app from before this kept it (`after`: a turn's id alone), it was on its way. */
+function kept(session: string): Unsent | undefined {
+    try {
+        const u = JSON.parse(localStorage.getItem(SENT + session) ?? "null") as (Omit<Unsent, "after"> & { after?: Unsent["after"] | string }) | null;
+        if (!u || typeof u.text !== "string") return undefined;
+        return u.once ? (u as Unsent) : { text: u.text, once: crypto.randomUUID(), after: typeof u.after === "string" ? { id: u.after } : undefined, at: Date.now(), maybe: { times: 1 } };
+    } catch {
+        return undefined;
+    }
+}
+/** One that waited, with its connection back: sent, or there already, or back in the box. */
+async function settle(b: Box, session: string, u: Unsent) {
+    const turns = () => handleFor(session)?.view.turns ?? [];
+    let there: boolean | undefined = false;
+    if (u.maybe) {
+        b.setSending(true);
+        try {
+            there = await came(session, u, turns);
+        } catch {
+            // The connection went again: asked when it's back.
+            await new Promise((r) => setTimeout(r, 300));
+            return b.setSending(false);
+        }
+    }
+    if (there === false && still(u, turns(), Boolean(b.state()?.interactions.length))) {
+        waited.add(u);
+        return void (await deliver(b, session, u));
+    }
+    done(session);
+    b.setSending(false);
+    if (there) return;
+    putBack(b, u.text);
+    toast(there === undefined ? "May not have been sent: back in the box" : "Not sent: back in the box", "warn");
+}
 /** A message of words alone, sent: shown as sent at once where nothing runs. Lost on the way, it waits for the connection. */
-async function deliver(b: Box, session: string, u: Unsent, opposite?: boolean): Promise<Sent> {
+async function deliver(b: Box, session: string, u: Unsent): Promise<Sent> {
     const busy = Boolean(b.state()?.busy);
+    const lost: Unsent = { ...u, maybe: { epoch: handleFor(session)?.epoch, times: (u.maybe?.times ?? 0) + 1 } };
     b.setSending(true);
-    showing.add(session);
-    remember(session, u);
+    remember(session, lost);
     const shown = busy ? undefined : showSending(session, u.text);
     unwait(session);
     let ok = false;
     try {
-        ok = Boolean(await marked(session, u, () => send(u.text, [], { to: { id: session }, literal: asides.has(session) || undefined, followUp: busy ? followUp(b, opposite) : undefined, throwErrors: true, accepted: (id) => { if (!wasDeleted(id)) composerStorage.remember(id, u.text); } })));
+        ok = Boolean(await marked(session, u, () => send(u.text, [], { to: { id: session }, literal: asides.has(session) || undefined, followUp: busy ? followUp(b, u.opposite) : undefined, throwErrors: true, accepted: (id) => { if (!wasDeleted(id)) composerStorage.remember(id, u.text); } })));
     } catch (e) {
         if (e instanceof RpcError && e.code === "disconnected") {
-            batch(() => (shown?.(false), wait(session, { ...u, maybe: (u.maybe ?? 0) + 1 })));
+            batch(() => (shown?.(false), wait(session, lost)));
             return "sent";
         }
-        reportError(e);
+        // The conversation went on just as it was sent.
+        if (e instanceof RpcError && e.code === "moved") toast("Not sent: back in the box", "warn");
+        else reportError(e);
     } finally {
-        showing.delete(session);
         b.setSending(false);
     }
     shown?.(ok);
@@ -217,9 +238,6 @@ async function deliver(b: Box, session: string, u: Unsent, opposite?: boolean): 
     if (!ok) putBack(b, u.text);
     return ok ? "sent" : "kept";
 }
-
-/** Sessions with a message on its way that's shown as sent. */
-const showing = new Set<string>();
 
 export function boxFor(session: string | undefined): Box {
     const k = session ?? HOME;
@@ -370,10 +388,10 @@ export async function submit(session: string | undefined, o: { text?: string; op
     // One waits already: the next is written after it's gone, in the order they're meant.
     if (session && unsentOf(session)) return toast("Not sent: one is waiting already"), { how: "kept" };
     if (alone && !b.sending()) {
-        const at = b.draft.capture(), u: Unsent = { text: words, once: crypto.randomUUID(), after: lastOf(handleFor(session)!.view.turns), at: Date.now() };
+        const at = b.draft.capture(), u: Unsent = { text: words, once: crypto.randomUUID(), after: lastOf(handleFor(session)!.view.turns), at: Date.now(), opposite: o.opposite || undefined };
         b.draft.clearSent(at, false);
         b.setRev((n) => n + 1);
-        if (handleFor(session)!.ready() && connected(session!)) return { how: await deliver(b, session!, u, o.opposite) };
+        if (handleFor(session)!.ready() && connected(session!)) return { how: await deliver(b, session!, u) };
         remember(session!, u);
         wait(session!, u);
         return { how: "sent" };
