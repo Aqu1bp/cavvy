@@ -37,7 +37,7 @@ const CHAINS = [
     ],
     [
         "Read gui/src/components/Transcript.tsx, gui/src/lib/reveal.ts and gui/src/lib/stream-dom.ts. Explain in detail how streamed text is let out on screen and how the transcript follows the end while a turn runs, quoting the relevant code at length.",
-        "Read gui/src/lib/markdown.ts. Explain in detail how Markdown is rendered incrementally while a reply streams, quoting the relevant code at length.",
+        "Read src/words/markdown.ts. Explain in detail how Markdown is rendered incrementally while a reply streams, quoting the relevant code at length.",
         "Read gui/src/lib/work-rendering.ts and gui/src/lib/live-line.ts. Explain in detail what each does and why, quoting the relevant code at length.",
         "Read gui/src/components/Sidebar.tsx. Explain in detail how session rows update, reorder and animate, quoting the relevant code at length.",
     ],

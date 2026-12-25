@@ -139,7 +139,7 @@ desktop app (Electron)             browser tab (cavvy gui)
      └─ the agent (src/agent), tools, permissions, providers, MCP: shared with the CLI
 ```
 
-`src/server/protocol.ts` is the contract between the two sides. A session's timeline is changed by small ops (add a block, append text, patch a tool's status) that the server applies to its own copy and sends; the GUI applies them with the same code (`src/server/timeline.ts`), batched once per frame, so streaming only touches the text that changed. Opening a session rebuilds the same timeline from the transcript plus a small log of what it doesn't keep (diffs, timings), so a reopened session looks the way it did live, including turns from before a compaction.
+`src/server/protocol/` is the contract between the two sides, a file for each subject. A session's timeline is changed by small ops (add a block, append text, patch a tool's status) that the server applies to its own copy and sends; the GUI applies them with the same code (`src/server/timeline.ts`), batched once per frame, so streaming only touches the text that changed. Opening a session rebuilds the same timeline from the transcript plus a small log of what it doesn't keep (diffs, timings), so a reopened session looks the way it did live, including turns from before a compaction.
 
 ## Security
 

@@ -311,7 +311,7 @@ async function bareDriver(n: number, dirs: string[], home: string): Promise<Driv
     const env = cleanEnv(home);
     const model = MODEL;
     const sessions = dirs.map((cwd) => {
-        // As Cavvy starts it (claude-code.ts claudeArgs), but for its own permission prompts and MCP server.
+        // As Cavvy starts it (claude-args.ts claudeArgs), but for its own permission prompts and MCP server.
         const proc = Bun.spawn(["claude", "-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "auto", "--model", model], { cwd, env, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
         // A prompt is done when a result names it (user_message_uuids): a report turn Claude Code starts by itself has a
         // result too, which isn't the prompt's.

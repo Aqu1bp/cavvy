@@ -33,7 +33,7 @@ const report: Record<string, any> = { label, app: appPath, at: new Date().toISOS
 /** What a session asks for, in turn (then again from the start): its own clone's code, its tests, an edit and its undoing. */
 const TOPICS = ["how secrets are redacted", "how a session's timeline ops are applied", "how turn snapshots are captured", "how the sidebar lists sessions", "how permissions are decided for a tool call", "how a CLI's output becomes session events", "how search reads session files", "how the composer sends a message"];
 const TESTS = ["test/secret-redaction.test.ts", "test/gui-palette-order.test.ts"];
-const FILES = ["src/util/redact.ts", "src/server/timeline.ts", "src/server/coalesce.ts", "src/util/pace.ts"];
+const FILES = ["src/util/redact.ts", "src/server/timeline.ts", "src/util/coalesce.ts", "src/util/pace.ts"];
 const chain = (i: number) => {
     const topic = TOPICS[i % TOPICS.length]!, test = TESTS[i % TESTS.length]!, file = FILES[i % FILES.length]!;
     return [

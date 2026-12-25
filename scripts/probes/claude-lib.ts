@@ -1,4 +1,4 @@
-// Spawns `claude` the way Cavvy does (src/backends/claude-code.ts STREAM_ARGS + initialize), for the probes.
+// Spawns `claude` the way Cavvy does (src/backends/claude-args.ts STREAM_ARGS + initialize), for the probes.
 import { JsonProc, Log, SCRATCH } from "./lib";
 
 export const STREAM_ARGS = ["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose"];

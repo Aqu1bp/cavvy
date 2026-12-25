@@ -1,11 +1,11 @@
-// @-mention completion in a repository of a million files (src/ui/mention-shards.ts): how long each keystroke takes
+// @-mention completion in a repository of a million files (src/input/mention-shards.ts): how long each keystroke takes
 // on the workers, how long the server's own thread is held meanwhile, and that it offers what one index would.
 //
 //   bun scripts/mention-bench.ts [workers]
 //
 // The paths are made up (a million, 38 MB listed), the same each run.
-import { MentionShards, mentionSharding } from "../src/ui/mention-shards";
-import { PathIndex } from "../src/ui/path-index";
+import { MentionShards, mentionSharding } from "../src/input/mention-shards";
+import { PathIndex } from "../src/input/path-index";
 
 const words = "src lib components server agent tools util test fixtures docs app core api client model view store index main config build scripts assets styles".split(" ");
 function made(): string[] {
