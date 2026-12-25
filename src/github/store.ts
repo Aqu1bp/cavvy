@@ -3,9 +3,10 @@
 // Files marked as viewed are GitHub's own record.
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from "fs";
 import { join } from "path";
-import { cavvyHome } from "../../config/paths";
-import { writeJson } from "../../config/settings";
+import { cavvyHome } from "../config/paths";
+import { writeJson } from "../config/settings";
 import { ghFail } from "./api";
+import type { Wire } from "../util/wire";
 import type { GhGuide, GhList, GhView } from "./types";
 
 const dir = () => join(cavvyHome(), "github");
@@ -27,7 +28,7 @@ const valid = (v: any): v is GhView => v && typeof v.id === "string" && /^[\w-]{
 export const githubViews = (repo: string): GhView[] => (readViews()[repo.toLowerCase()] ?? []).filter(valid);
 
 /** Saves a view (over the one with its id), or without a name removes it. */
-export function saveGithubView(repo: string, view: Partial<GhView> & { id: string }): GhView[] {
+export function saveGithubView(repo: string, view: Wire<GhView>): GhView[] {
     const all = readViews();
     const key = repo.toLowerCase();
     const list = (all[key] ?? []).filter(valid);

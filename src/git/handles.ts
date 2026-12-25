@@ -6,13 +6,13 @@
 import { randomBytes } from "crypto";
 import { realpathSync } from "fs";
 import { resolve } from "path";
-import type { GitChangesInfo } from "./protocol";
-import { RpcError } from "./rpc-error";
+import type { GitChangesInfo } from "../server/protocol";
+import { RpcError } from "../util/rpc-error";
 import { redact } from "../util/redact";
 
 type Kind = "path" | "ref";
 
-/** A worktree's folder as the diff reader resolves names in it (session-worktrees.ts takes its real path). */
+/** A worktree's folder as the diff reader resolves names in it (src/git/session-worktrees.ts takes its real path). */
 function realFolder(path: string): string {
     try {
         return realpathSync(path);

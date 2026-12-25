@@ -1,10 +1,10 @@
 // Working on a GitHub pull request: its open ones listed with `gh`, and one checked out in a worktree of its own (a
 // fork's too), for a new session there. The network goes through git-publish's rules (runGh, runGit with `network`),
-// and the worktree is made as **New worktree…** makes one (worktrees.ts, its trust checks unchanged).
-import type { GitPrListInfo, GitPrWorktree, WorktreeInfo } from "./protocol";
-import { cleanGitText, ghState, githubRepo, remoteUrl, runGh, runGit } from "./git-publish";
-import { gitReason, withReason } from "./git-sync";
-import { RpcError } from "./rpc-error";
+// and the worktree is made as **New worktree…** makes one (src/git/worktrees.ts, its trust checks unchanged).
+import type { GitPrListInfo, GitPrWorktree, WorktreeInfo } from "../server/protocol";
+import { cleanGitText, ghState, githubRepo, remoteUrl, runGh, runGit } from "./publish";
+import { gitReason, withReason } from "./sync";
+import { RpcError } from "../util/rpc-error";
 import { trustOwnOnly } from "../config/trust";
 import { createWorktree, createWorktreeWithHooks, listWorktrees } from "./worktrees";
 import type { Log } from "./worktrees";

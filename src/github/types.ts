@@ -1,6 +1,6 @@
-// What the app's Pull requests and Issues screens read and do (src/server/github/). Shown text is redacted; Markdown is
+// What the app's Pull requests and Issues screens read and do (src/github/). Shown text is redacted; Markdown is
 // as its author wrote it.
-import type { FileDiff } from "../protocol";
+import type { FileDiff } from "../server/protocol";
 
 /** Where a folder's GitHub repository stands for the person signed in. */
 export interface GhRepo {

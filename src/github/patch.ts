@@ -1,5 +1,5 @@
 // A file's patch as GitHub's API gives it (hunks only, no file header), as the diff the app draws.
-import type { DiffHunk, DiffLine } from "../protocol";
+import type { DiffHunk, DiffLine } from "../server/protocol";
 
 /** Lines of one file sent to a window; the rest is said to be too long. */
 export const MAX_PATCH_LINES = 6000;

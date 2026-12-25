@@ -2,7 +2,7 @@
 
 const REVIEW_BLOCK = /<review_comment file="[^"]*" lines="[^"]*">\n([\s\S]*?)\n<\/review_comment>/g;
 /**
- * The text without each review comment's quoted diff lines (gui/src/lib/review-comments): the
+ * The text without each review comment's quoted diff lines (src/words/review-comments): the
  * repository's code, not something the user named, so @path and $skill mentions aren't looked
  * for there. What the user wrote above it still counts, a diff of their own in it too. The
  * quote is found from the block's end, as the GUI reads it back: its fence is longer than any

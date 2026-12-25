@@ -17,13 +17,13 @@ import type { BigIntStats } from "fs";
 import { lstat, open, readlink } from "fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "path";
 import type { TurnSnapshots } from "../agent/turn-snapshots";
-import { canonical } from "../agent/checkpoints";
+import { canonical } from "../util/files";
 import { gitArgv, gitEnv, REPO_VARS } from "../util/git";
 import { redact } from "../util/redact";
-import { coalesce, type Slot } from "./coalesce";
+import { coalesce, type Slot } from "../util/coalesce";
 import { fileDiff, MAX_DIFF_INPUT, textOf } from "./diffs";
-import type { GitChangesInfo, GitFileDiff, GitLogEntry, GitScope } from "./protocol";
-import { RpcError } from "./rpc-error";
+import type { GitChangesInfo, GitFileDiff, GitLogEntry, GitScope } from "../server/protocol";
+import { RpcError } from "../util/rpc-error";
 
 /** Files listed in one reply; the rest are counted. */
 const MAX_FILES = 300;
@@ -832,7 +832,7 @@ const inflight = new Map<string, Slot<GitChangesInfo>>();
 
 /**
  * `pin`: read `cwd` (a work tree's root, links resolved) with this Git dir and as this work tree,
- * whatever its config says (another worktree, checked by session-worktrees.ts).
+ * whatever its config says (another worktree, checked by src/git/session-worktrees.ts).
  */
 /**
  * `only`: just these files (relative to the repository's top), before the list's cap: a turn's or a session's in a worktree.
@@ -892,19 +892,16 @@ async function repoRoot(cwd: string, scope: GitScope, deadline: number): Promise
     return root;
 }
 
+type ComparisonRequest = { scope: GitScope; base?: string; from?: string; since?: string; path?: string; only?: readonly string[]; names?: true };
+type Comparison = Awaited<ReturnType<typeof readComparison>>;
+type TrackedChanges = Awaited<ReturnType<typeof compareTracked>>;
+
 /**
  * `since` (branch scope, against the main branch): the commit the checkout started from (a session's own worktree),
  * counted from when it's later than where HEAD left the main branch, as is where HEAD meets the local main branch: the
  * main branch's commits not on its remote yet, there when it started or merged in since, aren't its work.
  */
-async function collect(cwd: string, req: { scope: GitScope; base?: string; from?: string; since?: string; path?: string; only?: readonly string[]; names?: true }, how: DiffOptions = {}): Promise<GitChangesInfo> {
-    const deadline = Date.now() + DEADLINE_MS;
-    const inTime = () => {
-        if (Date.now() > deadline) throw tooLong();
-    };
-    const found = await repoRoot(cwd, req.scope, deadline);
-    if (typeof found !== "string") return found;
-    const root = found;
+async function readComparison(root: string, req: ComparisonRequest, deadline: number, inTime: () => void) {
     const [head, branch, format, config, refs] = await Promise.all([
         git(root, ["rev-parse", "-q", "--verify", "HEAD^{commit}"], { deadline }),
         git(root, ["symbolic-ref", "-q", "HEAD"], { deadline }),
@@ -996,19 +993,24 @@ async function collect(cwd: string, req: { scope: GitScope; base?: string; from?
             const r = await git(root, ["cat-file", "-s", oid], { deadline });
             return r.code === 0 && /^\d+\n?$/.test(r.out.toString("utf-8")) ? Number(r.out.toString("utf-8")) : undefined;
         };
-    const indexEols = new Map<string, boolean>();
-    /**
-     * Why git would still list a file that's back as it was: a conflict left unresolved, or a
-     * staged version (content or mode) that differs, so committing now would commit it.
-     */
-    const stillListed = (was: Entry, ix: IndexEntry | undefined): string | undefined => {
-        if (ix?.tag === "M") return "Unmerged: the conflict isn't marked resolved.";
-        if (req.scope !== "uncommitted") return undefined;
-        if (!ix) return "Staged for deletion, though the file is still here.";
-        if (ix.oid !== was.oid) return "Staged changes the file itself no longer has.";
-        if (ix.mode !== was.mode) return `Staged mode change (${was.mode} → ${ix.mode}) the file itself no longer has.`;
-        return undefined;
-    };
+    return { root, req, deadline, inTime, wt, old, staged, differ, untracked, drivers, autocrlf, filemode, statRules, branchName, headSha, base, refs };
+}
+
+/**
+ * Why git would still list a file that's back as it was: a conflict left unresolved, or a
+ * staged version (content or mode) that differs, so committing now would commit it.
+ */
+export function stillListed(scope: GitScope, was: Entry, ix: IndexEntry | undefined): string | undefined {
+    if (ix?.tag === "M") return "Unmerged: the conflict isn't marked resolved.";
+    if (scope !== "uncommitted") return undefined;
+    if (!ix) return "Staged for deletion, though the file is still here.";
+    if (ix.oid !== was.oid) return "Staged changes the file itself no longer has.";
+    if (ix.mode !== was.mode) return `Staged mode change (${was.mode} → ${ix.mode}) the file itself no longer has.`;
+    return undefined;
+}
+
+async function compareTracked(input: Comparison) {
+    const { root, req, deadline, inTime, wt, old, staged, differ, autocrlf, filemode } = input;
     const changes: Change[] = [];
     /** Differ only in CRLF line endings: unchanged if git converts this path's endings. */
     const crlfOnly: Change[] = [];
@@ -1069,7 +1071,7 @@ async function collect(cwd: string, req: { scope: GitScope; base?: string; from?
         if (!now) return void changes.push({ path, change: "deleted", old: was, kind: kindOf(was.mode) });
         const sameMode = was.mode === now.mode || (!filemode && isFileMode(was.mode) && isFileMode(now.mode));
         if (sameMode && was.oid === now.oid) {
-            const note = stillListed(was, ix);
+            const note = stillListed(req.scope, was, ix);
             const c: Change = { path, change: "modified", old: was, now, kind: kindOf(was.mode), note };
             if (!indexed && isFileMode(now.mode) && now.crlf) rawEqual.push(c);
             else if (note) changes.push(c);
@@ -1080,11 +1082,17 @@ async function collect(cwd: string, req: { scope: GitScope; base?: string; from?
         else changes.push(c);
     });
     inTime();
+    return { changes, crlfOnly, rawEqual, early, unreadChanges };
+}
 
-    // Files git converts on check-in can differ on disk from their blob while git calls them
-    // clean: a filter's smudged form (Git LFS: the real file, where the blob is a pointer),
-    // $Id$ expansion, another encoding, CRLF endings. Converting here would mean running the
-    // filter, so these are settled the way git settles most files: by the index's stat data.
+// Files git converts on check-in can differ on disk from their blob while git calls them
+// clean: a filter's smudged form (Git LFS: the real file, where the blob is a pointer),
+// $Id$ expansion, another encoding, CRLF endings. Converting here would mean running the
+// filter, so these are settled the way git settles most files: by the index's stat data.
+async function resolveConversions(input: Comparison, trackedChanges: TrackedChanges) {
+    const { root, req, deadline, inTime, wt, staged, drivers, autocrlf, statRules } = input;
+    const { changes, crlfOnly, rawEqual, early } = trackedChanges;
+    const indexEols = new Map<string, boolean>();
     const tracked = (c: Change) => !c.indexed && !!c.now && isFileMode(c.now.mode) && staged.get(c.path)?.tag === "H" && isFileMode(staged.get(c.path)!.mode);
     const candidates = changes.filter((c) => (c.change === "added" || c.change === "modified" || c.change === "typechange") && tracked(c));
     // check-attr only reads .gitattributes; it runs nothing.
@@ -1121,7 +1129,7 @@ async function collect(cwd: string, req: { scope: GitScope; base?: string; from?
             const ix = ixFor(c);
             if (!convertsEol(eolOf(c.path), { binary: !!c.now!.autoBinary }, ix ? indexHasCrlf(ix, ixBlobs, indexEols) : null)) changes.push(c);
             else {
-                const note = stillListed(c.old!, staged.get(c.path));
+                const note = stillListed(req.scope, c.old!, staged.get(c.path));
                 if (note) changes.push({ ...c, change: "modified", note });
             }
         }
@@ -1175,21 +1183,13 @@ async function collect(cwd: string, req: { scope: GitScope; base?: string; from?
             if (drop.size) removeWhere(changes, (c) => drop.has(c));
         }
     }
+    return { attrs, eolOf, indexEols };
+}
 
-    // A path the base tracks is compared above, even if the index has since dropped it.
-    for (const c of untracked.changes) if (!old.has(c.path)) changes.push(c);
-    if (differ) await blobSizes(root, changes.flatMap((c) => (c.change === "deleted" && c.old ? [c.old] : [])), deadline);
-    await findRenames(changes, wt, untracked.changes.length <= 2000, inTime);
-    // As `git status` lists them: tracked changes, then untracked files.
-    const rank = (c: Change) => (c.change === "untracked" ? 1 : 0);
-    changes.sort((a, b) => rank(a) - rank(b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    // Just the files asked for, before any is read or the list is cut to MAX_FILES.
-    if (req.only) {
-        const want = new Set(req.only);
-        removeWhere(changes, (c) => !want.has(c.path));
-    }
-    if (req.names) return { repo: true, scope: req.scope, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, allNames: changes.flatMap((c) => (c.from !== undefined ? [c.path, c.from] : [c.path])) };
-    inTime();
+async function listChanges(cwd: string, input: Comparison, trackedChanges: TrackedChanges, conversions: Awaited<ReturnType<typeof resolveConversions>>, how: DiffOptions): Promise<GitChangesInfo> {
+    const { root, req, deadline, inTime, wt, staged, filemode, differ, untracked, branchName, headSha, base, refs } = input;
+    const { changes, unreadChanges } = trackedChanges;
+    const { attrs, eolOf, indexEols } = conversions;
     // Those not read, now read where they're listed: one back as it was (since git looked) isn't a change, and those
     // after it move up; one gone is deleted.
     let oldBlobs: Promise<Map<string, Buffer>> | undefined;
@@ -1285,6 +1285,37 @@ async function collect(cwd: string, req: { scope: GitScope; base?: string; from?
         more,
         ...(untracked.cut ? { moreAtLeast: true } : {}),
     };
+}
+
+async function collect(cwd: string, req: ComparisonRequest, how: DiffOptions = {}): Promise<GitChangesInfo> {
+    const deadline = Date.now() + DEADLINE_MS;
+    const inTime = () => {
+        if (Date.now() > deadline) throw tooLong();
+    };
+    const found = await repoRoot(cwd, req.scope, deadline);
+    if (typeof found !== "string") return found;
+    const root = found;
+    const input = await readComparison(root, req, deadline, inTime);
+    const tracked = await compareTracked(input);
+    const conversions = await resolveConversions(input, tracked);
+    const { changes } = tracked;
+    const { old, differ, untracked, wt } = input;
+
+    // A path the base tracks is compared above, even if the index has since dropped it.
+    for (const c of untracked.changes) if (!old.has(c.path)) changes.push(c);
+    if (differ) await blobSizes(root, changes.flatMap((c) => (c.change === "deleted" && c.old ? [c.old] : [])), deadline);
+    await findRenames(changes, wt, untracked.changes.length <= 2000, inTime);
+    // As `git status` lists them: tracked changes, then untracked files.
+    const rank = (c: Change) => (c.change === "untracked" ? 1 : 0);
+    changes.sort((a, b) => rank(a) - rank(b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    // Just the files asked for, before any is read or the list is cut to MAX_FILES.
+    if (req.only) {
+        const want = new Set(req.only);
+        removeWhere(changes, (c) => !want.has(c.path));
+    }
+    if (req.names) return { repo: true, scope: req.scope, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, allNames: changes.flatMap((c) => (c.from !== undefined ? [c.path, c.from] : [c.path])) };
+    inTime();
+    return listChanges(cwd, input, tracked, conversions, how);
 }
 
 // ---------------------------------------------------------------------------

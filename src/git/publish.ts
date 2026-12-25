@@ -5,8 +5,8 @@ import { tmpdir } from "os";
 import { isAbsolute, delimiter, join, sep } from "path";
 import { gitArgv, gitEnv, gitNetworkSkipReason } from "../util/git";
 import { redact } from "../util/redact";
-import type { GitPublishInfo, GitPublishRequest, GitPrInfo } from "./protocol";
-import { RpcError } from "./rpc-error";
+import type { GitPublishInfo, GitPublishRequest, GitPrInfo } from "../server/protocol";
+import { RpcError } from "../util/rpc-error";
 
 const clean = (s: string, limit = 4000) => redact(s
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1[credentials]@")
@@ -139,7 +139,7 @@ async function local(cwd: string, signal?: AbortSignal) {
     const remotes = remoteNames.split("\n").filter(Boolean);
     const hasUpstream = Boolean(upstreamRemote && merge);
     const remote = hasUpstream ? upstreamRemote : remotes.length === 1 && remotes[0] === "origin" ? "origin" : "";
-    // Said as fetching says it (git-sync.ts fetchRemote): the GUI puts "Can't push:" before it.
+    // Said as fetching says it (src/git/sync.ts fetchRemote): the GUI puts "Can't push:" before it.
     if (!remote) throw fail(remotes.length ? "Set an upstream for this branch to choose which remote to push to." : "This repository has no remote.", "no_remote");
     if (!remotes.includes(remote)) throw fail(`This branch's upstream remote ${remote} doesn't exist.`, "no_remote");
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(remote)) throw fail("Use a remote with a plain name.", "invalid");

@@ -9,8 +9,8 @@ import { isTrusted, othersCode, trustedByUser, trustOwnOnly } from "../config/tr
 import { loadSettings, type Settings } from "../config/settings";
 import { runHooks } from "../agent/hooks";
 import { redact } from "../util/redact";
-import { RpcError } from "./rpc-error";
-import type { CreateWorktreeParams, RemoveWorktreeResult, WorktreeInfo } from "./protocol";
+import { RpcError } from "../util/rpc-error";
+import type { CreateWorktreeParams, RemoveWorktreeResult, WorktreeInfo } from "../server/protocol";
 import { recordSessionWorktree } from "../config/shared-local";
 
 type WorktreeRecord = Omit<WorktreeInfo, "current" | "exists" | "main" | "managed"> & { bare: boolean };

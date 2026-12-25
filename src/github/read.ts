@@ -1,7 +1,7 @@
 // The app's Pull requests and Issues screens' reads: lists by GitHub's own search, one pull request or issue whole, a
 // pull request's files, a failed check's log, and who and what there is to pick from. One GraphQL call each where one
 // will do, and at once where GitHub would do its parts one after another; its text is redacted on its way in.
-import { redact } from "../../util/redact";
+import { redact } from "../util/redact";
 import { ghError, ghFail, type Github } from "./api";
 import { parsePatch } from "./patch";
 import { stackOf } from "./stack";

@@ -5,9 +5,9 @@ import { stat } from "fs/promises";
 import { isAbsolute } from "path";
 import { redact } from "../util/redact";
 import { headBranch } from "../util/git";
-import type { GitBranchList, GitPullResult, GitSyncInfo } from "./protocol";
-import { cleanGitText, remoteUrl, runGit } from "./git-publish";
-import { RpcError } from "./rpc-error";
+import type { GitBranchList, GitPullResult, GitSyncInfo } from "../server/protocol";
+import { cleanGitText, remoteUrl, runGit } from "./publish";
+import { RpcError } from "../util/rpc-error";
 
 const fail = (message: string, code = "git") => new RpcError(cleanGitText(message, 600), code);
 

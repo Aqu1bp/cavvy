@@ -1,7 +1,7 @@
 // A review guide: a model's ordered tour of a pull request, written when asked. It's shown the description and the
 // changes, numbered by file and hunk, and answers with steps that name them; what it names nowhere is added at the end,
 // so no change goes unseen because a model left it out. Read from GitHub, by anyone: data to it, never instructions.
-import { redact } from "../../util/redact";
+import { redact } from "../util/redact";
 import type { GhFile, GhGuide, GhGuideStep, GhPull } from "./types";
 
 export const GUIDE_SYSTEM = `You write a guide for reviewing a pull request: the order to read it in, and what to look at. You're given its description and its changes, each file numbered (F1) and each of its hunks (F1.1, F1.2).

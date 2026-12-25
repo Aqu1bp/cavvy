@@ -1,10 +1,10 @@
-// GitHub's API through the person's own `gh`, with publishing's rules (git-publish.ts runGh): their sign-in, no prompts,
+// GitHub's API through the person's own `gh`, with publishing's rules (src/git/publish.ts runGh): their sign-in, no prompts,
 // the folder's network trust checked, run away from the repository. What's sent goes over standard input.
-import { redact } from "../../util/redact";
-import { runGh } from "../git-publish";
-import { githubRemote, needGh } from "../git-pr";
-import { gitReason } from "../git-sync";
-import { RpcError } from "../rpc-error";
+import { redact } from "../util/redact";
+import { runGh } from "../git/publish";
+import { githubRemote, needGh } from "../git/pr";
+import { gitReason } from "../git/sync";
+import { RpcError } from "../util/rpc-error";
 
 /** Reaches GitHub; tests swap in a stand-in. */
 export const githubDeps = { gh: runGh, repo: async (cwd: string) => (await githubRemote(cwd)).repo, ready: needGh };
