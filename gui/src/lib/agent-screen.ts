@@ -34,7 +34,7 @@ export function latestScreen(turns: readonly Pick<Turn, "blocks" | "startedAt" |
             if (b.t !== "tool" || (b.status !== "running" && b.status !== "ok" && b.status !== "error")) continue;
             const name = toolKind(b.name);
             const action = b.input?.action;
-            if (name.startsWith("Simulator") && action !== "list" && (b.status === "running" ? !blocks.some(starting) : action !== "boot" || b.status === "ok")) return since(b.startedAt) ?? "simulator";
+            if (name.startsWith("Simulator") && action !== "list" && (b.status === "running" ? !work.some((w) => w.blocks.some(starting)) : action !== "boot" || b.status === "ok")) return since(b.startedAt) ?? "simulator";
             if (name.startsWith("Browser") && action !== "list_tabs") return since(b.startedAt) ?? "browser";
         }
     }
