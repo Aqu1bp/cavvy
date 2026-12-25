@@ -55,7 +55,10 @@ struct Got: Sendable { let im: UIImage; let whole: Bool }
 }
 
 /// Where a picture that isn't here yet stands.
-enum Standing: Equatable { case loading, waiting, failed(String) }
+enum Standing: Equatable {
+    case loading, waiting, failed(String)
+    var words: String { switch self { case .loading: "Loading"; case .waiting: "Waiting for connection"; case .failed(let why): why } }
+}
 func why(_ e: Error) -> String {
     switch (e as? LinkError)?.code { case "not_found": "Picture not found"; case "not_image": "Not a picture"; case "limit": "Too large to show"; default: "Couldn’t load" }
 }
@@ -89,10 +92,10 @@ struct FilePicture: View {
     var body: some View {
         Group {
             if let got {
-                Button { open(got) } label: { Image(uiImage: got.im).resizable().scaledToFit().frame(maxWidth: small ? 150 : nil, maxHeight: small ? 200 : 320, alignment: .leading).clipShape(.rect(cornerRadius: small ? 8 : 12, style: .continuous)) }
+                Button { open(got) } label: { Image(uiImage: got.im).resizable().scaledToFit().clipShape(.rect(cornerRadius: small ? 8 : 12, style: .continuous)).frame(maxWidth: small ? 150 : nil, maxHeight: small ? 200 : 320, alignment: .leading) }
                     .buttonStyle(.plain).accessibilityLabel(alt.isEmpty ? "Picture" : alt)
             } else {
-                Place(at: at, small: small) { at = .loading; tries += 1 }.accessibilityLabel(alt.isEmpty ? "Picture" : alt)
+                Place(at: at, small: small) { at = .loading; tries += 1 }.accessibilityElement(children: .combine).accessibilityLabel("\(alt.isEmpty ? "Picture" : alt), \(at.words)")
             }
         }.whenNear(tries) { await load() }
     }
@@ -118,7 +121,7 @@ private struct Place: View {
             RoundedRectangle(cornerRadius: small ? 8 : 12, style: .continuous).fill(p.fill)
             switch at {
             case .loading: Late { Waiting(size: 14) }
-            case .waiting: words(small ? "Waiting" : "Waiting for connection")
+            case .waiting: words(small ? "Waiting" : at.words)
             case .failed(let why): Button(action: again) { VStack(spacing: 4) { words(why).foregroundStyle(p.fg2); words("Tap to retry") }.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(.rect) }.buttonStyle(.plain)
             }
         }.frame(width: small ? 150 : nil, height: small ? 110 : 180).frame(maxWidth: small ? nil : .infinity)
