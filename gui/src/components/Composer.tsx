@@ -18,6 +18,7 @@ import { ComposerBoxContext, type CardTarget, type ComposerBox } from "../lib/ca
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { ScheduleTab } from "./ScheduleTab";
 import { GoalTab } from "./GoalTab";
+import { createDictation } from "./DictationButton";
 import { ComposerMeter } from "./ComposerMeter";
 import { refModel } from "../lib/limits";
 import { AttachmentChips } from "./AttachmentChips";
@@ -111,6 +112,10 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     // Each window showing a card clears its answer when the card goes: no marker needed against another's edit.
     const draft = createComposerDraft(draftKey, draftGone, (key) => key.includes(CARD));
     const { text, setText, attachments, setAttachments } = draft;
+    const voice = createDictation(draftKey, () => ta, () => {
+        const snapshot = draft.capture();
+        return () => draft.holds(snapshot);
+    });
     const [menu, setMenu] = createSignal<MenuItem[]>([]);
     const [menuSel, setMenuSel] = createSignal(0);
     const [menuDismissedFor, setMenuDismissedFor] = createSignal<string>();
@@ -526,6 +531,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         focus: () => ta?.focus(),
     };
     const submit = async (opposite = false) => {
+        if (voice.busy()) return;
         if (connFor(onId()) !== "open") return toast("Not sent: not connected");
         const t = text();
         if (!canSend() || sending()) return;
@@ -1103,6 +1109,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                             </button>
                         </Show>
                 </div>
+                {voice.tray()}
                 <div ref={bar} class="composer-bar">
                     <input
                         ref={fileInput}
@@ -1121,6 +1128,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                     </button>
                     {pickers()}
                     <span class="composer-spacer" />
+                    {voice.button()}
                     <span class="send-wrap">
                     <Show when={sendHint()}>
                         {(rows) => (
@@ -1141,7 +1149,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                         fallback={
                             <button
                                 class={`send-btn ${(runPicks()?.length ?? 0) >= 2 ? "send-wide" : ""} ${busy() && !answering() ? `mid-${shown()}` : ""}`}
-                                disabled={connFor(onId()) !== "open" || !canSend() || sending() || Boolean(runPicks() && runPicks()!.length < 2)}
+                                disabled={voice.busy() || connFor(onId()) !== "open" || !canSend() || sending() || Boolean(runPicks() && runPicks()!.length < 2)}
                                 onClick={(e) => void submit(busy() && isMod(e))}
                                 title={connFor(onId()) !== "open" ? "Not connected" : runPicks() ? "Each model gets a new worktree" : busy() ? undefined : withShortcut("Send", "chat:submit")}
                                 aria-description={connFor(onId()) !== "open" ? "Not connected" : busy() ? sendTitle() : undefined}

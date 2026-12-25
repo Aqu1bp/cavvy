@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, normalize, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { dictation } from "./dictation";
 import { BrowserHost } from "./browser-host";
 import { mark, startMetrics } from "./metrics";
 import { consoleProblem, problem, problemsReady, record as recordProblem, watchProblems, windowProblem } from "./problems";
@@ -509,6 +510,19 @@ const HELD_MS = 5000;
 const fromGui = (e: IpcMainEvent | IpcMainInvokeEvent) => win !== undefined && e.sender === win.webContents && e.senderFrame?.url.startsWith(`${PAGE_ORIGIN}/`) === true;
 
 function bridge() {
+    const voice = dictation(join(app.isPackaged ? process.resourcesPath : APP, "voice"), app.getPath("userData"));
+    app.on("will-quit", voice.dispose);
+    ipcMain.handle("dictation", (e, action: string, data?: Uint8Array) => {
+        if (!fromGui(e) || e.senderFrame !== e.sender.mainFrame || process.platform !== "darwin" || process.arch !== "arm64") throw new Error("refused");
+        switch (action) {
+            case "installed": return voice.installed();
+            case "install": return voice.install();
+            case "warm": return voice.warm();
+            case "stop": return voice.stop();
+            case "transcribe": if (data) return voice.transcribe(data);
+        }
+        throw new Error("Unknown dictation request");
+    });
     ipcMain.handle("sidecar_info", (e) => (fromGui(e) ? sidecarInfo() : Promise.reject(new Error("refused"))));
     ipcMain.on("window_ready", (e) => fromGui(e) && showWindow());
     ipcMain.on("problem", (e, p: unknown) => fromGui(e) && windowProblem(p));

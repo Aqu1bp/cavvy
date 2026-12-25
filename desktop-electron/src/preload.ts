@@ -158,6 +158,13 @@ contextBridge.exposeInMainWorld("cavvyDesktop", {
         // Not held up by a picture that's slow to take.
         void Promise.race([ipcRenderer.invoke("hold_frame"), new Promise((r) => setTimeout(r, 250))]).then(go, go);
     },
+    dictation: process.platform === "darwin" && process.arch === "arm64" ? {
+        installed: () => ipcRenderer.invoke("dictation", "installed"),
+        install: () => ipcRenderer.invoke("dictation", "install"),
+        warm: () => ipcRenderer.invoke("dictation", "warm"),
+        stop: () => ipcRenderer.invoke("dictation", "stop"),
+        transcribe: (bytes: Uint8Array) => ipcRenderer.invoke("dictation", "transcribe", bytes),
+    } : undefined,
     sidecarInfo: () => ipcRenderer.invoke("sidecar_info"),
     windowReady: () => {
         ipcRenderer.send("window_ready");

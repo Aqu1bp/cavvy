@@ -66,7 +66,7 @@ export async function pack(o: { install?: boolean; serverBuilds?: boolean; relea
     if (!bytecode.length) console.log(`Bun ${Bun.version} isn't ${SERVER_BUN}, the server's: its program is built without bytecode, and starts slower.`);
     const build = thisBuild();
     run(["bun", "build", "--compile", "--minify", "--sourcemap=none", ...bytecode, `--target=bun-darwin-${arch}-v${SERVER_BUN}`, ...(build === UNKNOWN_BUILD ? [] : ["--define", `CAVVY_BUILD_ID=${JSON.stringify(build)}`, ...buildTimeDefine()]), "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig", "--outfile", server, join(repo, "src", "index.ts"), join(repo, "src", "agent", "stat-worker.ts"), join(repo, "src", "ui", "mention-worker.ts")]);
-    const extra = [join(stage, "gui")];
+    const extra = [join(stage, "gui"), join(here, "voice")];
     if (o.serverBuilds && build !== UNKNOWN_BUILD) {
         const builds = join(stage, "server-builds");
         for (const target of CARRIED_TARGETS) {
@@ -89,7 +89,7 @@ export async function pack(o: { install?: boolean; serverBuilds?: boolean; relea
         appCopyright: "MIT License",
         icon: join(repo, "desktop", "src-tauri", "icons", "icon.icns"),
         darwinDarkModeSupport: true,
-        extendInfo: { LSMinimumSystemVersion: info.minimumSystemVersion },
+        extendInfo: { NSMicrophoneUsageDescription: "Dictate messages in Cavvy.", LSMinimumSystemVersion: info.minimumSystemVersion },
         platform: "darwin",
         arch,
         electronVersion: electronVersion(),
@@ -99,7 +99,7 @@ export async function pack(o: { install?: boolean; serverBuilds?: boolean; relea
         // Native modules can't be loaded from inside the archive.
         asar: { unpack: "**/*.node" },
         extraResource: extra,
-        ignore: [/^\/\./, /^\/src($|\/)/, /^\/stage($|\/)/, /^\/out($|\/)/, /^\/bench[^/]*\.ts$/, /^\/pack\.ts$/, /^\/check-input\.ts$/, /^\/app-info\.ts$/, /^\/tsconfig\.json$/, /^\/[A-Z]+\.md$/, /^\/bun\.lock$/],
+        ignore: [/^\/voice($|\/)/, /^\/\./, /^\/src($|\/)/, /^\/stage($|\/)/, /^\/out($|\/)/, /^\/bench[^/]*\.ts$/, /^\/pack\.ts$/, /^\/check-input\.ts$/, /^\/app-info\.ts$/, /^\/tsconfig\.json$/, /^\/[A-Z]+\.md$/, /^\/bun\.lock$/],
     });
     const app = join(out!, `${info.productName}.app`);
     const bundled = join(app, "Contents", "MacOS", "cavvy");

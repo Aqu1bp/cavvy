@@ -1,0 +1,11 @@
+.dictation-row {
+    display: flex;
+    align-items: center;
+    gap: calc(8 * var(--sp));
+    padding: calc(4 * var(--sp)) calc(8 * var(--sp)) 0 calc(12 * var(--sp));
+    color: var(--text-2);
+    font-size: calc(12 * var(--sp));
+    font-variant-numeric: tabular-nums;
+}
+.dictation-row [role="status"] { margin-right: auto; }
+.dictation-row canvas { flex: 1; min-width: 0; max-width: 65%; height: calc(20 * var(--sp)); }

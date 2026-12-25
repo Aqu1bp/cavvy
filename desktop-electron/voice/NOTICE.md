@@ -1,0 +1,3 @@
+The adapter is a Cavvy LoRA fine-tune of [Spokenly Cleanup 1](https://huggingface.co/spokenly/cleanup-1), based on Qwen3-0.6B-Base, under Apache 2.0 (see LICENSE-APACHE). It changes attention query and value projections using 4,800 synthetic English dictation examples. Original weights are downloaded separately.
+
+Speech recognition uses [Parakeet Ultra int8](https://huggingface.co/tpmaerk/parakeet-ultra-sherpa-onnx-int8), a sherpa-onnx conversion by tpmaerk of [Moondream's post-training](https://huggingface.co/moondream/parakeet-ultra) of [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3). These weights are downloaded unchanged under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

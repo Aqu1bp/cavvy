@@ -29,6 +29,14 @@ Quitting (⌘Q, the menu, or closing the last window) while sessions on this com
 
 Building it needs only Bun: the first build downloads Electron. It's built for macOS; Electron runs on Linux and Windows too, but their builds aren't set up yet.
 
+### Dictating a message
+
+On an Apple silicon Mac, click the microphone beside Send and choose **Download**. The first setup needs [uv](https://docs.astral.sh/uv/getting-started/installation/) and an internet connection for Python, its dependencies and the [English dictation models](../desktop-electron/voice/NOTICE.md). After setup, speech recognition and cleanup run on this Mac, including when the project is on a server.
+
+Click the microphone again, speak and click the checkmark. Or hold **Control Shift Space** while the message field has focus and release to finish. A recording ends after two minutes. Escape cancels it. If transcription fails, **Retry** uses the same recording. Changing drafts discards the recording.
+
+Review the draft before sending, especially names, numbers and command flags. **Use original** restores the speech recognizer's text when cleanup changed it. If you typed while dictating, choose **Insert at cursor** to place the result.
+
 ### Downloading it
 
 Each release has the app for Macs with Apple silicon (`Cavvy-<version>-arm64.dmg`) and Intel (`Cavvy-<version>-x64.dmg`), built from the release's commit on GitHub's Macs ([releasing](releasing.md)).
