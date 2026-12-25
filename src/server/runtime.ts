@@ -5034,8 +5034,10 @@ export class Runtime {
         return given.map((s) => s.id);
     }
 
-    /** Messages sent with a mark of their sender's (session.send's `once`), the latest few, and what was answered. */
+    /** Messages sent with a mark of their sender's (session.send's `once`), the latest of them, and what was answered. */
     private marks = new Map<string, Promise<{ queued: boolean }>>();
+    /** Some were let go of: one that isn't here may have come. */
+    marksLost = false;
     /** What a message with this mark was answered, if one came. */
     had(mark: string): Promise<{ queued: boolean }> | undefined {
         return this.marks.get(mark);
@@ -5044,12 +5046,12 @@ export class Runtime {
     once(mark: string, send: () => Promise<{ queued: boolean }>): Promise<{ queued: boolean }> {
         const run = send();
         this.marks.set(mark, run);
-        if (this.marks.size > 20) this.marks.delete(this.marks.keys().next().value!);
+        if (this.marks.size > 200) (this.marks.delete(this.marks.keys().next().value!), this.marksLost = true);
         run.catch(() => this.marks.delete(mark));
         return run;
     }
     /** The conversation went on since the turn `after`, or waits for an answer. */
-    movedOn(after: { id: string; at?: number } | null): boolean {
+    private movedOn(after: { id: string; at?: number } | null): boolean {
         const last = this.view.turns.at(-1);
         return this.view.state.interactions.length > 0 || (after ? !last || (last.id !== after.id && last.startedAt !== after.at) : last !== undefined);
     }
@@ -5058,9 +5060,11 @@ export class Runtime {
      * A message from the GUI: a prompt, a slash command, or `!command`. Queued while busy: to steer
      * the running turn with or to wait for its end (`mode`, else the followUpBehavior setting).
      */
-    async send(text: string, attachments?: AttachedPart[], literal = false, mode?: FollowUp): Promise<{ queued: boolean }> {
+    async send(text: string, attachments?: AttachedPart[], literal = false, mode?: FollowUp, after?: { id: string; at?: number } | null): Promise<{ queued: boolean }> {
         // Another switch can start while it waits for one.
         while (this.switching) await this.switching.catch(() => undefined);
+        // (After that wait: another message may have been taken over it.)
+        if (after !== undefined && this.movedOn(after)) throw new RpcError("The conversation went on since.", "moved");
         this.checkCommitting();
         if (this.closed) throw new Error("This session was closed.");
         // No await between this check and queueing/dispatch: a switch must not change the model we checked.

@@ -142,9 +142,25 @@ test("nobody knows whether it came: it's in the box, and not sent again", async 
     phone = startPhone(machine, { storage, kept });
     phone.tell("open", "s", "session", JSON.stringify({ id: machine.session }));
     phone.tell("open", "box", "box", JSON.stringify({ id: machine.session }));
-    void phone.run("activate", { id: machine.session });
+    await until(() => phone.views.get("list")?.rows?.some((r: any) => r.id === machine.session));
+    void phone.run("activate", { id: machine.session }).catch(() => undefined);
     await until(() => box()?.text.includes("Who knows"));
     expect(s().unsent).toBeUndefined();
     expect((await prompts()).slice(n)).toEqual([]);
     expect(storage[`phone.sent.${machine.session}`]).toBeUndefined();
+}, 20_000);
+
+test("written for one machine, it isn't sent to another that has the session", async () => {
+    await until(() => !s().busy);
+    const n = (await prompts()).length, last = ((await machine.handle("session.open", { id: machine.session })) as { turns: Turn[] }).turns.at(-1)!;
+    const { storage, kept } = phone;
+    phone.end();
+    storage[`phone.sent.${machine.session}`] = JSON.stringify({ text: "For the other", once: "other-mark", after: { id: last.id, at: last.startedAt }, at: Date.now(), on: "Laptop" });
+    phone = startPhone(machine, { storage, kept });
+    phone.tell("open", "s", "session", JSON.stringify({ id: machine.session }));
+    phone.tell("open", "box", "box", JSON.stringify({ id: machine.session }));
+    await until(() => phone.views.get("list")?.rows?.some((r: any) => r.id === machine.session));
+    void phone.run("activate", { id: machine.session }).catch(() => undefined);
+    await until(() => box()?.text.includes("For the other"));
+    expect((await prompts()).slice(n)).toEqual([]);
 }, 20_000);

@@ -5755,14 +5755,14 @@ export class Engine {
             case "session.had": {
                 const rt = this.runtime(p.id), had = rt.had(str(p.once, "once"));
                 if (had) return { had: await had.then(() => true, () => false) };
-                return p.epoch === rt.epoch ? { had: false } : {};
+                return p.epoch === rt.epoch && !rt.marksLost ? { had: false } : {};
             }
             case "session.send": {
                 const rt = this.runtime(p.id);
                 const once = typeof p.once === "string" && p.once.length <= 64 ? p.once : undefined;
                 const had = once === undefined ? undefined : rt.had(once);
                 if (had) return await had;
-                if (p.after !== undefined && rt.movedOn(p.after && typeof p.after === "object" ? { id: String(p.after.id), at: typeof p.after.at === "number" ? p.after.at : undefined } : null)) throw new RpcError("The conversation went on since.", "moved");
+                const after = p.after === undefined ? undefined : p.after && typeof p.after === "object" ? { id: String(p.after.id), at: typeof p.after.at === "number" ? p.after.at : undefined } : null;
                 const images = Array.isArray(p.images) ? (p.images as { mediaType: unknown; data: unknown }[]).map((i): ImagePart => {
                     if (!validImage(i)) throw new RpcError("Images must be PNG, JPEG, GIF or WebP, under 15 MB.");
                     return { type: "image", mediaType: String(i.mediaType), data: String(i.data) };
@@ -5782,7 +5782,7 @@ export class Engine {
                     this.sessionChanged(rt);
                 }
                 if (p.mode !== undefined && !isFollowUp(p.mode)) throw new RpcError("mode must be steer or queue", "invalid");
-                const send = () => rt.send(str(p.text ?? "", "text"), attached.length ? attached : undefined, p.literal === true, p.mode);
+                const send = () => rt.send(str(p.text ?? "", "text"), attached.length ? attached : undefined, p.literal === true, p.mode, after);
                 return await (once === undefined ? send() : rt.once(once, send));
             }
             case "session.interrupt":

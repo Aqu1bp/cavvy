@@ -146,10 +146,12 @@ function makeBox(session: string | undefined) {
             if (u) wait(session, u);
         }
         // It goes once there's a connection, or is back in the box.
+        let opened = false;
         if (session) createEffect(() => {
             const u = unsentOf(session), h = handleFor(session), on = connected(session);
-            // Closed to make room for others meanwhile.
-            if (u && on && !h) return void openSession(session).catch(() => undefined);
+            if (!on || h) opened = false;
+            // Closed to make room for others meanwhile: opened again, once for each time there's a connection.
+            if (u && on && !h && !opened && machineOf(session) !== undefined) return (opened = true), void openSession(session).catch(() => undefined);
             if (!u || !h?.ready() || sending() || !on) return;
             untrack(() => void settle(boxFor(session), session, u));
         });
@@ -191,7 +193,8 @@ function kept(session: string): Unsent | undefined {
 async function settle(b: Box, session: string, u: Unsent) {
     const turns = () => handleFor(session)?.view.turns ?? [];
     let there: boolean | undefined = false;
-    if (u.maybe) {
+    const here = u.on === undefined || u.on === machineOf(session);
+    if (u.maybe && here) {
         b.setSending(true);
         try {
             there = await came(session, u, turns);
@@ -201,7 +204,7 @@ async function settle(b: Box, session: string, u: Unsent) {
             return b.setSending(false);
         }
     }
-    if (there === false && still(u, turns(), Boolean(b.state()?.interactions.length))) {
+    if (here && there === false && still(u, turns(), Boolean(b.state()?.interactions.length))) {
         waited.add(u);
         return void (await deliver(b, session, u));
     }
@@ -221,7 +224,7 @@ async function deliver(b: Box, session: string, u: Unsent): Promise<Sent> {
     unwait(session);
     let ok = false;
     try {
-        ok = Boolean(await marked(session, u, () => send(u.text, [], { to: { id: session }, literal: asides.has(session) || undefined, followUp: busy ? followUp(b, u.opposite) : undefined, throwErrors: true, accepted: (id) => { if (!wasDeleted(id)) composerStorage.remember(id, u.text); } })));
+        ok = Boolean(await marked(session, u, () => send(u.text, [], { to: { id: session }, literal: asides.has(session) || undefined, followUp: busy ? u.mode ?? followUp(b) : undefined, throwErrors: true, accepted: (id) => { if (!wasDeleted(id)) composerStorage.remember(id, u.text); } })));
     } catch (e) {
         if (e instanceof RpcError && e.code === "disconnected") {
             batch(() => (shown?.(false), wait(session, lost)));
@@ -388,7 +391,7 @@ export async function submit(session: string | undefined, o: { text?: string; op
     // One waits already: the next is written after it's gone, in the order they're meant.
     if (session && unsentOf(session)) return toast("Not sent: one is waiting already"), { how: "kept" };
     if (alone && !b.sending()) {
-        const at = b.draft.capture(), u: Unsent = { text: words, once: crypto.randomUUID(), after: lastOf(handleFor(session)!.view.turns), at: Date.now(), opposite: o.opposite || undefined };
+        const at = b.draft.capture(), u: Unsent = { text: words, once: crypto.randomUUID(), after: lastOf(handleFor(session)!.view.turns), at: Date.now(), mode: b.state()?.busy ? followUp(b, o.opposite) : undefined, on: machineOf(session!) };
         b.draft.clearSent(at, false);
         b.setRev((n) => n + 1);
         if (handleFor(session)!.ready() && connected(session!)) return { how: await deliver(b, session!, u) };

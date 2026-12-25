@@ -4,7 +4,7 @@
 // where nobody knows it goes back in the box, never out a second time.
 
 import { createSignal } from "solid-js";
-import type { Turn } from "@shared/protocol";
+import type { FollowUpMode, Turn } from "@shared/protocol";
 import { rpc } from "../../../gui/src/state/app";
 
 export interface Unsent {
@@ -15,8 +15,10 @@ export interface Unsent {
     after?: { id: string; at?: number };
     /** When it was written. */
     at: number;
-    /** The other of the two ways a message goes to an agent at work was asked for. */
-    opposite?: boolean;
+    /** What it does if the agent is still at work, as it was written. */
+    mode?: FollowUpMode;
+    /** The machine it was written for: another may have a session of the same id. */
+    on?: string;
     /** It was sent, and the connection went before it was said to have come: to which run of the session (`epoch`), and how often. */
     maybe?: { epoch?: string; times: number };
 }
