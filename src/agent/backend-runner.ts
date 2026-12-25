@@ -519,15 +519,11 @@ export class BackendRunner {
             const notice = stoppedTasksNotice(r.backgroundStopped);
             this.host.session.recordNotice("warn", notice.text, { details: notice.details });
         }
-        // What a sub-agent reports to its parent. An action note alone isn't an answer. One a hook kept going may have
-        // nothing to add: what it said before that is still its answer.
-        if (this.host.o.isSubagent) {
-            const before = this.backendReport;
-            this.backendReport = {
-                answer: redact((r.answer ?? r.text).trim()) || (before?.answer ?? ""),
-                note: r.actions.length ? redact(backendActionsNote(name, r.actions, REPORT_ACTIONS_CHARS)) : (before?.note ?? ""),
-            };
-        }
+        // What a sub-agent reports to its parent. An action note alone isn't an answer.
+        const report = { answer: redact((r.answer ?? r.text).trim()), note: r.actions.length ? redact(backendActionsNote(name, r.actions, REPORT_ACTIONS_CHARS)) : "" };
+        // One a hook kept going may have nothing to add: its report is still the one before. Not once it did more: that
+        // answer may no longer be true.
+        if (this.host.o.isSubagent && (report.answer || report.note || !this.backendReport)) this.backendReport = report;
         const content: AssistantMessage["content"] = [];
         if (r.text.trim()) content.push({ type: "text", text: r.text });
         if (r.actions.length) content.push({ type: "text", text: backendActionsNote(name, r.actions) });

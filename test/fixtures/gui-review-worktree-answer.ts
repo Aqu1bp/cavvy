@@ -21,7 +21,7 @@ const { useGitChanges } = await import("../../gui/src/state/changes");
 const { ownOnScreen } = await import("../../gui/src/lib/worktree-work");
 const OTHER = "/repo/.claude/worktrees/agent";
 const snapshot = { seq: 0, state: { id: "session", cwd: "/repo", filesChanged: 0, busy: false }, turns: [], agents: [] };
-const answer = (path: string) => ({ files: [{ path, added: 1, removed: 0 }], added: 1, removed: 0, tracked: true, repo: true, scope: "uncommitted", bases: [], more: 0 });
+const answer = (path: string) => ({ files: [{ path, added: 1, removed: 0, hunks: [] }], added: 1, removed: 0, tracked: true, repo: true, scope: "uncommitted", bases: [], more: 0 });
 /** The session's own answer, held back until released. */
 let release: (() => void) | undefined;
 

@@ -2451,7 +2451,7 @@ describe("cavvy models", () => {
 
     test("a CLI sub-agent asked to go on by a SubagentStop hook, with nothing more to say, still reports its answer", async () => {
         const flag = join(cwd, "stopped-once");
-        process.env.FAKE_CODEX_SCENARIOS = "cmd,silent";
+        process.env.FAKE_CODEX_SCENARIOS = "cmd,nothing";
         process.env.FAKE_FINAL_TEXT = "All 12 tests pass.";
         const settings = { hooks: { SubagentStop: [{ command: `[ -f '${flag}' ] || { touch '${flag}'; echo "keep going" >&2; exit 2; }` }] } };
         script = (_, n) => n === 1 ? use("t1", "Task", { description: "Tests", prompt: "Run them", model: "codex:gpt-test" }) : say("ok");
@@ -2461,6 +2461,19 @@ describe("cavvy models", () => {
         const task = events.find((e) => e.type === "tool_end" && e.call.id === "t1") as { result: { content: string } };
         expect(task.result.content).toStartWith("All 12 tests pass.");
         expect(task.result.content).not.toContain("without a report");
+    });
+
+    test("one that did more work without a word reports that, not an answer from before it", async () => {
+        const flag = join(cwd, "stopped-once");
+        process.env.FAKE_CODEX_SCENARIOS = "words,cmd";
+        process.env.FAKE_CODEX_SILENT = "1";
+        process.env.FAKE_FINAL_TEXT = "";
+        const settings = { hooks: { SubagentStop: [{ command: `[ -f '${flag}' ] || { touch '${flag}'; echo "make it" >&2; exit 2; }` }] } };
+        script = (_, n) => n === 1 ? use("t1", "Task", { description: "Tests", prompt: "Look", model: "codex:gpt-test" }) : say("ok");
+        const { run, events } = await makeAgent({ provider: "gemini", client: childClient, settings });
+        expect(await run("go")).toBe("done");
+        const task = events.find((e) => e.type === "tool_end" && e.call.id === "t1") as { result: { content: string } };
+        expect(task.result.content).toBe("(The sub-agent finished without a report.)\n\n[Codex used: Bash(touch x)]");
     });
 
     test("a session showing standard (its model has no fast mode) doesn't run sub-agents fast", async () => {
