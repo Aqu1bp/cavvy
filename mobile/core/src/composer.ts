@@ -192,8 +192,9 @@ function kept(session: string): Unsent | undefined {
 /** One that waited, with its connection back: sent, or there already, or back in the box. */
 async function settle(b: Box, session: string, u: Unsent) {
     const turns = () => handleFor(session)?.view.turns ?? [];
-    let there: boolean | undefined = false;
     const here = u.on === undefined || u.on === machineOf(session);
+    // One that may have got to another machine can't be asked after here.
+    let there: boolean | undefined = u.maybe && !here ? undefined : false;
     if (u.maybe && here) {
         b.setSending(true);
         try {
