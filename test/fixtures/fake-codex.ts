@@ -494,6 +494,8 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
         }
         return notify("turn/completed", { threadId, turn: { id: turnId, status: "failed", error } });
     }
+    // FAKE_SCENARIO=silent: it ends without a word.
+    if (scenario === "silent") return finish("completed");
     if (process.env.FAKE_CODEX_SILENT !== "1") {
         notify("item/started", { threadId, turnId, item: { type: "agentMessage", id: `msg-${turnId}`, text: "", ...phase("commentary") } });
         notify("item/agentMessage/delta", { threadId, turnId, itemId: `msg-${turnId}`, delta: "Running it." });

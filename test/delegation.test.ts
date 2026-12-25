@@ -129,7 +129,7 @@ beforeEach(() => {
     rmSync(LOG + ".tiers.json", { force: true });
     rmSync(LOG + ".usage.json", { force: true });
     process.env.FAKE_LOG = LOG;
-    for (const k of ["FAKE_PROJECT_MCP", "FAKE_PROJECT_PLUGINS", "FAKE_NO_CONFIG_LAYERS", "FAKE_CODEX_SILENT", "FAKE_FINAL_TEXT", "FAKE_SUBAGENT_V2", "FAKE_PHASES", "FAKE_ELICIT", "FAKE_ELICIT_FIELDS", "FAKE_CHILD_EARLY", "FAKE_SCENARIO", "FAKE_CODEX_SCENARIO", "FAKE_MCP_CALLS", "FAKE_MCP_REFUSE", "FAKE_DECLINE", "FAKE_COMMAND", "FAKE_COMMAND_SCRIPT", "FAKE_COMMAND_RAW", "FAKE_COMMAND_CWD", "FAKE_REJECT_CONFIG", "FAKE_USER_MCP", "FAKE_NO_CONFIG_READ", "FAKE_LOG_ENV", "FAKE_REVIEW_DENY", "FAKE_REVIEW_ASK"]) delete process.env[k];
+    for (const k of ["FAKE_PROJECT_MCP", "FAKE_PROJECT_PLUGINS", "FAKE_NO_CONFIG_LAYERS", "FAKE_CODEX_SILENT", "FAKE_FINAL_TEXT", "FAKE_SUBAGENT_V2", "FAKE_PHASES", "FAKE_ELICIT", "FAKE_ELICIT_FIELDS", "FAKE_CHILD_EARLY", "FAKE_SCENARIO", "FAKE_CODEX_SCENARIO", "FAKE_CODEX_SCENARIOS", "FAKE_MCP_CALLS", "FAKE_MCP_REFUSE", "FAKE_DECLINE", "FAKE_COMMAND", "FAKE_COMMAND_SCRIPT", "FAKE_COMMAND_RAW", "FAKE_COMMAND_CWD", "FAKE_REJECT_CONFIG", "FAKE_USER_MCP", "FAKE_NO_CONFIG_READ", "FAKE_LOG_ENV", "FAKE_REVIEW_DENY", "FAKE_REVIEW_ASK"]) delete process.env[k];
     registry.saveAgentConfig("claude-code", { path: claudeBin });
     registry.saveAgentConfig("codex", { path: codexBin });
     forgetClient("claude-code");
@@ -2447,6 +2447,20 @@ describe("cavvy models", () => {
         expect(turns[0].params.serviceTier).toBe("priority");
         // Standard now: the thread comes off the fast tier.
         expect(turns[1].params.serviceTier).toBeNull();
+    });
+
+    test("a CLI sub-agent asked to go on by a SubagentStop hook, with nothing more to say, still reports its answer", async () => {
+        const flag = join(cwd, "stopped-once");
+        process.env.FAKE_CODEX_SCENARIOS = "cmd,silent";
+        process.env.FAKE_FINAL_TEXT = "All 12 tests pass.";
+        const settings = { hooks: { SubagentStop: [{ command: `[ -f '${flag}' ] || { touch '${flag}'; echo "keep going" >&2; exit 2; }` }] } };
+        script = (_, n) => n === 1 ? use("t1", "Task", { description: "Tests", prompt: "Run them", model: "codex:gpt-test" }) : say("ok");
+        const { run, events } = await makeAgent({ provider: "gemini", client: childClient, settings });
+        expect(await run("go")).toBe("done");
+        expect(received().filter((m) => m.method === "turn/start").length).toBe(2);
+        const task = events.find((e) => e.type === "tool_end" && e.call.id === "t1") as { result: { content: string } };
+        expect(task.result.content).toStartWith("All 12 tests pass.");
+        expect(task.result.content).not.toContain("without a report");
     });
 
     test("a session showing standard (its model has no fast mode) doesn't run sub-agents fast", async () => {
