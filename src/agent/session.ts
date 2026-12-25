@@ -1215,8 +1215,9 @@ export class Session {
         // A thread with no home recorded is Default's (it predates accounts): another account's can't be it. One
         // with its home recorded stays: a switch that couldn't keep it wrote that first (setAccount), and the
         // next turn resumes it only where its CLI finds it (backendSession), so a torn write can't bind it to
-        // another home's history.
-        if (this.accountId(l.provider) !== l.id) for (const p of this.threadsOf(l.provider)) if (!this.backendPlaces.has(p)) this.backends.delete(p);
+        // another home's history. Its named instances' stay too: older versions recorded no home for them, and nothing
+        // of the switch; the next turn sees whose they are.
+        if (this.accountId(l.provider) !== l.id && !this.backendPlaces.has(l.provider)) this.backends.delete(l.provider);
         this.accounts[l.provider] = l.id;
     }
 
