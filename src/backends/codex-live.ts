@@ -1147,9 +1147,10 @@ export class CodexLiveConnection extends CodexTurn {
         }
     }
 
+    /** The processes it lists; undefined when that can't be told: one missing from it is taken for one that's over. */
     private async listTerminals(threadId: string | undefined): Promise<Set<string> | undefined> {
         const rows = await this.terminalRows(threadId, 10_000);
-        return rows && new Set(rows.map((d) => String(d?.processId ?? "")));
+        return rows?.every((d) => d?.processId) ? new Set(rows.map((d) => String(d.processId))) : undefined;
     }
 
     /** What Codex says it's still running in a thread: each with the command's item and the id to stop it by. */
@@ -1157,7 +1158,7 @@ export class CodexLiveConnection extends CodexTurn {
         if (!threadId || this.rpc.closed) return undefined;
         try {
             const r: any = await withTimeout(this.rpc.request("thread/backgroundTerminals/list", { threadId }), ms, "Codex didn't list its background terminals");
-            return Array.isArray(r?.data) ? r.data : [];
+            return Array.isArray(r?.data) ? r.data : undefined;
         } catch (e) {
             if (/experimentalApi/i.test((e as Error).message)) this.terminalsApi = false;
             return undefined;

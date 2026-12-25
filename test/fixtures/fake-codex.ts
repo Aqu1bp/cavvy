@@ -97,6 +97,7 @@
 //                     accepted (live, 0.163 took one 2 ms after answering, a command still running; an Esc sent with the
 //                     steer beat it). Its rollout line (FAKE_TRANSCRIPTS) is written when it's taken.
 // FAKE_FAIL_TURN_START_AT=n  the nth turn/start fails (no turn starts)
+// FAKE_TERMINALS_LIST  what thread/backgroundTerminals/list answers in place of its own, as JSON
 // FAKE_TERMINATE_LATE  1: a terminated command had finished by itself (terminated: false); fail: failed by itself;
 //                     after: not terminated, gone from the list, and its own end (a failure) comes after the answer
 //                     refuse-once: the first terminate isn't done (terminated: false) and the command goes on;
@@ -1208,6 +1209,7 @@ async function handle(m: any) {
             return reply({ data: [{ cwd: p.cwds?.[0] ?? cwd, skills: listSkills(), errors: [] }] });
         case "thread/backgroundTerminals/list":
             if (!experimental) return fail(`${m.method} requires experimentalApi capability`);
+            if (process.env.FAKE_TERMINALS_LIST) return reply(JSON.parse(process.env.FAKE_TERMINALS_LIST));
             return reply({ data: [...terminals.entries()].filter(([, t]) => t.threadId === p.threadId).map(([processId, t]) => ({ itemId: t.item.id, processId, command: t.item.command, cwd, osPid: null, cpuPercent: null, rssKb: null })), nextCursor: null });
         case "thread/backgroundTerminals/terminate": {
             if (!experimental) return fail(`${m.method} requires experimentalApi capability`);
