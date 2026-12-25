@@ -30,6 +30,8 @@ const MAX_LINE = 4096;
 const LINE_MS = 15_000;
 /** Streams a phone may have open at once: its window, its picture stream, and pages' requests to a port. */
 const MAX_STREAMS = 128;
+/** From a phone's window being on a new connection until the one it left is ended. */
+const REPLACED_MS = 4000;
 const MAX_CONNECTIONS = 64;
 /** Sign-ins one connection may hold: it asks for one each time its window connects again. */
 const MAX_TOKENS = 16;
@@ -74,6 +76,8 @@ export interface LinkOptions {
     iroh?: Iroh;
     local?: boolean;
     now?: () => number;
+    /** Tests shorten it (REPLACED_MS). */
+    replacedMs?: number;
 }
 
 export interface PairingCode {
@@ -520,6 +524,30 @@ export class PhoneLink {
         }
     }
 
+    /** The connections that have (had) a phone's window on them. */
+    private windows = new WeakSet<Connection>();
+
+    /**
+     * A phone's window is on `c` now. An app has one, so what an earlier connection of its still has is left from a line
+     * that went away or an app that was closed, which say no goodbye: for up to half a minute it would still count as a
+     * window that watches a page. Not at once: the new window first says again what only it knows (that a draft is being
+     * written). One that never had a window is left alone: an app may ask for a sign-in on one and use it on the next.
+     */
+    private windowOn(c: Connection, phone: string) {
+        this.windows.add(c);
+        const had: Connection[] = [];
+        // In the order they came: what's late on an old one ends none after it.
+        for (const [old, of] of this.conns) {
+            if (old === c) break;
+            if (of === phone && this.windows.has(old)) had.push(old);
+        }
+        if (!had.length) return;
+        setTimeout(() => {
+            // Gone itself meanwhile: the one after it sees to them.
+            if (this.conns.has(c)) for (const old of had) if (this.conns.has(old)) this.hangUp(old, "replaced");
+        }, this.o.replacedMs ?? REPLACED_MS).unref?.();
+    }
+
     private async stream(c: Connection, phone: string, s: BiStream) {
         const { line, rest } = await within(firstLine(s), LINE_MS);
         const head = JSON.parse(line) as Head;
@@ -542,6 +570,7 @@ export class PhoneLink {
                 // Its key has said who it is: the sign-in it brings saves it a round trip for one of ours.
                 const brought = typeof head.token === "string" && /^[0-9a-f]{64}$/.test(head.token) ? head.token : undefined;
                 if (brought) this.admit(brought, phone, c);
+                if (head.pictures !== true) this.windowOn(c, phone);
                 // Pictures give way: an answer or a list isn't to wait in line behind them.
                 if (head.pictures === true) await s.send.setPriority(-1);
                 return splice(s, this.host.port(), rest, [this.host.address ?? "127.0.0.1"], brought ? { ok: true, in: true } : undefined);
