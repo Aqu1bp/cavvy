@@ -5010,7 +5010,7 @@ export class Engine {
      * never an SVG (it can carry script), and read as a regular file to a
      * bound, so a FIFO named like an image can't block the server.
      */
-    private async readImage(p: Record<string, any>): Promise<{ mediaType: string; data: string; copy?: true; version?: string }> {
+    private async readImage(p: Record<string, any>): Promise<{ mediaType: string; data: string; copy?: true; version?: string; same?: true }> {
         const { cwd } = this.openScope(p);
         const path = checkPathInput(p.path);
         let real: string;
@@ -5031,6 +5031,7 @@ export class Engine {
         if (version && typeof p.version === "string" && p.version !== version) throw new RpcError(`${p.path} has changed since`, "changed");
         const mediaType = sniffImage(bytes);
         if (!mediaType) throw new RpcError(`${p.path} isn't a PNG, JPEG, GIF or WebP image`, "not_image");
+        if (version && p.have === version) return { mediaType, data: "", version, same: true };
         const image = { mediaType, data: bytes.toString("base64") };
         if (!box) return image;
         return { ...(await fitted(image, box)), version };

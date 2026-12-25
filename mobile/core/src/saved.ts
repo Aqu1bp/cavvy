@@ -44,6 +44,8 @@ export function snapshotOf(h: SessionHandle): SessionSnapshot | undefined {
 const last = new Map<string, string>();
 /** Whether machine `at` lets this phone keep what it has: one that has removed it doesn't. */
 const lets = (at: string | undefined): at is string => { const m = machineOfKey(at); return Boolean(m && !m.removed); };
+/** The machine under whose name what's kept of `id` goes, its pictures too (Album.swift). */
+export const roomFor = (id: string) => { const at = machineOf(id); return lets(at) && !wasDeleted(id) ? at : undefined; };
 function keep(id: string) {
     const h = untrack(() => handleFor(id)), at = machineOf(id);
     if (!h || !lets(at)) return;

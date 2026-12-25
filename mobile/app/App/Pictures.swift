@@ -4,7 +4,7 @@ import SwiftUI
 struct Got: Sendable { let im: UIImage?; let whole: Bool; var version: String? }
 
 /// Pictures from the machines. Asked for once however many places draw one, and kept for a while: gone back to, a
-/// conversation has its own at once.
+/// conversation has its own at once. On the phone too (Album.swift), for the next time the app starts.
 @MainActor enum Shown {
     private final class Kept { let got: [Got]; init(_ g: [Got]) { got = g } }
     private static let kept: NSCache<NSString, Kept> = { let c = NSCache<NSString, Kept>(); c.totalCostLimit = 96 << 20; return c }()
@@ -12,22 +12,45 @@ struct Got: Sendable { let im: UIImage?; let whole: Bool; var version: String? }
 
     static func had(_ key: String) -> [Got]? { kept.object(forKey: key as NSString)?.got }
 
-    /// What the core's `name` gives, by `key` (what it's kept as, when it's kept). `none`: it had no pictures.
-    static func fetch(_ name: String, _ p: [String: Any], key: String, keep: Bool = true) async throws -> [Got] {
+    /// The files a machine has said something of since the app started: named again by a later reply, one may be another picture by now.
+    static var told: Set<String> = []
+
+    private static func drawn(_ pages: [Album.Page]) async -> [Got] {
+        var out: [Got] = []
+        for x in pages {
+            let im = UIImage(data: x.data)
+            // One that can't be drawn keeps its place, and the others theirs.
+            out.append(Got(im: await im?.byPreparingForDisplay() ?? im, whole: x.whole, version: x.version))
+        }
+        return out
+    }
+    /// What's kept on the phone as `disk`. Nothing when it's not all there.
+    static func onPhone(_ session: String, _ disk: String) async -> [Got]? {
+        guard let pages = await Album.shared.get(session, disk) else { return nil }
+        let got = await drawn(pages)
+        return got.isEmpty || got.contains { $0.im == nil } ? nil : got
+    }
+
+    /// What the core's `name` gives, by `key` (what it's kept as, when it's kept). `disk`: what it's kept on the phone as,
+    /// where that's always the same picture. `mine`: the one kept there of a file that may have changed since, which is
+    /// asked about; it's kept as `file`.
+    static func fetch(_ name: String, _ p: [String: Any], key: String, keep: Bool = true, disk: String? = nil, file: String? = nil, mine: Got? = nil) async throws -> [Got] {
         if keep, let k = had(key) { return k }
         if let t = coming[key] { return try await t.value }
         let ask = jsonText(p)
+        let session = p["session"] as? String ?? ""
         let t = Task { () async throws -> [Got] in
+            if let disk, let k = await onPhone(session, disk) { return k }
             let r = try await Store.engine.call(name, J.parse(ask).v as? [String: Any] ?? [:])
+            if let mine, r.same.bool { return [mine] }
             // One, several, or an address alone (a thumbnail).
             let all: [J] = r.data.exists ? [r] : r.string != nil ? [r] : r.list
-            var out: [Got] = []
-            for x in all {
-                // One that can't be drawn keeps its place, and the others theirs.
-                let im = x.string.map(dataImage) ?? picture(x)
-                out.append(Got(im: await im?.byPreparingForDisplay() ?? im, whole: !x["copy"].bool, version: x.version.string))
-            }
+            let pages = all.map { x in Album.Page(data: x.string.map(dataBytes) ?? Data(base64Encoded: x.data.str) ?? Data(), whole: !x["copy"].bool, version: x.version.string) }
+            let out = await drawn(pages)
             if out.allSatisfy({ $0.im == nil }) { throw LinkError(message: "", code: all.isEmpty ? "not_found" : "not_image") }
+            if let as = disk ?? file, !out.contains(where: { $0.im == nil }) {
+                Task { if let at = try? await Store.engine.call("roomFor", ["session": session]).string { await Album.shared.put(at, session, as, pages) } }
+            }
             return out
         }
         coming[key] = t
@@ -38,10 +61,10 @@ struct Got: Sendable { let im: UIImage?; let whole: Bool; var version: String? }
     }
 
     /// As `fetch`, asked again by itself for as long as it's the connection that's in the way. `waits`: it is, or it's asked again.
-    static func bring(_ name: String, _ p: [String: Any], session: String, key: String, keep: Bool = true, waits: (Bool) -> Void) async throws -> [Got] {
+    static func bring(_ name: String, _ p: [String: Any], session: String, key: String, keep: Bool = true, disk: String? = nil, file: String? = nil, mine: Got? = nil, waits: (Bool) -> Void) async throws -> [Got] {
         var tries = 0
         while true {
-            do { return try await fetch(name, p, key: key, keep: keep) } catch {
+            do { return try await fetch(name, p, key: key, keep: keep, disk: disk, file: file, mine: mine) } catch {
                 try Task.checkCancellation()
                 guard let c = (error as? LinkError)?.code, c == "disconnected" || c == "not_open" else { throw error }
                 waits(true)
@@ -95,6 +118,8 @@ struct FilePicture: View {
     @State private var got: Got?
     @State private var at = Standing.loading
     @State private var tries = 0
+    /// Its machine has said which picture it is: until then it's the one kept on the phone.
+    @State private var sure = false
     /// As this reply showed it: a later one that names the file reads it again.
     private func key(_ closely: Bool) -> String { "\(session)\n\(reply)\n\(path)\n\(closely)" }
     var body: some View {
@@ -109,13 +134,22 @@ struct FilePicture: View {
     }
     private func open(_ g: Got) {
         let n = session, version = g.version ?? "", k = "\(key(true))\n\(version)", file = path, keep = !reply.isEmpty
-        let whole: Viewer.Whole = { waits in try await Shown.bring("fileImage", ["session": n, "path": file, "closely": true, "version": version], session: n, key: k, keep: keep, waits: waits).map(\.im) }
+        let whole: Viewer.Whole = { waits in try await Shown.bring("fileImage", ["session": n, "path": file, "closely": true, "version": version], session: n, key: k, keep: keep, disk: keep && !version.isEmpty ? "closely\n\(file)\n\(version)" : nil, waits: waits).map(\.im) }
         Viewer.show([g.im], whole: g.whole ? nil : whole)
     }
     private func load() async {
-        if got != nil { return }
+        if sure { return }
+        // By its name, not by the reply: those are numbered anew when a session is read again, and another could have its number.
+        let file = reply.isEmpty ? nil : "file\n\(path)"
+        var mine = got
+        if got == nil, let file, Shown.had(key(false)) == nil {
+            mine = await Shown.onPhone(session, file)?.first
+            if !Shown.told.contains("\(session)\n\(file)") { got = mine }
+        }
         do {
-            got = try await Shown.bring("fileImage", ["session": session, "path": path], session: session, key: key(false), keep: !reply.isEmpty, waits: { at = $0 ? .waiting : .loading }).first
+            got = try await Shown.bring("fileImage", ["session": session, "path": path, "have": mine?.version ?? ""], session: session, key: key(false), keep: !reply.isEmpty, file: file, mine: mine, waits: { at = $0 ? .waiting : .loading }).first
+            sure = true
+            if let file { Shown.told.insert("\(session)\n\(file)") }
         } catch { if !Task.isCancelled { at = .failed(why(error)) } }
     }
 }
@@ -144,7 +178,8 @@ struct Lost: View {
 }
 
 /// A `data:` address, or plain base64.
-func dataImage(_ s: String) -> UIImage? { Data(base64Encoded: s.hasPrefix("data:") ? String(s[s.index(after: s.firstIndex(of: ",") ?? s.startIndex)...]) : s).flatMap(UIImage.init(data:)) }
+func dataBytes(_ s: String) -> Data { Data(base64Encoded: s.hasPrefix("data:") ? String(s[s.index(after: s.firstIndex(of: ",") ?? s.startIndex)...]) : s) ?? Data() }
+func dataImage(_ s: String) -> UIImage? { UIImage(data: dataBytes(s)) }
 func picture(_ r: J) -> UIImage? { Data(base64Encoded: r.data.str).flatMap(UIImage.init(data:)) }
 /// `said`: what of the session is being drawn (a reply), by its id. Empty for what isn't a session's, whose pictures aren't kept.
 extension EnvironmentValues { @Entry var session = ""; @Entry var said = "" }

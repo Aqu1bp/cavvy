@@ -3403,8 +3403,8 @@ export interface Methods {
     "fs.open": { params: { sessionId?: string; cwd?: string; path?: string; gitToken?: string; line?: number; col?: number; folder?: boolean }; result: { editor: string } };
     /** Which of these paths (from agent text) are files inside the session's roots: each one's absolute path, or null. At most 200. */
     "fs.exists": { params: { sessionId?: string; cwd?: string; paths: string[] }; result: (string | null)[] };
-    /** A PNG, JPEG, GIF or WebP file anywhere on this machine (judged by its bytes; a relative path is the session's), for showing an image the model's reply names. `box`: a copy of it that fits there, when that's fewer bytes (a phone's; `copy` says it's one), with the `version` of the file it's of: asked with that, a file that isn't it any more is refused ("changed"). */
-    "fs.image": { params: { sessionId?: string; cwd?: string; path: string; box?: ImageBox; version?: string }; result: { mediaType: string; data: string; copy?: true; version?: string } };
+    /** A PNG, JPEG, GIF or WebP file anywhere on this machine (judged by its bytes; a relative path is the session's), for showing an image the model's reply names. `box`: a copy of it that fits there, when that's fewer bytes (a phone's; `copy` says it's one), with the `version` of the file it's of: asked with that, a file that isn't it any more is refused ("changed"). `have`: the `version` of the copy the asker holds; while the file is that still, the answer is `same`, with no `data`. */
+    "fs.image": { params: { sessionId?: string; cwd?: string; path: string; box?: ImageBox; version?: string; have?: string }; result: { mediaType: string; data: string; copy?: true; version?: string; same?: true } };
     /** Go to file: the files of the session's folder (as @-mentions list them: ignored ones left out) that best match `query`, best first. */
     "fs.files": { params: { sessionId?: string; cwd?: string; query: string; limit?: number }; result: { paths: string[] } };
     /**
