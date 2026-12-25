@@ -50,7 +50,7 @@ private struct MdBlock: View, Equatable {
             } }
         case "quote": Prose(md: b.md, size: size).opacity(0.8).padding(.leading, 14).overlay(alignment: .leading) { Capsule().fill(p.lineStrong).frame(width: 2.5) }
         case "table": MdTable(b: b, size: size - 1.5)
-        case "img": FilePicture(path: b.f.str, alt: b.alt.str)
+        case "img": FilePicture(path: b.f.str, alt: b.alt.str).id(b.f.str)
         case "hr": Rectangle().fill(p.line).frame(height: 1).padding(.vertical, 5)
         default: EmptyView()
         }
@@ -75,31 +75,26 @@ private struct MdTable: View {
         let right = b.right.list, widest: CGFloat = b.head.list.count < 3 ? 225 : 190
         ScrollView(.horizontal) {
             Grid(alignment: .topLeading, horizontalSpacing: 20, verticalSpacing: 0) {
-                GridRow { ForEach(Array(b.head.list.enumerated()), id: \.offset) { i, c in Text(runs(c, p, size, bold: true).marking(found, p)).padding(.vertical, 8).gridColumnAlignment(right.indices.contains(i) && right[i].bool ? .trailing : .leading) } }
+                GridRow { ForEach(Array(b.head.list.enumerated()), id: \.offset) { i, c in cell(c, bold: true).padding(.vertical, 8).gridColumnAlignment(right.indices.contains(i) && right[i].bool ? .trailing : .leading) } }
                 ForEach(Array(b.rows.list.enumerated()), id: \.offset) { _, r in
                     Rectangle().fill(p.line).frame(height: 1).gridCellUnsizedAxes(.horizontal)
-                    GridRow { ForEach(Array(r.list.enumerated()), id: \.offset) { _, c in Upto(width: widest) { Text(runs(c, p, size).marking(found, p)) }.padding(.vertical, 8) } }
+                    GridRow { ForEach(Array(r.list.enumerated()), id: \.offset) { _, c in Upto(width: widest) { cell(c) }.padding(.vertical, 8) } }
                 }
             }.font(.ui(size)).padding(.horizontal, 2)
         }.scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     }
-}
-
-/// A picture in the project, shown where it's written.
-struct FilePicture: View {
-    @Environment(\.session) private var session
-    @Environment(\.p) private var p
-    var path: String; var alt: String
-    @State private var im: UIImage?
-    var body: some View {
-        Group {
-            if let im { Image(uiImage: im).resizable().scaledToFit().frame(maxHeight: 320, alignment: .leading).clipShape(.rect(cornerRadius: 12, style: .continuous)).onTapGesture { Viewer.show(im) } }
-            else if !alt.isEmpty { Text(alt).font(.ui(14)).foregroundStyle(p.fg3) }
-        }.task { if im == nil { im = picture(await Store.shared.run("fileImage", ["session": session, "path": path])) } }.accessibilityLabel(alt)
+    /// Its words, then its pictures.
+    @ViewBuilder private func cell(_ c: J, bold: Bool = false) -> some View {
+        let pictures = c.list.filter { $0.p.exists }
+        if pictures.isEmpty { Text(runs(c, p, size, bold: bold).marking(found, p)) } else {
+            let words = J(c.list.filter { !$0.p.exists }.map { $0.v ?? [:] })
+            VStack(alignment: .leading, spacing: 6) {
+                if words.list.contains(where: { !$0.t.str.trimmingCharacters(in: .whitespaces).isEmpty }) { Text(runs(words, p, size, bold: bold).marking(found, p)) }
+                ForEach(Array(pictures.enumerated()), id: \.offset) { _, x in FilePicture(path: x.p.str, alt: x.t.str, small: true).id(x.p.str) }
+            }
+        }
     }
 }
-func picture(_ r: J) -> UIImage? { Data(base64Encoded: r.data.str).flatMap(UIImage.init(data:)) }
-extension EnvironmentValues { @Entry var session = "" }
 
 /// Code in a box. `lang` is what it's called; `syntax` what it's written in, when that isn't it. `open`: still being written.
 struct CodeWell: View {
@@ -145,17 +140,41 @@ struct CodeWell: View {
 /// A picture over everything, to look at closely.
 @MainActor @Observable final class Viewer {
     static let shared = Viewer()
-    var images: [UIImage] = []; var at = 0
+    /// None yet for one that's still on its way.
+    var images: [UIImage?] = []; var at = 0
+    /// What's here is small: all of each is on its way, held up by the connection, or didn't come.
+    private(set) var standing: Standing?
+    /// Those of which all came and can't be drawn: what's here of one is small, or nothing.
+    private var spoiled: Set<Int> = []
+    /// How the one looked at stands.
+    var now: Standing? { standing ?? (spoiled.contains(at) ? .failed(why(LinkError(message: "", code: "not_image"))) : nil) }
+    typealias Whole = @MainActor (_ waits: (Bool) -> Void) async throws -> [UIImage?]
+    @ObservationIgnored private var whole: Whole?
+    @ObservationIgnored private var fetching: Task<Void, Never>?
     @ObservationIgnored private weak var screen: UIViewController?
     static func show(_ i: UIImage) { show([i]) }
-    static func show(_ i: [UIImage], at n: Int = 0) {
+    /// Opens at once with what's here. `whole`: brings all of each, which take their places as they come.
+    static func show(_ i: [UIImage?], at n: Int = 0, whole: Whole? = nil) {
         guard shared.screen == nil else { return }
-        shared.images = i; shared.at = n
+        shared.images = i; shared.at = n; shared.whole = whole; shared.standing = nil; shared.spoiled = []
+        if whole != nil { shared.fetch() }
         let c = UIHostingController(rootView: ViewerScreen().environment(\.p, Store.shared.theme.palette(.dark)))
         c.modalPresentationStyle = .overFullScreen; c.overrideUserInterfaceStyle = .dark; c.view.backgroundColor = .clear
         shared.screen = c; present(c)
     }
-    func close() { screen?.dismiss(animated: true) { self.images = [] } }
+    func fetch() {
+        guard let whole else { return }
+        fetching?.cancel(); standing = .loading
+        fetching = Task { [weak self] in
+            do {
+                let all = try await whole { [weak self] in if !Task.isCancelled { self?.standing = $0 ? .waiting : .loading } }
+                guard let self, !Task.isCancelled else { return }
+                // One whose whole can't be drawn stays as it was.
+                images = all.enumerated().map { $1 ?? (self.images.indices.contains($0) ? self.images[$0] : nil) }; at = min(at, all.count - 1); spoiled = Set(all.indices.filter { all[$0] == nil }); standing = nil
+            } catch { if !Task.isCancelled { self?.standing = .failed(why(error)) } }
+        }
+    }
+    func close() { fetching?.cancel(); fetching = nil; whole = nil; screen?.dismiss(animated: true) { self.images = []; self.standing = nil } }
 }
 struct ViewerScreen: View {
     @Bindable var v = Viewer.shared
@@ -167,9 +186,18 @@ struct ViewerScreen: View {
             .offset(y: pull).scaleEffect(1 - min(pull, 400) / 2400)
             .background { Color.black.opacity(1 - Double(min(pull, 400)) / 600).ignoresSafeArea() }
             .overlay(alignment: .top) {
-                HStack { button("xmark", "Close") { v.close() }; Spacer(); button("square.and.arrow.up", "Share") { if v.images.indices.contains(v.at) { share([v.images[v.at]]) } } }.padding(.horizontal, 16).padding(.top, 8).opacity(pull > 0 ? 0 : 1).animation(.smooth(duration: 0.2), value: pull > 0)
+                HStack { button("xmark", "Close") { v.close() }; Spacer(); button("square.and.arrow.up", "Share") { if v.images.indices.contains(v.at), let i = v.images[v.at] { share([i]) } }.disabled(v.now != nil).opacity(v.now != nil ? 0.4 : 1) }.padding(.horizontal, 16).padding(.top, 8).opacity(pull > 0 ? 0 : 1).animation(.smooth(duration: 0.2), value: pull > 0)
             }
+            .overlay(alignment: .bottom) { if let s = v.now { standing(s).padding(.bottom, v.images.count > 1 ? 44 : 14).opacity(pull > 0 ? 0 : 1) } }
             .environment(\.colorScheme, .dark)
+    }
+    @ViewBuilder private func standing(_ s: Standing) -> some View {
+        switch s {
+        case .loading: Late { Waiting(text: "Loading full size", size: 14) }
+        case .waiting: Text("Waiting for connection").font(.ui(14)).foregroundStyle(.white.opacity(0.6))
+        case .failed(let why) where why == Standing.changed: Text(why).font(.ui(14)).foregroundStyle(.white.opacity(0.6))
+        case .failed(let why): Button { v.fetch() } label: { Text("\(why). Tap to retry").font(.ui(14)).foregroundStyle(.white.opacity(0.8)).padding(.horizontal, 16).frame(height: 44).contentShape(.rect) }.buttonStyle(.plain)
+        }
     }
     /// All of its round is the button, not only what's drawn in it.
     private func button(_ i: String, _ l: String, _ f: @escaping () -> Void) -> some View { Button(action: f) { Image(systemName: i).font(.system(size: 16, weight: .semibold)).frame(width: 48, height: 48).contentShape(.circle) }.buttonStyle(.plain).pane().accessibilityLabel(l) }
@@ -183,7 +211,7 @@ struct ViewerScreen: View {
 }
 @MainActor func share(_ items: [Any]) { present(UIActivityViewController(activityItems: items, applicationActivities: nil)) }
 private struct Zoom: UIViewRepresentable {
-    let image: UIImage
+    let image: UIImage?
     /// Pulled down by so much; and let go of, far enough to put it away or not.
     var pulled: (CGFloat) -> Void, done: (Bool) -> Void
     func makeCoordinator() -> C { C() }
@@ -196,7 +224,7 @@ private struct Zoom: UIViewRepresentable {
         let down = UIPanGestureRecognizer(target: context.coordinator, action: #selector(C.down(_:))); down.maximumNumberOfTouches = 1; down.delegate = context.coordinator; s.addGestureRecognizer(down)
         return s
     }
-    func updateUIView(_: UIScrollView, context: Context) { context.coordinator.pulled = pulled; context.coordinator.done = done }
+    func updateUIView(_: UIScrollView, context: Context) { if context.coordinator.v?.image !== image { context.coordinator.v?.image = image }; context.coordinator.pulled = pulled; context.coordinator.done = done }
     final class C: NSObject, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         weak var v: UIImageView?
         var pulled: (CGFloat) -> Void = { _ in }, done: (Bool) -> Void = { _ in }

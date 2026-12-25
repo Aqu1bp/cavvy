@@ -2868,6 +2868,9 @@ export interface ServerMemory {
     types?: [string, number][];
 }
 
+/** What an image is asked to fit in, in pixels: scaled down to it, never up. */
+export interface ImageBox { width: number; height: number }
+
 export interface Methods {
     // Servers: other machines this Cavvy runs on, reached over SSH (src/servers/manager.ts). Not offered by a
     // server's own Cavvy. A call that needs the user's word says so in its result; `trust` carries the answer to
@@ -3294,9 +3297,9 @@ export interface Methods {
     /** A block of a turn whole: one sent without all of itself (ThinkingBlock.omitted). Null when it's gone. */
     "session.block": { params: { id: string; turnId: string; blockId: string }; result: Block | null };
     /** The images a prompt carried, by its turn's `pos` (TurnPrompt only says how many). */
-    /** `thumb`: each as its row shows it (a small WebP), for a window across a network; the images themselves otherwise. */
-    "session.promptImages": { params: { id: string; seg: number; index: number; thumb?: boolean }; result: { images: { mediaType: string; data: string }[] } };
-    "session.toolImage": { params: { id: string; key: string; thumb?: boolean }; result: { mediaType: string; data: string } };
+    /** `thumb`: each as its row shows it (a small WebP), for a window across a network; the images themselves otherwise. `box`: as fs.image's. */
+    "session.promptImages": { params: { id: string; seg: number; index: number; thumb?: boolean; box?: ImageBox }; result: { images: { mediaType: string; data: string; copy?: true }[] } };
+    "session.toolImage": { params: { id: string; key: string; thumb?: boolean; box?: ImageBox }; result: { mediaType: string; data: string; copy?: true } };
     /** One of the session's schedules: pause, resume, run now, or delete. `found` false: it's gone already. */
     "session.schedule": { params: { id: string; scheduleId: string; action: "pause" | "resume" | "run" | "delete" }; result: { found: boolean } };
     /** Pick up again by itself once the usage limit that stopped the last turn resets (after "Don't continue"). Refused, with why, when it can't. */
@@ -3392,8 +3395,8 @@ export interface Methods {
     "fs.open": { params: { sessionId?: string; cwd?: string; path?: string; gitToken?: string; line?: number; col?: number; folder?: boolean }; result: { editor: string } };
     /** Which of these paths (from agent text) are files inside the session's roots: each one's absolute path, or null. At most 200. */
     "fs.exists": { params: { sessionId?: string; cwd?: string; paths: string[] }; result: (string | null)[] };
-    /** A PNG, JPEG, GIF or WebP file anywhere on this machine (judged by its bytes; a relative path is the session's), for showing an image the model's reply names. */
-    "fs.image": { params: { sessionId?: string; cwd?: string; path: string }; result: { mediaType: string; data: string } };
+    /** A PNG, JPEG, GIF or WebP file anywhere on this machine (judged by its bytes; a relative path is the session's), for showing an image the model's reply names. `box`: a copy of it that fits there, when that's fewer bytes (a phone's; `copy` says it's one), with the `version` of the file it's of: asked with that, a file that isn't it any more is refused ("changed"). */
+    "fs.image": { params: { sessionId?: string; cwd?: string; path: string; box?: ImageBox; version?: string }; result: { mediaType: string; data: string; copy?: true; version?: string } };
     /** Go to file: the files of the session's folder (as @-mentions list them: ignored ones left out) that best match `query`, best first. */
     "fs.files": { params: { sessionId?: string; cwd?: string; query: string; limit?: number }; result: { paths: string[] } };
     /**

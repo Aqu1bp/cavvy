@@ -82,36 +82,52 @@ struct PromptView: View, Equatable {
 
 private struct PromptImages: View {
     var session: String; var v: J
-    @State private var thumbs: [UIImage] = []
+    @State private var thumbs: [UIImage?] = []
+    @State private var lost = false
     @Environment(\.p) private var p
     private var ask: [String: Any] { ["session": session, "pos": v.pos.v ?? 0, "key": v["key"].v ?? ""] }
     var body: some View {
         // More than fit are a row that scrolls.
         ViewThatFits(in: .horizontal) { pictures; ScrollView(.horizontal) { pictures }.scrollIndicators(.hidden).defaultScrollAnchor(.trailing) }
-            .task { if thumbs.isEmpty { thumbs = await Store.shared.run("promptThumbs", ask).strings.compactMap(dataImage) } }
+            .whenNear {
+                guard thumbs.isEmpty else { return }
+                do { thumbs = try await Shown.bring("promptThumbs", ask, session: session, key: key("thumbs"), waits: { _ in }).map(\.im); lost = false } catch { lost = !Task.isCancelled }
+            }
+    }
+    private func key(_ what: String) -> String { "\(session)\n\(jsonText(["pos": v.pos.v ?? 0, "key": v["key"].v ?? ""]))\n\(what)" }
+    private func open(_ i: Int) {
+        let n = session, a = ask, k = key("whole")
+        let whole: Viewer.Whole = { waits in try await Shown.bring("promptImages", a, session: n, key: k, waits: waits).map(\.im) }
+        Viewer.show((0..<max(v.n.int ?? 1, 1)).map { thumbs.indices.contains($0) ? thumbs[$0] : nil }, at: i, whole: whole)
     }
     private var pictures: some View {
         HStack(spacing: 8) { ForEach(0..<(v.n.int ?? 0), id: \.self) { i in
-            ZStack { p.fill; if thumbs.indices.contains(i) { Image(uiImage: thumbs[i]).resizable().scaledToFill() } }
+            ZStack { p.fill; if thumbs.indices.contains(i), let im = thumbs[i] { Image(uiImage: im).resizable().scaledToFill() } else if lost || !thumbs.isEmpty { Lost() } }
                 .frame(width: v.n.int == 1 ? 170 : 96, height: v.n.int == 1 ? 170 : 96).clipShape(.rect(cornerRadius: 18, style: .continuous))
-                .onTapGesture { Task { let l = await Store.shared.run("promptImages", ask).list.compactMap(picture); if !l.isEmpty { Viewer.show(l, at: min(i, l.count - 1)) } } }
+                .onTapGesture { open(i) }
                 .accessibilityLabel("Image \(i + 1)").accessibilityAddTraits(.isButton)
         } }
     }
 }
-/// A `data:` address, or plain base64.
-func dataImage(_ s: String) -> UIImage? { Data(base64Encoded: s.hasPrefix("data:") ? String(s[s.index(after: s.firstIndex(of: ",") ?? s.startIndex)...]) : s).flatMap(UIImage.init(data:)) }
-
 /// Pictures a tool looked at or took.
 struct ToolThumbs: View {
     var session: String; var v: J; var size: CGFloat = 74
     @State private var got: [String: UIImage] = [:]
+    @State private var lost: Set<String> = []
+    private func open(_ k: String) {
+        let n = session
+        let whole: Viewer.Whole = { waits in try await Shown.bring("toolImage", ["session": n, "key": k], session: n, key: "\(n)\n\(k)\nwhole", waits: waits).map(\.im) }
+        Viewer.show([got[k]], whole: whole)
+    }
     @Environment(\.p) private var p
     var body: some View {
         ScrollView(.horizontal) { HStack(spacing: 8) { ForEach(v.keys.strings, id: \.self) { k in
-            ZStack { p.fill; if let i = got[k] { Image(uiImage: i).resizable().scaledToFill() } }.frame(width: size * 1.35, height: size).clipShape(.rect(cornerRadius: 10, style: .continuous))
-                .onTapGesture { Task { if let i = picture(await Store.shared.run("toolImage", ["session": session, "key": k])) { Viewer.show(i) } } }
-                .task { if got[k] == nil { got[k] = dataImage(await Store.shared.run("toolThumb", ["session": session, "key": k]).str) } }
+            ZStack { p.fill; if let i = got[k] { Image(uiImage: i).resizable().scaledToFill() } else if lost.contains(k) { Lost() } }.frame(width: size * 1.35, height: size).clipShape(.rect(cornerRadius: 10, style: .continuous))
+                .onTapGesture { open(k) }
+                .whenNear {
+                    guard got[k] == nil else { return }
+                    do { got[k] = try await Shown.bring("toolThumb", ["session": session, "key": k], session: session, key: "\(session)\n\(k)", waits: { _ in }).first?.im; lost.remove(k) } catch { if !Task.isCancelled { lost.insert(k) } }
+                }
                 .accessibilityLabel(v.name.str).accessibilityAddTraits(.isButton)
         } } }.scrollIndicators(.hidden).scrollClipDisabled()
     }
@@ -141,7 +157,7 @@ struct RowView: View, Equatable {
     var body: some View {
         switch r.k.str {
         // Its place may move, but its words never fade from what they were to what they are: two copies, one over the other.
-        case "text": Prose(md: r.md).equatable().transaction { $0.animation = nil }.geometryGroup().contextMenu { said }
+        case "text": Prose(md: r.md).equatable().environment(\.said, whose + r.id.str).transaction { $0.animation = nil }.geometryGroup().contextMenu { said }
         case "run": run
         case "worked": fold(r.label.str)
         case "step": step
@@ -336,7 +352,7 @@ struct PartView: View {
             }
         case "code": Printed(label: r.label.str == "Command" ? "" : r.label.str, text: r.text.str, lang: r.lang.string)
         case "diff": Card(radius: 12) { DiffLines(lines: r.diff.lines.list, path: r.diff.path.str, size: 12.5) }.onTapGesture { if let f = r.file.path.string { nav.go(.file(session, f, r.file.line.int)) } }
-        case "md": VStack(alignment: .leading, spacing: 8) { if let l = r.label.string { Text(l).font(.ui(13)).foregroundStyle(p.fg3) }; Prose(md: r.md, size: 15).equatable() }
+        case "md": VStack(alignment: .leading, spacing: 8) { if let l = r.label.string { Text(l).font(.ui(13)).foregroundStyle(p.fg3) }; Prose(md: r.md, size: 15).equatable().environment(\.said, r.id.str) }
         case "say": VStack(alignment: .leading, spacing: 4) { if let l = r.label.string { Text(l).font(.ui(13)).foregroundStyle(p.fg3) }; Text(r.text.str).font(.ui(15)).lineSpacing(4).foregroundStyle(p.fg2).textSelection(.enabled) }
         case "note": Text(r.text.str).font(.ui(14)).foregroundStyle(p.fg3)
         case "todos": Todos(list: r.todos.list)
@@ -368,7 +384,7 @@ struct PeerView: View {
     var body: some View {
         Card { VStack(alignment: .leading, spacing: 10) {
             Button { Store.shared.show(r.from.str) } label: { HStack(spacing: 7) { Image(systemName: "arrow.turn.down.right").font(.system(size: 12)); Text("From \(r.title.str)").lineLimit(1); if let o = r.on.string { Text(o).foregroundStyle(p.fg4) } }.font(.ui(14)).foregroundStyle(p.fg3) }.buttonStyle(.plain)
-            Prose(md: r.md, size: 15.5).equatable().frame(maxHeight: r.long.bool && !whole ? 200 : nil, alignment: .top).clipped()
+            Prose(md: r.md, size: 15.5).equatable().environment(\.said, r.id.str).frame(maxHeight: r.long.bool && !whole ? 200 : nil, alignment: .top).clipped()
             if r.long.bool { Button(whole ? "Show less" : "Show more") { withAnimation { whole.toggle() } }.buttonStyle(.plain).font(.ui(14, .medium)).foregroundStyle(p.fg2) }
         }.padding(15) }
     }

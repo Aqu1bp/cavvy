@@ -34,7 +34,7 @@ import { deleteScript, findScript, findSetupScript, listScripts, markUsed, reord
 import { checkGrant, SetupTickets, setupTrusted } from "./setup";
 import { RpcError } from "./rpc-error";
 export { RpcError };
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "fs";
 import { lstat, readdir, realpath, stat } from "fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
@@ -187,7 +187,7 @@ import { WorkingIndex } from "./working";
 import { keepAwake } from "../agent/keep-awake";
 import { searchProject } from "./project-search";
 import { readProjectFile, saveProjectFile } from "./file-view";
-import { thumbOf } from "./tool-images";
+import { boxOf, fitted, thumbOf } from "./tool-images";
 
 export interface EngineOptions {
     /** How long without a turn running before memory is handed back (default SHRINK_IDLE_MS; tests). */
@@ -5010,7 +5010,7 @@ export class Engine {
      * never an SVG (it can carry script), and read as a regular file to a
      * bound, so a FIFO named like an image can't block the server.
      */
-    private async readImage(p: Record<string, any>): Promise<{ mediaType: string; data: string }> {
+    private async readImage(p: Record<string, any>): Promise<{ mediaType: string; data: string; copy?: true; version?: string }> {
         const { cwd } = this.openScope(p);
         const path = checkPathInput(p.path);
         let real: string;
@@ -5025,10 +5025,15 @@ export class Engine {
         const r = await readRegular(real, MAX_SHOWN_IMAGE);
         if (!r) throw new RpcError(`${p.path} isn't a regular file that can be read`, "not_image");
         if (!r.buf) throw new RpcError(`${p.path} is too large to show (images up to ${MAX_SHOWN_IMAGE / 1024 / 1024} MB)`, "limit");
-        const bytes = r.buf;
+        const bytes = r.buf, box = boxOf(p.box);
+        // Which bytes these are: one asked for again, larger, is the same picture or it's said that it isn't.
+        const version = box && createHash("sha256").update(bytes).digest("hex").slice(0, 24);
+        if (version && typeof p.version === "string" && p.version !== version) throw new RpcError(`${p.path} has changed since`, "changed");
         const mediaType = sniffImage(bytes);
         if (!mediaType) throw new RpcError(`${p.path} isn't a PNG, JPEG, GIF or WebP image`, "not_image");
-        return { mediaType, data: bytes.toString("base64") };
+        const image = { mediaType, data: bytes.toString("base64") };
+        if (!box) return image;
+        return { ...(await fitted(image, box)), version };
     }
 
     /**
@@ -5964,11 +5969,13 @@ export class Engine {
                 return { output: this.runtime(p.id, true).toolOutput(str(p.toolId, "toolId")) };
             case "session.promptImages": {
                 const images = this.runtime(p.id, true).promptImages(num(p.seg, -1), num(p.index, -1));
-                return { images: p.thumb === true ? await Promise.all(images.map(thumbOf)) : images };
+                const box = boxOf(p.box);
+                return { images: p.thumb === true ? await Promise.all(images.map(thumbOf)) : box ? await Promise.all(images.map((i) => fitted(i, box))) : images };
             }
             case "session.toolImage": {
                 const image = this.runtime(p.id, true).toolImage(text(p.key, "key", 40));
-                return p.thumb === true ? await thumbOf(image) : image;
+                const box = boxOf(p.box);
+                return p.thumb === true ? await thumbOf(image) : box ? await fitted(image, box) : image;
             }
             case "session.schedule": {
                 const action = p.action;

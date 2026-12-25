@@ -2,10 +2,10 @@
 // (settle), safe links, and paths that are files (gui/src/lib/markdown.ts). A finished block is worked out once.
 
 import { Marked, type Token, type Tokens, type TokensList } from "marked";
-import { numericColumn, openFence, parsePathRef, settle, type PathLookup } from "../../../gui/src/lib/markdown";
+import { hrefPath, numericColumn, openFence, parsePathRef, settle, type PathLookup } from "../../../gui/src/lib/markdown";
 
-/** Text with its marks: bold, italic, struck, code; a link's address, or a file's path and line. */
-export type Run = { t: string; b?: 1; i?: 1; s?: 1; c?: 1; a?: string; f?: string; l?: number };
+/** Text with its marks: bold, italic, struck, code; a link's address, or a file's path and line. `p`: a picture in a table's cell, by its path. */
+export type Run = { t: string; b?: 1; i?: 1; s?: 1; c?: 1; a?: string; f?: string; l?: number; p?: string };
 export type Md =
     | { k: "p" | "h"; n?: number; r: Run[] }
     | { k: "code"; lang: string; text: string; open?: 1 }
@@ -58,6 +58,11 @@ class Reader {
         return out;
     }
 
+    /** A table's cell: its pictures are in it, among its words. */
+    private cell(tokens: Token[]): Run[] {
+        return parts(tokens).flatMap((x) => ("picture" in x ? [{ t: x.picture.text, p: x.path }] : this.inline(x.words)));
+    }
+
     inline(tokens: Token[] | undefined, m: Omit<Run, "t"> = {}): Run[] {
         const out: Run[] = [];
         for (const t of tokens ?? []) {
@@ -81,8 +86,12 @@ class Reader {
                     }
                     break;
                 }
-                // An image in a line of text: its words (one on its own is a block, below).
-                case "image": out.push({ t: (t as Tokens.Image).text || "Image", ...m }); break;
+                // One that isn't drawn (parts): its words. From the web it isn't loaded, as in the window: a link to it.
+                case "image": {
+                    const i = t as Tokens.Image, web = /^https?:/i.test(i.href) && !m.a && !m.f;
+                    out.push({ t: i.text || (web ? i.href : "Image"), ...m, ...(web ? { a: i.href } : {}) });
+                    break;
+                }
                 case "text":
                 case "escape":
                     if ((t as Tokens.Text).tokens) out.push(...this.inline((t as Tokens.Text).tokens, m));
@@ -97,6 +106,18 @@ class Reader {
         return out;
     }
 
+    /** A line's words (`words`) and its pictures, each where it's written. */
+    private line(tokens: Token[], words: (r: Run[]) => void, out: Md[]) {
+        const all = parts(tokens);
+        for (const x of all) {
+            if ("picture" in x) out.push({ k: "img", f: x.path, alt: x.picture.text });
+            else {
+                const r = this.inline(x.words), t = all.length > 1 ? trimmed(r) : r;
+                if (t.length || all.length === 1) words(t);
+            }
+        }
+    }
+
     blocks(tokens: Token[], streaming = false): Md[] {
         const out: Md[] = [];
         tokens.forEach((t, i) => {
@@ -104,7 +125,8 @@ class Reader {
                 case "space":
                 case "def":
                     return;
-                case "heading": return void out.push({ k: "h", n: (t as Tokens.Heading).depth, r: this.inline(t.tokens) });
+                case "heading":
+                    return this.line((t as Tokens.Heading).tokens, (r) => out.push({ k: "h", n: (t as Tokens.Heading).depth, r }), out);
                 case "hr": return void out.push({ k: "hr" });
                 case "code": {
                     const c = t as Tokens.Code;
@@ -122,23 +144,54 @@ class Reader {
                 }
                 case "table": {
                     const x = t as Tokens.Table;
-                    return void out.push({ k: "table", head: x.header.map((c) => this.inline(c.tokens)), rows: x.rows.map((r) => r.map((c) => this.inline(c.tokens))), right: x.header.map((_, n) => x.align[n] === "right" || (!x.align[n] && numericColumn(x.rows.map((r) => r[n]?.text ?? "")))) });
+                    return void out.push({ k: "table", head: x.header.map((c) => this.cell(c.tokens)), rows: x.rows.map((r) => r.map((c) => this.cell(c.tokens))), right: x.header.map((_, n) => x.align[n] === "right" || (!x.align[n] && numericColumn(x.rows.map((r) => r[n]?.text ?? "")))) });
                 }
                 case "html": return void out.push({ k: "p", r: [{ t: t.raw.trimEnd() }] });
                 default: {
                     const inner = (t as Tokens.Paragraph).tokens ?? [];
-                    const image = inner.length === 1 && inner[0]!.type === "image" ? (inner[0] as Tokens.Image) : undefined;
-                    // A picture from the web isn't loaded (what the window does): its words, as a link.
-                    if (image && !/^[a-z][a-z0-9+.-]*:/i.test(image.href)) return void out.push({ k: "img", f: decode(image.href), alt: image.text });
-                    if (image) return void out.push({ k: "p", r: [{ t: image.text || image.href, ...(/^https?:/i.test(image.href) ? { a: image.href } : {}) }] });
-                    return void out.push({ k: "p", r: this.inline(inner.length ? inner : [t]) });
+                    return this.line(inner.length ? inner : [t], (r) => out.push({ k: "p", r }), out);
                 }
             }
         });
         return out;
     }
 }
-const decode = (s: string) => { try { return decodeURI(s); } catch { return s; } };
+
+/** The path of a picture drawn here: a file's (the window's rule), one whose name isn't written as an address's included ("100%.png"). */
+function pathOf(i: Tokens.Image): string | undefined {
+    try {
+        decodeURI(i.href);
+    } catch {
+        return /^[a-z][a-z0-9+.-]*:/i.test(i.href) ? undefined : i.href;
+    }
+    return hrefPath(i.href)?.path;
+}
+/** A line's pictures, and the words between them. One in bold or a link's words splits those: what's around it stays bold, or the link. */
+function parts(tokens: Token[]): ({ picture: Tokens.Image; path: string } | { words: Token[] })[] {
+    const out: ReturnType<typeof parts> = [];
+    const words = (t: Token) => {
+        const last = out.at(-1);
+        if (last && "words" in last) last.words.push(t);
+        else out.push({ words: [t] });
+    };
+    for (const t of tokens) {
+        const path = t.type === "image" ? pathOf(t as Tokens.Image) : undefined;
+        if (path) out.push({ picture: t as Tokens.Image, path });
+        else if (t.type === "strong" || t.type === "em" || t.type === "del" || t.type === "link") {
+            const inner = parts(t.tokens ?? []);
+            if (inner.some((x) => "picture" in x)) for (const x of inner) "picture" in x ? out.push(x) : words({ ...t, tokens: x.words } as Token);
+            else words(t);
+        } else words(t);
+    }
+    return out;
+}
+/** Without the space and line breaks a picture beside them left at either end. */
+function trimmed(r: Run[]): Run[] {
+    const out = r.map((x) => ({ ...x }));
+    while (out.length && !(out[0]!.t = out[0]!.t.trimStart())) out.shift();
+    while (out.length && !(out.at(-1)!.t = out.at(-1)!.t.trimEnd())) out.pop();
+    return out;
+}
 
 type Kept = { md: Md[]; answers: [string, string | null | undefined][] };
 const kept = new Map<string, Kept>();

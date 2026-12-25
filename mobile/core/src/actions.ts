@@ -21,6 +21,7 @@ import { sendToSeveral } from "./compare";
 import { fetched, setOpen } from "./folds";
 import { bulkPlan } from "../../../gui/src/lib/rail-select";
 import { addMachine, askAgain, forgets, heard, machineList, machineOfKey, onWake, overviewOf, removeMachine, renameMachine } from "./hub";
+import { backOn } from "./lane";
 import { sendAnswer } from "./outside";
 import { copyText, openExternal } from "./platform";
 import { ask } from "./shims";
@@ -73,6 +74,9 @@ async function goTo(key: string, mine: number, cwd?: string) {
 
 /** Its session's window view, opened if it isn't: a row's Allow, say. */
 const opened = async (id: string) => handleFor(id) ?? (await openBeside(id));
+
+/** The most of a reply's picture an iPhone draws (Prose.swift FilePicture): 400 by 320 points, at 3 pixels each. */
+const DRAWN = { width: 1200, height: 960 };
 
 act({
     // ---- machines
@@ -161,10 +165,12 @@ act({
     },
     promptThumbs: async (p) => (await promptImages(p.session, p.pos, p.key)).map((i) => i.thumb),
     promptImages: async (p) => (await wholePromptImages(p.session, p.pos, p.key)).map((i) => ({ type: i.mediaType, data: i.data })),
+    /** A reply's picture as large as it's drawn there, or (`closely`) with all of its pixels: of the same file, by its `version`. */
     async fileImage(p) {
-        const i = await rpc.call("fs.image", { sessionId: p.session, path: p.path });
-        return { type: i.mediaType, data: i.data };
+        const i = await rpc.call("fs.image", { sessionId: p.session, path: p.path, ...(p.closely ? { version: p.version || undefined } : { box: DRAWN }) });
+        return { data: i.data, copy: i.copy, version: i.version };
     },
+    backOn: (p) => backOn(p.session),
 
     // ---- what it waits for
     respond: async (p) => (await opened(p.id), respond(p.id, p.it, p.response as InteractionResponse)),
