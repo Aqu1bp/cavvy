@@ -38,6 +38,131 @@ actor Link {
         if let e = try? await binding?.value { await e.networkChange() }
         for (id, t) in up where !asking.contains(id) { asking.insert(id); Task { await check(id, t) } }
     }
+
+    // MARK: Whether there's a line at all
+
+    /// Told as it changes: the machines whose connection has gone quiet, and whether nothing out there answers.
+    private var lineSaid: (@Sendable (_ quiet: [String], _ none: Bool) -> Void)?
+    private var pulsing: Task<Void, Never>?
+    /// iOS says there's no network.
+    private var offline = false
+    /// What each connection had been sent and had heard when it was last looked at, and since when it's owed an answer.
+    private var beats: [String: (on: ObjectIdentifier, rx: Int64, tx: Int64, owed: ContinuousClock.Instant?)] = [:]
+    /// An answer takes longer than this on no connection worth waiting on. (Whatever comes counts, so a slow one that's bringing something isn't silent.)
+    private static let owes = Duration.seconds(5)
+    /// While there's no line the relay itself is asked every so often, which costs next to nothing.
+    private static let looks = Duration.seconds(1.5)
+    /// Since when it has answered each time, in this outage.
+    private var reached: ContinuousClock.Instant?
+    private var out = 0, asked = 0, told = 0
+    private func look(_ relay: String) async {
+        asked += 1
+        let n = out, k = asked, there = await reaches(relay, within: 4)
+        // One asked later may have said already how it is by now.
+        guard k > told else { return }
+        told = k
+        if n == out { reached = there ? reached ?? .now : nil }
+    }
+    /// Another outage, or none: what was asked in the one before says nothing now.
+    private func lookAnew() { out += 1; reached = nil }
+
+    /// iroh waits longer after each try its relay didn't answer, up to half a minute, and nothing it offers ends that wait: not
+    /// `networkChange` either. A new endpoint tries at once. What the old one had is over: nothing had come of it for seconds.
+    private func anew(_ e: Endpoint) async {
+        guard let b = binding, let now = try? await b.value, now === e, binding == b, pairing == 0 else { return }
+        binding = nil
+        let had = up
+        up = [:]; beats = [:]
+        for t in trying.values { t.cancel() }
+        for t in had.values { Task { try? await t.value.close(errorCode: 0, reason: Data("anew".utf8)) } }
+        Task { try? await e.close() }
+        _ = try? await endpoint()
+    }
+    /// Whether a machine is heard all the same: one on this network, with no relay between.
+    private func hearsOne() async -> Bool {
+        // A code is taken once: its answer is waited for.
+        if pairing > 0 { return true }
+        for (id, t) in up where !making(t) { if let c = try? await t.value, c.closeReason() == nil, !silentNow.contains(id) { return true } }
+        return false
+    }
+    private var silentNow: [String] = []
+    private var pairing = 0
+
+    /// While the app is on screen: a line that's gone is noticed in seconds, not the half minute until its connection is given up, and one that's back at once.
+    func pulse(_ on: Bool, said: @escaping @Sendable (_ quiet: [String], _ none: Bool) -> Void) {
+        lineSaid = said
+        pulsing?.cancel(); pulsing = nil; beats = [:]; lookAnew()
+        guard on else { return }
+        pulsing = Task { [weak self] in
+            var was: (quiet: [String], none: Bool) = ([], false), down: ContinuousClock.Instant? = .now, since: ContinuousClock.Instant?
+            var looked = ContinuousClock.now, relay: String?, fresh = false
+            said([], false)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(was.none ? 0.5 : 1), tolerance: .seconds(0.2))
+                guard let self, let e = await self.bound(), !Task.isCancelled else { continue }
+                let now = ContinuousClock.now, relays = e.homeRelayStatus()
+                relay = relays.first?.url ?? relay
+                if relays.contains(where: \.isConnected) { down = nil } else if down == nil { down = now }
+                // A moment without its relay is one it's changing.
+                let none = await self.offline || down.map { now - $0 > .seconds(4) } ?? false
+                let quiet = await self.quiet(without: down.map { now - $0 > .seconds(2) } ?? false ? relay : nil)
+                guard !Task.isCancelled else { return }
+                let gone = none || !quiet.isEmpty
+                if quiet != was.quiet || none != was.none {
+                    // One that stays silent (it went to sleep meanwhile) doesn't keep the others waiting.
+                    let back = !none && (was.none || was.quiet.contains { !quiet.contains($0) })
+                    was = (quiet, none)
+                    // What a new endpoint tries, it began with the line there.
+                    if back, !fresh { await self.renew() }
+                    said(quiet, none)
+                }
+                guard gone else { since = nil; fresh = false; await self.lookAnew(); continue }
+                let from = since ?? now
+                since = from
+                guard await !self.offline else { continue }
+                if now - looked > (relay == nil ? .seconds(9) : Self.looks) {
+                    looked = now
+                    // None was ever found: it looks for one again.
+                    if let relay { Task { await self.look(relay) } } else { await e.networkChange() }
+                }
+                guard let there = await self.reached, await !self.hearsOne() else { continue }
+                // After a short while without one iroh doesn't wait long, and the connection may yet be good: it's left the time a slow line takes.
+                let waits = down != nil && now - from > .seconds(6) && !relays.contains { $0.lastError == nil }
+                // A new one is left longer than iroh gives a try (10 seconds), or a very slow line never gets through.
+                guard fresh ? now - from > .seconds(15) : waits || now - there > .seconds(5) else { continue }
+                await self.lookAnew()
+                await self.anew(e)
+                // Counted from here: this one is given its time as well.
+                since = .now; fresh = true
+            }
+        }
+    }
+    private func bound() async -> Endpoint? { try? await binding?.value }
+    /// The machines whose connection isn't answered. `without`: that relay is gone, so one that goes over it has nothing to go over.
+    private func quiet(without relay: String?) async -> [String] {
+        var out: [String] = []
+        for (id, t) in up {
+            guard !making(t), let c = try? await t.value, c.closeReason() == nil else { beats[id] = nil; continue }
+            let s = c.stats(), b = beats[id]
+            if let b, b.on == ObjectIdentifier(c), b.rx == s.udpRxBytes {
+                if b.owed == nil, s.udpTxBytes != b.tx { beats[id]!.owed = .now }
+            } else { beats[id] = (ObjectIdentifier(c), s.udpRxBytes, s.udpTxBytes, nil) }
+            if let o = beats[id]?.owed, .now - o > Self.owes { out.append(id) } else if let relay, c.paths().contains(where: { $0.isSelected && $0.isRelay && $0.remoteAddr.contains(relay) }) { out.append(id) }
+        }
+        silentNow = out.sorted()
+        return silentNow
+    }
+    /// Those still being connected to, by machine.
+    private var trying: [String: Task<Connection, Error>] = [:]
+    private func making(_ t: Task<Connection, Error>) -> Bool { trying.values.contains(t) }
+    /// There's a line again: what was being tried over the one that went waits for its next turn, up to 8 seconds. Tried anew.
+    private func renew() { for t in trying.values { t.cancel() } }
+    /// iOS says what the phone is connected to: nothing, or something else than before.
+    func network(_ there: Bool) async {
+        offline = !there
+        if there { await networkChanged() }
+    }
+
     /// What was opened to it isn't answered: is it there at all?
     private func silent(_ id: String) async {
         guard let t = up[id], !asking.contains(id) else { return }
@@ -67,6 +192,8 @@ actor Link {
         let at = try address(id, c.queryItems?.first { $0.name == "r" }?.value)
         // This phone's own trouble is said as that, not as the machine's.
         let ep = try await endpoint()
+        pairing += 1
+        defer { pairing -= 1 }
         let conn: Connection
         do { conn = try await within(25) { try await ep.connect(addr: at, alpn: Self.pairAlpn) } } catch { throw LinkError(message: "Couldn't reach that machine. Keep the code on its screen and try again.", code: "away") }
         defer { try? conn.close(errorCode: 0, reason: Data("read".utf8)) }
@@ -77,25 +204,52 @@ actor Link {
         return m
     }
 
-    private func connection(_ id: String, _ relay: String?) async throws -> Connection {
+    /// `again`: how often it's tried anew for there being a line again, by whoever waits for it. One that comes and goes ends as any other try does.
+    /// `since`: how often it had been disconnected from when this was asked for.
+    private func connection(_ id: String, _ relay: String?, since: Int? = nil, again: Int = 2) async throws -> Connection {
+        let was = since ?? left[id, default: 0]
+        var again = again
+        guard left[id, default: 0] == was else { throw LinkError(message: "closed") }
         while let t = up[id] {
             if let c = try? await t.value, c.closeReason() == nil { return c }
+            guard left[id, default: 0] == was else { throw LinkError(message: "closed") }
             if up[id] == t { up[id] = nil }
+            if t.isCancelled { again -= 1 }
+            guard again >= 0 else { throw LinkError(message: "it may be asleep or offline.", code: "away") }
         }
         // One for everyone who asks: the sign-in made for a connection is good on that one alone.
         let at = try address(id, relay)
-        let t = Task { let ep = try await endpoint(); return try await within(12) { try await ep.connect(addr: at, alpn: Self.linkAlpn) } }
-        up[id] = t
+        let t = Task { let ep = try await endpoint(); try Task.checkCancellation(); return try await within(12) { try await ep.connect(addr: at, alpn: Self.linkAlpn) } }
+        up[id] = t; trying[id] = t
+        defer { if trying[id] == t { trying[id] = nil } }
         do {
             let c = try await t.value
+            guard left[id, default: 0] == was else { try? c.close(errorCode: 0, reason: Data("bye".utf8)); throw LinkError(message: "closed") }
+            // Another has taken its place while this was on its way here.
+            guard up[id] == t else {
+                guard again > 0 else { throw LinkError(message: "it may be asleep or offline.", code: "away") }
+                return try await connection(id, relay, since: was, again: again - 1)
+            }
+            made[id] = (t, c)
             watchers[id] = c.watchPaths(callback: PathWatch { [paths] in paths(id, $0) })
             Task { [paths] in _ = await c.closed(); paths(id, nil) }
             return c
-        } catch { if up[id] == t { up[id] = nil }; throw LinkError(message: "it may be asleep or offline.", code: "away") }
+        } catch {
+            if up[id] == t { up[id] = nil }
+            guard left[id, default: 0] == was else { throw LinkError(message: "closed") }
+            if t.isCancelled, again > 0 { return try await connection(id, relay, since: was, again: again - 1) }
+            throw LinkError(message: "it may be asleep or offline.", code: "away")
+        }
     }
 
+    /// Which try each connection came of.
+    private var made: [String: (by: Task<Connection, Error>, on: Connection)] = [:]
+    /// How often each was disconnected from: what was still being tried for it then isn't tried again.
+    private var left: [String: Int] = [:]
+
     private func gone(_ id: String, _ c: Connection) -> LinkError {
-        up[id] = nil
+        // Unless another has taken its place.
+        if let m = made[id], m.on === c, up[id] == m.by { up[id] = nil }
         let why = c.closeReason() ?? ""
         // What else goes over it is waiting for nothing too.
         try? c.close(errorCode: 0, reason: Data("silent".utf8))
@@ -105,17 +259,18 @@ actor Link {
     /// A sign-in at machine `id`'s Cavvy, and the port here that reaches it. `brings`: it takes one made here, which
     /// goes with what it's for (`port`): nothing is asked first, a round trip that on a phone's worst connection is half a second.
     func connect(_ id: String, relay: String?, brings: Bool = false) async throws -> [String: Any] {
+        let was = left[id, default: 0]
         // Hung up on since: it says why, to whoever comes back.
         if brings, let t = up[id], let c = try? await t.value, let why = c.closeReason(), why.contains("removed") || why.contains("unknown") { throw gone(id, c) }
         if brings, !asks.contains(id) {
-            let token = try signIn(id, try await connection(id, relay))
-            return ["port": try await port(id, relay, to: ["open": "cavvy"]), "token": token]
+            let token = try signIn(id, try await connection(id, relay, since: was))
+            return ["port": try await port(id, relay, to: ["open": "cavvy"], since: was), "token": token]
         }
-        let c = try await connection(id, relay)
+        let c = try await connection(id, relay, since: was)
         let r: [String: Any]
         do { r = try await within(12) { try await Self.ask(c, ["open": "hello"]) } } catch { throw gone(id, c) }
         guard let token = r["token"] as? String else { throw LinkError(message: r["why"] as? String ?? "It didn't answer.") }
-        return ["port": try await port(id, relay, to: ["open": "cavvy"]), "token": token, "brings": r["brings"] as? Bool ?? false, "machine": r["machine"] ?? [:]]
+        return ["port": try await port(id, relay, to: ["open": "cavvy"], since: was), "token": token, "brings": r["brings"] as? Bool ?? false, "machine": r["machine"] ?? [:]]
     }
     /// What a machine says of itself, asked behind what's waited for: one that's slow to say it isn't hung up on.
     func card(_ id: String, relay: String?) async throws -> [String: Any] {
@@ -168,7 +323,10 @@ actor Link {
 
     func disconnect(_ id: String) {
         shut(id)
-        watchers[id] = nil
+        watchers[id] = nil; made[id] = nil
+        ways = ways.filter { $0.value.0 != id }
+        left[id, default: 0] += 1
+        trying.removeValue(forKey: id)?.cancel()
         if let t = up.removeValue(forKey: id) { Task { try? await t.value.close(errorCode: 0, reason: Data("bye".utf8)) } }
     }
 
@@ -183,7 +341,10 @@ actor Link {
     }
     private var ways: [Int: (String, String?)] = [:]
 
-    private func port(_ id: String, _ relay: String?, to head: [String: Any], local: Int = 0) async throws -> Int {
+    /// `since`: as `connection`'s. A door made for one that was disconnected from since would connect to it again.
+    private func port(_ id: String, _ relay: String?, to head: [String: Any], local: Int = 0, since: Int? = nil) async throws -> Int {
+        let was = since ?? left[id, default: 0]
+        guard left[id, default: 0] == was else { throw LinkError(message: "closed") }
         let key = id + jsonText(head) + (local > 0 ? "@\(local)" : "")
         if let d = doors[key], d.open { return d.port }
         if let t = making[key] {
@@ -195,7 +356,7 @@ actor Link {
         let t = Task {
             try await Door(on: local) { [weak self] in
                 guard let self else { throw LinkError(message: "closed") }
-                let c = try await self.connection(id, relay), s = try await c.openBi()
+                let c = try await self.connection(id, relay, since: was), s = try await c.openBi()
                 if first { try await s.send().setPriority(p: 1) }
                 let (line, brought) = await self.head(id, J.parse(text).v as? [String: Any] ?? [:], over: c)
                 try await s.send().writeAll(buf: line)
@@ -234,15 +395,49 @@ private final class PathWatch: PathChangeCallback, @unchecked Sendable {
 }
 
 /// `f`'s answer, or that there was none after `s` seconds. Not a task group: that waits for `f` to stop, and iroh's calls
-/// don't when they're cancelled, so one to a machine that's gone would be waited for all the same.
+/// don't when they're cancelled, so one to a machine that's gone would be waited for all the same. Cancelled, it ends at once.
 func within<T: Sendable>(_ s: Double, _ f: @escaping @Sendable () async throws -> T) async throws -> T {
-    let work = Task { try await f() }, once = Once()
-    return try await withTaskCancellationHandler {
-        try await withCheckedThrowingContinuation { (k: CheckedContinuation<T, Error>) in
-            let clock = Task { try await Task.sleep(for: .seconds(s)); once.run { work.cancel(); k.resume(throwing: LinkError(message: "No answer in time.", code: "away")) } }
-            Task { let r = await work.result; once.run { clock.cancel(); k.resume(with: r) } }
+    let work = Task { try await f() }, first = First<T>()
+    let clock = Task { try await Task.sleep(for: .seconds(s)); first.say(.failure(LinkError(message: "No answer in time.", code: "away"))); work.cancel() }
+    Task { first.say(await work.result); clock.cancel() }
+    return try await withTaskCancellationHandler { try await first.value() } onCancel: { first.say(.failure(CancellationError())); work.cancel(); clock.cancel() }
+}
+/// The first of what's said, for the one who waits for it.
+private final class First<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var said: Result<T, Error>?, waits: CheckedContinuation<T, Error>?
+    func say(_ r: Result<T, Error>) {
+        let k: CheckedContinuation<T, Error>? = lock.withLock { guard said == nil else { return nil }; said = r; defer { waits = nil }; return waits }
+        k?.resume(with: r)
+    }
+    func value() async throws -> T {
+        try await withCheckedThrowingContinuation { k in
+            let r: Result<T, Error>? = lock.withLock { if said == nil { waits = k }; return said }
+            if let r { k.resume(with: r) }
         }
-    } onCancel: { work.cancel() }
+    }
+}
+
+/// Whether the relay at `url` answers: to a handshake where it has one, else to a question. (Connecting alone proves nothing: what's between may say yes for it.)
+private func reaches(_ url: String, within s: Double) async -> Bool {
+    guard let u = URLComponents(string: url), let host = u.host, let port = NWEndpoint.Port(rawValue: UInt16(clamping: u.port ?? (u.scheme == "http" ? 80 : 443))) else { return false }
+    let plain = u.scheme == "http", c = NWConnection(host: NWEndpoint.Host(host), port: port, using: plain ? .tcp : .tls)
+    defer { c.cancel() }
+    return (try? await within(s) {
+        let first = First<Bool>()
+        c.stateUpdateHandler = { s in
+            switch s {
+            case .ready:
+                guard plain else { return first.say(.success(true)) }
+                c.send(content: Data("GET /ping HTTP/1.1\r\nHost: \(host)\r\n\r\n".utf8), completion: .idempotent)
+                c.receive(minimumIncompleteLength: 1, maximumLength: 64) { d, _, _, _ in first.say(.success(d?.isEmpty == false)) }
+            case .failed, .cancelled: first.say(.success(false))
+            default: break
+            }
+        }
+        c.start(queue: .global(qos: .utility))
+        return try await first.value()
+    }) ?? false
 }
 
 /// A port on this phone's loopback. Each connection to it is a stream, opened by `stream` and answered with a line first.

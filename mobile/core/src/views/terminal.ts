@@ -11,7 +11,7 @@ import { EarlyInput, loadTabs, restoreTabs, saveTabs, TerminalClosures, terminal
 import { app, connOn, handleFor, homeOn, linkFor, reportError, toast } from "../../../../gui/src/state/app";
 import { setSettingsTab, terminalActions, type SetupRun } from "../../../../gui/src/state/ui";
 import { act } from "../act";
-import { machineOfKey } from "../hub";
+import { cutOff, machineOfKey } from "../hub";
 import { toJson } from "../json";
 import { openPrinted } from "../links";
 import { signInPage } from "../sign-in-page";
@@ -372,7 +372,7 @@ view<{ id?: string; on?: string; cwd?: string }>("terminals", (p) => {
             on, name: nameOn(on), cwd, folder: cwd && short(cwd), ready: m()?.ready() ?? false, conn: connOn(on), full: (m()?.shells().length ?? 0) >= MAX_TABS || undefined,
             tabs: mine.map((s) => {
                 const label = labelOf(s.tab);
-                return { id: s.tab.id, label: label ?? (++shells === 1 ? basename(s.tab.cwd) : `${basename(s.tab.cwd)} ${shells}`), kind: s.tab.login && !s.tab.login.install ? "login" : s.tab.script ? "script" : undefined, ended: s.ended(), away: s.away() || undefined, again: s.tab.login?.install ? "Run again" : s.tab.login ? "Restart login" : "Restart shell" };
+                return { id: s.tab.id, label: label ?? (++shells === 1 ? basename(s.tab.cwd) : `${basename(s.tab.cwd)} ${shells}`), kind: s.tab.login && !s.tab.login.install ? "login" : s.tab.script ? "script" : undefined, ended: s.ended(), away: s.away() || cutOff(on) || undefined, again: s.tab.login?.install ? "Run again" : s.tab.login ? "Restart login" : "Restart shell" };
             }),
         };
     };
