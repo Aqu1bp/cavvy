@@ -106,22 +106,31 @@ actor Link {
         // Hung up on since: it says why, to whoever comes back.
         if brings, let t = up[id], let c = try? await t.value, let why = c.closeReason(), why.contains("removed") || why.contains("unknown") { throw gone(id, c) }
         if brings, !asks.contains(id) {
-            _ = try await connection(id, relay)
-            let token = try own[id] ?? secret()
-            own[id] = token
+            let token = try signIn(id, try await connection(id, relay))
             return ["port": try await port(id, relay, to: ["open": "cavvy"]), "token": token]
         }
-        let r = try await card(id, relay: relay)
+        let c = try await connection(id, relay)
+        let r: [String: Any]
+        do { r = try await within(12) { try await Self.ask(c, ["open": "hello"]) } } catch { throw gone(id, c) }
         guard let token = r["token"] as? String else { throw LinkError(message: r["why"] as? String ?? "It didn't answer.") }
         return ["port": try await port(id, relay, to: ["open": "cavvy"]), "token": token, "brings": r["brings"] as? Bool ?? false, "machine": r["machine"] ?? [:]]
     }
-    /// What a machine says of itself, and a sign-in it made.
+    /// What a machine says of itself, asked behind what's waited for: one that's slow to say it isn't hung up on.
     func card(_ id: String, relay: String?) async throws -> [String: Any] {
         let c = try await connection(id, relay)
-        do { return try await within(12) { try await Self.ask(c, ["open": "hello"]) } } catch { throw gone(id, c) }
+        do { return try await within(60) { try await Self.ask(c, ["open": "hello"]) } } catch {
+            let why = c.closeReason() ?? ""
+            throw why.contains("removed") || why.contains("unknown") ? gone(id, c) : LinkError(message: "it may be asleep or offline.", code: "away")
+        }
     }
-    /// The sign-in made here for each machine, for as long as the app runs.
-    private var own: [String: String] = [:]
+    /// The sign-in made here for each machine, good for as long as the connection it was made for.
+    private var own: [String: (token: String, on: Connection)] = [:]
+    private func signIn(_ id: String, _ c: Connection) throws -> String {
+        if let o = own[id], o.on === c { return o.token }
+        let t = try secret()
+        own[id] = (t, c)
+        return t
+    }
     /// Those that turned out not to take one (an older Cavvy than the one that said it does): they're asked for theirs.
     private var asks: Set<String> = []
     private func refused(_ id: String) { asks.insert(id) }
@@ -131,9 +140,9 @@ actor Link {
         return b.map { String(format: "%02x", $0) }.joined()
     }
     /// The first line of a stream to a machine's Cavvy, with the sign-in made here when there is one.
-    private func head(_ id: String, _ head: [String: Any]) -> (line: Data, brought: Bool) {
+    private func head(_ id: String, _ head: [String: Any], over c: Connection) -> (line: Data, brought: Bool) {
         var h = head
-        if h["open"] as? String == "cavvy", !asks.contains(id), let t = own[id] { h["token"] = t }
+        if h["open"] as? String == "cavvy", !asks.contains(id), let o = own[id], o.on === c { h["token"] = o.token }
         return (Data((jsonText(h) + "\n").utf8), h["token"] != nil)
     }
 
@@ -184,9 +193,9 @@ actor Link {
         let t = Task {
             try await Door(on: local) { [weak self] in
                 guard let self else { throw LinkError(message: "closed") }
-                let s = try await self.connection(id, relay).openBi()
+                let c = try await self.connection(id, relay), s = try await c.openBi()
                 if first { try await s.send().setPriority(p: 1) }
-                let (line, brought) = await self.head(id, J.parse(text).v as? [String: Any] ?? [:])
+                let (line, brought) = await self.head(id, J.parse(text).v as? [String: Any] ?? [:], over: c)
                 try await s.send().writeAll(buf: line)
                 return (s, { [weak self] ok in
                     guard brought, ok["in"] as? Bool != true else { return true }
