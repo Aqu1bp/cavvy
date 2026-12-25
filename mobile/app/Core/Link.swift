@@ -54,10 +54,13 @@ actor Link {
     private static let looks = Duration.seconds(1.5)
     /// Since when it has answered each time, in this outage.
     private var reached: ContinuousClock.Instant?
-    private var out = 0
+    private var out = 0, asked = 0, told = 0
     private func look(_ relay: String) async {
-        let n = out
-        let there = await reaches(relay, within: 4)
+        asked += 1
+        let n = out, k = asked, there = await reaches(relay, within: 4)
+        // One asked later may have said already how it is by now.
+        guard k > told else { return }
+        told = k
         if n == out { reached = there ? reached ?? .now : nil }
     }
     /// Another outage, or none: what was asked in the one before says nothing now.
@@ -222,6 +225,11 @@ actor Link {
         do {
             let c = try await t.value
             guard left[id, default: 0] == was else { try? c.close(errorCode: 0, reason: Data("bye".utf8)); throw LinkError(message: "closed") }
+            // Another has taken its place while this was on its way here.
+            guard up[id] == t else {
+                guard again > 0 else { throw LinkError(message: "it may be asleep or offline.", code: "away") }
+                return try await connection(id, relay, since: was, again: again - 1)
+            }
             made[id] = (t, c)
             watchers[id] = c.watchPaths(callback: PathWatch { [paths] in paths(id, $0) })
             Task { [paths] in _ = await c.closed(); paths(id, nil) }

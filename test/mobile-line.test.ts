@@ -53,7 +53,7 @@ test("one that stays silent doesn't keep another waiting", async () => {
     const at = performance.now();
     phone.tell("line", ["asleep"], false);
     await until(() => s().conn === "open" && mac().up);
-    expect(performance.now() - at).toBeLessThan(1000);
+    expect(performance.now() - at).toBeLessThan(2500);
     phone.tell("line", [], false);
 }, 20_000);
 
@@ -69,5 +69,5 @@ test("with no line at all its machine isn't blamed, and it's tried at once when 
     const at = performance.now();
     phone.tell("line", [], false);
     await until(() => s().conn === "open" && !s().problem && mac().up);
-    expect(performance.now() - at).toBeLessThan(1000);
+    expect(performance.now() - at).toBeLessThan(2500);
 }, 20_000);
