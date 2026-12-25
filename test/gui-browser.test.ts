@@ -240,6 +240,12 @@ for (const browser of browsers) {
                 await page.evaluate("document.body.style.background = 'olive'");
                 expect(await wide(await small("the page's change, small"))).toBe(300);
                 expect(await wide(await small("its still, small"))).toBe(300);
+                // The agent gives the page a phone's shape: as wide, and as tall as that makes it.
+                await page.setViewport({ width: 390, height: 844, scale: 1 });
+                let f = await small("the page in its new shape");
+                while (f.width !== 390) f = await small("the page in its new shape");
+                expect(await wide(f)).toBe(300);
+                await page.setViewport({ width: 720, height: 900, scale: 1 });
             }
             await engine.handle(preview, "browser.unwatch", { id });
             await until(() => !page.screencasting, "the preview stream to stop");

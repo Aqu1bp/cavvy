@@ -1253,8 +1253,8 @@ export class Page {
         if (light) stillScale ??= this.viewport.scale;
         const far = stillScale !== undefined;
         const drawn = light ? 1 : this.viewport.scale;
-        const k = wide ? Math.min(drawn, wide / this.viewport.width) : drawn;
-        const [width, height] = [this.viewport.width * k, this.viewport.height * k];
+        // Drawn small, only its width counts: the agent may give the page another shape while this runs.
+        const [width, height] = wide ? [wide, MAX_SIDE] : [this.viewport.width * drawn, this.viewport.height * drawn];
         this.wide = wide;
         this.streaming = true;
         this.streamEpoch++;
