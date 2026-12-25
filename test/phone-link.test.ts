@@ -26,9 +26,9 @@ afterEach(async () => {
     rmSync(home, { recursive: true, force: true });
 });
 
-function machine(o: Partial<LinkHost> = {}, now?: () => number) {
+function machine(o: Partial<LinkHost> = {}, now?: () => number, replacedMs?: number) {
     const dropped: string[] = [];
-    const link = new PhoneLink({ port: () => 1, name: () => "studio", dropped: (p) => dropped.push(p), ...o }, { local: true, now });
+    const link = new PhoneLink({ port: () => 1, name: () => "studio", dropped: (p) => dropped.push(p), ...o }, { local: true, now, replacedMs });
     cleanup.push(() => link.stop());
     return { link, dropped };
 }
@@ -217,9 +217,10 @@ test("a sign-in the phone makes is taken with what it's for, and is only that ph
 
 test("a phone's window over a new connection ends the one it left without a word, and nobody else's", async () => {
     let open = 0;
+    const after = 300;
     const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req, s) => (s.upgrade(req) ? undefined : new Response("")), websocket: { open: () => void open++, close: () => void open--, message() {} } });
     cleanup.push(() => srv.stop(true));
-    const { link } = machine({ port: () => srv.port! });
+    const { link } = machine({ port: () => srv.port! }, undefined, after);
     const [a, b] = [await phone(link), await phone(link)];
     await link.allow({ id: a.id, name: "a" });
     await link.allow({ id: b.id, name: "b" });
@@ -235,17 +236,25 @@ test("a phone's window over a new connection ends the one it left without a word
     const [left, other] = [await a.connect(LINK_ALPN), await b.connect(LINK_ALPN)];
     await window(left);
     await window(other);
-    expect(open).toBe(2);
-    // Pictures alone, or a question, say nothing of where its window is.
+    // An older app may ask for a sign-in on one connection and open its window on the next.
+    const asked = await a.connect(LINK_ALPN);
+    const { token } = await ask(asked, { open: "hello" });
+    // Pictures alone say nothing of where its window is.
     const now = await a.connect(LINK_ALPN);
-    await ask(now, { open: "hello" });
     await window(now, { pictures: true });
+    await Bun.sleep(after * 2);
     expect([open, left.closeReason()]).toEqual([3, null]);
     await window(now);
+    // The new window has a moment to say what the old one had; and what's late on the old one ends none after it.
+    await window(left);
+    expect([open, left.closeReason()]).toEqual([5, null]);
     expect(await left.closed()).toContain("replaced");
     for (let i = 0; i < 100 && open > 3; i++) await Bun.sleep(10);
+    await Bun.sleep(after * 2);
     expect(open).toBe(3);
-    expect([now.closeReason(), other.closeReason(), held.length]).toEqual([null, null, 4]);
+    expect([now, asked, other].map((c) => c.closeReason())).toEqual([null, null, null]);
+    expect(link.check(token)).toEqual({ machine: a.id });
+    expect(held.length).toBe(5);
 });
 
 test("nothing listens until there's a phone or a code, and its key stays the same", async () => {
