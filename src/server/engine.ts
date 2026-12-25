@@ -813,15 +813,23 @@ export class Engine {
         if (process.platform === "darwin")
             this.simulators = new Leftovers({
                 used: simulatorUsed,
-                // One another machine's session uses this Mac's simulators through (guest) works there: as long as it's here.
-                working: (project) => [...this.runtimes.values()].some((rt) => (!rt.idle || rt.guest) && projectOf(rt.ws.cwd) === project),
+                worked: (udid, project) => {
+                    let last: number | undefined;
+                    for (const rt of this.runtimes.values()) {
+                        if (!rt.simulator.on(udid) && projectOf(rt.ws.cwd) !== project) continue;
+                        // One another machine's session uses this Mac's simulators through (guest) works there: as long as it's here.
+                        if (!rt.idle || rt.guest) return true;
+                        last = Math.max(last ?? 0, rt.lastActive);
+                    }
+                    return last;
+                },
                 shutdown: shutDownDevice,
             });
     }
 
     /** A session's agent started a simulator that was off. */
-    simulatorStarted(udid: string, cwd: string) {
-        void this.simulators?.started(udid, projectOf(cwd));
+    simulatorStarted(udid: string, cwd: string, asked: number) {
+        void this.simulators?.started(udid, projectOf(cwd), asked);
     }
 
     /**

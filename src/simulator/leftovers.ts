@@ -3,8 +3,8 @@
 //
 // - an agent started it, through Cavvy, and it's still that boot (the pid and start of the device's launchd): never
 //   one the person, a script or another tool started;
-// - for UNUSED_MS nothing in Cavvy has used it or shown it, and no session of its project has worked;
-// - Apple's own window for simulators isn't open, nothing builds, tests or debugs with Xcode's tools, and no other
+// - for UNUSED_MS nothing in Cavvy has used it or shown it, and no session on it or of its project has worked;
+// - Apple's own window for simulators isn't open, no simctl, Xcode tool or app test runner is at work, and no other
 //   program names the device (flutter run -d, a test runner): looked at each minute of the last LOOK_MS.
 //
 // macOS keeps no record of a device's last use to go by instead: simctl's lastUsedAt and CoreSimulator's log don't
@@ -29,6 +29,8 @@ interface Started {
     /** This boot of it: its launchd's pid and start. */
     pid: number;
     since: string;
+    /** The Cavvy server that looks after it ("pid start"): another sharing this folder leaves it alone while that runs. */
+    owner: string;
 }
 
 export interface Proc {
@@ -41,8 +43,8 @@ export interface Proc {
 export interface LeftoversOptions {
     /** When Cavvy last used the device (ms; undefined: not since it started), or `true` while a window shows it. */
     used(udid: string): number | true | undefined;
-    /** A session of the project is working. */
-    working(project: string): boolean;
+    /** When a session on the device or of the project last worked (ms), or `true` while one does. */
+    worked(udid: string, project: string): number | true | undefined;
     shutdown(udid: string): Promise<void>;
     processes?: () => Promise<Proc[]>;
     now?: () => number;
@@ -50,6 +52,17 @@ export interface LeftoversOptions {
 }
 
 const file = () => join(cavvyHome(), "simulator", "started.json");
+
+function onDisk(): Started[] {
+    try {
+        const kept = JSON.parse(readFileSync(file(), "utf-8")) as Started[];
+        return Array.isArray(kept) ? kept.filter((s) => typeof s?.pid === "number" && [s.udid, s.project, s.since, s.owner].every((v) => typeof v === "string")) : [];
+    } catch {
+        return [];
+    }
+}
+
+const nameOf = (p: Proc | undefined) => p && `${p.pid} ${p.since}`;
 
 /** This user's and the system's processes. The times are in one language and zone, so they compare as text. */
 async function processes(): Promise<Proc[]> {
@@ -70,18 +83,23 @@ export function parseProcesses(text: string): Proc[] {
 /** The launchd of the device's current boot, which everything on the device runs under. */
 const launchdOf = (all: Proc[], udid: string) => all.find((p) => /^launchd_sim\s/.test(p.args) && p.args.includes(`/${udid}/`));
 
-/** Something outside Cavvy that may be using it: Apple's window, Xcode's tools at work, or a program given the device. */
+const WINDOW = /\/(DeviceHub|Simulator)\.app\/Contents\/MacOS\//;
+const TOOL = /(^|[/\s])(simctl|xcodebuild|debugserver|maestro|appium|detox|idb_companion)(\s|$)|\b(expo|react-native|flutter\S*)\s+(start|run)/;
+
+/** Something outside Cavvy that may be using it: Apple's window, a tool that works on simulators, or a program given the device. */
 export function usedElsewhere(all: Proc[], udid: string): boolean {
     const launchd = launchdOf(all, udid);
     return all.some((p) => {
-        if (/\/(DeviceHub|Simulator)\.app\/Contents\/MacOS\//.test(p.args) || /(^|\/)(xcodebuild|debugserver)(\s|$)/.test(p.args)) return true;
-        return p !== launchd && p.ppid !== launchd?.pid && p.args.includes(udid);
+        if (p === launchd || p.ppid === launchd?.pid) return false;
+        return WINDOW.test(p.args) || TOOL.test(p.args) || p.args.includes(udid);
     });
 }
 
 export class Leftovers {
     private list: Started[] = [];
-    /** Since when each has been seen unused (no session of its project working, no window on it). */
+    private me?: string;
+    private loading: Promise<void>;
+    /** Since when each has been seen unused (no window on it, nobody working). */
     private quiet = new Map<string, number>();
     private timer?: ReturnType<typeof setInterval>;
     private checking = false;
@@ -92,13 +110,18 @@ export class Leftovers {
     constructor(private o: LeftoversOptions) {
         this.now = o.now ?? Date.now;
         this.processes = o.processes ?? processes;
-        try {
-            const kept = JSON.parse(readFileSync(file(), "utf-8")) as Started[];
-            if (Array.isArray(kept)) this.list = kept.filter((s) => typeof s?.udid === "string" && typeof s.project === "string" && typeof s.pid === "number" && typeof s.since === "string");
-        } catch {
-            // none left
-        }
-        this.schedule();
+        this.loading = this.takeOver().catch(() => undefined);
+    }
+
+    /** What an earlier run of Cavvy left: those whose server is gone are this one's now. */
+    private async takeOver() {
+        const left = onDisk();
+        if (!left.length) return;
+        const all = await this.processes();
+        const servers = new Set(all.map(nameOf));
+        this.me = nameOf(all.find((p) => p.pid === process.pid));
+        const mine = left.filter((s) => !servers.has(s.owner));
+        if (mine.length && this.me && !this.stopped) this.keep(mine.map((s) => ({ ...s, owner: this.me! })), mine);
     }
 
     stop() {
@@ -106,20 +129,27 @@ export class Leftovers {
         clearInterval(this.timer);
     }
 
-    /** An agent started the device, which was off. */
-    async started(udid: string, project: string): Promise<void> {
-        const launchd = launchdOf(await this.processes().catch(() => []), udid);
-        if (!launchd || this.stopped) return;
+    /** An agent started the device, at `asked` (ms). One that was starting already, by someone else, isn't an agent's. */
+    async started(udid: string, project: string, asked: number): Promise<void> {
+        await this.loading;
+        const all = await this.processes().catch(() => []);
+        const launchd = launchdOf(all, udid);
+        this.me ??= nameOf(all.find((p) => p.pid === process.pid));
+        // ps counts whole seconds.
+        if (!launchd || !this.me || this.stopped || !(Date.parse(`${launchd.since} UTC`) >= Math.floor(asked / 1000) * 1000)) return;
         this.quiet.delete(udid);
-        this.keep([...this.list.filter((s) => s.udid !== udid), { udid, project, pid: launchd.pid, since: launchd.since }]);
+        this.keep([...this.list.filter((s) => s.udid !== udid), { udid, project, pid: launchd.pid, since: launchd.since, owner: this.me }]);
     }
 
-    private keep(list: Started[]) {
+    /** `list` is what this server looks after now; `taken`, entries of others it took over. */
+    private keep(list: Started[], taken: Started[] = []) {
         this.list = list;
+        const was = new Set(taken.map((s) => s.owner));
+        const all = [...onDisk().filter((s) => s.owner !== this.me && !was.has(s.owner)), ...list];
         try {
-            if (list.length) {
+            if (all.length) {
                 mkdirSync(dirname(file()), { recursive: true });
-                writeFileSync(file(), JSON.stringify(list));
+                writeFileSync(file(), JSON.stringify(all));
             } else rmSync(file(), { force: true });
         } catch {
             // Not remembered past this run.
@@ -172,13 +202,13 @@ export class Leftovers {
 
     /** How long it's been unused, as far as Cavvy knows (ms). */
     private unused(s: Started): number {
-        const now = this.now(), used = this.o.used(s.udid);
-        if (used === true || this.o.working(s.project)) {
+        const now = this.now(), used = this.o.used(s.udid), worked = this.o.worked(s.udid, s.project);
+        if (used === true || worked === true) {
             this.quiet.set(s.udid, now);
             return 0;
         }
         const quiet = this.quiet.get(s.udid);
         if (quiet === undefined) this.quiet.set(s.udid, now);
-        return now - Math.max(quiet ?? now, used ?? 0);
+        return now - Math.max(quiet ?? now, used ?? 0, worked ?? 0);
     }
 }

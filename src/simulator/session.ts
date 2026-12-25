@@ -480,8 +480,8 @@ function stopHelper(udid: string) {
 
 export interface SimulatorSessionOptions {
     settings: () => Settings;
-    /** Its agent started a device that was off. */
-    started?: (udid: string) => void;
+    /** Its agent started a device that was off, asked for at `asked` (ms). */
+    started?: (udid: string, asked: number) => void;
 }
 
 export class SimulatorSession {
@@ -513,6 +513,11 @@ export class SimulatorSession {
 
     constructor(private o: SimulatorSessionOptions) {
         everySession.add(this);
+    }
+
+    /** It uses this device. */
+    on(udid: string): boolean {
+        return this.udid === udid;
     }
 
     get watched(): boolean {
@@ -774,12 +779,14 @@ export class SimulatorSession {
     }
 
     /** Starts the device (if it isn't running) and attaches to it. */
-    private async bootDevice(d: SimulatorDevice, signal?: AbortSignal): Promise<void> {
+    private async bootDevice(d: SimulatorDevice, signal?: AbortSignal, byAgent = false): Promise<void> {
         if (d.state !== "booted") {
             booting.add(d.udid);
             announceAll();
             try {
+                const asked = Date.now();
                 await simctl.boot(d.udid, signal);
+                if (byAgent) this.o.started?.(d.udid, asked);
             } finally {
                 booting.delete(d.udid);
                 await refreshDevices(true).catch(() => undefined);
@@ -867,8 +874,7 @@ export class SimulatorSession {
         this.select(d.udid);
         this.agentActs();
         const started = d.state !== "booted";
-        await this.bootDevice(d, signal);
-        if (started) this.o.started?.(d.udid);
+        await this.bootDevice(d, signal, true);
         return { device: this.device()!, started };
     }
 
