@@ -7,9 +7,9 @@
 // side panel. It fades in, and fades out shrinking toward its corner.
 
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js";
-import type { SessionHandle } from "../state/app";
-import { br, browserPaneShown, browserState } from "../state/browser";
-import { simulatorPaneShown, simulatorState } from "../state/simulator";
+import { awayMachine, type SessionHandle } from "../state/app";
+import { br, browserPaneShown, browserState, loadBrowserState } from "../state/browser";
+import { loadSimulatorState, simulatorPaneShown, simulatorState } from "../state/simulator";
 import { settingsTab, shellLayout } from "../state/ui";
 import { latestScreen, workTurns } from "../lib/agent-screen";
 import { addressOf, currentTab, tabLabel } from "../lib/browser";
@@ -50,6 +50,15 @@ export function FloatingScreens(p: { handle: SessionHandle }) {
     const tab = () => currentTab(browserState(id()));
     const device = () => simulatorState(id());
     const latest = createMemo(() => latestScreen(turns(), device()?.agentAt, browserState(id())?.agentAt));
+    // Where the screen it uses stands is asked for as it's first used: with the side panel closed, nothing else does.
+    // Another machine's session: what this computer lends it is loaded first (lib/lent.ts).
+    createEffect(
+        on([latest, id, () => p.handle.ready()], ([kind, id, ready]) => {
+            if (!kind || !ready) return;
+            const load = kind === "browser" ? loadBrowserState : loadSimulatorState;
+            void (awayMachine(id) === undefined ? Promise.resolve() : import("../lib/lent")).then(() => load(id)).catch(() => undefined);
+        }),
+    );
     /** Out of sight: Settings, or a panel in full screen, is over the conversation. */
     const covered = () => Boolean(settingsTab()) || coversConversation(shellLayout());
 
