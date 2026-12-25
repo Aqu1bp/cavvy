@@ -23,6 +23,17 @@ test("light on a slow connection, as they are on a fast one however far away it 
     }
 });
 
+test("still light where a word waits in line behind the pictures, and so seems to take long", () => {
+    const clock = { now: 0 };
+    const p = new Pace(() => clock.now);
+    for (let i = 0; i < 30; i++) {
+        const at = clock.now, bytes = i % 6 ? 120_000 : 8000;
+        clock.now += 450 + (bytes * 8) / 400;
+        p.took(bytes, at, 2800);
+    }
+    expect(p.weight).toBe(2);
+});
+
 test("a connection at a boundary doesn't change it back and forth", () => {
     const clock = { now: 0 };
     const p = new Pace(() => clock.now);

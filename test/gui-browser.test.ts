@@ -224,7 +224,7 @@ for (const browser of browsers) {
             expect(frames(preview)[0]).toMatchObject({ tab: told.active, width: 720, height: 900 });
             // Drawn small, its pictures are small as well: the stream's, and the one once the page stands still. (The stand-in's are of one size.)
             if (browser.name === "Chrome") {
-                const wide = async (f: any) => (await new Bun.Image(Buffer.from(f.data, "base64")).metadata()).width;
+                const longer = async (f: any) => { const m = await new Bun.Image(Buffer.from(f.data, "base64")).metadata(); return Math.max(m.width, m.height); };
                 const small = async (why: string) => {
                     const n = frames(preview).length;
                     await engine.handle(preview, "browser.ack", { id, frameId: frames(preview).at(-1)!.frameId, trip: 10 });
@@ -232,19 +232,19 @@ for (const browser of browsers) {
                     return frames(preview).at(-1);
                 };
                 const from = frames(preview).length;
-                await engine.handle(preview, "browser.watch", { id, preview: true, width: 1280, height: 800, scale: 1, adapt: true, pixels: 300 });
+                await engine.handle(preview, "browser.watch", { id, preview: true, width: 1280, height: 800, scale: 1, adapt: true, side: 300 });
                 await engine.handle(preview, "browser.ack", { id, frameId: frames(preview).at(-1)!.frameId, trip: 10 });
                 await until(() => frames(preview).length > from, "a small picture");
                 expect(frames(preview).at(-1)).toMatchObject({ width: 720, height: 900 });
-                expect(await wide(frames(preview).at(-1))).toBe(300);
+                expect(await longer(frames(preview).at(-1))).toBe(300);
                 await page.evaluate("document.body.style.background = 'olive'");
-                expect(await wide(await small("the page's change, small"))).toBe(300);
-                expect(await wide(await small("its still, small"))).toBe(300);
-                // The agent gives the page a phone's shape: as wide, and as tall as that makes it.
+                expect(await longer(await small("the page's change, small"))).toBe(300);
+                expect(await longer(await small("its still, small"))).toBe(300);
+                // The agent gives the page a phone's shape.
                 await page.setViewport({ width: 390, height: 844, scale: 1 });
                 let f = await small("the page in its new shape");
                 while (f.width !== 390) f = await small("the page in its new shape");
-                expect(await wide(f)).toBe(300);
+                expect(await longer(f)).toBe(300);
                 await page.setViewport({ width: 720, height: 900, scale: 1 });
             }
             await engine.handle(preview, "browser.unwatch", { id });

@@ -145,15 +145,15 @@ export class BrowserSession implements PoolClient {
     /**
      * A window starts (or resizes) watching the current tab: `send` gets its frames, one at a time as it acks them.
      * A preview gives no size: it follows the pane, or the agent's own viewport (including a resize by the agent).
-     * `adapt`: they're as heavy as its connection takes (pace.ts). `wide`: how many pixels across it draws them, for one
-     * that draws them small.
+     * `adapt`: they're as heavy as its connection takes (pace.ts). `side`: how many pixels it draws their longer side
+     * at, for one that draws them small.
      */
-    watch(key: object, send: (frame: TabFrame, frameId: string) => void, size?: Viewport, adapt = false, wide?: number) {
+    watch(key: object, send: (frame: TabFrame, frameId: string) => void, size?: Viewport, adapt = false, side?: number) {
         this.feed.add(key, send);
         if (adapt && !this.paces.has(key)) this.paces.set(key, new Pace());
         else if (!adapt) this.paces.delete(key);
-        if (wide) this.wides.set(key, Math.min(Math.max(Math.round(wide), MIN_SIDE), MAX_SIDE));
-        else this.wides.delete(key);
+        if (side) this.sides.set(key, Math.min(Math.max(Math.round(side), MIN_SIDE), MAX_SIDE));
+        else this.sides.delete(key);
         const hadSize = this.sizes.delete(key);
         if (size) this.sizes.set(key, size);
         // Even a still page needs to send the new viewer a first picture.
@@ -168,10 +168,10 @@ export class BrowserSession implements PoolClient {
         return this.paces.size && this.paces.size === this.feed.size ? (Math.max(...[...this.paces.values()].map((p) => p.weight)) as Weight) : 0;
     }
 
-    private wides = new Map<object, number>();
+    private sides = new Map<object, number>();
     /** Smaller only while everybody who watches draws them small. */
-    private get wide(): number | undefined {
-        return this.wides.size && this.wides.size === this.feed.size ? Math.max(...this.wides.values()) : undefined;
+    private get side(): number | undefined {
+        return this.sides.size && this.sides.size === this.feed.size ? Math.max(...this.sides.values()) : undefined;
     }
 
     /** Each one's size, the latest to ask last: the page has that one's. */
@@ -187,12 +187,12 @@ export class BrowserSession implements PoolClient {
 
     unwatch(key: object) {
         if (!this.feed.has(key)) return;
-        const was = this.weight, wide = this.wide;
+        const was = this.weight, side = this.side;
         this.feed.remove(key);
         this.paces.delete(key);
-        this.wides.delete(key);
+        this.sides.delete(key);
         if (this.sizes.delete(key)) this.resize();
-        else if (!this.watching() || this.weight !== was || this.wide !== wide) this.syncStream("feed");
+        else if (!this.watching() || this.weight !== was || this.side !== side) this.syncStream("feed");
     }
 
     /** `trip`: how long a word to that window and back takes, in ms, if it says. */
@@ -244,7 +244,7 @@ export class BrowserSession implements PoolClient {
                     // Asked again with other limits it goes on with the old ones: it is started over.
                     await want.stopScreencast();
                     if (change === "resize" || (change === "tab" && v)) await want.streamedAt(v && this.drawn(v));
-                    await want.startScreencast(this.o.far ? (v ?? want.viewport).scale : undefined, this.weight, this.wide);
+                    await want.startScreencast(this.o.far ? (v ?? want.viewport).scale : undefined, this.weight, this.side);
                 }
             } catch {
                 // the tab closed meanwhile
