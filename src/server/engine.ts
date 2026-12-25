@@ -5425,7 +5425,7 @@ export class Engine {
                         client.send({ type: "browser.state", sessionId: p.id, state: this.browserState(p.id, browser) });
                     }
                     client.send({ type: "browser.frame", sessionId: p.id, frameId, tab: f.tab, data: f.data, width: f.width, height: f.height });
-                }, p.preview === true ? undefined : { width: num(p.width, 0), height: num(p.height, 0), scale: num(p.scale, 1) }, p.adapt === true);
+                }, p.preview === true ? undefined : { width: num(p.width, 0), height: num(p.height, 0), scale: num(p.scale, 1) }, p.adapt === true, p.preview === true ? num(p.side, 0) || undefined : undefined);
                 return this.browserState(p.id, browser);
             }
             case "browser.unwatch":

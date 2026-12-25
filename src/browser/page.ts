@@ -87,6 +87,10 @@ const FAR_QUALITY = 45;
  * 275 KB as it is for a window here; 22 to 51 and 51 to 130 at the first weight, 18 to 41 and 34 to 91 at the second.
  */
 const LIGHT = { 1: { moving: FAR_QUALITY, still: 80 }, 2: { moving: 30, still: 40 } };
+/** A picture made this size, in pixels. */
+async function shrunk(data: string, width: number, height: number, quality: number): Promise<string> {
+    return Buffer.from(await new Bun.Image(Buffer.from(data, "base64")).resize(width, height, { fit: "fill" }).webp({ quality }).bytes()).toString("base64");
+}
 const SETTLE_MS = 200;
 /** How long after a still a frame may still be the repaint that taking it caused. */
 const STILL_ECHO_MS = 60;
@@ -344,6 +348,8 @@ export class Page {
     private settleTimer?: ReturnType<typeof setTimeout>;
     /** Taking a still can itself repaint a frame of the same picture; frames until then don't call for another. */
     private stillUntil = 0;
+    /** How many pixels the longer side of the stream's pictures is drawn at, when nobody needs more (a chat's preview). */
+    private side?: number;
     private approvedFile?: string;
     /** The host the agent was let open in this tab, or a person went to: its ask rules don't stop the page moving about on it. */
     private approvedHost?: string;
@@ -1240,14 +1246,16 @@ export class Page {
      * Frames of the page go to the hooks, at the page's size and scale. `stillScale`: its pane is watched over a
      * network, so they're lighter while the page moves (FAR_QUALITY, and the page drawn at 1x: BrowserSession.drawn),
      * and the still when it stops is the sharp one, drawn again at the pane's scale, or the browser's if that's more
-     * (still). `weight`: lighter ones still (LIGHT).
+     * (still). `weight`: lighter ones still (LIGHT). `side`: how many pixels its longer side is drawn at, where that's less.
      */
-    async startScreencast(stillScale?: number, weight: Weight = 0) {
+    async startScreencast(stillScale?: number, weight: Weight = 0, side?: number) {
         const light = weight ? LIGHT[weight] : undefined;
         if (light) stillScale ??= this.viewport.scale;
         const far = stillScale !== undefined;
         const drawn = light ? 1 : this.viewport.scale;
-        const [width, height] = [this.viewport.width * drawn, this.viewport.height * drawn];
+        // Whatever shape the page has: the agent may give it another while this runs.
+        const [width, height] = side ? [side, side] : [this.viewport.width * drawn, this.viewport.height * drawn];
+        this.side = side;
         this.streaming = true;
         this.streamEpoch++;
         this.fullFrames = 0;
@@ -1324,8 +1332,10 @@ export class Page {
             const { cssVisualViewport: v } = await this.send<{ cssVisualViewport: { pageX: number; pageY: number } }>("Page.getLayoutMetrics");
             clip = { x: v.pageX, y: v.pageY, width, height, scale: at / drawn };
         }
-        const { data } = await this.capture({ format: webp ? "webp" : "jpeg", quality: webp ?? STREAM_QUALITY, captureBeyondViewport: false, ...(clip ? { clip } : {}) });
-        return data;
+        const k = this.side ? this.side / (Math.max(width, height) * at) : 1;
+        const { data } = await this.capture({ format: webp && k >= 1 ? "webp" : "jpeg", quality: (k >= 1 && webp) || STREAM_QUALITY, captureBeyondViewport: false, ...(clip ? { clip } : {}) });
+        // Made smaller here: taken smaller, frames after it go missing (above).
+        return k < 1 ? await shrunk(data, Math.max(1, Math.round(width * at * k)), Math.max(1, Math.round(height * at * k)), webp ?? 80).catch(() => data) : data;
     }
 
     async stopScreencast() {

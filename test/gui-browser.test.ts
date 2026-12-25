@@ -222,6 +222,31 @@ for (const browser of browsers) {
             await watch();
             await until(() => frames(preview).length > 0, "the agent's view in chat");
             expect(frames(preview)[0]).toMatchObject({ tab: told.active, width: 720, height: 900 });
+            // Drawn small, its pictures are small as well: the stream's, and the one once the page stands still. (The stand-in's are of one size.)
+            if (browser.name === "Chrome") {
+                const longer = async (f: any) => { const m = await new Bun.Image(Buffer.from(f.data, "base64")).metadata(); return Math.max(m.width, m.height); };
+                const small = async (why: string) => {
+                    const n = frames(preview).length;
+                    await engine.handle(preview, "browser.ack", { id, frameId: frames(preview).at(-1)!.frameId, trip: 10 });
+                    await until(() => frames(preview).length > n, why);
+                    return frames(preview).at(-1);
+                };
+                const from = frames(preview).length;
+                await engine.handle(preview, "browser.watch", { id, preview: true, width: 1280, height: 800, scale: 1, adapt: true, side: 300 });
+                await engine.handle(preview, "browser.ack", { id, frameId: frames(preview).at(-1)!.frameId, trip: 10 });
+                await until(() => frames(preview).length > from, "a small picture");
+                expect(frames(preview).at(-1)).toMatchObject({ width: 720, height: 900 });
+                expect(await longer(frames(preview).at(-1))).toBe(300);
+                await page.evaluate("document.body.style.background = 'olive'");
+                expect(await longer(await small("the page's change, small"))).toBe(300);
+                expect(await longer(await small("its still, small"))).toBe(300);
+                // The agent gives the page a phone's shape.
+                await page.setViewport({ width: 390, height: 844, scale: 1 });
+                let f = await small("the page in its new shape");
+                while (f.width !== 390) f = await small("the page in its new shape");
+                expect(await longer(f)).toBe(300);
+                await page.setViewport({ width: 720, height: 900, scale: 1 });
+            }
             await engine.handle(preview, "browser.unwatch", { id });
             await until(() => !page.screencasting, "the preview stream to stop");
             expect(page.viewport).toMatchObject({ width: 720, height: 900 });
@@ -234,7 +259,7 @@ for (const browser of browsers) {
             expect(Buffer.from(first.data, "base64").subarray(0, 3).toString("hex")).toBe("ffd8ff");
             // When a full pane already has the page, a preview follows its size.
             await watch();
-            await until(() => frames(preview).length > 1, "the pane's view in chat");
+            await until(() => frames(preview).at(-1)!.width === 600, "the pane's view in chat");
             expect(frames(preview).at(-1)).toMatchObject({ width: 600, height: 420 });
             engine.dropClient(preview);
             expect(rt.browser.watching()).toBe(true);

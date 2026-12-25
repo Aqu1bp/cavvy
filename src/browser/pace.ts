@@ -9,9 +9,16 @@ const BELOW: [Weight, number][] = [[2, 1500], [1, 6000]];
 const PAST = 1.4;
 /** Each change starts the stream again, which shows: not more often than this. */
 const KEEP_MS = 3000;
+/**
+ * The longest a word there and back is taken for. A phone times it with one that waits in line behind the pictures: on
+ * a 3G line of 450 ms it said 1 to 2.8 s, and the line was taken for a fast one. A fast line that's really farther (a
+ * satellite) is taken for a slow one: softer pictures while the page moves.
+ */
+const TRIP_MS = 600;
 
 export class Pace {
-    private kbps?: number;
+    /** What a kbit took, averaged: a slow picture counts for the time it cost. Averaged speeds took six pictures, 20 s, to see a line go from Wi-Fi to 3G. */
+    private msPerKbit?: number;
     private lastAck = 0;
     private changedAt: number;
     /** Until it's known, not the heaviest. */
@@ -26,16 +33,18 @@ export class Pace {
     /** A picture of `bytes`, sent at `sentAt`, was acknowledged; a word there and back takes `trip` ms. True when `weight` changed. */
     took(bytes: number, sentAt: number, trip: number): boolean {
         const now = this.now();
+        trip = Math.min(trip, TRIP_MS);
         // From when it could begin: the one before it is through first.
         const ms = Math.max(1, now - Math.max(sentAt + trip, this.lastAck));
         this.lastAck = now;
         // One too small to tell says nothing.
         if (bytes < 4000) return false;
-        const seen = (bytes * 8) / ms;
-        this.kbps = this.kbps === undefined ? seen : this.kbps * 0.6 + seen * 0.4;
-        this.atOnce = (bytes * 8) / this.kbps < trip ? 2 : 1;
+        const seen = (ms * 1000) / (bytes * 8);
+        this.msPerKbit = this.msPerKbit === undefined ? seen : this.msPerKbit * 0.6 + seen * 0.4;
+        const kbps = 1000 / this.msPerKbit;
+        this.atOnce = (bytes * 8) / kbps < trip ? 2 : 1;
         const at = (k: number): Weight => BELOW.find(([, kbps]) => k < kbps)?.[0] ?? 0;
-        const next = this.weight < at(this.kbps) ? at(this.kbps) : Math.min(this.weight, at(this.kbps / PAST)) as Weight;
+        const next = this.weight < at(kbps) ? at(kbps) : Math.min(this.weight, at(kbps / PAST)) as Weight;
         if (next === this.weight || now - this.changedAt < KEEP_MS) return false;
         this.weight = next;
         this.changedAt = now;
