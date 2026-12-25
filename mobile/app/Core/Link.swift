@@ -53,6 +53,11 @@ actor Link {
     /// Left to itself iroh asks its relay again after up to 20 seconds, and finds a line that's back only then: it's told to
     /// look anew. Told too often it never gets through, as each time ends the try before it: hence a long wait after each short one.
     private static let nudges = [Duration.seconds(4), .seconds(9)]
+    /// The relay itself is asked every so often while there's no line, which costs next to nothing, and iroh told as soon as it answers.
+    private static let looks = Duration.seconds(1.5)
+    private var reached = false
+    private func look(_ relay: String) async { if await reaches(relay, within: 4) { reached = true } }
+    private func takeReached() -> Bool { defer { reached = false }; return reached }
 
     /// While the app is on screen: a line that's gone is noticed in seconds, not the half minute until its connection is given up, and one that's back at once.
     func pulse(_ on: Bool, said: @escaping @Sendable (_ quiet: [String], _ none: Bool) -> Void) {
@@ -60,13 +65,15 @@ actor Link {
         pulsing?.cancel(); pulsing = nil; beats = [:]
         guard on else { return }
         pulsing = Task { [weak self] in
-            var was: (quiet: [String], none: Bool) = ([], false), down: ContinuousClock.Instant? = .now, nudged = ContinuousClock.now, n = 0
+            var was: (quiet: [String], none: Bool) = ([], false), down: ContinuousClock.Instant? = .now, nudged = ContinuousClock.now, n = 0, looked = ContinuousClock.now, relay: String?, answered = false
             said([], false)
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1), tolerance: .seconds(0.2))
+                try? await Task.sleep(for: .seconds(was.none ? 0.5 : 1), tolerance: .seconds(0.2))
                 guard let self, let e = await self.bound(), !Task.isCancelled else { continue }
                 let now = ContinuousClock.now
-                if e.homeRelayStatus().contains(where: \.isConnected) { down = nil } else if down == nil { down = now }
+                let relays = e.homeRelayStatus()
+                relay = relays.first?.url ?? relay
+                if relays.contains(where: \.isConnected) { down = nil } else if down == nil { down = now }
                 // A moment without its relay is one it's changing.
                 let none = await self.offline || down.map { now - $0 > .seconds(4) } ?? false
                 let quiet = await self.quiet(relay: down.map { now - $0 > .seconds(2) } ?? false)
@@ -78,7 +85,14 @@ actor Link {
                     if back { await self.renew() }
                     said(quiet, none)
                 }
-                if !gone { n = 0; nudged = now } else if await !self.offline, now - nudged > Self.nudges[n % Self.nudges.count] { n += 1; nudged = now; await e.networkChange() }
+                guard gone else { n = 0; nudged = now; answered = false; continue }
+                guard await !self.offline else { continue }
+                if down != nil, let relay, now - looked > Self.looks { looked = now; Task { await self.look(relay) } }
+                // Once it answered, the try begun then is left the time it takes on a slow line.
+                let there = now - nudged > .seconds(answered ? 6 : 2.5) ? await self.takeReached() : false
+                guard there || now - nudged > (down != nil && relay != nil ? .seconds(9) : Self.nudges[n % Self.nudges.count]) else { continue }
+                n += 1; nudged = now; answered = there
+                await e.networkChange()
             }
         }
     }
@@ -146,17 +160,22 @@ actor Link {
         return m
     }
 
-    /// `again`: how often it's tried anew for there being a line again. One that comes and goes ends as any other try does.
-    private func connection(_ id: String, _ relay: String?, again: Int = 2) async throws -> Connection {
-        let was = left[id, default: 0]
+    /// `again`: how often it's tried anew for there being a line again, by whoever waits for it. One that comes and goes ends as any other try does.
+    /// `since`: how often it had been disconnected from when this was asked for.
+    private func connection(_ id: String, _ relay: String?, since: Int? = nil, again: Int = 2) async throws -> Connection {
+        let was = since ?? left[id, default: 0]
+        var again = again
+        guard left[id, default: 0] == was else { throw LinkError(message: "closed") }
         while let t = up[id] {
             if let c = try? await t.value, c.closeReason() == nil { return c }
             guard left[id, default: 0] == was else { throw LinkError(message: "closed") }
             if up[id] == t { up[id] = nil }
+            if t.isCancelled { again -= 1 }
+            guard again >= 0 else { throw LinkError(message: "it may be asleep or offline.", code: "away") }
         }
         // One for everyone who asks: the sign-in made for a connection is good on that one alone.
         let at = try address(id, relay)
-        let t = Task { let ep = try await endpoint(); return try await within(12) { try await ep.connect(addr: at, alpn: Self.linkAlpn) } }
+        let t = Task { let ep = try await endpoint(); try Task.checkCancellation(); return try await within(12) { try await ep.connect(addr: at, alpn: Self.linkAlpn) } }
         up[id] = t; trying[id] = t
         defer { if trying[id] == t { trying[id] = nil } }
         do {
@@ -168,7 +187,7 @@ actor Link {
         } catch {
             if up[id] == t { up[id] = nil }
             guard left[id, default: 0] == was else { throw LinkError(message: "closed") }
-            if t.isCancelled, again > 0 { return try await connection(id, relay, again: again - 1) }
+            if t.isCancelled, again > 0 { return try await connection(id, relay, since: was, again: again - 1) }
             throw LinkError(message: "it may be asleep or offline.", code: "away")
         }
     }
@@ -187,13 +206,14 @@ actor Link {
     /// A sign-in at machine `id`'s Cavvy, and the port here that reaches it. `brings`: it takes one made here, which
     /// goes with what it's for (`port`): nothing is asked first, a round trip that on a phone's worst connection is half a second.
     func connect(_ id: String, relay: String?, brings: Bool = false) async throws -> [String: Any] {
+        let was = left[id, default: 0]
         // Hung up on since: it says why, to whoever comes back.
         if brings, let t = up[id], let c = try? await t.value, let why = c.closeReason(), why.contains("removed") || why.contains("unknown") { throw gone(id, c) }
         if brings, !asks.contains(id) {
-            let token = try signIn(id, try await connection(id, relay))
+            let token = try signIn(id, try await connection(id, relay, since: was))
             return ["port": try await port(id, relay, to: ["open": "cavvy"]), "token": token]
         }
-        let c = try await connection(id, relay)
+        let c = try await connection(id, relay, since: was)
         let r: [String: Any]
         do { r = try await within(12) { try await Self.ask(c, ["open": "hello"]) } } catch { throw gone(id, c) }
         guard let token = r["token"] as? String else { throw LinkError(message: r["why"] as? String ?? "It didn't answer.") }
@@ -339,6 +359,28 @@ private final class First<T: Sendable>: @unchecked Sendable {
             if let r { k.resume(with: r) }
         }
     }
+}
+
+/// Whether the relay at `url` answers: to a handshake where it has one, else to a question. (Connecting alone proves nothing: what's between may say yes for it.)
+private func reaches(_ url: String, within s: Double) async -> Bool {
+    guard let u = URLComponents(string: url), let host = u.host, let port = NWEndpoint.Port(rawValue: UInt16(clamping: u.port ?? (u.scheme == "http" ? 80 : 443))) else { return false }
+    let plain = u.scheme == "http", c = NWConnection(host: NWEndpoint.Host(host), port: port, using: plain ? .tcp : .tls)
+    defer { c.cancel() }
+    return (try? await within(s) {
+        let first = First<Bool>()
+        c.stateUpdateHandler = { s in
+            switch s {
+            case .ready:
+                guard plain else { return first.say(.success(true)) }
+                c.send(content: Data("GET /ping HTTP/1.1\r\nHost: \(host)\r\n\r\n".utf8), completion: .idempotent)
+                c.receive(minimumIncompleteLength: 1, maximumLength: 64) { d, _, _, _ in first.say(.success(d?.isEmpty == false)) }
+            case .failed, .cancelled: first.say(.success(false))
+            default: break
+            }
+        }
+        c.start(queue: .global(qos: .utility))
+        return try await first.value()
+    }) ?? false
 }
 
 /// A port on this phone's loopback. Each connection to it is a stream, opened by `stream` and answered with a line first.
