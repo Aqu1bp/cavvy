@@ -50,49 +50,82 @@ actor Link {
     private var beats: [String: (on: ObjectIdentifier, rx: Int64, tx: Int64, owed: ContinuousClock.Instant?)] = [:]
     /// An answer takes longer than this on no connection worth waiting on. (Whatever comes counts, so a slow one that's bringing something isn't silent.)
     private static let owes = Duration.seconds(5)
-    /// Left to itself iroh asks its relay again after up to 20 seconds, and finds a line that's back only then: it's told to
-    /// look anew. Told too often it never gets through, as each time ends the try before it: hence a long wait after each short one.
-    private static let nudges = [Duration.seconds(4), .seconds(9)]
-    /// The relay itself is asked every so often while there's no line, which costs next to nothing, and iroh told as soon as it answers.
+    /// While there's no line the relay itself is asked every so often, which costs next to nothing.
     private static let looks = Duration.seconds(1.5)
-    private var reached = false
-    private func look(_ relay: String) async { if await reaches(relay, within: 4) { reached = true } }
-    private func takeReached() -> Bool { defer { reached = false }; return reached }
+    /// When it first answered since the line went.
+    private var reached: ContinuousClock.Instant?
+    private var out = 0
+    private func look(_ relay: String) async {
+        let n = out
+        if await reaches(relay, within: 4), n == out, reached == nil { reached = .now }
+    }
+    /// Another outage, or none: what was asked in the one before says nothing now.
+    private func lookAnew() { out += 1; reached = nil }
+
+    /// iroh waits longer after each try its relay didn't answer, up to half a minute, and nothing it offers ends that wait: not
+    /// `networkChange` either. A new endpoint tries at once. What the old one had is over: nothing had come of it for seconds.
+    private func anew(_ e: Endpoint) async {
+        guard let b = binding, let now = try? await b.value, now === e, binding == b else { return }
+        binding = nil
+        let had = up
+        up = [:]; beats = [:]
+        for t in trying.values { t.cancel() }
+        for t in had.values { Task { try? await t.value.close(errorCode: 0, reason: Data("anew".utf8)) } }
+        Task { try? await e.close() }
+        _ = try? await endpoint()
+    }
+    /// Whether a machine is heard all the same: one on this network, with no relay between.
+    private func hearsOne() async -> Bool {
+        for (id, t) in up where !making(t) { if let c = try? await t.value, c.closeReason() == nil, !silentNow.contains(id) { return true } }
+        return false
+    }
+    private var silentNow: [String] = []
 
     /// While the app is on screen: a line that's gone is noticed in seconds, not the half minute until its connection is given up, and one that's back at once.
     func pulse(_ on: Bool, said: @escaping @Sendable (_ quiet: [String], _ none: Bool) -> Void) {
         lineSaid = said
-        pulsing?.cancel(); pulsing = nil; beats = [:]
+        pulsing?.cancel(); pulsing = nil; beats = [:]; lookAnew()
         guard on else { return }
         pulsing = Task { [weak self] in
-            var was: (quiet: [String], none: Bool) = ([], false), down: ContinuousClock.Instant? = .now, nudged = ContinuousClock.now, n = 0, looked = ContinuousClock.now, relay: String?, answered = false
+            var was: (quiet: [String], none: Bool) = ([], false), down: ContinuousClock.Instant? = .now, since: ContinuousClock.Instant?
+            var looked = ContinuousClock.now, relay: String?, fresh = false
             said([], false)
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(was.none ? 0.5 : 1), tolerance: .seconds(0.2))
                 guard let self, let e = await self.bound(), !Task.isCancelled else { continue }
-                let now = ContinuousClock.now
-                let relays = e.homeRelayStatus()
+                let now = ContinuousClock.now, relays = e.homeRelayStatus()
                 relay = relays.first?.url ?? relay
                 if relays.contains(where: \.isConnected) { down = nil } else if down == nil { down = now }
                 // A moment without its relay is one it's changing.
                 let none = await self.offline || down.map { now - $0 > .seconds(4) } ?? false
                 let quiet = await self.quiet(relay: down.map { now - $0 > .seconds(2) } ?? false)
+                guard !Task.isCancelled else { return }
                 let gone = none || !quiet.isEmpty
                 if quiet != was.quiet || none != was.none {
                     // One that stays silent (it went to sleep meanwhile) doesn't keep the others waiting.
                     let back = !none && (was.none || was.quiet.contains { !quiet.contains($0) })
                     was = (quiet, none)
-                    if back { await self.renew() }
+                    // What a new endpoint tries, it began with the line there.
+                    if back, !fresh { await self.renew() }
                     said(quiet, none)
                 }
-                guard gone else { n = 0; nudged = now; answered = false; continue }
+                guard gone else { since = nil; fresh = false; await self.lookAnew(); continue }
+                let from = since ?? now
+                since = from
                 guard await !self.offline else { continue }
-                if down != nil, let relay, now - looked > Self.looks { looked = now; Task { await self.look(relay) } }
-                // Once it answered, the try begun then is left the time it takes on a slow line.
-                let there = now - nudged > .seconds(answered ? 6 : 2.5) ? await self.takeReached() : false
-                guard there || now - nudged > (down != nil && relay != nil ? .seconds(9) : Self.nudges[n % Self.nudges.count]) else { continue }
-                n += 1; nudged = now; answered = there
-                await e.networkChange()
+                if now - looked > (relay == nil ? .seconds(9) : Self.looks) {
+                    looked = now
+                    // None was ever found: it looks for one again.
+                    if let relay { Task { await self.look(relay) } } else { await e.networkChange() }
+                }
+                guard let there = await self.reached, await !self.hearsOne() else { continue }
+                // After a short while without one iroh doesn't wait long, and the connection may yet be good: it's left the time a slow line takes.
+                let waits = down != nil && now - from > .seconds(6) && !relays.contains { $0.lastError == nil }
+                guard waits || now - there > .seconds(5) else { continue }
+                await self.lookAnew()
+                await self.anew(e)
+                // Counted from here: this one is given its time as well.
+                since = .now; fresh = true
             }
         }
     }
@@ -108,7 +141,8 @@ actor Link {
             } else { beats[id] = (ObjectIdentifier(c), s.udpRxBytes, s.udpTxBytes, nil) }
             if let o = beats[id]?.owed, .now - o > Self.owes { out.append(id) } else if relay, c.paths().contains(where: { $0.isSelected && $0.isRelay }) { out.append(id) }
         }
-        return out.sorted()
+        silentNow = out.sorted()
+        return silentNow
     }
     /// Those still being connected to, by machine.
     private var trying: [String: Task<Connection, Error>] = [:]
