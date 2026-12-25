@@ -48,8 +48,8 @@ struct Got: Sendable { let im: UIImage?; let whole: Bool; var version: String? }
             let pages = all.map { x in Album.Page(data: x.string.map(dataBytes) ?? Data(base64Encoded: x.data.str) ?? Data(), whole: !x["copy"].bool, version: x.version.string) }
             let out = await drawn(pages)
             if out.allSatisfy({ $0.im == nil }) { throw LinkError(message: "", code: all.isEmpty ? "not_found" : "not_image") }
-            if let as = disk ?? file, !out.contains(where: { $0.im == nil }) {
-                Task { if let at = try? await Store.engine.call("roomFor", ["session": session]).string { await Album.shared.put(at, session, as, pages) } }
+            if let name = disk ?? file, !out.contains(where: { $0.im == nil }) {
+                Task { if let at = try? await Store.engine.call("roomFor", ["session": session]).string { await Album.shared.put(at, session, name, pages) } }
             }
             return out
         }
