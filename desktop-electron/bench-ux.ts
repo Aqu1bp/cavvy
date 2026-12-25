@@ -1,8 +1,8 @@
 // How the app feels in use, measured: each interaction a person makes, timed from their click or key to the frame that
 // shows the result, with the frames dropped meanwhile and what ran in any slow one. On realistic data made by the
-// demo's mock model: a long session (60 turns of reading, editing, running commands and long markdown replies), one
-// long turn (30 prompts sent while it ran: the demo's steps, commands, replies), 40 short sessions, and a 4000-line
-// change for the diff reader. Writes bench-ux-<label>.json.
+// demo's mock model: a long session (60 turns of reading, editing, running commands and long markdown replies), another
+// (30 turns: the demo's steps, commands, replies), 40 short sessions, and a 4000-line change for the diff reader.
+// Writes bench-ux-<label>.json.
 //
 //   bun desktop-electron/bench-ux.ts --label dev
 //   bun desktop-electron/bench-ux.ts --label packaged --app <…>/Cavvy.app/Contents/MacOS/Cavvy
@@ -14,7 +14,7 @@
 // scrolling it; the command palette and typing in it; Settings and its sections; a new session; typing in the composer
 // of a long session. A frame counts as dropped over 25 ms (this display draws every 8 ms); slow is over 50 ms.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -45,6 +45,10 @@ async function rpcTo(port: number, token: string) {
 
 try {
     for (let i = 0; ; i++) { if (await fetch("http://127.0.0.1:4636/healthz").then((r) => r.ok, () => false)) break; if (i > 120) throw new Error("demo didn't start"); await sleep(500); }
+    // The sessions are made in Bypass, so the demo's edits and commands run without asking: Bypass is allowed in the
+    // home the app shares with the demo, or it falls back to asking and the second long session stops at its first edit.
+    const userSettings = join(dir, "home", "settings.json");
+    writeFileSync(userSettings, JSON.stringify({ ...JSON.parse(readFileSync(userSettings, "utf-8")), permissions: { allowBypass: true } }, null, 2));
 
     // ---- The app.
     const exe = arg("--app");
@@ -112,6 +116,10 @@ try {
     ]);
     // Pinned, so the sidebar lists them whatever else it shows; and how many messages each really has.
     for (const id of [long1, long2, shorts[5]!]) await seed.call("session.pin", { id, pinned: true });
+    // The demo's commands leave a dev server running in the background: stopped, so nothing ticks while it's measured.
+    await seed.call("session.stopBackground", { id: long2 });
+    // How each ended: a session left waiting on the user is listed under Needs you, not where it's clicked here.
+    report.seedStatus = Object.fromEntries(await Promise.all([long1, long2, shorts[5]!].map(async (id) => [id, (await summary(id))?.status] as const)));
     const titles = Object.fromEntries(await Promise.all([long1, long2, shorts[5]!].map(async (id) => [id, (await summary(id))?.title ?? ""] as const)));
     report.seedTurns = { long1: turnsRun.get(long1), long2: turnsRun.get(long2), short: turnsRun.get(shorts[5]!) };
     report.seedTitles = titles;
@@ -146,7 +154,8 @@ try {
         await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, modifiers, windowsVirtualKeyCode: keyCode });
     };
     const flick = async (sel: string, dy: number, events: number) => {
-        const at = await js(`(() => { const r = ${sel}.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+        const at = await js(`(() => { const el = ${sel}; if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+        if (!at) throw new Error(`nothing to scroll: ${sel}`);
         for (let i = 0; i < events; i++) { void cdp("Input.dispatchMouseEvent", { type: "mouseWheel", ...at, deltaX: 0, deltaY: dy }); await sleep(8); }
     };
 
@@ -177,7 +186,7 @@ try {
     const scroller = `document.querySelector('.transcript:not([data-parked] *)')`;
 
     // A session is seen when its title heads the window and its last turn is on screen; complete when all its turns are in.
-    const titled = (id: string) => `document.querySelector('.ttl-h')?.textContent?.trim() === ${JSON.stringify(titles[id] ?? "")}`;
+    const titled = (id: string) => `document.querySelector('.ttl-h:not([data-parked] *)')?.textContent?.trim() === ${JSON.stringify(titles[id] ?? "")}`;
     const seen = (id: string) => `${titled(id)} && (() => { const t = [...document.querySelectorAll('.transcript:not([data-parked] *) [data-turn]')].at(-1); if (!t) return false; const r = t.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; })()`;
     // The transcript shows its last 40 turns (TURN_PAGE) until the reader scrolls up for more.
     const complete = (id: string) => `${titled(id)} && ${turnCount} >= ${Math.min(40, turnsRun.get(id) ?? 1)}`;
@@ -259,17 +268,38 @@ try {
     await open("switchToShortSession", shorts[5]!);
     await open("switchBackToLongSession", long2);
 
-    // The side panel, its tabs, the diff reader.
-    await measure("openSidePanel", () => click(`document.querySelector('button[aria-label="Toggle panel"]')`), `document.querySelector('.insp .seg-l')`);
-    const tab = (name: string) => `[...document.querySelectorAll('.insp button')].find((b) => b.querySelector('.seg-l')?.textContent === '${name}')`;
-    await measure("panelTabAgents", () => click(tab("Agents")), `${tab("Agents")}?.getAttribute('aria-selected') === 'true' || ${tab("Agents")}?.classList.contains('on')`);
-    await measure("panelTabCommands", () => click(tab("Commands")), `${tab("Commands")}?.getAttribute('aria-selected') === 'true' || ${tab("Commands")}?.classList.contains('on')`);
-    await measure("panelTabChanges", () => click(tab("Changes")), `document.querySelector('.insp button.file')`, 1200);
-    await traced("openBigDiff", () => measure("openBigDiff", () => click(`[...document.querySelectorAll('.insp button.file')].find((b) => b.textContent.includes('big.ts'))`), `document.querySelectorAll('.diff-rows .ln').length > 20`, 1200));
-    await measure("scrollBigDiff", () => flick(`(document.querySelector('.diff-rows')?.closest('[class*="scroll"]') || document.querySelector('.diff-rows').parentElement)`, 600, 80), `true`, 900);
+    // The side panel, its tabs, the diff reader. A button as a person sees it: the pane in view's (a parked pane keeps
+    // its own, hidden), where nothing covers the point clicked.
+    const shown = (sel: string) => `[...document.querySelectorAll(${JSON.stringify(sel)})].find((el) => { if (el.closest('[data-parked]')) return false; const r = el.getBoundingClientRect(); return r.width > 0 && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + Math.min(r.height / 2, 14))); })`;
+    const togglePanel = shown('button[aria-label="Toggle panel"]');
+    // The panel's views: a tab group named "Side panel", a button per view named for it ("Agents", "Agents, 2 running").
+    const rail = `document.querySelector('.insp [aria-label="Side panel"]')`;
+    const tab = (name: string) => `[...document.querySelectorAll('.insp [aria-label="Side panel"] button')].find((b) => b.getAttribute('aria-label')?.split(', ')[0] === '${name}')`;
+    const picked = (name: string) => `(${tab(name)}?.getAttribute('aria-checked') === 'true' || ${tab(name)}?.getAttribute('aria-selected') === 'true')`;
+    // Changes is the diff reader: every changed file stacked, each a section named for its path.
+    const bigCard = `document.querySelector('.insp section[aria-label="Review changes"] section[aria-label="src/generated/big.ts"]')`;
+    await measure("openSidePanel", () => click(togglePanel), `document.querySelector('.app')?.dataset.insp === 'on' && ${rail}?.getClientRects().length > 0`);
+    // The panel opens on Agents: Commands first, so each tab clicked is one not already showing.
+    await measure("panelTabCommands", () => click(tab("Commands")), picked("Commands"));
+    await measure("panelTabAgents", () => click(tab("Agents")), picked("Agents"));
+    await measure("panelTabChanges", () => click(tab("Changes")), `document.querySelector('.insp section[aria-label="Review changes"] section[aria-label]')`, 1200);
+    // The big file, picked from the reader's list of files: its diff on screen. The reader opens with it shown, so it's
+    // folded first from that list (a fold from the file's own button keeps it drawn while that button has the focus),
+    // and its rows put away, as a file not read yet.
+    const filesList = `document.querySelector('.insp section[aria-label="Review changes"] button[title="Jump to a file"]')`;
+    await click(filesList).catch(() => undefined);
+    await sleep(400);
+    await click(`[...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent.trim() === 'Fold every file')`).catch(() => undefined);
+    report.bigDiffFolded = (await js(`__uxWait(() => ${bigCard}?.querySelectorAll('.diff-rows .ln').length === 0, 5000)`)) > 0;
+    await click(filesList).catch(() => undefined);
+    await sleep(400);
+    await traced("openBigDiff", () => measure("openBigDiff", () => click(`document.querySelector('[role="menuitem"][title="src/generated/big.ts"]')`), `(() => { const c = ${bigCard}; if (!c || c.querySelectorAll('.diff-rows .ln').length <= 20) return false; const r = c.getBoundingClientRect(); return r.top < innerHeight && r.bottom > 0; })()`, 1200));
+    // What scrolls the reader: the big file's nearest ancestor that does.
+    const diffScroller = `(() => { let el = ${bigCard}; while (el && !(el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY))) el = el.parentElement; return el; })()`;
+    await measure("scrollBigDiff", () => flick(diffScroller, 600, 80), `true`, 900);
     await key("Escape", "Escape", 0, 27);
     await sleep(800);
-    await measure("closeSidePanel", () => click(`document.querySelector('button[aria-label="Toggle panel"]')`), `!document.querySelector('.insp .seg-l')?.getClientRects().length || document.querySelector('.app')?.dataset.insp === 'off'`);
+    await measure("closeSidePanel", () => click(togglePanel), `!${rail}?.getClientRects().length || document.querySelector('.app')?.dataset.insp === 'off'`);
 
     // The command palette.
     await measure("openCommandPalette", () => key("k", "KeyK", 4, 75), `document.querySelector('.palette input')`);
@@ -286,11 +316,11 @@ try {
     await measure("closeSettings", () => click(`document.querySelector('button[aria-label="Close settings"]')`), `!document.querySelector('[aria-label="Settings sections"]')`);
 
     // The terminal.
-    await measure("openTerminal", () => click(`document.querySelector('button[aria-label="Toggle terminal"]')`), `document.querySelector('.xterm-screen, .xterm canvas, .xterm-rows')`, 1000);
-    await measure("closeTerminal", () => click(`document.querySelector('button[aria-label="Toggle terminal"]')`), `!document.querySelector('.xterm')?.getClientRects().length || document.querySelector('.app')?.dataset.term === 'off'`);
+    await measure("openTerminal", () => click(shown('button[aria-label="Toggle terminal"]')), `document.querySelector('.xterm-screen, .xterm canvas, .xterm-rows')`, 1000);
+    await measure("closeTerminal", () => click(shown('button[aria-label="Toggle terminal"]')), `!document.querySelector('.xterm')?.getClientRects().length || document.querySelector('.app')?.dataset.term === 'off'`);
 
-    // A new session.
-    await measure("newSession", () => click(`document.querySelector('button[aria-label="New session"]')`), `${turnCount} === 0 && document.querySelector('textarea[aria-label="Message"]:not([data-parked] *)')`);
+    // A new session, from the sidebar's button.
+    await measure("newSession", () => click(shown('button.nav-row[title^="New session"]')), `${turnCount} === 0 && document.querySelector('textarea[aria-label="Message"]:not([data-parked] *)')`);
 
     report.loafSupported = !(await js(`__ux.loafError || null`));
     report.eventTimingSupported = !(await js(`__ux.eventError || null`));
