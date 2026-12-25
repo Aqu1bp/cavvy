@@ -66,7 +66,7 @@ export interface SessionState {
     workedAt?: number;
 }
 
-const CHECKPOINT_VERSION = 6;
+const CHECKPOINT_VERSION = 7;
 
 /** Lines that change its messages other than by adding one: read from a digest of them (Session.read), these can't be applied to it. */
 export const CHANGES_MESSAGES = new Set<string>(["compact", "rewind", "withdraw", "imagesRefused"]);

@@ -3,6 +3,7 @@
 // a session whose messages are most of it (a Claude Code one's: never compacted here), in place of the messages.
 
 import { imageKey } from "./image-key";
+import { readTodos } from "./session-lines";
 import type { Message } from "../providers/types";
 import type { TodoItem } from "../tools/types";
 
@@ -35,7 +36,7 @@ export function toolStateOf(messages: readonly Message[], start: ToolHistory = {
         for (const p of m.content) {
             if (p.type !== "tool_call" || !ok.has(p.id)) continue;
             if (p.name === "TodoWrite" && Array.isArray(p.input.todos)) {
-                todos = (p.input.todos as TodoItem[]).filter(Boolean).map((t) => ({ content: t.content, status: t.status, activeForm: t.activeForm }));
+                todos = readTodos(p.input.todos);
             } else if (p.name === "ExitPlanMode" && typeof p.input.plan === "string") plan = p.input.plan;
         }
     }

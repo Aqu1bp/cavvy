@@ -126,6 +126,10 @@ test("after a compaction, what's odd in the to-do list costs neither the rest of
     expect(said({ todos: [one, { ...two, activeForm: 5 }, { content: "Three", status: "cancelled" }, null], approvedPlan: "The plan" })).toEqual({ todos: [one, two], approvedPlan: "The plan" } as never);
     expect(said({ todos: [one], approvedPlan: 7 })).toEqual({ todos: [one] } as never);
     expect(said({ todos: {}, approvedPlan: "The plan" })).toEqual({ todos: [], approvedPlan: "The plan" });
+    // One of the calls that wrote the list, read again (a window refuses a list with anything else in it).
+    s.push({ role: "assistant", content: [{ type: "tool_call", id: "t", name: "TodoWrite", input: { todos: [{}, one, null, { ...two, activeForm: null }, { content: 4, status: "pending" }] } }], provider: "gemini", model: "m", stopReason: "tool_use" });
+    s.push({ role: "user", content: [{ type: "tool_result", toolCallId: "t", toolName: "TodoWrite", content: "ok" }], meta: { kind: "tool_results" } });
+    expect(toolStateOf(Session.load(s.path, { persist: false }).messages).todos).toEqual([one, two] as never);
     s.release();
 });
 

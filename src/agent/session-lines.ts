@@ -13,7 +13,7 @@ import type { PlanLink } from "../server/protocol/session";
 import type { NoticeData, NoticeAccount, NoticeStopped, NoticeLimit, StoppedTask } from "../server/protocol/timeline";
 import { redactedJson, redact } from "../util/redact";
 import { type Fields, fits, isObject, whole, type Needed, type Shape } from "../util/shape";
-import type { Message, Usage } from "../providers/types";
+import type { Message, TodoItem, Usage } from "../providers/types";
 
 /**
  * Content as the providers will see it: text and tool results redacted, so a
@@ -256,12 +256,16 @@ const META: Record<string, Shape> = {
     compactedState: { todos: [{ ...TODO, "activeForm?": "string" }], "approvedPlan?": "string" },
 };
 
+/** The to-dos in a saved list, without what isn't one. */
+export function readTodos(list: unknown): TodoItem[] {
+    return (Array.isArray(list) ? list : []).filter((t): t is TodoItem => fits(t, TODO)).map(({ content, status, activeForm }) => ({ content, status, ...(typeof activeForm === "string" ? { activeForm } : {}) }));
+}
+
 /** What of a compaction's to-do list and plan can be read: they have no other copy, so what's odd in one costs only itself. */
 function readState(v: unknown): Fields | undefined {
     if (!isObject(v) || !(Array.isArray(v.todos) || typeof v.approvedPlan === "string")) return undefined;
-    const todos = (Array.isArray(v.todos) ? v.todos : []).filter((t): t is Fields => fits(t, TODO));
     return {
-        todos: todos.map(({ content, status, activeForm }) => ({ content, status, ...(typeof activeForm === "string" ? { activeForm } : {}) })),
+        todos: readTodos(v.todos),
         ...(typeof v.approvedPlan === "string" ? { approvedPlan: v.approvedPlan } : {}),
     };
 }
