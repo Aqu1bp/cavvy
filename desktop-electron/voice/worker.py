@@ -40,7 +40,9 @@ def editor(path):
     device = 'mps' if torch.backends.mps.is_available() else 'cuda' if torch.cuda.is_available() else 'cpu'
     torch.set_num_threads(4)
     tokenizer = AutoTokenizer.from_pretrained(path, extra_special_tokens={}, local_files_only=True)
+    # On a Mac's GPU the default attention writes ". . . ." in float16, so every edit was dropped (torch 2.8).
     base = AutoModelForCausalLM.from_pretrained(path, dtype=torch.float32 if device == 'cpu' else torch.float16,
+                                               attn_implementation='eager' if device == 'mps' else None,
                                                local_files_only=True, use_safetensors=True)
     model = PeftModel.from_pretrained(base, str(ADAPTER), local_files_only=True).to(device).eval()
 
