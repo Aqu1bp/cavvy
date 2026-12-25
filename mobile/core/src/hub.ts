@@ -188,7 +188,7 @@ function met(key: string, r: { brings?: boolean; machine?: MachineCardInfo }) {
 export async function laneTo(key: string): Promise<{ url: string; token: string }> {
     const m = machineOfKey(key);
     if (!m) throw new Error("That machine was removed.");
-    const r = await ask<{ port: number; token: string }>("lane", { id: m.id, relay: m.relay, brings: m.brings });
+    const r = await ask<{ port: number; token: string }>("lane", { id: m.id, relay: m.relay, brings: m.brings }).catch((e) => { lost(key, e); throw e; });
     // Only answered there: what happens is told on the first.
     return { url: `ws://127.0.0.1:${r.port}/ws?answers`, token: r.token };
 }

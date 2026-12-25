@@ -78,11 +78,13 @@ actor Link {
     }
 
     private func connection(_ id: String, _ relay: String?) async throws -> Connection {
-        if let t = up[id], let c = try? await t.value, c.closeReason() == nil { return c }
-        if let t = up[id], !t.isCancelled, (try? await t.value) == nil { up[id] = nil }
+        while let t = up[id] {
+            if let c = try? await t.value, c.closeReason() == nil { return c }
+            if up[id] == t { up[id] = nil }
+        }
+        // One for everyone who asks: the sign-in made for a connection is good on that one alone.
         let at = try address(id, relay)
-        let ep = try await endpoint()
-        let t = Task { try await within(12) { try await ep.connect(addr: at, alpn: Self.linkAlpn) } }
+        let t = Task { let ep = try await endpoint(); return try await within(12) { try await ep.connect(addr: at, alpn: Self.linkAlpn) } }
         up[id] = t
         do {
             let c = try await t.value
