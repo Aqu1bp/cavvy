@@ -49,8 +49,8 @@ export function readKept(dir: string, key: string): { mediaType: string; data: s
 const THUMB_BOX = { width: 240, height: 180 };
 /** Under this, an image is sent as it is: a thumbnail wouldn't be much smaller. */
 const THUMB_FROM_BYTES = 16 * 1024;
-/** The largest box a copy is asked to fit in: a phone's screen can't draw a larger one whole. */
-const MAX_BOX = 4096;
+/** The largest box a copy is asked to fit in: the most a WebP can hold. */
+const MAX_BOX = 16_383;
 /** A copy up to this wide and high is for looking at where it's written; a larger one is looked at closely. */
 const CLOSE_BOX = 1600;
 /** Past this many pixels, not decoded here (the providers' own limit, src/providers/images.ts). */
@@ -85,9 +85,9 @@ export function boxOf(v: unknown): { width: number; height: number } | undefined
 
 /**
  * An image for a phone: no larger than `box`, as a WebP. A phone's screenshot of 2 MB came to 19 KB at the size it's
- * drawn in a reply, and to 86 KB with every pixel of it. The image itself when that's no larger, or it can't be decoded here.
+ * drawn in a reply, and to 86 KB with every pixel of it. `copy`: it's that. The image itself when that's no larger, or it can't be decoded here.
  */
-export async function fitted(i: { mediaType: string; data: string }, box: { width: number; height: number }): Promise<{ mediaType: string; data: string }> {
+export async function fitted(i: { mediaType: string; data: string }, box: { width: number; height: number }): Promise<{ mediaType: string; data: string; copy?: true }> {
     if ((i.data.length * 3) / 4 < THUMB_FROM_BYTES) return i;
     try {
         const bytes = Buffer.from(i.data, "base64");
@@ -97,7 +97,7 @@ export async function fitted(i: { mediaType: string; data: string }, box: { widt
         const image = new Bun.Image(bytes, { maxPixels: THUMB_PIXELS });
         const sized = scale < 1 ? image.resize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)), { fit: "fill" }) : image;
         const out = await sized.webp({ quality: Math.max(box.width, box.height) > CLOSE_BOX ? 90 : 80 }).bytes();
-        return out.length < bytes.length ? { mediaType: "image/webp", data: Buffer.from(out).toString("base64") } : i;
+        return out.length < bytes.length ? { mediaType: "image/webp", data: Buffer.from(out).toString("base64"), copy: true } : i;
     } catch {
         return i;
     }

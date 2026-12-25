@@ -135,14 +135,22 @@ test("a picture comes over a connection of its own, as large as it's drawn; clos
     const file = readFileSync(join(import.meta.dir, "..", "design", "logo", "preview.png"));
     const whole = await new Bun.Image(file).metadata();
     const drawn = await run("fileImage", { session, path: "shot.png" });
-    expect(drawn.type).toBe("image/webp");
+    expect(drawn.copy).toBe(true);
     const d = await size(drawn);
     expect(d.width <= 1200 && d.height <= 960).toBe(true);
-    const all = await run("fileImage", { session, path: "shot.png", closely: true });
+    const all = await run("fileImage", { session, path: "shot.png", closely: true, version: drawn.version });
     expect(await size(all)).toMatchObject({ width: whole.width, height: whole.height });
     expect(all.data.length).toBeLessThan(file.length);
     expect(lanes().map((l) => l.answers)).toEqual([["fs.image", "fs.image"]]);
     expect([...sockets.values()].filter((x) => !x.lane).flatMap((x) => x.answers)).not.toContain("fs.image");
+});
+
+test("one opened after its file changed isn't another picture under the same name", async () => {
+    const project = join(dir, "project");
+    copyFileSync(join(project, "shot.png"), join(project, "later.png"));
+    const drawn = await run("fileImage", { session, path: "later.png" });
+    copyFileSync(join(import.meta.dir, "..", "desktop", "src-tauri", "icons", "128x128.png"), join(project, "later.png"));
+    expect(await run("fileImage", { session, path: "later.png", closely: true, version: drawn.version }).catch((e) => e.code)).toBe("changed");
 });
 
 test("nothing that happens is told on it a second time", async () => {
@@ -158,10 +166,10 @@ test("a picture that isn't there says so, and one the connection was in the way 
     await until(() => views.get("s")?.conn !== "open");
     expect(await run("fileImage", { session, path: "shot.png" }).catch((e) => e.code)).toBe("disconnected");
     const back = run("backOn", { session });
-    expect(await Promise.race([back.then(() => "back"), Bun.sleep(50).then(() => "waiting")])).toBe("waiting");
+    expect(await Promise.race([back.then((b) => (b ? "back" : "not yet")), Bun.sleep(50).then(() => "waiting")])).toBe("waiting");
     away = false;
     await back;
-    expect((await run("fileImage", { session, path: "shot.png" })).type).toBe("image/webp");
+    expect((await run("fileImage", { session, path: "shot.png" })).copy).toBe(true);
 }, 20_000);
 
 test("every picture in a reply is drawn where it's written", () => {
@@ -173,6 +181,12 @@ test("every picture in a reply is drawn where it's written", () => {
     expect(markdown("[![a](a.png)](https://example.com)") as unknown[]).toEqual([img("a.png", "a")]);
     expect(markdown("- ![a](file:///tmp/a.png)") as unknown[]).toEqual([{ k: "list", items: [{ md: [img("/tmp/a.png", "a")] }] }]);
     expect(markdown("| Before | After |\n|---|---|\n| ![b](b.png) | now ![a](a.png) |")[0]).toMatchObject({ rows: [[[{ t: "b", p: "b.png" }], [{ t: "now " }, { t: "a", p: "a.png" }]]] });
+    expect(markdown("| ![b](b.png) |\n|---|\n| x |")[0]).toMatchObject({ head: [[{ t: "b", p: "b.png" }]] });
+    // In bold, among a link's words, in a heading: what's around it stays what it was.
+    expect(markdown("**![a](a.png)**") as unknown[]).toEqual([img("a.png", "a")]);
+    expect(markdown("[See ![a](a.png) here](https://example.com)") as unknown[]).toEqual([{ k: "p", r: [{ t: "See", a: "https://example.com" }] }, img("a.png", "a"), { k: "p", r: [{ t: "here", a: "https://example.com" }] }]);
+    expect(markdown("## Result ![a](a.png)") as unknown[]).toEqual([{ k: "h", n: 2, r: [{ t: "Result" }] }, img("a.png", "a")]);
+    expect(markdown("![Progress](100%.png)") as unknown[]).toEqual([img("100%.png", "Progress")]);
     // From the web it isn't loaded: a link to it, in a line too.
     expect(markdown("See ![a chart](https://example.com/a.png)") as unknown[]).toEqual([{ k: "p", r: [{ t: "See " }, { t: "a chart", a: "https://example.com/a.png" }] }]);
 });

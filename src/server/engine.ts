@@ -34,7 +34,7 @@ import { deleteScript, findScript, findSetupScript, listScripts, markUsed, reord
 import { checkGrant, SetupTickets, setupTrusted } from "./setup";
 import { RpcError } from "./rpc-error";
 export { RpcError };
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "fs";
 import { lstat, readdir, realpath, stat } from "fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
@@ -5010,7 +5010,7 @@ export class Engine {
      * never an SVG (it can carry script), and read as a regular file to a
      * bound, so a FIFO named like an image can't block the server.
      */
-    private async readImage(p: Record<string, any>): Promise<{ mediaType: string; data: string }> {
+    private async readImage(p: Record<string, any>): Promise<{ mediaType: string; data: string; copy?: true; version?: string }> {
         const { cwd } = this.openScope(p);
         const path = checkPathInput(p.path);
         let real: string;
@@ -5029,7 +5029,11 @@ export class Engine {
         const mediaType = sniffImage(bytes);
         if (!mediaType) throw new RpcError(`${p.path} isn't a PNG, JPEG, GIF or WebP image`, "not_image");
         const image = { mediaType, data: bytes.toString("base64") }, box = boxOf(p.box);
-        return box ? fitted(image, box) : image;
+        if (!box) return image;
+        // Which bytes these are: one asked for again, larger, is the same picture or it's said that it isn't.
+        const version = createHash("sha256").update(bytes).digest("hex").slice(0, 24);
+        if (typeof p.version === "string" && p.version !== version) throw new RpcError(`${p.path} has changed since`, "changed");
+        return { ...(await fitted(image, box)), version };
     }
 
     /**
