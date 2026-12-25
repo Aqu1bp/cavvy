@@ -44,9 +44,10 @@ struct Got: Sendable { let im: UIImage; let whole: Bool }
                 try Task.checkCancellation()
                 guard let c = (error as? LinkError)?.code, c == "disconnected" || c == "not_open" else { throw error }
                 waits(true)
+                // First: the conversation's own connection is known to be gone a moment after this one, and there before it answers.
+                try await Task.sleep(for: .seconds(min(8, 0.5 * pow(2, Double(tries)))))
                 _ = try? await Store.engine.call("backOn", ["session": session])
-                // Said to be there, and not answering yet.
-                try await Task.sleep(for: .seconds(min(8, 0.4 * pow(2, Double(tries)))))
+                try Task.checkCancellation()
                 tries += 1
                 waits(false)
             }
