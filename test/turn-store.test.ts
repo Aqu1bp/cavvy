@@ -13,7 +13,8 @@ const { startServer } = await import("../src/server/server");
 const { applyOp } = await import("../src/server/timeline");
 const { writeThread } = await import("../scripts/perf-thread");
 const { TurnStore } = await import("../src/server/turn-store");
-const { findSessionAnywhere, Session } = await import("../src/agent/session");
+const { Session } = await import("../src/agent/session");
+const { findSessionAnywhere } = await import("../src/agent/session-list");
 const { turnStoring, turnBuilding, storedFirst } = await import("../src/server/runtime");
 // An open from the store reads only its last turns' heads (the rest as they're asked for): as few as it reads, so that
 // these sessions (60 to 150 turns) have earlier turns left to read.
@@ -127,7 +128,7 @@ async function everything(id: string) {
     await fillThoughts(id);
     // Every sub-agent: as listed (those not sent are only counted as it opens), and whole.
     const list = (await call("session.agentList", { id })) as AgentRun[];
-    const agents = [];
+    const agents: AgentRun[] = [];
     for (const a of list) agents.push(await call("session.agent", { id, agentId: a.id }));
     return unset({ turns: lessOpenNotice(v.turns), agents: v.agents, list, whole: agents });
 }
@@ -485,11 +486,11 @@ test(`${what} opened the first time is named after its first prompt while its ea
         let release!: () => void;
         turnBuilding.held = new Promise<void>((r) => (release = r));
         await call("session.open", { id: t.id, last: 5 });
-        expect(rt().earlierBuilt).toBeDefined();
+        expect(rt().transcript.building).toBeDefined();
         expect(rt().firstPrompt()).toBe(whole);
         release();
         turnBuilding.held = undefined;
-        await rt().allTurns();
+        await rt().transcript.allTurns();
         expect(rt().firstPrompt()).toBe(whole);
         await close(t.id);
     } finally {
@@ -548,7 +549,7 @@ test("a long session opened the first time puts its turns in its store a slice a
     let inTask = 0;
     let most = 0;
     let all = 0;
-    TurnStore.prototype.put = function (this: InstanceType<typeof TurnStore>, ...args: Parameters<typeof put>) {
+    TurnStore.prototype.put = function (this: typeof TurnStore.prototype, ...args: Parameters<typeof put>) {
         inTask++;
         all++;
         most = Math.max(most, inTask);
@@ -591,7 +592,7 @@ test("a long Claude Code session opened the first time lets go of its messages o
     const file = findSessionAnywhere(t.id)!;
     await open(t.id, { last: 10 });
     const rt = srv.engine.runtimes.get(t.id)!;
-    await rt.openDone();
+    await rt.transcript.openDone();
     expect(rt.session.historyDigest).toBeDefined();
     expect((rt.session as any).loadedMessages).toHaveLength(0);
     const targets = await call("session.rewindTargets", { id: t.id });
@@ -621,11 +622,11 @@ test("a session whose messages are under half its file lets go of them once open
     await open(t.id, { last: 10 });
     const rt = srv.engine.runtimes.get(t.id)!;
     // Its earlier turns left in the store: opened from it, not built again.
-    expect((rt as any).unread?.turns).toBeGreaterThan(0);
-    await rt.openDone();
+    expect((rt.transcript as any).unread?.turns).toBeGreaterThan(0);
+    await rt.transcript.openDone();
     await new Promise((r) => setTimeout(r, 10));
     // Opened from its store, and from a checkpoint with its messages in it (no digest).
-    expect((rt as any).store).toBeDefined();
+    expect((rt.transcript as any).store).toBeDefined();
     expect((rt.session as any).digestible).toBe(false);
     expect(rt.session.historyDigest).toBeDefined();
     expect((rt.session as any).loadedMessages).toHaveLength(0);

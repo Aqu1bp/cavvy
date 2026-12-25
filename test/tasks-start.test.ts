@@ -48,7 +48,7 @@ engine.clients.add(client);
 afterAll(() => engine.stop());
 const project = realpathSync(createDemoProject(tempDir("tasks-app-"), { git: false }));
 dirs.push(project);
-const call = <T = any>(method: string, params: Record<string, unknown>) => engine.handle(client, method, params) as Promise<T>;
+const call = <T = any>(method: import("../src/server/protocol").Method, params: Record<string, unknown>) => engine.handle(client, method, params) as Promise<T>;
 
 type Rt = Awaited<ReturnType<typeof engine.createSession>>;
 const turns = (rt: Rt) => rt.snapshot().turns;
@@ -497,15 +497,15 @@ describe("tasks.start", () => {
         const folder = realpathSync(tempDir("tasks-model-"));
         dirs.push(folder);
         const e = engine as any;
-        const check = e.checkTaskModel;
+        const check = e.tasks.checkTaskModel;
         // Past the check before anything is made (as a model gone from the list in between would be).
-        e.checkTaskModel = async () => undefined;
+        e.tasks.checkTaskModel = async () => undefined;
         try {
             const before = new Set(engine.runtimes.keys());
             await expect(call("tasks.start", { cwd: folder, title: "Fix it", prompt: "Fix it.", model: "nobody:x", origin: { key: "s0#model", session: "s0", title: "x" } })).rejects.toMatchObject({ code: "model_unavailable" });
             expect([...engine.runtimes.keys()].filter((id) => !before.has(id))).toEqual([]);
         } finally {
-            e.checkTaskModel = check;
+            e.tasks.checkTaskModel = check;
         }
     });
 
@@ -661,13 +661,13 @@ describe("tasks.start", () => {
         const rt = await suggestingSession();
         const host = rt.toolState.suggest!;
         const r = rt as any;
-        r.turnId = "turn-a";
+        r.running.current = "turn-a";
         for (const t of ["A", "B"]) expect(host.suggest({ title: t, prompt: "p", why: "w" }, `a-${t}`)).toEqual({ ok: true });
         expect(host.suggest({ title: "C", prompt: "p", why: "w" }, "a-C")).toEqual({ ok: true });
         expect(host.suggest({ title: "D", prompt: "p", why: "w" }, "a-D")).toEqual({ error: expect.stringContaining("3 tasks this turn") });
-        r.turnId = "turn-b";
+        r.running.current = "turn-b";
         expect(host.suggest({ title: "D", prompt: "p", why: "w" }, "b-D")).toEqual({ ok: true });
-        r.turnId = undefined;
+        r.running.current = undefined;
     });
 
     test("a folder opened without its configuration: so is the worktree a start makes from it, with no second question", async () => {
@@ -903,19 +903,19 @@ describe("what's already suggested in the repository", () => {
         await b.ready;
         const row = () => engine.listSessions(500).find((s) => s.id === a.id);
         await call("session.delete", { id: a.id });
-        expect((engine as any).suggestedIn(project)).toEqual([]);
+        expect(engine.tasks.suggestedIn(project)).toEqual([]);
         expect(suggest(b, TITLE, "b1")).toEqual({ ok: true });
         await call("session.suggestion", { id: b.id, suggestionId: "b1", action: "dismissed" });
         await call("session.restore", { id: a.id });
         expect(engine.runtimes.has(a.id)).toBe(false);
         expect(row()).toMatchObject({ live: false, suggested: 1 });
-        expect((engine as any).suggestedIn(project).filter((k: any) => k.session === a.id)).toHaveLength(1);
+        expect(engine.tasks.suggestedIn(project).filter((k: any) => k.session === a.id)).toHaveLength(1);
     });
 
     test("its CLI compacting by itself mid-turn: its agent is told its own again", async () => {
         const a = await suggestingSession();
         // As Claude Code and Codex say it (a notice, not a compaction of Cavvy's).
-        (a as any).onEvent({ type: "notice", level: "info", message: "Claude Code compacted its context.", data: { compacted: true } });
+        (a as any).stream.onEvent({ type: "notice", level: "info", message: "Claude Code compacted its context.", data: { compacted: true } });
         await a.send("carry on");
         await until(() => notes(a).some((n) => n.startsWith("carry on")) && a.idle);
         expect(notes(a).find((n) => n.startsWith("carry on"))).toContain(`“${TITLE}” (waiting). Don't suggest it again.`);

@@ -1,6 +1,7 @@
 // A long session read with "Show earlier", opened again: on a reconnect, a reload, and after the window let it go (and
 // the server read it in anew: its turn ids numbered anew, an old one another turn's). Each time it comes with its last
 // turns, as fit its first screens, not every turn the window had: the place read comes back with them (loadEarlierTo).
+import { blankAnswer } from "../helpers/gui-socket";
 import assert from "node:assert/strict";
 import { Socket } from "../helpers/gui-socket";
 
@@ -55,13 +56,16 @@ class ServerSocket extends Socket {
         } else if (method === "hello" || method === "settings.get") reply({});
         else if (method === "session.close" || method === "session.shown") reply(null);
         else if (method === "sessions.lists") reply({ sessions: [], archived: [], seq: 0 });
-        else reply([]);
+        else reply(blankAnswer(method));
     }
 }
 globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r)); };
 
-const { start, rpc, openSession, loadEarlier, loadEarlierTo, handleFor, fillGap, forgetEarlier, OPEN_TURNS, OPEN_BYTES } = await import("../../gui/src/state/app");
+const { start } = await import("../../gui/src/state/events");
+const { rpc, OPEN_TURNS, OPEN_BYTES } = await import("../../gui/src/state/app");
+const { openSession } = await import("../../gui/src/state/navigation");
+const { loadEarlier, loadEarlierTo, handleFor, fillGap, forgetEarlier } = await import("../../gui/src/state/handles");
 const { keyedTurn, placeBefore, turnKey } = await import("../../gui/src/lib/transcript-scroll");
 Object.assign(rpc, { credentials: async () => ({ url: "ws://test", token: "test" }) });
 const lastOpen = () => opens.filter((o) => o.id === "long").at(-1)!;

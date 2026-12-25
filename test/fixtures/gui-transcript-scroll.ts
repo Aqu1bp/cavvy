@@ -11,7 +11,7 @@ import { KeyedList } from "../../gui/src/lib/keyed-list";
 
 // Real Solid effects/reconciliation; deterministic layout and browser scheduling
 // at the DOM boundary let these regressions run without listening on a socket.
-const frames = new Map<number, () => void>();
+const frames = new Map<number, (now: number) => void>();
 let sequence = 0;
 const observers = new Map<() => void, Set<Node>>();
 const raf = (fn: (now: number) => void) => { frames.set(++sequence, fn); return sequence; };
@@ -277,7 +277,7 @@ const mount = (handle: any, runFrame = true, View = Transcript) => {
     }
     return dispose;
 };
-const scroller = () => all(root).find((n) => has(n, "transcript"))!;
+const scroller = () => all(root).find((n) => has(n, "transcript")) as Node & { listeners: Record<string, (e: any) => void>; scrollTop: number };
 /** The reader scrolling (well after any write of ours: Transcript.tsx's ENGINE_MS). */
 const scroll = (value: number) => { clock += 1000; (scroller() as any).scrollTop = value; scroller().props.onScroll(); };
 /** The engine moving the scroll position at once, as WebKit does undoing a write of ours. */
@@ -411,7 +411,7 @@ try {
     // scroll event, mustn't take where that pushed the view for the place read: it would climb every time.
     dispose = mount(a);
     scroll(4000);
-    const firstInView = () => all(root).find((n) => n.tag === "article" && n.getBoundingClientRect().bottom > 0) as any;
+    const firstInView = () => all(root).find((n) => n.tag === "article" && (n as any).getBoundingClientRect().bottom > 0) as any;
     const placeRead = [firstInView().props["data-turn"], firstInView().getBoundingClientRect().top];
     const aboveRead = `turn-${Number(placeRead[0].slice(5)) - 1}`;
     for (const via of ["the next batch", "a scroll event", "the next batch again"]) {

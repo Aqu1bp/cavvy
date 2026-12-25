@@ -40,10 +40,10 @@ function session(recipe: Record<string, unknown> = acmeRecipe("device"), o: { ma
     const shown: string[] = [];
     const wakes = new WakeQueue({ coalesceMs: 0 });
     const watchers = new WatcherMap();
-    const saved: SignInRecipe[] = [];
+    const saved: (Omit<SignInRecipe, "status"> & { status?: SignInRecipe["status"] })[] = [];
     let ids = 0;
     const s = new SessionSignIns({
-        recipes: () => [recipe as unknown as SignInRecipe, ...saved],
+        recipes: () => [recipe as unknown as SignInRecipe, ...saved.map((r) => ({ ...r, status: r.status ?? { run: "" } }))],
         machine: (name) => (o.machine ? o.machine(name) : { host: localSignInHost({ away: false }) }),
         newId: () => `c${++ids}`,
         wakes: () => wakes,

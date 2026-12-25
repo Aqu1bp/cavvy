@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { InputDialog, MessageDialog, SelectDialog, frame, frameInner, type SelectDialogOptions } from "../src/ui/dialogs";
 import { KeyParser, type Key } from "../src/ui/keys";
-import { stripAnsi, theme, width } from "../src/ui/ansi";
+import { theme, width } from "../src/ui/ansi";
+import { stripAnsi } from "../src/util/ansi-text";
 import type { SelectItem } from "../src/ui/components";
 import { alsoRunInOtherColorMode } from "./helpers/color-mode";
 

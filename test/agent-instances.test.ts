@@ -131,3 +131,26 @@ test("removed, its secrets go, and its sessions can't start it as its CLI's own 
     expect(providerLabel("claude-code@gone")).toBe("Claude Code · gone");
     expect(providerLabel("anthropic")).toBe("Anthropic API");
 });
+
+test("an instance of Claude Code is given what Claude Code is: the user's agents, and each group of tools explained once", async () => {
+    const { Agent } = await import("../src/agent/agent");
+    const { Session } = await import("../src/agent/session");
+    const { PermissionChecker } = await import("../src/permissions/checker");
+    const cwd = tempDir("agent-instances-given-");
+    const given = async (provider: string) => {
+        let turn: { agents?: unknown; orchestrator?: { tools: string[]; instructions: string } } | undefined;
+        const backend = { agentBackend: true, setMode() {}, listModels: async () => [], runTurn: async (t: typeof turn) => ((turn = t), { reason: "done", text: "ok", actions: [] }) };
+        const agent = new Agent({
+            session: Session.create(cwd, { persist: false }), model: { provider, id: "default" }, client: backend, settings: () => ({}), checker: new PermissionChecker(() => ({}), cwd), tools: [],
+            mode: { get: () => "default", set() {} }, toolState: { cwd, projectRoot: cwd, fileState: new Map(), todos: [], shells: new Map(), suggest: {} }, listings: () => [],
+            host: { emit() {}, ui: {}, askPermission: async () => ({ allow: true }) },
+        } as never);
+        await agent.run([{ type: "text", text: "hi" }], { signal: new AbortController().signal });
+        await agent.dispose();
+        return { agents: turn?.agents, tools: turn?.orchestrator?.tools, instructions: turn?.orchestrator?.instructions };
+    };
+    const own = await given("claude-code");
+    expect(own.agents).toBeDefined();
+    expect(own.tools).toContain("suggest_task");
+    expect(await given("claude-code@router")).toEqual(own);
+});

@@ -30,8 +30,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 test("targets are watched until it has said where they are and nothing has moved for a while, then let go of", async () => {
     const f = fixture();
-    f.obs.observe("a");
-    f.obs.observe("b");
+    f.obs.observe("a" as never);
+    f.obs.observe("b" as never);
     expect([...io.targets]).toEqual(["a", "b"]);
     // No frame yet to say where they are: still watched.
     await sleep(50);
@@ -47,7 +47,7 @@ test("targets are watched until it has said where they are and nothing has moved
 
 test("a scroll, a change in size, or a new target watches all of them again", async () => {
     const f = fixture();
-    f.obs.observe("a");
+    f.obs.observe("a" as never);
     io.emit([{ target: "a" }]);
     await sleep(50);
     expect(io.targets.size).toBe(0);
@@ -60,10 +60,10 @@ test("a scroll, a change in size, or a new target watches all of them again", as
     expect([...io.targets]).toEqual(["a"]);
     io.emit([{ target: "a" }]);
     await sleep(50);
-    f.obs.observe("b");
+    f.obs.observe("b" as never);
     expect([...io.targets]).toEqual(["a", "b"]);
     // One no longer wanted isn't watched again.
-    f.obs.unobserve("a");
+    f.obs.unobserve("a" as never);
     io.emit([{ target: "b" }]);
     await sleep(50);
     f.obs.wake();
@@ -73,12 +73,12 @@ test("a scroll, a change in size, or a new target watches all of them again", as
 
 test("once disconnected, nothing wakes it and it stops listening", async () => {
     const f = fixture();
-    f.obs.observe("a");
+    f.obs.observe("a" as never);
     f.obs.disconnect();
     expect(f.listeners.size).toBe(0);
     expect(ro.targets.size).toBe(0);
     f.obs.wake();
-    f.obs.observe("b");
+    f.obs.observe("b" as never);
     expect(io.targets.size).toBe(0);
     await sleep(50);
     expect(f.seen).toEqual([]);

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Highlighter, highlightCode, langFromPath, normalizeLang } from "../src/ui/highlight";
-import { colorEnabled, stripAnsi, theme } from "../src/ui/ansi";
+import { colorEnabled, theme } from "../src/ui/ansi";
+import { stripAnsi } from "../src/util/ansi-text";
 import { alsoRunInOtherColorMode } from "./helpers/color-mode";
 
 const samples: Record<string, string> = {

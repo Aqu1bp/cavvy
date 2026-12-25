@@ -10,7 +10,7 @@ const accepted: { id: string; text: string }[] = [];
 const notices: { text: string; action?: { run: () => void } }[] = [];
 const errors: unknown[] = [];
 const calls: { method: string; params: any }[] = [];
-const app = { activeId: "original" as string | undefined, homeCwd: "/project", settings: { model: "mock:model" as string | undefined }, homeMode: "default" };
+const app = { activeId: "original" as string | undefined, homeCwd: "/project", settings: { model: "mock:model" as string | undefined }, homeMode: "default", models: [], providers: [], limits: {}, conn: "open" };
 let failure: unknown = new RpcError("Unknown command /oops", "unknown_command");
 let created = 0;
 /** Where the last session made from Home was asked for, and in which mode (actions.ts send). */
@@ -45,7 +45,7 @@ function submit() {
         accepted: (id) => accepted.push({ id, text: submitted.draft.text }),
     }).then((ok) => { if (ok) draft.clearSent(submitted, ok === "command"); return ok; });
 }
-mock.module("../../gui/src/state/app", () => ({
+const state = () => ({
     app, rpc, rpcFor: () => rpc, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: noop, connFor: () => app.conn, awayMachine: () => undefined, overLink: () => false, machineFor: () => undefined, homeCwdAfter: () => app.homeCwd, awayUnopened: () => false, homeHere: () => {}, homeOnMachine: () => false, homeModeOf: () => app.homeMode, homeShownMode: () => "plan", homeAt: () => ({}), homeDraftKey: () => "home", homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, asksOwnWorktree: () => true, unmadeWorktree: noop, startPicked: () => picked, clearHomeChoice: (_cwd: string, _on: unknown, sent: { start?: string }) => { assert.equal(app.activeId, "created"); if (sent.start === picked) picked = undefined; }, startGone: noop, setHomeDirect: () => {}, setHomeMaking: () => {}, setHomeAwayMode: () => false, updateHomeSettings: () => undefined, homeOn: () => undefined, homeSettings: () => app.settings, reportError: (e: unknown) => errors.push(e),
     toast: (text: string, _level: string, action: any) => notices.push({ text, action }),
     createSession: async (_cwd: string, at: { mode?: string }, own?: { from?: string }) => { created++; createdAt = at; createdFrom = own?.from; return { id: "created" }; }, setApp: (key: string, value: any) => {
@@ -57,7 +57,8 @@ mock.module("../../gui/src/state/app", () => ({
     },
     activate: noop, agentReady: async () => {}, dropHandle: noop, rowOf: noop, forkMakingOf: () => undefined, forkSession: noop, handleFor: noop, importCliSession: noop, markSeen: noop, noModel: () => false, refreshModels: noop, refreshProjects: noop,
     refreshProviders: noop, refreshSessions: noop, refreshSettings: noop, requestTrust: noop, revealBackground: noop, serversUi: noop,
-}));
+});
+for (const file of ["app", "handles", "toasts", "machines", "sessions", "navigation", "home", "events", "notifications"]) mock.module(`../../gui/src/state/${file}`, state);
 // No servers here: the window is on this computer.
 mock.module("../../gui/src/lib/platform", () => ({ copyText: noop, pickFolder: noop, machine: undefined, isPhone: false, electron: undefined }));
 mock.module("../../gui/src/state/prefs", () => ({ prefs: {}, setPrefs: noop }));
@@ -181,7 +182,7 @@ carried.length = 0;
 assert.equal(await submit(), false);
 assert.equal(created, before + 1);
 // The session is made but its message refused: Home keeps its pages with its draft.
-assert.deepEqual(carried, []);
+assert.deepEqual(carried, [] as unknown[][]);
 // Asked for in the mode Home shows (homeShownMode), not left to the server: it starts in it.
 assert.equal(createdAt?.mode, "plan");
 // And from the branch picked there, which stays picked until its message is taken: then the next one is the usual.
@@ -197,7 +198,7 @@ assert.equal(created, before + 1);
 assert.equal(app.activeId, "created");
 assert.equal(picked, undefined);
 // Accepted: the pages go with it, from the folder it was sent from.
-assert.deepEqual(carried, [["created", "/project", undefined]]);
+assert.deepEqual(carried, [["created", "/project", undefined]] as unknown[][]);
 composer.dispose();
 composer = mount("home");
 assert.equal(composer.text(), "");

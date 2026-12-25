@@ -22,6 +22,8 @@ test.each([false, true])("real Task execution folds child records, including mod
     const { PermissionChecker } = await import("../src/permissions/checker");
     const { BUILTIN_TOOLS } = await import("../src/tools/index");
     const session = Session.create(iso.home, { persist: false });
+    session.setAccount("anthropic", "work");
+    const hookAccounts: (string | undefined)[] = [];
     const tally = new TurnTally();
     let turns = 0;
     const model = providerWithMock().staticInfo("claude-sonnet-5-5");
@@ -30,7 +32,7 @@ test.each([false, true])("real Task execution folds child records, including mod
         session, model, settings: () => modeledHook ? { hooks: { Stop: [{ type: "prompt", prompt: "Done?", model: "anthropic:claude-sonnet-5-5" }], SubagentStop: [{ type: "prompt", prompt: "Done?", model: "anthropic:claude-sonnet-5-5" }] } } : {}, tools: BUILTIN_TOOLS,
         helpers: {
             complete: async () => '{"ok":true}',
-            resolveModel: async () => ({ model, client: { listModels: async () => [model], stream: async () => ({ role: "assistant", provider: model.provider, model: model.id, content: [{ type: "text", text: '{"ok":true}' }], usage }) } }),
+            resolveModel: async () => ({ model, client: { listModels: async () => [model], stream: async ({ account }) => { hookAccounts.push(account); return { role: "assistant", provider: model.provider, model: model.id, content: [{ type: "text", text: '{"ok":true}' }], usage }; } } }),
         },
         checker: new PermissionChecker(() => ({}), iso.home),
         mode: { get: () => "bypassPermissions", set: () => {} },
@@ -52,6 +54,8 @@ test.each([false, true])("real Task execution folds child records, including mod
         const reason = await agent.run([{ type: "text", text: "delegate" }], { signal: new AbortController().signal });
         expect(reason).toBe("done");
         expect(turns).toBe(3);
+        // The session's account, not the CLI's own.
+        if (modeledHook) expect(hookAccounts.at(-1)).toBe("work");
         const result = tally.result(reason, session.meta.id, "anthropic:claude-sonnet-5-5");
         const count = modeledHook ? 5 : 3;
         expect(result).toMatchObject({ result: "parent answer", num_turns: 2, total_cost_usd: Number((count * .010503).toFixed(6)),
@@ -81,7 +85,7 @@ test.each([false, true])("child compaction reports its saved spend, including tr
             content: [{ type: "text", text: fallback && ++calls === 1 ? "" : "summary" }], usage: { inputTokens: 100, outputTokens: 20, cost: .01 } }) },
     });
     try {
-        expect(await agent.compact({ auto: true, signal: new AbortController().signal })).toBe(true);
+        expect(await agent.context.compact({ auto: true, signal: new AbortController().signal })).toBe(true);
         const count = fallback ? 2 : 1;
         expect(tally.cost).toBeCloseTo(count * .01, 10);
         expect(session.cost).toBe(tally.cost);

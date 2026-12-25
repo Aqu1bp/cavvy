@@ -18,7 +18,9 @@ const { writeThread } = await import("../scripts/perf-thread");
 // work shown folded (the default: gui/src/state/app.ts opening).
 const { OPEN_TURNS, OPEN_BYTES } = await import("../gui/src/state/app");
 const { findKeeping } = await import("../src/server/runtime");
-const { Session, checkpointing, findSessionAnywhere } = await import("../src/agent/session");
+const { Session } = await import("../src/agent/session");
+const { checkpointing } = await import("../src/agent/session-checkpoint");
+const { findSessionAnywhere } = await import("../src/agent/session-list");
 const { uiLogFile } = await import("../src/server/history");
 const { imageKey, readKept, toolImagesDir } = await import("../src/server/tool-images");
 // What Find searches, let go of soon after it was used (as it is a while after: runtime.ts findKeeping).
@@ -197,10 +199,10 @@ async function keptOpen(kind: "cli" | "native", items: number): Promise<number |
     const t = writeThread({ cwd, items, kind, seed: 7 });
     const open = await ok("session.open", { id: t.id, last: OPEN_TURNS, budget: OPEN_BYTES, fold: true });
     // What Find fills, taken before it does: findKeeping.ms after, the session has another in its place.
-    const found = new WeakRef((srv.engine.runtimes.get(t.id) as unknown as { findCache: object }).findCache);
+    const found = new WeakRef((srv.engine.runtimes.get(t.id)!.transcript as unknown as { findCache: object }).findCache);
     const find = await ok("session.find", { id: t.id, query: "Turn 7:", before: open.msg.result.turns[0].id });
     expect(find.msg.result.matches).toHaveLength(1);
-    await srv.engine.runtimes.get(t.id)!.openDone();
+    await srv.engine.runtimes.get(t.id)!.transcript.openDone();
     const opened = await heapWithout(found, "what Find kept");
     const session = new WeakRef<object>(srv.engine.runtimes.get(t.id)!);
     await ok("session.close", { id: t.id });

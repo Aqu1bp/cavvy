@@ -303,7 +303,7 @@ describe("when its model has read a message: with the first response begun after
         };
         const conn = new AcpConnection(rec as any, () => {}, host().h, agentCli(cli)!, acpAgent(cli), `/tmp/acp-${cli}`, () => source);
         await conn.initialize();
-        await conn.open({ settings: { mode: "default" } });
+        await conn.open({ settings: { model: backendModel(cli, "default"), mode: "default" } });
         const { ref } = await conn.prompt({ text: "Go", images: [] });
         let answers = 0;
         return {

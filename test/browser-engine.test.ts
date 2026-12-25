@@ -58,7 +58,7 @@ describe("the DevTools client", () => {
             message(ws, raw) {
                 const m = JSON.parse(String(raw)) as Msg;
                 received.push(m);
-                const reply = (body: object) => ws.send(JSON.stringify({ id: m.id, ...(m.sessionId ? { sessionId: m.sessionId } : {}), ...body }));
+                const reply = (body: object) => void ws.send(JSON.stringify({ id: m.id, ...(m.sessionId ? { sessionId: m.sessionId } : {}), ...body }));
                 switch (m.method) {
                     case "Hold":
                         // answered when the test says, in any order
@@ -209,7 +209,7 @@ describe("the DevTools client", () => {
             const stop = new AbortController();
             const cancelled = CdpClient.connect(`ws://127.0.0.1:${mute.port}/`, { signal: stop.signal }).catch((x) => x as Error);
             stop.abort();
-            expect((await cancelled).message).toBe("Connecting to the browser was cancelled");
+            expect((await cancelled as Error).message).toBe("Connecting to the browser was cancelled");
             expect(((await CdpClient.connect(url, { signal: AbortSignal.abort() }).catch((x) => x)) as Error).message).toBe("Connecting to the browser was cancelled");
         } finally {
             mute.stop(true);
@@ -348,7 +348,7 @@ describe("starting the browser", () => {
         const pending = launchChrome({ executable: program, profile: join(tempDir("cavvy-browser-profile-"), "p"), startupMs: 20_000, signal: cancelled.signal }).catch((x) => x as Error);
         await Bun.sleep(150);
         cancelled.abort();
-        expect((await pending).message).toContain("Starting the browser was cancelled");
+        expect((await pending as Error).message).toContain("Starting the browser was cancelled");
     });
 
     test("a program that isn't there is an error, not a hang", async () => {

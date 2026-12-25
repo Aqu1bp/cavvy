@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { commandCut, commandLabel, commandMeta, exitCode, firstStep, highlightShell, outputLines, passTally, taskOf, type ShellToken } from "../gui/src/lib/command-row";
+import { commandCut, commandLabel, commandMeta, exitCode, firstStep, highlightShell, outputLines, passTally, taskOf, type ShellToken } from "../src/words/command-row";
 
-// A command's row (gui/src/lib/command-row.ts): its command highlighted when it's opened, and what the row says
+// A command's row (src/words/command-row.ts): its command highlighted when it's opened, and what the row says
 // folded (its exit code, a test run's tally, its summary). Activity.tsx draws from these; find.ts counts the same words.
 
 const kinds = (tokens: ShellToken[], cls: ShellToken["cls"]) => tokens.filter((t) => t.cls === cls).map((t) => t.text);

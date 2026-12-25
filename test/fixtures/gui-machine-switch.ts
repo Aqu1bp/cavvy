@@ -2,6 +2,7 @@
 // one session of its own, and a server ("box") with one of its own, listed beside it. Picking box's session opens it
 // in the same page, over a connection to box's Cavvy (asked of this computer's: servers.connect), as picking another
 // of the window's own would: the page isn't loaded again, and no row leaves the sidebar on the way.
+import { blankAnswer } from "../helpers/gui-socket";
 import assert from "node:assert/strict";
 import { Socket } from "../helpers/gui-socket";
 
@@ -61,14 +62,14 @@ class ServerSocket extends Socket {
             opened.push({ url: this.url, id: params.id });
             reply({ seq: 0, epoch: "e", state: { id: params.id, cwd: "/srv/app", busy: false, interactions: [] }, turns: [{ id: `${params.id}-t`, status: "done", startedAt: 1, prompt: { text: "hi" }, blocks: [] }], agents: [] });
         } else if (method === "models.list") reply(onBox ? [{ provider: "boxp", providerName: "Box's", status: "ok", models: [{ ref: "boxp:only-on-box", id: "only-on-box", name: "Only on box", provider: "boxp" }] }] : []);
-        else if (method === "limits.get") reply(onBox ? [{ provider: "claude-code", accountId: "default", windows: [{ label: "Weekly", usedPercent: 91 }], reached: false, at: 1 }] : []);
+        else if (method === "limits.get") reply(onBox ? [{ provider: "claude-code", accountId: "default", windows: [{ id: "seven_day", label: "Weekly", usedPercent: 91 }], reached: false, at: 1 }] : []);
         else if (method === "providers.list") reply(cli(onBox ? [{ id: "default", name: "Default" }, { id: "work", name: "Work on box" }] : [{ id: "default", name: "Default" }]));
         else if (method === "session.setAccount" || method === "accounts.setDefault") {
             picked.push({ url: this.url, method, accountId: params.accountId ?? params.id });
             reply(null);
         } else if (method.startsWith("fs.") || method === "projects.browserMove") {
             looked.push({ url: this.url, method });
-            reply(method === "fs.mentions" ? [] : {});
+            reply(blankAnswer(method));
         } else if (method === "settings.get") reply(onBox ? { model: "boxp:only-on-box" } : {});
         else if (method === "projects.recent") reply(onBox ? [{ path: "/srv/app", name: "app", exists: true, trusted: true, needsTrust: [] }, { path: "/srv/api", name: "api", exists: true, trusted: true, needsTrust: [] }] : [{ path: "/home/me/web", name: "web", exists: true, trusted: true, needsTrust: [] }]);
         else if (method === "projects.inspect") {
@@ -83,15 +84,20 @@ class ServerSocket extends Socket {
             reply({ seq: 0, epoch: "e", state: { id: `made-${made.length}`, cwd: params.cwd, busy: false, interactions: [] }, turns: [], agents: [] });
         } else if (method === "session.send") {
             sent.push({ url: this.url, id: params.id, text: params.text });
-            reply(null);
+            reply({});
         } else if (method === "session.close" || method === "session.shown") reply(null);
-        else reply([]);
+        else reply(blankAnswer(method));
     }
 }
 globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
 const settle = async () => { for (let i = 0; i < 30; i++) await new Promise<void>((r) => setImmediate(r)); };
 
-const { start, rpc, app, activate, forgetSession, handleFor, upsertSession, setApp, modelsFor, providersFor, limitsFor, rpcFor, warmFor, homeOn, homeSettings, machineFor, homeModeOf, homeProjects, homeDraftKey } = await import("../../gui/src/state/app");
+const { start } = await import("../../gui/src/state/events");
+const { rpc, app, setApp, rpcFor, homeOn, machineFor } = await import("../../gui/src/state/app");
+const { activate, warmFor } = await import("../../gui/src/state/navigation");
+const { forgetSession, upsertSession } = await import("../../gui/src/state/sessions");
+const { handleFor } = await import("../../gui/src/state/handles");
+const { modelsFor, providersFor, limitsFor, homeSettings, homeModeOf, homeProjects, homeDraftKey } = await import("../../gui/src/state/machines");
 const { folderPickerOpen } = await import("../../gui/src/state/ui");
 Object.assign(rpc, { credentials: async () => ({ url: "ws://local.test/ws", token: "local-token" }) });
 try {
@@ -131,7 +137,7 @@ try {
     assert.deepEqual(modelsFor("b1").flatMap((g) => g.models.map((m) => m.ref)), ["boxp:only-on-box"]);
     assert.deepEqual(modelsFor("l1"), app.models);
     // Its accounts too: the ones signed in on box, and a pick switches the session there.
-    const names = (id: string | undefined) => providersFor(id).flatMap((p) => p.agentCli?.accounts.map((a) => a.name) ?? []);
+    const names = (id: string | undefined) => providersFor(id).flatMap((p) => p.agentCli?.accounts?.map((a) => a.name) ?? []);
     assert.deepEqual(names("b1"), ["Default", "Work on box"], "box's accounts for box's session");
     assert.deepEqual(names("l1"), ["Default"], "this computer's for its own");
     // And its accounts' plan limits: box's "Default" isn't this computer's.

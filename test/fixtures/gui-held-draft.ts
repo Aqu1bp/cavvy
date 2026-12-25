@@ -21,10 +21,12 @@ class ServerSocket extends Socket {
 }
 globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
 const settle = () => new Promise<void>((r) => setImmediate(r));
-const appModule = await import("../../gui/src/state/app");
-const { activate, handleFor, rpc } = appModule;
+const { rpc } = await import("../../gui/src/state/app");
+const { activate } = await import("../../gui/src/state/navigation");
+const { handleFor } = await import("../../gui/src/state/handles");
+const { start } = await import("../../gui/src/state/events");
 Object.assign(rpc, { credentials: async () => ({ url: "ws://test", token: "test" }) });
-appModule.start();
+start();
 await settle();
 Socket.instances.at(-1)!.open();
 await settle();

@@ -7,7 +7,8 @@ import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
 afterAll(() => iso.cleanup());
-const { Session, checkpointing, checkpointFile } = await import("../src/agent/session");
+const { Session } = await import("../src/agent/session");
+const { checkpointing, checkpointFile, readCheckpoint } = await import("../src/agent/session-checkpoint");
 const { forkSession } = await import("../src/agent/fork");
 import type { SuggestionRecord } from "../src/agent/suggestions";
 
@@ -74,7 +75,7 @@ test("read from a checkpoint", () => {
         Session.load(s.path).release(); // writes the checkpoint
         expect(existsSync(checkpointFile(s.path))).toBe(true);
         // Its suggestion line is behind the checkpoint now: what's read is the checkpoint's.
-        expect(JSON.parse(readFileSync(checkpointFile(s.path), "utf-8")).state.suggestions.map((r: SuggestionRecord) => r.id)).toEqual(["cp"]);
+        expect(readCheckpoint(s.path)!.state.suggestions!.map((r: SuggestionRecord) => r.id)).toEqual(["cp"]);
         const again = Session.load(s.path); // reads it
         expect(again.suggestions.get("cp")?.state).toBe("pending");
         again.release();

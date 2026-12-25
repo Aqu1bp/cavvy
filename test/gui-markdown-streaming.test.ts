@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { MarkdownRenderer, settle } from "../gui/src/lib/markdown";
+import { MarkdownRenderer, settle } from "../src/words/markdown";
 import { LAG_MS, lagFor, MAX_LAG_MS, nextGap, revealEnd, revealStep } from "../gui/src/lib/reveal";
 import { TRAIL_MS, trailTier } from "../gui/src/lib/stream-dom";
-import { Lexer, Marked } from "../gui/node_modules/marked/lib/marked.esm.js";
+import { Lexer, Marked } from "marked";
 
 // A finished reply's render is kept by its text for every renderer, so one compared with it comes from a module of its own.
-const { MarkdownRenderer: Fresh } = (await import("../gui/src/lib/markdown.ts?fresh")) as { MarkdownRenderer: typeof MarkdownRenderer };
+const { MarkdownRenderer: Fresh } = (await import("../src/words/markdown.ts?fresh" as string)) as { MarkdownRenderer: typeof MarkdownRenderer };
 const visible = (r: MarkdownRenderer, text: string, streaming = true) => r.segments(text, streaming).map((s) => s.kind === "html" ? { kind: s.kind, html: s.html } : { kind: s.kind, lang: s.lang, code: s.code, open: s.open });
 
 test("incremental Markdown agrees with a fresh parse at every streamed character", () => {
@@ -70,10 +70,10 @@ test("long Markdown lexes only the growing block on append, with safe full-parse
             this.lexer = (text: string, options?: any) => { chars += text.length; return lexer(text, options); };
         }
     }
-    const source = readFileSync(process.env.MARKDOWN_BEFORE ?? new URL("../gui/src/lib/markdown.ts", import.meta.url), "utf8").replace(/^import .*;\n/gm, "").replace(/export /g, "");
+    const source = readFileSync(process.env.MARKDOWN_BEFORE ?? new URL("../src/words/markdown.ts", import.meta.url), "utf8").replace(/^import .*;\n/gm, "").replace(/export /g, "");
     const js = new Bun.Transpiler({ loader: "ts" }).transformSync(source);
     // Renderer is used for plain escaping as well as by Marked.
-    const { Renderer } = require("../gui/node_modules/marked/lib/marked.esm.js");
+    const { Renderer } = require("../node_modules/marked/lib/marked.esm.js");
     const Counted = new Function("Marked", "Renderer", `${js}; return MarkdownRenderer;`)(CountedMarked, Renderer);
     const r = new Counted();
     // Enough that lexing the whole text on each update is far past the threshold below.

@@ -1,13 +1,13 @@
-// Drafted git text (src/server/git-generate.ts): what a pull request's model is shown, how its reply and a branch name
-// are read back; and a commit to a new branch (git-commit.ts newBranch), the one a draft name is for.
+// Drafted git text (src/git/generate.ts): what a pull request's model is shown, how its reply and a branch name
+// are read back; and a commit to a new branch (src/git/commit.ts newBranch), the one a draft name is for.
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate } from "./helpers/isolate";
 
 const iso = isolate();
-const { branchName, gitPrPrompt, parsePrText, prTemplate, slug } = await import("../src/server/git-generate");
-const { gitCommit } = await import("../src/server/git-commit");
+const { branchName, gitPrPrompt, parsePrText, prTemplate, slug } = await import("../src/git/generate");
+const { gitCommit } = await import("../src/git/commit");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 afterAll(() => iso.cleanup());
 

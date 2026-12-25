@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { isLocalUrl, MAX_LINE_LINKS, terminalLinks } from "../gui/src/lib/terminal-links";
 import { linkProvider } from "../gui/src/lib/terminal-link-provider";
 
-const shown = (text: string) => terminalLinks(text).map((l) => ({ text: text.slice(l.start, l.end), ...(l.kind === "url" ? { url: l.url } : { path: l.path, line: l.line, col: l.col }) }));
+const shown = (text: string): { text: string; url?: string; path?: string; line?: number; col?: number }[] => terminalLinks(text).map((l) => ({ text: text.slice(l.start, l.end), ...(l.kind === "url" ? { url: l.url } : { path: l.path, line: l.line, col: l.col }) }));
 
 describe("urls", () => {
     test("a dev server's address", () => {

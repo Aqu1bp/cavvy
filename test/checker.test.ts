@@ -906,10 +906,12 @@ describe("Bash", () => {
         expect(configTarget("cd .claude/worktrees/feature && bun test")).toBeUndefined();
         expect(configTarget("cd .claude/worktrees/feature && cp x ../../settings.json")).toBeDefined();
         // Linear in the command's length: long text full of `:.` or worktree paths stays quick.
-        const started = performance.now();
+        // The time it computes, not the clock's: a busy machine can hold it up for longer than that.
+        const started = process.cpuUsage();
         configTarget(`git commit -m ${JSON.stringify("a:.".repeat(50000))}`);
         configTarget("cp " + ".claude/worktrees/x/a ".repeat(10000) + "out");
-        expect(performance.now() - started).toBeLessThan(2000);
+        const { user, system } = process.cpuUsage(started);
+        expect((user + system) / 1000).toBeLessThan(2000);
     });
 
     test("an allowed program can't write OpenCode's global config, where XDG_CONFIG_HOME puts it too", () => {
@@ -1310,7 +1312,7 @@ describe("likelyHosts", () => {
 });
 
 describe("on one of the user's servers", () => {
-    // The machine can be rebuilt: only what reaches beyond it is always asked about (src/servers/role.ts), in the modes
+    // The machine can be rebuilt: only what reaches beyond it is always asked about (src/config/role.ts), in the modes
     // that ask. Read in Accept edits, where a command that isn't one of those is asked about as any command is.
     const there = () => new PermissionChecker(() => settings, W, () => undefined, () => true);
     const on = (cmd: string, mode: PermissionMode = "acceptEdits") => there().check(T("Bash"), bash(cmd), mode, W);

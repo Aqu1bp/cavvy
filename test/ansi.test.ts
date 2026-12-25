@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { bold, colorEnabled, padEnd, padStart, sanitizeLine, stripAnsi, truncate, width, wrapLine, wrapText } from "../src/ui/ansi";
+import { bold, colorEnabled, padEnd, padStart, truncate, width, wrapLine, wrapText } from "../src/ui/ansi";
+import { sanitizeLine, stripAnsi } from "../src/util/ansi-text";
 import { alsoRunInOtherColorMode } from "./helpers/color-mode";
 
 // Raw escape sequences, independent of colorEnabled.

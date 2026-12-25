@@ -36,7 +36,7 @@ async function claudeSession(env: Record<string, string>, o: { liveOff?: boolean
     Object.assign(process.env, env);
     const { Engine } = await import("../src/server/engine");
     const engine = new Engine();
-    const c = { subs: new Set<string>(), send: () => {} };
+    const c = { subs: new Set<string>(), send: (_ev: import("../src/server/protocol").ServerEvent) => {} };
     engine.clients.add(c);
     const cwd = createDemoProject(tempDir("steer-runtime-proj-"), { git: false });
     const snap = (await engine.handle(c, "session.create", { cwd })) as SessionSnapshot;
@@ -122,7 +122,7 @@ describe("steering a running Claude Code turn from the app", () => {
 /** The agent's id for the steer whose turn's prompt is `text` (Runtime.steeredTurns). */
 const idOf = (rt: { snapshot(): SessionSnapshot }, text: string): number => {
     const turn = rt.snapshot().turns.find((t) => t.prompt?.text === text)!;
-    return [...((rt as any).steeredTurns as Map<number, { turnId: string }>)].find(([, t]) => t.turnId === turn.id)![0];
+    return [...((rt as any).steered.steeredTurns as Map<number, { turnId: string }>)].find(([, t]) => t.turnId === turn.id)![0];
 };
 
 describe("Esc with a steer Claude Code never took", () => {
@@ -242,10 +242,10 @@ describe("Esc with a steer Claude Code never took", () => {
             expect(await until(() => Boolean(sent("left one")), 2000)).toBe(true);
             expect(shown(rt).map((t) => [t.prompt, t.steered])).toEqual([["start", false], ["taken one", true], ["left one", true]]);
             // One it doesn't know (its turn gone, its run over) isn't handed back: the agent keeps it, in a note.
-            expect((rt as any).unsteered([{ id: 99_999, texts: ["unknown"], attachments: [] }])).toEqual([]);
+            expect((rt as any).steered.unsteered([{ id: 99_999, texts: ["unknown"], attachments: [] }])).toEqual([]);
             // As the agent hands back the one Claude Code dropped (AgentHost.unsteered), by the id it gave it.
             const steer = idOf(rt, "left one");
-            expect((rt as any).unsteered([{ id: steer, texts: ["left one"], attachments: [] }])).toEqual([steer]);
+            expect((rt as any).steered.unsteered([{ id: steer, texts: ["left one"], attachments: [] }])).toEqual([steer]);
             expect(shown(rt).map((t) => [t.prompt, t.steered])).toEqual([["start", false], ["taken one", true]]);
             expect(rt.snapshot().turns.at(-1)!.status).toBe("running");
             expect(await until(() => back.length > 0, 1000)).toBe(true);
@@ -425,7 +425,7 @@ describe("a model that takes nothing mid-turn", () => {
     }, 30_000);
 
     test("Claude Code and Codex can be steered: their models say nothing of it", async () => {
-        const { modelSummary } = await import("../src/server/runtime");
+        const { modelSummary } = await import("../src/server/model-summary");
         expect(modelSummary({ provider: "claude-code", id: "default" } as any).steers).toBeUndefined();
         expect(modelSummary({ provider: "codex", id: "gpt-test" } as any).steers).toBeUndefined();
         expect(modelSummary({ provider: "anthropic", id: "claude-test" } as any).steers).toBeUndefined();

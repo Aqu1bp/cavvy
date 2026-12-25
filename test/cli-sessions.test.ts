@@ -14,7 +14,8 @@ import { claudeFolder, claudeSession, codexSession, continueCodexSession, snapsh
 const iso = isolate();
 const { listCliProjects, listCliSessions, readCliTranscript, findCliSession } = await import("../src/server/cli-sessions");
 const { Engine, RpcError } = await import("../src/server/engine");
-const { Session, cliLinks, findSessionAnywhere, listSessions } = await import("../src/agent/session");
+const { Session } = await import("../src/agent/session");
+const { cliLinks, findSessionAnywhere, listSessions } = await import("../src/agent/session-list");
 const { cavvyLinks, importModel, keepSideChatLinks, writeImportedSession } = await import("../src/server/cli-import");
 const { sideChatsDir } = await import("../src/agent/side-chat");
 const { rewindTargets } = await import("../src/agent/checkpoints");
@@ -437,11 +438,11 @@ describe("importing", () => {
             expect(e.runtimes.has(sid)).toBe(false);
             expect(findSessionAnywhere(sid)).toBeUndefined();
             expect(existsSync(`${file}.lock`)).toBe(false);
-            expect(e.cliSessionsList(cwd).sessions.find((s) => s.id === id)?.cavvyId).toBeUndefined();
+            expect(e.cliHistory.cliSessionsList(cwd).sessions.find((s) => s.id === id)?.cavvyId).toBeUndefined();
 
             await e.handle(c, "session.restore", { id: sid });
             expect(readFileSync(file)).toEqual(bytes);
-            expect(e.cliSessionsList(cwd).sessions.find((s) => s.id === id)?.cavvyId).toBe(sid);
+            expect(e.cliHistory.cliSessionsList(cwd).sessions.find((s) => s.id === id)?.cavvyId).toBe(sid);
             const restored = (await e.handle(c, "cliSessions.import", { cwd, source: "claude-code", id })) as SessionSnapshot;
             expect(restored.state.id).toBe(sid);
             expect(restored.turns).toEqual(first.turns);
@@ -489,9 +490,9 @@ describe("importing", () => {
         const { e, c } = await engine();
         try {
             expect(await e.handle(c, "session.delete", { id: s.meta.id })).toBeNull();
-            expect(e.cliSessionsList(cwd).sessions.find((x) => x.id === id)).toBeUndefined();
+            expect(e.cliHistory.cliSessionsList(cwd).sessions.find((x) => x.id === id)).toBeUndefined();
             await e.handle(c, "session.restore", { id: s.meta.id });
-            expect(e.cliSessionsList(cwd).sessions.find((x) => x.id === id)?.cavvyId).toBe(s.meta.id);
+            expect(e.cliHistory.cliSessionsList(cwd).sessions.find((x) => x.id === id)?.cavvyId).toBe(s.meta.id);
         } finally {
             await e.stop();
         }

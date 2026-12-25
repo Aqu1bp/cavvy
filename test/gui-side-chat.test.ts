@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { lastAnswer } from "../gui/src/lib/side-chat";
-import { clientAction } from "../gui/src/lib/commands";
-import { app, awayMachine, homeHere, homeOnLink, rpc, sameMachine, setApp, setToasts, toasts } from "../gui/src/state/app";
+import { clientAction } from "../src/words/commands";
+import { app, awayMachine, homeHere, rpc, sameMachine, setApp } from "../gui/src/state/app";
+import { homeOnLink } from "../gui/src/state/machines";
+import { setToasts, toasts } from "../gui/src/state/toasts";
 import { send } from "../gui/src/state/actions";
 import { inspectorPane, setInspectorPane } from "../gui/src/state/ui";
 
@@ -33,7 +35,7 @@ describe("/btw on Home, with no session yet", () => {
         if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument);
         else delete (globalThis as { document?: unknown }).document;
         setApp({ activeId: original.activeId, homeCwd: original.homeCwd });
-        setInspectorPane(undefined);
+        setInspectorPane("picker");
         // The store is the app's, shared with the other test files run in the same process (test/gui-toast-store.test.ts).
         setToasts([]);
     });

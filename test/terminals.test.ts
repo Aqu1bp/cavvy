@@ -140,7 +140,7 @@ describe("embedded terminals", () => {
                     if (value === undefined) delete process.env[key]; else process.env[key] = value;
                 }
                 for (const key of keys) {
-                    expect(terminalEnv()[key]).toBe(value);
+                    expect(terminalEnv()[key] as string | undefined).toBe(value);
                     expect(Object.hasOwn(terminalEnv(), key)).toBe(value !== undefined);
                     expect(terminalEnv(false)[key]).toBeUndefined();
                     expect(childEnv({ [key]: "cannot-reintroduce" })[key]).toBeUndefined();

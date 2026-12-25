@@ -8,11 +8,12 @@ import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const { cleanup } = isolate();
-const { Session, addNotice, noticeData } = await import("../src/agent/session");
+const { Session } = await import("../src/agent/session");
+const { addNotice, noticeData } = await import("../src/agent/session-lines");
 const { readSegments, replay, UiLog, liveNotice } = await import("../src/server/history");
 const { cliNotice } = await import("../src/backends/notice-data");
 const { limitNotice, limitStopOf } = await import("../src/backends/limits");
-const { accountNoticeText, stoppedTasksTip, switchMeaning, switchWord } = await import("../src/server/protocol");
+const { accountNoticeText, stoppedTasksTip, switchMeaning, switchWord } = await import("../src/providers/account-notice");
 import type { NoticeAccount } from "../src/server/protocol";
 
 afterAll(cleanup);

@@ -96,12 +96,12 @@ const answers = (rt: { session: { messages: { role: string }[] } }) => rt.sessio
 const saidByAgent = (rt: { session: { messages: unknown[] } }) => JSON.stringify(rt.session.messages.filter((m: any) => m.role === "assistant"));
 
 /** The session's delegated tasks begin their work only once `open` is called. */
-function holdTasks(rt: { agent?: unknown }) {
-    const agent = rt.agent as { runChild: (...a: unknown[]) => Promise<unknown> };
-    const run = agent.runChild.bind(agent);
+function holdTasks(rt: { agent?: { subagents: unknown } }) {
+    const subagents = rt.agent!.subagents as { runChild: (...a: unknown[]) => Promise<unknown> };
+    const run = subagents.runChild.bind(subagents);
     let open!: () => void;
     const opened = new Promise<void>((r) => (open = r));
-    agent.runChild = async (...a) => (await opened, run(...a));
+    subagents.runChild = async (...a) => (await opened, run(...a));
     return open;
 }
 
@@ -156,7 +156,7 @@ test("a task that ends while the agent works joins that turn, and starts none", 
     const { engine, c, id, rt } = await session();
     try {
         await rt.ready;
-        (rt.agent as unknown as { runChild: unknown }).runChild = async () => ({ status: "done", report: "NOTHING-MISSING", model: "mock:mock-haiku", tokens: 1, durationMs: 1 });
+        (rt.agent!.subagents as unknown as { runChild: unknown }).runChild = async () => ({ status: "done", report: "NOTHING-MISSING", model: "mock:mock-haiku", tokens: 1, durationMs: 1 });
         await engine.handle(c, "session.send", { id, text: "look at it in the background" });
         await until(() => rt.session.messages.length > 0 && !rt.busy);
         await Bun.sleep(400);
@@ -231,11 +231,11 @@ test("a side chat that's been closed starts no turn for a report; back by Undo, 
         const { id: sideId } = (await engine.handle(c, "session.sideChat", { id })) as { id: string };
         const side = engine.runtimes.get(sideId)!;
         await side.ready;
-        engine.closeSideChat(rt);
+        engine.sideChats.closeSideChat(rt);
         side.toolState.wakes!.push(REPORT);
         await Bun.sleep(400);
         expect([side.busy, side.toolState.wakes!.size]).toEqual([false, 1]);
-        engine.reopenSideChat(rt);
+        engine.sideChats.reopenSideChat(rt);
         await until(() => side.session.messages.some((m) => m.meta?.kind === "wake"));
         await until(() => !side.busy);
     } finally {
@@ -389,7 +389,7 @@ test("a turn an agent CLI started by itself becomes a wake turn that adopts it: 
         expect(rt.agent!.model).toBe(realModel);
         expect(rt.agent!.client).toBe(realClient);
         rt.agent!.setModel(backendModel("fake-cli", "x"), adoptingBackend(turns) as never);
-        rt.adoptWake({ provider: "fake-cli", ref: "turn-8", label: "Background task finished: Write docs" });
+        rt.wakeTurns.adopt({ provider: "fake-cli", ref: "turn-8", label: "Background task finished: Write docs" });
         await until(() => turns.length >= 1 && rt.idle);
         // The first one was taken once the user's turn ended (on the model then: the mock's, which can't).
         expect(turns.map((t) => t.adopt)).toEqual(["turn-8"]);
@@ -418,11 +418,11 @@ test("a CLI's own turn that arrives while the session can't start one (a model s
         await rt.ready;
         const turns: BackendTurn[] = [];
         rt.agent!.setModel(backendModel("fake-cli", "x"), adoptingBackend(turns) as never);
-        (rt as any).switching = true;
-        rt.adoptWake({ provider: "fake-cli", ref: "turn-9", label: "Background task finished: Map auth" });
+        (rt as any).models.switching = true;
+        rt.wakeTurns.adopt({ provider: "fake-cli", ref: "turn-9", label: "Background task finished: Map auth" });
         await Bun.sleep(300);
         expect(turns).toEqual([]);
-        (rt as any).switching = false;
+        (rt as any).models.switching = false;
         // No watch event is waiting: only the adoption queue brings it on.
         expect(rt.toolState.wakes!.size).toBe(0);
         await until(() => turns.length === 1 && rt.idle, 5000);
@@ -445,10 +445,10 @@ describe("an account switch with CLI-started turns waiting to be taken over (#40
         try {
             await rt.ready;
             // The session can't start a turn just now: the CLI's turn waits in its queue (wake defers it).
-            (rt as any).switching = true;
-            rt.adoptWake({ provider: "claude-code", ref: "turn-r", label: "Background task finished: Map auth", report: "AUTH-REPORT-408" });
-            await rt.setAccount("claude-code", work.id);
-            (rt as any).switching = false;
+            (rt as any).models.switching = true;
+            rt.wakeTurns.adopt({ provider: "claude-code", ref: "turn-r", label: "Background task finished: Map auth", report: "AUTH-REPORT-408" });
+            await rt.models.setAccount("claude-code", work.id);
+            (rt as any).models.switching = false;
             expect(rt.session.notices.some((n) => n.text.includes("Claude Code started a turn of its own") && n.text.includes("AUTH-REPORT-408"))).toBe(true);
             // Past wake's 1s deferral: it isn't taken over under the new account.
             await Bun.sleep(1300);
@@ -465,16 +465,16 @@ describe("an account switch with CLI-started turns waiting to be taken over (#40
         const { engine, c, id, rt, events } = await session();
         try {
             await rt.ready;
-            await rt.setAccount("claude-code", work.id);
+            await rt.models.setAccount("claude-code", work.id);
             const agent = rt.agent!;
             const release = agent.releaseAccountProcess.bind(agent);
             agent.releaseAccountProcess = async (provider: string) => {
                 // Its process reports as it goes: nothing holds the session from starting a turn meanwhile.
-                rt.adoptWake({ provider: "claude-code", ref: "turn-x", label: "Background command finished: bun test", report: "TESTS-REPORT-408" });
+                rt.wakeTurns.adopt({ provider: "claude-code", ref: "turn-x", label: "Background command finished: bun test", report: "TESTS-REPORT-408" });
                 await Bun.sleep(1200);
                 return release(provider);
             };
-            await rt.setAccount("claude-code", "default");
+            await rt.models.setAccount("claude-code", "default");
             await Bun.sleep(1300);
             expect(rt.snapshot().turns.some((t) => t.prompt?.wake)).toBe(false);
             expect(rt.session.notices.some((n) => n.text.includes("TESTS-REPORT-408"))).toBe(true);
@@ -499,10 +499,10 @@ describe("an account switch with CLI-started turns waiting to be taken over (#40
                 if (calls++ === 0) await new Promise<void>((r) => (finishFirst = r));
                 return [];
             };
-            const first = rt.setAccount("codex", codex.id);
-            await rt.setAccount("codex", "default");
+            const first = rt.models.setAccount("codex", codex.id);
+            await rt.models.setAccount("codex", "default");
             // A wake the earlier process forwards in the gap (Codex's forwardWake, its report awaited first).
-            rt.adoptWake({ provider: "codex", ref: "turn-g", label: "Background command finished: bun test", report: "GAP-REPORT-408" });
+            rt.wakeTurns.adopt({ provider: "codex", ref: "turn-g", label: "Background command finished: bun test", report: "GAP-REPORT-408" });
             finishFirst();
             await first;
             await Bun.sleep(1300);
@@ -522,10 +522,10 @@ describe("an account switch with CLI-started turns waiting to be taken over (#40
             await rt.ready;
             const turns: BackendTurn[] = [];
             rt.agent!.setModel(backendModel("fake-cli", "x"), adoptingBackend(turns) as never);
-            (rt as any).switching = true;
-            rt.adoptWake({ provider: "fake-cli", ref: "turn-o", label: "Background task finished: Write docs" });
-            await rt.setAccount("claude-code", work.id);
-            (rt as any).switching = false;
+            (rt as any).models.switching = true;
+            rt.wakeTurns.adopt({ provider: "fake-cli", ref: "turn-o", label: "Background task finished: Write docs" });
+            await rt.models.setAccount("claude-code", work.id);
+            (rt as any).models.switching = false;
             await until(() => turns.length === 1 && rt.idle, 5000);
             expect(turns[0]!.adopt).toBe("turn-o");
         } finally {
@@ -553,8 +553,8 @@ test("an adopted wake's steps are logged, so it comes back with them, not as one
             },
         };
         rt.agent!.setModel(backendModel("claude-code", "x"), backend as never);
-        rt.model = backendModel("claude-code", "x");
-        rt.adoptWake({ provider: "claude-code", ref: "turn-8", label: "Background command finished: bun test" });
+        (rt as any).models.current = backendModel("claude-code", "x");
+        rt.wakeTurns.adopt({ provider: "claude-code", ref: "turn-8", label: "Background command finished: bun test" });
         await until(() => turns.length === 1 && rt.idle);
         const live = rt.snapshot().turns.find((t) => t.prompt?.wake)!;
         expect(live.blocks.map((b) => b.t)).toEqual(["text", "tool", "text"]);
@@ -593,7 +593,7 @@ test("an adopted wake sends nothing, so Cavvy's notes and what the CLI wasn't se
         };
         rt.agent!.setModel(backendModel("fake-cli", "x"), backend as never);
         rt.agent!.addReminder("Delegated task task-1 finished: the diff looks right.");
-        rt.adoptWake({ provider: "fake-cli", ref: "turn-8", label: "Background task finished: Map auth" });
+        rt.wakeTurns.adopt({ provider: "fake-cli", ref: "turn-8", label: "Background task finished: Map auth" });
         await until(() => turns.length === 1 && rt.idle);
         expect(turns[0]!.adopt).toBe("turn-8");
         await engine.handle(c, "session.send", { id, text: "and now?" });
@@ -666,7 +666,7 @@ describe("an adopted turn's unsent context (#282 review round 3)", () => {
                 throw new DOMException("The operation was aborted.", "AbortError");
             });
             try {
-                rt.adoptWake({ provider: "fake-cli", ref: "turn-8", label: "Background task finished: Map auth" });
+                rt.wakeTurns.adopt({ provider: "fake-cli", ref: "turn-8", label: "Background task finished: Map auth" });
                 await until(() => turns.length === 1 && (how === "throws" ? rt.idle : rt.busy));
                 if (how !== "throws") {
                     rt.interrupt();
@@ -685,9 +685,9 @@ describe("an adopted turn's unsent context (#282 review round 3)", () => {
     test("two adopted wakes, then a prompt: the earlier turn goes to the CLI once, and the session keeps no copy of it (D3)", async () => {
         const { engine, c, id, rt, turns } = await setup();
         try {
-            rt.adoptWake({ provider: "fake-cli", ref: "turn-8", label: "Background task finished: Map auth" });
+            rt.wakeTurns.adopt({ provider: "fake-cli", ref: "turn-8", label: "Background task finished: Map auth" });
             await until(() => turns.length === 1 && rt.idle);
-            rt.adoptWake({ provider: "fake-cli", ref: "turn-9", label: "Background task finished: Write docs" });
+            rt.wakeTurns.adopt({ provider: "fake-cli", ref: "turn-9", label: "Background task finished: Write docs" });
             await until(() => turns.length === 2 && rt.idle);
             await engine.handle(c, "session.send", { id, text: "and now?" });
             await until(() => turns.length === 3 && rt.idle);
@@ -705,7 +705,7 @@ describe("an adopted turn's unsent context (#282 review round 3)", () => {
     test("after an adopted wake, back on an API model: its request has the earlier turn once (D3)", async () => {
         const { engine, c, id, rt, turns, realModel, realClient } = await setup();
         try {
-            rt.adoptWake({ provider: "fake-cli", ref: "turn-8", label: "Background task finished: Map auth" });
+            rt.wakeTurns.adopt({ provider: "fake-cli", ref: "turn-8", label: "Background task finished: Map auth" });
             await until(() => turns.length === 1 && rt.idle);
             rt.agent!.setModel(realModel, realClient);
             const before = mock.bodies.at(-1);
@@ -721,7 +721,7 @@ describe("an adopted turn's unsent context (#282 review round 3)", () => {
         const flag = join(tempDir("r3-flag-"), "once");
         const { engine, c, id, rt, turns } = await setup(undefined, { hooks: { Stop: [{ command: `[ -f '${flag}' ] || { touch '${flag}'; echo 'keep going r3' >&2; exit 2; }` }] } });
         try {
-            rt.adoptWake({ provider: "fake-cli", ref: "turn-8", label: "Background task finished: Map auth" });
+            rt.wakeTurns.adopt({ provider: "fake-cli", ref: "turn-8", label: "Background task finished: Map auth" });
             await until(() => turns.length >= 2 && rt.idle);
             await engine.handle(c, "session.send", { id, text: "and now?" });
             await until(() => turns.length === 3 && rt.idle);
@@ -801,7 +801,7 @@ describe("an adopted turn's unsent context: atomic with its place, taken only on
         return s.turns[n - 1]!.prompt;
     };
     const adopt = async (s: Awaited<ReturnType<typeof setup>>, n: number) => {
-        s.rt.adoptWake({ provider: "fake-cli", ref: `turn-${n}`, label: "Background task finished: Map auth" });
+        s.rt.wakeTurns.adopt({ provider: "fake-cli", ref: `turn-${n}`, label: "Background task finished: Map auth" });
         await until(() => s.turns.length === n && s.rt.idle);
     };
 
@@ -820,7 +820,7 @@ describe("an adopted turn's unsent context: atomic with its place, taken only on
         let release!: () => void;
         const s = await setup([{}, { hold: new Promise<void>((r) => (release = r)) }]);
         try {
-            s.rt.adoptWake({ provider: "fake-cli", ref: "turn-2", label: "Background task finished: Map auth" });
+            s.rt.wakeTurns.adopt({ provider: "fake-cli", ref: "turn-2", label: "Background task finished: Map auth" });
             await until(() => s.turns.length === 2 && s.rt.busy);
             const lines = readFileSync(s.rt.session.path, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
             const last = lines.filter((l) => l.t === "backend" && l.provider === "fake-cli").at(-1);
@@ -854,8 +854,8 @@ describe("an adopted turn's unsent context: atomic with its place, taken only on
             const pushed: string[] = [];
             const later: ((signedIn: boolean) => void)[] = [];
             rt.toolState.wakes.push = (e: { source: string }) => void pushed.push(e.source);
-            rt.signIns.ask = async (_req: unknown, then: (signedIn: boolean) => void) => (later.push(then), "later");
-            const stopped = () => rt.offerSignIn({ target: "claude", account: "", advice: "" });
+            rt.interactions.signIns.ask = async (_req: unknown, then: (signedIn: boolean) => void) => (later.push(then), "later");
+            const stopped = () => rt.signInOffer.turnEnded("error", { signedOutStop: { target: "claude", account: "", advice: "" }, signIns: {} }, true);
             stopped();
             later[0]!(true);
             expect(pushed).toEqual(["sign-in"]);
@@ -907,7 +907,7 @@ describe("an adopted turn's unsent context: atomic with its place, taken only on
         try {
             await adopt(s, 2);
             expect(s.rt.session.markBackendForked("fake-cli")).toBe(true);
-            await s.rt.agent!.compact({ auto: false, signal: new AbortController().signal });
+            await s.rt.agent!.context.compact({ auto: false, signal: new AbortController().signal });
             expect(s.rt.session.backends.get("fake-cli")?.id).toBe("cli-compacted");
             expect(count(await send(s, "and now?", 3), TOKEN)).toBe(1);
         } finally {

@@ -5,7 +5,7 @@ import { join } from "path";
 import { isolate } from "./helpers/isolate";
 
 const iso = isolate();
-const { createWorktree, listWorktrees, parseWorktrees, removeWorktree, runGitAsync } = await import("../src/server/worktrees");
+const { createWorktree, listWorktrees, parseWorktrees, removeWorktree, runGitAsync } = await import("../src/git/worktrees");
 const { Engine } = await import("../src/server/engine");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 const { trustFolder } = await import("../src/config/trust");

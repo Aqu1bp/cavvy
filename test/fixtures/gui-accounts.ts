@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
-import { providerCredits } from "../../src/server/plan-credits";
+import { providerCredits } from "../../src/backends/plan-credits";
 import { planLimitKey, type AccountInfo, type PlanLimits } from "../../src/server/protocol";
 
 const source = readFileSync(new URL("../../gui/src/components/Accounts.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "");

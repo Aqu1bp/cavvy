@@ -9,12 +9,13 @@ import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
 const { applyOp, coalesce, fromWireState, tail, wireReplacer, AGENT_BLOCKS, PROGRESS_LIMIT } = await import("../src/server/timeline");
-const { fileDiff, trimInput, truncateText } = await import("../src/server/diffs");
+const { fileDiff, trimInput, truncateText } = await import("../src/git/diffs");
 const { agentHead, agentStep, agentsFromTurns, cutOffPrompt, promptKey, replay, runsAgent, shownStep, toolBlockFromCall, UiLog, withoutActionsNote } = await import("../src/server/history");
 const { registerSecret, unregisterSecret } = await import("../src/util/redact");
 const { DELEGATE_TOOL } = await import("../src/agent/delegation");
 const { mergePath } = await import("../src/server/login-env");
-const { Session, listAllSessions, findSessionAnywhere } = await import("../src/agent/session");
+const { Session } = await import("../src/agent/session");
+const { listAllSessions, findSessionAnywhere } = await import("../src/agent/session-list");
 const { Engine } = await import("../src/server/engine");
 const { getProvider } = await import("../src/providers/registry");
 import type { AgentRun, Block, SessionState, SessionSummary, ToolBlock, Turn } from "../src/server/protocol";
@@ -27,6 +28,14 @@ function view() {
 }
 
 const agent = (id: string): AgentRun => ({ id, turnId: "t1", description: "Review auth", agentType: "explore", model: "gemini:gemini-3", status: "running", startedAt: 1, toolCount: 0, tokens: 0, blocks: [] });
+
+test("what a kind of block always says is empty once cleared, not gone", () => {
+    const blocks = [{ t: "shell", id: "s", command: "ls", output: "a" }, { t: "compact", id: "c", summary: "b" }, { t: "tool", id: "x", name: "Read", title: "Read", status: "done", output: "d", summary: "e" }];
+    const view = { state: {}, turns: [{ id: "t", status: "done", blocks }], agents: [] } as any;
+    const cleared = JSON.parse('{"output":null,"summary":null}');
+    for (const { id } of blocks) applyOp(view, { op: "block.patch", turnId: "t", blockId: id, patch: cleared });
+    expect(blocks.map((b) => [b.output, b.summary])).toEqual([["", undefined], [undefined, ""], [undefined, undefined]]);
+});
 
 describe("sub-agent ops", () => {
     test("an agent's activity: text streams in, tools start and finish, and it ends", () => {
@@ -126,7 +135,7 @@ describe("sub-agent ops", () => {
 });
 
 test("a reopened backend sub-agent's long report comes back without the actions note, with how long it ran", async () => {
-    const { backendActionsNote } = await import("../src/agent/agent");
+    const { backendActionsNote } = await import("../src/agent/backend-events");
     const report = "x".repeat(5000);
     const note = backendActionsNote("Codex", Array.from({ length: 300 }, (_, i) => `Bash(nl -ba src/server/file-${i}.ts | sed -n '1,340p')`));
     const messages: Message[] = [
@@ -285,7 +294,7 @@ describe("timeline ops", () => {
             }
         };
         const start = (): Parameters<typeof applyOp>[0] => ({
-            state: { id: "s", cwd: "/", projectName: "p", createdAt: 0, persisted: false, trusted: true, mode: "default", bypassAllowed: false, effort: "high", fastMode: false, status: "idle", busy: false, contextTokens: 0, cost: 0, tokensIn: 0, tokensOut: 0, todos: [], queued: [], queueIds: [], interactions: [], mcp: [], filesChanged: 0, shells: [] },
+            state: { id: "s", cwd: "/", projectName: "p", createdAt: 0, persisted: false, trusted: true, mode: "default", bypassAllowed: false, effort: "high", fastMode: false, status: "idle", busy: false, contextTokens: 0, cost: 0, tokensIn: 0, tokensOut: 0, todos: [], queued: [], queueIds: [], interactions: [], mcp: [], filesChanged: 0, shells: [], secrets: [], schedules: [] },
             turns: turns.map((id) => ({ id, status: "running" as const, blocks: ids.map((b) => ({ t: "tool" as const, id: b, name: "Bash", title: "Bash", status: "running" as const })) })),
             agents: [{ id: "s", turnId: "t1", description: "sub", agentType: "general-purpose", status: "running", startedAt: 0, toolCount: 0, tokens: 0, blocks: [] }],
         });
@@ -380,7 +389,7 @@ describe("replay", () => {
 
     test("a cut-off steering turn keeps its snapshot id and main's interrupted status on replay", () => {
         const first = user("first", "prompt", { meta: { kind: "prompt", checkpoint: 101 } } as Partial<Message>);
-        const calling: Message = { role: "assistant", content: [{ type: "tool_call", id: "read", name: "Read", input: { file_path: "a.txt" } }] };
+        const calling: Message = { role: "assistant", provider: "test", model: "test", content: [{ type: "tool_call", id: "read", name: "Read", input: { file_path: "a.txt" } }] };
         const steered: Message = { role: "user", content: [
             { type: "tool_result", toolCallId: "read", toolName: "Read", content: "read it" },
             { type: "text", text: "The user sent this message while you were working:\nsecond" },
@@ -410,7 +419,7 @@ describe("replay", () => {
             session.recordNotice("warn", "Stopped 2 background tasks", { details: ["Wait for checks", "bun test ./test/a.test.ts…"] });
             session.recordNotice("info", "Plain");
             session.release();
-            const reopened = Session.load(session.file);
+            const reopened = Session.load((session as any).file);
             try {
                 expect(reopened.notices.map((n) => [n.text, n.details])).toEqual([
                     ["Stopped 2 background tasks", ["Wait for checks", "bun test ./test/a.test.ts…"]],
@@ -664,7 +673,7 @@ describe("replay", () => {
     test("a prompt a compaction kept is shown once, where it went on: rewindable, with its snapshot and times", () => {
         const kept = user("look at this", "prompt", { meta: { kind: "prompt", checkpoint: 7 } } as Partial<Message>);
         const summary = user("Summary.", "prompt", { meta: { kind: "summary" } } as Partial<Message>);
-        const answer: Message = { role: "assistant", content: [{ type: "text", text: "Looked." }] };
+        const answer: Message = { role: "assistant", provider: "test", model: "test", content: [{ type: "text", text: "Looked." }] };
         const segs = [{ messages: [user("old prompt"), { role: "assistant", content: [{ type: "text", text: "old answer" }] } as Message, kept] }, { summary: "Summary.", kept: true, messages: [summary, kept, answer] }];
         // A log written before the prompt moved: its turn's record is where it was sent.
         const ui = new UiLog(join(tempDir(), "kept.jsonl"), "kept", false);
@@ -895,23 +904,25 @@ test("a delegated task's effective effort is set once and survives agent-head re
     session.setTitle("Delegation effort test");
     const call = { type: "tool_call" as const, id: "delegated", name: DELEGATE_TOOL, input: { description: "Review", model: "gemini:test" } };
     const task = { id: "task-1", callId: call.id, model: "gemini:test", effort: "high", status: "done", delivered: true };
+    (runtime as any).models.current = { provider: "codex", id: "test" };
     Object.assign(runtime, {
-        model: { provider: "codex", id: "test" },
         agent: {
+            asked: { placeAsked() {} },
+            model: { provider: "codex", id: "test" }, backend: {}, signIns: {},
             delegatedTasks: [task],
             backgroundTasks: () => [],
             dispose: async () => {},
             placeAsked() {},
             run: async () => {
                 session.push({ role: "user", content: [{ type: "text", text: "Delegate a review" }] });
-                (runtime as any).onEvent({ type: "tool_start", call, title: "Review" });
-                (runtime as any).onEvent({ type: "subagent", parentId: call.id, label: "Review", event: { type: "request_start" } });
+                (runtime as any).stream.onEvent({ type: "tool_start", call, title: "Review" });
+                (runtime as any).stream.onEvent({ type: "subagent", parentId: call.id, label: "Review", event: { type: "request_start" } });
                 runtime.flush();
                 task.effort = "low";
-                (runtime as any).onEvent({ type: "subagent", parentId: call.id, label: "Review", event: { type: "request_start" } });
-                (runtime as any).onEvent({ type: "tool_end", call, result: { content: "Done" }, durationMs: 1 });
-                session.push({ role: "assistant", provider: "codex", content: [{ type: "text", text: "Done" }], stopReason: "end_turn" });
-                (runtime as any).onEvent({ type: "turn_end", reason: "done" });
+                (runtime as any).stream.onEvent({ type: "subagent", parentId: call.id, label: "Review", event: { type: "request_start" } });
+                (runtime as any).stream.onEvent({ type: "tool_end", call, result: { content: "Done" }, durationMs: 1 });
+                session.push({ role: "assistant", provider: "codex", model: "test", content: [{ type: "text", text: "Done" }], stopReason: "end_turn" });
+                (runtime as any).stream.onEvent({ type: "turn_end", reason: "done" });
                 return "done";
             },
         },
@@ -936,9 +947,11 @@ test("a turn a steered message ended has no call left under way once the run is 
     session.meta.system = "Test";
     const ran = { type: "tool_call" as const, id: "ran", name: "Bash", input: { command: "sleep 9" } };
     let during: unknown;
+    (runtime as any).models.current = { provider: "codex", id: "test" };
     Object.assign(runtime, {
-        model: { provider: "codex", id: "test" },
         agent: {
+            asked: { placeAsked() {} },
+            model: { provider: "codex", id: "test" }, backend: {}, signIns: {},
             delegatedTasks: [],
             backgroundTasks: () => [],
             dispose: async () => {},
@@ -946,13 +959,13 @@ test("a turn a steered message ended has no call left under way once the run is 
             run: async () => {
                 session.push({ role: "user", content: [{ type: "text", text: "first" }] });
                 // One call running and the next still arriving (nothing of it here yet) when a message is steered in.
-                (runtime as any).onEvent({ type: "tool_start", call: ran, title: "Bash(sleep 9)" });
-                (runtime as any).onEvent({ type: "tool_call_start", id: "cut", name: "Bash" });
-                (runtime as any).drainedTurn("second");
+                (runtime as any).stream.onEvent({ type: "tool_start", call: ran, title: "Bash(sleep 9)" });
+                (runtime as any).stream.onEvent({ type: "tool_call_start", id: "cut", name: "Bash" });
+                (runtime as any).steered.drainedTurn("second");
                 runtime.flush();
                 during = runtime.snapshot().turns[0]!.blocks.map((b) => [b.id, b.t === "tool" && b.status]);
-                session.push({ role: "assistant", provider: "codex", content: [{ type: "text", text: "Done" }], stopReason: "end_turn" });
-                (runtime as any).onEvent({ type: "turn_end", reason: "done" });
+                session.push({ role: "assistant", provider: "codex", model: "test", content: [{ type: "text", text: "Done" }], stopReason: "end_turn" });
+                (runtime as any).stream.onEvent({ type: "turn_end", reason: "done" });
                 return "done";
             },
         },
@@ -976,16 +989,17 @@ test("a reply that's over reads as working while the run goes on", async () => {
     const activity = () => runtime.snapshot().state.activity?.label;
     const reply = { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "On it." }], provider: "codex", model: "test" } };
     const seen: (string | undefined)[] = [];
+    (runtime as any).models.current = { provider: "codex", id: "test" };
     Object.assign(runtime, {
-        model: { provider: "codex", id: "test" },
         agent: {
-            model: { provider: "codex", id: "test" },
+            asked: { placeAsked() {} },
+            model: { provider: "codex", id: "test" }, backend: {}, signIns: {},
             delegatedTasks: [],
             backgroundTasks: () => [],
             dispose: async () => {},
             placeAsked() {},
             run: async () => {
-                const event = (e: unknown) => (runtime as any).onEvent(e);
+                const event = (e: unknown) => (runtime as any).stream.onEvent(e);
                 session.push({ role: "user", content: [{ type: "text", text: "first" }] });
                 event({ type: "text", text: "On it." });
                 event(reply);
@@ -996,20 +1010,20 @@ test("a reply that's over reads as working while the run goes on", async () => {
                 // Steered in after a reply: the new turn has nothing being written.
                 event({ type: "text", text: "On it." });
                 event(reply);
-                (runtime as any).drainedTurn("continue");
+                (runtime as any).steered.drainedTurn("continue");
                 seen.push(activity());
                 // Steered in while one is: it goes on writing, in the new turn.
                 event({ type: "text", text: "Still " });
-                (runtime as any).drainedTurn("more");
+                (runtime as any).steered.drainedTurn("more");
                 seen.push(activity());
                 // Again before its next words, and past the time the reply before it would have read as over.
-                (runtime as any).drainedTurn("again");
+                (runtime as any).steered.drainedTurn("again");
                 seen.push(activity());
                 await Bun.sleep(1_200);
                 seen.push(activity());
                 // An ACP agent files its reply so far as a whole one before a steer: the reply goes on.
                 event({ type: "text", text: "Still " });
-                (runtime as any).steerWith([{ text: "and this", mode: "steer" }], () => event(reply));
+                (runtime as any).steered.steerWith([{ text: "and this", mode: "steer" }], () => event(reply));
                 seen.push(activity());
                 await Bun.sleep(1_200);
                 seen.push(activity());
@@ -1042,13 +1056,13 @@ test("backend background waiting reaches the GUI live activity and clears when w
     try {
         await runtime.ready;
         const text = "Waiting for background command: Run checks · Esc to stop it";
-        (runtime as any).onEvent({ type: "activity", text });
+        (runtime as any).stream.onEvent({ type: "activity", text });
         runtime.flush();
         expect(runtime.snapshot().state.activity?.label).toBe(text);
-        (runtime as any).onEvent({ type: "activity" });
+        (runtime as any).stream.onEvent({ type: "activity" });
         runtime.flush();
         expect(runtime.snapshot().state.activity).toBeUndefined();
-        (runtime as any).onEvent({ type: "request_start" });
+        (runtime as any).stream.onEvent({ type: "request_start" });
         expect(runtime.snapshot().state.activity?.label).toBe("Thinking");
     } finally { await engine.stop(); }
 });

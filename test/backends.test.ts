@@ -21,18 +21,21 @@ const { PermissionChecker } = await import("../src/permissions/checker");
 const { BUILTIN_TOOLS } = await import("../src/tools/index");
 const { isAgentBackend } = await import("../src/backends/types");
 const { checkAgentCli } = await import("../src/backends/index");
-const { applyHunks, codexPolicy, changePreview, insideWorkspace } = await import("../src/backends/codex");
+const { applyHunks, changePreview, insideWorkspace } = await import("../src/backends/codex-items");
+const { codexPolicy } = await import("../src/backends/codex-policy");
 const trust = await import("../src/config/trust");
 const { mcpFingerprint, saveApproval } = await import("../src/mcp/approval");
 const { loadSettings } = await import("../src/config/settings");
-const { claudeRule, claudePermissions } = await import("../src/backends/claude-code");
-const { untrustedArgs, requestedPaths, elicitationForm } = await import("../src/backends/codex");
+const { claudeRule, claudePermissions } = await import("../src/backends/claude-policy");
+const { elicitationForm } = await import("../src/mcp/elicitation");
+const { untrustedArgs } = await import("../src/backends/codex-rpc");
+const { requestedPaths } = await import("../src/backends/codex-items");
 const { deniedWithin } = await import("../src/permissions/rules");
 const { stopTiming } = await import("../src/backends/cli");
-const { backendActionsNote, stoppedTasksNotice } = await import("../src/agent/agent");
+const { backendActionsNote, stoppedTasksNotice } = await import("../src/agent/backend-events");
 const { withoutActionsNote } = await import("../src/server/history");
-const { backgroundTiming } = await import("../src/backends/claude-code");
-const { claudeThinkingSummaryVersion } = await import("../src/backends/claude-code");
+const { backgroundTiming } = await import("../src/backends/claude-background");
+const { claudeThinkingSummaryVersion } = await import("../src/backends/claude-protocol");
 const { forkSession, forkCut } = await import("../src/agent/fork");
 const { framedText, pdfPlaceholder } = await import("../src/providers/files");
 const { WakeQueue } = await import("../src/agent/wakes");
@@ -340,7 +343,7 @@ describe("Claude Code backend", () => {
         expect(session.backends.get("claude-code")).toEqual({ id: expect.stringMatching(/^sess-/), synced: 2 });
         // On a plan (no API key behind it): no cost; the context is from the last request.
         expect(session.cost).toBe(0);
-        expect(agent.contextTokens).toBe(1015);
+        expect(agent.context.contextTokens).toBe(1015);
         const args = starts()[0]!.argv;
         expect(args).toEqual(expect.arrayContaining(["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--permission-prompt-tool=stdio", "--include-partial-messages"]));
         expect(args[args.indexOf("--permission-mode") + 1]).toBe("default");
@@ -512,7 +515,7 @@ describe("Claude Code backend", () => {
     test("a side chat on Claude Code joins with the other session's conversation, once", async () => {
         const context = [
             { role: "user" as const, content: [{ type: "text" as const, text: "rename the auth module" }] },
-            { role: "assistant" as const, content: [{ type: "text" as const, text: "Renamed it to identity." }] },
+            { role: "assistant" as const, provider: "test", model: "test", content: [{ type: "text" as const, text: "Renamed it to identity." }] },
         ];
         const { run } = await makeAgent({ provider: "claude-code", context: () => context });
         await run("why that name?");
@@ -600,9 +603,9 @@ describe("Claude Code backend", () => {
 
     test("/compact runs Claude Code's own compaction on the session", async () => {
         const { run, agent, events } = await makeAgent({ provider: "claude-code", ask: () => ({ allow: true }) });
-        expect(await agent.compact({ auto: false, signal: new AbortController().signal })).toBe(false);
+        expect(await agent.context.compact({ auto: false, signal: new AbortController().signal })).toBe(false);
         await run("go");
-        expect(await agent.compact({ auto: false, signal: new AbortController().signal, instructions: "keep the plan" })).toBe(true);
+        expect(await agent.context.compact({ auto: false, signal: new AbortController().signal, instructions: "keep the plan" })).toBe(true);
         expect(userTexts().at(-1)).toBe("/compact keep the plan");
         expect(events.some((e) => e.type === "compact_end")).toBe(true);
     });
@@ -612,15 +615,15 @@ describe("Claude Code backend", () => {
         const { run, agent, events } = await makeAgent({ provider: "claude-code", ask: () => ({ allow: true }) });
         const before = Date.now();
         await run("go");
-        const plan = agent.idleCompactPlan()!;
+        const plan = agent.context.idleCompactPlan()!;
         expect(plan).not.toBeNull();
         expect(plan.expiresAt - plan.fireAt).toBe(6 * 60_000);
         expect(plan.expiresAt - 60 * 60_000).toBeGreaterThanOrEqual(before);
         expect(plan.expiresAt - 60 * 60_000).toBeLessThanOrEqual(Date.now());
-        expect(await agent.compact({ auto: true, idle: true, signal: new AbortController().signal })).toBe(true);
+        expect(await agent.context.compact({ auto: true, idle: true, signal: new AbortController().signal })).toBe(true);
         expect(userTexts().at(-1)).toBe("/compact");
         expect(events.filter((e) => e.type === "compact_start" || e.type === "compact_end").map((e) => ("idle" in e ? e.idle : undefined))).toEqual([true, true]);
-        expect(agent.idleCompactPlan()).toBeNull();
+        expect(agent.context.idleCompactPlan()).toBeNull();
     });
 
     test("idle compaction: the cache dates from the last request, not from when a long reply ended", async () => {
@@ -642,7 +645,7 @@ describe("Claude Code backend", () => {
         Date.now = () => realNow() + shift;
         try {
             await run("go");
-            const plan = agent.idleCompactPlan(sent)!;
+            const plan = agent.context.idleCompactPlan(sent)!;
             expect(shift).toBeGreaterThan(0);
             expect(plan).not.toBeNull();
             // From the request: 54 minutes after it, not 54 after the reply ended (past the cache's life).
@@ -656,7 +659,7 @@ describe("Claude Code backend", () => {
     test("idle compaction: with no one-hour cache reported, nothing is planned by default", async () => {
         const { run, agent } = await makeAgent({ provider: "claude-code", ask: () => ({ allow: true }) });
         await run("go");
-        expect(agent.idleCompactPlan()).toBeNull();
+        expect(agent.context.idleCompactPlan()).toBeNull();
     });
 });
 
@@ -1194,7 +1197,7 @@ describe("Claude Code's background work (live test findings)", () => {
             const a = await makeAgent({
                 provider: "claude-code",
                 settings,
-                drainQueued: (record, admit) => q.drainQueued(record, admit && (async (text) => (agent.stopServedTurn?.(), admit(text)))),
+                drainQueued: (record, admit) => q.drainQueued(record, admit && (async (text) => (agent.served.turn?.stop(), admit(text)))),
                 drainWaiting: q.drainWaiting,
             });
             agent = a.agent;
@@ -1214,7 +1217,7 @@ describe("Claude Code's background work (live test findings)", () => {
                 settings,
                 drainQueued: async (record, admit) => {
                     const taken = await q.drainQueued(record, admit);
-                    if (taken.length) agent.stopServedTurn?.();
+                    if (taken.length) agent.served.turn?.stop();
                     return taken;
                 },
                 drainWaiting: q.drainWaiting,
@@ -1324,7 +1327,7 @@ describe("Claude Code's background work (live test findings)", () => {
         while (!events.some((e) => e.type === "tool_start")) await Bun.sleep(10);
         // From the request's usage (10 + 1000 cached + 5 out), before any result; nothing is counted twice.
         expect(events.some((e) => e.type === "usage" && e.contextTokens === 1015)).toBe(true);
-        expect(agent.contextTokens).toBe(1015);
+        expect(agent.context.contextTokens).toBe(1015);
         expect(session.usageByModel.size).toBe(0);
         ac.abort();
         await done;
@@ -1694,7 +1697,7 @@ describe("Codex: its own sub-agents, usage, MCP questions, what a turn did (tran
         const u = usageOf(session);
         expect(u.inputTokens + (u.cacheReadTokens ?? 0)).toBe(120 + 5000);
         expect(u.outputTokens).toBe(30 + 50);
-        expect(agent.contextTokens).toBe(150);
+        expect(agent.context.contextTokens).toBe(150);
     });
 
     for (const early of ["1", "all"])
@@ -1784,8 +1787,8 @@ describe("Codex: its own sub-agents, usage, MCP questions, what a turn did (tran
         // Codex says the last turn's usage again on resuming the thread: two turns, two responses.
         expect(usageOf(session).outputTokens).toBe(60);
         expect(usageOf(session).inputTokens).toBe(200);
-        expect(agent.contextTokens).toBe(150);
-        expect(await agent.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
+        expect(agent.context.contextTokens).toBe(150);
+        expect(await agent.context.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
         // The compaction's own request counts; the usage it repeats as it starts doesn't.
         expect(usageOf(session).outputTokens).toBe(60 + 40);
         expect(usageOf(session).inputTokens).toBe(200 + 400);
@@ -2323,6 +2326,8 @@ describe("review findings, round 2", () => {
         ];
         expect(requestedPaths({ fileSystem: { read: ["/a"], write: null, entries }, network: { enabled: true } }, roots)).toEqual({ read: ["/a", "/c"], write: ["/b", "/w/out", "/extra/out"], network: true, unknown: [] });
         expect(requestedPaths({ somethingNew: { x: 1 } }, roots).unknown).toHaveLength(1);
+        // Under another folder than the project's, where Codex would open it isn't known: refused, not taken for that folder.
+        for (const kind of ["tmpdir", "slash_tmp", "root"]) expect(requestedPaths({ fileSystem: { entries: [{ path: { type: "special", value: { kind, subpath: "../etc" } }, access: "write" }] } }, roots)).toMatchObject({ write: [], unknown: [`the special path "${kind}"`] });
         const special = (subpath: string) => requestedPaths({ fileSystem: { entries: [{ path: { type: "special", value: { kind: "project_roots", subpath } }, access: "write" }] } }, roots).write;
         expect(special("/etc")).toEqual(["/etc"]);
         expect(special("../up")).toEqual(["/up"]);
@@ -2578,7 +2583,7 @@ describe("forked sessions", () => {
         const shared = orig.session.backends.get("claude-code")!.id;
         forkSession(orig.session, { cut: orig.session.messages.length }).release();
         rmSync(LOG, { force: true });
-        expect(await orig.agent.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
+        expect(await orig.agent.context.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
         expect(resumes()).toEqual([`${shared} (fork)`]);
         expect(orig.session.backends.get("claude-code")!.id).not.toBe(shared);
     });
@@ -2643,7 +2648,7 @@ describe("forked sessions", () => {
         const shared = orig.session.backends.get("codex")!.id;
         forkSession(orig.session, { cut: orig.session.messages.length }).release();
         rmSync(LOG, { force: true });
-        expect(await orig.agent.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
+        expect(await orig.agent.context.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
         const own = orig.session.backends.get("codex")!.id;
         expect(own).not.toBe(shared);
         expect(received().find((m) => m.method === "thread/fork")?.params.threadId).toBe(shared);
@@ -3072,7 +3077,7 @@ describe("Claude Code turn reliability (#60, #61, #64)", () => {
     test("a prompt Cavvy prefixes with the conversation so far goes as the user's: the catch-up in a block of its own before their words", async () => {
         const session = Session.create(cwd, { persist: false });
         session.push({ role: "user", content: [{ type: "text", text: "earlier, with another model" }], meta: { kind: "prompt" } });
-        session.push({ role: "assistant", content: [{ type: "text", text: "a reply quoting @secrets.txt" }] });
+        session.push({ role: "assistant", provider: "test", model: "test", content: [{ type: "text", text: "a reply quoting @secrets.txt" }] });
         const a = await makeAgent({ provider: "claude-code", session });
         expect(await a.run("go on")).toBe("done");
         const first = received().find((m) => m.type === "user");
@@ -3334,10 +3339,10 @@ describe("Claude Code turn reliability (#60, #61, #64)", () => {
         try {
             const a = await makeAgent({ provider: "claude-code", session });
             expect(await a.run("check it")).toBe("error");
-            const saved = readFileSync(session.file, "utf-8");
+            const saved = readFileSync((session as any).file, "utf-8");
             expect(saved).toContain("CLI diagnostic: execution failed");
             session.release();
-            const reopened = Session.load(session.file);
+            const reopened = Session.load((session as any).file);
             try {
                 expect(reopened.messages.filter((m) => m.role === "assistant")).toEqual([]);
                 expect(reopened.notices.some((n) => n.level === "error" && n.text.includes("CLI diagnostic: execution failed"))).toBe(true);
@@ -3366,7 +3371,7 @@ describe("Claude Code turn reliability (#60, #61, #64)", () => {
 
 describe("Claude Code background grace (#60 follow-up)", () => {
     test("default grace is thirty minutes (Claude Code's default background timeout), invalid settings fall back, and zero disables waiting", async () => {
-        const { claudeBackgroundWaitMs } = await import("../src/backends/claude-code");
+        const { claudeBackgroundWaitMs } = await import("../src/backends/claude-background");
         expect(claudeBackgroundWaitMs(undefined)).toBe(1_800_000);
         for (const value of [-1, Infinity, NaN, "10"]) expect(claudeBackgroundWaitMs(value)).toBe(1_800_000);
         expect(claudeBackgroundWaitMs(0)).toBe(0);
@@ -3389,7 +3394,7 @@ describe("Claude Code background grace (#60 follow-up)", () => {
             expect(a.events.some((e) => e.type === "activity" && e.text === label)).toBe(true);
             expect(session.messages.at(-1)).toMatchObject({ role: "user", meta: { kind: "reminder" } });
             session.release();
-            const reopened = Session.load(session.file);
+            const reopened = Session.load((session as any).file);
             try {
                 // The user's notice is short, the task's name folded under it; the model's reminder (below) has the rest.
                 expect(reopened.notices).toContainEqual(expect.objectContaining({ level: "warn", text: "Stopped 1 background task", details: ["Wait for checks"] }));
@@ -3456,7 +3461,7 @@ describe("Claude Code background grace (#60 follow-up)", () => {
     });
 
     test("finite commands are not classified by a word in output or a Vite build", async () => {
-        const { longLivedClaudeCommand } = await import("../src/backends/claude-code");
+        const { longLivedClaudeCommand } = await import("../src/backends/claude-background");
         for (const command of ["bun test", "vite build", "echo start", "printf dev", "tail -n 20 out.log", "npm run restart-checks"]) expect(longLivedClaudeCommand(command)).toBe(false);
     });
 
@@ -3507,7 +3512,7 @@ describe("Claude Code background commands' own timeouts (#193)", () => {
     };
 
     test("only a background Bash call's own timeout counts", async () => {
-        const { claudeCommandTimeoutMs } = await import("../src/backends/claude-code");
+        const { claudeCommandTimeoutMs } = await import("../src/backends/claude-background");
         expect(claudeCommandTimeoutMs({ command: "bun test", run_in_background: true, timeout: 3_600_000 })).toBe(3_600_000);
         expect(claudeCommandTimeoutMs({ command: "bun test", timeout: 3_600_000 })).toBeUndefined();
         expect(claudeCommandTimeoutMs({ command: "bun test", run_in_background: true })).toBeUndefined();
@@ -3751,7 +3756,7 @@ describe("Claude Code reviewed grace fixes", () => {
     });
 
     test("only enabling watch flags count, with the last flag taking precedence", async () => {
-        const { longLivedClaudeCommand } = await import("../src/backends/claude-code");
+        const { longLivedClaudeCommand } = await import("../src/backends/claude-background");
         for (const flags of ["--watch", "--watch=true", "--watch=src", "--no-watch --watch", "--watch=0 --watch=src"]) expect(longLivedClaudeCommand(`npm test -- ${flags}`)).toBe(true);
         expect(longLivedClaudeCommand("npm test -- --watch=")).toBe(false);
     });
@@ -3831,7 +3836,7 @@ describe("Codex mid-turn steering", () => {
     const imageItem = { type: "image", url: `data:image/png;base64,${PIXEL}` };
     const OTHER = Buffer.from("another picture").toString("base64");
     type Attached = import("../src/providers/types").AttachedPart;
-    const image = (data = PIXEL): Attached => ({ type: "image", mediaType: "image/png", data });
+    const image = (data = PIXEL): Extract<Attached, { type: "image" }> => ({ type: "image", mediaType: "image/png", data });
     const imagesIn = (input: any[]) => input.filter((i: any) => i.type === "image");
     /** Every image Codex took: in the turns it started, and in the steers it accepted (`accepted`: none were refused). */
     const delivered = (accepted: boolean) => [...turnStarts().flatMap((t) => imagesIn(t.input)), ...(accepted ? steers().flatMap((s) => imagesIn(s.input)) : [])];
@@ -4058,7 +4063,7 @@ describe("Codex mid-turn steering", () => {
         expect(await done).toBe("done");
         delete process.env.FAKE_SCENARIO;
         delete process.env.FAKE_STEER_FAIL;
-        expect(await a.agent.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
+        expect(await a.agent.context.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
         expect(q.items).toHaveLength(1);
         expect(await ownPrompt(a, q)).toBe("done");
         expect(delivered(false)).toEqual([imageItem]);
@@ -4839,7 +4844,7 @@ describe("where Cavvy's tools' instructions reach an agent CLI", () => {
     });
 
     test("a read-only Claude Code has no MCP server, so none in its prompt either", async () => {
-        const { claudeArgs } = await import("../src/backends/claude-code");
+        const { claudeArgs } = await import("../src/backends/claude-args");
         const t = { mode: "default", model: { provider: "claude-code", id: "default" }, additionalDirectories: [], trusted: true, cwd, rules: { deny: [], ask: [], root: cwd } } as unknown as Parameters<typeof claudeArgs>[1];
         const orchestrator = { name: "cavvy", url: "http://127.0.0.1:1/mcp", authorization: "Bearer x", tools: [], instructions: "SERVED-INSTRUCTIONS", toolTimeoutSec: 1 } as unknown as NonNullable<typeof t.orchestrator>;
         const prompt = (readOnly: boolean) => {

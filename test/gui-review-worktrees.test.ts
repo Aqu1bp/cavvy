@@ -1,11 +1,11 @@
 // The diff reader's worktree picker: which worktree each running sub-agent is
-// in (src/server/worktree-agents.ts) and each session (gui/src/lib/worktree-work.ts),
+// in (src/git/worktree-agents.ts) and each session (gui/src/lib/worktree-work.ts),
 // and the reader's choice of worktree, its views, and falling back when the
 // worktree goes away.
 import { describe, expect, test } from "bun:test";
 import { fileURLToPath } from "url";
 import type { AgentRun, Block } from "../src/server/protocol";
-import { agentsByWorktree, agentWorktree, commandPaths, normalPath, shellWords, toolPaths, worktreeOf } from "../src/server/worktree-agents";
+import { agentsByWorktree, agentWorktree, commandPaths, normalPath, shellWords, toolPaths, worktreeOf } from "../src/git/worktree-agents";
 import { followAgent, keepWorktree, ownOnScreen, pickScope, pickWorktree, whereWorks, workingBranch, worktreeStanding, worktreeWork, type ReviewPlace } from "../gui/src/lib/worktree-work";
 import { viewLabel, viewMenu } from "../gui/src/lib/review-menu";
 
@@ -258,12 +258,12 @@ describe("the reader's choice of worktree", () => {
         const a = { path: TMP, branch: "feat/web" };
         // The agent moved into a worktree the session changed nothing in (one already there, another session's): not that
         // branch's earlier work, nor what a pull brought in there.
-        expect(workView({ workingIn: a })).toBe("session");
-        expect(workView({ workingIn: a, workedIn: a })).toBe("session");
+        expect(workView({ workingIn: a } as Parameters<typeof workView>[0])).toBe("session");
+        expect(workView({ workingIn: a, workedIn: a } as Parameters<typeof workView>[0])).toBe("session");
         // Back in its own folder, its latest changes still in the worktree.
         expect(workView({ workedIn: a })).toBe("session");
         // A worktree it made on a branch of its own, with no turn's record of its work there (WorkingIn.owned): that branch.
-        expect(workView({ workingIn: a, workedIn: { ...a, owned: true } })).toBe("branch");
+        expect(workView({ workingIn: a, workedIn: { ...a, owned: true } } as Parameters<typeof workView>[0])).toBe("branch");
         const moved = followAgent(own, TMP, undefined, "branch");
         expect(moved.scope).toBe("branch");
         // A turn records its changes there: the reader moves from the branch to them, and back if they go (a rewind).

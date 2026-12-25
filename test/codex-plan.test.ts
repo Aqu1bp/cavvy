@@ -333,7 +333,7 @@ for (const live of [true, false]) {
             await until(() => a.events.some((e) => e.type === "tool_start" && e.call.name === "ExitPlanMode"), "the plan");
             const client = (await clientFor("codex")) as any;
             const turn = live ? client.live.pool.list()[0].adapter.conn : [...client.turns][0];
-            expect(turn.decision({ allow: false, message: "Write it in French.", fromUser: true }, "cmd-1", undefined)).toBe("decline");
+            expect(turn.requests.decision({ allow: false, message: "Write it in French.", fromUser: true }, "cmd-1", undefined)).toBe("decline");
             expect(await done).toBe("done");
             expect(a.shown).toEqual([]);
             expect(a.rows().map((r) => r.said)).toEqual(["The user went on without answering this plan: keep planning."]);
@@ -499,8 +499,8 @@ for (const live of [true, false]) {
                 });
                 let steers = 0;
                 expect(await a.run("add a greeting")).toBe("done");
-                const steer = old.steerQueued.bind(old);
-                old.steerQueued = () => (steers++, steer());
+                const steer = old.steers.steerQueued.bind(old.steers);
+                old.steers.steerQueued = () => (steers++, steer());
                 a.agent.queueChanged();
                 expect(steers).toBe(0);
                 expect(turns().map((t) => t.mode)).toEqual(["plan", "default"]);

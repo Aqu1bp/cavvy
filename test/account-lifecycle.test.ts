@@ -181,7 +181,7 @@ async function tuiApp() {
     const state = { starts: undefined as (() => void) | undefined };
     a.agent = {};
     let answers: string[] = [];
-    a.showDialog = async () => {
+    a.requests.showDialog = async () => {
         const answer = answers.shift();
         if (!answers.length) state.starts?.();
         return answer;
@@ -444,6 +444,27 @@ test("one CLI's task ending doesn't hide another CLI's task of the same id still
     }
 });
 
+for (const cli of ["claude-code", "codex"] as const) test(`an account isn't removed while a named instance of ${cli} runs background work on it`, async () => {
+    const { SubAgents } = await import("../src/agent/sub-agents");
+    const work = addAccount(cli, { id: "inst-bg", name: "Instance" });
+    let running = [{ id: "X", provider: `${cli}@router`, accountId: work.id }];
+    const subagents = Object.assign(Object.create(SubAgents.prototype), { host: { runningCliTasks: () => running }, children: new Set() });
+    const engine = new Engine({ listModels: async () => [] });
+    const rpc = { subs: new Set<string>(), send() {} };
+    engine.runtimes.set("s", { busy: false, session: { accountId: () => "default" }, agent: { subagents } } as any);
+    const remove = () => engine.handle(rpc, "accounts.remove", { provider: cli, id: work.id, confirmedFolder: work.folder });
+    try {
+        await expect(remove()).rejects.toMatchObject({ code: "busy" });
+        expect(existsSync(work.folder)).toBe(true);
+        running = [];
+        await remove();
+        expect(existsSync(work.folder)).toBe(false);
+    } finally {
+        engine.runtimes.clear();
+        await engine.stop();
+    }
+});
+
 test("a Stop the CLI answers after the session moved to another CLI clears only the asking CLI's task", async () => {
     const { Agent } = await import("../src/agent/agent");
     const { Session } = await import("../src/agent/session");
@@ -487,8 +508,8 @@ test("a Stop the CLI answers after the session moved to another CLI clears only 
         answer.resolve({ X: "unknown" });
         expect(await stopping).toEqual({ X: "unknown" });
         // Only Claude Code's X is over: Codex's still runs on B, in the guards and in the list.
-        expect(agent.childUsesAccount("claude-code", claude.id)).toBe(false);
-        expect(agent.childUsesAccount("codex", codex.id)).toBe(true);
+        expect(agent.subagents.childUsesAccount("claude-code", claude.id)).toBe(false);
+        expect(agent.subagents.childUsesAccount("codex", codex.id)).toBe(true);
         expect(listed()).toEqual([["codex", "running"]]);
         await expect(engine.handle(rpc, "accounts.remove", { provider: "codex", id: codex.id, confirmedFolder: codex.folder })).rejects.toMatchObject({ code: "busy" });
         expect(existsSync(codex.folder)).toBe(true);
@@ -773,7 +794,7 @@ test("a task an old live process lists after the session switched accounts keeps
     process.env.FAKE_SCENARIO = "agent-background";
     process.env.FAKE_LATE_TASK = "1500";
     // A task that leaves Claude Code's list ends after a grace period; 3 s of it would put this test at its 5 s limit.
-    const { liveTiming } = await import("../src/backends/claude-live");
+    const { liveTiming } = await import("../src/backends/claude-protocol");
     const unlistedMs = liveTiming.unlistedMs;
     liveTiming.unlistedMs = 100;
     const cwd = realpathSync(tempDir("account-old-process-"));
@@ -888,6 +909,6 @@ test("a CLI without accounts signs in from this computer: its one, in a terminal
         // It has no named accounts to sign in.
         await expect(engine.handle(tab, "terminal.open", { id: "grok-named", cwd: root, cols: 80, rows: 24, login: { provider: "grok", accountId: "work" } })).rejects.toMatchObject({ code: "invalid" });
     } finally {
-        await engine.close?.();
+        await engine.stop();
     }
 });

@@ -16,12 +16,13 @@ const { askedCall, askedPlan, askedQuestions, askedText } = await import("../src
 const { handoffTranscript } = await import("../src/agent/compact");
 const { readText } = await import("../src/agent/peers");
 const { judgePrompt } = await import("../src/agent/goal");
-const { Session, listSessions } = await import("../src/agent/session");
+const { Session } = await import("../src/agent/session");
+const { listSessions } = await import("../src/agent/session-list");
 const { uiLogFile } = await import("../src/server/history");
 const { closeTiming } = await import("../src/server/runtime");
 const { App } = await import("../src/ui/app");
 const { runCommand } = await import("../src/commands");
-const { stripAnsi } = await import("../src/ui/ansi");
+const { stripAnsi } = await import("../src/util/ansi-text");
 
 const by = { provider: "claude-code", name: "Claude Code", thread: "t-1" };
 const color = { question: "Which color?", options: [{ label: "Red", description: "warm" }, { label: "Blue" }] };
@@ -75,7 +76,7 @@ describe("the message", () => {
 
     test("a hand-off gives a long answer whole, as neither side's message; a file sent with it is shortened as any other", () => {
         const long = `${"first ".repeat(1200)}\n\nlast words]`;
-        const file = { type: "file" as const, kind: "text" as const, name: "notes.md", text: "n".repeat(9000), size: 9000 };
+        const file = { type: "file" as const, kind: "text" as const, name: "notes.md", text: "n".repeat(9000), size: 9000, lines: 1 };
         const r = handoffTranscript([user("pick"), askedQuestions(by, [{ ...color, answers: [long], files: [file] }])], 60_000).text;
         expect(r).toContain(`\n\nClaude Code asked the user: Which color?\nOptions: Red (warm); Blue\nThe user answered:\n${long}`);
         expect(r).not.toContain("system-reminder");
@@ -124,7 +125,7 @@ for (const live of [true, false]) describe(`Claude Code, ${mode(live)}`, () => {
             await h.send("your turn");
             const sent = mock.bodies.map((b) => JSON.stringify(b)).filter((b) => b.includes("your turn")).at(-1)!;
             expect(sent).toContain(JSON.stringify(said).slice(1, -1));
-            expect(h.rt.exportMarkdown()).toContain(`## User\n\npick a colour\n\n## Question\n\n${said}\n\n## Assistant\n`);
+            expect(h.rt.transcript.exportMarkdown()).toContain(`## User\n\npick a colour\n\n## Question\n\n${said}\n\n## Assistant\n`);
             const file = join(h.cwd, "out.md");
             const app = { cwd: h.cwd, session: h.rt.session, customCommands: [], notice() {}, print() {}, renderLive() {} };
             await runCommand(app as never, `/export ${file}`);
@@ -163,7 +164,7 @@ for (const live of [true, false]) describe(`Claude Code, ${mode(live)}`, () => {
             await switchTo(h, "codex:default");
             await h.send("carry it out");
             expect(h.prompts("codex").at(-1)).toContain("Claude Code presented this plan:\n1. Do the thing\n\nThe user approved this plan.");
-            expect(h.rt.exportMarkdown()).toContain("## Plan\n\nClaude Code presented this plan:");
+            expect(h.rt.transcript.exportMarkdown()).toContain("## Plan\n\nClaude Code presented this plan:");
         }, { env: { FAKE_SCENARIO: "plan" } });
     }, 30_000);
 
@@ -315,7 +316,7 @@ function resumedInTerminal(messages: readonly Message[]): string {
     (app as any).setModel = async () => true;
     app.session = Session.create(cwd);
     for (const m of messages) app.session.push(m);
-    (app as any).replayTranscript();
+    (app as any).transcript.replayTranscript();
     rmSync(cwd, { recursive: true, force: true });
     return out.map(stripAnsi).join("\n");
 }
@@ -443,7 +444,7 @@ describe("asked after the turn ended", () => {
         using(async (s) => {
             s.on("a");
             await s.send("map the data");
-            void (s.rt.agent as any).holdingAsked(() => new Promise(() => {}));
+            void (s.rt.agent as any).asked.holdingAsked(() => new Promise(() => {}));
             const asking = s.ask();
             await s.answer("SQLite");
             await asking;
@@ -563,13 +564,13 @@ test("in the terminal, Ctrl+C on the turn closes a plan without an answer; Esc o
     app.screen.print = () => {};
     app.busy = true;
     app.abort = new AbortController();
-    const first = app.approvePlan("1. Do it");
-    await until(() => app.dialogs.length > 0);
-    app.onKey({ name: "escape" });
+    const first = app.requests.approvePlan("1. Do it");
+    await until(() => app.requests.dialogs.length > 0);
+    app.keyboard.onKey({ name: "escape" });
     expect(await first).toEqual({ approved: false });
-    const second = app.approvePlan("1. Do it");
-    await until(() => app.dialogs.length > 0);
-    app.onKey({ name: "c", ctrl: true });
+    const second = app.requests.approvePlan("1. Do it");
+    await until(() => app.requests.dialogs.length > 0);
+    app.keyboard.onKey({ name: "c", ctrl: true });
     expect(await second).toEqual({ approved: false, unanswered: true });
 });
 
@@ -579,14 +580,14 @@ test("in the terminal, Ctrl+C on the turn closes a background sub-agent's prompt
     const turn = new AbortController();
     app.busy = true;
     app.abort = turn;
-    const ask = () => app.askPermission({ tool: { name: "Bash", category: "execute" }, input: { command: "touch a" }, title: "Bash(touch a)", decision: { behavior: "ask" }, background: true, signal: new AbortController().signal });
+    const ask = () => app.requests.askPermission({ tool: { name: "Bash", category: "execute" }, input: { command: "touch a" }, title: "Bash(touch a)", decision: { behavior: "ask" }, background: true, signal: new AbortController().signal });
     const first = ask();
-    await until(() => app.dialogs.length > 0);
-    app.onKey({ name: "escape" });
+    await until(() => app.requests.dialogs.length > 0);
+    app.keyboard.onKey({ name: "escape" });
     expect(await first).toEqual({ allow: false });
     const second = ask();
-    await until(() => app.dialogs.length > 0);
-    app.onKey({ name: "c", ctrl: true });
+    await until(() => app.requests.dialogs.length > 0);
+    app.keyboard.onKey({ name: "c", ctrl: true });
     expect(turn.signal.aborted).toBe(true);
     expect(await second).toEqual({ allow: false, unanswered: true });
 });

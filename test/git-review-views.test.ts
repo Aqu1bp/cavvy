@@ -7,7 +7,7 @@ import { join } from "path";
 import { isolate } from "./helpers/isolate";
 
 const iso = isolate();
-const { gitChanges, gitLog } = await import("../src/server/git-changes");
+const { gitChanges, gitLog } = await import("../src/git/changes");
 const { diffLines } = await import("../src/util/diff");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 afterAll(() => iso.cleanup());

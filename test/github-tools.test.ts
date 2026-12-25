@@ -6,9 +6,9 @@ import { isolate } from "./helpers/isolate";
 
 const iso = isolate();
 const { githubToolDeps, ReadPullRequestTool, CommentOnPullRequestTool, UpdatePullRequestTool, MergePullRequestTool, githubServerTools, nativeGithubCall, servedGithubName } = await import("../src/tools/github-tools");
-const { ghFail } = await import("../src/server/github/api");
+const { ghFail } = await import("../src/github/api");
 const { PermissionChecker } = await import("../src/permissions/checker");
-import type { Github } from "../src/server/github/api";
+import type { Github } from "../src/github/api";
 import type { Tool, ToolContext } from "../src/tools/types";
 import type { PermissionMode } from "../src/permissions/modes";
 
@@ -270,17 +270,17 @@ test("agent CLIs get them under served names, described by those; what people wr
 
 describe("in the terminal app", () => {
     test("each prompt shows what it does, and only a yes does it", async () => {
-        const [{ App }, { KeyParser }, { stripAnsi }] = await Promise.all([import("../src/ui/app"), import("../src/ui/keys"), import("../src/ui/ansi")]);
+        const [{ App }, { KeyParser }, { stripAnsi }] = await Promise.all([import("../src/ui/app"), import("../src/ui/keys"), import("../src/util/ansi-text")]);
         const app: any = new App({ cwd: iso.home, trusted: true, mode: "default", allowBypass: false, startupNotes: [] });
         Object.assign(app, { screen: { print: () => ({}), replace() {}, redraw() {}, setLive() {}, settle() {} }, renderLive() {} });
         app.notifier.notify = async () => {};
         /** Asked as a turn asks it, then answered with a key. */
         const prompt = async (tool: Tool<any>, input: any, answer: string) => {
-            const said = app.askPermission({ tool, input, title: tool.name, preview: await tool.preview!(input, ctx()), decision: { behavior: "ask" } });
-            for (let i = 0; i < 100 && !app.dialogs.length; i++) await Bun.sleep(5);
-            const shows = stripAnsi(app.dialogs.at(-1).render(100, 40).join("\n"));
+            const said = app.requests.askPermission({ tool, input, title: tool.name, preview: await tool.preview!(input, ctx()), decision: { behavior: "ask" } });
+            for (let i = 0; i < 100 && !app.requests.dialogs.length; i++) await Bun.sleep(5);
+            const shows = stripAnsi(app.requests.dialogs.at(-1).render(100, 40).join("\n"));
             const keys = new KeyParser();
-            for (const k of [...keys.feed(answer), ...keys.flushEscape()]) app.dialogs.at(-1).onKey(k);
+            for (const k of [...keys.feed(answer), ...keys.flushEscape()]) app.requests.dialogs.at(-1).onKey(k);
             const { allow } = await said;
             if (allow) await run(tool, input);
             return { shows, allow };

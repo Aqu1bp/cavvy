@@ -1,13 +1,13 @@
-// The text Find counts (gui/src/lib/find-text.ts) is the text the page shows: what the transcript renders, its tags
+// The text Find counts (src/words/find-text.ts) is the text the page shows: what the transcript renders, its tags
 // taken out and its characters decoded, here and on the server, must be what a browser makes of the same HTML
 // (textContent). Checked in a real browser, over every kind of block a reply has and the characters HTML escapes.
 import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { renderMarkdown } from "../gui/src/lib/markdown";
-import { htmlText, setEntityDecoder } from "../gui/src/lib/find-text";
-import { decodeHTML } from "../gui/src/lib/entity-decoder";
+import { renderMarkdown } from "../src/words/markdown";
+import { htmlText, setEntityDecoder } from "../src/words/find-text";
+import { decodeHTML } from "../src/words/entity-decoder";
 
 // As the server reads them (src/server/find.ts): the window reads them with its own parser, the page itself.
 setEntityDecoder(decodeHTML);

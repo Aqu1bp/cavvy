@@ -23,7 +23,7 @@ const { toResponsesInput } = await import("../src/providers/openai-responses");
 const { BUILTIN_PROVIDERS } = await import("../src/providers/registry");
 const { imagesFor } = await import("../src/providers/images");
 const { imageWidth, MAX_SHOWN_IMAGE, sniffImage } = await import("../src/util/files");
-const { MarkdownRenderer } = await import("../gui/src/lib/markdown");
+const { MarkdownRenderer } = await import("../src/words/markdown");
 type Message = import("../src/providers/types").Message;
 
 const { BrowserNavigateTool, BrowserSnapshotTool, BrowserActTool, BrowserScreenshotTool, BrowserEvalTool, BrowserLogsTool, BROWSER_TOOLS } = tools;
@@ -432,7 +432,7 @@ describe("a screenshot as providers are sent it", () => {
         const def = BUILTIN_PROVIDERS.find((p) => p.id === "groq")!;
         const out = toOpenAIMessages("SYS", await history(), def);
         const tool = out.find((m: any) => m.role === "tool");
-        expect(tool.content).toContain("[1 image(s) attached in the next message]");
+        expect(tool!.content).toContain("[1 image(s) attached in the next message]");
         expect(out.at(-1)).toEqual({ role: "user", content: [{ type: "text", text: "Images returned by the tool calls above:" }, { type: "image_url", image_url: { url: `data:image/png;base64,${PNG}` } }] });
     });
 

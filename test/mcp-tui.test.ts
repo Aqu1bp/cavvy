@@ -23,7 +23,7 @@ function appForTest(runPrompt: (asker: any, signal: AbortSignal) => Promise<{ te
     app.startTurn = async (text: string) => { turns.push(text); };
     const type = (raw: string) => {
         const parser = new KeyParser();
-        for (const key of [...parser.feed(raw), ...parser.flushEscape()]) app.onKey(key);
+        for (const key of [...parser.feed(raw), ...parser.flushEscape()]) app.keyboard.onKey(key);
     };
     return { app, type, turns };
 }
@@ -37,14 +37,14 @@ test("a prompt that asks a question shows it above the progress box and takes th
     await Bun.sleep(20);
     try {
         // The question is on top, so it has the keys; the progress box waits under it.
-        expect(app.dialogs).toHaveLength(2);
-        expect(app.dialogQueue).toHaveLength(0);
+        expect(app.requests.dialogs).toHaveLength(2);
+        expect(app.requests.dialogQueue).toHaveLength(0);
         type("Ada\r");
         await run;
         expect(turns).toEqual(["Hello Ada"]);
-        expect(app.dialogs).toHaveLength(0);
+        expect(app.requests.dialogs).toHaveLength(0);
     } finally {
-        for (const d of [...app.dialogs, ...app.dialogQueue]) d.cancel();
+        for (const d of [...app.requests.dialogs, ...app.requests.dialogQueue]) d.cancel();
     }
 });
 
@@ -60,20 +60,20 @@ test("escape on a prompt's question declines it without cancelling the prompt", 
         await run;
         expect(turns).toEqual(["Hello stranger"]);
     } finally {
-        for (const d of [...app.dialogs, ...app.dialogQueue]) d.cancel();
+        for (const d of [...app.requests.dialogs, ...app.requests.dialogQueue]) d.cancel();
     }
 });
 
 test("a dialog unrelated to the prompt still waits its turn behind other dialogs", async () => {
     const { app } = appForTest(async () => ({ text: "", images: [] }));
-    const first = app.askQuestion("First", [{ label: "a" }], false);
-    const second = app.askQuestion("Second", [{ label: "b" }], false);
+    const first = app.requests.askQuestion("First", [{ label: "a" }], false);
+    const second = app.requests.askQuestion("Second", [{ label: "b" }], false);
     await Bun.sleep(10);
     try {
-        expect(app.dialogs).toHaveLength(1);
-        expect(app.dialogQueue).toHaveLength(1);
+        expect(app.requests.dialogs).toHaveLength(1);
+        expect(app.requests.dialogQueue).toHaveLength(1);
     } finally {
-        for (const d of [...app.dialogs, ...app.dialogQueue]) d.cancel();
+        for (const d of [...app.requests.dialogs, ...app.requests.dialogQueue]) d.cancel();
         await Promise.all([first, second]);
     }
 });

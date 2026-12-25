@@ -1,6 +1,9 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { Socket } from "./helpers/gui-socket";
 import { Rpc } from "../gui/src/lib/rpc";
+import { answered, answers } from "../gui/src/lib/server-answer";
+import { serverMessage } from "../gui/src/lib/server-message";
+import { applyOp } from "../src/server/timeline";
 import { RequestAges, requestNoticeMs } from "../gui/src/lib/request-age";
 
 test("request notices use 15s / 60s thresholds and clear only when the last slow reply arrives", () => {
@@ -272,3 +275,120 @@ for (const [what, answers, expected] of [["a link that's down", false, "reconnec
         }
     });
 }
+
+test("what isn't an answer or an event is dropped, and an error always has words", () => {
+    for (const raw of ["", "{", "null", "4", "[]", "{}", '{"id":"1","result":{}}', '{"event":null}', '{"event":{"sessionId":"s"}}']) expect(serverMessage(raw)).toBeUndefined();
+    const event = { event: { type: "session.removed", sessionId: "s" } };
+    expect(serverMessage(JSON.stringify(event))).toEqual(event as any);
+    expect(serverMessage('{"id":1,"result":null}')).toEqual({ id: 1, result: null } as any);
+    for (const error of [undefined, null, "No", {}, { message: 5 }]) expect(serverMessage(JSON.stringify({ id: 1, error }))).toEqual({ id: 1, error: { message: "Something went wrong." } } as any);
+    expect(serverMessage('{"id":1,"error":{"message":"No","code":"busy"}}')).toEqual({ id: 1, error: { message: "No", code: "busy" } } as any);
+    expect(serverMessage('{"id":1,"error":{"message":"No","code":{},"folder":7}}')).toEqual({ id: 1, error: { message: "No" } } as any);
+});
+
+// What the user is asked, as its card is drawn from it (a newer server's kind goes on); and the same without a part of that.
+const ASKED = [{ kind: "permission", id: "p", title: "Run ls", options: [{ id: "yes", label: "Allow once" }], hosts: null }, { kind: "question", id: "q", question: "Tea?", options: [] }, { kind: "plan", id: "l", plan: "One" }, { kind: "secret", id: "k", name: "A_KEY", purpose: "To test" }, { kind: "signin", id: "g", step: "ask" }, { kind: "confirm", id: "c", title: "Create it", yes: "Create", no: "Cancel" }, { kind: "newer", id: "n" }];
+const ASKED_WRONG = [{ kind: "question", id: "q", question: "Tea?" }, { ...ASKED[0], options: undefined }, { ...ASKED[0], options: [{ label: "Allow once" }] }, { ...ASKED[0], hosts: "a.com" }, { kind: "plan", id: "l" }, { kind: "secret", id: "k", name: "A_KEY" }, { kind: "signin", id: "g" }, { ...ASKED[5], yes: undefined }, { ...ASKED[5], facts: "One" }, { ...ASKED[5], facts: [null] }];
+
+test("an event without what it's acted on for is dropped; a session's steps that can't be read have it read again", () => {
+    const heard = (event: unknown) => serverMessage(JSON.stringify({ event })) as any;
+    const ops = { type: "session.ops", sessionId: "s", seq: 4, ops: [{ op: "state", patch: {} }] };
+    expect(heard(ops)).toEqual({ event: ops });
+    for (const bad of [{ seq: "4" }, { seq: undefined }, { ops: undefined }, { ops: {} }, { ops: [null] }, { ops: [{}] }, { ops: [ops.ops[0], { op: "state" }] }, { ops: [{ op: "append", turnId: "t", blockId: "b", field: "text", text: null }] }, { ops: [{ op: "reset", turns: {} }] }]) expect(heard({ ...ops, ...bad })).toEqual({ event: { type: "session.reload", sessionId: "s" } });
+    // Looked into: a turn or a sub-agent with nowhere to put its steps, a step that has no name.
+    const turn = { id: "t", blocks: [], status: "running" };
+    for (const op of [{ op: "turn", turn: { id: "t" } }, { op: "turn", turn: { ...turn, blocks: [{ t: "text" }] } }, { op: "block", turnId: "t", block: { id: "b" } }, { op: "reset", turns: [null] }, { op: "reset", turns: [], agents: [{ id: "a" }] }, { op: "agent", agent: { id: "a", blocks: {} } }, { op: "state", patch: { interactions: {} } }, ...["todos", "queued", "queueIds", "mcp", "shells", "secrets", "schedules"].map((k) => ({ op: "state", patch: { [k]: null } })), { op: "state", patch: { todos: [null] } }, ...ASKED_WRONG.map((i) => ({ op: "state", patch: { interactions: [i] } })), { op: "block.patch", turnId: "t", blockId: "b", patch: { summary: 7 } }, { op: "agent.block.patch", id: "a", blockId: "b", patch: { output: {} } }, { op: "block.patch", turnId: "t", blockId: "b", patch: { progress: {} } }, ...["summary", "output", "progress"].map((k) => ({ op: "block", turnId: "t", block: { t: "tool", id: "b", name: "Bash", title: "ls", status: "error", [k]: 7 } })), { op: "state", patch: { id: "x" } },
+        // What it's found by, and what other steps add to, no patch changes.
+        { op: "turn.patch", turnId: "t", patch: { blocks: null } }, { op: "turn.patch", turnId: "t", patch: { id: null } }, { op: "agent.patch", id: "a", patch: { blocks: [] } }, { op: "block.patch", turnId: "t", blockId: "b", patch: { t: null } }, { op: "block.patch", turnId: "t", blockId: "b", patch: { text: null } }, { op: "block.patch", turnId: "t", blockId: "b", patch: { sub: {} } }, { op: "block.patch", turnId: "t", blockId: "b", patch: { sub: { tools: [null] } } }, { op: "state", patch: { cwd: null } }, { op: "block", turnId: "t", block: { t: "tool", id: "b", name: "Task", title: "Task", status: "done", sub: { tools: [{ t: "tool", id: "c" }] } } }, { op: "agent.block.patch", id: "a", blockId: "b", patch: { id: "c" } },
+        ...[{ t: "text" }, { t: "tool", name: "Read", title: "Read" }, { t: "notice", text: null }, { t: "shell", command: "ls" }, { t: "peer", text: "hi" }].map((b) => ({ op: "block", turnId: "t", block: { id: "b", ...b } }))]) expect(heard({ ...ops, ops: [op] })).toEqual({ event: { type: "session.reload", sessionId: "s" } });
+    for (const op of [{ op: "turn", turn }, ...ASKED.map((i) => ({ op: "state", patch: { interactions: [i] } })), { op: "block.patch", turnId: "t", blockId: "b", patch: { summary: null, output: "" } }, { op: "reset", turns: [turn], agents: null }, { op: "state", patch: { interactions: [], todos: [{ content: "One", status: "pending" }], goal: null } }, { op: "turn.patch", turnId: "t", patch: { status: "done", endedAt: null } }, { op: "block.patch", turnId: "t", blockId: "b", patch: { text: "", output: null, sub: null } }, { op: "block", turnId: "t", block: { t: "newer", id: "b" } }]) expect(heard({ ...ops, ops: [op] })).toEqual({ event: { ...ops, ops: [op] } });
+    for (const bad of [{ ...ops, sessionId: 1 }, { type: "sessions.upsert" }, { type: "sessions.upsert", session: [] }, { type: "toast", message: {} }, { type: "limits", limits: null }, { type: "themes.changed", themes: {} }]) expect(heard(bad)).toBeUndefined();
+    // Said by an older or a newer server: no more is asked of it than that, and one not known here goes on.
+    for (const event of [{ type: "toast", message: "Saved" }, { type: "toString" }, { type: "new.event", x: 1 }, { ...ops, ops: [{ op: "new.op" }] }]) expect(heard(event)).toEqual({ event });
+});
+
+test("a call takes only the kind of answer it reads", async () => {
+    const { client, advance } = setup();
+    await client.connect();
+    const ws = Socket.instances[0]!;
+    ws.open();
+    const list = client.call("sessions.list", {} as any);
+    const other = client.call("settings.get", {});
+    const opening = client.call("session.open", { id: "s" } as any);
+    const nothing = client.call("session.interrupt", { id: "s" });
+    ws.message({ id: ws.sent[0]!.id, result: { sessions: [] } });
+    ws.message({ id: ws.sent[1]!.id, result: { theme: "dark" } });
+    expect(await list.catch((e) => e.message)).toBe("Something went wrong.");
+    ws.message({ id: ws.sent[2]!.id, result: null });
+    ws.message({ id: ws.sent[3]!.id, result: null });
+    expect(await other).toEqual({ theme: "dark" } as any);
+    expect(await opening.catch((e) => e.message)).toBe("Something went wrong.");
+    expect(await nothing).toBeNull();
+    // Answered with neither: ended, as nothing else would, and another still waits for its own.
+    const slow: boolean[] = [];
+    client.onSlow((s) => slow.push(s));
+    const [lost, next] = [client.call("settings.get", {}), client.call("settings.get", {})];
+    advance(60_000);
+    expect(slow.at(-1)).toBe(true);
+    ws.message({ id: ws.sent[4]!.id });
+    expect(await lost.catch((e) => e.message)).toBe("Something went wrong.");
+    ws.message({ id: ws.sent[5]!.id, result: { theme: "dark" } });
+    expect(await next).toEqual({ theme: "dark" } as any);
+    expect(slow.at(-1)).toBe(false);
+});
+
+test("what a session is shown from is looked into before it's taken", () => {
+    const state = { id: "s", cwd: "/app", interactions: [], todos: [], queued: [], queueIds: [], mcp: [], shells: [], secrets: [], schedules: [] };
+    const snap = { state, turns: [{ id: "t", blocks: [{ t: "text", id: "b", text: "hi" }] }], agents: [], seq: 3, epoch: "e" };
+    const opened = (r: unknown) => answers("session.open", r);
+    // An older server's has no sub-agents, and what's unset travels as null.
+    for (const r of [snap, { ...snap, state: { ...state, backgroundTasks: null } }, { ...snap, agents: undefined }, { ...snap, agents: null }, { resumed: true, seq: 4, ops: [] }, { resumed: true, seq: 4, ops: [{ op: "new.op" }] }]) expect(opened(r)).toBe(true);
+    for (const r of [{}, { ...snap, state: {} }, { ...snap, turns: [{ id: "t" }] }, { ...snap, agents: [{}] }, { ...snap, seq: null }, { ...snap, state: { ...snap.state, interactions: 4 } }, { ...snap, state: { ...state, todos: {} } }, { ...snap, state: { ...state, todos: [null] } }, { ...snap, state: { ...state, shells: [null] } }, { ...snap, state: { ...state, backgroundTasks: [null] } }, { ...snap, state: { ...state, queued: [{}] } }, { ...snap, resumed: false }, { resumed: false, seq: 4, ops: [] }, { resumed: true, seq: 4 }, { resumed: true, seq: 4, ops: [{ op: "turn", turn: {} }] }]) expect(opened(r)).toBe(false);
+    expect(["session.create", "session.fork", "cliSessions.import"].map((m) => [answers(m as never, snap), answers(m as never, {})])).toEqual([[true, false], [true, false], [true, false]]);
+    expect([answers("session.turn", null), answers("session.turn", { turn: snap.turns[0], agents: [] }), answers("session.turn", { turn: snap.turns[0] }), answers("session.block", {}), answers("sessions.list", [{ id: "s", cwd: "/app" }]), answers("sessions.list", [{}])]).toEqual([true, true, false, false, true, false]);
+});
+
+test("what models, plans and servers are shown from is looked into too", () => {
+    const deleted = { id: "s", title: "Old", deletedAt: 1 };
+    const model = { ref: "p:m", id: "m", name: "M" };
+    const good: [string, unknown][] = [
+        // This computer's, and its servers' with the ones that didn't say; an older Cavvy's sent those rows alone.
+        ["sessions.trash", []], ["sessions.trash", [deleted]], ["sessions.trash", { rows: [deleted], silent: ["far"] }],
+        ["models.list", [{ provider: "p", models: [model] }]], ["models.list", [{ provider: "p", status: "no-key", models: [] }]],
+        ["limits.get", [{ provider: "claude-code", windows: [{ id: "five_hour", label: "5-hour", usedPercent: null }] }]], ["limits.get", [{ provider: "codex" }]],
+        ["served.get", [{ provider: "p", accountId: "default", model: "a", served: "b" }]], ["offers.asking", [{ sessionId: "s", lent: { offered: true, asks: [] } }]],
+        ["themes.list", [{ id: "a" }]], ["fs.exists", ["/a", null]], ["fs.children", ["src/"]], ["session.turn", null], ["projects.browserMove", null], ["browser.watch", { status: "idle", tabs: [] }],
+        // A list an older server leaves out is empty (below), and one that isn't always there may be missing.
+        ["session.gitChanges", { files: [{ path: "a" }], bases: ["main"], baseTokens: ["t", null] }], ["session.gitChanges", { files: [] }], ["github.act", { moved: [1] }], ["session.archive", { archived: true, removed: false }], ["session.archive", { archived: false, ignored: ["a"], total: 1, confirm: "x" }], ["projects.removeWorktree", { removed: true }], ["git.fetch", { remote: "origin" }],
+        ["session.rewindCanUndo", true], ["session.rewindCanUndo", false], ["session.askSignIn", "later"], ["session.pin", null], ["peers.read", null], ["fs.search", { matches: 1, files: [{ path: "a", hits: [{ line: 1, preview: { text: "x", ranges: [[0, 1]] } }] }] }],
+    ];
+    const bad: [string, unknown][] = [
+        ["sessions.trash", [null]], ["sessions.trash", [{ id: "s" }]], ["sessions.trash", { rows: [null], silent: [] }], ["sessions.trash", { rows: [] }], ["sessions.trash", {}],
+        ["models.list", [null]], ["models.list", [{ provider: "p" }]], ["models.list", [{ provider: "p", models: [null] }]], ["models.list", [{ provider: "p", models: [{ ref: "p:m" }] }]],
+        ["limits.get", [null]], ["limits.get", [{ provider: "codex", windows: [null] }]], ["served.get", [null]], ["offers.asking", [{ sessionId: "s", lent: {} }]], ["offers.session", { offered: true, asks: [ASKED_WRONG[0]] }],
+        ["themes.list", [null]], ["fs.exists", {}], ["fs.exists", [1]], ["fs.children", [null]], ["fs.mentions", [{}]], ["sessions.trash", null], ["session.create", null], ["projects.browserMove", { state: {} }],
+        ["browser.watch", { status: "idle" }], ["simulator.command", { status: "off", devices: [null] }], ["phones.state", {}], ["app.update.check", { changes: [null] }], ["offers.session", { offered: true }], ["servers.overview", { machines: [{ name: "far" }] }],
+        ["git.branches", { local: [null], remote: [] }], ["fs.files", { paths: [null] }], ["session.gitChanges", { files: [], bases: [{}] }], ["session.archive", { archived: false, ignored: [null], total: 1, confirm: "x" }], ["session.archive", {}], ["session.archive", { archived: true }], ["session.archive", { archived: "false", removed: false, ignored: ["a"], total: 1, confirm: "x" }], ["projects.removeWorktree", { removed: false, total: 2, confirm: "x" }], ["projects.removeWorktree", { removed: "false", ignored: ["a"], total: 1, confirm: "x" }], ["fs.search", { matches: 1, files: [{ path: "a" }] }], ["fs.search", { matches: 1, files: [{ path: "a", hits: [{ line: 1 }] }] }], ["fs.search", { files: [] }], ["sessions.search", {}], ["github.pull", { threads: [null] }],
+        ["session.rewindCanUndo", "false"], ["session.rewindCanUndo", null], ["session.askSignIn", false], ["peers.read", "x"], ["fs.files", { paths: "x" }], ["session.rewind", { files: {} }], ["projects.recent", [{ path: "/a", needsTrust: [null] }]], ["usage.summary", { limits: [{ provider: "codex", windows: [null] }] }],
+    ];
+    expect(good.filter(([m, r]) => !answers(m as never, r))).toEqual([]);
+    expect(bad.filter(([m, r]) => answers(m as never, r))).toEqual([]);
+    expect(["session.gitChanges", "fs.files", "projects.recent"].map((m) => answered(m as never, m === "projects.recent" ? [{ path: "/a" }] : { paths: null }))).toEqual([{ result: { paths: null, files: [], bases: [] } }, { result: { paths: [] } }, { result: [{ path: "/a", needsTrust: [] }] }]);
+    // A search takes the good hits of a reply with bad ones: every field that's shown is there.
+    const hit = { id: "s", title: "S", cwd: "/a", projectName: "a", archived: false, seg: 0, index: 1, role: "user", snippet: "words", at: 5 };
+    expect(answered("sessions.search", { partial: false, hits: [null, { id: "s", at: 1 }, hit, { ...hit, at: 1e99 }, { ...hit, role: "tool" }, { ...hit, match: [0] }, { ...hit, match: [0, 2] }] })).toEqual({ result: { partial: false, hits: [hit, { ...hit, match: [0, 2] }] } });
+    const heard = (event: object) => serverMessage(JSON.stringify({ event })) !== undefined;
+    const limits = (l: object) => heard({ type: "limits", limits: l });
+    expect([limits({ provider: "codex", windows: [{ id: "w", label: "Weekly" }] }), limits({ provider: "codex", windows: null }), limits({ provider: "codex", windows: [null] }), limits({ provider: "codex", windows: [{ id: "w" }] }), limits({ windows: [] })]).toEqual([true, true, false, false, false]);
+    const machine = { name: "far", state: "connected", sessions: [{ id: "s", cwd: "/app" }] };
+    expect([heard({ type: "servers.overview", machine }), heard({ type: "servers.overview", machine: { ...machine, sessions: [null] } })]).toEqual([true, false]);
+    expect([heard({ type: "browser.state", sessionId: "s", state: { status: "idle", tabs: [] } }), heard({ type: "browser.state", sessionId: "s", state: { status: "idle" } })]).toEqual([true, false]);
+    expect([heard({ type: "simulator.state", sessionId: "s", state: { status: "off", devices: [] } }), heard({ type: "simulator.state", sessionId: "s", state: { status: "off", devices: [null] } })]).toEqual([true, false]);
+});
+
+test("only the fields that grow are added to", () => {
+    const view = { state: {}, turns: [{ id: "t", blocks: [{ t: "text", id: "b", text: "a" }] }], agents: [] } as any;
+    applyOp(view, { op: "append", turnId: "t", blockId: "b", field: "id", text: "x" } as never);
+    applyOp(view, { op: "append", turnId: "t", blockId: "b", field: "text", text: "b" });
+    expect(view.turns[0].blocks).toEqual([{ t: "text", id: "b", text: "ab" }]);
+});

@@ -381,9 +381,9 @@ test("review round 2, A4/B5: a delegated task a call waits on is never listed, l
         const d = new Delegations(
             () => new Promise((r) => finish.push(r)),
             undefined,
-            () => (rt as any).syncBackground(),
+            () => (rt as any).background.syncBackground(),
         );
-        (rt.agent as any).delegations = d;
+        (rt.agent as any).subagents.delegations = d;
         const recorded: string[] = [];
         const orig = rt.session.recordBackgroundTask.bind(rt.session);
         rt.session.recordBackgroundTask = (x) => (recorded.push(`${x.id}:${x.status}`), orig(x));
@@ -484,9 +484,9 @@ test("review round 3, B-R3-4: Stop on a delegated task that already finished: it
         const d = new Delegations(
             () => new Promise((r) => finish.push(r)),
             undefined,
-            () => (rt as any).syncBackground(),
+            () => (rt as any).background.syncBackground(),
         );
-        (rt.agent as any).delegations = d;
+        (rt.agent as any).subagents.delegations = d;
         const t = d.start({ description: "Review the diff", prompt: "review", agent: "explore", model: "gemini:gemini-test", writes: false }) as any;
         expect(rt.snapshot().state.backgroundTasks!.map((x) => [x.id, x.status])).toEqual([[t.id, "running"]]);
         finish[0]!({ status: "failed", report: "", error: "quota", model: "gemini:gemini-test", tokens: 1, durationMs: 5 });
@@ -582,12 +582,12 @@ test("review round 4 (R4): stopping a delegated task from its chip after it alre
         const finish: ((r: any) => void)[] = [];
         // No look when it ends: the list still has it running when the user stops it.
         const d = new Delegations(() => new Promise((r) => finish.push(r)));
-        (rt.agent as any).delegations = d;
+        (rt.agent as any).subagents.delegations = d;
         const t = d.start({ description: "Review the diff", prompt: "review", agent: "explore", model: "gemini:gemini-test", writes: false }) as any;
         await engine.handle(c, "session.stopBackground", { id, ids: [] });
         finish[0]!({ status: "failed", report: "", error: "quota", model: "gemini:gemini-test", tokens: 1, durationMs: 5 });
         await t.settled;
-        rt.stopAgent();
+        rt.runs.stop();
         await engine.handle(c, "session.stopBackground", { id, ids: [] });
         expect(rt.snapshot().state.backgroundTasks!.map((x) => [x.id, x.status])).toEqual([[t.id, "failed"]]);
         expect(notices(c).map((n) => [n.task?.id, n.task?.outcome])).toEqual([[t.id, "failed"]]);
@@ -608,10 +608,10 @@ test("review round 4 (A9): with the kill switch off, a delegated task's end is a
             const finish: ((r: any) => void)[] = [];
             const d = new Delegations(
                 () => new Promise((r) => finish.push(r)),
-                (t) => (rt.agent as any).taskSettled(t),
-                () => (rt as any).syncBackground(),
+                (t) => (rt.agent as any).subagents.taskSettled(t),
+                () => (rt as any).background.syncBackground(),
             );
-            (rt.agent as any).delegations = d;
+            (rt.agent as any).subagents.delegations = d;
             const t = d.start({ description: "Review the diff", prompt: "review", agent: "explore", model: "gemini:gemini-test", writes: false }) as any;
             finish[0]!({ status: "done", report: "LGTM", model: "gemini:gemini-test", tokens: 1, durationMs: 5 });
             await t.settled;
@@ -657,7 +657,7 @@ test("review #295 P1-1: a background sub-agent's permission prompt outlives the 
         await Bun.sleep(50);
         expect(asked).toHaveLength(1);
         expect(JSON.stringify(asked[0]!.answer)).toBeUndefined();
-        expect(rt.snapshot().state.pending?.length ?? (rt as any).pending.size).toBeGreaterThan(0);
+        expect(rt.snapshot().state.interactions.length).toBeGreaterThan(0);
     } finally {
         await engine.stop();
     }
@@ -669,7 +669,7 @@ test("review #295 P1-1: Esc stops the answer, not a background sub-agent's permi
         const asked: { answer?: unknown }[] = [];
         rt.agent!.setModel(backendModel("fake-cli", "x"), askingBackend(asked, { hang: true }) as never);
         await engine.handle(c, "session.send", { id, text: "map auth in the background" });
-        await until(() => asked.length === 1 && (rt as any).pending.size > 0);
+        await until(() => asked.length === 1 && (rt as any).interactions.size > 0);
         await engine.handle(c, "session.interrupt", { id });
         await until(() => !rt.busy);
         await Bun.sleep(50);

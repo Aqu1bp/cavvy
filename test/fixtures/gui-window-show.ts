@@ -1,4 +1,5 @@
 // The desktop window is created hidden; the page shows it (window_ready) once its first screen has what it shows.
+import { blankAnswer } from "../helpers/gui-socket";
 import assert from "node:assert/strict";
 import { Socket } from "../helpers/gui-socket";
 
@@ -22,7 +23,7 @@ class ServerSocket extends Socket {
         else if (method === "projects.recent") release = () => reply([{ path: "/project" }]);
         else if (method === "keybindings.get") reply({ bindings: [] });
         else if (method === "sessions.lists") reply({ sessions: [], archived: [], seq: 0 });
-        else reply([]);
+        else reply(blankAnswer(method));
     }
 }
 globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
@@ -31,8 +32,9 @@ const settle = () => new Promise<void>((r) => setTimeout(r, 40));
 const shown = () => invoked.filter((c) => c === "window_ready").length;
 
 const app = await import("../../gui/src/state/app");
+const events = await import("../../gui/src/state/events");
 Object.assign(app.rpc, { credentials: async () => (mode === "unauthorized" ? undefined : { url: "ws://test", token: "test" }) });
-app.start();
+events.start();
 await settle();
 if (mode === "data" || mode === "browser") {
     Socket.instances.at(-1)!.open();

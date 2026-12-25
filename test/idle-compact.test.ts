@@ -22,7 +22,7 @@ const { Engine } = await import("../src/server/engine");
 const { createDemoProject } = await import("../scripts/demo-project");
 const { App } = await import("../src/ui/app");
 const { addAccount } = await import("../src/providers/accounts");
-const { stripAnsi } = await import("../src/ui/ansi");
+const { stripAnsi } = await import("../src/util/ansi-text");
 
 // Every request reads as 400 tokens per character: a few hundred characters make a 100K+ context.
 /** How far the mock API's clock is ahead: moving it past a TTL expires its cache. */
@@ -258,7 +258,7 @@ describe("the agent's cache", () => {
         const { agent, run } = setup();
         const before = Date.now();
         expect(await run("review everything")).toBe("done");
-        const plan = agent.idleCompactPlan()!;
+        const plan = agent.context.idleCompactPlan()!;
         expect(plan.contextTokens).toBe(240_053);
         expect(plan.expiresAt - FIVE_MINUTES).toBeGreaterThanOrEqual(before);
         expect(plan.expiresAt - FIVE_MINUTES).toBeLessThanOrEqual(Date.now());
@@ -280,7 +280,7 @@ describe("the agent's cache", () => {
             });
             const started = Date.now();
             expect(await run("review everything")).toBe("done");
-            const plan = agent.idleCompactPlan()!;
+            const plan = agent.context.idleCompactPlan()!;
             expect(plan).not.toBeNull();
             expect(plan.expiresAt - FIVE_MINUTES).toBeGreaterThanOrEqual(started + 10 * MIN);
         } finally {
@@ -301,7 +301,7 @@ describe("the agent's cache", () => {
             });
             const started = realNow();
             await run("review everything");
-            expect(agent.idleCompactPlan()!.expiresAt - FIVE_MINUTES).toBeGreaterThanOrEqual(started + 10 * MIN);
+            expect(agent.context.idleCompactPlan()!.expiresAt - FIVE_MINUTES).toBeGreaterThanOrEqual(started + 10 * MIN);
         } finally {
             Date.now = realNow;
         }
@@ -315,52 +315,52 @@ describe("the agent's cache", () => {
             },
         });
         await run("review everything");
-        expect(agent.idleCompactPlan()).not.toBeNull();
+        expect(agent.context.idleCompactPlan()).not.toBeNull();
         failing = true;
-        await expect(agent.compact({ auto: true, idle: true, signal: new AbortController().signal })).rejects.toThrow();
-        expect(agent.idleCompactPlan()).toBeNull();
+        await expect(agent.context.compact({ auto: true, idle: true, signal: new AbortController().signal })).rejects.toThrow();
+        expect(agent.context.idleCompactPlan()).toBeNull();
         // Usage reported again for the same request (Claude Code's cancelled /compact) is the same cache.
-        (agent as any).noteCache(big, (agent as any).cache.at);
-        expect(agent.idleCompactPlan()).toBeNull();
+        (agent as any).context.noteCache(big, (agent as any).context.cache.at);
+        expect(agent.context.idleCompactPlan()).toBeNull();
         failing = false;
         await run("one more thing");
-        expect(agent.idleCompactPlan()).not.toBeNull();
+        expect(agent.context.idleCompactPlan()).not.toBeNull();
     });
 
     test("not for a sub-agent, a provider with no known TTL, a small context, or a turn that didn't finish", async () => {
         const sub = setup({ subagent: true });
         await sub.run("x");
-        expect(sub.agent.idleCompactPlan()).toBeNull();
+        expect(sub.agent.context.idleCompactPlan()).toBeNull();
 
         const other = setup({ provider: "openai" });
         await other.run("x");
-        expect(other.agent.idleCompactPlan()).toBeNull();
+        expect(other.agent.context.idleCompactPlan()).toBeNull();
 
         const small = setup({ usage: { inputTokens: 3, outputTokens: 5, cacheWriteTokens: 20_000 } });
         await small.run("x");
-        expect(small.agent.idleCompactPlan()).toBeNull();
+        expect(small.agent.context.idleCompactPlan()).toBeNull();
 
         const failed = setup({ fail: true });
         expect(await failed.run("x")).toBe("error");
-        expect(failed.agent.idleCompactPlan()).toBeNull();
+        expect(failed.agent.context.idleCompactPlan()).toBeNull();
 
         const stopped = setup();
         const ac = new AbortController();
         ac.abort();
         await stopped.run("x", ac.signal);
-        expect(stopped.agent.idleCompactPlan()).toBeNull();
+        expect(stopped.agent.context.idleCompactPlan()).toBeNull();
     });
 
     test("an idle compaction is marked as one, in its events and the session file, and plans nothing more", async () => {
         const { agent, session, events, run } = setup();
         await run("review everything");
-        expect(await agent.compact({ auto: true, idle: true, signal: new AbortController().signal })).toBe(true);
+        expect(await agent.context.compact({ auto: true, idle: true, signal: new AbortController().signal })).toBe(true);
         expect(events.find((e) => e.type === "compact_start")).toEqual({ type: "compact_start", auto: true, idle: true });
         expect(events.find((e) => e.type === "compact_end")).toMatchObject({ type: "compact_end", idle: true });
         const record = readFileSync(session.path, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.t === "compact");
         expect(record).toMatchObject({ t: "compact", idle: true });
         // Once per idle spell: the next plan waits for the next turn.
-        expect(agent.idleCompactPlan()).toBeNull();
+        expect(agent.context.idleCompactPlan()).toBeNull();
         // The summary doesn't tell the model to carry on by itself: the user is away.
         expect(JSON.stringify(session.messages)).not.toContain("without asking the user any further questions");
     });
@@ -368,7 +368,7 @@ describe("the agent's cache", () => {
     test("a manual /compact's record is unchanged", async () => {
         const { agent, session, run } = setup();
         await run("review everything");
-        await agent.compact({ auto: false, signal: new AbortController().signal });
+        await agent.context.compact({ auto: false, signal: new AbortController().signal });
         const record = readFileSync(session.path, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.t === "compact");
         expect(record).toEqual({ t: "compact", summary: "done" });
     });
@@ -376,25 +376,25 @@ describe("the agent's cache", () => {
     test("switching models forgets the cache: the new model hasn't read the history", async () => {
         const { agent, run } = setup();
         await run("review everything");
-        expect(agent.idleCompactPlan()).not.toBeNull();
+        expect(agent.context.idleCompactPlan()).not.toBeNull();
         agent.setModel({ provider: "anthropic", id: "claude-sonnet-5-5", contextWindow: 1_000_000 }, agent.client);
-        expect(agent.idleCompactPlan()).toBeNull();
+        expect(agent.context.idleCompactPlan()).toBeNull();
     });
 
     test("switching accounts forgets the cache only for the provider it's on (#421)", async () => {
         const { agent, run } = setup({ provider: "claude-code", usage: { ...big, cacheWrite1hTokens: 240_000 } });
         await run("review everything");
         expect(agent.accountChanged("codex")).toBe(false);
-        expect(agent.idleCompactPlan()).not.toBeNull();
+        expect(agent.context.idleCompactPlan()).not.toBeNull();
         expect(agent.accountChanged("claude-code")).toBe(true);
-        expect(agent.idleCompactPlan()).toBeNull();
+        expect(agent.context.idleCompactPlan()).toBeNull();
     });
 
     test("turned off in settings after the turn: nothing planned", async () => {
         const { agent, run, settings } = setup();
         await run("review everything");
         settings.idleCompaction = false;
-        expect(agent.idleCompactPlan()).toBeNull();
+        expect(agent.context.idleCompactPlan()).toBeNull();
     });
 });
 
@@ -497,7 +497,7 @@ describe("the GUI server, against a cached Anthropic API", () => {
             fire(rt);
             await until(() => rt.snapshot().state.activity?.label === "Compacting while idle");
             // Marked as one: the GUI leaves the controls that take over from it enabled. A retry (Claude Code's) keeps the mark.
-            expect(rt.snapshot().state.activity.idle).toBe(true);
+            expect(rt.snapshot().state.activity!.idle).toBe(true);
             rt.activity("Retrying in 2s", "overloaded (attempt 1)");
             expect(rt.snapshot().state.activity).toMatchObject({ label: "Retrying in 2s", idle: true });
             const sent = (await engine.handle(c, "session.send", { id, text: "one more thing" })) as { queued: boolean };
@@ -574,21 +574,21 @@ describe("the GUI server, against a cached Anthropic API", () => {
         try {
             await longTurn(engine, c, id, rt);
             const n = mock.requests.length;
-            rt.pending.set("q", {});
+            (rt as any).interactions.pending.set("q", {});
             fire(rt);
-            rt.pending.delete("q");
-            rt.queued.push({ id: 99, text: "waiting" });
+            (rt as any).interactions.pending.delete("q");
+            rt.queue.add({ mode: "queue", text: "waiting" });
             fire(rt);
-            rt.queued.length = 0;
+            rt.queue.clear();
             // A /goal between its turns goes on by itself: not now.
             const pending = rt.goal.pending;
             rt.goal.pending = () => true;
             fire(rt);
             rt.goal.pending = pending;
             // One held since a restart, waiting for the user to send it, too.
-            rt.queued.push({ id: 98, text: "held", held: true });
+            rt.queue.add({ mode: "queue", text: "held", held: true });
             fire(rt);
-            rt.queued.length = 0;
+            rt.queue.clear();
             await Bun.sleep(50);
             expect(mock.requests.length).toBe(n);
             expect(rt.session.summary).toBeUndefined();
@@ -727,7 +727,7 @@ describe("the GUI server, against a cached Anthropic API", () => {
             const history = rt.session.messages.length;
             fire(rt);
             await until(() => rt.snapshot().state.activity?.label === "Compacting while idle");
-            rt.toolState.wakes.push({ source: "pull-request", label: "PR #12: checks failed", text: "PR #12's checks failed." });
+            rt.toolState.wakes!.push({ source: "pull-request", label: "PR #12: checks failed", text: "PR #12's checks failed." });
             await until(() => rt.idle && rt.session.messages.length === history + 2);
             expect(rt.session.summary).toBeUndefined();
             expect(JSON.stringify(rt.session.messages.at(-2))).toContain("checks failed");
@@ -909,8 +909,8 @@ describe("the TUI", () => {
     test("not while a /goal is between its turns (checking, retrying, waiting on background work)", async () => {
         const { app, requests } = testApp();
         await app.startTurn("review everything");
-        const goal = (app as any).goal;
-        (app as any).goal = { ...goal, pending: () => true };
+        const goal = (app as any).goals.goal;
+        (app as any).goals.goal = { ...goal, pending: () => true };
         const n = requests.length;
         fire(app);
         await Bun.sleep(20);
@@ -929,7 +929,7 @@ describe("the TUI", () => {
         expect(due).toBeDefined();
         await app.setAccount("claude-code", work.id);
         expect((app as any).idleCompact.due).toBeUndefined();
-        expect(app.agent!.idleCompactPlan(due)).toBeNull();
+        expect(app.agent!.context.idleCompactPlan(due)).toBeNull();
         const n = requests.length;
         (app as any).idleCompact.clock = { ...(app as any).idleCompact.clock, now: () => due };
         (app as any).idleCompact.fire();
@@ -948,6 +948,6 @@ describe("the TUI", () => {
         expect(due).toBeDefined();
         await app.setAccount("codex", codex.id);
         expect((app as any).idleCompact.due).toBe(due);
-        expect(app.agent!.idleCompactPlan(due)).not.toBeNull();
+        expect(app.agent!.context.idleCompactPlan(due)).not.toBeNull();
     });
 });

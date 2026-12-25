@@ -41,7 +41,7 @@ function store() {
 /** A session window with room for everything, its terminal and inspector closed (lib/layout.ts windowLayout). */
 const roomy = {
     win: { w: 1360, h: 880 }, rail: true, railOpen: false, railWidth: 260, panel: false, review: false, split: false,
-    reviewBase: 720, inspectorWidth: 360, terminalShown: false, terminalPreferred: 260, terminalMax: false, dock: 140,
+    full: false, inspectorWidth: 360, terminalShown: false, terminalPreferred: 260, terminalMax: false, dock: 140,
 };
 
 /** ErrorCards.tsx loaded once: its places share which of them shows. */

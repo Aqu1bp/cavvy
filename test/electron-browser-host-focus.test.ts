@@ -65,7 +65,7 @@ class Page extends EventEmitter {
 
 function app() {
     keyboard = "window";
-    const told: { type: string; key?: string; framed?: boolean; press?: boolean }[] = [];
+    const told: { type: string; key?: string; framed?: boolean; press?: boolean; seq?: number }[] = [];
     /** What the app typed in the window. */
     const windowSent: string[] = [];
     const gui = new EventEmitter();

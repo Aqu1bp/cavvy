@@ -2,7 +2,7 @@
 // text it marks as what will run.
 
 import { describe, expect, test } from "bun:test";
-import { argsHint, matchSkills, skillToken, textPieces } from "../gui/src/lib/commands";
+import { argsHint, matchSkills, skillToken, textPieces } from "../src/words/commands";
 
 describe("skillToken", () => {
     test("a $ at the start or after a space, with what's typed after it", () => {

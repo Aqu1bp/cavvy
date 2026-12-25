@@ -353,14 +353,14 @@ describe("a sign-in in a GUI session", () => {
         expect(tools(lastTurn(c.view(id))).map((t) => t.name)).toEqual(["Bash"]);
         // Put off: listed, and the next turn that runs into it shows no second card.
         await step(c, id, ask.id, { action: "later" });
-        await c.until(id, (v) => v.state.watches.length === 1 && !v.state.interactions.length, "the line");
+        await c.until(id, (v) => v.state.watches!.length === 1 && !v.state.interactions.length, "the line");
         await c.call("session.send", { id, text: "justrun: acme status | cat" });
         await c.until(id, (v) => v.turns.length === 2 && done(v), "the second turn");
         await Bun.sleep(300);
         expect(c.view(id).state.interactions).toEqual([]);
         expect(c.view(id).state.watches).toHaveLength(1);
         // Signed in from the line: the agent is told once, and carries on.
-        await c.call("session.signIn", { id, watchId: c.view(id).state.watches[0]!.id });
+        await c.call("session.signIn", { id, watchId: c.view(id).state.watches![0]!.id });
         await step(c, id, (await c.card(id, "ask")).id, { action: "start" });
         await c.card(id, "code");
         acme.approve("me@example.com");

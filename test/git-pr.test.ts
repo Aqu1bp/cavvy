@@ -26,7 +26,7 @@ afterAll(() => {
     iso.cleanup();
 });
 
-const { gitPrWorktree, gitPullRequests, parsePrRef } = await import("../src/server/git-pr");
+const { gitPrWorktree, gitPullRequests, parsePrRef } = await import("../src/git/pr");
 const { isTrusted, trustFolder, trustedByUser } = await import("../src/config/trust");
 
 function git(cwd: string, ...args: string[]) {
@@ -128,7 +128,7 @@ test("a fork's pull request isn't trusted for being inside a trusted repository;
     await expect(engine.handle(c, "session.create", { cwd: fork.path })).rejects.toMatchObject({ code: "needs_trust" });
     expect(engine.inspectProject(same.path).needsTrust).toEqual([]);
     // A worktree made from it (Implement a plan there, say) holds the fork's code too: asked about the same way.
-    const { createWorktreeWithHooks } = await import("../src/server/worktrees");
+    const { createWorktreeWithHooks } = await import("../src/git/worktrees");
     const derived = await createWorktreeWithHooks({ path: fork.path, branch: "plan-x", base: "pr-9" });
     expect(engine.inspectProject(derived.path).needsTrust).toEqual(["Git hooks"]);
     trustFolder(fork.path);

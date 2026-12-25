@@ -54,7 +54,7 @@ describe("Claude native project MCP policy", () => {
     });
 
     test("manager approvals preserve raw project definitions and cannot be replaced by legacy names or connection status", () => {
-        const cfg = { ...config(), type: "stdio" };
+        const cfg = { ...config(), type: "stdio" as const };
         const clash = { url: "https://example.invalid/mcp", headers: { Authorization: "one", authorization: "two" } };
         const servers = { approved: cfg, legacy: cfg, pending: cfg, rejected: cfg, clash, disabled: { ...cfg, disabled: true }, same__name: cfg };
         write(servers);
@@ -80,7 +80,7 @@ describe("Claude native project MCP policy", () => {
     });
 
     test("an approved definition with a field the approval doesn't cover stays disabled after reload", () => {
-        const http = { type: "http", url: "https://example.invalid/mcp", headers: { "X-Team": "one" } };
+        const http = { type: "http" as const, url: "https://example.invalid/mcp", headers: { "X-Team": "one" } };
         write({ helper: http });
         saveApproval(cwd, "helper", mcpFingerprint(http, cwd));
         const manager = new McpManager(cwd, () => loadSettings(cwd, { trusted: true }), true);
@@ -96,7 +96,7 @@ describe("Claude native project MCP policy", () => {
     });
 
     test("an approved server with an oauth block is passed on (Claude Code signs in itself); a changed oauth block needs approving again", () => {
-        const secure = { type: "http", url: "https://example.invalid/mcp", oauth: { clientId: "cavvy-client", callbackPort: 8765, scopes: "read write" } };
+        const secure = { type: "http" as const, url: "https://example.invalid/mcp", oauth: { clientId: "cavvy-client", callbackPort: 8765, scopes: "read write" } };
         write({ secure });
         saveApproval(cwd, "secure", mcpFingerprint(secure, cwd));
         const manager = new McpManager(cwd, () => loadSettings(cwd, { trusted: true }), true);
@@ -113,7 +113,7 @@ describe("Claude native project MCP policy", () => {
         ["an inline clientSecret", { clientId: "c", clientSecret: "s" }],
         ["scopes as a list", { clientId: "c", scopes: ["read", "write"] }],
     ])("an approved oauth block Claude Code reads differently (%s) isn't passed on", (_label, oauth) => {
-        const secure = { type: "http", url: "https://example.invalid/mcp", oauth };
+        const secure = { type: "http" as const, url: "https://example.invalid/mcp", oauth };
         write({ secure });
         saveApproval(cwd, "secure", mcpFingerprint(secure, cwd));
         const manager = new McpManager(cwd, () => loadSettings(cwd, { trusted: true }), true);
@@ -298,7 +298,7 @@ describe("Claude native project MCP policy", () => {
 
     test("in a worktree Cavvy made for a session, its main checkout's .mcp.json is checked, not a reason to be strict", async () => {
         const { gitArgv, gitEnv } = await import("../src/util/git");
-        const { enterSessionWorktree } = await import("../src/server/worktrees");
+        const { enterSessionWorktree } = await import("../src/git/worktrees");
         const git = (dir: string, ...args: string[]) => {
             const r = Bun.spawnSync(gitArgv(["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args]), { cwd: dir, env: gitEnv(), stdout: "pipe", stderr: "pipe" });
             if (r.exitCode) throw new Error(r.stderr.toString());

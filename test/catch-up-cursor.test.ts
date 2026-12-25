@@ -301,7 +301,7 @@ for (const provider of ["claude-code", "codex"] as const)
                         h.otherModel();
                         // Live, a new process (an account switch, a reopen): it reports the session it resumed.
                         if (live) await h.agent.releaseBackends();
-                        expect(await h.agent.compact({ auto: idle, idle, signal: new AbortController().signal })).toBe(true);
+                        expect(await h.agent.context.compact({ auto: idle, idle, signal: new AbortController().signal })).toBe(true);
                         expect(await h.run("and now?")).toBe("done");
                         expect(count(h.prompts().at(-1)!, TOKEN)).toBe(1);
                         expect(await h.run("again?")).toBe("done");
@@ -373,7 +373,7 @@ describe("delivered or not, as known (#417 review)", () => {
                 h.session.markBackendForked(provider);
                 expect(h.session.backends.get(provider)?.fork).toBe(true);
                 const shared = h.session.backends.get(provider)!;
-                expect(await h.agent.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
+                expect(await h.agent.context.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
                 // A copy now: its own id, still where the shared one was.
                 expect(h.session.backends.get(provider)?.id).not.toBe(shared.id);
                 expect(h.session.backends.get(provider)?.synced).toBe(shared.synced);
@@ -446,7 +446,7 @@ describe("#424: Esc on a live prompt, in each window of its delivery: the CLI's 
     /** Claude Code's settings for its next prompt: a live process reads them again with each (FAKE_CLAUDE_ENV_FILE); a new one starts with them. */
     function claudeEnv(env: Record<string, string>) {
         const all = { FAKE_TRANSCRIPTS: "1", ...OK["claude-code"], ...env };
-        setEnv({ FAKE_SCENARIO: undefined, FAKE_INIT_DELAY_MS: undefined, FAKE_START_DELAY_MS: undefined, FAKE_CANCEL_ANSWER_MS: undefined, FAKE_HANG_INITIALIZE: undefined, ...all });
+        setEnv({ FAKE_INIT_DELAY_MS: undefined, FAKE_START_DELAY_MS: undefined, FAKE_CANCEL_ANSWER_MS: undefined, FAKE_HANG_INITIALIZE: undefined, ...all });
         writeFileSync(envFile, JSON.stringify(all));
     }
 

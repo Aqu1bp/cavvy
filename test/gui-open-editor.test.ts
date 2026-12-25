@@ -12,7 +12,7 @@ const iso = isolate();
 const { Engine } = await import("../src/server/engine");
 const { startMockLlm } = await import("../scripts/mock-llm");
 const { createDemoProject } = await import("../scripts/demo-project");
-import type { SessionSnapshot } from "../src/server/protocol";
+import type { Method, SessionSnapshot } from "../src/server/protocol";
 
 const mock = startMockLlm({ delayMs: 0 });
 mkdirSync(iso.home, { recursive: true });
@@ -39,7 +39,7 @@ const engine = new Engine({
 });
 const c = { subs: new Set<string>(), send() {} };
 engine.clients.add(c);
-const call = (method: string, params: unknown) => engine.handle(c, method as never, params);
+const call = <M extends Method>(method: M, params: unknown) => engine.handle(c, method, params);
 
 let cwd: string;
 let id: string;
@@ -207,7 +207,7 @@ describe("project files", () => {
         await e.handle(c, "settings.update" as never, { patch: { editor: "rider" } } as never);
         try {
             // alias.txt is a solution: not linked, and refused on click. Fake.sln is text: linked (by the name it was written with), and opened.
-            expect(await e.handle(c, "fs.exists" as never, { sessionId: sid, paths: ["alias.txt", "Fake.sln"] } as never)).toEqual([null, join(cwd, "Fake.sln")]);
+            expect(await e.handle(c, "fs.exists", { sessionId: sid, paths: ["alias.txt", "Fake.sln"] })).toEqual([null, join(cwd, "Fake.sln")]);
             launched.length = 0;
             await rejects(e.handle(c, "fs.open" as never, { sessionId: sid, path: "alias.txt" } as never), "refused", /as a project/);
             await e.handle(c, "fs.open" as never, { sessionId: sid, path: "Fake.sln" } as never);
@@ -222,7 +222,7 @@ describe("project files", () => {
         const e = withRider();
         e.clients.add(c);
         const snap = (await e.handle(c, "session.create" as never, { cwd } as never)) as SessionSnapshot;
-        const ask = (sessionId: string) => e.handle(c, "fs.exists" as never, { sessionId, paths: ["App.sln", "App.csproj", "pom.xml", "evil.code-workspace", "package.json"] } as never);
+        const ask = (sessionId: string) => e.handle(c, "fs.exists", { sessionId, paths: ["App.sln", "App.csproj", "pom.xml", "evil.code-workspace", "package.json"] });
         // VS Code chosen: only its own workspace file is held back.
         expect(await ask(snap.state.id)).toEqual([join(cwd, "App.sln"), join(cwd, "App.csproj"), join(cwd, "pom.xml"), null, join(cwd, "package.json")]);
         await e.handle(c, "settings.update" as never, { patch: { editor: "rider" } } as never);
@@ -311,7 +311,7 @@ describe("fs.open before a session", () => {
         symlinkSync(join(outside, "secret.txt"), join(home, "leak.txt"));
         // Its own connection: what another inspected isn't this one's.
         const mine = { subs: new Set<string>(), send() {} };
-        const ask = (method: string, params: unknown) => engine.handle(mine, method as never, params);
+        const ask = <M extends Method>(method: M, params: unknown) => engine.handle(mine, method, params);
         launched.length = 0;
         await rejects(ask("fs.open", { cwd: home, path: "notes.md", editor: "vscode" }), "not_open");
         await ask("projects.inspect", { path: home, home: true });

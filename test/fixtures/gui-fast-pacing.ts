@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { component, node, renderer, text, type Node } from "../helpers/gui-render";
 import * as liveLine from "../../gui/src/lib/live-line";
-import * as format from "../../gui/src/lib/format";
+import * as format from "../../src/words/format";
 import { createReveal, LAG_MS, revealing } from "../../gui/src/lib/reveal";
 import { linesOf } from "../../gui/src/lib/code-metrics";
 import { STEP_MS } from "../../gui/src/lib/stream-clock";
@@ -271,7 +271,7 @@ test("rows that land together come in one after another, never long after they l
     expect([liveLine.staggerDelay(at + 2000, 0), liveLine.staggerDelay(at + 2000, 0)]).toEqual([0, 0]);
     // A row placed in a running turn gets its wait as --enter (transcript.css); one in a finished turn doesn't.
     const row = (busy: boolean) => {
-        const props: Record<string, string> = {};
+        const props: Record<string, string | undefined> = {};
         return { el: { closest: (s: string) => (busy && s === '.turn[aria-busy="true"]' ? {} : null), style: { setProperty: (k: string, v: string) => (props[k] = v) } } as any, props };
     };
     performance.now = () => at + 10_000;

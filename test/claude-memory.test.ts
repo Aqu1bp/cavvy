@@ -9,8 +9,8 @@ const iso = isolate();
 const root = realpathSync(tempDir("claude-memory-"));
 const { saveAgentConfig } = await import("../src/providers/registry");
 const { claudeMemoryDirectory, claudeMemoryRoot } = await import("../src/backends/claude-memory");
-const { claudeArgs } = await import("../src/backends/claude-code");
-const { claudePathSlug } = await import("../src/backends/claude-live");
+const { claudeArgs } = await import("../src/backends/claude-args");
+const { claudePathSlug } = await import("../src/backends/claude-task-output");
 
 // Default's history, and a Cavvy-made account whose projects/ links to it (account-layout.ts).
 const defaultHome = join(root, "default-claude");

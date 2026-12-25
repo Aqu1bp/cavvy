@@ -11,10 +11,11 @@ let failure: unknown;
 let editorHere = false;
 const rpc = { call: async (method: string, params: any) => { calls.push({ method, params }); if (failure) throw failure; } };
 const noop = () => {};
-mock.module("../../gui/src/state/app", () => ({
+const state = () => ({
     app: { activeId: "on-server" }, rpc, rpcFor: () => rpc, awayMachine: () => "box", editorReaches: () => editorHere,
     handleFor: () => ({ view: { state: { cwd: "/srv/app" } } }), reportError: (e: unknown) => errors.push(e), toast: (text: string) => notices.push(text),
-}));
+});
+for (const file of ["app", "handles", "toasts"]) mock.module(`../../gui/src/state/${file}`, state);
 mock.module("../../gui/src/state/actions", () => ({ openInEditor: noop }));
 mock.module("../../gui/src/state/split", () => ({ split: () => undefined }));
 mock.module("../../gui/src/state/prefs", () => ({ setPrefs: noop }));
@@ -32,7 +33,7 @@ assert.deepEqual(shown(), { path: "README.md", line: undefined });
 await open("../shared/b.ts");
 assert.deepEqual(notices, ["Only this project's files open here"]);
 assert.deepEqual(shown(), { path: "README.md", line: undefined });
-assert.deepEqual(calls, []);
+assert.deepEqual(calls, [] as typeof calls);
 
 // On this computer: the editor, through the session or the folder it's in.
 editorHere = true;

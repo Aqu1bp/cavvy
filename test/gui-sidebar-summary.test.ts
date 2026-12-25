@@ -9,7 +9,8 @@ const iso = isolate();
 const { startMockLlm } = await import("../scripts/mock-llm");
 const { Engine } = await import("../src/server/engine");
 const { Runtime } = await import("../src/server/runtime");
-const { Session, listAllSessions } = await import("../src/agent/session");
+const { Session } = await import("../src/agent/session");
+const { listAllSessions } = await import("../src/agent/session-list");
 const { applyOp } = await import("../src/server/timeline");
 afterAll(() => iso.cleanup());
 
@@ -26,9 +27,14 @@ function fixture() {
     };
     const rt = Object.assign(Object.create(Runtime.prototype), {
         engine, session, ws: { cwd: session.meta.cwd }, view, busy: true,
-        lastActive: 100, turnId: "first", pending: new Map(), schedules: { poke() {} }, stepsDirty: new Map(), agentsDirty: new Map(), outbox: [],
+        lastActive: 100, running: { id: "first" }, models: {}, schedules: { poke() {} }, outgoing: { push() {}, flush() {} }, goals: { showingRunning: false },
         op: (op: SessionOp) => applyOp(view, op),
     });
+    rt.records = rt.makeRecords();
+    rt.suggestions = rt.makeSuggestions();
+    rt.transcript = { firstPrompt: () => undefined, newId: () => "request" };
+    rt.runs = rt.makeAgentRuns();
+    rt.interactions = rt.makeInteractions();
     const summaries: SessionSummary[] = [];
     engine.clients.add({ subs: new Set<string>(), send: (event: { type: string; session?: SessionSummary }) => {
         if (event.type === "sessions.upsert") summaries.push(event.session!);
@@ -77,7 +83,7 @@ describe("sidebar summaries", () => {
         const plan: Interaction = { kind: "plan", id: "plan", plan: "A plan" };
         view.state.status = "waiting";
         view.state.interactions = [question, plan];
-        for (const interaction of view.state.interactions) rt.pending.set(interaction.id, { interaction, resolve: () => {} });
+        for (const interaction of view.state.interactions) rt.interactions.pending.set(interaction.id, { interaction, resolve: () => {} });
         rt.respond("question", { kind: "question", answers: ["yes"] });
         expect(summaries.at(-1)).toMatchObject({ status: "waiting", waitingKind: "plan" });
         rt.respond("plan", { kind: "plan", approved: true });
@@ -92,11 +98,11 @@ describe("sidebar summaries", () => {
         expect(engine.summaryOf(rt).turnStartedAt).toBe(100);
         view.turns[0]!.status = "done";
         view.turns.push({ id: "queued", startedAt: 500, status: "running", blocks: [] });
-        rt.turnId = "queued";
+        rt.running = { id: "queued" };
         view.state.activity = { label: "Writing", since: 700 };
         expect(engine.summaryOf(rt).turnStartedAt).toBe(500);
         // Manual compaction has no visible turn; its own activity is the clock.
-        rt.turnId = undefined;
+        rt.running = {};
         expect(engine.summaryOf(rt).turnStartedAt).toBe(700);
         rt.busy = false;
         view.state.status = "idle";
@@ -134,7 +140,7 @@ describe("sidebar summaries", () => {
         view.state.status = "idle";
         rt.busy = false;
         expect(engine.listSessions(0).map((s) => s.id)).not.toContain(rt.id);
-        rt.snapshot = () => ({ state: view.state, turns: view.turns, seq: 0 });
+        rt.transcript.snapshotSoon = async () => ({ state: view.state, turns: view.turns, seq: 0 });
         const client = [...engine.clients][0]!;
         await engine.handle(client, "session.open", { id: rt.id });
         expect(summaries.at(-1)).toMatchObject({ id: rt.id, status: "idle" });

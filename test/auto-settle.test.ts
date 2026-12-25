@@ -61,7 +61,7 @@ describe("which are due", () => {
     });
 
     test("old entries of when each was brought back are dropped as another is noted", () => {
-        const store = { inPlay: { gone: now - 20 * DAY, kept: now - DAY } };
+        const store: { inPlay: Record<string, number> } = { inPlay: { gone: now - 20 * DAY, kept: now - DAY } };
         notePlay(store, "new", now);
         expect(store.inPlay).toEqual({ kept: now - DAY, new: now });
     });
@@ -71,7 +71,7 @@ function setup() {
     let t = Date.now();
     const timers: { at: number; fn: () => void }[] = [];
     const engine = new Engine({ listModels: async () => [], now: () => t });
-    const alarm = (engine as unknown as { alarm: { o: Record<string, unknown> } }).alarm;
+    const alarm = (engine.flags.alarm as unknown as { o: Record<string, unknown> });
     Object.assign(alarm.o, {
         setTimer: (fn: () => void, ms: number) => (timers.push({ at: t + ms, fn }), timers.length as unknown as ReturnType<typeof setTimeout>),
         clearTimer: (id: number) => (timers[id - 1] = { at: Infinity, fn: () => {} }),
@@ -101,7 +101,7 @@ function setup() {
         return s.meta.id;
     };
     const row = (id: string) => engine.listSessions().find((s) => s.id === id);
-    const sweep = () => (engine as unknown as { sweep(): void }).sweep();
+    const sweep = () => engine.flags.sweep();
     const pending = () => timers.filter((x) => x.at !== Infinity).map((x) => x.at - t);
     return { engine, call, saved, row, rows, sweep, advance, pending, client };
 }
@@ -193,20 +193,23 @@ describe("settling idle sessions", () => {
         session.push({ role: "user", content: [{ type: "text", text: "Open one" }] });
         const view = { state: { status: "idle", interactions: [] } as unknown as SessionState, turns: [] as Turn[], agents: [] };
         const rt = Object.assign(Object.create(Runtime.prototype), {
-            engine, session, ws: { cwd: session.meta.cwd, settings: {} }, view, busy: false,
-            lastActive: Date.now(), pending: new Map(), schedules: { poke() {} }, stepsDirty: new Map(), agentsDirty: new Map(), outbox: [],
+            engine, session, ws: { cwd: session.meta.cwd, settings: {} }, view, busy: false, running: {},
+            lastActive: Date.now(), interactions: { size: 0 }, schedules: { poke() {} }, outgoing: { push() {}, flush() {} }, goals: { showingRunning: false },
             op: (op: SessionOp) => applyOp(view, op),
         });
         Object.defineProperty(rt, "idle", { get: () => !rt.busy });
+        rt.records = rt.makeRecords();
+        rt.suggestions = rt.makeSuggestions();
+        rt.transcript = { firstPrompt: () => undefined };
         engine.runtimes.set(rt.id, rt);
         rt.busy = true;
-        engine.prEnded(rt);
+        engine.flags.prEnded(rt);
         expect(row(rt.id)?.settled).toBe(false);
         rt.busy = false;
-        engine.prEnded(rt);
+        engine.flags.prEnded(rt);
         expect(row(rt.id)?.settled).toBe(true);
         await call("session.settle", { id: rt.id, settled: false });
-        engine.prEnded(rt);
+        engine.flags.prEnded(rt);
         expect(row(rt.id)?.settled).toBe(false);
         await engine.stop();
     });

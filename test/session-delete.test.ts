@@ -8,7 +8,7 @@ import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
 const { Engine } = await import("../src/server/engine");
-const { findSessionAnywhere } = await import("../src/agent/session");
+const { findSessionAnywhere } = await import("../src/agent/session-list");
 const { purgeTrash, removeUnsavedSession, trashDir } = await import("../src/server/session-delete");
 const { paths } = await import("../src/config/paths");
 const { startMockLlm } = await import("../scripts/mock-llm");
@@ -38,7 +38,7 @@ const gone = (p: string) => {
 const mode = (p: string) => lstatSync(p).mode & 0o777;
 const store = () => JSON.parse(readFileSync(join(iso.home, "gui.json"), "utf-8")) as Record<string, string[]>;
 const git = (cwd: string, ...args: string[]) => new TextDecoder().decode(Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" }).stdout);
-const fails = (p: Promise<unknown>) => p.then(() => ({ code: "resolved" }) as { code?: string }, (e) => e as { code?: string });
+const fails = (p: Promise<unknown>) => p.then(() => ({ code: "resolved" }) as { code?: string; message?: string }, (e) => e as { code?: string; message?: string });
 
 /** An engine with one saved session (a turn, a UI log, file history), open but idle. */
 async function setup(cwd = createDemoProject(tempDir("cavvy-del-proj-"), { git: false })) {

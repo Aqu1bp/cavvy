@@ -10,8 +10,8 @@ import { mergeText3, readReflogEntries, setAsideLine } from "../src/agent/turn-b
 const iso = isolate();
 const { TurnSnapshots } = await import("../src/agent/turn-snapshots");
 const { applyVisiblePlaces, turnInPlace } = await import("../src/agent/turn-places");
-const { GitHandles } = await import("../src/server/git-handles");
-const { replyLines, blobId } = await import("../src/server/git-changes");
+const { GitHandles } = await import("../src/git/handles");
+const { replyLines, blobId } = await import("../src/git/changes");
 const { registerSecret } = await import("../src/util/redact");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 afterAll(() => iso.cleanup());
@@ -3310,7 +3310,7 @@ describe("table of cases — all four surfaces agree", () => {
             git(cwd, ["rebase", how], true, { GIT_EDITOR: "true" });
             await snapshots.end();
             expect(git(cwd, ["status", "--short", "--branch"]).out.trim()).toBe("## topic");
-            const out = [];
+            const out: [ReturnType<typeof counts>, ReturnType<typeof marks>, string[], string[]][] = [];
             for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) {
                 const session = await s.changes({ scope: "session" });
                 out.push([counts(session), marks(session), (session.notes ?? []).filter((n) => /unfinished/.test(n)), (session.notes ?? []).filter((n) => /^May include/.test(n))]);
@@ -3369,7 +3369,7 @@ describe("table of cases — all four surfaces agree", () => {
             }
             await snapshots.end();
             expect(git(cwd, ["status", "--short", "--branch"]).out.trim()).toBe("## main");
-            const out = [];
+            const out: [ReturnType<typeof counts>, string | null][] = [];
             for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) {
                 const session = await s.changes({ scope: "session" });
                 out.push([counts(session), session.setAside ?? null]);
@@ -3447,7 +3447,7 @@ describe("table of cases — all four surfaces agree", () => {
             await next();
             git(cwd, how === "commit" ? ["commit", "-q", "--no-edit"] : ["merge", "--abort"]);
             await snapshots.end();
-            const out = [];
+            const out: [ReturnType<typeof counts>, string[], string | null][] = [];
             for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) {
                 const session = await s.changes({ scope: "session" });
                 out.push([counts(session), session.notes ?? [], session.setAside ?? null]);
@@ -3481,7 +3481,7 @@ describe("table of cases — all four surfaces agree", () => {
             git(cwd, ["add", "-A"]);
             git(cwd, kind === "merge" ? ["commit", "-q", "--no-edit"] : ["rebase", "--continue"], true, { GIT_EDITOR: "true" });
             await snapshots.end();
-            const out = [];
+            const out: [ReturnType<typeof counts>, string[], string | null][] = [];
             for (const s of [snapshots, new TurnSnapshots(snapshots.dir, cwd)]) {
                 const session = await s.changes({ scope: "session" });
                 out.push([counts(session), (session.notes ?? []).filter((n) => /unfinished/.test(n)), session.setAside ?? null]);
@@ -3575,9 +3575,9 @@ describe("table of cases — all four surfaces agree", () => {
         };
         // The later version without the earlier turns' line 2 is the first with line 8 changed.
         const [old, now, other, want] = [version(ten({})), version(ten({ 2: "turn" })), version(ten({ 2: "turn", 8: "by hand" })), version(ten({ 8: "by hand" }))];
-        const join = (deadline: number) => (snapshots as any).join(old, now, other, deadline, made);
+        const join = (deadline: number) => (snapshots as any).view.join(old, now, other, deadline, made);
         expect(await join(Date.now() - 1)).toBeUndefined();
-        for (const s of [snapshots, new TurnSnapshots(snapshots.dir, snapshots.cwd)]) expect(await (s as any).join(old, now, other, Date.now() + 30_000, made)).toEqual({ old: want });
+        for (const s of [snapshots, new TurnSnapshots(snapshots.dir, snapshots.cwd)]) expect(await (s as any).view.join(old, now, other, Date.now() + 30_000, made)).toEqual({ old: want });
     });
 
     test("123. GitHandles.shown redacts the branch a piece is labelled with", () => {
@@ -3659,10 +3659,10 @@ describe("table of cases — all four surfaces agree", () => {
         await snapshots.begin(2, "line 27");
         write(cwd, "f.txt", thirty({ 3: "turn 1", 15: "by hand", 27: "turn 2" }));
         await snapshots.end();
-        const asked = (snapshots as any).mergeFile;
-        (snapshots as any).mergeFile = async () => undefined;
+        const asked = (snapshots as any).view.mergeFile;
+        (snapshots as any).view.mergeFile = async () => undefined;
         const apart = await snapshots.changes({ scope: "session" });
-        (snapshots as any).mergeFile = asked;
+        (snapshots as any).view.mergeFile = asked;
         const joined = await snapshots.changes({ scope: "session" });
         expect([apart.files[0]!.pieces?.length, joined.files[0]!.pieces?.length, counts(joined)]).toEqual([2, undefined, [["f.txt", 2, 2]]]);
     });

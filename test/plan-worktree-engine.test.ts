@@ -3,7 +3,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate } from "./helpers/isolate";
-import type { ArchiveOffer, ArchiveResult, ImplementPlanResult, SessionSnapshot } from "../src/server/protocol";
+import type { Method, ArchiveOffer, ArchiveResult, ImplementPlanResult, SessionSnapshot } from "../src/server/protocol";
 
 const iso = isolate();
 const { Engine } = await import("../src/server/engine");
@@ -11,7 +11,7 @@ const { Session } = await import("../src/agent/session");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 const { othersCode, trustFolder, trustIsOwn, trustOwnOnly } = await import("../src/config/trust");
 const { isInside } = await import("../src/util/files");
-const { enterSessionWorktree, readMarker } = await import("../src/server/worktrees");
+const { enterSessionWorktree, readMarker } = await import("../src/git/worktrees");
 const { madeWorktrees } = await import("../src/agent/worktree-owners");
 const { localFolderOf } = await import("../src/config/shared-local");
 afterAll(() => iso.cleanup());
@@ -52,7 +52,7 @@ async function setup(name: string, remote = true) {
     const id = snap.state.id;
     const rt = engine.runtimes.get(id)!;
     rt.session.push({ role: "user", content: [{ type: "text", text: "hello" }] });
-    const call = <T = any>(method: string, params = {}) => engine.handle(client, method, { id, ...params }) as Promise<T>;
+    const call = <T = any>(method: Method, params = {}) => engine.handle(client, method, { id, ...params }) as Promise<T>;
     return { main, engine, client, rt, id, wt: made.path, branch: made.branch, call };
 }
 
@@ -180,7 +180,7 @@ describe("archiving a session whose worktree Cavvy made for it, with nothing in 
         const snap = await engine.handle(client, "session.create", { cwd: wt.cwd }) as SessionSnapshot;
         const id = snap.state.id;
         engine.runtimes.get(id)!.session.push({ role: "user", content: [{ type: "text", text: "hello" }] });
-        const call = <T = any>(method: string, params = {}) => engine.handle(client, method, { id, ...params }) as Promise<T>;
+        const call = <T = any>(method: Method, params = {}) => engine.handle(client, method, { id, ...params }) as Promise<T>;
         return { main, engine, client, id, wt: wt.path, branch: wt.branch!, call };
     }
 
@@ -264,7 +264,7 @@ describe("archiving a session whose worktree Cavvy made for it, with nothing in 
             git(s.wt, "commit", "--allow-empty", "-qm", "work");
             const offer = await s.call<ArchiveOffer>("session.archiveOffer");
             expect(offer.unused).toBeUndefined();
-            const r = await s.call<ArchiveResult>("session.archive", { archived: true, removeWorktree: true });
+            const r = await s.call<Extract<ArchiveResult, { archived: true }>>("session.archive", { archived: true, removeWorktree: true });
             expect(r.removed).toBeFalsy();
             expect(existsSync(s.wt)).toBe(true);
         } finally { await s.engine.stop(); }
@@ -372,16 +372,16 @@ for (const sub of ["src", "..app", "nested/..app"]) test(`implementing from ${su
         rt.session.push({ role: "user", content: [{ type: "text", text: "plan" }] });
         rt.session.addPlan("plan-id", "# Build feature\nImplement it");
         rt.session.model = "test:model";
-        rt.model = { provider: "test", id: "model", supportsFastMode: true };
+        (rt as any).models.current = { provider: "test", id: "model", supportsFastMode: true };
         rt.setEffort("high");
         rt.setFastMode(true);
         const create = engine.createSession.bind(engine);
         let prompt = "";
         engine.createSession = async (...args) => {
             const next = await create(...args);
-            next.setModel = async (ref) => {
+            next.models.setModel = async (ref) => {
                 expect(ref).toBe("test:model");
-                next.model = { provider: "test", id: "model", supportsFastMode: true };
+                (next as any).models.current = { provider: "test", id: "model", supportsFastMode: true };
                 next.session.setModel(ref);
                 return true;
             };
@@ -417,11 +417,11 @@ test("a plan that ended without its card (the user's message went first) can sti
     try {
         const rt = (await engine.createSession(repo("kept-plan", false), { mode: "plan" })) as any;
         const call = { type: "tool_call", id: "turn-1-plan", name: "ExitPlanMode", input: { plan: "# Greet\n\n1. Write hello.txt" } };
-        rt.toolEnded(call, { content: "The user went on without answering this plan: keep planning.", isError: true }, 5);
-        expect(rt.planText("turn-1-plan")).toMatchObject({ text: call.input.plan });
+        rt.stream.toolEnded(call, { content: "The user went on without answering this plan: keep planning.", isError: true }, 5);
+        expect(rt.plans.text("turn-1-plan")).toMatchObject({ text: call.input.plan });
         expect(rt.view.state.plan).toMatchObject({ id: "turn-1-plan", title: "Greet" });
         // One the card showed is kept once.
-        rt.toolEnded(call, { content: "The user rejected the plan.", isError: true }, 5);
+        rt.stream.toolEnded(call, { content: "The user rejected the plan.", isError: true }, 5);
         expect(rt.session.plans).toHaveLength(1);
     } finally {
         await engine.stop();
@@ -448,7 +448,7 @@ test("a trust retry retains the selected base in both session links and the impl
         let prompt = "";
         engine.createSession = async (...args) => {
             const next = await create(...args);
-            next.setModel = async () => true;
+            next.models.setModel = async () => true;
             next.send = async (text) => { prompt = text; return { queued: false }; };
             return next;
         };
@@ -474,7 +474,7 @@ test("projects.removeWorktree keeps a worktree an idle terminal session is in (n
     const client = { subs: new Set<string>(), send: () => {} };
     const made = await engine.handle(client, "projects.createWorktree", { path: main, branch: "wt-present" }) as { path: string };
     // A `cavvy -w` in a terminal that hasn't sent anything: only its presence mark.
-    const script = `const { markPresent } = await import(${JSON.stringify(join(import.meta.dir, "../src/server/worktrees.ts"))}); if (!markPresent(process.argv[1])) process.exit(2); console.log("ready"); await Bun.sleep(30000);`;
+    const script = `const { markPresent } = await import(${JSON.stringify(join(import.meta.dir, "../src/git/worktrees.ts"))}); if (!markPresent(process.argv[1])) process.exit(2); console.log("ready"); await Bun.sleep(30000);`;
     const other = Bun.spawn([process.execPath, "-e", script, made.path], { stdout: "pipe" });
     try {
         expect(new TextDecoder().decode((await other.stdout.getReader().read()).value)).toContain("ready");
@@ -492,7 +492,7 @@ test("GUI removal asks again just before Git removes it: a terminal session that
     const engine = new Engine({ listModels: async () => [] });
     const client = { subs: new Set<string>(), send: () => {} };
     const made = await engine.handle(client, "projects.createWorktree", { path: main, branch: "wt-late" }) as { path: string };
-    const script = `const { markPresent } = await import(${JSON.stringify(join(import.meta.dir, "../src/server/worktrees.ts"))}); if (!markPresent(process.argv[1])) process.exit(2); console.log("ready"); await Bun.sleep(30000);`;
+    const script = `const { markPresent } = await import(${JSON.stringify(join(import.meta.dir, "../src/git/worktrees.ts"))}); if (!markPresent(process.argv[1])) process.exit(2); console.log("ready"); await Bun.sleep(30000);`;
     let other: ReturnType<typeof Bun.spawn> | undefined;
     try {
         // The caller's own last checks run after the plan: a `cavvy -w` starts there meanwhile.

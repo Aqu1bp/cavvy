@@ -11,7 +11,7 @@ const { App } = await import("../src/ui/app");
 const { Session } = await import("../src/agent/session");
 const { runCommand } = await import("../src/commands/index");
 const { KeyParser } = await import("../src/ui/keys");
-const { stripAnsi } = await import("../src/ui/ansi");
+const { stripAnsi } = await import("../src/util/ansi-text");
 const { CHORD_TIMEOUT_MS } = await import("../src/keybindings/core");
 
 afterAll(cleanup);
@@ -30,11 +30,11 @@ function testApp() {
     app.session = Session.create(app.cwd, { persist: false });
     const a = app as any;
     const calls: string[] = [];
-    a.externalEditor = async () => void calls.push("editor");
-    a.pasteClipboardImage = async () => void calls.push("image");
+    a.keyboard.externalEditor = async () => void calls.push("editor");
+    a.composer.pasteClipboardImage = async () => void calls.push("image");
     const parser = new KeyParser();
     const press = (...chunks: string[]) => {
-        for (const c of chunks) for (const k of parser.feed(c)) a.onKey(k);
+        for (const c of chunks) for (const k of parser.feed(c)) a.keyboard.onKey(k);
     };
     return { app, a, press, calls, cleared: () => cleared, text: () => printed.map(stripAnsi).join("\n") };
 }
@@ -71,7 +71,7 @@ describe("defaults (no file)", () => {
     test("ctrl+c clears and ctrl+d exits on an empty prompt, whatever the file says", () => {
         write([{ context: "Global", bindings: { "ctrl+c": "app:toggleTodos" } }]);
         const { app, a, press } = testApp();
-        expect(a.keys.keymap.issues[0].message).toContain("can't be rebound");
+        expect(a.keyboard.keys.keymap.issues[0].message).toContain("can't be rebound");
         let exited = 0;
         a.exit = async () => void exited++;
         const todos = a.showTodos;
@@ -115,7 +115,7 @@ describe("a keybindings file", () => {
         app.editor.clear();
         press("\x12");
         expect(sent).toEqual([true]);
-        expect(a.keys.label("chat:submitOtherWay")).toBe("ctrl+r");
+        expect(a.keyboard.keys.label("chat:submitOtherWay")).toBe("ctrl+r");
         expect(stripAnsi(a.renderInput(160).join("\n"))).toContain("ctrl+r to queue it for after");
     });
 
@@ -128,7 +128,7 @@ describe("a keybindings file", () => {
         app.editor.set("follow-up");
         press("\t");
         expect(sent).toEqual([]);
-        expect(a.keys.label("chat:submitOtherWay")).toBeUndefined();
+        expect(a.keyboard.keys.label("chat:submitOtherWay")).toBeUndefined();
         app.editor.clear();
         const shown = stripAnsi(a.renderInput(160).join("\n"));
         expect(shown).toContain("Steer the current turn (enter)");
@@ -144,7 +144,7 @@ describe("a keybindings file", () => {
         app.editor.set("follow-up");
         press("\x18", "\x13");
         expect(sent).toEqual([]);
-        expect(a.keys.all("chat:submitOtherWay")).toEqual(["tab"]);
+        expect(a.keyboard.keys.all("chat:submitOtherWay")).toEqual(["tab"]);
         // Without the Chat null the chord runs, and shows.
         write([{ context: "Global", bindings: { "ctrl+x ctrl+s": "chat:submitOtherWay" } }]);
         const b = testApp();
@@ -153,7 +153,7 @@ describe("a keybindings file", () => {
         b.app.editor.set("follow-up");
         b.press("\x18", "\x13");
         expect(sent).toEqual([true]);
-        expect(b.a.keys.all("chat:submitOtherWay")).toEqual(["ctrl+x ctrl+s", "tab"]);
+        expect(b.a.keyboard.keys.all("chat:submitOtherWay")).toEqual(["ctrl+x ctrl+s", "tab"]);
     });
 
     test("a Tab chord that goes nowhere still sends the other way, as Tab did before it was bindable", async () => {
@@ -232,10 +232,10 @@ describe("a keybindings file", () => {
         write([{ context: "Chat", bindings: { "ctrl+x ctrl+e": "chat:externalEditor", "ctrl+k ctrl+t": "app:toggleTodos" } }]);
         const { app, a, press, calls } = testApp();
         press("\x18");
-        expect(a.flash.text).toContain("ctrl+x … (waiting for the next key)");
+        expect(a.line.hint).toContain("ctrl+x … (waiting for the next key)");
         press("\x05");
         expect(calls).toEqual(["editor"]);
-        expect(a.flash).toBeUndefined();
+        expect(a.line.hint).toBeUndefined();
         // ctrl+x isn't a key of its own: the next key just does its thing.
         press("\x18", "a");
         expect(app.editor.text).toBe("a");
@@ -268,7 +268,7 @@ describe("a keybindings file", () => {
         write([{ context: "Chat", bindings: { enter: "chat:newline" } }]);
         const { app, a, press } = testApp();
         let ran = 0;
-        a.applyCompletion = () => void ran++;
+        a.composer.applyCompletion = () => void ran++;
         press("/hel", "\r");
         expect(ran).toBe(1);
         expect(app.editor.text).toBe("/hel");
@@ -278,10 +278,10 @@ describe("a keybindings file", () => {
         write([{ context: "Chat", bindings: { "ctrl+x b c": "app:toggleTodos" } }]);
         const { app, a, press } = testApp();
         press("\x18", "b");
-        a.dialogs.push({ onKey() {}, cancel() {} });
+        a.requests.dialogs.push({ onKey() {}, cancel() {} });
         await Bun.sleep(CHORD_TIMEOUT_MS + 80);
         expect(app.editor.text).toBe("");
-        expect(a.chordHeld).toEqual([]);
+        expect(a.keyboard.chordHeld).toEqual([]);
     });
 
     test("autocomplete keys can be rebound", () => {
@@ -295,7 +295,7 @@ describe("a keybindings file", () => {
 
     test("live reload applies a save and reports problems", async () => {
         const { a, press, calls, text } = testApp();
-        a.keys.watch((km: any, s: any) => a.reportKeybindings(km, s));
+        a.keyboard.keys.watch((km: any, s: any) => a.keyboard.reportKeybindings(km, s));
         try {
             write([{ context: "Chat", bindings: { "ctrl+e": "chat:externalEditor" } }]);
             for (let i = 0; i < 100 && !text().includes("Keybindings reloaded"); i++) await Bun.sleep(20);
@@ -309,7 +309,7 @@ describe("a keybindings file", () => {
             press("\x05");
             expect(calls).toEqual(["editor", "editor"]);
         } finally {
-            a.keys.close();
+            a.keyboard.keys.close();
         }
     });
 });
@@ -327,21 +327,21 @@ describe("the stash key", () => {
         a.submitText = async () => {};
         press("!", "ls -la", "\x13");
         expect(app.editor.text).toBe("");
-        expect(a.inputMode).toBe("prompt");
+        expect(a.line.mode).toBe("prompt");
         // What's put away is said above the prompt, as it was typed.
         expect(shown(a)).toContain("⏷ stashed (ctrl+s): !ls -la");
         expect(stripAnsi(a.footer(160))).toContain("Stashed · ctrl+s on an empty prompt brings it back");
         // A prompt, a command, and a prompt waiting on its images all go out without bringing it back.
         press("quick question", "\r", "/help", "\r");
-        a.attachWaitMs = 5;
+        a.composer.attachWaitMs = 5;
         press("with an image ");
-        a.preparing.set(app.editor.reserveImage(), new Promise(() => {}));
+        a.composer.preparing.set(app.editor.reserveImage(), new Promise(() => {}));
         await a.submit();
         expect(app.editor.text).toBe("");
         expect(app.editor.stashes).toEqual(["!ls -la"]);
         press("\x13");
         expect(app.editor.text).toBe("ls -la");
-        expect(a.inputMode).toBe("bash");
+        expect(a.line.mode).toBe("bash");
         expect(app.editor.stashes).toEqual([]);
     });
 
@@ -358,7 +358,7 @@ describe("the stash key", () => {
         app.editor.clear();
         press("\x13");
         expect(app.editor.text).toBe("note");
-        expect(a.inputMode).toBe("memory");
+        expect(a.line.mode).toBe("memory");
         expect(app.editor.stashes).toEqual(["first"]);
     });
 
@@ -369,15 +369,15 @@ describe("the stash key", () => {
         press("oldest", "\x13", "!", "ls", "\x13", "newest", "\x13");
         // Typed and sent like any command.
         press("/stash", "\r");
-        for (let i = 0; i < 50 && !a.dialogs.length; i++) await Bun.sleep(5);
+        for (let i = 0; i < 50 && !a.requests.dialogs.length; i++) await Bun.sleep(5);
         expect(app.editor.text).toBe("");
-        expect(a.dialogs.at(-1).list.items).toHaveLength(3);
-        a.dialogs.at(-1).choose(undefined);
-        for (let i = 0; i < 50 && a.dialogs.length; i++) await Bun.sleep(5);
+        expect(a.requests.dialogs.at(-1).list.items).toHaveLength(3);
+        a.requests.dialogs.at(-1).choose(undefined);
+        for (let i = 0; i < 50 && a.requests.dialogs.length; i++) await Bun.sleep(5);
         expect(app.editor.stashes).toEqual(["newest", "!ls", "oldest"]);
         press("in the box");
         const open = runCommand(app, "/stash");
-        const dialog = a.dialogs.at(-1);
+        const dialog = a.requests.dialogs.at(-1);
         expect(stripAnsi(dialog.render(100, 20).join("\n"))).toContain("Stashed prompts");
         expect(dialog.list.items.map((i: any) => i.label)).toEqual(["newest", "!ls", "oldest"]);
         // x on the first removes it; down then enter picks the last.
@@ -386,7 +386,7 @@ describe("the stash key", () => {
         press("\x1b[B", "\r");
         await open;
         expect(app.editor.text).toBe("oldest");
-        expect(a.inputMode).toBe("prompt");
+        expect(a.line.mode).toBe("prompt");
         expect(app.editor.stashes).toEqual(["in the box", "!ls"]);
         // The last one removed closes the list.
         app.editor.clear();
@@ -394,7 +394,7 @@ describe("the stash key", () => {
         press("x", "x");
         await again;
         expect(app.editor.stashes).toEqual([]);
-        expect(a.dialogs).toHaveLength(0);
+        expect(a.requests.dialogs).toHaveLength(0);
     });
 
     test("unbound, the key is gone from the help and the stashed line", () => {
@@ -405,7 +405,7 @@ describe("the stash key", () => {
         press("\x12");
         expect(a.editor.stashes).toEqual(["later"]);
         expect(shown(a)).toContain("⏷ stashed (ctrl+r): later");
-        a.showHelp = true;
+        a.line.toggleHelp();
         expect(stripAnsi(a.renderInput(160).join("\n"))).toContain("ctrl+r to stash the prompt");
     });
 });
@@ -414,7 +414,7 @@ describe("what the app shows", () => {
     test("? help names the bound keys", () => {
         write([{ context: "Chat", bindings: { "ctrl+g": null, "ctrl+e": "chat:externalEditor" } }]);
         const { a } = testApp();
-        a.showHelp = true;
+        a.line.toggleHelp();
         const help = stripAnsi(a.renderInput(160).join("\n"));
         expect(help).toContain("ctrl+e to edit in $EDITOR");
         expect(help).toContain("double esc to clear or rewind");
@@ -454,7 +454,7 @@ describe("what the app shows", () => {
     test("startup reports a broken file", async () => {
         writeFileSync(FILE, "not json");
         const { a, text } = testApp();
-        a.reportKeybindings(a.keys.keymap, "start");
+        a.keyboard.reportKeybindings(a.keyboard.keys.keymap, "start");
         expect(text()).toContain("Problems in your keybindings (1 error)");
     });
 });

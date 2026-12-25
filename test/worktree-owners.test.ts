@@ -20,7 +20,6 @@ import type { SessionSnapshot } from "../src/server/protocol";
 const mock = startMockLlm({ delayMs: 0 });
 writeFileSync(join(iso.home, "providers.json"), JSON.stringify({ custom: [{ id: "mock", name: "Mock", baseUrl: mock.url, requiresKey: false }] }));
 writeFileSync(join(iso.home, "settings.json"), JSON.stringify({ model: "mock:mock-opus", smallModel: "mock:mock-haiku" }));
-// The mock model reads its prompt in lower case: so are the folders its commands name.
 const folders = join(realpathSync(tmpdir()), `cavvy-own-${Math.random().toString(36).slice(2)}`);
 afterAll(() => {
     mock.stop();
@@ -306,7 +305,7 @@ describe("a session's own worktrees", () => {
             expect(rt.view.state.workedIn).toEqual({ path: look, head: git(look, "rev-parse", "HEAD") });
             // Its folder deleted (git lists it till it's pruned): not one to show.
             rmSync(join(base, "own"), { recursive: true, force: true });
-            expect((await rt.owned()).map((o: { path: string }) => o.path)).toEqual([look]);
+            expect((await rt.claims.owned()).map((o: { path: string }) => o.path)).toEqual([look]);
         } finally {
             await engine.stop();
         }
@@ -325,23 +324,23 @@ describe("a session's own worktrees", () => {
             const { rt } = await runIn(engine, main, `git worktree add -q -b feat/own ${own} && echo ours > ${join(own, "ours.txt")} && echo also > ${join(theirs, "also.txt")}`);
             await until(() => rt.session.made.length > 0);
             const turn = rt.turnSnapshots().list().at(-1);
-            const info = await rt.gitChanges({ scope: "turn", turnId: turn.id });
+            const info = await rt.git.review({ scope: "turn", turnId: turn.id });
             expect(info.places.map((p: { branch: string }) => p.branch)).toEqual(["feat/own"]);
             // Removed since: it was its own as the turn ran.
             git(main, "worktree", "remove", "--force", own);
-            expect((await rt.gitChanges({ scope: "turn", turnId: turn.id })).places.map((p: { branch: string }) => p.branch)).toEqual(["feat/own"]);
+            expect((await rt.git.review({ scope: "turn", turnId: turn.id })).places.map((p: { branch: string }) => p.branch)).toEqual(["feat/own"]);
 
             // One that made none: as before, every worktree it worked in.
             const other = await runIn(engine, main, `echo more > ${join(theirs, "more.txt")}`);
             const t2 = other.rt.turnSnapshots().list().at(-1);
-            const info2 = await other.rt.gitChanges({ scope: "turn", turnId: t2.id });
+            const info2 = await other.rt.git.review({ scope: "turn", turnId: t2.id });
             expect(info2.places.map((p: { branch: string }) => p.branch)).toEqual(["feat/theirs"]);
             expect(other.rt.session.made).toEqual([]);
 
             // Gone, with no record of it: who made it can't be told any more (an old session's, removed before its
             // calls were read), so the first session's card lists it again, as main did.
             git(main, "worktree", "remove", "--force", theirs);
-            expect((await rt.gitChanges({ scope: "turn", turnId: turn.id })).places.map((p: { branch: string }) => p.branch).sort()).toEqual(["feat/own", "feat/theirs"]);
+            expect((await rt.git.review({ scope: "turn", turnId: turn.id })).places.map((p: { branch: string }) => p.branch).sort()).toEqual(["feat/own", "feat/theirs"]);
         } finally {
             await engine.stop();
         }
@@ -367,13 +366,13 @@ describe("a session's own worktrees", () => {
             const b = await runIn(engine, main, `cd ${own} && echo more > more.txt && git add . && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m more`);
             expect(git(own, "log", "--format=%s", "-1")).toBe("more");
             const turn = b.rt.turnSnapshots().list().at(-1);
-            expect((await b.rt.gitChanges({ scope: "turn", turnId: turn.id })).places ?? []).toEqual([]);
+            expect((await b.rt.git.review({ scope: "turn", turnId: turn.id })).places ?? []).toEqual([]);
             expect(b.rt.view.state.workedIn).toBeUndefined();
 
             // The session that made it: its work there is listed, as before.
             await send(engine, a.c, a.rt, `justrun: echo again > ${join(own, "again.txt")}`);
             const next = a.rt.turnSnapshots().list().at(-1);
-            expect((await a.rt.gitChanges({ scope: "turn", turnId: next.id })).places.map((p: { branch: string }) => p.branch)).toEqual(["feat/own"]);
+            expect((await a.rt.git.review({ scope: "turn", turnId: next.id })).places.map((p: { branch: string }) => p.branch)).toEqual(["feat/own"]);
         } finally {
             await engine.stop();
         }
@@ -387,7 +386,7 @@ describe("a session's own worktrees", () => {
         writeFileSync(join((await madeWorktrees(main)).find((w) => w.path === far)!.gitDir, "cavvy-session"), "20260101-000000-elsewhere 3 some-other-folder\n");
         await Bun.sleep(1200);
         const engine = new Engine();
-        const places = async (rt: any) => ((await rt.gitChanges({ scope: "turn", turnId: rt.turnSnapshots().list().at(-1).id })).places ?? []).map((p: { branch: string }) => p.branch);
+        const places = async (rt: any) => ((await rt.git.review({ scope: "turn", turnId: rt.turnSnapshots().list().at(-1).id })).places ?? []).map((p: { branch: string }) => p.branch);
         try {
             // What a command does there is listed, as where no session made the worktree.
             const b = await runIn(engine, main, `cd ${far} && echo more > more.txt && git add . && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m more`);
@@ -436,12 +435,12 @@ describe("a session's own worktrees", () => {
             const entry = (await madeWorktrees(main)).find((w) => w.path === own)!;
             let by: Awaited<ReturnType<typeof madeBySession>>;
             const end = Date.now() + 5000;
-            while (!((by = await madeBySession(entry.gitDir))?.id === a.rt.id && by.rank === 3) && Date.now() < end) await Bun.sleep(20);
+            while (!((by = await madeBySession(entry.gitDir))?.id === a.rt.id && by!.rank === 3) && Date.now() < end) await Bun.sleep(20);
             expect(by).toMatchObject({ id: a.rt.id, rank: 3 });
             await until(() => a.rt.view.state.workedIn?.path === own && b.rt.view.state.workedIn === undefined);
             expect(a.rt.view.state.workedIn).toEqual({ path: own, branch: "feat/own" });
             expect(b.rt.view.state.workedIn).toBeUndefined();
-            expect(await b.rt.owned()).toEqual([]);
+            expect(await b.rt.claims.owned()).toEqual([]);
         } finally {
             await engine.stop();
         }
@@ -453,7 +452,7 @@ describe("a session's own worktrees", () => {
         const engine = new Engine();
         let id: string;
         try {
-            const r = await runIn(engine, main, `git worktree add -q -b feat/own ${own} && echo ours > ${join(own, "ours.txt")}`, (rt) => (rt.noteMade = () => undefined));
+            const r = await runIn(engine, main, `git worktree add -q -b feat/own ${own} && echo ours > ${join(own, "ours.txt")}`, (rt) => (rt.claims.noteMade = () => undefined));
             id = r.id;
             expect(r.rt.session.made).toEqual([]);
             await engine.handle(r.c, "session.close", { id });
@@ -465,7 +464,7 @@ describe("a session's own worktrees", () => {
             await again.handle(client(again), "session.open", { id: id! });
             const rt = again.runtimes.get(id!)! as any;
             // Its calls as built from the logs: no start of their own.
-            expect(rt.store).toBeUndefined();
+            expect(rt.transcript.store).toBeUndefined();
             expect(rt.view.turns.flatMap((t: any) => t.blocks).find((b: any) => b.t === "tool")?.startedAt).toBeUndefined();
             await until(() => rt.session.madeScanned);
             expect(rt.session.made.map((m: { path: string }) => m.path)).toEqual([own]);
@@ -482,7 +481,7 @@ describe("a session's own worktrees", () => {
         const was = storedFirst.turns;
         try {
             // An older Cavvy: nothing noted as the call ended.
-            const r = await runIn(engine, main, `git worktree add -q -b feat/own ${own} && echo ours > ${join(own, "ours.txt")}`, (rt) => (rt.noteMade = () => undefined));
+            const r = await runIn(engine, main, `git worktree add -q -b feat/own ${own} && echo ours > ${join(own, "ours.txt")}`, (rt) => (rt.claims.noteMade = () => undefined));
             id = r.id;
             // Later turns, so the open reads the one that made it from the store only when asked.
             // More turns than are kept built (KEEP_BUILT), so its turns are put in its store as it closes.
@@ -499,13 +498,13 @@ describe("a session's own worktrees", () => {
             // As a window opens it: its last turns, the rest read as they're asked for.
             await again.handle(c, "session.open", { id: id!, last: 5 });
             const rt = again.runtimes.get(id!)! as any;
-            expect(rt.store?.partial).toBe(true);
+            expect(rt.transcript.store?.partial).toBe(true);
             await until(() => rt.session.madeScanned);
             expect(rt.session.made.map((m: { path: string }) => m.path)).toEqual([own]);
             // The window's earlier turns are still read from where they were, as it asks for them.
-            const unread = rt.unread.turns;
+            const unread = rt.transcript.unread.turns;
             expect(unread).toBeGreaterThan(0);
-            rt.readStored(unread);
+            rt.transcript.readStored(unread);
             expect(rt.view.turns.length).toBe(31);
             await until(() => rt.view.state.workedIn !== undefined);
             // Its turn there kept what it changed: that's counted, not its branch whole.

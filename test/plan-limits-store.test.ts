@@ -14,7 +14,7 @@ const { addAccount } = await import("../src/providers/accounts");
 const { Engine } = await import("../src/server/engine");
 const { paths } = await import("../src/config/paths");
 const { loadPlanLimits, savePlanLimits } = await import("../src/server/limits-store");
-const { codexPlan } = await import("../src/backends/codex");
+const { codexPlan } = await import("../src/backends/codex-account");
 
 const FAKE_KEYS = ["FAKE_ACCOUNT", "FAKE_RATE_LIMITS", "FAKE_LOG", "FAKE_PLAN", "FAKE_LOGGED_IN"];
 const fake = (name: string, fixture: string) => {
@@ -56,8 +56,8 @@ async function until<T>(f: () => Promise<T | undefined>, ms = 15_000): Promise<T
 test("the last limits the server saw come back after a restart, as reported then", async () => {
     const at = Date.now() - 3 * 3_600_000;
     const first = engineOf();
-    first.limitsReported(report("claude-code", 64, at), false);
-    first.limitsReported(report("codex", 30, at + 1000), false);
+    first.plans.limitsReported(report("claude-code", 64, at), false);
+    first.plans.limitsReported(report("codex", 30, at + 1000), false);
     await first.stop();
     expect(existsSync(paths.planLimits())).toBe(true);
 
@@ -67,8 +67,8 @@ test("the last limits the server saw come back after a restart, as reported then
     expect(all.find((l) => l.provider === "claude-code")).toEqual(report("claude-code", 64, at));
     expect(all.find((l) => l.provider === "codex")?.windows[0]?.usedPercent).toBe(30);
     // A newer report replaces the saved one; an older one doesn't.
-    second.limitsReported(report("claude-code", 10, at - 1000), false);
-    second.limitsReported(report("claude-code", 70, Date.now()), false);
+    second.plans.limitsReported(report("claude-code", 10, at - 1000), false);
+    second.plans.limitsReported(report("claude-code", 70, Date.now()), false);
     expect(loadPlanLimits().find((l) => l.provider === "claude-code")?.windows[0]?.usedPercent).toBe(70);
     await second.stop();
 });
@@ -79,8 +79,8 @@ test("an account removed is forgotten, saved too; one removed while the server w
     mkdirSync(folder, { recursive: true });
     const work = addAccount("codex", { id: "work", name: "Work", folder });
     const first = engineOf();
-    first.limitsReported(report("codex", 40, Date.now(), "work"), false);
-    first.limitsReported(report("claude-code", 20, Date.now()), false);
+    first.plans.limitsReported(report("codex", 40, Date.now(), "work"), false);
+    first.plans.limitsReported(report("claude-code", 20, Date.now()), false);
     await first.handle(client(), "accounts.remove", { provider: "codex", id: "work", confirmedFolder: work.folder });
     expect(loadPlanLimits().map((l) => [l.provider, l.accountId])).toEqual([["claude-code", "default"]]);
     await first.stop();

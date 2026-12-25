@@ -163,8 +163,9 @@ describe("output token limit continuation", () => {
                 const part = n === 1 ? "The answer is " : "forty-two.";
                 onEvent({ type: "text", text: part });
                 return reply([{ type: "text", text: part }], n === 1 ? "max_tokens" : "end_turn");
-            }, { session: rt.session, emit: (e) => (rt as any).onEvent(e) });
-            Object.assign(rt, { model: a.agent.model, agent: a.agent });
+            }, { session: rt.session, emit: (e) => (rt as any).stream.onEvent(e) });
+            (rt.models as any).current = a.agent.model;
+            Object.assign(rt, { agent: a.agent });
             await rt.startTurn("answer");
             const turns = rt.snapshot().turns;
             expect(turns).toHaveLength(1);
@@ -188,7 +189,7 @@ describe("output token limit continuation", () => {
             const shown: string[][] = [];
             // As the connection says it (request_start and starts_over go straight to the runtime: the agent passes no
             // provider's on).
-            const say = (e: any) => (rt as any).onEvent(e);
+            const say = (e: any) => (rt as any).stream.onEvent(e);
             const a = scripted((_req, _n, onEvent) => {
                 onEvent({ type: "text", text: "Looking." });
                 say({ type: "request_start" });
@@ -204,8 +205,9 @@ describe("output token limit continuation", () => {
                 seen.push(label());
                 shown.push(texts());
                 return reply([{ type: "text", text: "Looking.Before after" }], "end_turn");
-            }, { session: rt.session, emit: (e) => (rt as any).onEvent(e) });
-            Object.assign(rt, { model: a.agent.model, agent: a.agent });
+            }, { session: rt.session, emit: (e) => (rt as any).stream.onEvent(e) });
+            (rt.models as any).current = a.agent.model;
+            Object.assign(rt, { agent: a.agent });
             await rt.startTurn("hi");
             expect(seen).toEqual(["Retrying · Stop to cancel", undefined, "Writing"]);
             expect(shown).toEqual([["Looking.", "Hm", "Before"], ["Looking."], ["Looking.", "Before after"]]);
@@ -253,8 +255,9 @@ describe("output token limit continuation", () => {
                 }
                 if (mode !== "unstreamed") onEvent({ type: "text", text: part });
                 return reply([...(n === 1 && intro ? [{ type: "text", text: intro }, { type: "thinking", text: "Compose the code" }] : []), ...(n > 1 ? [{ type: "thinking", text: "Continue the code" }] : []), { type: "text", text: part }], n === 1 ? "max_tokens" : "end_turn");
-            }, { session: rt.session, emit: (e) => (rt as any).onEvent(e) });
-            Object.assign(rt, { model: a.agent.model, agent: a.agent });
+            }, { session: rt.session, emit: (e) => (rt as any).stream.onEvent(e) });
+            (rt.models as any).current = a.agent.model;
+            Object.assign(rt, { agent: a.agent });
             await rt.startTurn("code");
             const check = (turns: ReturnType<typeof reopenTurns>) => {
                 expect(turns).toHaveLength(1);
@@ -289,13 +292,14 @@ describe("output token limit continuation", () => {
                 if (n > 1) onEvent({ type: "thinking", text: "finish the answer" });
                 onEvent({ type: "text", text: n === 1 ? head : tail });
                 return { ...reply([...(n > 1 ? [{ type: "thinking", text: "finish the answer" }] : []), { type: "text", text: n === 1 ? head : tail }], n === 1 ? "max_tokens" : "end_turn"), usage: { inputTokens: 9000, outputTokens: 1000 } };
-            }, { session: rt.session, model: { provider: "test", id: "test", contextWindow: 10_000, maxOutput: 1000 }, emit: (e) => { tally.observe(e); (rt as any).onEvent(e); } });
+            }, { session: rt.session, model: { provider: "test", id: "test", contextWindow: 10_000, maxOutput: 1000 }, emit: (e) => { tally.observe(e); (rt as any).stream.onEvent(e); } });
             const settings = a.agent.options.settings() as any;
             settings.autoCompact = true;
             settings.hooks = { Stop: [{}] };
             let stopped: any;
-            (a.agent as any).hooks = async (event: string, input: any) => { if (event === "Stop") stopped = input; };
-            Object.assign(rt, { model: a.agent.model, agent: a.agent });
+            (a.agent as any).hooks.run = async (event: string, input: any) => { if (event === "Stop") stopped = input; };
+            (rt.models as any).current = a.agent.model;
+            Object.assign(rt, { agent: a.agent });
             await rt.startTurn("write the report");
             expect(a.requests).toHaveLength(2);
             expect(a.events.some((e) => e.type === "compact_start")).toBe(false);
@@ -306,7 +310,7 @@ describe("output token limit continuation", () => {
             expect((a.agent as any).lastAssistantText()).toBe(head + tail);
             expect(a.events.filter((e) => e.type === "request_start").map((e) => !!e.continuation)).toEqual([false, true]);
             // The guard applies only while continuing, not to the next ordinary request.
-            expect((a.agent as any).shouldAutoCompact()).toBe(true);
+            expect((a.agent as any).context.shouldAutoCompact()).toBe(true);
             const check = (turns: ReturnType<typeof reopenTurns>) => {
                 const blocks = turns.at(-1)!.blocks;
                 expect(blocks.filter((b) => b.t === "text").map((b) => b.text)).toEqual([head + tail]);
@@ -339,9 +343,10 @@ describe("output token limit continuation", () => {
                 if (n === 3) onEvent({ type: "thinking", text: "finish the answer" });
                 onEvent({ type: "text", text: n === 2 ? head : tail });
                 return { ...reply([...(n === 3 ? [{ type: "thinking", text: "finish the answer" }] : []), { type: "text", text: n === 2 ? head : tail }], n === 2 ? "max_tokens" : "end_turn"), usage: { inputTokens: 9000, outputTokens: 1000 } };
-            }, { session: rt.session, model: { provider: "test", id: "test", contextWindow: 10_000, maxOutput: 1000 }, emit: (e) => (rt as any).onEvent(e) });
+            }, { session: rt.session, model: { provider: "test", id: "test", contextWindow: 10_000, maxOutput: 1000 }, emit: (e) => (rt as any).stream.onEvent(e) });
             (a.agent.options.settings() as any).autoCompact = true;
-            Object.assign(rt, { model: a.agent.model, agent: a.agent });
+            (rt.models as any).current = a.agent.model;
+            Object.assign(rt, { agent: a.agent });
             await rt.startTurn("write the report");
             expect(a.requests).toHaveLength(3);
             expect(a.events.filter((e) => e.type === "compact_end")).toMatchObject([{ kept: true }]);
@@ -402,9 +407,9 @@ describe("output token limit continuation", () => {
                 const part = n === 1 ? "REPORT HEAD " : "TAIL";
                 onEvent({ type: "text", text: part });
                 return reply([{ type: "text", text: part }], n === 1 ? "max_tokens" : "end_turn");
-            }, { session: rt.session, emit: (e) => (rt as any).onEvent(e) });
-            (rt as any).onEvent({ type: "tool_start", call: { type: "tool_call", id: "c1", name: "Task", input: { description: "probe" } }, title: "probe" });
-            const child = await (a.agent as any).runChild("c1", { prompt: "answer", description: "probe", agent: "general-purpose" }, new AbortController().signal);
+            }, { session: rt.session, emit: (e) => (rt as any).stream.onEvent(e) });
+            (rt as any).stream.onEvent({ type: "tool_start", call: { type: "tool_call", id: "c1", name: "Task", input: { description: "probe" } }, title: "probe" });
+            const child = await (a.agent as any).subagents.runChild("c1", { prompt: "answer", description: "probe", agent: "general-purpose" }, new AbortController().signal);
             expect(child.report).toBe("REPORT HEAD TAIL");
             expect(rt.snapshot().agents.find((a) => a.id === "c1")?.report).toBe("REPORT HEAD TAIL");
         } finally {
@@ -418,12 +423,12 @@ describe("output token limit continuation", () => {
         const a = scripted((_req, n) => reply([{ type: "text", text: n % 2 ? "HEAD " : "TAIL" }], n % 2 ? "max_tokens" : "end_turn"), { emit: (e) => tally.observe(e) });
         (a.agent.options.settings() as any).hooks = { Stop: [{}] };
         let stopped: any;
-        (a.agent as any).hooks = async (event: string, input: any) => { if (event === "Stop") stopped = input; };
+        (a.agent as any).hooks.run = async (event: string, input: any) => { if (event === "Stop") stopped = input; };
         await a.run("answer");
         expect(tally.result("done", "s", "m").result).toBe("HEAD TAIL");
         expect(stopped.last_assistant_message).toBe("HEAD TAIL");
         expect((a.agent as any).lastAssistantText()).toBe("HEAD TAIL");
-        const child = await (a.agent as any).runChild("c1", { prompt: "answer", description: "probe", agent: "general-purpose" }, new AbortController().signal);
+        const child = await (a.agent as any).subagents.runChild("c1", { prompt: "answer", description: "probe", agent: "general-purpose" }, new AbortController().signal);
         expect(child.report).toBe("HEAD TAIL");
     });
 
@@ -442,7 +447,7 @@ describe("output token limit continuation", () => {
         const { toOpenAIMessages } = await import("../src/providers/openai-compat");
         const { toResponsesInput } = await import("../src/providers/openai-responses");
         const { BUILTIN_PROVIDERS } = await import("../src/providers/registry");
-        const anthropic = kind === "text" ? [{ type: "text", text: "partial" }] : [{ type: "thinking", thinking: "partial", signature: "signed" }];
+        const anthropic = kind === "text" ? [{ type: "text" as const, text: "partial" }] : [{ type: "thinking" as const, thinking: "partial", signature: "signed" }];
         const openai = kind === "text" ? { role: "assistant", content: "partial" } : { role: "assistant", content: null, reasoning_content: "partial" };
         const responses = kind === "text"
             ? [{ type: "message", id: "msg_1", role: "assistant", status: "incomplete", content: [{ type: "output_text", text: "partial", annotations: [] }] }]
@@ -549,37 +554,48 @@ describe("a request that doesn't answer fails visibly, in bounded time", () => {
     test("retry notices show the wait and cancellation in both interactive UIs, clearing partial output", async () => {
         const { Runtime } = await import("../src/server/runtime");
         const { App } = await import("../src/ui/app");
+        const { TurnStream } = await import("../src/server/turn-stream");
+        const { TuiTranscript } = await import("../src/ui/transcript");
+        const { Activity } = await import("../src/ui/activity");
+        const { PromptQueue } = await import("../src/ui/queue");
         const event = { type: "retry", attempt: 1, delayMs: 120_000, reason: "Rate limited" };
         const ops: any[] = [];
         const activity: string[] = [];
-        const runtime = { turnId: "turn", responseBlocks: ["partial-text", "partial-tool"], responseTurn: new Map<string, string>(), stepsLogged: new Map(), dropStep() {}, openText: "partial-text", openThinking: "thinking", op: (o: any) => ops.push(o), activity: (label: string) => activity.push(label), worked() {} };
-        (Runtime.prototype as any).onEvent.call(runtime, event);
+        const runtime = Object.assign(Object.create(Runtime.prototype), {
+            running: { id: "turn" }, records: { dropUnlogged() {} },
+            op: (o: any) => ops.push(o), activity: (label: string) => activity.push(label), worked() {},
+        });
+        runtime.stream = Object.assign(new TurnStream(runtime), { responseBlocks: ["partial-text", "partial-tool"], openText: "partial-text", openThinking: "thinking" });
+        runtime.stream.onEvent(event);
         expect(ops).toEqual(["partial-text", "partial-tool"].map((blockId) => ({ op: "block.remove", turnId: "turn", blockId })));
-        expect(runtime.responseBlocks).toEqual([]);
+        expect(runtime.stream.responseBlocks).toEqual([]);
         expect(activity[0]).toContain("120s");
         expect(activity[0]).toContain("Stop to cancel");
         expect(activity[0]).not.toContain("Esc");
-        const app: any = { md: { hasContent: true }, mdLines: 1, mdSource: "partial", thinking: "partial", receiving: new Map([["tool", {}]]), notice() {}, renderLive() {} };
-        (App.prototype as any).onAgentEvent.call(app, event);
-        expect(app.status).toContain("120s");
-        expect(app.status).not.toContain("Esc");
-        Object.assign(app, { active: new Map(), detached: new Map(), dialogs: [], queued: [], turnStart: Date.now(), turnTokens: 0, streamChars: 0, frame: 0, toolState: { todos: [] } });
+        const app: any = Object.assign(Object.create(App.prototype), { notice() {}, renderLive() {}, activity: new Activity(), frame: 0, toolState: { todos: [] } });
+        app.activity.beginTurn();
+        app.transcript = Object.assign(new TuiTranscript(app), { md: { hasContent: true }, mdLines: 1, mdSource: "partial", thinking: "partial", receiving: new Map([["tool", {}]]) });
+        app.queue = new PromptQueue(app);
+        app.requests = { dialogs: [] };
         let binding: string | undefined = "ctrl+x";
-        app.keys = { label: (action: string) => { expect(action).toBe("chat:cancel"); return binding; } };
-        const { stripAnsi } = await import("../src/ui/ansi");
-        const spinner = () => stripAnsi((App.prototype as any).renderActivity.call(app, 160, 40).status[0]);
+        app.keyboard = { keys: { label: (action: string) => { expect(action).toBe("chat:cancel"); return binding; } } };
+        app.transcript.onAgentEvent(event);
+        expect(app.activity.label).toContain("120s");
+        expect(app.activity.label).not.toContain("Esc");
+        const { stripAnsi } = await import("../src/util/ansi-text");
+        const spinner = () => stripAnsi(app.renderActivity(160, 40).status[0]);
         expect(spinner()).toContain("ctrl+x to interrupt");
         // Queueing after the retry event changes what the same key does.
-        app.queued.push({ text: "next", mode: "queue" });
+        app.queue.queued.push({ text: "next", mode: "queue" });
         expect(spinner()).not.toContain("to interrupt");
         expect(spinner()).not.toContain("cancels");
         expect(spinner()).toContain("ctrl+x to take back the queued message");
-        app.queued = [];
+        app.queue.queued = [];
         binding = undefined;
         expect(spinner()).not.toContain("to interrupt");
         expect(spinner()).not.toContain("esc");
-        expect(app.mdSource).toBe("");
-        expect(app.receiving.size).toBe(0);
+        expect(app.transcript.mdSource).toBe("");
+        expect(app.transcript.receiving.size).toBe(0);
     });
 
     test("stopped while it waits to retry: the reason it was retrying is kept with the interrupt", async () => {
@@ -962,12 +978,12 @@ describe("a last grep that finds nothing isn't an error", () => {
         ["grep x /dev/null 2>/dev/null 1>&- >/dev/stdout", undefined],
         ["s\"\"et -e; false; grep x /dev/null", undefined],
     ])("%p: %p", async (cmd, want) => {
-        const { finalSearch } = await import("../src/permissions/bash-safety");
+        const { finalSearch } = await import("../src/permissions/read-only");
         expect(finalSearch(cmd)?.name).toBe(want as string | undefined);
     });
 
     test("options from the environment count: GREP_OPTIONS, rg's config file", async () => {
-        const { finalSearch } = await import("../src/permissions/bash-safety");
+        const { finalSearch } = await import("../src/permissions/read-only");
         expect(finalSearch("grep x f", { GREP_OPTIONS: "-v" })).toBeUndefined();
         expect(finalSearch("grep x f", { GREP_OPTIONS: "-i --color=auto" })?.name).toBe("grep");
         const dir = realpathSync(tempDir());
@@ -992,7 +1008,7 @@ describe("a last grep that finds nothing isn't an error", () => {
     });
 
     test("says when other commands feed it", async () => {
-        const { finalSearch } = await import("../src/permissions/bash-safety");
+        const { finalSearch } = await import("../src/permissions/read-only");
         expect(finalSearch("cat a | rg foo")?.piped).toBe(true);
         expect(finalSearch("make || cat log | grep x")?.piped).toBe(true);
         expect(finalSearch("ls; grep x f")?.piped).toBe(false);
@@ -1253,7 +1269,7 @@ describe("provider retry classification", () => {
         const message = "You exceeded your current quota, please check your plan and billing details.";
         respond = () => Response.json({ error: { message, [field]: "insufficient_quota" } }, { status: 429, headers: { "retry-after": "120" } });
         const original = globalThis.fetch;
-        globalThis.fetch = (async () => respond()) as typeof fetch;
+        globalThis.fetch = (async () => respond()) as unknown as typeof fetch;
         try {
             const def = BUILTIN_PROVIDERS.find((p) => p.id === "openai")!;
             for (const provider of [new OpenAICompatProvider(def, "test-key"), new OpenAIResponsesProvider(def, "test-key")]) {
@@ -1280,7 +1296,7 @@ describe("provider retry classification", () => {
                     [responses, { type: "error", error }],
                     [compat, { error: { ...error, code: 429, type: code } }],
                 ] as const) {
-                    globalThis.fetch = (async () => sse([`data: ${JSON.stringify(event)}\n\n`])) as typeof fetch;
+                    globalThis.fetch = (async () => sse([`data: ${JSON.stringify(event)}\n\n`])) as unknown as typeof fetch;
                     const err = await p.stream(req(), () => {}).catch((e) => e);
                     expect(err.retryable).toBe(code !== "insufficient_quota");
                     expect(err.message).toContain("Provider explanation");

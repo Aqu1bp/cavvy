@@ -293,7 +293,7 @@ test("the session's no there is what it's told, and nothing runs here; this mach
         await until("the device to be starting here", () => ran.filter((a) => a[2] === "bootstatus").length > before);
         // While it starts, this machine's Cavvy stops listening to the server (as when it quits): only that
         // connection goes, so what the session there is told can still be read through the window's own.
-        (mine.engine as any).serverLinks.watches.get("box").stop();
+        (mine.engine as any).machines.serverLinks.watches.get("box").stop();
         await until("the turn there to end", async () => (await lastTurn(remote, second)).status === "done");
         expect(JSON.stringify(await lastTurn(remote, second))).toContain("went away before it answered");
     } finally {
@@ -321,7 +321,7 @@ test("a screenshot taken on the lending machine is kept on this one, and the res
 });
 
 /** A call as the server sends one, straight to this machine's lending (Engine.lend), for a session there. */
-const lendHere = (tool: string, input: Record<string, unknown>, session = "20261113-000000-aaaaaa") => (mine.engine as any).lend("box", { tool, input, session: { id: session, title: "limits" } }, new AbortController().signal) as Promise<{ text: string; isError?: boolean }>;
+const lendHere = (tool: string, input: Record<string, unknown>, session = "20261113-000000-aaaaaa") => (mine.engine as any).lending.lend("box", { tool, input, session: { id: session, title: "limits" } }, new AbortController().signal) as Promise<{ text: string; isError?: boolean }>;
 
 test("only what's lent, in bounds: no other tool, no file of this machine's opened, only so many calls a minute", async () => {
     expect(await lendHere("Bash", { command: "id" })).toEqual({ text: "Bash isn't something your Mac lends.", isError: true });
@@ -342,9 +342,9 @@ test("only what's lent, in bounds: no other tool, no file of this machine's open
 });
 
 test("the session here that a session there is lent through goes by itself once it has sat unused, and the next call gets another", async () => {
-    const call = (session: string) => (mine.engine as any).lend("box", { tool: "SimulatorSnapshot", input: {}, session: { id: session, title: session } }, new AbortController().signal);
+    const call = (session: string) => (mine.engine as any).lending.lend("box", { tool: "SimulatorSnapshot", input: {}, session: { id: session, title: session } }, new AbortController().signal);
     // The test before used up this minute's calls for the server: a new minute.
-    (mine.engine as any).lentAt.clear();
+    (mine.engine as any).lending.lentAt.clear();
     await call("one");
     await until("its session here", () => Boolean(told("one")?.id));
     const first = told("one")!.id!;
@@ -359,7 +359,7 @@ test("the session here that a session there is lent through goes by itself once 
 });
 
 test("a session that's only looked at has nothing made for it here; once the user starts a device in its pane there's one, shown in the windows on that server", async () => {
-    (mine.engine as any).lentAt.clear();
+    (mine.engine as any).lending.lentAt.clear();
     const sessions = mine.engine.runtimes.size;
     // Looked at, however often: what could be started is said, and nothing is made.
     for (let i = 0; i < 3; i++) {
@@ -381,7 +381,7 @@ test("a session that's only looked at has nothing made for it here; once the use
     const state = await here.call("simulator.state", { id: opened.id });
     expect([state.status, state.devices.map((d: { udid: string }) => d.udid)]).toEqual(["off", ["AAAA"]]);
     // What the agent there does next is done on the same one.
-    await (mine.engine as any).lend("box", { tool: "SimulatorControl", input: { action: "list" }, session: { id: "by-hand", title: "By hand" } }, new AbortController().signal);
+    await (mine.engine as any).lending.lend("box", { tool: "SimulatorControl", input: { action: "list" }, session: { id: "by-hand", title: "By hand" } }, new AbortController().signal);
     expect((await lentTo("by-hand")).id).toBe(opened.id);
     // Only for the user's own servers, and sessions that could be ones.
     await expect(here.call("offers.session", { name: "nowhere", sessionId: "by-hand" })).rejects.toThrow("No server is called nowhere.");
@@ -575,21 +575,21 @@ test("two of the user's machines can lend to one server: one leaving doesn't tak
         await engine.handle(b as never, "offers.set", { kinds: ["simulator", "something-else"] });
         expect(lent("simulator")).toBe(true);
         // A call goes to the one that said so last, and ends when that one leaves.
-        const answer = engine.borrow({ id: "s1", title: "t", firstPrompt: () => undefined, ws: { cwd: "/srv/app" } } as never, "SimulatorSnapshot", {}, new AbortController().signal, "default");
+        const answer = engine.lending.borrow({ id: "s1", title: "t", firstPrompt: () => undefined, ws: { cwd: "/srv/app" } } as never, "SimulatorSnapshot", {}, new AbortController().signal, "default");
         expect([a.events.length, b.events.map((e) => e.type)]).toEqual([0, ["offers.call"]]);
         // One decided while nothing was lent isn't sent: it wasn't decided under the lender's mode.
-        expect((await engine.borrow({ id: "s1", title: "t", firstPrompt: () => undefined, ws: { cwd: "/srv/app" } } as never, "SimulatorSnapshot", {}, new AbortController().signal)).content).toContain("only just now");
+        expect((await engine.lending.borrow({ id: "s1", title: "t", firstPrompt: () => undefined, ws: { cwd: "/srv/app" } } as never, "SimulatorSnapshot", {}, new AbortController().signal)).content).toContain("only just now");
         expect(b.events.length).toBe(1);
         engine.dropClient(b as never);
         expect(await answer).toEqual({ content: "Your Mac's Cavvy went away before it answered.", isError: true });
         // The other still lends: sessions keep the tools, and the next call goes to it.
         expect(lent("simulator")).toBe(true);
-        void engine.borrow({ id: "s1", title: "t", firstPrompt: () => undefined, ws: { cwd: "/srv/app" } } as never, "SimulatorSnapshot", {}, new AbortController().signal, "default");
+        void engine.lending.borrow({ id: "s1", title: "t", firstPrompt: () => undefined, ws: { cwd: "/srv/app" } } as never, "SimulatorSnapshot", {}, new AbortController().signal, "default");
         expect(a.events.map((e) => e.type)).toEqual(["offers.call"]);
         engine.dropClient(a as never);
         expect(lent("simulator")).toBe(false);
         // With nobody lending any more, a call says what to do about it (a CLI there keeps its tools for as long as it runs).
-        expect((await engine.borrow({ id: "s1", title: "t", firstPrompt: () => undefined, ws: { cwd: "/srv/app" } } as never, "SimulatorSnapshot", {}, new AbortController().signal)).content).toStartWith("This runs on your Mac, and Cavvy there isn't connected to this machine right now.");
+        expect((await engine.lending.borrow({ id: "s1", title: "t", firstPrompt: () => undefined, ws: { cwd: "/srv/app" } } as never, "SimulatorSnapshot", {}, new AbortController().signal)).content).toStartWith("This runs on your Mac, and Cavvy there isn't connected to this machine right now.");
     } finally {
         await engine.stop();
     }
@@ -653,7 +653,7 @@ test("the Simulator turned off on the Mac while it's connected: the session ther
     try {
         await until("the Mac to be lending", () => lent("simulator"));
         kinds = [];
-        const told = await engine.borrow({ id: "s1", title: "t", firstPrompt: () => undefined, ws: { cwd: "/srv/app" } } as never, "SimulatorSnapshot", {}, new AbortController().signal, "default");
+        const told = await engine.lending.borrow({ id: "s1", title: "t", firstPrompt: () => undefined, ws: { cwd: "/srv/app" } } as never, "SimulatorSnapshot", {}, new AbortController().signal, "default");
         expect(told).toEqual({ content: "Your Mac's Simulator isn't available now: it's turned off in Cavvy's settings there, or Xcode isn't set up.", isError: true });
         // And the server's sessions stop being offered what can't run.
         await until("the tools to be taken away", () => !lent("simulator"));
@@ -665,7 +665,7 @@ test("the Simulator turned off on the Mac while it's connected: the session ther
 });
 
 test("asks from one server ring the user a few times a minute, then once more to say there are others", async () => {
-    (mine.engine as any).lentAt.clear();
+    (mine.engine as any).lending.lentAt.clear();
     await lendHere("SimulatorControl", { action: "list" }, "20261113-000000-bbbbbb");
     const guestRt = [...mine.engine.runtimes.values()].find((r: any) => r.guestOf === "box" && r.guestSession?.id === "20261113-000000-bbbbbb")!;
     here.events.length = 0;
@@ -682,14 +682,14 @@ test("asks from one server ring the user a few times a minute, then once more to
     expect(rang()).toEqual(["Wants to tap 0", "Wants to tap 1", "Wants to tap 2", "Wants to tap 3", "Wants to tap 4", "Wants to tap 5", "More from box is waiting for you."]);
     // The user answers one (they're there): what the server's sessions ask next rings again, from the start.
     here.events.length = 0;
-    (mine.engine as any).guestAnswered("box");
+    (mine.engine as any).lending.guestAnswered("box");
     mine.engine.notify(guestRt as never, "permission", "Wants to tap again");
     await until("it to ring", () => rang().length === 1);
     expect(rang()).toEqual(["Wants to tap again"]);
 });
 
 test("a call is never asked about here, whatever this machine's mode; its deny rules still hold", async () => {
-    (mine.engine as any).lentAt.clear();
+    (mine.engine as any).lending.lentAt.clear();
     const session = "20261113-000000-cccccc";
     // This machine is in Manual (the tests' default), where a session of its own would ask before starting a device.
     const before = ran.length;
@@ -732,7 +732,7 @@ test("a call is never asked about here, whatever this machine's mode; its deny r
             writeFileSync(file, was);
         }
     }
-    expect((await Promise.all([...(mine.engine as any).guests.values()])).map((rt: any) => rt.lending)).not.toContain(1);
+    expect((await Promise.all([...(mine.engine as any).lending.guests.values()])).map((rt: any) => rt.lending)).not.toContain(1);
     // And taken out again, it's gone.
     const again = ran.length;
     await lendHere("SimulatorControl", { action: "boot", device: "iPhone 17" }, session);
@@ -741,7 +741,7 @@ test("a call is never asked about here, whatever this machine's mode; its deny r
 
 test("this machine's Cavvy quitting while a call runs here: the session there is told it went away, not that the user said no", async () => {
     // An earlier test stopped this machine listening to the server: it listens again, and lends.
-    (mine.engine as any).serverLinks.watches.delete("box");
+    (mine.engine as any).machines.serverLinks.watches.delete("box");
     await here.call("servers.overview");
     await until("this machine to be connected there", () => here.machine("box")?.state === "connected");
     remote = new Window(there.url, there.token);

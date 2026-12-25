@@ -5,7 +5,9 @@ import { dirname, join } from "path";
 import { isolate, tempDir, FAKE } from "./helpers/isolate";
 
 const iso = isolate();
-const { Session, listSessions, findSession, savingRetry, takeOver } = await import("../src/agent/session");
+const { Session, savingRetry } = await import("../src/agent/session");
+const { listSessions, findSession } = await import("../src/agent/session-list");
+const { takeOver } = await import("../src/agent/session-lock");
 const { UiLog } = await import("../src/server/history");
 const { registerSecret, unregisterSecret } = await import("../src/util/redact");
 const { projectStateDir } = await import("../src/config/paths");

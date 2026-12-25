@@ -102,7 +102,7 @@ describe("the mode sessions start in", () => {
     });
 
     test("a Cavvy is a server's when the program that runs is the one in the server's own install, however it's reached", async () => {
-        const { inServerInstall } = await import("../src/servers/role");
+        const { inServerInstall } = await import("../src/config/role");
         const { mkdirSync, realpathSync, symlinkSync, writeFileSync } = await import("fs");
         const home = realpathSync(CAVVY_HOME);
         const server = join(home, ".cavvy", "server");
@@ -144,7 +144,7 @@ describe("the mode sessions start in", () => {
         expect(inServerInstall(program, join(home, "..", `home-link-${process.pid}`))).toBe(true);
         rmSync(join(home, "..", `home-link-${process.pid}`), { force: true });
         // This test runs from source with nothing standing in for a server's program: not a server.
-        const { onServer, forgetServerRole } = await import("../src/servers/role");
+        const { onServer, forgetServerRole } = await import("../src/config/role");
         forgetServerRole();
         expect(onServer()).toBe(false);
         expect(defaultMode({}, CAVVY_HOME).mode).toBe("default");
@@ -162,7 +162,7 @@ describe("the mode sessions start in", () => {
         // A copy, not a link: process.execPath is the file a link leads to.
         const bun = join(home, "cavvy");
         copyFileSync(process.execPath, bun, constants.COPYFILE_FICLONE);
-        const role = join(import.meta.dir, "..", "src", "servers", "role.ts");
+        const role = join(import.meta.dir, "..", "src", "config", "role.ts");
         const asked = (env: Record<string, string>) => {
             const r = Bun.spawnSync([bun, "--no-env-file", "-e", `console.log(process.execPath, (await import(${JSON.stringify(role)})).onServer())`], { env: { HOME: home, BUN_BE_BUN: "1", ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
             return r.stdout.toString().trim() || r.stderr.toString();
@@ -180,7 +180,7 @@ describe("the mode sessions start in", () => {
         const build = join(home, ".cavvy", "server", "builds", "0123456789ab");
         mkdirSync(build, { recursive: true });
         const entry = join(home, "entry.ts");
-        writeFileSync(entry, `import { onServer } from ${JSON.stringify(join(import.meta.dir, "..", "src", "servers", "role.ts"))};\nconsole.log(onServer());\n`);
+        writeFileSync(entry, `import { onServer } from ${JSON.stringify(join(import.meta.dir, "..", "src", "config", "role.ts"))};\nconsole.log(onServer());\n`);
         const installed = join(build, "cavvy");
         const made = Bun.spawnSync([process.execPath, "build", "--compile", "--minify", "--bytecode", "--outfile", installed, entry], { cwd: home, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
         expect([made.exitCode, made.exitCode ? made.stderr.toString() : ""]).toEqual([0, ""]);

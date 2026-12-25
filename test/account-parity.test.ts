@@ -16,7 +16,7 @@ mkdirSync(folder);
 writeFileSync(join(folder, ".credentials.json"), "fake-account-marker");
 writeFileSync(join(parent, "notes.txt"), "foo");
 const { saveAgentConfig } = await import("../src/providers/registry");
-const { claudeArgs } = await import("../src/backends/claude-code");
+const { claudeArgs } = await import("../src/backends/claude-args");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { BUILTIN_TOOLS } = await import("../src/tools/index");
 const { searchFilter } = await import("../src/tools/search-tools");

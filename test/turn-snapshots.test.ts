@@ -11,7 +11,8 @@ for (const key of Object.keys(inheritedGitConfig)) delete process.env[key];
 process.env.GIT_CONFIG_NOSYSTEM = "1";
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
 const { TurnSnapshots } = await import("../src/agent/turn-snapshots");
-const { statusGuard } = await import("../src/server/git-changes");
+const { SnapshotCapture } = await import("../src/agent/snapshot-capture");
+const { statusGuard } = await import("../src/git/changes");
 const { pruneFileHistory, HISTORY_MAX_AGE_MS, MAX_SNAPSHOT_BYTES } = await import("../src/agent/checkpoints");
 const { paths } = await import("../src/config/paths");
 const { gitArgv, gitEnv } = await import("../src/util/git");
@@ -483,8 +484,9 @@ describe("per-turn snapshots", () => {
         const waiting = new Promise<void>((r) => { entered = r; });
         const gate = new Promise<void>((r) => { release = r; });
         const method = phase.includes("compare") ? "compare" : "capture";
-        const original = (snapshots as any)[method].bind(snapshots);
-        (snapshots as any)[method] = async (...args: unknown[]) => {
+        const owner = method === "capture" ? (snapshots as any).folder : snapshots;
+        const original = owner[method].bind(owner);
+        owner[method] = async (...args: unknown[]) => {
             const value = await original(...args);
             entered();
             await gate;
@@ -1020,7 +1022,7 @@ describe("per-turn snapshots", () => {
             return r;
         });
         const pipes: string[] = [];
-        const proto = TurnSnapshots.prototype as any, writeTrees = proto.writeTrees;
+        const proto = SnapshotCapture.prototype as any, writeTrees = proto.writeTrees;
         proto.writeTrees = function (indexPath: string, lines: string[], fresh: boolean, ...rest: unknown[]) {
             if (fresh) {
                 rmSync(indexPath);
@@ -1421,7 +1423,8 @@ describe("per-turn snapshots", () => {
         // Known to the first session doesn't mean it's in this one's store: it can still show what it replaced.
         expect(readdirSync(join(objectsDir(otherDir), "pack")).filter((n) => n.endsWith(".pack")).length).toBe(1);
         expect(JSON.stringify(await other.changes({ scope: "turn", turnId: 1 }))).toContain("file 0");
-        expect((other as any).known).toBe((snapshots as any).known);
+        expect((snapshots as any).folder.known).toBeInstanceOf(Map);
+        expect((other as any).folder.known).toBe((snapshots as any).folder.known);
 
         // The first session learns the changed file from the second, and still stores it itself.
         await snapshots.begin(3, "Next");
@@ -1689,12 +1692,31 @@ describe("per-turn snapshots", () => {
         await snapshots.stop();
     }, 60_000);
 
+    test("a file written the moment a turn begins, and the turn ended at once, is that turn's", async () => {
+        const { cwd, dir } = setup({ "a.txt": "a\n" });
+        const snapshots = new TurnSnapshots(dir, cwd, { narrowFromMs: 0 });
+        await snapshots.begin(1, "first");
+        await snapshots.end();
+        // Past the quarter of a second in which a start isn't taken for the last end.
+        await Bun.sleep(300);
+        for (let id = 2; id < 6; id++) {
+            await snapshots.begin(id, "quick");
+            write(cwd, `${id}.txt`, "new\n");
+            snapshots.reach([cwd]);
+            await snapshots.end();
+            await Bun.sleep(300);
+        }
+        await snapshots.settled();
+        expect(snapshots.list().slice(1).map((t) => t.changed)).toEqual([["2.txt"], ["3.txt"], ["4.txt"], ["5.txt"]]);
+        await snapshots.stop();
+    }, 30_000);
+
     test("while a turn runs, the trees on the way to what it changes are read ahead", async () => {
         const { cwd, dir } = setup({ "deep/er/still/a.txt": "a\n", "other/b.txt": "b\n" });
         const snapshots = new TurnSnapshots(dir, cwd, { narrowFromMs: 0 });
         await snapshots.begin(1, "first");
         await snapshots.end();
-        const reader = () => (snapshots as unknown as { reader?: unknown }).reader;
+        const reader = () => (snapshots as unknown as { objects: { reader?: unknown } }).objects.reader;
         await snapshots.begin(2, "edit deep");
         await Bun.sleep(60);
         write(cwd, "deep/er/still/a.txt", "a changed\n");
@@ -1787,7 +1809,7 @@ describe("per-turn snapshots", () => {
         expect(later.list().length).toBe(1);
         // Turns that wait as long as they usually do; while it goes on, a turn doesn't wait for it (incomplete at once).
         (snapshots as unknown as { options: { turnBudgetMs?: number } }).options.turnBudgetMs = undefined;
-        const whole = () => (snapshots as unknown as { whole?: Promise<void> }).whole;
+        const whole = () => (snapshots as unknown as { folder: { whole?: Promise<void> } }).folder.whole;
         if (whole()) {
             const t = Date.now();
             await snapshots.begin(2, "While it goes on");

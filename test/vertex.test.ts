@@ -14,7 +14,7 @@ const { clientFor, forgetClient, listAllModels } = await import("../src/provider
 const { configuredProviders } = await import("../src/auth/credentials");
 const { toOpenAIMessages } = await import("../src/providers/openai-compat");
 const { redact } = await import("../src/util/redact");
-const { sensitiveTarget } = await import("../src/permissions/bash-safety");
+const { sensitiveTarget } = await import("../src/permissions/sensitive-paths");
 const { checkVertex } = await import("../src/auth/gcloud");
 const { paths } = await import("../src/config/paths");
 

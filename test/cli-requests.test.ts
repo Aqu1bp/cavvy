@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { JsonLinesProcess } from "../src/backends/cli";
 import { AcpNotSent, AcpRpc } from "../src/backends/acp/rpc";
 import { ClaudeConnection } from "../src/backends/claude-live";
-import { CodexAnswerError, CodexNotSent, Rpc, threadGone } from "../src/backends/codex";
+import { CodexAnswerError, CodexNotSent, Rpc, threadGone } from "../src/backends/codex-rpc";
 import { agentCli } from "../src/backends/defs";
 import { ControlTimeout, requestTiming } from "../src/backends/live/requests";
 import type { BackendTurn, SessionHost } from "../src/backends/types";
@@ -66,7 +66,7 @@ for (const protocol of ["Codex", "ACP", "Claude"]) {
             };
             const quiet = () => {};
             const conn = protocol === "Claude"
-                ? new ClaudeConnection(proc, quiet, { permission, mode: () => "default" } as SessionHost, agentCli("claude-code")!, () => ({ t: { mode: "default", model: { id: "haiku" } } as BackendTurn }), new Map(), new Map())
+                ? new ClaudeConnection(proc, quiet, { permission, mode: () => "default" } as unknown as SessionHost, agentCli("claude-code")!, () => ({ t: { mode: "default", model: { id: "haiku" } } as BackendTurn }), new Map(), new Map())
                 : protocol === "ACP" ? new AcpRpc(proc, quiet, permission) : new Rpc(proc, quiet, permission);
             await Promise.all([conn.done, proc.exited]);
             expect(asked).toBe(1);

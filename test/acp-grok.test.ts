@@ -507,7 +507,7 @@ describe("the backend, on the live pool, against a fake grok", () => {
         const a = turn("[[slow]]", { mode: "auto", now: () => mode });
         while (!a.events.some((e) => e.type === "tool_start")) await Bun.sleep(5);
         mode = "default";
-        backend.setMode(mode);
+        backend.setMode();
         const r = await a.run;
         expect(r).toMatchObject({ reason: "done", text: "Working\n\nHello there" });
         const sid = a.ids[0]!;
@@ -527,7 +527,7 @@ describe("the backend, on the live pool, against a fake grok", () => {
         let mode: PermissionMode = "auto";
         const a = turn("[[write:x.txt]]", { mode: "auto", now: () => mode });
         mode = "default";
-        backend.setMode(mode);
+        backend.setMode();
         expect((await a.run).reason).toBe("done");
         expect(a.asked).toMatchObject([{ toolName: "Write" }]);
         const prompts = received().filter((m) => m.method === "session/prompt").map((m) => m.params.prompt[0].text);
@@ -540,7 +540,7 @@ describe("the backend, on the live pool, against a fake grok", () => {
         const a = turn("[[slow]]", { now: () => mode, signal: ac.signal });
         while (!a.events.some((e) => e.type === "tool_start")) await Bun.sleep(5);
         mode = "auto";
-        backend.setMode(mode);
+        backend.setMode();
         await Bun.sleep(100);
         expect(received().some((m) => m.method === "session/cancel")).toBe(false);
         ac.abort();
@@ -734,7 +734,7 @@ describe("the backend, on the live pool, against a fake grok", () => {
             ac.abort();
             await Bun.sleep(500);
             mode = "default";
-            backend.setMode(mode);
+            backend.setMode();
             const r = await a.run;
             // At Esc's deadline, not one from the mode change.
             expect(Date.now() - t0).toBeGreaterThanOrEqual(950);
@@ -952,7 +952,7 @@ describe("Grok through the Agent loop and Cavvy's rules", () => {
         await ((await clientFor("grok")) as any).shutdown?.();
     });
 
-    async function makeAgent(o: { mode?: PermissionMode; settings?: any; ask?: (r: PermissionRequest) => PermissionResponse; plan?: NonNullable<import("../src/tools/types").ToolUI["approvePlan"]> } = {}) {
+    async function makeAgent(o: { mode?: PermissionMode; settings?: any; ask?: (r: PermissionRequest) => PermissionResponse; plan?: NonNullable<import("../src/tools/types").UiBridge["approvePlan"]> } = {}) {
         const settings = o.settings ?? {};
         const events: AgentEvent[] = [];
         const asked: PermissionRequest[] = [];

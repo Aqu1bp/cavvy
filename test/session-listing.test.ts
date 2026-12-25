@@ -6,7 +6,8 @@ import { appendFileSync, realpathSync, rmSync, utimesSync } from "fs";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
-const { Session, listAllSessions } = await import("../src/agent/session");
+const { Session } = await import("../src/agent/session");
+const { listAllSessions } = await import("../src/agent/session-list");
 afterAll(() => iso.cleanup());
 
 const say = (text: string) => ({ role: "user", content: [{ type: "text", text }] }) as never;

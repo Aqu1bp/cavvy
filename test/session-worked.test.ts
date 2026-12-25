@@ -5,7 +5,8 @@ import { appendFileSync, readFileSync, realpathSync, statSync, utimesSync } from
 import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
-const { Session, listAllSessions, listSessions } = await import("../src/agent/session");
+const { Session } = await import("../src/agent/session");
+const { listAllSessions, listSessions } = await import("../src/agent/session-list");
 afterAll(() => iso.cleanup());
 
 const HOUR = 3_600_000;

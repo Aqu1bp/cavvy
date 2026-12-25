@@ -7,7 +7,7 @@ const { validateInput, coerceInput } = await import("../src/tools/index");
 afterAll(() => iso.cleanup());
 
 function tool(prop: unknown): Tool<any> {
-    return { parameters: { type: "object", properties: { cursor: prop }, required: ["cursor"] } } as Tool<any>;
+    return { parameters: { type: "object", properties: { cursor: prop }, required: ["cursor"] } } as unknown as Tool<any>;
 }
 
 describe("required nullable tool arguments", () => {
@@ -137,7 +137,7 @@ describe("malformed property schemas from MCP servers", () => {
 describe("$ref in property schemas", () => {
     const S = { type: "string" };
     function refTool(prop: unknown, required: string[] = [], defs: Record<string, unknown> = { S }): Tool<any> {
-        return { parameters: { type: "object", definitions: defs, $defs: { "a/b~c": S, N: { type: ["string", "null"] } }, properties: { x: prop }, required } } as Tool<any>;
+        return { parameters: { type: "object", definitions: defs, $defs: { "a/b~c": S, N: { type: ["string", "null"] } }, properties: { x: prop }, required } } as unknown as Tool<any>;
     }
 
     test("a valid optional null behind a oneOf or not with a $ref is kept", () => {

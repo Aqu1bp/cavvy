@@ -12,7 +12,7 @@ const { cleanup } = isolate();
 const { App } = await import("../src/ui/app");
 const { Session } = await import("../src/agent/session");
 const { addAccount } = await import("../src/providers/accounts");
-const { stripAnsi } = await import("../src/ui/ansi");
+const { stripAnsi } = await import("../src/util/ansi-text");
 afterAll(cleanup);
 
 const MODEL = { provider: "test", id: "m1", name: "Test model" } as any;
@@ -52,7 +52,7 @@ async function until(what: () => boolean, ms = 5000) {
 /** A switch under way meanwhile: the app can't start a turn, and the CLI's turn waits to be taken over. */
 function waiting(a: any, w: BackendWake) {
     a.switching = new Promise(() => {});
-    a.adoptWake(w);
+    a.wakeTurns.adopt(w);
 }
 
 test("a report waiting to be taken over is shown, and goes to the model with the next prompt", async () => {
@@ -81,7 +81,7 @@ test("with two switches overlapping, a turn that comes after the second ends but
     };
     const first = app.setAccount("codex", codex.id);
     await app.setAccount("codex", "default");
-    a.adoptWake({ provider: "codex", ref: "turn-g", label: "Background command finished: bun test", report: "GAP-REPORT-408" });
+    a.wakeTurns.adopt({ provider: "codex", ref: "turn-g", label: "Background command finished: bun test", report: "GAP-REPORT-408" });
     finishFirst();
     await first;
     await Bun.sleep(1300);
@@ -97,7 +97,7 @@ test("turns the earlier process starts while it's being let go of get the same: 
     const agent = app.agent!;
     const release = agent.releaseAccountProcess.bind(agent);
     agent.releaseAccountProcess = async (provider: string) => {
-        a.adoptWake({ provider: "claude-code", ref: "turn-x", label: "Background command finished: bun test", report: "TESTS-REPORT-408" });
+        a.wakeTurns.adopt({ provider: "claude-code", ref: "turn-x", label: "Background command finished: bun test", report: "TESTS-REPORT-408" });
         await Bun.sleep(1200);
         return release(provider);
     };

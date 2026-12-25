@@ -9,13 +9,14 @@ import { dirname, join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const { home: CAVVY_HOME, cleanup } = isolate();
-const { Session, cliLinks, listSessions } = await import("../src/agent/session");
+const { Session } = await import("../src/agent/session");
+const { cliLinks, listSessions } = await import("../src/agent/session-list");
 const { forkSession, forkSessionSoon, readForkSource, forkTitle, forkCut, forkTargets, beforeFork } = await import("../src/agent/fork");
 const { forkUiLog, forkUiLogSoon, promptKey, readSegments, UiLog } = await import("../src/server/history");
 const { FileHistory } = await import("../src/agent/checkpoints");
 const { App } = await import("../src/ui/app");
 const { runCommand } = await import("../src/commands/index");
-const { stripAnsi } = await import("../src/ui/ansi");
+const { stripAnsi } = await import("../src/util/ansi-text");
 const { registerSecret, unregisterSecret } = await import("../src/util/redact");
 const { MODE_INFO } = await import("../src/permissions/modes");
 import type { AssistantMessage, ChatRequest, Message } from "../src/providers/types";

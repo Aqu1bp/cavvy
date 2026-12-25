@@ -11,7 +11,8 @@ import { deflateSync, inflateSync } from "zlib";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
-const { Agent, isImageRejection } = await import("../src/agent/agent");
+const { Agent } = await import("../src/agent/agent");
+const { isImageRejection } = await import("../src/agent/request-errors");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { ReadTool } = await import("../src/tools/file-tools");
 const { formatMcpResult } = await import("../src/mcp/manager");
@@ -22,7 +23,7 @@ const { toOpenAIMessages } = await import("../src/providers/openai-compat");
 const { getProvider } = await import("../src/providers/registry");
 const { IMAGE_BASE64, IMAGE_PIXELS, IMAGE_SIDE, fitContent, fitImage, imageFits } = await import("../src/providers/images");
 const { forkSession } = await import("../src/agent/fork");
-const { imageSize } = await import("../src/ui/images");
+const { imageSize } = await import("../src/util/image-size");
 import type { ImagePart, Message, UserContent } from "../src/providers/types";
 
 afterAll(iso.cleanup);
@@ -442,7 +443,7 @@ describe("a request refused for its images", () => {
         session.push({ role: "assistant", provider: "test", model: "test", stopReason: "end_turn", content: [{ type: "text", text: "ok" }] } as never);
         const { client, requests } = scripted([tooBig(), { text: "1. Primary request: fix the header" }]);
         const { agent } = agentWith({ client, session });
-        expect(await agent.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
+        expect(await agent.context.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
         expect(imagesIn(requests[1]!)).toEqual([]);
         expect(JSON.stringify(session.messages)).toContain("Primary request: fix the header");
     });
@@ -484,7 +485,7 @@ describe("a request refused for its images", () => {
         expect(await agent.run([{ type: "text", text: "look" }, part(png(100, 100))], { signal: ac.signal })).toBe("aborted");
         // Something to summarize past the prompt.
         session.push({ role: "assistant", provider: "test", model: "test", stopReason: "end_turn", content: [{ type: "text", text: "ok" }] } as never);
-        expect(await agent.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
+        expect(await agent.context.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
         expect(requests.map((r) => imagesIn(r).length)).toEqual([1, 0, 1]);
         expect(session.messages.some((m) => m.role === "user" && m.meta?.imagesRefused)).toBe(false);
 
@@ -493,7 +494,7 @@ describe("a request refused for its images", () => {
         const second = agentWith({ client: capped.client, maxTurns: 1 });
         expect(await run(second.agent, [{ type: "text", text: "look" }, part(png(100, 100))])).toBe("max_turns");
         second.session.push({ role: "assistant", provider: "test", model: "test", stopReason: "end_turn", content: [{ type: "text", text: "ok" }] } as never);
-        expect(await second.agent.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
+        expect(await second.agent.context.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
         expect(capped.requests.map((r) => imagesIn(r).length)).toEqual([1, 1]);
     });
     test("refused by one model only: a model that reads images is sent them again, the one that refused isn't", async () => {

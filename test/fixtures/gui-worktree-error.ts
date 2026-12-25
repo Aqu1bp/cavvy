@@ -6,7 +6,9 @@ Object.assign(globalThis, {
     window: new EventTarget(),
     document: Object.assign(new EventTarget(), { hidden: false, visibilityState: "visible", documentElement: { dataset: {}, style: { setProperty() {} } } }),
 });
-const { homeDirect, homeKey, setHomeInspected, rpc, runToastAction, setApp, setHomeDirect, toast, toasts, dismissToast } = await import("../../gui/src/state/app");
+const { homeDirect, homeKey, setHomeInspected, setHomeDirect } = await import("../../gui/src/state/home");
+const { rpc, setApp } = await import("../../gui/src/state/app");
+const { runToastAction, toast, toasts, dismissToast } = await import("../../gui/src/state/toasts");
 const { send } = await import("../../gui/src/state/actions");
 
 const failed = "Couldn't make a worktree: Git says no";

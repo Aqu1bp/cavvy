@@ -128,11 +128,13 @@ function host(o: { setModel: (ref: string) => boolean; actual?: (ref: string) =>
                 get model() {
                     return model;
                 },
-                setModel: async (ref: string) => {
-                    if (!o.setModel(ref)) return false;
-                    const [provider, mid] = (o.actual?.(ref) ?? ref).split(":") as [string, string];
-                    model = { provider, id: mid };
-                    return true;
+                models: {
+                    setModel: async (ref: string) => {
+                        if (!o.setModel(ref)) return false;
+                        const [provider, mid] = (o.actual?.(ref) ?? ref).split(":") as [string, string];
+                        model = { provider, id: mid };
+                        return true;
+                    },
                 },
                 send: async (text, attachments, literal) => {
                     sent.push(id);

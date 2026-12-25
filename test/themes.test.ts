@@ -9,7 +9,7 @@ import { join } from "path";
 import type { ServerEvent } from "../src/server/protocol";
 import { BUILTINS } from "../src/themes/builtin";
 import { contrast, mix, over, parseHex, type Rgb } from "../src/themes/color";
-import { checkTheme, lookFor, onlyScheme, svgProblem, withNamespace, type Theme } from "../src/themes/format";
+import { checkTheme, lookFor, onlyScheme, svgProblem, withNamespace, type Layer, type Theme } from "../src/themes/format";
 import { CellColors, palette, veilCells, veilFor, WINDOW_TEXT } from "../src/themes/palette";
 import { listThemes, removeTheme, restoreTheme, saveTheme } from "../src/themes/store";
 import { STEP_MS } from "../gui/src/lib/stream-clock";

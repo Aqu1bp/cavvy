@@ -15,8 +15,8 @@ const { Session } = await import("../src/agent/session");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { BashTool } = await import("../src/tools/bash");
 const { EnterWorktreeTool, ExitWorktreeTool } = await import("../src/tools/worktree-tools");
-const { workingWorktree } = await import("../src/server/session-worktrees");
-const { claudeWorktreeMove } = await import("../src/backends/claude-code");
+const { workingWorktree } = await import("../src/git/session-worktrees");
+const { claudeWorktreeMove } = await import("../src/backends/claude-items");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 import type { ChatRequest } from "../src/providers/types";
 import type { SessionSnapshot } from "../src/server/protocol";
@@ -210,18 +210,18 @@ describe("SessionState.workingIn", () => {
 
         // The worktree in .claude/worktrees shows in the main checkout as a new folder, to every session there.
         expect(git(main, "status", "--porcelain")).toContain(".claude/");
-        rt.followCwd(linked);
+        rt.claims.followCwd(linked);
         expect(rt.view.state.workingIn).toEqual({ path: linked, branch: "worktree-ui-fixes" });
         expect(rt.session.workdir).toBe(linked);
         // Once followed, it's kept out of the main checkout's changes, as Cavvy's own worktrees are.
         expect(git(main, "status", "--porcelain")).toBe("");
         // A folder inside it is the same worktree; the session's own folder clears it.
         mkdirSync(join(linked, "src"));
-        rt.followCwd(join(linked, "src"));
+        rt.claims.followCwd(join(linked, "src"));
         expect(rt.view.state.workingIn?.path).toBe(linked);
-        rt.followCwd(main);
+        rt.claims.followCwd(main);
         expect(rt.view.state.workingIn).toBeUndefined();
-        rt.followCwd(linked);
+        rt.claims.followCwd(linked);
         await engine.handle(c as never, "session.close", { id });
         await engine.stop();
 
@@ -244,7 +244,7 @@ describe("SessionState.workingIn", () => {
             const c = { subs: new Set<string>(), send() {} };
             engine.clients.add(c as never);
             const snap = (await engine.handle(c as never, "session.create", { cwd: main })) as SessionSnapshot;
-            (engine.runtimes.get(snap.state.id) as any).followCwd(linked);
+            (engine.runtimes.get(snap.state.id) as any).claims.followCwd(linked);
             await expect((engine as any).removeWorktree(main, linked)).rejects.toMatchObject({ code: "in_use" });
             expect(existsSync(linked)).toBe(true);
         } finally {

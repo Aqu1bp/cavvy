@@ -8,10 +8,13 @@ import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const { home: CAVVY_HOME, cleanup } = isolate();
-const { dangerousReason, isReadOnlyCommand, sensitiveTarget, substitutionBodies } = await import("../src/permissions/bash-safety");
+const { dangerousReason, substitutionBodies } = await import("../src/permissions/bash-safety");
+const { sensitiveTarget } = await import("../src/permissions/sensitive-paths");
+const { isReadOnlyCommand } = await import("../src/permissions/read-only");
 const { bashRuleMatches, matchPath } = await import("../src/permissions/rules");
 const { PermissionChecker } = await import("../src/permissions/checker");
-const { sanitizeLine, wrapLine, truncate, width, stripAnsi } = await import("../src/ui/ansi");
+const { sanitizeLine, stripAnsi } = await import("../src/util/ansi-text");
+const { wrapLine, truncate, width } = await import("../src/ui/ansi");
 const { BashTool } = await import("../src/tools/bash");
 const { lineRedactor, registerSecret, unregisterSecret } = await import("../src/util/redact");
 

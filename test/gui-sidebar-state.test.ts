@@ -1,5 +1,7 @@
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
-import { app, isUnread, refreshSessions, rpc, setApp, start, upsertsFirst } from "../gui/src/state/app";
+import { app, rpc, setApp } from "../gui/src/state/app";
+import { isUnread, refreshSessions, upsertsFirst } from "../gui/src/state/sessions";
+import { start } from "../gui/src/state/events";
 import { RpcError } from "../gui/src/lib/rpc";
 import type { ServerEvent, SessionSummary } from "../src/server/protocol";
 

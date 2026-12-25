@@ -6,10 +6,10 @@ import { isolate } from "./helpers/isolate";
 import { mode, switchKit, until } from "./helpers/switch-app";
 
 const kit = await switchKit(isolate());
-const { answerReads, answersOf, cardOf, staysInTurn } = await import("../gui/src/lib/cards");
-const { findParts } = await import("../gui/src/lib/find-text");
-const { toolLabel } = await import("../gui/src/lib/tool-words");
-const { leadingNotices } = await import("../gui/src/lib/notices");
+const { answerReads, answersOf, cardOf, staysInTurn } = await import("../src/words/cards");
+const { findParts } = await import("../src/words/find-text");
+const { toolLabel } = await import("../src/words/tool-words");
+const { leadingNotices } = await import("../src/words/notices");
 const { workSegments } = await import("../gui/src/lib/live-line");
 const { quoteMentions } = await import("../src/agent/skills");
 const { foldWork } = await import("../src/server/runtime");

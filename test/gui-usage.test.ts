@@ -5,11 +5,11 @@ import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
 import * as usage from "../gui/src/lib/usage";
-import { creditLabel } from "../src/server/plan-credits";
-import * as limits from "../gui/src/lib/limits";
+import { creditLabel } from "../src/backends/plan-credits";
+import * as limits from "../src/words/limits";
 import * as usageLimits from "../gui/src/lib/usage-limits";
 import { scopedSummary, windowRow } from "../gui/src/lib/rail-plans";
-import { plural, tokens } from "../gui/src/lib/format";
+import { plural, tokens } from "../src/words/format";
 import { planLimitKey } from "../src/server/protocol";
 import type { UsageSummary, UsageTotals } from "../src/server/protocol";
 const zero = (): UsageTotals => ({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 0, planEquivalent: 0, unknown: false, costByType: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, unallocated: 0 }, cacheSavings: 0 });
@@ -17,7 +17,7 @@ function summary(): UsageSummary {
     const total = { ...zero(), inputTokens: 100, outputTokens: 20, cacheReadTokens: 300, cacheWriteTokens: 10, cost: 2, planEquivalent: 2, costByType: { input: 1, cacheRead: .2, cacheWrite: .3, output: .5, unallocated: 0 }, cacheSavings: 1 };
     return { days: 7, since: 1_800_000_000_000, totals: total, rows: [{ ...total, provider: "claude-code", providerName: "Claude Code", model: "claude-opus-5-5", plan: true, sessions: 1 }],
         sources: [{ ...total, source: "claude-code", label: "Claude Code plan", sessions: 1 }, { ...zero(), source: "codex", label: "Codex plan", sessions: 0 }, { ...zero(), source: "api", label: "API providers", sessions: 0 }],
-        series: [{ ...total, at: 1_800_000_000_000, sessions: 1, sources: { "claude-code": total, codex: zero(), api: zero() } }], interval: "day", accounts: [], buckets: [], limits: [], sessions: 1, approxDated: 0 };
+        series: [{ ...total, at: 1_800_000_000_000, sessions: 1, sources: { plans: zero(), "claude-code": total, codex: zero(), api: zero() } }], interval: "day", accounts: [], buckets: [], limits: [], sessions: 1, approxDated: 0 };
 }
 function mount(call = async (_method: string, _params: any): Promise<UsageSummary> => summary(), limitReports: any = {}, providers: any[] = [], noModel = false) {
     const requests: any[] = []; const tabs: string[] = []; let limitRefreshes = 0; let limitChecks = 0;
@@ -287,7 +287,7 @@ test("review fixes: shares fill the bars under $1, a cost without tokens counts,
     s.totals = { ...zero(), inputTokens: 100, cost: 0.1 };
     s.sources = [{ ...cents, source: "claude-code", label: "Claude Code plan", sessions: 1 }, { ...zero(), source: "codex", label: "Codex plan", sessions: 0 }, { ...api, source: "api", label: "API providers", sessions: 1 }];
     const unpriced = { ...zero(), inputTokens: 430, unknown: true };
-    s.series = [{ ...s.totals, at: 1_800_000_000_000, sessions: 2, sources: { "claude-code": cents, codex: zero(), api } }, { ...unpriced, at: 1_800_086_400_000, sessions: 1, sources: { "claude-code": unpriced, codex: zero(), api: zero() } }];
+    s.series = [{ ...s.totals, at: 1_800_000_000_000, sessions: 2, sources: { plans: zero(), "claude-code": cents, codex: zero(), api } }, { ...unpriced, at: 1_800_086_400_000, sessions: 1, sources: { plans: zero(), "claude-code": unpriced, codex: zero(), api: zero() } }];
     const f = mount(async () => s);
     try {
         await tick();
@@ -309,7 +309,7 @@ test("review fixes: shares fill the bars under $1, a cost without tokens counts,
 test("a period known to be free reads $0.00, not an unknown cost", async () => {
     const s = summary();
     const free = { ...zero(), inputTokens: 430 };
-    s.series = [s.series[0]!, { ...free, at: 1_800_086_400_000, sessions: 1, sources: { "claude-code": free, codex: zero(), api: zero() } }];
+    s.series = [s.series[0]!, { ...free, at: 1_800_086_400_000, sessions: 1, sources: { plans: zero(), "claude-code": free, codex: zero(), api: zero() } }];
     const f = mount(async () => s);
     try {
         await tick();

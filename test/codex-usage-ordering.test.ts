@@ -2,7 +2,7 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
-import type { AgentEvent } from "../src/agent/types";
+import type { AgentEvent } from "../src/agent/agent";
 import { fakeLog } from "./helpers/fake-env";
 
 const iso = isolate();
@@ -26,7 +26,7 @@ beforeEach(() => {
 afterAll(async () => {
     // Its turns leave Codex app-servers running (live sessions, never closed here). Stopped, so that a later file in
     // the same process (CI runs a shard in one) doesn't ask one of them: codexPlan asks a live one first.
-    const { liveCodexRpcs } = await import("../src/backends/codex");
+    const { liveCodexRpcs } = await import("../src/backends/codex-account");
     for (const { rpc } of liveCodexRpcs.values()) void rpc.proc.kill();
     for (let i = 0; i < 300 && liveCodexRpcs.size; i++) await Bun.sleep(10);
     const left = liveCodexRpcs.size;

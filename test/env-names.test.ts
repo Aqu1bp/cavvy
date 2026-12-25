@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { isolate } from "./helpers/isolate";
 const iso = isolate();
-const { envNameProblem, looksSecret } = await import("../src/server/env-names");
+const { envNameProblem, looksSecret } = await import("../src/util/env-names");
 afterAll(() => iso.cleanup());
 
 test("a variable named like a credential starts secret; reserved names are refused as they're typed", () => {

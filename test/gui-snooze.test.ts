@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { SessionSummary } from "../src/server/protocol";
 import { isSnoozed, sidebarEntries, sidebarIds } from "../gui/src/lib/session-order";
 import { customProblem, fromLocalInput, localInput, nextMorning, snoozeChoices } from "../gui/src/lib/snooze";
-import { wakeTime } from "../gui/src/lib/format";
+import { wakeTime } from "../src/words/format";
 
 const HOUR = 3_600_000;
 const at = (y: number, m: number, d: number, h: number, min = 0) => new Date(y, m - 1, d, h, min).getTime();

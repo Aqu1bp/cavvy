@@ -12,7 +12,7 @@ const { Engine } = await import("../src/server/engine");
 const { startMockLlm } = await import("../scripts/mock-llm");
 const { searchProject, ripgrepPath, preview, queryRegExp, PREVIEW_CHARS } = await import("../src/server/project-search");
 const { MAX_VIEW_TEXT } = await import("../src/server/file-view");
-const { FileIndex } = await import("../src/ui/mentions");
+const { FileIndex } = await import("../src/input/mentions");
 import type { FileContent, ProjectSearchResult, SessionSnapshot } from "../src/server/protocol";
 
 const mock = startMockLlm({ delayMs: 0 });

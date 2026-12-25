@@ -6,8 +6,8 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { isolate } from "./helpers/isolate";
 
 const iso = isolate();
-const { fileDiff } = await import("../src/server/diffs");
-const { firstChangedLine } = await import("../gui/src/lib/format");
+const { fileDiff } = await import("../src/git/diffs");
+const { firstChangedLine } = await import("../src/words/format");
 
 afterAll(() => iso.cleanup());
 

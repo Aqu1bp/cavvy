@@ -6,7 +6,8 @@ import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const { cleanup } = isolate();
-const { Notifier, shouldNotify, notificationMessage, notificationMode, notifyAfterMs, resolveChannel, terminalSequence, tmuxPassthrough, systemCommand, clean } = await import("../src/ui/notify");
+const { Notifier, shouldNotify, notificationMessage, notificationMode, resolveChannel, terminalSequence, tmuxPassthrough, systemCommand, clean } = await import("../src/ui/notify");
+const { notifyAfterMs } = await import("../src/config/settings");
 const { KeyParser } = await import("../src/ui/keys");
 const { Screen } = await import("../src/ui/screen");
 const { App } = await import("../src/ui/app");
@@ -239,7 +240,7 @@ describe("focus reporting", () => {
         // Not a terminal here, so start() only sets the handler.
         screen.start((k) => {
             keys.push(k.name);
-            (app as any).onKey(k);
+            (app as any).keyboard.onKey(k);
         });
         const data = (s: string) => (screen as any).onData(s);
         expect(screen.focus).toBeUndefined();
@@ -321,11 +322,12 @@ describe("the app notifies at the right moments", () => {
 
     test("a turn that ends with an error, or takes longer than the threshold", async () => {
         const { app, written } = testApp();
-        app.agent = { run: async () => "error" } as any;
+        app.agent = { model: {}, backend: {}, signIns: {}, run: async () => "error" } as any;
         await app.startTurn("hi");
-        app.agent = { run: async () => (((app as any).turnStart -= 45_000), "done") } as any;
+        app.agent = { model: {}, backend: {}, signIns: {}, run: async () => (((app as any).activity.start -= 45_000), "done") } as any;
         await app.startTurn("again");
         app.agent = {
+            model: {}, backend: {}, signIns: {},
             run: async () => {
                 throw new Error("boom");
             },
@@ -336,30 +338,30 @@ describe("the app notifies at the right moments", () => {
     });
     test("not for a short turn, an interrupted one, or while the window is focused", async () => {
         const { app, screen, written } = testApp();
-        app.agent = { run: async () => "done" } as any;
+        app.agent = { model: {}, backend: {}, signIns: {}, run: async () => "done" } as any;
         await app.startTurn("quick");
-        app.agent = { run: async () => (((app as any).turnStart -= 45_000), "aborted") } as any;
+        app.agent = { model: {}, backend: {}, signIns: {}, run: async () => (((app as any).activity.start -= 45_000), "aborted") } as any;
         await app.startTurn("interrupted");
         screen.focus = true;
-        app.agent = { run: async () => "error" } as any;
+        app.agent = { model: {}, backend: {}, signIns: {}, run: async () => "error" } as any;
         await app.startTurn("watched");
         await Bun.sleep(20);
         expect(written).toEqual([]);
     });
     test("a permission prompt, a question and a plan approval notify while they wait", async () => {
         const { app, written } = testApp();
-        const top = () => (app as any).dialogs.at(-1);
-        const perm = (app as any).permissionDialog({ tool: { name: "Bash", category: "execute" }, input: { command: "ls" }, title: "Bash(ls)", decision: { behavior: "ask" } });
+        const top = () => (app as any).requests.dialogs.at(-1);
+        const perm = (app as any).requests.permissionDialog({ tool: { name: "Bash", category: "execute" }, input: { command: "ls" }, title: "Bash(ls)", decision: { behavior: "ask" } });
         await Bun.sleep(100);
         expect(written).toEqual([msg("waiting for your approval")]);
         top().cancel();
         expect(await perm).toEqual({ allow: false });
-        const question = (app as any).askQuestion("Which one?", [{ label: "A" }, { label: "B" }], false);
+        const question = (app as any).requests.askQuestion("Which one?", [{ label: "A" }, { label: "B" }], false);
         await Bun.sleep(20);
         expect(written.at(-1)).toBe(msg("waiting for your answer"));
         top().cancel();
         expect(await question).toBeUndefined();
-        const plan = (app as any).approvePlan("## Plan\n1. Do it");
+        const plan = (app as any).requests.approvePlan("## Plan\n1. Do it");
         await Bun.sleep(20);
         expect(written.at(-1)).toBe(msg("plan ready for your review"));
         top().cancel();

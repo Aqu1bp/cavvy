@@ -5,13 +5,14 @@ import { appendFileSync, readFileSync, realpathSync } from "fs";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
-const { Session, listAllSessions } = await import("../src/agent/session");
+const { Session } = await import("../src/agent/session");
+const { listAllSessions } = await import("../src/agent/session-list");
 const { sessionStatus } = await import("../gui/src/lib/session-status");
 afterAll(() => iso.cleanup());
 
 const prompt = (text: string) => ({ role: "user", content: [{ type: "text", text }], meta: { kind: "prompt", display: text } }) as never;
 const reply = (text: string) => ({ role: "assistant", content: [{ type: "text", text }] }) as never;
-const calling = { role: "assistant", content: [{ type: "text", text: "Looking." }, { type: "tool_call", id: "c1", name: "Read", arguments: { path: "a" } }] } as never;
+const calling = { role: "assistant", content: [{ type: "text", text: "Looking." }, { type: "tool_call", id: "c1", name: "Read", input: { path: "a" } }] } as never;
 const results = { role: "user", content: [{ type: "tool_result", toolCallId: "c1", toolName: "Read", content: "x" }], meta: { kind: "tool_results" } } as never;
 // As a stop writes them (agent.ts interrupted, runtime.ts for a cut-off turn).
 const interrupt = { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }], meta: { kind: "interrupt" } } as never;
@@ -82,7 +83,7 @@ test("a later turn that finished: done again; and a session read again from wher
     s.push(reply("Done it."));
     expect(listed(s.meta.id)?.stopped).toBeUndefined();
     // Written by another program, long lines and all: the tool call is found wherever it falls.
-    const long = { role: "assistant", content: [{ type: "text", text: "x".repeat(600_000) }, { type: "tool_call", id: "c2", name: "Read", arguments: { path: "b" } }] };
+    const long = { role: "assistant", content: [{ type: "text", text: "x".repeat(600_000) }, { type: "tool_call", id: "c2", name: "Read", input: { path: "b" } }] };
     appendFileSync(s.path, JSON.stringify({ t: "msg", m: prompt("again") }) + "\n" + JSON.stringify({ t: "msg", m: long }) + "\n");
     expect(listed(s.meta.id)?.stopped).toBe(true);
 });
@@ -120,7 +121,7 @@ test("a head kept before this was looked for (an older Cavvy's cache): found fro
     }
     mkdirSync(join(iso.home, "cache"), { recursive: true });
     writeFileSync(join(iso.home, "cache", "session-heads.json"), JSON.stringify({ version: 1, heads }));
-    const script = `const { listAllSessions } = await import(${JSON.stringify(require.resolve("../src/agent/session"))}); console.log(JSON.stringify(Object.fromEntries(listAllSessions(200).map((s) => [s.id, [s.stopped ?? false, s.messages]]))));`;
+    const script = `const { listAllSessions } = await import(${JSON.stringify(require.resolve("../src/agent/session-list"))}); console.log(JSON.stringify(Object.fromEntries(listAllSessions(200).map((s) => [s.id, [s.stopped ?? false, s.messages]]))));`;
     const r = Bun.spawnSync([process.execPath, "-e", script], { env: { ...process.env, CAVVY_HOME: iso.home } });
     const out = JSON.parse(r.stdout.toString().trim().split("\n").at(-1)!) as Record<string, [boolean, number]>;
     // The kept heads were used (their count), and how each turn ended was found.

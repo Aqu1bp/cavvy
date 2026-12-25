@@ -15,7 +15,7 @@ const restoreSecrets = await secretsSnapshot();
 const { Engine } = await import("../src/server/engine");
 const { startMockLlm } = await import("../scripts/mock-llm");
 const { createDemoProject } = await import("../scripts/demo-project");
-const { RpcError } = await import("../src/server/rpc-error");
+const { RpcError } = await import("../src/util/rpc-error");
 const { attachedPrompt, checkFiles, checkMedia, sanitizeName, toWire } = await import("../src/server/attachments");
 const { framedText, readsPdf, forBackend, attachmentsNote, fitMedia, fitRequest, REQUEST_LIMIT } = await import("../src/providers/files");
 const { MEDIA_BUDGET, base64Size } = await import("../src/util/media");
@@ -28,11 +28,12 @@ const { toResponsesInput } = await import("../src/providers/openai-responses");
 const { toOpenAIMessages } = await import("../src/providers/openai-compat");
 const { getProvider } = await import("../src/providers/registry");
 const { estimateTokens, compactTranscriptText: transcriptText } = await import("../src/agent/compact");
-const { Session, findSessionAnywhere } = await import("../src/agent/session");
+const { Session } = await import("../src/agent/session");
+const { findSessionAnywhere } = await import("../src/agent/session-list");
 const { redactedJson, registerSecret } = await import("../src/util/redact");
 const { App } = await import("../src/ui/app");
-const { stripAnsi } = await import("../src/ui/ansi");
-const { expandMentions } = await import("../src/ui/mentions");
+const { stripAnsi } = await import("../src/util/ansi-text");
+const { expandMentions } = await import("../src/input/mentions");
 const gui = await import("../gui/src/lib/attachments");
 import type { Admitted } from "../src/agent/agent";
 import type { AttachedPart, FilePart, Message, ToolResultPart, UserMessage } from "../src/providers/types";
@@ -138,7 +139,7 @@ describe("session.send with files", () => {
             expect(lastPromptSent()).toContain(`[The user attached "app.bin" (7 B). It's saved at ${parts[0]!.path}; open it with your tools if you need what's in it.]`);
             expect(lastPromptSent()).not.toContain("aaaaaaaaaa");
             // The prompt's chips name them; edited, they come back to the box whole.
-            expect(rt.snapshot().turns.at(-1)!.prompt.files?.map((f) => f.kind)).toEqual(["saved", "saved", "saved", "saved"]);
+            expect(rt.snapshot().turns.at(-1)!.prompt!.files?.map((f) => f.kind)).toEqual(["saved", "saved", "saved", "saved"]);
             expect(toWire(parts).files?.[0]).toEqual({ name: "app.bin", data: b64(elf) });
         } finally {
             await engine.stop();
@@ -168,7 +169,7 @@ describe("session.send with files", () => {
             await expect(send("x.txt")).rejects.toThrow(/must be a list/);
             await expect(send(undefined, [{ mediaType: "image/svg+xml", data: "PHN2Zz4=" }])).rejects.toThrow(/Images must be PNG, JPEG, GIF or WebP/);
             // Within each cap, too much together.
-            rt.model = { ...rt.model!, supportsPdf: true };
+            (rt as any).models.current = { ...rt.model!, supportsPdf: true };
             const pdf8 = b64(Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.alloc(8 * 1024 * 1024, 0x20)]));
             await expect(send([1, 2, 3].map((i) => ({ name: `${i}.pdf`, data: pdf8 })))).rejects.toThrow(/more than 20\.0 MB/);
             expect(rt.session.messages.length).toBe(0);
@@ -181,7 +182,7 @@ describe("session.send with files", () => {
     test("PDFs and images share one message budget, including image-only messages", async () => {
         const { engine, c, id, rt } = await engineWithSession();
         try {
-            rt.model = { ...rt.model!, supportsPdf: true };
+            (rt as any).models.current = { ...rt.model!, supportsPdf: true };
             const pdf = Buffer.alloc(10 * 1024 * 1024, 0x20);
             pdf.write("%PDF-1.4\n");
             const files = ["a.pdf", "b.pdf"].map((name) => ({ name, data: b64(pdf) }));
@@ -200,7 +201,7 @@ describe("session.send with files", () => {
             rt.busy = true;
             try {
                 expect(await send([files[0], { name: "note.txt", data: b64("look here") }], images)).toEqual({ queued: true });
-                const queued = rt.dequeue(rt.snapshot().state.queueIds[0]!);
+                const queued = rt.sending.dequeue(rt.snapshot().state.queueIds[0]!);
                 expect(queued?.attachments).toHaveLength(4);
             } finally {
                 rt.busy = false;
@@ -274,7 +275,7 @@ describe("session.send with files", () => {
         // Through the engine to the transcript on disk.
         const s2 = await engineWithSession();
         try {
-            s2.rt.model = { ...s2.rt.model!, supportsPdf: true };
+            (s2.rt as any).models.current = { ...s2.rt.model!, supportsPdf: true };
             await s2.engine.handle(s2.c, "session.send", { id: s2.id, text: "read this", files: [{ name: "a.pdf", data: tricky }] });
             await until(() => s2.rt.idle && userPrompts(s2.rt.session.messages).length === 1);
             const line = readFileSync(s2.rt.session.path, "utf8").split("\n").find((l) => l.includes('"kind":"pdf"'))!;
@@ -410,7 +411,7 @@ describe("edge cases", () => {
             expect(rt.snapshot().state.queued).toEqual(["/compact"]);
             expect(userPrompts(rt.session.messages)).toEqual([]);
             rt.busy = false;
-            await (rt as unknown as { runQueued(aborted: boolean): Promise<void> }).runQueued(false);
+            await ((rt as any).sending as { runQueued(aborted: boolean): Promise<void> }).runQueued(false);
             expect(rt.snapshot().state.queued).toEqual([]);
             const prompt = userPrompts(rt.session.messages)[0]!;
             expect(prompt.meta?.display).toBe("/compact");
@@ -479,12 +480,12 @@ describe("edge cases", () => {
 
 describe("review comments and @mentions", () => {
     test("an @path in quoted diff code isn't attached; one the user typed, in the message or the comment, is", async () => {
-        const { buildComment, withComments } = await import("../gui/src/lib/review-comments");
+        const { buildComment, withComments } = await import("../src/words/review-comments");
         const cwd = tempDir();
         writeFileSync(join(cwd, "private.txt"), "PRIVATE CONTENTS");
         writeFileSync(join(cwd, "wanted.txt"), "WANTED CONTENTS");
         writeFileSync(join(cwd, "noted.txt"), "NOTED CONTENTS");
-        const comment = (text: string, code: string) => buildComment({ id: "c", path: "src/a.ts", lines: [{ t: "add", text: code, b: 3 }], text, now: 1 });
+        const comment = (text: string, code: string) => buildComment({ id: "c", path: "src/a.ts", lines: [{ t: "add", text: code, b: 3 }], text, now: 1 })!;
         const state = () => ({ cwd, projectRoot: cwd, fileState: new Map(), todos: [], shells: new Map() });
         const expand = (text: string) => expandMentions(text, state(), [cwd], new PermissionChecker(() => ({}), cwd));
         const quoted = withComments("Please address my comment", [comment("Fix this line", "// documentation mentions @private.txt")]);
@@ -507,7 +508,7 @@ describe("review comments and @mentions", () => {
 });
 
 describe("the composer's sorting (gui/src/lib/attachments)", () => {
-    const file = (bytes: string | Uint8Array, name: string, type = "") => new File([bytes], name, { type });
+    const file = (bytes: string | Uint8Array<ArrayBuffer>, name: string, type = "") => new File([bytes], name, { type });
 
     test("judged by the bytes: code and logs are text, a PDF is a PDF whatever it's called, anything else a file to save", async () => {
         expect(await gui.readAttachment(file("const a = 1;\n", "a.ts", "video/mp2t"), [])).toMatchObject({ kind: "text", name: "a.ts", lines: 1 });
@@ -724,14 +725,14 @@ describe("nothing gets lost", () => {
             await engine.handle(c, "session.send", { id, text: "with a file", files: [file] });
             await engine.handle(c, "session.send", { id, text: "plain" });
             expect(rt.snapshot().state.queuedModes).toEqual(["steer", "steer"]);
-            const inner = rt as unknown as { drainQueued(): unknown[]; steerKinds(): readonly string[] };
+            const inner = (rt as any).steered as { drainQueued(): unknown[] };
             const drained = inner.drainQueued();
             expect(drained).toEqual([{ text: "with a file", admission: "go", attachments: [expect.objectContaining({ type: "file", name: "a.txt", kind: "text" })] }, "plain"]);
             expect(rt.snapshot().state.queued).toEqual([]);
             // The turn they start shows the file.
             expect(rt.snapshot().turns.at(-1)!.prompt).toMatchObject({ text: "with a file\n\nplain", files: [expect.objectContaining({ name: "a.txt" })] });
             // A backend that can't take them mid-turn: the message waits, and says so.
-            inner.steerKinds = () => ["image"];
+            (rt as any).steerKinds = () => ["image"];
             await engine.handle(c, "session.send", { id, text: "another file", files: [file] });
             await engine.handle(c, "session.send", { id, text: "plain again" });
             expect(rt.snapshot().state.queuedModes).toEqual(["turn", "steer"]);
@@ -771,13 +772,13 @@ describe("nothing gets lost", () => {
             // It joined the running turn: that one ended for it, and the GUI keeps their work open together.
             expect(turn.prompt?.steered).toBe(true);
             expect(turn.prompt).toMatchObject({ images: 1, imagesKey: attachedPrompt([{ type: "image", ...image }]).imagesKey, files: [expect.objectContaining({ name: "spec.md" })] });
-            expect(rt.promptImages(turn.pos!.seg, turn.pos!.index)).toEqual([image]);
+            expect(rt.transcript.promptImages(turn.pos!.seg, turn.pos!.index)).toEqual([image]);
             // Exported, with what was attached.
-            expect(rt.exportMarkdown()).toMatch(/## User\n\nuse this logo\n\n\*Attached: spec\.md \(\d+ B\), 1 image\*/);
+            expect(rt.transcript.exportMarkdown()).toMatch(/## User\n\nuse this logo\n\n\*Attached: spec\.md \(\d+ B\), 1 image\*/);
             await engine.handle(c, "session.interrupt", { id });
             await until(() => !rt.busy);
             // Rebuilt from the transcript (reopened, rewound), the turn still shows them.
-            (rt as unknown as { rebuild(): void }).rebuild();
+            rt.transcript.rebuild();
             expect(rt.snapshot().turns.find((t) => t.prompt?.text === "use this logo")!.prompt).toMatchObject({ images: 1, files: [expect.objectContaining({ name: "spec.md" })], steered: true });
         } finally {
             await engine.handle(c, "session.interrupt", { id }).catch(() => undefined);
@@ -793,7 +794,7 @@ describe("nothing gets lost", () => {
             await engine.handle(c, "session.send", { id, text: "!ls", images, mode: "steer" });
             await engine.handle(c, "session.send", { id, text: "plain", mode: "steer" });
             expect(rt.snapshot().state.queuedModes).toEqual(["turn", "turn", "steer"]);
-            expect((rt as unknown as { drainQueued(): unknown[] }).drainQueued()).toEqual(["plain"]);
+            expect(((rt as any).steered as { drainQueued(): unknown[] }).drainQueued()).toEqual(["plain"]);
             const [review] = rt.snapshot().state.queueIds;
             await expect(engine.handle(c, "session.sendQueuedNow", { id, queueId: review })).rejects.toThrow(/Commands can't join a running turn/);
         } finally {
@@ -805,7 +806,7 @@ describe("nothing gets lost", () => {
     test("a message with an image hands its image over through its hooks' admit too", async () => {
         const { engine, c, id, rt } = await busySession();
         try {
-            const inner = rt as unknown as { drainQueued(record?: () => void, admit?: (text: string) => Promise<Admitted>): Promise<Admitted[]> };
+            const inner = (rt as any).steered as { drainQueued(record?: () => void, admit?: (text: string) => Promise<Admitted>): Promise<Admitted[]> };
             await engine.handle(c, "session.send", { id, text: "and this one", images: [{ mediaType: "image/png", data: PNG }], mode: "steer" });
             const drained = await inner.drainQueued(undefined, async (text) => ({ text, admission: "go", context: "ctx" }));
             expect(drained).toEqual([{ text: "and this one", admission: "go", context: "ctx", attachments: [{ type: "image", mediaType: "image/png", data: PNG }] }]);
@@ -819,7 +820,7 @@ describe("nothing gets lost", () => {
     test("a message with a long paste hands what's attached to its hooks' admit, so they read the paste", async () => {
         const { engine, c, id, rt } = await busySession();
         try {
-            const inner = rt as unknown as { drainQueued(record?: () => void, admit?: (text: string, attachments?: readonly AttachedPart[]) => Promise<Admitted>): Promise<Admitted[]> };
+            const inner = (rt as any).steered as { drainQueued(record?: () => void, admit?: (text: string, attachments?: readonly AttachedPart[]) => Promise<Admitted>): Promise<Admitted[]> };
             await engine.handle(c, "session.send", { id, text: "and this", files: [{ name: "Pasted text", data: b64("the pasted words\n".repeat(100)), pasted: true }], mode: "steer" });
             const given: (readonly AttachedPart[] | undefined)[] = [];
             await inner.drainQueued(undefined, async (text, attachments) => (given.push(attachments), { text, admission: "go" }));
@@ -835,7 +836,7 @@ describe("nothing gets lost", () => {
         const { engine, c, id, rt, events } = await busySession();
         try {
             for (const text of ["say forbidden things", "a fine one"]) await engine.handle(c, "session.send", { id, text, mode: "steer" });
-            const inner = rt as unknown as { drainQueued(record?: () => void, admit?: (text: string) => Promise<Admitted>): Promise<Admitted[]> };
+            const inner = (rt as any).steered as { drainQueued(record?: () => void, admit?: (text: string) => Promise<Admitted>): Promise<Admitted[]> };
             const turns = rt.snapshot().turns.length;
             const queuedMeanwhile: string[][] = [];
             const drained = await inner.drainQueued(undefined, async (text) => (queuedMeanwhile.push(rt.snapshot().state.queued), { text, admission: text.includes("forbidden") ? "blocked" : "go" }));
@@ -856,7 +857,7 @@ describe("nothing gets lost", () => {
         const { engine, c, id, rt } = await busySession();
         try {
             for (const text of ["A", "B", "C"]) await engine.handle(c, "session.send", { id, text, mode: "steer" });
-            const inner = rt as unknown as { drainQueued(record?: () => void, admit?: (text: string) => Promise<Admitted>): Promise<Admitted[]> };
+            const inner = (rt as any).steered as { drainQueued(record?: () => void, admit?: (text: string) => Promise<Admitted>): Promise<Admitted[]> };
             const [, b] = rt.snapshot().state.queueIds;
             expect(await inner.drainQueued(undefined, async (text) => ({ text, admission: text === "B" ? "stopped" : "go" }))).toEqual([]);
             expect(rt.snapshot().state.queued).toEqual(["A", "B", "C"]);
@@ -877,7 +878,7 @@ describe("nothing gets lost", () => {
         const { engine, c, id, rt } = await busySession();
         try {
             for (let i = 0; i < 2; i++) await engine.handle(c, "session.send", { id, text: "same", mode: "steer" });
-            const inner = rt as unknown as { drainQueued(record?: () => void, admit?: (text: string) => Promise<Admitted>): Promise<Admitted[]> };
+            const inner = (rt as any).steered as { drainQueued(record?: () => void, admit?: (text: string) => Promise<Admitted>): Promise<Admitted[]> };
             const [first] = rt.snapshot().state.queueIds;
             let n = 0;
             const drained = await inner.drainQueued(undefined, async (text) => {
@@ -903,8 +904,8 @@ describe("nothing gets lost", () => {
             await engine.handle(c, "session.send", { id, text: "later", mode: "queue" });
             await engine.handle(c, "session.send", { id, text: "steer text", mode: "steer" });
             await engine.handle(c, "session.send", { id, text: "!ls", mode: "steer" });
-            (rt as unknown as { queued: { text: string; held?: boolean }[] }).queued.find((q) => q.text === "held one")!.held = true;
-            const inner = rt as unknown as Waiting;
+            (rt as unknown as { queue: { items: { text: string; held?: boolean }[] } }).queue.items.find((q) => q.text === "held one")!.held = true;
+            const inner = (rt as any).steered as Waiting;
             // Mid-step, as before: only steer-mode text.
             expect(inner.drainQueued()).toEqual(["steer text"]);
             let recorded = 0;
@@ -935,7 +936,7 @@ describe("nothing gets lost", () => {
         try {
             await engine.handle(c, "session.send", { id, text: "what does @README.md say?", mode: "queue" });
             await engine.handle(c, "session.send", { id, text: "blocked one", mode: "queue" });
-            const inner = rt as unknown as Waiting;
+            const inner = (rt as any).steered as Waiting;
             const seen: string[] = [];
             const steps = { record: () => {}, admit: async (parts: unknown[]) => (seen.push(JSON.stringify(parts)), JSON.stringify(parts).includes("blocked one") ? ("blocked" as const) : ("go" as const)) };
             const first = await inner.drainWaiting(steps);
@@ -961,14 +962,15 @@ describe("nothing gets lost", () => {
         const { engine, c, id, rt } = await busySession();
         try {
             for (const text of ["A", "B", "C"]) await engine.handle(c, "session.send", { id, text, mode: "queue" });
-            const inner = rt as unknown as Waiting & { queued: { text: string; held?: boolean }[]; abort?: AbortController };
-            inner.queued[0]!.held = true;
+            const waiting = (rt as any).steered as Waiting;
+            const inner = rt as unknown as { queue: { items: { text: string; held?: boolean }[] }; abort?: AbortController };
+            inner.queue.items[0]!.held = true;
             const [a] = rt.snapshot().state.queueIds;
             // The drain's own stop, apart from the running demo turn's.
             const turnAbort = inner.abort;
             const stop = (inner.abort = new AbortController());
             try {
-                const taken = await inner.drainWaiting({
+                const taken = await waiting.drainWaiting({
                     record: () => {},
                     admit: async () => {
                         // While B's hooks run, the user removes A and then stops the turn.
@@ -992,7 +994,7 @@ describe("nothing gets lost", () => {
         const { engine, c, id, rt } = await busySession();
         try {
             for (const text of ["A", "B", "C"]) await engine.handle(c, "session.send", { id, text, mode: text === "C" ? "steer" : "queue" });
-            const inner = rt as unknown as Waiting;
+            const inner = (rt as any).steered as Waiting;
             const [a] = rt.snapshot().state.queueIds;
             const admitted: string[] = [];
             const taken = await inner.drainWaiting({
@@ -1162,7 +1164,7 @@ describe("compaction, handoff and the terminal", () => {
         expect(t).toContain("[the user attached spec.pdf earlier; its contents aren't included here]");
         expect(t).toContain("characters / ~");
         expect(t).not.toContain(PDF);
-        expect(attachmentsNote(msgs[0]!.content)).toBe("Attached: big.log (19.5 KB), spec.pdf (585.9 KB)");
+        expect(attachmentsNote((msgs[0]! as UserMessage).content)).toBe("Attached: big.log (19.5 KB), spec.pdf (585.9 KB)");
     });
 
     test("the terminal app replays a session with attachments: the prompt and a note, not the contents", () => {
@@ -1175,7 +1177,7 @@ describe("compaction, handoff and the terminal", () => {
         app.session = Session.create(cwd, { persist: false });
         for (const m of msgs) app.session.push(m);
         app.session.push({ role: "user", content: [{ type: "file", kind: "text", name: "only.txt", size: 3, lines: 1, text: "abc" }], meta: { kind: "prompt", display: "" } });
-        (app as any).replayTranscript();
+        (app as any).transcript.replayTranscript();
         const out = stripAnsi(printed.join("\n"));
         expect(out).toContain("> Look");
         expect(out).toContain("Attached: big.log (19.5 KB), spec.pdf (585.9 KB)");
@@ -1310,7 +1312,7 @@ describe("conversation-wide limits, and the user's own words", () => {
             expect(() => checkMedia([...files, ...images])).not.toThrow();
             const messages: Message[] = [
                 { role: "user", content: [{ type: "text", text: "earlier request" }] },
-                { role: "assistant", content: [{ type: "text", text: "history ".repeat(128 * 1024) }] },
+                { role: "assistant", provider: "test", model: "test", content: [{ type: "text", text: "history ".repeat(128 * 1024) }] },
                 { role: "user", content: [{ type: "text", text: "read these" }, ...images, ...files] },
             ];
             const system = "界".repeat(512 * 1024); // UTF-8 bytes, not JS string length.
@@ -1439,7 +1441,7 @@ describe("conversation-wide limits, and the user's own words", () => {
         const result: ToolResultPart = { type: "tool_result", toolCallId: "c", toolName: "mcp__screenshots", content: "Screenshots returned", images };
         const msgs: Message[] = [
             { role: "user", content: [{ type: "image", mediaType: "image/png", data: PNG }] },
-            { role: "assistant", content: [{ type: "tool_call", id: "c", name: "mcp__screenshots", input: {} }] },
+            { role: "assistant", provider: "test", model: "test", content: [{ type: "tool_call", id: "c", name: "mcp__screenshots", input: {} }] },
             { role: "user", content: [result], meta: { kind: "tool_results" } },
         ];
         const fitted = fitMedia(msgs, true);
@@ -1476,7 +1478,7 @@ describe("conversation-wide limits, and the user's own words", () => {
         const seen = JSON.parse(await Bun.file(out).text());
         expect(seen.prompt.startsWith("do this:\nRefactor the auth module")).toBe(true);
         expect(seen.prompt).not.toContain("LOG-ONLY");
-        const ctx = agent.requestContext();
+        const ctx = agent.calls.requestContext();
         expect(ctx.requests.at(-1)!.startsWith("do this:\nRefactor the auth module")).toBe(true);
         expect(ctx.requests.at(-1)).not.toContain("LOG-ONLY");
     });
@@ -1503,7 +1505,7 @@ describe("conversation-wide limits, and the user's own words", () => {
         const { engine, c, id, rt } = await engineWithSession();
         try {
             await rt.ready;
-            rt.model = { ...rt.model!, supportsPdf: true };
+            (rt as any).models.current = { ...rt.model!, supportsPdf: true };
             // To one that can't read PDFs, while the message is on its way.
             const switching = engine.handle(c, "session.setModel", { id, ref: "mock:mock-haiku", persist: false });
             const sent = engine.handle(c, "session.send", { id, text: "read it", files: [{ name: "spec.pdf", data: PDF }] });
@@ -1518,7 +1520,7 @@ describe("conversation-wide limits, and the user's own words", () => {
     test("a send started before a model switch cannot dispatch its PDF to the new model", async () => {
         const { engine, c, id, rt } = await engineWithSession();
         try {
-            rt.model = { ...rt.model!, supportsPdf: true };
+            (rt as any).models.current = { ...rt.model!, supportsPdf: true };
             const before = rt.model;
             const sent = engine.handle(c, "session.send", { id, text: "read it", files: [{ name: "spec.pdf", data: PDF }] });
             const switching = engine.handle(c, "session.setModel", { id, ref: "mock:mock-haiku", persist: false });
@@ -1565,7 +1567,7 @@ for (const pasted of [false, true]) {
                 readFileSync(rt.session.path, "utf8"),
                 ...mock.requests.slice(before).map((r) => r.body ?? ""),
                 JSON.stringify(toAnthropicMessages(messages)),
-                JSON.stringify(toResponsesInput(messages)),
+                JSON.stringify(toResponsesInput(messages, getProvider("openai")!, "gpt-6-sol")),
                 JSON.stringify(toOpenAIMessages("", messages, getProvider("openai")!)),
                 forBackend(prompt.content, false).text,
                 transcriptText(messages, 60_000),

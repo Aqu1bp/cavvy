@@ -15,7 +15,7 @@ const { createDemoProject } = await import("../scripts/demo-project");
 const { ReadSuggestionsTool, NoteSuggestionsTool, NOTE_TOOL_NAMES } = await import("../src/tools/suggestion-note-tools");
 const { changedNote, noteRef } = await import("../src/agent/suggestion-notes");
 const { quotedTags, tagKey, tagText } = await import("../src/agent/suggestion-tags");
-const { servedUrl } = await import("../src/backends/claude-code");
+const { servedUrl } = await import("../src/backends/claude-args");
 const { Session } = await import("../src/agent/session");
 
 const mock = startMockLlm({ delayMs: 0 });
@@ -32,7 +32,7 @@ afterAll(() => {
     rmSync(project, { recursive: true, force: true });
     iso.cleanup();
 });
-const call = <T = any>(method: string, params: Record<string, unknown>) => engine.handle(client, method, params) as Promise<T>;
+const call = <T = any>(method: import("../src/server/protocol").Method, params: Record<string, unknown>) => engine.handle(client, method, params) as Promise<T>;
 type Rt = Awaited<ReturnType<typeof engine.createSession>>;
 async function until(pred: () => boolean, ms = 15_000) {
     const end = Date.now() + ms;
@@ -164,7 +164,7 @@ test("a sort session: one a project, with a say in every waiting task and their 
     const helper = { id: "bg-1", provider: "fake-cli", kind: "agent" as const, label: "Check two", toolUseId: "toolu_1", startedAt: Date.now(), stoppable: true };
     rt.toolState.background!.report({ ...helper, status: "running" });
     await until(() => sent.filter((e) => e.type === "suggestions.changed").length === 3);
-    expect((await call<SuggestionList>("suggestions.list", {})).sorting.map((s) => s.session)).toEqual([rt.id]);
+    expect((await call<SuggestionList>("suggestions.list", {})).sorting!.map((s) => s.session)).toEqual([rt.id]);
     expect(await call<{ sessionId: string }>("suggestions.sort", { project, model: "mock:mock-opus" })).toEqual({ sessionId: rt.id });
     rt.toolState.background!.report({ ...helper, status: "done", endedAt: Date.now() });
     await until(() => sent.filter((e) => e.type === "suggestions.changed").length === 4);

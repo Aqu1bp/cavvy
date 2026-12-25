@@ -8,11 +8,12 @@ import { isolate, tempDir } from "./helpers/isolate";
 
 const { home: CAVVY_HOME, cleanup } = isolate();
 const { App } = await import("../src/ui/app");
-const { Session, listSessions, findSession } = await import("../src/agent/session");
+const { Session } = await import("../src/agent/session");
+const { listSessions, findSession } = await import("../src/agent/session-list");
 const { summaryMessage } = await import("../src/agent/compact");
 const { runCommand } = await import("../src/commands/index");
 const { KeyParser } = await import("../src/ui/keys");
-const { stripAnsi } = await import("../src/ui/ansi");
+const { stripAnsi } = await import("../src/util/ansi-text");
 const { formatTokens } = await import("../src/providers/pricing");
 import type { AssistantMessage, ChatRequest, Message } from "../src/providers/types";
 import type { TodoItem } from "../src/tools/types";
@@ -118,7 +119,7 @@ describe("switching sessions", () => {
         const { app, text, printed } = testApp();
         useClient(app, "SUMMARY OF THE FIRST SESSION");
         await app.startTurn("hello");
-        expect(await app.agent!.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
+        expect(await app.agent!.context.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
         await runCommand(app, "/summary");
         expect(text()).toContain("SUMMARY OF THE FIRST SESSION");
 
@@ -229,9 +230,9 @@ describe("key reports that aren't keys", () => {
 test("backend background waiting uses the TUI's live status and clears it", () => {
     const { app } = testApp();
     const text = "Waiting for background command: Run checks · Esc to stop it";
-    (app as any).onAgentEvent({ type: "activity", text });
-    expect((app as any).status).toBe(text);
-    (app as any).onAgentEvent({ type: "activity" });
-    expect((app as any).status).toBeUndefined();
+    (app as any).transcript.onAgentEvent({ type: "activity", text });
+    expect((app as any).activity.label).toBe(text);
+    (app as any).transcript.onAgentEvent({ type: "activity" });
+    expect((app as any).activity.label).toBe("Thinking…");
     app.session?.release();
 });

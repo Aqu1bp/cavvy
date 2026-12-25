@@ -11,11 +11,11 @@ import { join, relative, resolve } from "path";
 import { isolate } from "./helpers/isolate";
 
 const iso = isolate();
-const W = await import("../src/server/worktrees");
+const W = await import("../src/git/worktrees");
 const { decideWorktree, endingLines, worktreeLine } = await import("../src/ui/worktree");
 const { worktreeSettings } = await import("../src/config/settings");
 const { gitArgv, gitEnv } = await import("../src/util/git");
-const { stripAnsi } = await import("../src/ui/ansi");
+const { stripAnsi } = await import("../src/util/ansi-text");
 const { App } = await import("../src/ui/app");
 const { Session } = await import("../src/agent/session");
 afterAll(() => iso.cleanup());
@@ -539,7 +539,7 @@ describe("on exit", () => {
         const { main, wt } = await fresh();
         const finish = await decideWorktree(wt, { cleanup: "auto" });
         // A second `cavvy -w w`, idle: no session lock yet, only its mark.
-        const script = `const { markPresent } = await import(${JSON.stringify(join(ROOT, "src/server/worktrees.ts"))}); if (!markPresent(process.argv[1])) process.exit(2); console.log("ready"); await Bun.sleep(30000);`;
+        const script = `const { markPresent } = await import(${JSON.stringify(join(ROOT, "src/git/worktrees.ts"))}); if (!markPresent(process.argv[1])) process.exit(2); console.log("ready"); await Bun.sleep(30000);`;
         const other = Bun.spawn([process.execPath, "-e", script, wt.path], { stdout: "pipe" });
         try {
             const reader = other.stdout.getReader();
@@ -643,7 +643,7 @@ describe("App exit", () => {
         const printed: string[] = [];
         (app as any).screen = { interactive: true, print: (l: string) => (printed.push(l), order.push("print")), replace() {}, redraw() {}, setLive() {}, settle() {}, flushNow() {}, stop: () => order.push("stop"), clearScreen() {} };
         (app as any).renderLive = () => {};
-        (app as any).showDialog = async () => "remove";
+        (app as any).requests.showDialog = async () => "remove";
         app.session = Session.create(cwd, { persist: false });
         const exit = spyOn(process, "exit").mockImplementation((() => undefined) as never);
         try {
@@ -673,14 +673,14 @@ describe("App exit", () => {
         const printed: string[] = [];
         (app as any).screen = { interactive: true, print: (l: string) => printed.push(l), replace() {}, redraw() {}, setLive() {}, settle() {}, flushNow() {}, stop: () => stops.push(1), clearScreen() {} };
         (app as any).renderLive = () => {};
-        (app as any).showDialog = () => new Promise((r) => (release = r));
+        (app as any).requests.showDialog = () => new Promise((r) => (release = r));
         app.session = Session.create(cwd, { persist: false });
         const codes: number[] = [];
         const exit = spyOn(process, "exit").mockImplementation(((c: number) => void codes.push(c)) as never);
         try {
             const first = app.exit(0);
             await Bun.sleep(10);
-            (app as any).onKey({ name: "x", sequence: "x", ctrl: false, meta: false, shift: false });
+            (app as any).keyboard.onKey({ name: "x", sequence: "x", ctrl: false, meta: false, shift: false });
             expect(app.editor.text).toBe("");
             await app.exit(0, { signal: true });
             expect(codes).toEqual([0]);
@@ -717,8 +717,8 @@ describe("App exit", () => {
         try {
             void app.exit(0);
             await Bun.sleep(10);
-            expect((app as any).flash.text).toContain("Checking the worktree");
-            (app as any).onKey({ name: "c", sequence: "\x03", ctrl: true, meta: false, shift: false });
+            expect((app as any).line.hint).toContain("Checking the worktree");
+            (app as any).keyboard.onKey({ name: "c", sequence: "\x03", ctrl: true, meta: false, shift: false });
             for (let i = 0; i < 50 && !codes.length; i++) await Bun.sleep(10);
         } finally {
             exit.mockRestore();

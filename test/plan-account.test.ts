@@ -8,7 +8,7 @@ import { fakeLog } from "./helpers/fake-env";
 
 const iso = isolate();
 const { Engine } = await import("../src/server/engine");
-const { Runtime } = await import("../src/server/runtime");
+const { SessionModel } = await import("../src/server/session-model");
 const { Session } = await import("../src/agent/session");
 const { addAccount, setDefaultAccount } = await import("../src/providers/accounts");
 const { saveAgentConfig, getProvider } = await import("../src/providers/registry");
@@ -51,16 +51,17 @@ for (const selected of [work.id, "default"]) test(`plan implementation keeps Cod
     const client = { subs: new Set<string>(), send() {} };
     engine.clients.add(client);
     const source = await engine.createSession(cwd, { mode: "plan" });
-    source.setAccount("codex", selected);
+    source.models.setAccount("codex", selected);
     // Also preserve an implicit Default selection for the inactive provider.
-    source.setAccount("claude-code", "default");
+    source.models.setAccount("claude-code", "default");
     source.session.setBackendSession("codex", "source-codex-thread", 0);
     source.session.setBackendSession("claude-code", "source-claude-thread", 0);
     source.session.addPlan("plan", "# Account regression\nImplement this plan in the worktree.");
     const modelSetup: { accountId: string; claudeAccountId: string; backends: number }[] = [];
-    const setModel = Runtime.prototype.setModel;
-    const modelSpy = spyOn(Runtime.prototype, "setModel").mockImplementation(function (this: InstanceType<typeof Runtime>, ...args) {
-        if (this.id !== source.id) modelSetup.push({ accountId: this.session.accountId("codex"), claudeAccountId: this.session.accountId("claude-code"), backends: this.session.backends.size });
+    const setModel = SessionModel.prototype.setModel;
+    const modelSpy = spyOn(SessionModel.prototype, "setModel").mockImplementation(function (this: InstanceType<typeof SessionModel>, ...args) {
+        const { session } = (this as any).host;
+        if (session.meta.id !== source.id) modelSetup.push({ accountId: session.accountId("codex"), claudeAccountId: session.accountId("claude-code"), backends: session.backends.size });
         return setModel.apply(this, args);
     });
     const create = engine.createSession.bind(engine);

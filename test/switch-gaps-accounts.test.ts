@@ -23,12 +23,12 @@ for (const provider of CLIS)
                     expect((await h.send("first")).status).toBe("done");
                     const id = h.rt.session.backends.get(provider)!.id;
                     const pid = h.lastProc().pid;
-                    expect(await h.rt.switchModel(API)).toBe(true);
+                    expect(await h.rt.models.switchModel(API)).toBe(true);
                     expect((await h.send(`hello ${TOKEN}`)).status).toBe("done");
-                    await h.rt.setAccount(provider, shared.id);
+                    await h.rt.models.setAccount(provider, shared.id);
                     expect(alive(pid)).toBe(false);
                     expect(h.rt.session.backends.get(provider)?.id).toBe(id);
-                    expect(await h.rt.switchModel(`${provider}:default`)).toBe(true);
+                    expect(await h.rt.models.switchModel(`${provider}:default`)).toBe(true);
                     expect((await h.send("go on")).status).toBe("done");
                     expect(h.opened()).toEqual(["new", id]);
                     expect(h.lastProc().home).toBe(real(shared.folder));
@@ -50,12 +50,12 @@ for (const provider of CLIS)
                         expect((await h.send("first words")).status).toBe("done");
                         const id = h.rt.session.backends.get(provider)!.id;
                         const pid = h.lastProc().pid;
-                        expect(await h.rt.switchModel(API)).toBe(true);
+                        expect(await h.rt.models.switchModel(API)).toBe(true);
                         expect((await h.send(`hello ${TOKEN}`)).status).toBe("done");
-                        await h.rt.setAccount(provider, own.id);
+                        await h.rt.models.setAccount(provider, own.id);
                         expect(alive(pid)).toBe(false);
                         expect(h.rt.session.backends.has(provider)).toBe(false);
-                        expect(await h.rt.switchModel(`${provider}:default`)).toBe(true);
+                        expect(await h.rt.models.switchModel(`${provider}:default`)).toBe(true);
                         expect((await h.send("go on")).status).toBe("done");
                         expect(h.opened()).toEqual(["new", "new"]);
                         expect(h.lastProc().home).toBe(real(own.folder));
@@ -68,7 +68,7 @@ for (const provider of CLIS)
                         expect(count(h.prompts().at(-1)!, TOKEN)).toBe(0);
                         const elsewhere = h.rt.session.backends.get(provider)!.id;
                         expect(elsewhere).not.toBe(id);
-                        await h.rt.setAccount(provider, "default");
+                        await h.rt.models.setAccount(provider, "default");
                         expect((await h.send("back home")).status).toBe("done");
                         expect(h.opened().at(-1)).toBe(id);
                         expect(h.lastProc().home).toBe(real(process.env[provider === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"]));
@@ -94,7 +94,7 @@ for (const provider of CLIS)
             const made = await h.handle("session.fork", { id: h.rt.id, index: turn.prompt!.index, text: turn.prompt!.text, turn: turn.id });
             const fork = h.engine.runtimes.get(made.state.id)!;
             expect(fork.session.backends.get(provider)).toMatchObject({ id, fork: true });
-            await fork.setAccount(provider, shared.id);
+            await fork.models.setAccount(provider, shared.id);
             // Kept: the new account's CLI finds it.
             expect(fork.session.backends.get(provider)).toMatchObject({ id, fork: true });
             expect((await h.send("in the fork", fork)).status).toBe("done");
@@ -157,7 +157,7 @@ describe("gap 7: an idle compaction while the account is switched", () => {
         const s = scripted("claude-code");
         const model = backendModel("claude-code", "x");
         h.rt.agent!.setModel(model, s.backend as never);
-        (h.rt as any).model = model;
+        (h.rt.models as any).current = model;
         expect((await h.send("first")).status).toBe("done");
         expect(s.calls).toEqual([{ kind: "turn", accountId: "default", done: true }]);
         return { h, ...s };
@@ -190,8 +190,8 @@ describe("gap 7: an idle compaction while the account is switched", () => {
             let open!: () => void;
             o.releaseHold = new Promise<void>((r) => (open = r));
             // A long conversation on a warm cache: it's due now.
-            (h.rt.agent as any).idleCompactPlan = (now: number) => ({ fireAt: now, expiresAt: now + 60_000, contextTokens: 250_000 });
-            const switching = h.rt.setAccount("claude-code", other.id);
+            (h.rt.agent as any).context.idleCompactPlan = (now: number) => ({ fireAt: now, expiresAt: now + 60_000, contextTokens: 250_000 });
+            const switching = h.rt.models.setAccount("claude-code", other.id);
             await until(() => o.releases === 1);
             (h.rt.idleCompact as any).fire();
             await until(() => h.rt.idle);
@@ -216,13 +216,13 @@ describe("gap 7: an idle compaction while the account is switched", () => {
                 expect((await h.send("first")).status).toBe("done");
                 await until(() => h.rt.idleCompact.due !== undefined);
                 const due = h.rt.idleCompact.due!;
-                await h.rt.setAccount("claude-code", other.id);
+                await h.rt.models.setAccount("claude-code", other.id);
                 // At its time.
                 h.rt.idleCompact.clock = { ...h.rt.idleCompact.clock, now: () => due };
                 (h.rt.idleCompact as any).fire();
                 await until(() => h.rt.idle);
                 expect(h.prompts().filter((p) => p.startsWith("/compact"))).toEqual([]);
-                expect(h.rt.agent!.idleCompactPlan(due)).toBeNull();
+                expect(h.rt.agent!.context.idleCompactPlan(due)).toBeNull();
                 // The new account's first turn warms its own cache, and plans its own compaction.
                 h.rt.idleCompact.clock = { ...h.rt.idleCompact.clock, now: () => Date.now() };
                 expect((await h.send("go on")).status).toBe("done");
@@ -242,9 +242,9 @@ describe("gap 7: an idle compaction while the account is switched", () => {
                 expect((await h.send("first")).status).toBe("done");
                 await until(() => h.rt.idleCompact.due !== undefined);
                 const due = h.rt.idleCompact.due!;
-                await h.rt.setAccount("codex", codex.id);
+                await h.rt.models.setAccount("codex", codex.id);
                 expect(h.rt.idleCompact.due).toBe(due);
-                expect(h.rt.agent!.idleCompactPlan(due)).not.toBeNull();
+                expect(h.rt.agent!.context.idleCompactPlan(due)).not.toBeNull();
             },
             { env: { FAKE_CACHE_1H: "250000" } },
         );
@@ -273,7 +273,7 @@ for (const provider of CLIS)
                 await gate;
                 return stopped;
             };
-            const switching = h.rt.setAccount(provider, shared.id);
+            const switching = h.rt.models.setAccount(provider, shared.id);
             await until(() => entered);
             const n = h.turns().length;
             expect(await h.rt.send("go on now")).toEqual({ queued: false });
@@ -304,12 +304,12 @@ for (const provider of CLIS)
                 const id = h.rt.session.backends.get(provider)!.id;
                 // Waiting when the server stopped: held in the queue as the session opens again.
                 await h.reopen(() => saveQueue(h.rt.session.path, h.rt.id, [{ text: "look at this image", mode: "queue", attachments: [{ type: "image", mediaType: "image/png", data: PNG }] }]));
-                const held = (h.rt as any).queued as { id: number; held?: boolean }[];
+                const held = (h.rt as any).queue.items as { id: number; held?: boolean }[];
                 expect(held).toHaveLength(1);
                 expect(held[0]!.held).toBe(true);
-                await h.rt.setAccount(provider, shared.id);
+                await h.rt.models.setAccount(provider, shared.id);
                 const n = h.turns().length;
-                expect(await h.rt.sendQueuedNow(held[0]!.id)).toMatchObject({ sent: true });
+                expect(await h.rt.sending.sendQueuedNow(held[0]!.id)).toMatchObject({ sent: true });
                 await until(() => h.ended(n));
                 expect(h.turns().at(-1)!.status).toBe("done");
                 expect(h.sent().at(-1)).toMatchObject({ images: 1 });
@@ -317,7 +317,7 @@ for (const provider of CLIS)
                 expect(h.prompts().filter((p) => p.includes("look at this image"))).toHaveLength(1);
                 expect(h.lastProc().home).toBe(real(shared.folder));
                 expect(h.opened()).toEqual(["new", id]);
-                expect((h.rt as any).queued).toEqual([]);
+                expect((h.rt as any).queue.items).toEqual([]);
             });
         }, 30_000);
 
@@ -326,16 +326,16 @@ for (const provider of CLIS)
             await withApp(provider, true, async (h) => {
                 expect((await h.send("first")).status).toBe("done");
                 const id = h.rt.session.backends.get(provider)!.id;
-                expect(await h.rt.switchModel(API)).toBe(true);
+                expect(await h.rt.models.switchModel(API)).toBe(true);
                 expect((await h.send(`hello ${TOKEN}`)).status).toBe("done");
-                expect(await h.rt.switchModel(`${provider}:default`)).toBe(true);
+                expect(await h.rt.models.switchModel(`${provider}:default`)).toBe(true);
                 // Shared with a fork (/fork): the compaction forks it in place, so the session goes on under a new id.
                 expect(h.rt.session.markBackendForked(provider)).toBe(true);
                 await h.rt.compact();
                 const compacted = h.rt.session.backends.get(provider)!;
                 expect(compacted.id).not.toBe(id);
                 expect(compacted.fork).toBeUndefined();
-                await h.rt.setAccount(provider, shared.id);
+                await h.rt.models.setAccount(provider, shared.id);
                 expect(h.rt.session.backends.get(provider)?.id).toBe(compacted.id);
                 expect((await h.send("go on now")).status).toBe("done");
                 expect(h.opened().at(-1)).toBe(compacted.id);
@@ -368,7 +368,7 @@ for (const live of [true, false])
                 // with it (as when Cavvy quits): either way the next process resumes the session and says so.
                 process.env.FAKE_SCENARIO = "chat";
                 process.env.FAKE_STALE_TASK = "shell";
-                await h.rt.setAccount("claude-code", shared.id);
+                await h.rt.models.setAccount("claude-code", shared.id);
                 if (live) {
                     expect(alive(pid)).toBe(false);
                     // Under the switch's line, by its description (#426).
@@ -391,3 +391,26 @@ for (const live of [true, false])
             { env: live ? { FAKE_SCENARIO: "shell-background", FAKE_SHELL_MS: "60000" } : {} },
         );
     }, 30_000);
+
+test("the window its CLI said for a model isn't another account's: it's as listed until that one's CLI says", async () => {
+    const shared = account("claude-code", "shared");
+    await withApp(
+        "claude-code",
+        true,
+        async (h) => {
+            const shown = () => h.rt.view.state.model!.contextWindow;
+            const listed = shown();
+            expect((await h.send("first")).status).toBe("done");
+            expect(shown()).toBe(777_000);
+            // Another CLI's account isn't its model's.
+            await h.rt.models.setAccount("codex", account("codex", "shared").id);
+            expect(shown()).toBe(777_000);
+            await h.rt.models.setAccount("claude-code", shared.id);
+            expect([shown(), h.rt.agent!.model.contextWindow]).toEqual([listed, listed]);
+            process.env.FAKE_WINDOW = "300000";
+            expect((await h.send("next")).status).toBe("done");
+            expect(shown()).toBe(300_000);
+        },
+        { env: { FAKE_WINDOW: "777000" } },
+    );
+}, 30_000);

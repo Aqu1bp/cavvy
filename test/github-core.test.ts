@@ -7,15 +7,15 @@ import { join } from "path";
 import { isolate } from "./helpers/isolate";
 
 const iso = isolate();
-const { forgetGithub, ghError, github, githubDeps } = await import("../src/server/github/api");
-const { parsePatch } = await import("../src/server/github/patch");
-const { stackOf } = await import("../src/server/github/stack");
-const { checksOf, counts, events, fileOf, issueRow, listGithub, logTail, mergeOf, pullRow, readCheckLog, readFiles, readPull, reviewersOf, searchQuery } = await import("../src/server/github/read");
-const { actOnGithub, createIssue } = await import("../src/server/github/act");
-const { guidePrompt, parseGuide } = await import("../src/server/github/guide");
-const { RpcError } = await import("../src/server/rpc-error");
-const { dropKept, githubViews, keepGuide, keepList, keptList, readGuide, saveGithubView } = await import("../src/server/github/store");
-import type { GhAction, GhFile, GhGuide, GhRepo } from "../src/server/github/types";
+const { forgetGithub, ghError, github, githubDeps } = await import("../src/github/api");
+const { parsePatch } = await import("../src/github/patch");
+const { stackOf } = await import("../src/github/stack");
+const { checksOf, counts, events, fileOf, issueRow, listGithub, logTail, mergeOf, pullRow, readCheckLog, readFiles, readPull, reviewersOf, searchQuery } = await import("../src/github/read");
+const { actOnGithub, createIssue } = await import("../src/github/act");
+const { guidePrompt, parseGuide } = await import("../src/github/guide");
+const { RpcError } = await import("../src/util/rpc-error");
+const { dropKept, githubViews, keepGuide, keepList, keptList, readGuide, saveGithubView } = await import("../src/github/store");
+import type { GhAction, GhFile, GhGuide, GhRepo } from "../src/github/types";
 
 const HEAD = "a".repeat(40);
 const real = { ...githubDeps };
@@ -366,6 +366,10 @@ describe("acting", () => {
             { do: "comment", body: "  " }, { do: "comment", body: "x".repeat(65_537) }, { do: "review", verdict: "comment", body: "", head: HEAD, comments: [] }, { do: "review", verdict: "changes", body: "", head: HEAD, comments: [] },
             { do: "review", verdict: "approve", body: "", head: "abc", comments: [] }, { do: "merge", method: "squash", head: "", base: "main" }, { do: "merge", method: "force" as any, head: HEAD, base: "main" }, { do: "viewed", path: "a", viewed: true, head: "" }, { do: "edit", base: "a b" }, { do: "edit", title: "" },
             { do: "rerun", run: "1/../../2" }, { do: "resolve", thread: "x\"y", resolved: true }, { do: "nope" } as any,
+            // Not from the app: a yes or no as text, a comment that isn't one, a run that's a list.
+            { do: "resolve", thread: "PRRT_1", resolved: "false" } as any, { do: "state", open: "false" } as any, { do: "ready", ready: "false" } as any, { do: "viewed", path: "a", viewed: "false", head: HEAD } as any,
+            { do: "merge", method: "squash", head: HEAD, base: "main", admin: "false" } as any, { do: "merge", method: "squash", head: HEAD, base: "main", deleteBranch: "false" } as any,
+            { do: "review", verdict: "comment", body: "x", head: HEAD, comments: [null] } as any, { do: "rerun", run: ["1"] } as any,
         ];
         for (const a of bad) expect([a.do, await code(act(a))]).toEqual([a.do, "invalid"]);
         expect(await code(act({ do: "comment", body: "x" }, 0))).toBe("invalid");

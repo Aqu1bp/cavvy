@@ -59,7 +59,7 @@ class ServerSocket extends Socket {
 }
 globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
 const settle = () => new Promise<void>((r) => setImmediate(r));
-const first = await import("../../gui/src/state/app");
+const first = { ...await import("../../gui/src/state/app"), ...await import("../../gui/src/state/navigation") };
 Object.assign(first.rpc, { credentials: async () => ({ url: "ws://test", token: "test" }) });
 await first.rpc.connect();
 Socket.instances.at(-1)!.open();
@@ -78,8 +78,17 @@ if (mode === "missing") failure = "not_found";
 if (mode === "transient" || mode === "retry" || mode === "failed") failure = "in_use";
 if (mode === "trust") failure = "needs_trust";
 if (mode === "navigate") hold = true;
-// A fresh app module models reload, retaining only this tab's storage.
-const second = await import(`../../gui/src/state/app.ts?reload=${mode}`);
+// Fresh state modules model reload, retaining only this tab's storage.
+for (const file of ["app", "filelinks", "handles", "home", "sessions", "machines", "navigation", "events", "notifications", "toasts"]) {
+    delete require.cache[require.resolve(`../../gui/src/state/${file}`)];
+}
+const second = {
+    ...await import("../../gui/src/state/app"),
+    ...await import("../../gui/src/state/navigation"),
+    ...await import("../../gui/src/state/events"),
+    ...await import("../../gui/src/state/handles"),
+    ...await import("../../gui/src/state/toasts"),
+};
 Object.assign(second.rpc, { credentials: async () => ({ url: "ws://test", token: "test" }) });
 const appSource = readFileSync(new URL("../../gui/src/App.tsx", import.meta.url), "utf8");
 // Every component App renders, except Solid's control flow, is a stub; new ones need no listing here.

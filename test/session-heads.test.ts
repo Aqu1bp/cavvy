@@ -5,7 +5,8 @@ import { appendFileSync, readFileSync, realpathSync, writeFileSync } from "fs";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
-const { Session, listSessions } = await import("../src/agent/session");
+const { Session } = await import("../src/agent/session");
+const { listSessions } = await import("../src/agent/session-list");
 afterAll(() => iso.cleanup());
 
 const say = (text: string) => ({ role: "user", content: [{ type: "text", text }] }) as never;
@@ -51,7 +52,7 @@ test("after a restart the list comes from the heads kept on disk, still checked 
     s.push(say("Another"));
     s.release();
     const listed = () => {
-        const r = Bun.spawnSync([process.execPath, "-e", `const { listSessions } = await import(${JSON.stringify(new URL("../src/agent/session.ts", import.meta.url).pathname)}); console.log(JSON.stringify(listSessions(${JSON.stringify(cwd)}, 10).map((x) => [x.title, x.messages])));`], { env: process.env, stdout: "pipe", stderr: "pipe" });
+        const r = Bun.spawnSync([process.execPath, "-e", `const { listSessions } = await import(${JSON.stringify(new URL("../src/agent/session-list.ts", import.meta.url).pathname)}); console.log(JSON.stringify(listSessions(${JSON.stringify(cwd)}, 10).map((x) => [x.title, x.messages])));`], { env: process.env, stdout: "pipe", stderr: "pipe" });
         return JSON.parse(r.stdout.toString() || "null");
     };
     expect(listed()).toEqual([["Kept prompt", 3]]);

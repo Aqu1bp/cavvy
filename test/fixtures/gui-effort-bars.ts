@@ -19,7 +19,8 @@ test("EffortSlider: the knob at the value, a dot per level, hover grows the one 
         const slider = all(root).find((n) => n.props.role === "slider")!;
         Object.assign(slider, { getBoundingClientRect: () => ({ left: 0, width: 100 }), focus() {}, setPointerCapture() {} });
         // Where the knob is along the track, 0 to 1.
-        const place = () => parseFloat(all(slider).find((n) => n.props.class === "effort-thumb")!.props.style.left) / 100;
+        const thumb = () => all(slider).find((n) => n.props.class === "effort-thumb")!;
+        const place = () => parseFloat(thumb().props.style.left) / 100;
         const dots = () => all(slider).filter((n) => n.props.class === "effort-stop");
         const lit = () => dots().filter((d: Node) => d.props["data-on"]).length;
         const hovered = () => dots().findIndex((d: Node) => d.props["data-hov"]);
@@ -65,8 +66,23 @@ test("EffortSlider: the knob at the value, a dot per level, hover grows the one 
         expect(outer().props["data-unset"]).toBe(true);
         expect(place()).toBe(0);
         expect(lit()).toBe(0);
-        expect(slider.props["aria-valuenow"]).toBeUndefined();
+        expect([thumb().props.hidden, slider.props["aria-valuemin"], slider.props["aria-valuenow"]]).toEqual([true, 0, 0]);
         expect(slider.props["aria-valuetext"]).toBe("Default");
+
+        // What the picker does with an arrow key's step (its onKey, tested below).
+        setValue(levels[effortKey(key("ArrowRight"), -1, levels.length)!]!.id);
+        expect(value()).toBe("low");
+        expect(thumb().props.hidden).toBe(false);
+        expect(slider.props["aria-valuemin"]).toBe(1);
+        expect(slider.props["aria-valuenow"]).toBe(1);
+        expect(slider.props["aria-valuetext"]).toBe("Low");
+
+        setValue(undefined);
+        pointer("onPointerDown", 60);
+        pointer("onPointerUp", 60);
+        expect(value()).toBe("high");
+        expect(thumb().props.hidden).toBe(false);
+        expect(place()).toBeCloseTo(2 / 3);
     } finally {
         dispose();
     }
@@ -140,7 +156,7 @@ test("the model picker's effort: a change the server refuses goes back to the le
     const errors: unknown[] = [];
     let fail = true;
     const stub = () => null;
-    const app = { activeId: "s1" as string | undefined, settings: {}, models: [] };
+    const app = { activeId: "s1" as string | undefined, settings: {}, models: [], providers: [], limits: {} };
     const [effort, setSessionEffort] = solid.createSignal<string | undefined>("medium");
     const rpc = { call: async (method: string, params: unknown) => {
         calls.push([method, params]);
@@ -148,14 +164,15 @@ test("the model picker's effort: a change the server refuses goes back to the le
         return null;
     } };
     const names = (list: string[]) => Object.fromEntries(list.map((n) => [n, stub]));
-    mock.module("../../gui/src/state/app", () => ({
+    const state = () => ({
         // On Home the picker shows the saved default, which only a saved change moves.
         app, rpc, reportError: (e: unknown) => errors.push(e), toast: stub, awayMachine: () => undefined, overLink: () => false, editorReaches: () => true, openFileLabel: () => "Open in editor", homeAt: () => ({}), homeSettings: () => app.settings,
         noModel: () => false,
         setApp: (key: string, field: string, value: string) => { if (key === "settings" && field === "effort") setSessionEffort(value); },
         agentReady: async () => {},
         ...names(["activate", "awayUnopened", "connFor", "createSession", "homeCwdAfter", "homeHere", "homeModeOf", "homeShownMode", "homeDraftKey", "homeKey", "asksOwnWorktree", "clearHomeChoice", "startGone", "startPicked", "homeDirect", "setHomeDirect", "unmadeWorktree", "setHomeMaking", "homeOn", "homeOnMachine", "machineFor", "rpcFor", "setHomeAwayMode", "updateHomeSettings", "dropHandle", "rowOf", "forkMakingOf", "forkSession", "handleFor", "importCliSession", "markSeen", "refreshModels", "refreshProjects", "refreshProviders", "refreshSessions", "refreshSettings", "requestTrust", "revealBackground", "serversUi"]),
-    }));
+    });
+    for (const file of ["app", "handles", "toasts", "machines", "sessions", "navigation", "home", "events", "notifications"]) mock.module(`../../gui/src/state/${file}`, state);
     // No servers here: the window is on this computer.
     mock.module("../../gui/src/lib/platform", () => ({ ...names(["copyText", "pickFolder"]), machine: undefined, isPhone: false, electron: undefined }));
     mock.module("../../gui/src/state/prefs", () => ({ prefs: {}, setPrefs: stub }));

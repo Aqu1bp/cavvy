@@ -8,6 +8,7 @@ const { Engine } = await import("../src/server/engine");
 const { Runtime } = await import("../src/server/runtime");
 const { trashSession, trashDir } = await import("../src/server/session-delete");
 const { Session } = await import("../src/agent/session");
+const { SessionPlans } = await import("../src/server/session-plans");
 afterAll(() => iso.cleanup());
 
 function planningRuntime() {
@@ -16,29 +17,29 @@ function planningRuntime() {
     Object.assign(rt, {
         session: Session.create(iso.home, { persist: false }),
         mode: "plan",
-        pending: new Map(),
-        handoffs: new Set(),
         abort: new AbortController(),
         runningTool: () => undefined,
-        newId: () => "plan-request",
+        transcript: { newId: () => "plan-request" },
         setState() {},
         setStatus() {},
         backendModel: () => false,
         engine: { notify() {} },
         schedules: { poke() {} },
     });
+    rt.interactions = rt.makeInteractions();
+    rt.plans = new SessionPlans({ session: () => rt.session, pendingPlan: (id) => rt.interactions.pendingPlan(id), setState: (patch) => rt.setState(patch) });
     return rt;
 }
 
 test("native handoff answers the plan and aborts the turn before another model request", async () => {
     const rt = planningRuntime();
-    const answer = rt.approvePlan("# Implement an isolated change");
-    expect(rt.pending.size).toBe(1);
+    const answer = rt.interactions.approvePlan("# Implement an isolated change");
+    expect(rt.interactions.size).toBe(1);
     expect(rt.handOffPlan("plan-request", "New session in /worktree")).toBe(true);
     expect(await answer).toEqual({ approved: false, feedback: "New session in /worktree", handoff: true });
     expect(rt.abort.signal.aborted).toBe(true);
     expect(rt.mode).toBe("plan");
-    expect(rt.pending.size).toBe(0);
+    expect(rt.interactions.size).toBe(0);
 });
 
 for (const provider of ["test", "claude-code"]) {
@@ -56,9 +57,10 @@ for (const provider of ["test", "claude-code"]) {
             const attachment = { type: "image" as const, mediaType: "image/png", data: "aGVsbG8=" };
             let runs = 0;
             let turnSignal: AbortSignal | undefined;
+            (rt as any).models.current = { provider, id: "test" };
             Object.assign(rt, {
-                model: { provider, id: "test" },
                 agent: {
+                    asked: { placeAsked() {} },
                     placeAsked() {},
                     model: { provider, id: "test" },
                     // As the real Agent: told when a message to steer with is queued (the image message is one).
@@ -69,7 +71,7 @@ for (const provider of ["test", "claude-code"]) {
                         runs++;
                         if (runs > 1) return "done";
                         turnSignal = signal;
-                        const answer = (rt as any).approvePlan("# Implement in a worktree");
+                        const answer = (rt as any).interactions.approvePlan("# Implement in a worktree");
                         const interaction = rt.snapshot().state.interactions.find((i) => i.kind === "plan")!;
                         expect(await rt.send("!touch queued-command-ran")).toEqual({ queued: true });
                         expect(await rt.send("Follow up", [attachment])).toEqual({ queued: true });
@@ -93,7 +95,7 @@ for (const provider of ["test", "claude-code"]) {
 
 test("ordinary plan rejection keeps planning without aborting", async () => {
     const rt = planningRuntime();
-    const answer = rt.approvePlan("# Refine a plan");
+    const answer = rt.interactions.approvePlan("# Refine a plan");
     rt.respond("plan-request", { kind: "plan", approved: false, feedback: "Explain the tests" });
     expect(await answer).toMatchObject({ approved: false, feedback: "Explain the tests" });
     expect(rt.abort.signal.aborted).toBe(false);
@@ -111,15 +113,15 @@ test("a plan cannot be approved during handoff and interruption prevents startin
     const source = {
         id: "source", ws: { cwd: iso.home },
         session: { meta: {}, model: "test/model", accountId: () => "default" },
-        planText: () => ({ id: "plan", text: "# Isolated change", interactionId: pending ? "interaction" : undefined }),
+        plans: { text: () => ({ id: "plan", text: "# Isolated change", interactionId: pending ? "interaction" : undefined }) },
         respond() { throw new Error("The planning session must not be approved"); },
     };
     engine.runtimes.set(source.id, source);
-    engine.madeWorktree = () => ({ path: iso.home, branch: "implementation" });
+    engine.handoff.madeWorktree = () => ({ path: iso.home, branch: "implementation" });
     engine.createSession = async () => {
         createStarted();
         await pause;
-        return { id: "destination", async setModel() { return true; }, send() { sent = true; } };
+        return { id: "destination", models: { async setModel() { return true; } }, send() { sent = true; } };
     };
     const implementing = engine.handle(client, "session.implementPlan", {
         id: source.id, branch: "implementation", mode: "default", resume: iso.home,
@@ -133,7 +135,7 @@ test("a plan cannot be approved during handoff and interruption prevents startin
     release();
     expect(await implementing).toMatchObject({ sessionId: "destination", failed: { code: "expired" } });
     expect(sent).toBe(false);
-    expect(engine.implementing.size).toBe(0);
+    expect(engine.handoff.implementing.size).toBe(0);
 });
 
 for (const interrupted of [false, true]) {
@@ -144,25 +146,27 @@ for (const interrupted of [false, true]) {
         let sent = false;
         const source = {
             id: "source", ws: { cwd: iso.home }, session: { meta: {}, model: "test/model", accountId: () => "default" },
-            planText: () => ({ id: "plan", text: "# Isolated change", interactionId: pending ? "interaction" : undefined }),
+            plans: { text: () => ({ id: "plan", text: "# Isolated change", interactionId: pending ? "interaction" : undefined }) },
         };
         engine.runtimes.set(source.id, source);
-        engine.madeWorktree = () => ({ path: iso.home, branch: "implementation" });
+        engine.handoff.madeWorktree = () => ({ path: iso.home, branch: "implementation" });
         const destination = {
             id: "destination",
-            async setModel(ref: string) {
-                expect(ref).toBe("test/model");
-                await Promise.resolve();
-                if (interrupted) pending = false;
-                else throw new Error("Provider setup failed");
-                return true;
+            models: {
+                async setModel(ref: string) {
+                    expect(ref).toBe("test/model");
+                    await Promise.resolve();
+                    if (interrupted) pending = false;
+                    else throw new Error("Provider setup failed");
+                    return true;
+                },
             },
             send() { sent = true; },
         };
         engine.createSession = async (_cwd: string, opts: { model?: string }) => {
             engine.runtimes.set(destination.id, destination);
             // Matches createSession: a model error occurs after registering the runtime.
-            if (opts.model) await destination.setModel(opts.model);
+            if (opts.model) await destination.models.setModel(opts.model);
             return destination;
         };
         const result = await engine.handle(client, "session.implementPlan", {
@@ -172,7 +176,7 @@ for (const interrupted of [false, true]) {
         expect(result.failed).toMatchObject(interrupted ? { code: "expired" } : { message: "Provider setup failed" });
         expect(engine.runtimes.get(result.sessionId)).toBe(destination);
         expect(sent).toBe(false);
-        expect(engine.implementing.size).toBe(0);
+        expect(engine.handoff.implementing.size).toBe(0);
     });
 }
 
@@ -202,10 +206,10 @@ test("a plan with no selected or saved model fails before creating a worktree", 
     const client = { subs: new Set<string>(), send() {} };
     engine.runtimes.set("source", {
         id: "source", session: {}, ws: { cwd: iso.home },
-        planText: () => ({ id: "plan", text: "# Implement" }),
+        plans: { text: () => ({ id: "plan", text: "# Implement" }) },
     });
     let made = false;
-    engine.madeWorktree = () => { made = true; throw new Error("Must not create a worktree"); };
+    engine.handoff.madeWorktree = () => { made = true; throw new Error("Must not create a worktree"); };
     await expect(engine.handle(client, "session.implementPlan", { id: "source", branch: "implementation", mode: "default", resume: iso.home })).rejects.toMatchObject({ code: "no_model" });
     expect(made).toBe(false);
 });
@@ -217,13 +221,13 @@ test("an unavailable source model cannot silently start with the workspace defau
     let handedOff = false;
     engine.runtimes.set("source", {
         id: "source", session: { meta: {}, model: "unavailable/model", accountId: () => "default" }, ws: { cwd: iso.home },
-        planText: () => ({ id: "plan", text: "# Implement", interactionId: "waiting" }),
+        plans: { text: () => ({ id: "plan", text: "# Implement", interactionId: "waiting" }) },
         handOffPlan() { handedOff = true; },
     });
-    engine.madeWorktree = () => ({ path: iso.home, branch: "implementation" });
+    engine.handoff.madeWorktree = () => ({ path: iso.home, branch: "implementation" });
     engine.createSession = async () => ({
         id: "destination", model: { provider: "default", id: "other-model" },
-        async setModel() { return false; },
+        models: { async setModel() { return false; } },
         send() { sent = true; },
     });
     const result = await engine.handle(client, "session.implementPlan", { id: "source", branch: "implementation", mode: "default", resume: iso.home });

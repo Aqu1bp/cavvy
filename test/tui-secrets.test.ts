@@ -5,7 +5,8 @@ import { afterAll, expect, test } from "bun:test";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const { cleanup } = isolate();
-const { App, renderTodos } = await import("../src/ui/app");
+const { App } = await import("../src/ui/app");
+const { renderTodos } = await import("../src/ui/transcript-lines");
 const { hidesChange } = await import("../src/util/hidden-change");
 const { redactValues, registerSecret, unregisterSecret } = await import("../src/util/redact");
 
@@ -21,7 +22,7 @@ function testApp(answer: (d: any) => unknown = () => undefined) {
     const seen: string[] = [];
     app.screen = { print: (l: any) => (seen.push(...(typeof l === "function" ? l(100) : Array.isArray(l) ? l : [l])), {}), replace() {}, redraw() {}, setLive() {}, settle() {}, flushNow() {}, stop() {}, clearScreen() {} };
     app.renderLive = () => {};
-    app.showDialog = async (d: any) => {
+    app.requests.showDialog = async (d: any) => {
         seen.push(d.title ?? d.o?.title ?? "", ...(d.header ?? d.o?.header ?? []), ...(d.list?.items ?? d.o?.items ?? []).flatMap((i: any) => [i.label, i.description ?? ""]));
         return answer(d);
     };
@@ -35,36 +36,36 @@ const request = (name: string, category: string, input: any, more: any = {}) => 
 
 test("a plan to approve", async () => {
     const { app, text } = testApp(() => "manual");
-    expect(await app.approvePlan(`# Plan\n\nCall the API with ${KEY}`)).toEqual({ approved: true, mode: "default" });
+    expect(await app.requests.approvePlan(`# Plan\n\nCall the API with ${KEY}`)).toEqual({ approved: true, mode: "default" });
     hidden(text());
 });
 
 test("a question: hidden in what's shown, the option picked comes back as it was", async () => {
     const label = `Use ${KEY}`;
     const { app, text } = testApp(() => label);
-    expect(await app.askQuestion(`Which key?\n${KEY} is set`, [{ label, description: `the one ending ${KEY}` }, { label: "Another" }], false)).toEqual([label]);
+    expect(await app.requests.askQuestion(`Which key?\n${KEY} is set`, [{ label, description: `the one ending ${KEY}` }, { label: "Another" }], false)).toEqual([label]);
     hidden(text());
 });
 
 test("approving a command, an edit, an MCP call; the rule saved is the one asked about", async () => {
     const rule = `Bash(curl -H ${KEY}:*)`;
     const shell = testApp(() => "always");
-    expect(await shell.app.askPermission(request("Bash", "execute", { command: `curl -H "X-Key: ${KEY}" https://example.com`, description: `Call it with ${KEY}` }, { decision: { suggestions: [rule], reason: `names ${KEY}` }, req: { summary: `Sends ${KEY}` } }))).toEqual({ allow: true, rules: [rule], scope: "local" });
+    expect(await shell.app.requests.askPermission(request("Bash", "execute", { command: `curl -H "X-Key: ${KEY}" https://example.com`, description: `Call it with ${KEY}` }, { decision: { suggestions: [rule], reason: `names ${KEY}` }, req: { summary: `Sends ${KEY}` } }))).toEqual({ allow: true, rules: [rule], scope: "local" });
     hidden(shell.text());
     const edit = testApp(() => "yes");
-    await edit.app.askPermission(request("Write", "edit", { file_path: "a.txt", content: KEY }, { req: { preview: { summary: "New file", diff: { path: "a.txt", before: "", after: `key=${KEY}\n` } } } }));
+    await edit.app.requests.askPermission(request("Write", "edit", { file_path: "a.txt", content: KEY }, { req: { preview: { summary: "New file", diff: { path: "a.txt", before: "", after: `key=${KEY}\n` } } } }));
     hidden(edit.text());
     const mcp = testApp(() => "yes");
-    await mcp.app.askPermission(request("mcp__x__send", "mcp", { headers: { auth: [KEY] } }));
+    await mcp.app.requests.askPermission(request("mcp__x__send", "mcp", { headers: { auth: [KEY] } }));
     hidden(mcp.text());
 });
 
 test("who asks, a confirmation's title, a to-do list and why it was approved", async () => {
     const ask = testApp(() => "yes");
-    await ask.app.askPermission(request("Read", "read", { file_path: "/x" }, { req: { agentLabel: `Try ${KEY}` } }));
+    await ask.app.requests.askPermission(request("Read", "read", { file_path: "/x" }, { req: { agentLabel: `Try ${KEY}` } }));
     hidden(ask.text());
     const confirm = testApp(() => "yes");
-    expect(await confirm.app.confirm({ title: `Create it with ${KEY}`, yes: "Create", no: "Cancel" }, new AbortController().signal)).toBe("yes");
+    expect(await confirm.app.requests.confirm({ title: `Create it with ${KEY}`, yes: "Create", no: "Cancel" }, new AbortController().signal)).toBe("yes");
     hidden(confirm.text());
     const todos = renderTodos([{ content: `Use ${KEY}`, status: "pending" }, { content: "a", activeForm: `Using ${KEY}`, status: "in_progress" }] as any, 100).join("\n");
     hidden(todos);
@@ -72,16 +73,16 @@ test("who asks, a confirmation's title, a to-do list and why it was approved", a
     expect(renderTodos([{ content: "Review", status: "pending", activeForm: true }] as any, 100).join("")).toContain("Review");
     const { app, text } = testApp();
     const call = { type: "tool_call", id: "1", name: "Bash", input: {} };
-    app.onAgentEvent({ type: "tool_start", call, title: "Bash(x)" });
-    app.onAgentEvent({ type: "tool_approved", id: "1", reason: `only prints ${KEY}` });
-    app.onAgentEvent({ type: "tool_end", call, result: { content: "ok" }, durationMs: 1 });
+    app.transcript.onAgentEvent({ type: "tool_start", call, title: "Bash(x)" });
+    app.transcript.onAgentEvent({ type: "tool_approved", id: "1", reason: `only prints ${KEY}` });
+    app.transcript.onAgentEvent({ type: "tool_end", call, result: { content: "ok" }, durationMs: 1 });
     hidden(text());
 });
 
 test("an edit that changes the secret itself says so, on its approval", async () => {
     const diff = { path: "a.txt", before: `key=${KEY}\n`, after: "key=[REDACTED demo]\n" };
     const { app, text } = testApp(() => "yes");
-    await app.askPermission(request("Edit", "edit", { file_path: "a.txt" }, { req: { preview: { summary: "", diff } } }));
+    await app.requests.askPermission(request("Edit", "edit", { file_path: "a.txt" }, { req: { preview: { summary: "", diff } } }));
     expect(text()).toContain("This changes a secret, hidden here");
     expect(text()).not.toContain("no changes");
     // Beside another change too; not where the secret stays as it is, or its line changes on screen anyway.
@@ -108,8 +109,8 @@ test("a call as it's printed, its diff and its output", () => {
     const { app, text } = testApp();
     const call = (id: string, name: string, input: any) => ({ type: "tool_call", id, name, input });
     const run = (c: any, title: string, result: any) => {
-        app.onAgentEvent({ type: "tool_start", call: c, title });
-        app.onAgentEvent({ type: "tool_end", call: c, result, durationMs: 1 });
+        app.transcript.onAgentEvent({ type: "tool_start", call: c, title });
+        app.transcript.onAgentEvent({ type: "tool_end", call: c, result, durationMs: 1 });
     };
     run(call("1", "Bash", {}), `Bash(echo ${KEY})`, { content: `out ${KEY}` });
     run(call("2", "Edit", {}), "Update(a.txt)", { content: "ok", display: { summary: "Updated", diff: { path: "a.txt", before: "a\n", after: `${KEY}\n` } } });

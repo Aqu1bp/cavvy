@@ -102,7 +102,7 @@ test("a new secret needs a value; names are checked; the account's selectors can
     const { writeProvidersFile } = await import("../src/providers/registry");
     writeProvidersFile({ ...pf, agents: { ...pf.agents, "claude-code": { env: { CLAUDE_CONFIG_DIR: "/tmp/elsewhere", OK: "1" } } } });
     expect(agentEnv("claude-code")).toEqual({ OK: "1" });
-    expect(cliEnv("claude-code").CLAUDE_CONFIG_DIR).toBe(process.env.CLAUDE_CONFIG_DIR);
+    expect(cliEnv("claude-code").CLAUDE_CONFIG_DIR).toBe(process.env.CLAUDE_CONFIG_DIR!);
 });
 
 test("a CLI that's off can't be given variables; turning one off deletes its secrets", async () => {
@@ -138,7 +138,8 @@ test("Claude Code's status check and model listing are started with them", async
         const pf = readProvidersFile();
         writeProvidersFile({ ...pf, agents: { ...pf.agents, "claude-code": { path: bin } } });
         await saveAgentEnv("claude-code", [{ name: "ANTHROPIC_BASE_URL", value: "https://router.example" }, { name: "ANTHROPIC_AUTH_TOKEN", value: TOKEN, secret: true }]);
-        const { claudeStatus, ClaudeCodeBackend } = await import("../src/backends/claude-code");
+        const { claudeStatus } = await import("../src/backends/claude-account");
+        const { ClaudeCodeBackend } = await import("../src/backends/claude-code");
         const { getProvider } = await import("../src/providers/registry");
         await claudeStatus("claude-code");
         await new ClaudeCodeBackend(getProvider("claude-code")!).listModels();

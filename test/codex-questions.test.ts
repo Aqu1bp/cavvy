@@ -8,7 +8,7 @@ import { mode, switchKit, until, type SwitchApp } from "./helpers/switch-app";
 const kit = await switchKit(isolate());
 const { askedText } = await import("../src/agent/asked");
 const { uiLogFile } = await import("../src/server/history");
-const { listSessions } = await import("../src/agent/session");
+const { listSessions } = await import("../src/agent/session-list");
 /** What the session has of what Codex asked (src/agent/asked.ts), and its question answered with Blue. */
 const asked = (h: SwitchApp) => h.rt.session.messages.flatMap((m) => askedText(m) ?? []);
 const BLUE = "Codex asked the user: Which color?\nOptions: Red; Blue\nThe user answered: Blue";
@@ -28,7 +28,7 @@ for (const live of [true, false]) {
             const steers = h.received().filter((m) => m.method === "turn/steer");
             expect(steers).toHaveLength(1);
             const { pid, home } = h.lastProc();
-            const file = join(home, "sessions", `${steers[0].params.threadId}.jsonl`);
+            const file = join(home!, "sessions", `${steers[0].params.threadId}.jsonl`);
             expect(fakeLog(file).filter((m) => m.type === "fake-sent" && m.pid === pid && m.text === 'Answer to "Which color?": Blue')).toHaveLength(1);
             const check = () => {
                 expect(h.turns()).toHaveLength(1);

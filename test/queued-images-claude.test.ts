@@ -98,7 +98,7 @@ describe("steering a running Claude Code turn with an image", () => {
             expectDelivered(rt, "look at this screenshot");
             const turn = rt.snapshot().turns.find((t) => t.prompt?.text === "look at this screenshot")!;
             expect(turn.prompt).toMatchObject({ images: 1 });
-            expect(rt.promptImages(turn.pos!.seg, turn.pos!.index)).toEqual([{ mediaType: "image/png", data: PNG }]);
+            expect(rt.transcript.promptImages(turn.pos!.seg, turn.pos!.index)).toEqual([{ mediaType: "image/png", data: PNG }]);
         } finally {
             await cleanup(engine);
         }

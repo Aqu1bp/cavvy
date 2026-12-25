@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { isolate } from "./helpers/isolate";
 
 const iso = isolate();
-const { opDelay } = await import("../src/server/runtime");
+const { opDelay } = await import("../src/server/op-sender");
 
 // A question for the person, or a turn starting or ending, is what they wait for: it goes to the window at once, not
 // with the next batch of streamed text (24 ms, three frames at 120 Hz).

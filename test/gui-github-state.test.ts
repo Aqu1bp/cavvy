@@ -1,8 +1,10 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { dismissToast, toasts } from "../gui/src/state/app";
+// Load app state before the stand-in document is installed, as the toast import used to.
+import "../gui/src/state/app";
+import { dismissToast, toasts } from "../gui/src/state/toasts";
 import { RpcError } from "../gui/src/lib/rpc";
 import type { Place } from "../gui/src/state/github";
-import type { GhPull } from "../src/server/github/types";
+import type { GhPull } from "../src/github/types";
 
 // What it reads and listens to as it's loaded; nothing is left for the test files after this one.
 const none = { document: { hidden: false, addEventListener() {} }, window: { addEventListener() {} }, localStorage: { getItem: () => null, setItem() {} } };

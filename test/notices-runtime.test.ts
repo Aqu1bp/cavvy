@@ -32,9 +32,9 @@ test("a switch's restart that ends after the next switch and a prompt says what 
             await gate;
             return [{ label: "sleep 30", command: "sleep 30 && echo done" }];
         };
-        const toA = h.rt.setAccount("codex", a.id);
+        const toA = h.rt.models.setAccount("codex", a.id);
         await until(() => calls === 1);
-        await h.rt.setAccount("codex", b.id);
+        await h.rt.models.setAccount("codex", b.id);
         expect((await h.send("go on")).status).toBe("done");
         open();
         await toA;
@@ -61,10 +61,10 @@ test("a notice that isn't kept between two switches doesn't split them live: one
     const b = account("codex", "shared");
     await withApp("codex", true, async (h) => {
         expect((await h.send("first")).status).toBe("done");
-        await h.rt.setAccount("codex", a.id);
+        await h.rt.models.setAccount("codex", a.id);
         // As /goal's status says it: shown, not kept.
         h.rt.notice("No goal set. /goal <condition> keeps working, turn after turn, until the condition holds.");
-        await h.rt.setAccount("codex", b.id);
+        await h.rt.models.setAccount("codex", b.id);
         const live = switchLines(h.turns());
         await h.reopen();
         expect({ live, back: switchLines(h.turns()) }).toEqual({ live: [b.name], back: [b.name] });

@@ -37,10 +37,10 @@ test("the conversation's rows aren't holes in the window's drag strip", () => {
 
 test("nothing new blocks the server or an agent on a child process", () => {
     // A spawnSync there stops every session, and the socket, until it returns.
-    expect(uses(["src/server", "src/agent", "src/util"], "**/*.ts", /\bspawnSync\(/g)).toEqual({
+    expect(uses(["src/server", "src/agent", "src/git", "src/github", "src/util"], "**/*.ts", /\bspawnSync\(/g)).toEqual({
         "src/agent/turn-snapshots.ts": 1,
-        "src/server/git-publish.ts": 1,
-        "src/server/worktrees.ts": 1,
+        "src/git/publish.ts": 1,
+        "src/git/worktrees.ts": 1,
         "src/util/git.ts": 2,
     });
 });

@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseRules } from "./helpers/contrast";
-import { clock, promptTime, shortPrompt } from "../gui/src/lib/format";
+import { clock, promptTime, shortPrompt } from "../src/words/format";
 
 const gui = join(import.meta.dir, "../gui/src");
 const css = (file: string) => parseRules(readFileSync(join(gui, "styles", file), "utf8"));

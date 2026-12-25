@@ -9,7 +9,8 @@ import { deflateSync } from "zlib";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const { cleanup } = isolate();
-const img = await import("../src/ui/images");
+const img = await import("../src/input/images");
+const { imageSize } = await import("../src/util/image-size");
 const origOpenSync = fs.openSync;
 
 /** Killed processes can linger as zombies for a moment until their new parent reaps them; a live one (these sleep for seconds) won't go. */
@@ -25,8 +26,9 @@ async function goneSoon(pid: number, ms = 1500): Promise<boolean> {
 }
 const { Editor, HISTORY_IMAGES, imagesIn, plainText, withoutImage } = await import("../src/ui/editor");
 const { App } = await import("../src/ui/app");
+const { stripAnsi } = await import("../src/util/ansi-text");
 const { Session } = await import("../src/agent/session");
-const { expandMentions } = await import("../src/ui/mentions");
+const { expandMentions } = await import("../src/input/mentions");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { paths } = await import("../src/config/paths");
 
@@ -45,7 +47,7 @@ function pngChunk(type: string, data: Buffer): Buffer {
 }
 
 /** An RGB PNG, black; `size` pads it to that many bytes with a private ancillary chunk. */
-function png(w = 2, h = 2, size = 0): Buffer {
+function png(w = 2, h = 2, size = 0): Buffer<ArrayBuffer> {
     const ihdr = Buffer.alloc(13);
     ihdr.writeUInt32BE(w, 0);
     ihdr.writeUInt32BE(h, 4);
@@ -144,8 +146,8 @@ function newApp(cwd = tempDir()) {
     app.notice = (m: string) => void notices.push(m);
     return { app, notices };
 }
-const paste = (app: AppT, s: string) => (app as any).onKey({ name: "paste", paste: s });
-const settle = (app: AppT) => Promise.all([...((app as any).preparing as Map<number, Promise<void>>).values()]);
+const paste = (app: AppT, s: string) => (app as any).keyboard.onKey({ name: "paste", paste: s });
+const settle = (app: AppT) => Promise.all([...((app as any).composer.preparing as Map<number, Promise<void>>).values()]);
 const value = (app: AppT) => app.editor.value();
 const captureTurns = (app: AppT) => {
     const sent: { text: string; images: { name: string; bytes: number; mediaType: string }[] }[] = [];
@@ -163,7 +165,7 @@ const image = (name: string, bytes = 1) => ({ name, bytes, part: { type: "image"
 /** A sips stand-in: writes `out` (a 2000×1 PNG) once `gate` resolves. */
 function fakeSips(gate: Promise<unknown> = Promise.resolve(), out = png(2000, 1, 500)) {
     const calls: string[][] = [];
-    const run: import("../src/ui/images").Runner = async (argv) => {
+    const run: import("../src/input/images").Runner = async (argv) => {
         calls.push(argv);
         await gate;
         writeFileSync(argv[argv.indexOf("--out") + 1]!, out);
@@ -281,7 +283,7 @@ describe("pasting image paths", () => {
             paste(app, "// load ./foo.png\n");
             expect(value(app)).toBe("// load ./foo.png\n");
             expect(notices).toEqual([]);
-            expect((app as any).preparing.size).toBe(0);
+            expect((app as any).composer.preparing.size).toBe(0);
         }
     });
     test("one unescaped line is one path only when it names a real image", async () => {
@@ -461,7 +463,7 @@ describe("placeholders are attachments, not text", () => {
         const { app } = newApp();
         app.editor.attachImage(image("old.png"));
         app.editor.clear();
-        for (const ch of "[Image #1]") (app as any).onKey({ name: "text", text: ch });
+        for (const ch of "[Image #1]") (app as any).keyboard.onKey({ name: "text", text: ch });
         expect(app.editor.attachedImages()).toEqual([]);
         const sent = captureTurns(app);
         await submit(app);
@@ -539,12 +541,12 @@ describe("queued prompts keep their images", () => {
 
     test("the running turn takes the plain messages; one with images gets its own turn (and doesn't hold a later steer back)", async () => {
         const app = await queueWithImage();
-        (app as any).printUser = () => {};
-        expect((app as any).drainQueued()).toEqual(["first", "after"]);
-        expect((app as any).drainQueued()).toEqual([]);
+        (app as any).transcript.printUser = () => {};
+        expect((app as any).queue.drainQueued()).toEqual(["first", "after"]);
+        expect((app as any).queue.drainQueued()).toEqual([]);
         app.busy = false;
         const sent = captureTurns(app);
-        await app.submitText((app as any).queued.shift());
+        await app.submitText((app as any).queue.queued.shift());
         expect(sent).toEqual([{ text: "[Image #1] look", images: [expect.objectContaining({ name: "q.png", bytes: 300 })] }]);
     });
     test("an interrupt hands queued images back even after the editor's undo history has moved on", async () => {
@@ -553,8 +555,8 @@ describe("queued prompts keep their images", () => {
         for (let i = 0; i < 250; i++) app.editor.insert(i % 2 ? "x" : " ");
         app.editor.clear();
         app.editor.insert("draft");
-        (app as any).returnQueued();
-        (app as any).returnQueued();
+        (app as any).queue.returnQueued();
+        (app as any).queue.returnQueued();
         expect(value(app)).toBe("first\n[Image #1] look\nafter\ndraft");
         expect(app.editor.attachedImages().map((i) => i.bytes)).toEqual([300]);
         const sent = captureTurns(app);
@@ -568,13 +570,13 @@ describe("queued prompts keep their images", () => {
         a.interrupt = () => {
             throw new Error("esc shouldn't interrupt while messages are queued");
         };
-        a.takeBackQueued();
+        a.queue.takeBackQueued();
         expect(value(app)).toBe("after");
         a.editor.set("");
-        a.takeBackQueued();
+        a.queue.takeBackQueued();
         expect(value(app)).toBe("[Image #1] look");
         expect(app.editor.attachedImages().map((i) => i.bytes)).toEqual([300]);
-        expect(a.queued.map((d: { text: string }) => d.text)).toEqual(["first"]);
+        expect(a.queue.queued.map((d: { text: string }) => d.text)).toEqual(["first"]);
     });
     test("after an interrupt, a queued command with an image goes to history with it, not into the draft", async () => {
         const { app } = newApp();
@@ -587,7 +589,7 @@ describe("queued prompts keep their images", () => {
         await submit(app);
         await app.submitText("plain");
         app.editor.insert("draft");
-        (app as any).returnQueued();
+        (app as any).queue.returnQueued();
         expect(value(app)).toBe("plain\ndraft");
         app.editor.set("");
         app.editor.historyPrev();
@@ -603,7 +605,7 @@ describe("images still being prepared", () => {
         writeFileSync(join(dir, "big.png"), png(9000, 1));
         writeFileSync(join(dir, "small.png"), png(1, 1, 200));
         const sips = fakeSips(gate);
-        app.imagePrep = { run: sips.run, platform: "darwin" };
+        app.composer.imagePrep = { run: sips.run, platform: "darwin" };
         paste(app, `${dir}/big.png ${dir}/small.png`);
         return { app, notices };
     }
@@ -618,10 +620,21 @@ describe("images still being prepared", () => {
         expect(sent[0]!.text).toBe("[Image #1] [Image #2] ");
         expect(sent[0]!.images.map((i) => [i.name, i.bytes])).toEqual([["big.png", 500], ["small.png", 200]]);
     });
+    test("the line says it's waiting on them, until Esc brings the prompt back", async () => {
+        const { app } = twoPaths(new Promise(() => {}));
+        const sent = captureTurns(app);
+        const done = submit(app);
+        expect(stripAnsi((app as any).footer(100))).toContain("Preparing images (esc to cancel)");
+        app.composer.pendingSubmit!.cancel();
+        await done;
+        expect(stripAnsi((app as any).footer(100))).not.toContain("Preparing images");
+        expect(value(app)).toBe("[Image #1] [Image #2] ");
+        expect(sent).toEqual([]);
+    });
     test("past the bound they're left out with a notice, and never land in the next prompt", async () => {
         let release!: () => void;
         const { app, notices } = twoPaths(new Promise<void>((r) => (release = r)));
-        app.attachWaitMs = 20;
+        app.composer.attachWaitMs = 20;
         const sent = captureTurns(app);
         await submit(app);
         expect(sent[0]!.text).toBe(" [Image #2] ");
@@ -638,7 +651,7 @@ describe("images still being prepared", () => {
     });
     test("Ctrl+V reserves its place too, and an empty clipboard leaves nothing behind", async () => {
         const { app } = newApp();
-        app.imagePrep = {
+        app.composer.imagePrep = {
             run: async (argv) => {
                 writeFileSync(argv[argv.length - 1]!, png(4, 4));
                 return { code: 0, stdout: Buffer.alloc(0) };
@@ -646,16 +659,16 @@ describe("images still being prepared", () => {
             platform: "darwin",
         };
         app.editor.insert("a ");
-        (app as any).onKey({ name: "v", ctrl: true });
+        (app as any).keyboard.onKey({ name: "v", ctrl: true });
         app.editor.insert(" b");
         await settle(app);
         expect(value(app)).toBe("a [Image #1] b");
         expect(app.editor.attachedImages().map((i) => i.name)).toEqual(["clipboard.png"]);
-        app.imagePrep = { run: async () => ({ code: 1, stdout: Buffer.alloc(0) }), platform: "darwin" };
-        (app as any).onKey({ name: "v", ctrl: true });
+        app.composer.imagePrep = { run: async () => ({ code: 1, stdout: Buffer.alloc(0) }), platform: "darwin" };
+        (app as any).keyboard.onKey({ name: "v", ctrl: true });
         await settle(app);
         expect(value(app)).toBe("a [Image #1] b");
-        expect((app as any).flash.text).toBe("No image on the clipboard");
+        expect((app as any).line.hint).toBe("No image on the clipboard");
     });
 });
 
@@ -667,13 +680,13 @@ describe("limits", () => {
         expect(img.planImage(1000)).toBe("downscale");
     });
     test("imageSize reads PNG, JPEG, GIF and every WebP flavour", () => {
-        expect(img.imageSize(png(321, 123))).toEqual({ width: 321, height: 123 });
-        expect(img.imageSize(jpeg(40, 24))).toEqual({ width: 40, height: 24 });
-        expect(img.imageSize(gif(7, 5))).toEqual({ width: 7, height: 5 });
-        expect(img.imageSize(webp(9, 3))).toEqual({ width: 9, height: 3 });
-        expect(img.imageSize(webp(9000, 1, true))).toEqual({ width: 9000, height: 1 });
-        expect(img.imageSize(LOSSY_WEBP)).toEqual({ width: 3, height: 2 });
-        expect(img.imageSize(png().subarray(0, 16))).toBeUndefined();
+        expect(imageSize(png(321, 123))).toEqual({ width: 321, height: 123 });
+        expect(imageSize(jpeg(40, 24))).toEqual({ width: 40, height: 24 });
+        expect(imageSize(gif(7, 5))).toEqual({ width: 7, height: 5 });
+        expect(imageSize(webp(9, 3))).toEqual({ width: 9, height: 3 });
+        expect(imageSize(webp(9000, 1, true))).toEqual({ width: 9000, height: 1 });
+        expect(imageSize(LOSSY_WEBP)).toEqual({ width: 3, height: 2 });
+        expect(imageSize(png().subarray(0, 16))).toBeUndefined();
     });
     test("a 9000×1 WebP isn't sent as is: shrunk with sips, or refused elsewhere", async () => {
         const wide = webp(9000, 1, true);
@@ -789,7 +802,7 @@ describe("@path mentions", () => {
 });
 
 describe("a prompt sent while its images are still being prepared", () => {
-    const key = (app: AppT, k: object) => (app as any).onKey(k);
+    const key = (app: AppT, k: object) => (app as any).keyboard.onKey(k);
     const type = (app: AppT, s: string) => {
         for (const ch of s) key(app, { name: "text", text: ch });
     };
@@ -801,7 +814,7 @@ describe("a prompt sent while its images are still being prepared", () => {
         const dir = tempDir();
         writeFileSync(join(dir, "big.png"), png(9000, 1));
         writeFileSync(join(dir, "small.png"), png(1, 1, 200));
-        app.imagePrep = { run: fakeSips(gate).run, platform: "darwin" };
+        app.composer.imagePrep = { run: fakeSips(gate).run, platform: "darwin" };
         paste(app, `${dir}/big.png ${dir}/small.png`);
         return { app, notices, dir, release, sent: captureTurns(app) };
     }
@@ -849,7 +862,7 @@ describe("a prompt sent while its images are still being prepared", () => {
         const { app, notices, dir, release, sent } = slowDraft();
         key(app, { name: "enter" });
         let releaseLater!: () => void;
-        app.imagePrep = { run: fakeSips(new Promise<void>((r) => (releaseLater = r))).run, platform: "darwin" };
+        app.composer.imagePrep = { run: fakeSips(new Promise<void>((r) => (releaseLater = r))).run, platform: "darwin" };
         writeFileSync(join(dir, "later.png"), png(9000, 1));
         paste(app, `${dir}/later.png`);
         release();
@@ -918,7 +931,7 @@ describe("commands that won't stop", () => {
         const dir = tempDir();
         const f = join(dir, "pid");
         const script = join(dir, "exit.ts");
-        writeFileSync(script, `const img = await import(${JSON.stringify(join(import.meta.dir, "../src/ui/images.ts"))});\nvoid img.runCommand(["sh", "-c", "echo $$ > '${f}'; exec sleep 30"], 60_000);\nawait Bun.sleep(300);\nprocess.exit(0);\n`);
+        writeFileSync(script, `const img = await import(${JSON.stringify(join(import.meta.dir, "../src/input/images.ts"))});\nvoid img.runCommand(["sh", "-c", "echo $$ > '${f}'; exec sleep 30"], 60_000);\nawait Bun.sleep(300);\nprocess.exit(0);\n`);
         const child = Bun.spawn([process.execPath, "--no-env-file", script], { stdout: "ignore", stderr: "ignore" });
         await child.exited;
         const pid = Number(readFileSync(f, "utf8"));
@@ -938,7 +951,7 @@ describe("editing the prompt in $VISUAL (Ctrl+G)", () => {
             process.env.VISUAL = f;
         } else process.env.VISUAL = "true";
         try {
-            await (app as any).externalEditor();
+            await (app as any).keyboard.externalEditor();
         } finally {
             if (saved === undefined) delete process.env.VISUAL;
             else process.env.VISUAL = saved;
@@ -992,12 +1005,12 @@ describe("slash commands with images", () => {
     test("a command that can't use images isn't run, and the draft stays with its images", async () => {
         const { app, notices } = newApp();
         const sent = captureTurns(app);
-        const title = app.session.meta.title;
+        const title = app.session.title;
         app.editor.insert("/rename ");
         app.editor.attachImage(image("pic.png"));
         await submit(app);
         expect(sent).toEqual([]);
-        expect(app.session.meta.title).toBe(title);
+        expect(app.session.title).toBe(title);
         expect(notices.join()).toContain("/rename can't take images");
         expect(value(app)).toBe("/rename [Image #1]");
         expect(app.editor.attachedImages().map((i) => i.name)).toEqual(["pic.png"]);
@@ -1005,7 +1018,7 @@ describe("slash commands with images", () => {
 });
 
 describe("history keeps images in memory", () => {
-    const key = (app: AppT, k: object) => (app as any).onKey(k);
+    const key = (app: AppT, k: object) => (app as any).keyboard.onKey(k);
     test("↑ after sending an image prompt brings the image back; history on disk stays plain text", async () => {
         const cwd = tempDir();
         const { app } = newApp(cwd);
@@ -1020,7 +1033,7 @@ describe("history keeps images in memory", () => {
         expect(app.editor.attachedImages().map((i) => i.name)).toEqual(["a.png"]);
         await submit(app);
         expect(sent.map((s) => s.images.map((i) => i.name))).toEqual([["a.png"], ["a.png"]]);
-        const { loadPromptHistory } = await import("../src/agent/session");
+        const { loadPromptHistory } = await import("../src/agent/prompt-history");
         expect(loadPromptHistory(cwd).at(-1)).toBe("see [Image #1]");
     });
     test("a cancelled waiting prompt recalled from history has its images", async () => {
@@ -1028,7 +1041,7 @@ describe("history keeps images in memory", () => {
         const dir = tempDir();
         writeFileSync(join(dir, "big.png"), png(9000, 1));
         let release!: () => void;
-        app.imagePrep = { run: fakeSips(new Promise<void>((r) => (release = r))).run, platform: "darwin" };
+        app.composer.imagePrep = { run: fakeSips(new Promise<void>((r) => (release = r))).run, platform: "darwin" };
         paste(app, `${dir}/big.png`);
         app.editor.insert("original");
         const sent = captureTurns(app);
@@ -1066,8 +1079,8 @@ describe("history keeps images in memory", () => {
 describe("a submission whose only image never arrives", () => {
     function pendingClipboard(result: Promise<unknown>) {
         const { app, notices } = newApp();
-        app.imagePrep = { run: async () => (await result, { code: 1, stdout: Buffer.alloc(0) }), platform: "darwin" };
-        (app as any).onKey({ name: "v", ctrl: true });
+        app.composer.imagePrep = { run: async () => (await result, { code: 1, stdout: Buffer.alloc(0) }), platform: "darwin" };
+        (app as any).keyboard.onKey({ name: "v", ctrl: true });
         expect(value(app)).toBe("[Image #1]");
         return { app, notices, sent: captureTurns(app) };
     }
@@ -1079,14 +1092,19 @@ describe("a submission whose only image never arrives", () => {
         await done;
         expect(sent).toEqual([]);
         expect(value(app)).toBe("");
-        expect((app as any).flash.text).toBe("No image on the clipboard");
+        expect((app as any).line.hint).toBe("No image on the clipboard");
     });
     test("past the wait bound: no turn starts", async () => {
         const { app, notices, sent } = pendingClipboard(new Promise(() => {}));
-        app.attachWaitMs = 20;
+        app.composer.attachWaitMs = 20;
+        const drawn: string[] = [];
+        app.renderLive = () => void drawn.push(stripAnsi((app as any).footer(100)));
         await submit(app);
         expect(sent).toEqual([]);
         expect(value(app)).toBe("");
+        // What's on screen no longer says it waits.
+        expect(drawn.join()).toContain("Preparing images");
+        expect(drawn.at(-1)).not.toContain("Preparing images");
         expect(notices.join()).toContain("Image #1 wasn't ready in time");
     });
 });
@@ -1103,7 +1121,7 @@ describe("busy slash commands keep their drafts", () => {
         expect(notices).toEqual([]);
         expect(value(app)).toBe("");
         app.busy = false;
-        await app.submitText((app as any).queued.shift());
+        await app.submitText((app as any).queue.queued.shift());
         expect(sent).toEqual([{ text: "[Image #1]", images: [expect.objectContaining({ name: "plan.png" })] }]);
     });
     test("a refused command goes back to the prompt", async () => {

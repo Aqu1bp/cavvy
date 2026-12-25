@@ -2,6 +2,7 @@
 // the pointer comes to it or it's opened, and it's put in its place. And a turn sent with its work folded
 // (Turn.folded) is filled in where it is when it's asked for whole (session.turn), its sub-agents with it: asked for as
 // the pointer or focus comes to its "Worked for", and a click before it's come shows its rows at once.
+import { blankAnswer } from "../helpers/gui-socket";
 import assert from "node:assert/strict";
 import { tip } from "../../gui/src/lib/tip";
 import { readFileSync } from "node:fs";
@@ -9,11 +10,11 @@ import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { Socket } from "../helpers/gui-socket";
 import { boundary } from "../helpers/render-boundary";
 import { all, component, node, renderer, text } from "../helpers/gui-render";
-import * as format from "../../gui/src/lib/format";
+import * as format from "../../src/words/format";
 import * as live from "../../gui/src/lib/live-line";
-import * as notices from "../../gui/src/lib/notices";
-import * as cards from "../../gui/src/lib/cards";
-import { splitComments } from "../../gui/src/lib/review-comments";
+import * as notices from "../../src/words/notices";
+import * as cards from "../../src/words/cards";
+import { splitComments } from "../../src/words/review-comments";
 
 Object.assign(globalThis, {
     window: new EventTarget(),
@@ -43,14 +44,17 @@ class ServerSocket extends Socket {
         else if (method === "hello" || method === "settings.get") reply({});
         else if (method === "session.close" || method === "session.shown") reply(null);
         else if (method === "sessions.lists") reply({ sessions: [], archived: [], seq: 0 });
-        else reply([]);
+        else reply(blankAnswer(method));
     }
 }
 globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r)); };
 const calls = (m: string) => asked.filter((a) => a.method === m);
 
-const { start, rpc, openSession, loadBlock, loadTurn, handleFor } = await import("../../gui/src/state/app");
+const { start } = await import("../../gui/src/state/events");
+const { rpc } = await import("../../gui/src/state/app");
+const { openSession } = await import("../../gui/src/state/navigation");
+const { loadBlock, loadTurn, handleFor } = await import("../../gui/src/state/handles");
 
 // The turn as the transcript draws it (TurnView.tsx), with the real loadTurn; its rows say each call and its output.
 const read = (file: string) => readFileSync(new URL(`../../gui/src/${file}`, import.meta.url), "utf8").replace(/^import [\s\S]*?;\n/gm, "");

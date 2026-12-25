@@ -21,11 +21,11 @@ for (const provider of CLIS)
                     expect((await h.send("first")).status).toBe("done");
                     const id = h.rt.session.backends.get(provider)!.id;
                     const pid = h.lastProc().pid;
-                    expect(await h.rt.switchModel(API)).toBe(true);
+                    expect(await h.rt.models.switchModel(API)).toBe(true);
                     expect((await h.send(`hello ${TOKEN}`)).status).toBe("done");
                     const answer = h.lastAnswer().trim().slice(0, 40);
                     expect(answer.length).toBeGreaterThan(5);
-                    expect(await h.rt.switchModel(`${provider}:default`)).toBe(true);
+                    expect(await h.rt.models.switchModel(`${provider}:default`)).toBe(true);
                     expect((await h.send("go on now")).status).toBe("done");
                     // Live, its process was kept: the prompt goes to it. Per run, a new one resumes the session.
                     if (live) expect([h.opened(), h.lastProc().pid]).toEqual([["new"], pid]);
@@ -72,13 +72,13 @@ for (const live of [true, false])
             expect((await h.send("alpha-word")).status).toBe("done");
             const cc = h.rt.session.backends.get("claude-code")!.id;
             const ccAnswer = h.lastAnswer().trim().split("\n")[0]!;
-            expect(await h.rt.switchModel("codex:default")).toBe(true);
+            expect(await h.rt.models.switchModel("codex:default")).toBe(true);
             expect((await h.send("bravo-word")).status).toBe("done");
             const cxAnswer = h.lastAnswer().trim().split("\n")[0]!;
             expect(ccAnswer).not.toBe(cxAnswer);
-            expect(await h.rt.switchModel("claude-code:default")).toBe(true);
+            expect(await h.rt.models.switchModel("claude-code:default")).toBe(true);
             expect((await h.send("charlie-word")).status).toBe("done");
-            expect(await h.rt.switchModel("codex:default")).toBe(true);
+            expect(await h.rt.models.switchModel("codex:default")).toBe(true);
             expect((await h.send("delta-word")).status).toBe("done");
 
             const [a, c] = h.prompts("claude-code");
@@ -108,13 +108,13 @@ for (const provider of CLIS)
         test(`gap 4: ${provider}, ${mode(live)}: /compact on an API model, then the CLI: a new session, handed the summary; the old one is never used`, async () => {
             await withApp(provider, live, async (h) => {
                 expect((await h.send("first")).status).toBe("done");
-                expect(await h.rt.switchModel(API)).toBe(true);
+                expect(await h.rt.models.switchModel(API)).toBe(true);
                 expect((await h.send(`hello ${TOKEN}`)).status).toBe("done");
                 await h.rt.compact();
                 const summary = h.rt.session.summary;
                 expect(summary?.trim().length).toBeGreaterThan(10);
                 expect(h.rt.session.backends.has(provider)).toBe(false);
-                expect(await h.rt.switchModel(`${provider}:default`)).toBe(true);
+                expect(await h.rt.models.switchModel(`${provider}:default`)).toBe(true);
                 expect((await h.send("go on now")).status).toBe("done");
                 // Nothing resumed: the old session (or thread) isn't continued, here or by a process kept for it.
                 expect(h.opened()).toEqual(["new", "new"]);
@@ -129,8 +129,8 @@ for (const provider of CLIS)
 
 /** Rewind the conversation (not files) to the prompt at `index`, as the GUI does. */
 async function rewind(h: SwitchApp, index: number) {
-    const plan = await h.rt.rewindPlan(index);
-    await h.rt.rewind(index, plan.planId, false, true);
+    const plan = await h.rt.rewinds.plan(index);
+    await h.rt.rewinds.rewind(index, plan.planId, false, true);
 }
 const promptIndex = (h: SwitchApp, word: string) => h.rt.session.messages.findIndex((m) => m.role === "user" && m.meta?.kind === "prompt" && JSON.stringify(m.content).includes(word));
 
@@ -144,12 +144,12 @@ for (const provider of CLIS)
                     expect((await h.send("first")).status).toBe("done");
                     const id = h.rt.session.backends.get(provider)!.id;
                     const pid = h.lastProc().pid;
-                    expect(await h.rt.switchModel(API)).toBe(true);
+                    expect(await h.rt.models.switchModel(API)).toBe(true);
                     expect((await h.send(`kept ${TOKEN}`)).status).toBe("done");
                     expect((await h.send(`dropped ${DROPPED}`)).status).toBe("done");
                     await rewind(h, promptIndex(h, DROPPED));
                     expect(h.rt.session.backends.get(provider)?.id).toBe(id);
-                    expect(await h.rt.switchModel(`${provider}:default`)).toBe(true);
+                    expect(await h.rt.models.switchModel(`${provider}:default`)).toBe(true);
                     expect((await h.send("go on now")).status).toBe("done");
                     if (live) expect([h.opened(), h.lastProc().pid]).toEqual([["new"], pid]);
                     else expect(h.opened()).toEqual(["new", id]);
@@ -186,9 +186,9 @@ for (const provider of CLIS)
             await withApp(provider, false, async (h) => {
                 expect((await h.send("first")).status).toBe("done");
                 const id = h.rt.session.backends.get(provider)!.id;
-                expect(await h.rt.switchModel(API)).toBe(true);
+                expect(await h.rt.models.switchModel(API)).toBe(true);
                 expect((await h.send(`hello ${TOKEN}`)).status).toBe("done");
-                expect(await h.rt.switchModel(`${provider}:default`)).toBe(true);
+                expect(await h.rt.models.switchModel(`${provider}:default`)).toBe(true);
                 // Gone from Default's history: the CLI can't resume it.
                 rmSync(transcript(provider, h.cwd, id));
                 const before = h.prompts().length;
@@ -215,9 +215,9 @@ for (const provider of CLIS)
                 true,
                 async (h) => {
                     expect((await h.send("first")).status).toBe("done");
-                    expect(await h.rt.switchModel(API)).toBe(true);
+                    expect(await h.rt.models.switchModel(API)).toBe(true);
                     expect((await h.send(`hello ${TOKEN}`)).status).toBe("done");
-                    expect(await h.rt.switchModel(`${provider}:default`)).toBe(true);
+                    expect(await h.rt.models.switchModel(`${provider}:default`)).toBe(true);
                     writeFileSync(arm, "");
                     const before = h.prompts().length;
                     expect((await h.send("go on now")).status).toBe("done");
@@ -231,9 +231,9 @@ for (const provider of CLIS)
                     expect(h.prompts().at(-1)).toBe("and again");
                     // Another model's turn after it: only that goes back, not the hook's words again.
                     const NEXT = "heron-ladle-409";
-                    expect(await h.rt.switchModel(API)).toBe(true);
+                    expect(await h.rt.models.switchModel(API)).toBe(true);
                     expect((await h.send(`hello ${NEXT}`)).status).toBe("done");
-                    expect(await h.rt.switchModel(`${provider}:default`)).toBe(true);
+                    expect(await h.rt.models.switchModel(`${provider}:default`)).toBe(true);
                     expect((await h.send("last one")).status).toBe("done");
                     const p = h.prompts().at(-1)!;
                     expect([count(p, NEXT), count(p, TOKEN), count(p, "run the linter too")]).toEqual([1, 0, 0]);

@@ -1,6 +1,7 @@
 // The branch picked on Home for the next chat's own worktree to start from (state/app.ts, state/actions.ts send): each
 // folder's own, sent with the chat, and gone once that chat is made unless another was picked meanwhile. Run against
 // the real app store and a fake server by gui-home-start.test.ts.
+import { blankAnswer } from "../helpers/gui-socket";
 import assert from "node:assert/strict";
 import { Socket } from "../helpers/gui-socket";
 
@@ -34,28 +35,31 @@ class ServerSocket extends Socket {
         else if (method === "sessions.lists") reply({ sessions: [], archived: [], seq: 0 });
         else if (method === "settings.get") reply({});
         else if (["projects.recent", "providers.list", "models.list", "limits.get"].includes(method)) reply([]);
-        else reply(null);
+        else reply(blankAnswer(method));
     }
 }
 globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
 const settle = async () => { for (let i = 0; i < 6; i++) await new Promise<void>((r) => setImmediate(r)); };
 
 const app = await import("../../gui/src/state/app");
+const events = await import("../../gui/src/state/events");
+const choices = await import("../../gui/src/state/home");
+const notices = await import("../../gui/src/state/toasts");
 const { send } = await import("../../gui/src/state/actions");
 Object.assign(app.rpc, { credentials: async () => ({ url: "ws://test", token: "test" }) });
-app.start();
+events.start();
 await settle();
 Socket.instances.at(-1)!.open();
 await settle();
 
 const home = (cwd: string) => { app.setApp("activeId", undefined); app.setApp("homeCwd", cwd); };
-const picked = (cwd: string, on?: string) => app.startPicked(cwd, on);
-const cards = () => app.toasts.filter((t) => t.level === "error").map((t) => t.message);
+const picked = (cwd: string, on?: string) => choices.startPicked(cwd, on);
+const cards = () => notices.toasts.filter((t) => t.level === "error").map((t) => t.message);
 
 // Each folder's own, and each machine's.
 home("/a");
-app.pickStart("/a", undefined, "refs/heads/release");
-app.pickStart("/b", undefined, "refs/heads/develop");
+choices.pickStart("/a", undefined, "refs/heads/release");
+choices.pickStart("/b", undefined, "refs/heads/develop");
 assert.deepEqual([picked("/a"), picked("/b"), picked("/a", "box"), picked("/c")], ["refs/heads/release", "refs/heads/develop", undefined, undefined]);
 
 // Sent from there: it starts the chat's worktree, and the next chat is back to the usual one. The other folder keeps its own.
@@ -65,49 +69,49 @@ assert.deepEqual([picked("/a"), picked("/b")], [undefined, "refs/heads/develop"]
 
 // Another picked while the first one's worktree is made: that one stays, for the next chat.
 home("/a");
-app.pickStart("/a", undefined, "refs/heads/one");
+choices.pickStart("/a", undefined, "refs/heads/one");
 let release!: () => void;
 hold = new Promise((r) => (release = r));
 const sending = send("first");
 await settle();
-app.pickStart("/a", undefined, "refs/heads/two");
-app.setHomeDirect(app.homeKey("/a", undefined));
+choices.pickStart("/a", undefined, "refs/heads/two");
+choices.setHomeDirect(choices.homeKey("/a", undefined));
 release();
 assert.equal(await sending, true);
 hold = undefined;
 assert.equal(asked.at(-1)!.worktree!.from, "refs/heads/one");
 assert.equal(picked("/a"), "refs/heads/two");
-assert.equal(app.homeDirect(), app.homeKey("/a", undefined));
+assert.equal(choices.homeDirect(), choices.homeKey("/a", undefined));
 
 // The folder itself: no worktree, so nothing to start from; then its own again.
 home("/a");
 assert.equal(await send("in the folder"), true);
 assert.equal(asked.at(-1)!.worktree, undefined);
-assert.equal(app.homeDirect(), undefined);
+assert.equal(choices.homeDirect(), undefined);
 
 // Gone meanwhile: said, nothing sent, and still picked. Picking another takes the card away.
 home("/a");
-app.pickStart("/a", undefined, "refs/heads/gone");
+choices.pickStart("/a", undefined, "refs/heads/gone");
 assert.equal(await send("again"), false);
 assert.deepEqual([cards(), picked("/a"), app.app.activeId], [["There's no branch named gone any more."], "refs/heads/gone", undefined]);
-app.pickStart("/b", undefined, "refs/heads/main");
+choices.pickStart("/b", undefined, "refs/heads/main");
 assert.equal(cards().length, 1);
-app.pickStart("/a", undefined, "refs/heads/release");
+choices.pickStart("/a", undefined, "refs/heads/release");
 assert.deepEqual(cards(), []);
 
 // Two folders' branches gone: each card goes with its own folder's next pick, and one said of both with the last.
 const goneIn = async (cwd: string, name: string) => {
     home(cwd);
-    app.pickStart(cwd, undefined, `refs/heads/${name}`);
+    choices.pickStart(cwd, undefined, `refs/heads/${name}`);
     assert.equal(await send("again"), false);
 };
 await goneIn("/a", "gone");
 await goneIn("/b", "gone-too");
-app.pickStart("/a", undefined, "refs/heads/release");
+choices.pickStart("/a", undefined, "refs/heads/release");
 assert.deepEqual(cards(), ["There's no branch named gone-too any more."]);
 await goneIn("/a", "gone-too");
-app.pickStart("/b", undefined, "refs/heads/main");
+choices.pickStart("/b", undefined, "refs/heads/main");
 assert.deepEqual(cards(), ["There's no branch named gone-too any more."]);
-app.pickStart("/a", undefined, "refs/heads/release");
+choices.pickStart("/a", undefined, "refs/heads/release");
 assert.deepEqual(cards(), []);
 process.exit(0);

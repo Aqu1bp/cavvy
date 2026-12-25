@@ -15,7 +15,7 @@ const { PermissionChecker } = await import("../src/permissions/checker");
 const { BUILTIN_TOOLS } = await import("../src/tools/index");
 const { rewindCommand } = await import("../src/commands/rewind");
 const { paths } = await import("../src/config/paths");
-const { stripAnsi } = await import("../src/ui/ansi");
+const { stripAnsi } = await import("../src/util/ansi-text");
 import type { AssistantMessage, Message, UserMessage } from "../src/providers/types";
 import type { ToolState } from "../src/tools/types";
 import type { PermissionMode } from "../src/permissions/modes";
@@ -434,7 +434,7 @@ describe("rewinding the conversation", () => {
         const target = rewindTargets(session.messages).find((t) => t.text === "two")!;
         agent.rewind(target.index);
         expect(session.messages.map((m) => (m.role === "user" ? m.meta?.display : (m.content[0] as { text: string }).text))).toEqual(["one", "done one"]);
-        expect(agent.contextTokens).toBe(0);
+        expect(agent.context.contextTokens).toBe(0);
         expect(session.cost).toBe(cost);
 
         const loaded = Session.load(session.path);
@@ -469,13 +469,13 @@ describe("rewinding the conversation", () => {
         await run("two");
         expect(state.todos.map((t) => t.content)).toEqual(["second"]);
         expect(state.fileState.has(a)).toBe(true);
-        expect(agent.contextTokens).toBeGreaterThan(0);
+        expect(agent.context.contextTokens).toBeGreaterThan(0);
 
         agent.rewind(rewindTargets(session.messages).find((t) => t.text === "two")!.index);
         expect(state.todos.map((t) => t.content)).toEqual(["first"]);
         expect(state.approvedPlan).toBeUndefined();
         expect(state.fileState.size).toBe(0);
-        expect(agent.contextTokens).toBe(0);
+        expect(agent.context.contextTokens).toBe(0);
         expect(cleared).toBe(1);
 
         // The note that went out with "two" is pending again, with the current mode.
@@ -523,7 +523,7 @@ describe("rewinding the conversation", () => {
         await s.run("start");
         expect(s.state.todos).toEqual(todos);
         expect(s.state.approvedPlan).toBe(plan);
-        await s.agent.compact({ auto: continuing, continuing, signal: new AbortController().signal });
+        await s.agent.context.compact({ auto: continuing, continuing, signal: new AbortController().signal });
         s.session.release();
         const reopened = Session.load(s.session.path);
         try {
@@ -570,7 +570,7 @@ describe("rewinding the conversation", () => {
             clear: [{ name: "TodoWrite", input: { todos: [] } }, { name: "ExitPlanMode", input: { plan: "Not approved" } }],
         }, { mode: "plan", approvePlan: true });
         await s.run("start");
-        await s.agent.compact({ auto: false, signal: new AbortController().signal });
+        await s.agent.context.compact({ auto: false, signal: new AbortController().signal });
         s.state.todos[0]!.content = "An in-memory mutation";
         resetToolState(s.state, s.session.messages);
         expect(s.state.todos).toEqual(todos);
@@ -590,7 +590,7 @@ describe("rewinding the conversation", () => {
         expect(s.state.todos).toEqual(todos);
         expect(s.state.approvedPlan).toBe(plan);
         await s.run("clear");
-        await s.agent.compact({ auto: true, idle: true, signal: new AbortController().signal });
+        await s.agent.context.compact({ auto: true, idle: true, signal: new AbortController().signal });
         s.session.release();
         const reopened = Session.load(s.session.path);
         try {
@@ -613,7 +613,7 @@ describe("rewinding the conversation", () => {
             await s.run("start");
             s.state.todos = [{ content: `Use ${secret}`, status: "pending", activeForm: `Using ${secret}` }];
             s.state.approvedPlan = `Plan with ${secret}`;
-            await s.agent.compact({ auto: false, signal: new AbortController().signal });
+            await s.agent.context.compact({ auto: false, signal: new AbortController().signal });
             expect(JSON.stringify(s.session.messages)).not.toContain(secret);
             expect(readFileSync(s.session.path, "utf8")).not.toContain(secret);
             resetToolState(s.state, s.session.messages);
@@ -753,11 +753,13 @@ describe("/rewind command", () => {
             print: (l: string[]) => printed.push(...l.map((x) => stripAnsi(x))),
             notice: (m: string) => printed.push(m),
             init: { trusted: s.trusted },
-            showDialog: async (d: any) => {
-                shown.push(d);
-                const answer = answers.shift();
-                if (!answer) throw new Error("unexpected dialog");
-                return answer(d);
+            requests: {
+                showDialog: async (d: any) => {
+                    shown.push(d);
+                    const answer = answers.shift();
+                    if (!answer) throw new Error("unexpected dialog");
+                    return answer(d);
+                },
             },
         };
         return { app: app as any, printed, shown, input: () => input };

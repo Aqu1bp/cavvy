@@ -203,7 +203,8 @@ test("sent from Home into a worktree of its own, a session starts in the mode Ho
 });
 
 test("Home's mode is its folder's, as last inspected; another folder's isn't", async () => {
-    const { homeKey, homeShownMode, homeStartMode, setApp, setHomeInspected } = await import("../gui/src/state/app");
+    const { homeKey, homeShownMode, homeStartMode, setHomeInspected } = await import("../gui/src/state/home");
+    const { setApp } = await import("../gui/src/state/app");
     setApp("homeCwd", "/work/one");
     setHomeInspected({ key: homeKey("/work/one", undefined), own: true, mode: "plan" });
     expect(homeStartMode()).toBe("plan");
@@ -228,7 +229,8 @@ test("Home's mode is its folder's, as last inspected; another folder's isn't", a
 });
 
 test("Bypass picked on Home, then turned off, is no longer Home's pick", async () => {
-    const { homeModeOf, setApp } = await import("../gui/src/state/app");
+    const { homeModeOf } = await import("../gui/src/state/machines");
+    const { setApp } = await import("../gui/src/state/app");
     setApp("settings", { allowBypass: true });
     setApp("homeMode", "bypassPermissions");
     expect(homeModeOf()).toBe("bypassPermissions");

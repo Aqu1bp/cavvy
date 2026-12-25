@@ -380,15 +380,20 @@ run("new sessions freeze each configured default and reopening does not replace 
 
 run("terminal /account switches with the same handoff and refuses changes during a turn", async () => {
     const { App } = await import("../src/ui/app");
+    const { AccountChange } = await import("../src/agent/account-change");
     const { runCommand } = await import("../src/commands/index");
     const session = Session.create(root, { persist: false });
     session.push({ role: "user", content: [{ type: "text", text: "Keep this conversation" }] });
     session.setBackendSession("codex", "default-thread", 1);
     const notices: string[] = [];
     const app: any = {
-        session, busy: false, model: { provider: "codex" }, customCommands: [], adopts: [], releasing: new Map(), schedules: { cancelLimitResume() {} },
+        session, busy: false, model: { provider: "codex" }, customCommands: [], schedules: { cancelLimitResume() {} },
         print() {}, renderLive() {}, notice: (text: string) => notices.push(text),
     };
+    app.accountChange = new AccountChange(app, {
+        release() {}, dropAdopts() {}, stopped() {},
+        switched: (to, line) => app.notice(line?.notice.text ?? `Using ${to.name} · ${to.account.name}.`),
+    });
     app.setAccount = App.prototype.setAccount.bind(app);
     await runCommand(app, "/account codex personal");
     expect(session.accountId("codex")).toBe("personal");
@@ -417,7 +422,7 @@ run("terminal add-account cancellation and invalid input never launch a login", 
     let values: (string | undefined)[] = [undefined];
     const app: any = {
         cwd: root, busy: false, customCommands: [], print() {}, renderLive() {}, yieldIdleCompaction: async () => {},
-        notice: (text: string) => notices.push(text), showDialog: async () => values.shift(),
+        notice: (text: string) => notices.push(text), requests: { showDialog: async () => values.shift() },
         screen: { suspend: () => { launched = true; } },
     };
     await runCommand(app, "/login codex add");
@@ -430,7 +435,7 @@ run("terminal add-account cancellation and invalid input never launch a login", 
 
 run("CLI imports stay on Default when new chats default to another account", async () => {
     const { writeImportedSession } = await import("../src/server/cli-import");
-    const { findSession } = await import("../src/agent/session");
+    const { findSession } = await import("../src/agent/session-list");
     setDefaultAccount("codex", "personal");
     try {
         const id = writeImportedSession({

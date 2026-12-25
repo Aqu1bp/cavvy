@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { agentProvider, agentStep, fullCall, providerStack, stepWords } from "../gui/src/lib/agent-marks";
 import { runnerName } from "../gui/src/lib/background";
-import { plural } from "../gui/src/lib/format";
+import { plural } from "../src/words/format";
 import type { ToolBlock } from "../src/server/protocol";
 import { componentCode, elements } from "./gui-component-harness";
 

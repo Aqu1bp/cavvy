@@ -629,7 +629,7 @@ describe("the backend, on the live pool, against a fake agent", () => {
     });
 
     test("compaction isn't supported, and one-offs aren't answered", async () => {
-        expect((await backend.compact()).error).toMatch(/isn't supported for OpenCode/);
+        expect((await backend.compact({} as never)).error).toMatch(/isn't supported for OpenCode/);
         await expect(backend.stream({ messages: [] } as any)).rejects.toThrow(/runs whole turns only/);
     });
 

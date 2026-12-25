@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import { chmodSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
-import { stripAnsi } from "../src/ui/ansi";
+import { stripAnsi } from "../src/util/ansi-text";
 import { fakeLog, stopLiveCodex } from "./helpers/fake-env";
 import type { ChatRequest, ModelInfo } from "../src/providers/types";
 import type { Effort } from "../src/config/settings";
@@ -207,14 +207,14 @@ describe("the terminal app", () => {
                 customCommands: [], renderLive() {}, model: OTHER, cwd, settings, mode: "default", busy: false, notice() {}, print: (x: unknown) => printed.push(JSON.stringify(x)),
                 mcp: { servers: new Map(), promptCommands: () => [] }, listings: [{ provider: { id: "codex", name: "Codex" }, models: [OTHER, ASTRA], status: "ok" }], refreshListings: async () => {},
                 setModel: async (ref: string) => picked.push(ref),
-                showDialog: (d: any) => {
+                requests: { showDialog: (d: any) => {
                     for (const k of keys) {
                         d.onKey(key(k));
                         lines.push(stripAnsi(d.render(120, 40).find((l: string) => l.includes("Effort:")) ?? "").match(/◀ (.*) ▶/)?.[1] ?? "");
                     }
                     during = [...new Set([...during, settings.effort])];
                     return d.done;
-                },
+                } },
             };
             await runCommand(app, "/model");
             return lines;

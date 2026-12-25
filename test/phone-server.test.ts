@@ -38,7 +38,7 @@ async function connected(s: RunningServer) {
     const ep = await b.bind();
     cleanup.push(() => ep.close());
     const id = ep.id().toString();
-    const link = s.engine.phones!;
+    const link = s.engine.machines.phones!;
     const card = await link.allow({ id, name: "Ada's iPhone" });
     const c = await ep.connect(new iroh.EndpointAddr(iroh.EndpointId.fromString(card.id), null, await link.direct()), enc.encode(LINK_ALPN));
     const read = async (t: BiStream) => {
@@ -85,7 +85,7 @@ test("a phone's sign-in opens the server's socket from its own loopback, and a p
     // The desktop app's own socket isn't a phone's.
     expect((await socket(s, token, undefined, "/browser-host")).ws).toBeUndefined();
 
-    s.engine.phones!.remove(id);
+    s.engine.machines.phones!.remove(id);
     expect(await closed).toBe(4001);
     expect((await socket(s, token)).ws).toBeUndefined();
 });
@@ -172,10 +172,10 @@ test("a phone removed while its introduction waits for the servers isn't let in 
     const { id } = await connected(s);
     const fra = fake(() => ({ id: "b".repeat(64), name: "x", platform: "linux" }));
     let reached!: () => void;
-    (s.engine as any).servers = async () => ({ watchAll() {}, reached: () => new Promise<void>((r) => (reached = r)), connectedServers: () => new Map([["fra", fra]]) });
-    const answer = s.engine.introducePhone(s.engine.phones!.phone(id)!);
+    (s.engine as any).machines.servers = async () => ({ watchAll() {}, reached: () => new Promise<void>((r) => (reached = r)), connectedServers: () => new Map([["fra", fra]]) });
+    const answer = s.engine.machines.introducePhone(s.engine.machines.phones!.phone(id)!);
     while (!reached) await Bun.sleep(5);
-    await (s.engine as any).removePhone(id);
+    await (s.engine as any).machines.removePhone(id);
     reached();
     expect((await answer).machines).toEqual([]);
     expect(fra.asked.filter(([m]) => m === "phones.allow")).toEqual([]);
@@ -186,8 +186,8 @@ test("a removal that couldn't be made here isn't told to the servers", async () 
     saveServer({ name: "fra", destination: "me@example.com" } as never);
     const s = await server();
     const { id } = await connected(s);
-    (s.engine.phones as any).owning = () => { throw new Error("Another Cavvy open"); };
-    await expect((s.engine as any).removePhone(id)).rejects.toThrow("Another Cavvy open");
+    (s.engine.machines.phones as any).owning = () => { throw new Error("Another Cavvy open"); };
+    await expect((s.engine as any).machines.removePhone(id)).rejects.toThrow("Another Cavvy open");
     expect(existsSync(join(home, "server", "link", "removals.json"))).toBe(false);
 });
 
@@ -227,20 +227,20 @@ test("a removal waits for the server it's for, not another given its name since"
     const s = await server();
     const { id } = await connected(s);
     let up = new Map<string, ServerAsk>();
-    (s.engine as any).servers = async () => ({ watchAll() {}, connectedServers: () => up });
-    (s.engine as any).serverLinks = { connectedServers: () => up, stopAll: async () => {}, stopWatching() {} };
-    await (s.engine as any).removePhone(id);
+    (s.engine as any).machines.servers = async () => ({ watchAll() {}, connectedServers: () => up });
+    (s.engine as any).machines.serverLinks = { connectedServers: () => up, stopAll: async () => {}, stopWatching() {} };
+    await (s.engine as any).machines.removePhone(id);
     removeServer("box");
     saveServer({ name: "box", destination: "me@new.example.com" } as never);
     const other = fake(() => null);
     up = new Map([["box", other]]);
-    await (s.engine as any).phonesSettle("box");
+    await (s.engine as any).machines.phonesSettle("box");
     expect(other.asked).toEqual([]);
     removeServer("box");
     saveServer({ name: "again", destination: "me@old.example.com" } as never);
     const first = fake(() => null);
     up = new Map([["again", first]]);
-    await (s.engine as any).phonesSettle("again");
+    await (s.engine as any).machines.phonesSettle("again");
     expect(first.asked).toEqual([["phones.remove", { id }]]);
 });
 
@@ -249,14 +249,14 @@ test("a removal for a server on a port isn't taken for one whose address ends li
     const s = await server();
     const { id } = await connected(s);
     let up = new Map<string, ServerAsk>();
-    (s.engine as any).servers = async () => ({ watchAll() {}, connectedServers: () => up });
-    (s.engine as any).serverLinks = { connectedServers: () => up, stopAll: async () => {}, stopWatching() {} };
-    await (s.engine as any).removePhone(id);
+    (s.engine as any).machines.servers = async () => ({ watchAll() {}, connectedServers: () => up });
+    (s.engine as any).machines.serverLinks = { connectedServers: () => up, stopAll: async () => {}, stopWatching() {} };
+    await (s.engine as any).machines.removePhone(id);
     saveServer({ name: "two", destination: "2001:db8::1:2222" } as never);
     const one = fake(() => null), two = fake(() => null);
     up = new Map([["one", one], ["two", two]]);
-    await (s.engine as any).phonesSettle("two");
-    await (s.engine as any).phonesSettle("one");
+    await (s.engine as any).machines.phonesSettle("two");
+    await (s.engine as any).machines.phonesSettle("one");
     expect(two.asked).toEqual([]);
     expect(one.asked).toEqual([["phones.remove", { id }]]);
 });
@@ -267,7 +267,7 @@ test("a server added or removed in a window is told to the phones, and to no win
     const client = (name: string, far?: boolean) => ({ subs: new Set<string>(), send: (e: { type: string; count?: number }) => e.type === "servers.changed" && heard.push(`${name} ${e.count}`), ...(far ? { far } : {}) });
     const window = client("window"), phone = client("phone", true);
     for (const c of [window, phone]) (s.engine as any).clients.add(c);
-    (s.engine as any).servers = async () => ({ add: async (d: object) => saveServer(d as never), remove: async (n: string) => removeServer(n) });
+    (s.engine as any).machines.servers = async () => ({ add: async (d: object) => saveServer(d as never), remove: async (n: string) => removeServer(n) });
     await s.engine.handle(window as never, "servers.add", { name: "box", destination: "me@example.com" });
     for (let i = 0; i < 100 && heard.length < 1; i++) await Bun.sleep(10);
     await s.engine.handle(window as never, "servers.remove", { name: "box" });
@@ -282,19 +282,19 @@ test("a code goes with the window that showed it, not with another", async () =>
     await call(ws!, "phones.showCode", {});
     other!.close();
     await Bun.sleep(50);
-    expect(s.engine.phones!.state().code).toBeDefined();
+    expect(s.engine.machines.phones!.state().code).toBeDefined();
     // Another window's Phone page is left: this one's code stays.
     const { ws: third } = await socket(s, s.token, {});
     await call(third!, "phones.hideCode", {});
-    expect(s.engine.phones!.state().code).toBeDefined();
+    expect(s.engine.machines.phones!.state().code).toBeDefined();
     third!.close();
     ws!.close();
-    for (let i = 0; i < 100 && s.engine.phones!.state().code; i++) await Bun.sleep(10);
-    expect(s.engine.phones!.state().code).toBeUndefined();
+    for (let i = 0; i < 100 && s.engine.machines.phones!.state().code; i++) await Bun.sleep(10);
+    expect(s.engine.machines.phones!.state().code).toBeUndefined();
 
     // Closed while the code is being made.
     const { ws: hasty, closed } = await socket(s, s.token, {});
-    const link = s.engine.phones!, make = link.showCode.bind(link);
+    const link = s.engine.machines.phones!, make = link.showCode.bind(link);
     let go!: () => void, made!: Promise<unknown>;
     link.showCode = () => (made = new Promise<void>((r) => (go = r)).then(make)) as never;
     hasty!.send(JSON.stringify({ id: 1, method: "phones.showCode", params: {} }));

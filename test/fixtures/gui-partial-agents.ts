@@ -1,6 +1,7 @@
 // Sub-agents of turns the window wasn't sent are counted (agentsMore), or come as their list shows them when they're a
 // background task (AgentRun.partial): a page of earlier turns brings its own whole, the Agents list's fold asks for the
 // rest as they're listed, and opening one's view fetches it first, so the view's first frame has all of it.
+import { blankAnswer } from "../helpers/gui-socket";
 import assert from "node:assert/strict";
 import { Socket } from "../helpers/gui-socket";
 
@@ -27,13 +28,16 @@ class ServerSocket extends Socket {
         else if (method === "hello" || method === "settings.get") reply({});
         else if (method === "session.close" || method === "session.shown") reply(null);
         else if (method === "sessions.lists") reply({ sessions: [], archived: [], seq: 0 });
-        else reply([]);
+        else reply(blankAnswer(method));
     }
 }
 globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r)); };
 
-const { start, rpc, openSession, loadEarlier, agentReady, loadAgentList, forgetEarlier } = await import("../../gui/src/state/app");
+const { start } = await import("../../gui/src/state/events");
+const { rpc } = await import("../../gui/src/state/app");
+const { openSession } = await import("../../gui/src/state/navigation");
+const { loadEarlier, agentReady, loadAgentList, forgetEarlier } = await import("../../gui/src/state/handles");
 Object.assign(rpc, { credentials: async () => ({ url: "ws://test", token: "test" }) });
 try {
     start();

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { SelectList, box, diffSummary, formatDuration, fuzzyScore, renderDiff, renderFilePreview, resultLines, type SelectItem } from "../src/ui/components";
-import { colorEnabled, stripAnsi, theme, width } from "../src/ui/ansi";
+import { colorEnabled, theme, width } from "../src/ui/ansi";
+import { stripAnsi } from "../src/util/ansi-text";
 import { alsoRunInOtherColorMode } from "./helpers/color-mode";
 
 const plain = (lines: string[]) => lines.map(stripAnsi);

@@ -36,7 +36,7 @@ function setup(mode: PermissionMode, settings: any = {}, sandbox?: "seatbelt") {
         toolState: { cwd: ws, projectRoot: ws, fileState: new Map(), todos: [], shells: new Map() } as any,
         host: { emit() {}, ui: {}, askPermission: async (req: any) => (asked.push(req), { allow: true }), drainQueued: () => [] } as any,
     });
-    const ask = (req: BackendPermission) => (agent as any).backendPermission(req, new AbortController().signal);
+    const ask = (req: BackendPermission) => (agent as any).asks.backendPermission(req, new AbortController().signal);
     return { ask, asked, ws, checker: (agent as any).o.checker as InstanceType<typeof PermissionChecker> };
 }
 

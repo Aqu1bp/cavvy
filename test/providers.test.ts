@@ -1434,7 +1434,7 @@ describe("Anthropic budget thinking", () => {
         for (const id of ["claude-sonnet-4-6", "claude-opus-4-6", "claude-opus-4-8", "claude-haiku-5-5", "claude-sonnet-5-5"]) {
             const model = provider().staticInfo(id);
             for (const effort of model.effortLevels!) {
-                const { body, headers } = await ask(model, { effort, lightweight: true, showThinking: true });
+                const { body, headers } = await ask(model, { effort: effort as ChatRequest["effort"], lightweight: true, showThinking: true });
                 expect(body.thinking).toEqual({ type: "adaptive", display: "summarized" });
                 expect(body.output_config).toEqual({ effort });
                 expect(headers["anthropic-beta"] ?? "").not.toContain("interleaved-thinking");
@@ -1461,7 +1461,7 @@ describe("Anthropic budget thinking", () => {
         unsupported.push({ provider: "anthropic", id: "custom-promoted", supportsReasoning: true, adaptiveThinking: false, budgetThinking: true, effortLevels: levels, nativeEffortLevels: [] });
         unsupported.push({ provider: "anthropic", id: "claude-opus-4-5-20251101", supportsReasoning: false, adaptiveThinking: false, budgetThinking: false, effortLevels: [] });
         const nativeOnly: ModelInfo = { provider: "anthropic", id: "custom-native-effort", adaptiveThinking: false, budgetThinking: true, effortLevels: ["low", "high"] };
-        const unrelated = { provider: "openai", id: "cached-fixture", supportsReasoning: true, effortLevels: ["low"] };
+        const unrelated: ModelInfo = { provider: "openai", id: "cached-fixture", supportsReasoning: true, effortLevels: ["low"] };
         await Bun.write(path, JSON.stringify({ version: 3, providers: {
             anthropic: { fetchedAt: Date.now(), fp: "fixture", models: [...oldModels, ...unsupported, nativeOnly] },
             openai: { fetchedAt: Date.now(), fp: "fixture", models: [unrelated] },
@@ -1471,7 +1471,7 @@ describe("Anthropic budget thinking", () => {
                 const model = resolveModelInfo(`anthropic:${old.id}`)!;
                 expect(model.supportsReasoning).toBe(true);
                 expect(model.effortLevels).toEqual(levels);
-                expect(model.nativeEffortLevels).toEqual(old.effortLevels);
+                expect(model.nativeEffortLevels).toEqual(old.effortLevels as ModelInfo["nativeEffortLevels"]);
                 expect(model.pricing).toEqual(provider().staticInfo(old.id).pricing);
                 const { body } = await ask(model, { effort: "max" });
                 expect(body.thinking).toEqual({ type: "enabled", budget_tokens: 24576 });

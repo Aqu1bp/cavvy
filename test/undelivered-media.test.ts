@@ -15,7 +15,7 @@ afterAll(() => iso.cleanup());
 
 type Turn = import("../src/backends/types").BackendTurn;
 const image = { type: "image" as const, mediaType: "image/png", data: "iVBORw0KGgo=" };
-const pdf = { type: "file" as const, kind: "pdf" as const, name: "spec.pdf", size: 8, mediaType: "application/pdf", data: "JVBERi0x" };
+const pdf = { type: "file" as const, kind: "pdf" as const, name: "spec.pdf", size: 8, mediaType: "application/pdf" as const, data: "JVBERi0x" };
 
 /** An agent on a scripted CLI whose first turn ends before it took a message with an image and a PDF. */
 function setup(settings: Record<string, unknown> = {}) {
@@ -96,7 +96,7 @@ function steering(drained: string[][], back: (taken: import("../src/backends/typ
             turns.push(t);
             t.session.sessionId("cli-1");
             if (turns.length === 1) {
-                const taken = [];
+                const taken: import("../src/backends/types").SteerMessage[][] = [];
                 for (let i = 0; i < drained.length + 1; i++) taken.push(await t.sink.drainQueued());
                 t.sink.undelivered?.(back(taken.filter((x) => x.length)));
             }

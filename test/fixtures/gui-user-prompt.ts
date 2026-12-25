@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
-import { plural, promptTime, shortPrompt } from "../../gui/src/lib/format";
-import { linesLabel, linesPhrase, splitComments } from "../../gui/src/lib/review-comments";
-import { commandLead } from "../../gui/src/lib/commands";
+import { plural, promptTime, shortPrompt } from "../../src/words/format";
+import { linesLabel, linesPhrase, splitComments } from "../../src/words/review-comments";
+import { commandLead } from "../../src/words/commands";
 import { tip } from "../../gui/src/lib/tip";
 
 // The real UserPrompt (compiled from TurnView.tsx); icons, Copy and the image fetch are stand-ins.

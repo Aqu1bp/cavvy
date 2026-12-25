@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test";
 import { fromWireLimits, wireReplacer } from "../src/server/timeline";
-import { meterOf, windowLine } from "../gui/src/lib/limits";
+import { meterOf, windowLine } from "../src/words/limits";
 import { liftsAt, windowCaption } from "../gui/src/lib/usage-limits";
 import type { PlanLimits } from "../src/server/protocol";
 

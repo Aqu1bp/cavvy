@@ -99,7 +99,7 @@ test("a window key stays stable when storage reads succeed but writing fails", a
     } });
     try {
         // The key is module state, and earlier files in this process may already have set it, so load a copy of the module.
-        const { windowKey } = await import("../gui/src/lib/platform?fresh-window-key");
+        const { windowKey } = await import("../gui/src/lib/platform?fresh-window-key" as string) as typeof import("../gui/src/lib/platform");
         const key = windowKey();
         expect(key).toMatch(/^[0-9a-f]{32}$/);
         expect(windowKey()).toBe(key);

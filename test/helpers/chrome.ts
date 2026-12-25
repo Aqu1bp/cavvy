@@ -11,7 +11,7 @@
 export type ChromeLimits = { startupMs: number; fixtureMs: number };
 export type ChromeTimings = Record<string, number>;
 
-export async function chromeFixture(browser: { exitCode: number | null; signalCode?: string | null }, profile: string, url: string, limits: ChromeLimits, timings: ChromeTimings = {}): Promise<{ status: string; message: string }> {
+export async function chromeFixture(browser: { exitCode: number | null; signalCode?: string | number | null }, profile: string, url: string, limits: ChromeLimits, timings: ChromeTimings = {}): Promise<{ status: string; message: string }> {
     const browserErrors: string[] = [];
     const started = performance.now();
     const mark = (name: string) => { timings[name] = Math.round(performance.now() - started); };

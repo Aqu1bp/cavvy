@@ -190,7 +190,7 @@ describe("skills in the GUI", () => {
         const id = await c.create(project());
         await c.call("session.send", { id, text: "draft them with $release-notes please, budget $5" });
         await c.until(() => done(c.view(id)));
-        expect(c.view(id).turns[0]!.prompt.text).toBe("draft them with $release-notes please, budget $5");
+        expect(c.view(id).turns[0]!.prompt!.text).toBe("draft them with $release-notes please, budget $5");
         expect(lastPrompt()).toStartWith("draft them with $release-notes please, budget $5\n\n<skill name=\"release-notes\">");
         expect(lastPrompt()).toContain("Write release notes from the git log.");
         c.close();

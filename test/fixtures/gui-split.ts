@@ -40,10 +40,14 @@ globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
 const settle = async () => { for (let i = 0; i < 4; i++) await new Promise<void>((r) => setImmediate(r)); };
 
 const appState = await import("../../gui/src/state/app");
+const events = await import("../../gui/src/state/events");
+const navigation = await import("../../gui/src/state/navigation");
+const { forgetSession } = await import("../../gui/src/state/sessions");
+const handles = await import("../../gui/src/state/handles");
 const ui = await import("../../gui/src/state/ui");
 const s = await import("../../gui/src/state/split");
 Object.assign(appState.rpc, { credentials: async () => ({ url: "ws://test", token: "test" }) });
-appState.start();
+events.start();
 await settle();
 Socket.instances.at(-1)!.open();
 await settle();
@@ -73,7 +77,7 @@ solid.createRoot(() => {
 
 // Nothing in view: nothing to drop beside.
 assert.equal(s.canDrop("a"), false);
-await appState.activate("a");
+await navigation.activate("a");
 await settle();
 // One in view: any other can come beside it, on whichever machine (opened over its own connection); not itself.
 assert.equal(s.canDrop("b"), true);
@@ -158,12 +162,12 @@ assert.equal(values.get("cavvy.split"), undefined);
 // Picking a session outside the two shows it alone.
 s.dropSession("b", "right");
 await settle();
-await appState.activate("c");
+await navigation.activate("c");
 await settle();
 assert.equal(s.split(), undefined);
 
 // Archived (state/actions.ts leaveSplit) or deleted, a session takes only its own pane with it.
-await appState.activate("a");
+await navigation.activate("a");
 s.dropSession("b", "right");
 await settle();
 assert.equal(s.leaveSplit("a"), true);
@@ -174,21 +178,21 @@ assert.equal(s.leaveSplit("b"), false, "alone, it's the caller's to leave the sc
 s.dropSession("a", "left");
 await settle();
 assert.equal(appState.app.activeId, "a");
-appState.forgetSession("a");
+forgetSession("a");
 await settle();
 assert.equal(s.split(), undefined);
 assert.equal(appState.app.activeId, "b", "the focused one deleted: the other stays, focused");
 
 // Many opened since: the one of two not focused stays open, as the focused one does.
-await appState.activate("c");
+await navigation.activate("c");
 s.dropSession("d", "right");
 await settle();
 assert.equal(appState.app.activeId, "d");
-for (const id of more.slice(1)) await appState.openSession(id);
+for (const id of more.slice(1)) await navigation.openSession(id);
 await settle();
-assert.ok(appState.handleFor("c"), "the anchor, least recently used, is kept");
-assert.ok(appState.handleFor("d"));
-assert.equal(appState.handleFor("b"), undefined, "others are let go of as before");
+assert.ok(handles.handleFor("c"), "the anchor, least recently used, is kept");
+assert.ok(handles.handleFor("d"));
+assert.equal(handles.handleFor("b"), undefined, "others are let go of as before");
 
 // The one dropped is still opening when the other is focused: it opens in its own pane (OpeningPane), and says
 // why it couldn't.

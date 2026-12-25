@@ -37,9 +37,9 @@ if (!process.env.CAVVY_TEST_DEFAULT_ACCOUNTS) {
     const { PermissionChecker } = await import("../src/permissions/checker");
     const { BUILTIN_TOOLS } = await import("../src/tools/index");
     const { CASE_INSENSITIVE_FS } = await import("../src/util/files");
-    const { accountTarget } = await import("../src/permissions/bash-safety");
+    const { accountTarget } = await import("../src/permissions/sensitive-paths");
     const { sandboxPolicy, seatbeltProfile } = await import("../src/permissions/sandbox");
-    const { claudePermissions } = await import("../src/backends/claude-code");
+    const { claudePermissions } = await import("../src/backends/claude-policy");
     const checker = new PermissionChecker(() => ({}), home);
     const check = (name: string, input: unknown) => checker.check(BUILTIN_TOOLS.find((t) => t.name === name)!, input, "auto", home);
     const clear = () => { for (const p of ["claude-code", "codex"]) saveAgentConfig(p, { accounts: [] }); };

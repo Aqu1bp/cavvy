@@ -271,8 +271,8 @@ describe("OpenCode's asks, by Cavvy's mode", () => {
     test("compaction says it isn't supported, and never runs on its own", async () => {
         const a = await makeAgent();
         await a.run("hi");
-        await expect(a.agent.compact({ auto: false, signal: new AbortController().signal })).rejects.toThrow(/\/compact isn't supported for OpenCode/);
-        expect(a.agent.idleCompactPlan()).toBeNull();
+        await expect(a.agent.context.compact({ auto: false, signal: new AbortController().signal })).rejects.toThrow(/\/compact isn't supported for OpenCode/);
+        expect(a.agent.context.idleCompactPlan()).toBeNull();
         expect(a.events.some((e) => e.type === "compact_start")).toBe(false);
     });
 
@@ -358,11 +358,11 @@ describe("/compact", () => {
         await a.run("hi");
         const id = a.session.backends.get("opencode")?.id;
         try {
-            await expect(a.agent.compact({ auto: false, signal: new AbortController().signal })).rejects.toThrow(/isn't supported for OpenCode/);
+            await expect(a.agent.context.compact({ auto: false, signal: new AbortController().signal })).rejects.toThrow(/isn't supported for OpenCode/);
             caps.compact = "command";
             own.listsCommands = true;
             const before = a.events.length;
-            expect(await a.agent.compact({ auto: false, signal: new AbortController().signal, instructions: "Keep the word." })).toBe(true);
+            expect(await a.agent.context.compact({ auto: false, signal: new AbortController().signal, instructions: "Keep the word." })).toBe(true);
             const prompts = logLines().flatMap((l) => (l.received?.method === "session/prompt" ? [l.received.params] : []));
             expect(prompts.at(-1)).toMatchObject({ sessionId: id, prompt: [{ type: "text", text: "/compact Keep the word." }] });
             // No reply is no warning; its commands, listed as it ran, still reach the menus.
@@ -386,7 +386,7 @@ describe("the server's lists", () => {
             expect(providers.find((p) => p.id === "codex").agentCli).toMatchObject({ multiAccount: true, planLimits: true });
             const accounts = await engine.handle(client, "accounts.list", { provider: "opencode", refresh: true });
             expect(accounts).toEqual([expect.objectContaining({ id: "default", name: "Default", signedIn: true, description: "OpenCode, signed in (1 provider)" })]);
-            await (engine as any).checkPlans();
+            await (engine as any).plans.checkPlans();
             await expect(engine.handle(client, "accounts.add", { provider: "opencode", id: "x", name: "X" })).rejects.toThrow(/Invalid account provider/);
         } finally {
             await engine.stop();

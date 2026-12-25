@@ -2,6 +2,7 @@
 // can't be reached (pointed at, then clicked; clicked, then clicked again), a click overtaken by another, a drop with
 // a reconnect that fails once, events of the kind that machine has no business sending this window, a fork made
 // there, and (MODE=reload) the window loaded again while that session was the one on screen.
+import { blankAnswer } from "../helpers/gui-socket";
 import assert from "node:assert/strict";
 import { Socket } from "../helpers/gui-socket";
 
@@ -78,7 +79,7 @@ class ServerSocket extends Socket {
         else if (method === "offers.asking") reply([]);
         else if (method === "models.list") reply([]);
         else if (method === "settings.get") reply({});
-        else reply(null);
+        else reply(blankAnswer(method));
     }
 }
 globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
@@ -93,7 +94,13 @@ const until = async (what: string, ok: () => boolean, ms = 5000) => {
 /** An event from box's Cavvy, as it would send it. */
 const fromBox = (event: unknown) => boxSockets().filter((s) => s.readyState === 1).forEach((s) => s.message({ event }));
 
-const { start, rpc, app, activate, handleFor, upsertSession, warmFor, connFor, forkSession, toasts, problemFor } = await import("../../gui/src/state/app");
+const { start } = await import("../../gui/src/state/events");
+const { rpc, app } = await import("../../gui/src/state/app");
+const { activate, warmFor, forkSession } = await import("../../gui/src/state/navigation");
+const { handleFor } = await import("../../gui/src/state/handles");
+const { upsertSession } = await import("../../gui/src/state/sessions");
+const { connFor, problemFor } = await import("../../gui/src/state/machines");
+const { toasts } = await import("../../gui/src/state/toasts");
 const { sessionReadReady } = await import("../../gui/src/state/changes");
 const connects = () => calls.filter((c) => c.method === "servers.connect");
 Object.assign(rpc, { credentials: async () => ({ url: "ws://local.test/ws", token: "local-token" }) });
@@ -190,7 +197,7 @@ try {
     // Its browser's state is box's: asked of box, and what box says of it is heard where the window's own is.
     const heardHere: string[] = [];
     rpc.onEvent((e) => { if (e.type === "browser.state") heardHere.push(e.sessionId); });
-    fromBox({ type: "browser.state", sessionId: "b1", state: { tabs: [] } });
+    fromBox({ type: "browser.state", sessionId: "b1", state: { status: "idle", tabs: [] } });
     await settle();
     assert.deepEqual(heardHere, ["b1"]);
     await rpc.call("browser.state", { id: "b1" } as never);

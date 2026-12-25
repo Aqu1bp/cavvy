@@ -4,8 +4,8 @@
 import { expect, test } from "bun:test";
 import type { PlanLimits, ProviderInfo, SessionSummary } from "../src/server/protocol";
 
-const { providerCredits } = await import("../src/server/plan-credits");
-const { resetLabel, STALE_MS } = await import("../gui/src/lib/limits");
+const { providerCredits } = await import("../src/backends/plan-credits");
+const { resetLabel, STALE_MS } = await import("../src/words/limits");
 const { asking, groupCounts, inFront, needsLine, needsPlace, needsRowLine, needsYou, railGlyph } = await import("../gui/src/lib/rail");
 const { foldOrder, planFit, planTone, railFoot, windowTone } = await import("../gui/src/lib/rail-plans");
 const { heldOrder, planKey } = await import("../gui/src/lib/plan-card");

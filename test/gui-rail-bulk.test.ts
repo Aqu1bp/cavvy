@@ -2,7 +2,8 @@
 // goes through the same RPC as one does, with one toast and one Undo for all
 // of them; the ones that fail are named and stay selected.
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { app, dismissToast, rpc, runToastAction, setApp, toasts } from "../gui/src/state/app";
+import { app, rpc, setApp } from "../gui/src/state/app";
+import { dismissToast, runToastAction, toasts } from "../gui/src/state/toasts";
 import { archiveSessions, deleteSessions, settleSessions } from "../gui/src/state/actions";
 import { railSelection, setRailSelection } from "../gui/src/state/sidebar";
 import { UNDO_DELETE_MS } from "../gui/src/lib/toasts";

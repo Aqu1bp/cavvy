@@ -11,7 +11,7 @@ const { localFolderOf } = await import("../src/config/shared-local");
 const { loadSettings, updateSettings } = await import("../src/config/settings");
 const { mcpFingerprint } = await import("../src/mcp/approval");
 const { projectConfigSummary, trustFolder, trustForSession } = await import("../src/config/trust");
-const { createWorktree, enterSessionWorktree } = await import("../src/server/worktrees");
+const { createWorktree, enterSessionWorktree } = await import("../src/git/worktrees");
 const { Engine } = await import("../src/server/engine");
 afterAll(() => iso.cleanup());
 

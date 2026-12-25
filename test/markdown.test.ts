@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { MarkdownStream, renderMarkdown } from "../src/ui/markdown";
-import { colorEnabled, stripAnsi, width } from "../src/ui/ansi";
+import { colorEnabled, width } from "../src/ui/ansi";
+import { stripAnsi } from "../src/util/ansi-text";
 import { alsoRunInOtherColorMode } from "./helpers/color-mode";
 
 const md = (src: string, cols = 60) => renderMarkdown(src, cols).map(stripAnsi);

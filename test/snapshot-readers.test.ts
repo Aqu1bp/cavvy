@@ -63,7 +63,7 @@ async function until(ok: () => boolean, ms = 5000) {
 
 /** A read of the root tree with session `s`'s reader, after `wait` if given (the reader is busy until then). */
 function read(s: InstanceType<typeof TurnSnapshots>, cwd: string, tree: string, wait?: Promise<void>): Promise<Buffer> {
-    return (s as any).withReader(cwd, Date.now() + 10_000, async (r: { read(oid: string, type: string): Promise<Buffer> }) => {
+    return (s as any).objects.withReader(cwd, Date.now() + 10_000, async (r: { read(oid: string, type: string): Promise<Buffer> }) => {
         await wait;
         return r.read(tree, "tree");
     });
@@ -108,7 +108,7 @@ test("a reader closed some other way (its own deadline, say) is no longer counte
     try {
         await read(s, cwd, tree);
         expect(openReaderCount()).toBe(1);
-        (s as any).reader.reader.close();
+        (s as any).objects.reader.reader.close();
         expect(openReaderCount()).toBe(0);
         expect(await read(s, cwd, tree)).toEqual(body);
         expect(openReaderCount()).toBe(1);
