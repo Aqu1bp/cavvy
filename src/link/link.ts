@@ -87,7 +87,7 @@ export interface LinkState {
     code?: PairingCode;
 }
 
-type Head = { open: "hello" } | { open: "cavvy"; pictures?: boolean } | { open: "port"; port: number } | { open: "machines" };
+type Head = { open: "hello" } | { open: "cavvy"; pictures?: boolean; token?: string } | { open: "port"; port: number } | { open: "machines" };
 
 const same = (a: string, b: string) => {
     const x = Buffer.from(a);
@@ -471,6 +471,16 @@ export class PhoneLink {
         return g && { machine: g.phone };
     }
 
+    /** A sign-in for what `phone` opens over `c`: made here, or one it made itself. */
+    private admit(token: string, phone: string, c: Connection) {
+        const had = this.tokens.get(token);
+        if (had && had.phone !== phone) throw new Error("another's");
+        const old = [...this.tokens].filter(([, g]) => g.conn === c);
+        if (!had && old.length >= MAX_TOKENS) this.dropToken(old[0]![0]);
+        if (!had) registerFreshSecret(token, "phone");
+        this.tokens.set(token, { phone, conn: c });
+    }
+
     private dropToken(t: string) {
         forgetFreshSecret(t);
         this.tokens.delete(t);
@@ -517,12 +527,10 @@ export class PhoneLink {
         if (this.conns.get(c) !== phone || !this.phones.some((p) => p.id === phone)) throw new Error("removed");
         switch (head.open) {
             case "hello": {
-                const old = [...this.tokens].filter(([, g]) => g.conn === c);
-                if (old.length >= MAX_TOKENS) this.dropToken(old[0]![0]);
                 const token = randomBytes(32).toString("hex");
-                registerFreshSecret(token, "phone");
-                this.tokens.set(token, { phone, conn: c });
-                await say(s, { ok: true, token, machine: await this.card() });
+                this.admit(token, phone, c);
+                // `brings`: a sign-in the phone makes is taken with what it's for ("cavvy" below), so it needn't ask first.
+                await say(s, { ok: true, token, brings: true, machine: await this.card() });
                 return s.send.finish();
             }
             case "machines": {
@@ -530,10 +538,14 @@ export class PhoneLink {
                 await say(s, { ok: true, ...((await this.host.introduce?.(who)) ?? { machines: [], names: [], waiting: [] }) });
                 return s.send.finish();
             }
-            case "cavvy":
+            case "cavvy": {
+                // Its key has said who it is: the sign-in it brings saves it a round trip for one of ours.
+                const brought = typeof head.token === "string" && /^[0-9a-f]{64}$/.test(head.token) ? head.token : undefined;
+                if (brought) this.admit(brought, phone, c);
                 // Pictures give way: an answer or a list isn't to wait in line behind them.
                 if (head.pictures === true) await s.send.setPriority(-1);
-                return splice(s, this.host.port(), rest, [this.host.address ?? "127.0.0.1"]);
+                return splice(s, this.host.port(), rest, [this.host.address ?? "127.0.0.1"], brought ? { ok: true, in: true } : undefined);
+            }
             case "port": {
                 const port = Number(head.port);
                 if (!Number.isInteger(port) || port < 1 || port > 65535) return refuse(s, "That isn't a port.");
@@ -551,7 +563,7 @@ async function refuse(s: BiStream, why: string) {
 }
 
 /** A stream and a port on this machine's loopback, each the other's bytes until both are done. */
-async function splice(s: BiStream, port: number, first: Uint8Array, addresses: string[]): Promise<void> {
+async function splice(s: BiStream, port: number, first: Uint8Array, addresses: string[], ok: object = { ok: true }): Promise<void> {
     let over!: () => void;
     const ended = new Promise<void>((r) => (over = r));
     /** Bytes on their way out to the phone, and what's told once the socket takes more. */
@@ -600,7 +612,7 @@ async function splice(s: BiStream, port: number, first: Uint8Array, addresses: s
     };
     try {
         // A port that speaks first waits for this.
-        await say(s, { ok: true }).finally(open);
+        await say(s, ok).finally(open);
         if (first.length) await write(first);
         for (;;) {
             const d = await s.recv.read(CHUNK);

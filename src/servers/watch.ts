@@ -960,6 +960,7 @@ export class MachineWatch {
                 if (typeof ev.callId === "string") lending.get(ev.callId)?.stop.abort();
             }
         };
+        const ask = JSON.stringify({ id: 1, method: "sessions.lists", params: { limit: HEARD } });
         const ws = openBoundedSocket({
             port: Number(new URL(url).port),
             path: "/ws",
@@ -969,7 +970,8 @@ export class MachineWatch {
             // What this machine lends is answered with what was asked for, a picture of a screen among it: that may
             // wait to go out, where otherwise this end says next to nothing.
             ...(this.o.lend ? { maxUnsent: LENT_UNSENT } : {}),
-            onOpen: () => ws.send(JSON.stringify({ id: 1, method: "sessions.lists", params: { limit: HEARD } })),
+            first: ask,
+            onOpen: () => ws.send(ask),
             onMessage: (text) => {
                 try {
                     heard(text);
