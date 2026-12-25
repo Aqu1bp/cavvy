@@ -3,8 +3,8 @@
 // lists only those (docs/git.md). Read from git's own folder for them (<common git dir>/worktrees): no git is run.
 
 import { lstat, readdir, realpath, rename, rm, writeFile } from "fs/promises";
-import { basename, dirname, join, resolve } from "path";
-import { readRegular } from "../server/git-changes";
+import { dirname, join, resolve } from "path";
+import { readRegular } from "../git/changes";
 
 /** A linked worktree of a repository, and when it was made (ms). */
 export interface MadeWorktree {

@@ -35,7 +35,7 @@ export function toolStateOf(messages: readonly Message[], start: ToolHistory = {
         for (const p of m.content) {
             if (p.type !== "tool_call" || !ok.has(p.id)) continue;
             if (p.name === "TodoWrite" && Array.isArray(p.input.todos)) {
-                todos = (p.input.todos as TodoItem[]).map((t) => ({ content: t.content, status: t.status, activeForm: t.activeForm }));
+                todos = (p.input.todos as TodoItem[]).filter(Boolean).map((t) => ({ content: t.content, status: t.status, activeForm: t.activeForm }));
             } else if (p.name === "ExitPlanMode" && typeof p.input.plan === "string") plan = p.input.plan;
         }
     }

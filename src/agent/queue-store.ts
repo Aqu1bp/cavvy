@@ -3,10 +3,12 @@
 // every change and removed when the queue empties. Like the transcript it's
 // redacted before it touches disk; images and PDFs are kept as they are.
 
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "fs";
+import { lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import type { AttachedPart } from "../providers/types";
 import type { FollowUpMode } from "../server/protocol";
+import { baseCli } from "../backends/defs";
+import { hasAccounts } from "../providers/accounts";
 import { ensureDir } from "../config/paths";
 import { redactedJson } from "../util/redact";
 
@@ -50,23 +52,50 @@ export function loadQueue(sessionFile: string, id: string): StoredQueued[] {
         if (!x || typeof x !== "object" || typeof (x as StoredQueued).text !== "string") return [];
         const q = x as StoredQueued;
         const attachments = Array.isArray(q.attachments) ? q.attachments.filter((a) => a && typeof a === "object" && (a.type === "image" || a.type === "file")) : undefined;
-        return [{ text: q.text, mode: q.mode === "queue" ? "queue" : "steer", ...(attachments?.length ? { attachments } : {}), ...(q.literal ? { literal: true } : {}), ...(q.account === "claude-code" || q.account === "codex" ? { account: q.account } : {}) }];
+        return [{ text: q.text, mode: q.mode === "queue" ? "queue" : "steer", ...(attachments?.length ? { attachments } : {}), ...(q.literal ? { literal: true } : {}), ...(typeof q.account === "string" && hasAccounts(q.account) ? { account: baseCli(q.account) } : {}) }];
     });
 }
 
+/** One that can't be read is written anew. */
+function storedAs(file: string, json: string): boolean {
+    try {
+        return readFileSync(file, "utf8") === json;
+    } catch {
+        return false;
+    }
+}
+
 /** Write it whole (through a temporary file, so a crash mid-write leaves the old one), or remove it when empty. */
-export function saveQueue(sessionFile: string, id: string, items: readonly StoredQueued[]) {
+export function saveQueue(sessionFile: string, id: string, items: readonly StoredQueued[]): boolean {
     const file = queueFile(sessionFile, id);
     try {
         if (!items.length) {
-            if (existsSync(file)) unlinkSync(file);
-            return;
+            unlinkSync(file);
+            return true;
         }
+        const json = redactedJson({ v: 1, items });
+        // Changes to live state (e.g. a message on its way) needn't change the file.
+        // Compare only at equal size, so appending doesn't read back all the attachments.
+        const old = lstatSync(file, { throwIfNoEntry: false });
+        if (old?.isFile() && old.size === Buffer.byteLength(json) && storedAs(file, json)) return true;
         ensureDir(dirname(file));
         const tmp = `${file}.${process.pid}.tmp`;
-        writeFileSync(tmp, redactedJson({ v: 1, items }), { mode: 0o600 });
+        writeFileSync(tmp, json, { mode: 0o600 });
         renameSync(tmp, file);
-    } catch {
-        // A full or read-only disk: the queue still works, it just won't outlive this process.
+        return true;
+    } catch (e) {
+        return !items.length && (e as NodeJS.ErrnoException).code === "ENOENT";
+    }
+}
+
+type QueueSession = { path: string; meta: { id: string } };
+const warned = new WeakSet<QueueSession>();
+
+/** Keep retrying with the current queue, warning once per session until it saves again. */
+export function saveSessionQueue(session: QueueSession, items: readonly StoredQueued[]): string | undefined {
+    if (saveQueue(session.path, session.meta.id, items)) warned.delete(session);
+    else if (!warned.has(session)) {
+        warned.add(session);
+        return "Couldn’t save queue changes.";
     }
 }

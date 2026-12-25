@@ -19,7 +19,10 @@ import { textOf, type Message, type UserMessage } from "../providers/types";
 import { eachLine } from "../util/lines";
 import { redact } from "../util/redact";
 import { nextSlice } from "../util/slices";
-import { hold, letGo, newSessionId, placeFields, redactedJson, Session, type ForkOrigin, type Line, type SessionMeta } from "./session";
+import { newSessionId, redactedJson, Session } from "./session";
+import { hold, letGo } from "./session-lock";
+import { placeFields } from "./session-threads";
+import { savedLine, type ForkOrigin, type Line, type SessionMeta } from "./session-lines";
 
 /**
  * Which of the original's records the fork copies, up to where it's cut. The
@@ -135,12 +138,8 @@ function parse(file: string): Line[] {
     const lines: Line[] = [];
     // A line at a time: a session of any size, never all of it as one string.
     eachLine(file, (raw) => {
-        if (!raw.trim()) return;
-        try {
-            lines.push(JSON.parse(raw) as Line);
-        } catch {
-            // a torn line, which load() skips too
-        }
+        const l = savedLine(raw);
+        if (l) lines.push(l);
     });
     return lines;
 }
@@ -173,26 +172,16 @@ export async function readForkSource(file: string): Promise<Line[]> {
             const text = Buffer.concat([...rest, buf.subarray(0, nl)]).toString("utf-8");
             rest = [Buffer.from(buf.subarray(nl + 1))];
             for (const raw of text.split("\n")) {
-                if (!raw.trim()) continue;
-                try {
-                    lines.push(JSON.parse(raw) as Line);
-                } catch {
-                    // a torn line, which load() skips too
-                }
+                const l = savedLine(raw);
+                if (l) lines.push(l);
             }
             if (performance.now() - since > 8) {
                 await nextSlice();
                 since = performance.now();
             }
         }
-        const last = Buffer.concat(rest).toString("utf-8");
-        if (last.trim()) {
-            try {
-                lines.push(JSON.parse(last) as Line);
-            } catch {
-                // a torn last line
-            }
-        }
+        const last = savedLine(Buffer.concat(rest).toString("utf-8"));
+        if (last) lines.push(last);
     } finally {
         await fh.close();
     }

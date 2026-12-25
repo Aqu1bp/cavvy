@@ -10,7 +10,7 @@ import { trustedByUser } from "../config/trust";
 import { stricter, type PermissionMode } from "../permissions/modes";
 import { McpManager, serverSegment } from "../mcp/manager";
 import { approvalOf } from "../mcp/approval";
-import { createWorktree, runGitAsync } from "../server/worktrees";
+import { createWorktree, runGitAsync } from "../git/worktrees";
 import type { Tool } from "../tools/types";
 import { canonical } from "../util/files";
 import type { AgentDef, AgentHooks } from "./agents";

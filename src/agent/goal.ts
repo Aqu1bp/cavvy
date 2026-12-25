@@ -20,7 +20,7 @@ import type { TurnEndReason } from "./agent";
 import type { Message } from "../providers/types";
 import { redact } from "../util/redact";
 import { askedText } from "./asked";
-import { duration } from "../server/duration";
+import { duration } from "../util/duration";
 import { formatTokens } from "../providers/pricing";
 import { ACCOUNT_PROVIDERS } from "../providers/accounts";
 import { agentCli, baseCli } from "../backends/defs";

@@ -2,7 +2,7 @@
 // and written again, the rest are the old tree's. A capture that looked at a few changed files (turn-snapshots.ts
 // captureNarrowed) makes its tree this way, without a copy of Git's index to write.
 
-import { gitEnvironment } from "../server/git-changes";
+import { gitEnvironment } from "../git/changes";
 import { gitArgv } from "../util/git";
 
 /** An entry to put at a path, or null to take it out. */

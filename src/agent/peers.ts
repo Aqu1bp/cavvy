@@ -19,24 +19,11 @@ import { redact } from "../util/redact";
 import { allProviders } from "../providers/registry";
 import { askedHeading, askedText } from "./asked";
 import { STEERING } from "./history-digest";
-import { findSessionAnywhere, listAllSessions, Session, sessionHolder } from "./session";
+import { Session } from "./session";
+import { findSessionAnywhere, listAllSessions } from "./session-list";
+import { sessionHolder } from "./session-lock";
+import type { PeerStatus, PeerSummary } from "./peer-info";
 import type { WakeInput } from "./wakes";
-
-/** How another session stands. */
-export type PeerStatus = "working" | "waiting" | "idle" | "elsewhere";
-
-export interface PeerSummary {
-    id: string;
-    /** The machine it's on, when that isn't this one (its id then names it: `<machine>/<id>`). */
-    machine?: string;
-    title: string;
-    cwd: string;
-    status: PeerStatus;
-    /** provider:model. */
-    model?: string;
-    /** When it last worked (ms). */
-    updatedAt: number;
-}
 
 /**
  * What a send did: it started a turn, joins the running one (or the one coming) at its next step, waits for the user

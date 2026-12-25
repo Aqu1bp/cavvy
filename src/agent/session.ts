@@ -3,296 +3,29 @@
 // "rewind" record cuts it back (/rewind).
 // Everything is passed through the redactor before it touches disk.
 
-import { appendFileSync, existsSync, openSync, readSync, closeSync, fstatSync, readdirSync, readFileSync, renameSync, statSync, chmodSync, linkSync, unlinkSync, writeFileSync, writeSync } from "fs";
-import { basename, dirname, join, resolve } from "path";
+import { appendFileSync, existsSync, statSync, chmodSync } from "fs";
+import { join } from "path";
 import { randomBytes } from "crypto";
-import { ensureDir, paths, projectStateDir, APP_NAME, APP_TITLE, APP_VERSION } from "../config/paths";
-import { LEGACY } from "../config/legacy";
+import { readCheckpoint, CHANGES_MESSAGES, checkpointing, writeCheckpoint, type SessionState } from "./session-checkpoint";
+import { reportKey, redactMessage, redactedData, addNotice, mergesWith, PLAN_MAX_CHARS, PLANS_KEPT, keepSuggestion, noticesUpTo, markRefused, CLEARED_BY_COMPACT, turnNotice, validGoal, validLink, validUsage, validTask, readLines, type SessionMeta, type PresentedPlan, type TurnNotice, type ImportRecord, type Line } from "./session-lines";
+import { letGo, hold } from "./session-lock";
+import { canShare, placeFields, findsIn, samePlace, type BackendSession, type ParkedBackend } from "./session-threads";
+import { ensureDir, projectStateDir, APP_VERSION } from "../config/paths";
 import type { Message, Usage } from "../providers/types";
-import { accountNoticeText, stoppedText, type NoticeAccount, type NoticeData, type NoticeLimit, type NoticeStopped, type PlanLink, type StoppedTask, type SuggestedBy } from "../server/protocol";
-import { rewoundAway, SUGGEST_LIMITS, validRecord, type SuggestionRecord } from "./suggestions";
+import type { NoticeAccount, NoticeData, NoticeStopped, PlanLink } from "../server/protocol";
+import { accountNoticeText, stoppedText } from "../providers/account-notice";
+import { rewoundAway, validRecord, type SuggestionRecord } from "./suggestions";
 import type { GoalRecord } from "./goal";
-import { noteSessionWrite, sessionWriteCount, writtenAfter } from "./session-writes";
+import { noteSessionWrite } from "./session-writes";
 import type { BackgroundTaskInfo } from "../backends/live/info";
-import { textOf } from "../providers/types";
 import { redact, redactedJson } from "../util/redact";
-import { eachLine, linesFromEnd } from "../util/lines";
 import { digestOf, digestWith, isPromptMessage, type MessagesDigest } from "./history-digest";
-import { accountPlace, defaultAccount, historyFolder, validAccountId, type AccountPlace } from "../providers/accounts";
+import { accountPlace, defaultAccount, validAccountId, type AccountPlace } from "../providers/accounts";
 import { validJob, type ScheduledJob } from "./schedule";
-import { ownCopy } from "../util/strings";
-import { agentCli, baseCli } from "../backends/defs";
+import { baseCli, sameCli } from "../backends/defs";
 
 export { redactedJson };
 
-export interface SessionMeta {
-    id: string;
-    cwd: string;
-    createdAt: number;
-    version: string;
-    /** Frozen system prompt; reused on resume so the prompt prefix stays identical. */
-    system?: string;
-    /** Made by forking another session (src/agent/fork.ts). */
-    forkOf?: ForkOrigin;
-    /** Started by another session's agent (src/agent/peers.ts StartSession): its id. Such a session can't start more. */
-    startedBy?: string;
-    /** The folder it was started from, when Cavvy made it a worktree of its own there: the project it's listed under. */
-    from?: string;
-    /** The branch the user picked for that worktree to start from. */
-    startedOn?: string;
-    /** Its folder is on a branch already (a pull request's, a plan's, a suggested task's): its agent isn't told to make one. */
-    onBranch?: true;
-    /** Started by the user from another session's suggested task (tasks.start). */
-    suggestedBy?: SuggestedBy;
-    /** Made to sort its project's suggested tasks (suggestions.sort): its agent may update the notes of them all. */
-    sorts?: true;
-}
-
-export interface ForkOrigin {
-    id: string;
-    /** The original's title when it was forked. */
-    title: string;
-    /** Messages copied from it. */
-    messages: number;
-    /** When it was forked: prompts checkpointed before this are the original's (their file history is there). */
-    at: number;
-}
-
-
-/**
- * Content as the providers will see it: text and tool results redacted, so a
- * key pasted into a prompt or printed by a tool reaches neither the
- * transcript nor any model. Assistant turns keep their signed or encrypted
- * reasoning byte for byte (replay verifies it); their text, tool inputs and
- * raw wire copies are redacted like everything else.
- */
-export function redactMessage(m: Message): Message {
-    if (m.role === "assistant") {
-        const plain = JSON.stringify(m);
-        const red = redactedJson(m);
-        return red === plain ? m : (JSON.parse(red) as Message);
-    }
-    let changed = false;
-    const content = m.content.map((p) => {
-        if (p.type === "text") {
-            const text = redact(p.text);
-            if (text === p.text) return p;
-            changed = true;
-            return { ...p, text };
-        }
-        if (p.type === "tool_result") {
-            const c = redact(p.content);
-            if (c === p.content) return p;
-            changed = true;
-            return { ...p, content: c };
-        }
-        // Checked (and redacted) when it was attached: a value registered since, while it waited in the queue, too.
-        if (p.type === "file") {
-            const name = redact(p.name);
-            const text = p.kind === "text" ? redact(p.text) : undefined;
-            if (name === p.name && (text === undefined || text === (p as { text: string }).text)) return p;
-            changed = true;
-            return { ...p, name, ...(text !== undefined ? { text } : {}) };
-        }
-        return p;
-    });
-    return changed ? { ...m, content } : m;
-}
-
-/**
- * How a turn ended when that isn't in the conversation itself (an error, the
- * output limit, max turns): shown when the session is opened again, never
- * sent to a model. `index` is how many messages there were when it happened,
- * so it belongs to the turn of the prompt before it.
- */
-export interface TurnNotice extends NoticeData {
-    index: number;
-    level: "info" | "warn" | "error";
-    text: string;
-    at: number;
-    /** What it's about, one short line each (the background tasks Cavvy stopped): shown folded under the text. */
-    details?: string[];
-}
-
-export type Line =
-    | ({ t: "meta" } & SessionMeta)
-    | { t: "msg"; m: Message }
-    | { t: "model"; model: string }
-    | { t: "account"; provider: string; id: string }
-    | { t: "fastMode"; enabled: boolean }
-    | { t: "title"; title: string }
-    /** kept: the last message before it goes on after the summary, the same message moved (the GUI shows it once, where it went). */
-    | { t: "compact"; summary: string; /** Compacted while idle, before the prompt cache expired. */ idle?: true; kept?: true }
-    | { t: "rewind"; count: number }
-    /** Message `index` taken out (a steer its backend never took): what came after it, its notices and backends' places, move back one. Older versions skip these lines. */
-    | { t: "withdraw"; index: number }
-    /** unknown: no price was known; at: when spent (ms), absent in older records. */
-    | { t: "usage"; usage: Usage; cost: number; model: string; unknown?: true; at?: number }
-    | ({ t: "notice" } & TurnNotice)
-    /** An agent backend's own session (Claude Code) or thread (Codex); id null forgets it. */
-    | { t: "backend"; provider: string; id: string | null; synced?: number; fork?: boolean; canFork?: boolean; folder?: string; history?: string; unsent?: string }
-    /**
-     * A native thread set aside for its place (ParkedBackend), by its home: id null, none kept there any longer. Older
-     * versions skip these lines: they had forgotten the thread (the backend line with id null written with it).
-     */
-    | { t: "parked"; provider: string; id: string | null; synced?: number; fork?: boolean; canFork?: boolean; folder: string; history?: string; unsent?: string }
-    /** A plan the agent presented (ExitPlanMode), kept so it can be saved or taken elsewhere later: Claude Code's never reach the messages. */
-    | { t: "plan"; id: string; text: string; at: number }
-    /** A plan taken to a new worktree: where it came from, or where it went. Older versions skip these lines. */
-    | { t: "planLink"; link: PlanLink }
-    /** A task the agent suggested, as it is now (the last line for its id wins). Older versions skip these lines. */
-    | { t: "suggestion"; s: SuggestionRecord }
-    /** Suggested tasks the user tagged in a message here ("session#id"), which its agent may update the notes of. Older versions skip these lines. */
-    | { t: "tagged"; keys: string[] }
-    /** This session was brought in from a Claude Code or Codex session (the first messages). */
-    | ({ t: "import" } & ImportRecord)
-    /** A backend session or thread one of this session's sub-agents (Task, delegate) ran on. */
-    | { t: "subagent"; provider: string; id: string }
-    /** Its durable schedules as they are now (the last line wins). */
-    | { t: "schedules"; jobs: ScheduledJob[] }
-    /** The /goal set in this session; null when it ended. Older versions skip these lines. */
-    | { t: "goal"; goal: GoalRecord | null }
-    /** When it last did work (Session.worked): the sidebar's order. Older versions skip these lines. */
-    | { t: "worked"; at: number }
-    /** A background task as it is now (the last line for its id wins): started, or ended. Older versions skip these lines. */
-    | { t: "bgtask"; task: BackgroundTaskInfo }
-    /** A background task's report the agent hasn't been given yet (its id and start), or that it now has. Older versions skip these lines. */
-    | { t: "report"; id: string; at: number; text?: string; told?: true }
-    /** `model` refused a request for the images of the messages at `indexes` (see refuseImages). Older versions skip these lines. */
-    | { t: "imagesRefused"; model: string; indexes: number[] }
-    /** The other worktree of its repository the agent works in now (it entered one); null when it's back in the session's folder. Older versions skip these lines. */
-    | { t: "workdir"; path: string | null }
-    /** A worktree its calls made (worktree-owners.ts): its folder, and when git made it (ms). Older versions skip these lines. */
-    | { t: "made"; path: string; at: number }
-    | { t: "unmade"; path: string; at: number }
-    /** Its calls from before worktrees were recorded as they were made have been matched with them (Runtime.backfillMade). */
-    | { t: "madeScanned" };
-
-/**
- * Where an imported session came from. It stays in the file for good, so the
- * same CLI session isn't imported twice, whatever later happens to the
- * backend's id (a failed resume, a compaction).
- */
-export interface ImportRecord {
-    /** The agent provider it belongs to: "claude-code" or "codex". */
-    source: string;
-    /** The CLI's own session (thread) id. */
-    id: string;
-    /** When the CLI session started, if known. */
-    startedAt?: number;
-    importedAt: number;
-    /** Messages imported (the first ones in the file). */
-    messages: number;
-    /** Earlier messages of the CLI session that weren't. */
-    omitted: number;
-    /** Provenance copied into a fork, not ownership of the imported CLI session. */
-    inherited?: true;
-}
-
-/** Plans and links kept in memory; the file keeps them all. */
-const PLANS_KEPT = 20;
-/** A plan's text as stored: more than any plan needs. */
-export const PLAN_MAX_CHARS = 200_000;
-
-export interface PresentedPlan {
-    id: string;
-    text: string;
-    at: number;
-}
-
-function validGoal(g: unknown): GoalRecord | undefined {
-    const x = g as Record<string, unknown> | null;
-    if (!x || typeof x.condition !== "string" || !x.condition.trim()) return undefined;
-    return { condition: x.condition, setAt: typeof x.setAt === "number" ? x.setAt : 0 };
-}
-
-/** A backend line's record of where its native thread lives (AccountPlace). */
-export function placeFields(place: AccountPlace | undefined): { folder?: string; history?: string } {
-    return place ? { folder: place.folder, ...(place.history ? { history: place.history } : {}) } : {};
-}
-function samePlace(a: AccountPlace | undefined, b: AccountPlace | undefined): boolean {
-    return a?.folder === b?.folder && a?.history === b?.history;
-}
-/**
- * Whether a CLI in `place` finds a native thread that lives in `bound`: the same home, or another whose history is
- * the same folder. A place saved before histories were recorded has only its home: that home's history now stands for it.
- */
-function findsIn(provider: string, bound: AccountPlace, place: AccountPlace | undefined): boolean {
-    if (!place) return false;
-    if (bound.folder === place.folder) return true;
-    const history = bound.history ?? historyFolder(provider, bound.folder);
-    return Boolean(history && place.history && history === place.history);
-}
-
-function validSuggestedBy(v: unknown): v is SuggestedBy {
-    const x = v as Record<string, unknown> | null;
-    return Boolean(x) && typeof x === "object" && typeof x!.key === "string" && typeof x!.session === "string" && typeof x!.title === "string";
-}
-
-/** A suggestion's latest record, in place (its order stays when it was made); the oldest go past the limit (the file keeps them). */
-function keepSuggestion(map: Map<string, SuggestionRecord>, r: SuggestionRecord) {
-    map.set(r.id, r);
-    if (map.size > SUGGEST_LIMITS.kept) {
-        // Oldest resolved first: a pending one stays where it can.
-        const gone = [...map.values()].find((x) => x.state !== "pending" && x.state !== "starting") ?? map.values().next().value!;
-        map.delete(gone.id);
-    }
-}
-
-function validLink(l: unknown): l is PlanLink {
-    const x = l as Record<string, unknown> | null;
-    return Boolean(x) && (x!.role === "from" || x!.role === "to") && ["session", "folder", "path", "branch"].every((k) => typeof x![k] === "string") && typeof x!.at === "number" && (x!.plan === undefined || typeof x!.plan === "string");
-}
-
-/**
- * An agent backend's session behind this one, and how much of this session's
- * history it has seen: `synced` messages. Turns other models answered after
- * that are passed to the backend as context on its next turn.
- */
-export interface BackendSession {
-    id: string;
-    synced: number;
-    /** Shared with a fork: never continued in place, only forked (the next turn gets a new id). */
-    fork?: boolean;
-    /** The CLI advertised native forks at startup. Otherwise the provider's static capability applies. */
-    canFork?: boolean;
-    /**
-     * What it wasn't sent of the conversation before its place: a turn its CLI started by itself (adopted, a wake)
-     * moved its place past messages it never saw. Goes with its next prompt; never part of the history other models see.
-     */
-    unsent?: string;
-}
-
-/** Without a native copy the original keeps its session and the fork gets the conversation alone. */
-function canShare(provider: string, session: BackendSession): boolean {
-    return session.canFork ?? agentCli(provider)?.caps.fork ?? true;
-}
-
-/**
- * A native thread the session isn't on now (#413): it switched to an account whose CLI can't find it. Kept for its
- * place, with its own cursor, so a switch back to an account whose CLI finds it again goes on with it, sent only what
- * it missed. One per place: of two that one CLI would find, only the later is kept.
- */
-export interface ParkedBackend {
-    provider: string;
-    place: AccountPlace;
-    session: BackendSession;
-}
-
-export interface SessionSummary {
-    id: string;
-    file: string;
-    cwd: string;
-    createdAt: number;
-    updatedAt: number;
-    title: string;
-    messages: number;
-    model?: string;
-    /** Its last turn didn't finish: stopped, or cut off (Cavvy quit or stopped while it worked). */
-    stopped?: true;
-    /** SessionMeta.from. */
-    from?: string;
-}
 
 /** A new session's id: when it was made, and a random suffix. */
 export function newSessionId(): string {
@@ -457,11 +190,28 @@ export class Session {
      */
     runsFor?: Session;
     /** Context from SessionStart hooks, sent with the next prompt (never saved). */
-    hookContext: string[] = [];
+    private hookContext: string[] = [];
+
+    addHookContext(text: string) {
+        this.hookContext.push(text);
+    }
+
+    takeHookContext(): string[] {
+        return this.hookContext.splice(0);
+    }
+
     /** Files SessionStart hooks asked FileChanged to watch (never saved). */
     hookWatchPaths?: string[];
     /** SessionStart hooks still running: a turn waits for them, for their context and watch paths. */
-    hooksStarting?: Promise<void>;
+    get hooksStarting(): Promise<void> | undefined {
+        return this.starting;
+    }
+    private starting?: Promise<void>;
+
+    /** Hooks its next turn waits for, besides those it waits for already (the plugins', once the model is known). */
+    waitsForHooks(started: Promise<unknown>) {
+        this.starting = Promise.all([this.starting, started.catch(() => undefined)]).then(() => {});
+    }
     private subagentRuns = new Set<string>();
     private file: string;
     private persist: boolean;
@@ -742,11 +492,19 @@ export class Session {
         if (this.accountId(provider) === id) return false;
         let place: AccountPlace | undefined;
         try { place = accountPlace(provider, id); } catch { /* not resolvable now: a new thread */ }
-        if (this.backends.has(provider) && !this.continuesIn(provider, place, id)) this.parkBackend(provider);
-        this.unpark(provider, place);
+        // Its named instances' threads live in the account's home too.
+        for (const p of this.threadsOf(provider)) {
+            if (this.backends.has(p) && !this.continuesIn(p, place, id)) this.parkBackend(p);
+            this.unpark(p, place);
+        }
         this.accounts[provider] = id;
         this.write({ t: "account", provider, id });
         return true;
+    }
+
+    /** The providers with a thread here, running or parked, that run `cli`: itself and its named instances. */
+    private threadsOf(cli: string): string[] {
+        return [...new Set([...this.backends.keys(), ...this.parked.map((p) => p.provider)])].filter((p) => sameCli(p, cli));
     }
 
     setGoal(goal: GoalRecord | null) {
@@ -1160,8 +918,7 @@ export class Session {
         return Session.read(file, false);
     }
 
-    /** What it is, as read from its file (Session.read): its checkpoint's state (readCheckpoint). */
-    /** `digested`: with a digest of its messages in their place (digestOf), not them. */
+    /** What it is, as read from its file (Session.read): its checkpoint's state (readCheckpoint). `digested`: with a digest of its messages in their place (digestOf), not them. */
     private toState(digested = false): SessionState {
         const digest = this.digest ?? (digested ? digestOf(this.loadedMessages) : undefined);
         return {
@@ -1268,37 +1025,12 @@ export class Session {
         const writtenAt = statSync(file).mtimeMs;
         // Read before, as it was up to a point: from there on (its checkpoint: readCheckpoint).
         const cp = whole ? undefined : readCheckpoint(file);
-        let meta: SessionMeta | undefined = cp?.state.meta;
-        const lines: Line[] = [];
-        // Each message line's length: what a checkpoint would hold of it, about.
-        const lineSizes = new WeakMap<Line, number>();
-        const kept = new WeakMap<Message, number>();
-        let empty = !cp;
-        // Characters read, to set against bytes (a line's length is in characters: non-ASCII text is more bytes).
-        let chars = 0;
-        // A line at a time (lib eachLine): a session of any size, never all of it as one string.
-        const { endsWithNewline, end } = eachLine(file, (raw) => {
-            empty = false;
-            chars += raw.length + 1;
-            if (!raw.trim()) return;
-            // A message: parsed when it's needed (most are before a compaction, and the session needs none of those).
-            if (raw.startsWith(MSG_LINE)) {
-                lines.push(lazyMessage(raw));
-                lineSizes.set(lines[lines.length - 1]!, raw.length);
-                return;
-            }
-            try {
-                const l = JSON.parse(raw) as Line;
-                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}), ...(typeof l.from === "string" ? { from: l.from } : {}), ...(typeof l.startedOn === "string" ? { startedOn: l.startedOn } : {}), ...(l.onBranch === true ? { onBranch: true as const } : {}), ...(validSuggestedBy(l.suggestedBy) ? { suggestedBy: l.suggestedBy } : {}), ...(l.sorts === true ? { sorts: true as const } : {}) };
-                else lines.push(l);
-            } catch {
-                // a torn final line from a crash; ignore it
-            }
-        }, undefined, cp?.offset ?? 0, upTo);
-        if (!meta) throw new Error(`Not a session file: ${file}`);
+        const read = readLines(file, cp, upTo);
+        const { lines, end } = read;
+        if (!read.meta) throw new Error(`Not a session file: ${file}`);
         // Read from a digest of its messages, and some changed since other than by adding one: all of it, as without one.
         if (cp?.state.digest && lines.some((l) => CHANGES_MESSAGES.has(l.t))) return Session.read(file, persist, true, repair, upTo);
-        const s = new Session(meta, { file, persist });
+        const s = new Session(read.meta, { file, persist });
         s.started = true;
         if (cp) s.restoreState(cp.state);
         if (!persist) s.readTo = end;
@@ -1309,126 +1041,17 @@ export class Session {
             s.loadedLines = lines;
             queueMicrotask(() => (s.loadedLines = undefined));
         }
-        for (const l of lines) if (l.t === "worked" && typeof l.at === "number" && Number.isFinite(l.at)) s.workedAt = Math.max(s.workedAt ?? -Infinity, l.at);
-        // (And as of its checkpoint.)
-        if (cp?.state.workedAt !== undefined) s.workedAt = Math.max(s.workedAt ?? -Infinity, cp.state.workedAt);
-        // Never after the file was last written (a clock set back since): the listing counts on it (newestByWork).
-        if (s.workedAt !== undefined) s.workedAt = Math.min(s.workedAt, writtenAt);
-        s.savedWorkedAt = s.workedAt;
-        s.writtenAt = writtenAt;
-        // End a torn last line, or the next record appended would join it and
-        // both would be unreadable on the following load. (Written through write(), so one from before worked lines
-        // keeps its time.)
-        if (persist && !empty && !endsWithNewline) {
-            try {
-                if (s.workedAt === undefined) appendFileSync(file, "\n" + redactedJson({ t: "worked", at: writtenAt }) + "\n");
-                else appendFileSync(file, "\n");
-                noteSessionWrite(file);
-                s.workedAt ??= writtenAt;
-                s.savedWorkedAt ??= writtenAt;
-            } catch {
-                // read-only file: nothing will be appended either
-            }
-        }
+        s.restoreWorkedAt(lines, cp?.state.workedAt, writtenAt);
+        if (persist && !read.empty && !read.endsWithNewline) s.endTornLine(file, writtenAt);
+        // Each message's line length: what a checkpoint would hold of it, about.
+        const kept = new WeakMap<Message, number>();
         // Before the last compaction: nothing it clears (the messages and all that's about them) is read.
         const lastCompact = lines.findLastIndex((l) => l.t === "compact");
         for (let i = 0; i < lines.length; i++) {
             const l = lines[i]!;
             if (i < lastCompact && CLEARED_BY_COMPACT.has(l.t)) continue;
-            if (l.t === "msg") {
-                const m = l.m as Message | undefined;
-                // Added to its digest, read from one (digestWith: as a digest of them all).
-                if (m && s.digest) s.digest = digestWith(s.digest, m);
-                else if (m) {
-                    s.messages.push(m);
-                    kept.set(m, lineSizes.get(l) ?? 0);
-                }
-            }
-            else if (l.t === "compact") {
-                s.segments++;
-                s.lastCompactKept = l.kept === true;
-                s.messages = [];
-                s.notices = [];
-                s.backends.clear();
-                s.backendPlaces.clear();
-                s.parked = [];
-                s.summary = l.summary;
-            }
-            else if (l.t === "rewind") {
-                s.messages = s.messages.slice(0, l.count);
-                s.notices = noticesUpTo(s.notices, l.count);
-                s.dropBackendsAfter(l.count);
-            }
-            else if (l.t === "withdraw") s.unsay(l.index);
-            else if (l.t === "notice") {
-                const n = turnNotice(l);
-                if (n) addNotice(s.notices, n);
-            }
-            else if (l.t === "backend") {
-                if (typeof l.provider !== "string") continue;
-                if (typeof l.id === "string" && l.id) s.backends.set(l.provider, { id: l.id, synced: typeof l.synced === "number" ? l.synced : s.messageCount, ...(l.fork === true ? { fork: true } : {}), ...(typeof l.canFork === "boolean" ? { canFork: l.canFork } : {}), ...(typeof l.unsent === "string" && l.unsent ? { unsent: l.unsent } : {}) });
-                else s.backends.delete(l.provider);
-                if (l.id && typeof l.folder === "string") s.backendPlaces.set(l.provider, { folder: l.folder, ...(typeof l.history === "string" && l.history ? { history: l.history } : {}) });
-                else s.backendPlaces.delete(l.provider);
-                // The thread is the session's again (taken up, or going on after a torn switch away): not parked.
-                if (typeof l.id === "string" && l.id) s.parked = s.parked.filter((p) => p.provider !== l.provider || p.session.id !== l.id);
-            }
-            else if (l.t === "parked") {
-                if (typeof l.provider !== "string" || typeof l.folder !== "string" || !l.folder) continue;
-                // By its home: a later line there (the same thread moved, or none any longer) takes its place.
-                s.parked = s.parked.filter((p) => p.provider !== l.provider || p.place.folder !== l.folder);
-                if (typeof l.id === "string" && l.id) s.parked.push({
-                    provider: l.provider,
-                    place: { folder: l.folder, ...(typeof l.history === "string" && l.history ? { history: l.history } : {}) },
-                    session: { id: l.id, synced: typeof l.synced === "number" ? l.synced : s.messageCount, ...(l.fork === true ? { fork: true } : {}), ...(typeof l.canFork === "boolean" ? { canFork: l.canFork } : {}), ...(typeof l.unsent === "string" && l.unsent ? { unsent: l.unsent } : {}) },
-                });
-            }
-            else if (l.t === "account" && (l.provider === "claude-code" || l.provider === "codex") && validAccountId(l.id)) {
-                // A thread with no home recorded is Default's (it predates accounts): another account's can't be it. One
-                // with its home recorded stays: a switch that couldn't keep it wrote that first (setAccount), and the
-                // next turn resumes it only where its CLI finds it (backendSession), so a torn write can't bind it to
-                // another home's history.
-                if (s.accountId(l.provider) !== l.id && !s.backendPlaces.has(l.provider)) {
-                    s.backends.delete(l.provider);
-                    s.backendPlaces.delete(l.provider);
-                }
-                s.accounts[l.provider] = l.id;
-            }
-            else if (l.t === "model") s.model = l.model;
-            else if (l.t === "fastMode" && typeof l.enabled === "boolean") s.fastMode = s.savedFastMode = l.enabled;
-            else if (l.t === "title") s.title = l.title;
-            else if (l.t === "workdir") s.workdir = typeof l.path === "string" && l.path ? l.path : undefined;
-            else if (l.t === "made" && typeof l.path === "string" && l.path && typeof l.at === "number" && !s.made.some((m) => m.path === l.path && m.at === l.at)) s.made.push({ path: l.path, at: l.at });
-            else if (l.t === "unmade") s.made = s.made.filter((m) => !(m.path === l.path && m.at === l.at));
-            else if (l.t === "madeScanned") s.madeScanned = true;
-            else if (l.t === "goal") s.goal = validGoal(l.goal);
-            else if (l.t === "imagesRefused" && typeof l.model === "string" && Array.isArray(l.indexes)) {
-                for (const i of l.indexes) if (typeof i === "number" && s.messages[i]) markRefused(s.messages[i]!, l.model);
-            }
-            else if (l.t === "plan" && typeof l.id === "string" && typeof l.text === "string") s.plans = [...s.plans.filter((p) => p.id !== l.id), { id: l.id, text: l.text, at: typeof l.at === "number" ? l.at : 0 }].slice(-PLANS_KEPT);
-            else if (l.t === "planLink" && validLink(l.link)) s.planLinks = [...s.planLinks, l.link].slice(-PLANS_KEPT);
-            else if (l.t === "suggestion") {
-                const r = validRecord(l.s);
-                if (r) keepSuggestion(s.suggestions, r);
-            }
-            else if (l.t === "tagged" && Array.isArray(l.keys)) {
-                for (const k of l.keys) if (typeof k === "string") s.tagged.add(k);
-            }
-            else if (l.t === "import" && typeof l.source === "string" && typeof l.id === "string") s.imported = { source: l.source, id: l.id, startedAt: l.startedAt, importedAt: l.importedAt, messages: l.messages, omitted: l.omitted };
-            else if (l.t === "usage") s.accumulate(l.model, l.usage, l.cost, l.unknown === true);
-            else if (l.t === "bgtask") {
-                const task = validTask(l.task);
-                if (task) s.backgroundTasks.set(task.id, task);
-            }
-            else if (l.t === "report" && typeof l.id === "string" && typeof l.at === "number") {
-                const key = reportKey({ id: l.id, startedAt: l.at });
-                if (typeof l.text === "string") s.heldReports.set(key, l.text);
-                else s.heldReports.delete(key);
-            }
-            else if (l.t === "schedules" && Array.isArray(l.jobs)) {
-                s.schedules = l.jobs.map(validJob).filter((j): j is ScheduledJob => Boolean(j));
-                s.savedSchedules = JSON.stringify(s.schedules);
-            }
+            if (l.t === "msg") s.takeMessage(l, read.sizes.get(l) ?? 0, kept);
+            else s.take(l);
         }
         // Read far past where it was read from before (or all of it): from here, next time. As it is now, read: what
         // happens to it from here (a repair below) is written to it, and read from it next time.
@@ -1436,9 +1059,9 @@ export class Session {
         // has all of them, and making that checkpoint to throw it away was 18 ms of opening one of 100,000 items.
         // Where they are most of it, a digest of them in their place (toState): opened from it, they're read only when
         // they're asked for.
-        const bytesPerChar = chars ? (end - (cp?.offset ?? 0)) / chars : 1;
+        const bytesPerChar = read.chars ? (end - (cp?.offset ?? 0)) / read.chars : 1;
         if (!s.digest && s.loadedMessages.reduce((n, m) => n + (kept.get(m) ?? 0), 0) * bytesPerChar * 0.9 > end * checkpointing.most) s.digestible = true;
-        if (persist && endsWithNewline && end - (cp?.offset ?? 0) >= checkpointing.after) writeCheckpoint(file, end, s.toState(s.digestible));
+        if (persist && read.endsWithNewline && end - (cp?.offset ?? 0) >= checkpointing.after) writeCheckpoint(file, end, s.toState(s.digestible));
         // A switch away torn between parking the thread and letting it go (parkBackend): it's the session's, once. Its
         // parked line is dropped in the file too (not when read only), or a forget or a rewind that ends the session's
         // copy, with nothing written about the thread in between, would leave that line to bring the thread back.
@@ -1446,489 +1069,153 @@ export class Session {
         if (repair) repairTail(s);
         return s;
     }
-}
 
-const TASK_KINDS = ["agent", "shell", "monitor", "workflow", "other"];
-const TASK_STATUSES = ["running", "done", "failed", "stopped"];
-
-/** A background task as read from disk, or undefined if it isn't one. */
-/** A background task's report, by the task's id and start: ids start again with each Agent. */
-export function reportKey(t: { id: string; startedAt: number }): string {
-    return `${t.id}@${t.startedAt}`;
-}
-
-function validTask(t: unknown): BackgroundTaskInfo | undefined {
-    const v = t as Partial<BackgroundTaskInfo> | undefined;
-    if (!v || typeof v.id !== "string" || !v.id || typeof v.provider !== "string" || typeof v.label !== "string" || typeof v.startedAt !== "number") return undefined;
-    if (!TASK_KINDS.includes(v.kind as string) || !TASK_STATUSES.includes(v.status as string)) return undefined;
-    return {
-        id: v.id,
-        // A shell of Harness's own, saved before the rename (src/config/legacy.ts), is Cavvy's.
-        provider: v.provider === LEGACY.name ? APP_NAME : v.provider,
-        kind: v.kind!,
-        label: v.label,
-        ...(typeof v.toolUseId === "string" ? { toolUseId: v.toolUseId } : {}),
-        ...(typeof v.turnId === "string" ? { turnId: v.turnId } : {}),
-        startedAt: v.startedAt,
-        status: v.status!,
-        ...(typeof v.endedAt === "number" ? { endedAt: v.endedAt } : {}),
-        stoppable: v.stoppable === true,
-        ...(v.lost === true ? { lost: true } : {}),
-        ...(v.withProcess === true ? { withProcess: true } : {}),
-        ...(v.byUser === true ? { byUser: true } : {}),
-    };
-}
-
-/** Marks a user message's images as refused by `model` (see Session.refuseImages). */
-/**
- * A session as read from its file up to `offset` (Session.read), kept beside it (state/<id>.json) so it's read from
- * there next time: a long session's file is mostly what its last compaction cleared, read and dropped each time it's
- * opened (40 MB of a 30,000-item session). Used only if the file is the one it was read from (its inode) and still
- * has, just before `offset`, the bytes it had then: it's only ever appended to.
- */
-interface Checkpoint {
-    v: number;
-    offset: number;
-    ino: number;
-    /** The TAIL_BYTES before `offset`, base64. */
-    tail: string;
-    state: SessionState;
-}
-
-/** What a checkpoint keeps of a session (Session.toState). */
-interface SessionState {
-    meta: SessionMeta;
-    /** Its messages, or a digest of them in their place (Session.digest). */
-    messages?: Message[];
-    digest?: MessagesDigest;
-    notices: TurnNotice[];
-    backends: [string, BackendSession][];
-    backendPlaces: [string, AccountPlace][];
-    parked: ParkedBackend[];
-    summary?: string;
-    segments: number;
-    lastCompactKept: boolean;
-    model?: string;
-    fastMode?: boolean;
-    title?: string;
-    workdir?: string;
-    made?: { path: string; at: number }[];
-    madeScanned?: boolean;
-    goal?: GoalRecord;
-    plans: PresentedPlan[];
-    planLinks: PlanLink[];
-    suggestions?: SuggestionRecord[];
-    tagged?: string[];
-    imported?: ImportRecord;
-    cost: number;
-    costUnknown: boolean;
-    usageByModel: [string, { usage: Usage; cost: number; unknown?: boolean }][];
-    backgroundTasks: [string, BackgroundTaskInfo][];
-    heldReports?: [string, string][];
-    /** As saved (JSON). */
-    schedules: string;
-    accounts: Record<string, string>;
-    workedAt?: number;
-}
-
-const CHECKPOINT_VERSION = 5;
-/** Lines that change its messages other than by adding one: read from a digest of them (Session.read), these can't be applied to it. */
-const CHANGES_MESSAGES = new Set<string>(["compact", "rewind", "withdraw", "imagesRefused"]);
-/**
- * `after`: read this far past a session's checkpoint (or with none), it's written anew. `most`: and kept only if it's
- * at most this much of what it's read in place of. (Tests set them low to checkpoint short sessions.)
- */
-export const checkpointing = { after: 1024 * 1024, most: 0.5 };
-const CHECKPOINT_TAIL = 256;
-
-export function checkpointFile(file: string): string {
-    return join(dirname(file), "state", basename(file).replace(/\.jsonl$/, ".json"));
-}
-
-/** The bytes of `file` (open as `fd`) before `offset`, as a checkpoint keeps them. */
-function tailBefore(fd: number, offset: number): string {
-    const n = Math.min(CHECKPOINT_TAIL, offset);
-    const b = Buffer.alloc(n);
-    readSync(fd, b, 0, n, offset - n);
-    return b.toString("base64");
-}
-
-function readCheckpoint(file: string): Checkpoint | undefined {
-    let cp: Checkpoint;
-    try {
-        cp = JSON.parse(readFileSync(checkpointFile(file), "utf-8")) as Checkpoint;
-    } catch {
-        return undefined;
+    /** When it last did work: its lines', its checkpoint's, and never after the file was last written. */
+    private restoreWorkedAt(lines: readonly Line[], before: number | undefined, writtenAt: number) {
+        for (const l of lines) if (l.t === "worked" && typeof l.at === "number" && Number.isFinite(l.at)) this.workedAt = Math.max(this.workedAt ?? -Infinity, l.at);
+        // (And as of its checkpoint.)
+        if (before !== undefined) this.workedAt = Math.max(this.workedAt ?? -Infinity, before);
+        // Never after the file was last written (a clock set back since): the listing counts on it (newestByWork).
+        if (this.workedAt !== undefined) this.workedAt = Math.min(this.workedAt, writtenAt);
+        this.savedWorkedAt = this.workedAt;
+        this.writtenAt = writtenAt;
     }
-    if (cp?.v !== CHECKPOINT_VERSION || typeof cp.offset !== "number" || !cp.state?.meta) return undefined;
-    let fd: number | undefined;
-    try {
-        fd = openSync(file, "r");
-        const st = fstatSync(fd);
-        if (st.ino !== cp.ino || st.size < cp.offset || tailBefore(fd, cp.offset) !== cp.tail) return undefined;
-        return cp;
-    } catch {
-        return undefined;
-    } finally {
-        if (fd !== undefined) closeSync(fd);
+
+    /**
+     * End a torn last line, or the next record appended would join it and
+     * both would be unreadable on the following load. (Written through write(), so one from before worked lines
+     * keeps its time.)
+     */
+    private endTornLine(file: string, writtenAt: number) {
+        try {
+            if (this.workedAt === undefined) appendFileSync(file, "\n" + redactedJson({ t: "worked", at: writtenAt }) + "\n");
+            else appendFileSync(file, "\n");
+            noteSessionWrite(file);
+            this.workedAt ??= writtenAt;
+            this.savedWorkedAt ??= writtenAt;
+        } catch {
+            // read-only file: nothing will be appended either
+        }
     }
-}
 
-/** Whether it was written. */
-function writeCheckpoint(file: string, offset: number, state: SessionState): boolean {
-    let fd: number | undefined;
-    try {
-        fd = openSync(file, "r");
-        const cp: Checkpoint = { v: CHECKPOINT_VERSION, offset, ino: fstatSync(fd).ino, tail: tailBefore(fd, offset), state };
-        const json = JSON.stringify(cp);
-        // Kept only if it's read in place of much more (a session never compacted keeps all its messages: no saving).
-        if (json.length > offset * checkpointing.most) return false;
-        const out = checkpointFile(file);
-        ensureDir(dirname(out));
-        const tmp = `${out}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-        writeFileSync(tmp, json, { mode: 0o600 });
-        renameSync(tmp, out);
-        return true;
-    } catch {
-        // Read whole next time, as without it.
-        return false;
-    } finally {
-        if (fd !== undefined) closeSync(fd);
+    private takeMessage(l: Extract<Line, { t: "msg" }>, size: number, kept: WeakMap<Message, number>) {
+        const m = l.m as Message | undefined;
+        if (!m) return;
+        // Added to its digest, read from one (digestWith: as a digest of them all).
+        if (this.digest) this.digest = digestWith(this.digest, m);
+        else {
+            this.messages.push(m);
+            kept.set(m, size);
+        }
     }
-}
 
-/** How a message's line starts (write: redactedJson keeps the key order). */
-const MSG_LINE = '{"t":"msg",';
-/** What a compaction empties, or only changes what it empties: lines of these before the last one needn't be read. */
-const CLEARED_BY_COMPACT = new Set<string>(["msg", "rewind", "withdraw", "notice", "imagesRefused"]);
-
-/** A message's line, parsed when its message is first read (undefined: a torn line). */
-function lazyMessage(raw: string): Line {
-    let m: Message | undefined;
-    let read = false;
-    return {
-        t: "msg",
-        get m() {
-            if (!read) {
-                read = true;
-                try {
-                    const l = JSON.parse(raw) as Line;
-                    if (l.t === "msg") m = l.m;
-                } catch {
-                    // a torn final line from a crash
-                }
+    /** One line read from its file (savedLine), as what it recorded was: only what's well formed. */
+    private take(l: Line) {
+        switch (l.t) {
+            case "compact": return this.takeCompact(l);
+            case "rewind":
+                this.messages = this.messages.slice(0, l.count);
+                this.notices = noticesUpTo(this.notices, l.count);
+                return this.dropBackendsAfter(l.count);
+            case "withdraw": return this.unsay(l.index);
+            case "notice": {
+                const n = turnNotice(l);
+                if (n) addNotice(this.notices, n);
+                return;
             }
-            return m as Message;
-        },
-    } as Line;
-}
-
-function markRefused(m: Message, model: string) {
-    if (m.role !== "user" || m.meta?.imagesRefused?.includes(model)) return;
-    m.meta = { ...m.meta, imagesRefused: [...(m.meta?.imagesRefused ?? []), model] };
-}
-
-/** A notice line as read from disk, or undefined if it isn't one. */
-export function turnNotice(l: Partial<TurnNotice>): TurnNotice | undefined {
-    if (typeof l.text !== "string" || typeof l.index !== "number") return undefined;
-    const level = l.level === "error" || l.level === "warn" ? l.level : "info";
-    const details = Array.isArray(l.details) ? l.details.filter((d): d is string => typeof d === "string") : [];
-    return { index: l.index, level, text: l.text, at: typeof l.at === "number" ? l.at : 0, ...(details.length ? { details } : {}), ...noticeData(l) };
-}
-
-const str = (v: unknown): v is string => typeof v === "string" && v.length > 0;
-
-/** A notice's NoticeData as read from disk: what isn't well formed is left out (it's then drawn by its level). */
-export function noticeData(l: Partial<NoticeData>): NoticeData {
-    const out: NoticeData = {};
-    if (str(l.source)) out.source = l.source;
-    if (str(l.title)) out.title = l.title;
-    if (str(l.link) && /^https?:\/\//.test(l.link)) out.link = l.link;
-    const a = l.account as Partial<NoticeAccount> | undefined;
-    if (a && str(a.provider) && str(a.cli) && str(a.name) && (a.how === "native" || a.how === "returned" || a.how === "handoff")) {
-        const stopped = Array.isArray(a.stopped) ? stoppedTasks(a.stopped) : [];
-        out.account = { provider: a.provider, cli: a.cli, name: a.name, how: a.how, ...(a.dropped === true ? { dropped: true as const } : {}), ...(stopped.length ? { stopped } : {}) };
-    }
-    const s = l.stopped as Partial<NoticeStopped> | undefined;
-    const tasks = s && Array.isArray(s.tasks) ? stoppedTasks(s.tasks) : [];
-    if (s && str(s.provider) && str(s.cli) && tasks.length) out.stopped = { provider: s.provider, cli: s.cli, tasks };
-    const m = l.limit as Partial<NoticeLimit> | undefined;
-    if (m && str(m.provider) && str(m.accountId) && str(m.name)) {
-        out.limit = { provider: m.provider, accountId: m.accountId, name: m.name, ...(str(m.window) ? { window: m.window } : {}), ...(typeof m.resetsAt === "number" ? { resetsAt: m.resetsAt } : {}), ...(m.credits === true ? { credits: true as const } : {}) };
-    }
-    if (l.compacted === true) out.compacted = true;
-    if (l.wake === true) out.wake = true;
-    return out;
-}
-
-/** NoticeData redacted as a notice's text is: what a CLI said, and the commands of tasks a switch stopped. */
-function redactedData(d: NoticeData): NoticeData {
-    const out: NoticeData = { ...d };
-    const tasks = (l: StoppedTask[]) => l.map((t) => ({ label: redact(t.label), ...(t.command ? { command: redact(t.command) } : {}) }));
-    if (d.title) out.title = redact(d.title);
-    if (d.link) out.link = redact(d.link);
-    if (d.account?.stopped) out.account = { ...d.account, stopped: tasks(d.account.stopped) };
-    if (d.stopped) out.stopped = { ...d.stopped, tasks: tasks(d.stopped.tasks) };
-    return out;
-}
-
-function stoppedTasks(l: unknown[]): StoppedTask[] {
-    return l.filter((t): t is StoppedTask => Boolean(t) && str((t as StoppedTask).label)).map((t) => ({ label: t.label, ...(str(t.command) ? { command: t.command } : {}) }));
-}
-
-/** The last notice is a switch on `provider` with no message since (at `index`): the next switch there is one with it. */
-function mergesWith(last: TurnNotice, provider: string, index: number): boolean {
-    return last.account?.provider === provider && last.index === index;
-}
-
-/**
- * Adds a notice as it's kept: a switch on the CLI the last one switched, with no message between them, takes that
- * one's place (Session.recordSwitch wrote it merged). Reading the file back does the same, so a reopened session
- * shows what the live one did.
- */
-export function addNotice(notices: TurnNotice[], n: TurnNotice) {
-    const last = notices.at(-1);
-    if (n.account && last && mergesWith(last, n.account.provider, n.index)) notices[notices.length - 1] = n;
-    else notices.push(n);
-}
-
-/** The notices of the turns a rewind to `count` messages keeps. */
-export function noticesUpTo(notices: TurnNotice[], count: number): TurnNotice[] {
-    return notices.filter((n) => n.index <= count);
-}
-
-// ---------------------------------------------------------------------------
-// One writer per session. Each process keeps its own copy of the history and
-// appends to the file, so two processes on one session (the GUI and a
-// terminal) would interleave their turns, and the one opening it second would
-// answer the other's running tool calls as interrupted. `<file>.lock` names
-// the process that has it open; one that has exited doesn't count.
-
-export class SessionInUseError extends Error {
-    readonly code = "in_use";
-    /** -1: a process that's claiming it right now. */
-    constructor(
-        readonly pid: number,
-        lock: string,
-    ) {
-        // After a crash and a restart, an unrelated process can have the pid it names.
-        super(`This session is open in another ${APP_TITLE} process${pid > 0 ? ` (pid ${pid})` : ""}, in the app or a terminal. Close it there first.${pid > 0 ? ` If none is running, delete ${lock}.` : ""}`);
-    }
-}
-
-/** Files this process has claimed, with how many Session objects hold each (an unloading one can overlap the next). */
-const held = new Map<string, number>();
-let releaseOnExit = false;
-const lockOf = (file: string) => `${file}.lock`;
-
-function lockPid(file: string): number | undefined {
-    return pidIn(lockOf(file));
-}
-
-function pidIn(lock: string): number | undefined {
-    try {
-        return pidOf(readFileSync(lock, "utf-8"));
-    } catch {
-        return undefined;
-    }
-}
-
-function pidOf(body: string): number | undefined {
-    try {
-        const pid = Number((JSON.parse(body) as { pid?: unknown }).pid);
-        return Number.isInteger(pid) && pid > 0 ? pid : undefined;
-    } catch {
-        return undefined;
-    }
-}
-
-function running(pid: number): boolean {
-    try {
-        process.kill(pid, 0);
-        return true;
-    } catch (e) {
-        return (e as NodeJS.ErrnoException).code === "EPERM";
-    }
-}
-
-/** The other running process that has this session open, if any. */
-export function sessionHolder(file: string): number | undefined {
-    return lockHolder(lockOf(file));
-}
-
-function lockHolder(lock: string): number | undefined {
-    let body: string;
-    try {
-        body = readFileSync(lock, "utf-8");
-    } catch {
-        return undefined;
-    }
-    return holderIn(lock, body);
-}
-
-/** Who holds a lock that reads `body`: a running process, -1 for one still being written, or undefined when it's stale. */
-function holderIn(lock: string, body: string): number | undefined {
-    const pid = pidOf(body);
-    if (pid !== undefined && pid !== process.pid && running(pid)) return pid;
-    // Just created and not written yet (where there are no hard links, the other process is between two calls).
-    if (pid === undefined) {
-        try {
-            if (Date.now() - statSync(lock).mtimeMs < 2000) return -1;
-        } catch {
-            // gone meanwhile
-        }
-    }
-    return undefined;
-}
-
-/** Claim the session for this process, or throw SessionInUseError. Without a lock (a read-only folder) it carries on, as persistence does. */
-export function hold(file: string) {
-    const n = held.get(file);
-    if (n) {
-        held.set(file, n + 1);
-        return;
-    }
-    const lock = lockOf(file);
-    for (let attempt = 0; attempt < 3; attempt++) {
-        let made: boolean;
-        try {
-            made = createLock(lock);
-        } catch {
-            return;
-        }
-        if (made) {
-            held.set(file, 1);
-            if (!releaseOnExit) {
-                releaseOnExit = true;
-                process.on("exit", () => {
-                    for (const f of [...held.keys()]) unlock(f);
-                    held.clear();
-                });
+            case "imagesRefused":
+                for (const i of l.indexes) if (this.messages[i]) markRefused(this.messages[i]!, l.model);
+                return;
+            case "backend": return this.takeBackend(l);
+            case "parked": return this.takeParked(l);
+            case "account": return this.takeAccount(l);
+            case "model": this.model = l.model; return;
+            case "fastMode": if (typeof l.enabled === "boolean") this.fastMode = this.savedFastMode = l.enabled; return;
+            case "title": this.title = l.title; return;
+            case "workdir": this.workdir = typeof l.path === "string" && l.path ? l.path : undefined; return;
+            case "made": if (typeof l.path === "string" && l.path && typeof l.at === "number" && !this.made.some((m) => m.path === l.path && m.at === l.at)) this.made.push({ path: l.path, at: l.at }); return;
+            case "unmade": this.made = this.made.filter((m) => !(m.path === l.path && m.at === l.at)); return;
+            case "madeScanned": this.madeScanned = true; return;
+            case "goal": this.goal = validGoal(l.goal); return;
+            case "plan": if (typeof l.id === "string" && typeof l.text === "string") this.plans = [...this.plans.filter((p) => p.id !== l.id), { id: l.id, text: l.text, at: typeof l.at === "number" ? l.at : 0 }].slice(-PLANS_KEPT); return;
+            case "planLink": if (validLink(l.link)) this.planLinks = [...this.planLinks, l.link].slice(-PLANS_KEPT); return;
+            case "suggestion": {
+                const r = validRecord(l.s);
+                if (r) keepSuggestion(this.suggestions, r);
+                return;
             }
-            return;
-        }
-        const pid = sessionHolder(file);
-        if (pid) throw new SessionInUseError(pid, lock);
-        // Can't be removed (a read-only folder): nothing can be written here either.
-        if (!takeOver(lock)) return;
-    }
-    throw new SessionInUseError(-1, lock);
-}
-
-/**
- * Create the lock, already holding this process's pid (so no other process
- * sees it empty); false if there's one. Throws when there can't be one here.
- */
-function createLock(lock: string): boolean {
-    const body = JSON.stringify({ pid: process.pid, at: Date.now() });
-    const tmp = `${lock}.${process.pid}.${randomBytes(4).toString("hex")}`;
-    try {
-        writeFileSync(tmp, body, { flag: "wx", mode: 0o600 });
-    } catch {
-        return createLockInPlace(lock, body);
-    }
-    try {
-        linkSync(tmp, lock);
-        return true;
-    } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
-        // No hard links on this file system.
-        return createLockInPlace(lock, body);
-    } finally {
-        try {
-            unlinkSync(tmp);
-        } catch {
-            // already gone
+            case "tagged": if (Array.isArray(l.keys)) for (const k of l.keys) if (typeof k === "string") this.tagged.add(k); return;
+            case "import": this.imported = { source: l.source, id: l.id, startedAt: l.startedAt, importedAt: l.importedAt, messages: l.messages, omitted: l.omitted, ...(l.inherited === true ? { inherited: true as const } : {}) }; return;
+            case "usage": {
+                const u = validUsage(l);
+                if (u) this.accumulate(u.model, u.usage, u.cost, l.unknown === true);
+                return;
+            }
+            case "bgtask": {
+                const task = validTask(l.task);
+                if (task) this.backgroundTasks.set(task.id, task);
+                return;
+            }
+            case "report": return this.takeReport(l);
+            case "schedules":
+                if (!Array.isArray(l.jobs)) return;
+                this.schedules = l.jobs.map(validJob).filter((j): j is ScheduledJob => Boolean(j));
+                this.savedSchedules = JSON.stringify(this.schedules);
         }
     }
-}
 
-function createLockInPlace(lock: string, body: string): boolean {
-    let fd: number;
-    try {
-        fd = openSync(lock, "wx", 0o600);
-    } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
-        throw e;
+    private takeCompact(l: Extract<Line, { t: "compact" }>) {
+        this.segments++;
+        this.lastCompactKept = l.kept === true;
+        this.messages = [];
+        this.notices = [];
+        this.backends.clear();
+        this.backendPlaces.clear();
+        this.parked = [];
+        this.summary = l.summary;
     }
-    try {
-        writeSync(fd, body);
-    } finally {
-        closeSync(fd);
+
+    private takeBackend(l: Extract<Line, { t: "backend" }>) {
+        if (typeof l.provider !== "string") return;
+        if (typeof l.id === "string" && l.id) this.backends.set(l.provider, this.threadOf(l, l.id));
+        else this.backends.delete(l.provider);
+        if (l.id && typeof l.folder === "string") this.backendPlaces.set(l.provider, { folder: l.folder, ...(typeof l.history === "string" && l.history ? { history: l.history } : {}) });
+        else this.backendPlaces.delete(l.provider);
+        // The thread is the session's again (taken up, or going on after a torn switch away): not parked.
+        if (typeof l.id === "string" && l.id) this.parked = this.parked.filter((p) => p.provider !== l.provider || p.session.id !== l.id);
     }
-    return true;
-}
 
-/**
- * Remove a lock left by a process that's gone. Two processes can find the
- * same stale lock, and by the time the second removes it the first may have
- * made its own: so it's removed only while holding `<lock>.takeover`, after
- * checking it again. True to try again (the next attempt sees who has it);
- * false if it can't be removed.
- */
-export function takeOver(lock: string): boolean {
-    const guard = `${lock}.takeover`;
-    let fd: number;
-    try {
-        fd = openSync(guard, "wx", 0o600);
-    } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") return false;
-        // Another process is taking it over. One that crashed doing so left this behind.
-        try {
-            if (Date.now() - statSync(guard).mtimeMs > 10_000) unlinkSync(guard);
-        } catch {
-            // gone meanwhile
-        }
-        return true;
+    private takeParked(l: Extract<Line, { t: "parked" }>) {
+        if (typeof l.provider !== "string" || typeof l.folder !== "string" || !l.folder) return;
+        // By its home: a later line there (the same thread moved, or none any longer) takes its place.
+        this.parked = this.parked.filter((p) => p.provider !== l.provider || p.place.folder !== l.folder);
+        if (typeof l.id === "string" && l.id) this.parked.push({
+            provider: l.provider,
+            place: { folder: l.folder, ...(typeof l.history === "string" && l.history ? { history: l.history } : {}) },
+            session: this.threadOf(l, l.id),
+        });
     }
-    try {
-        // Read once: a stale lock stays as read until it's removed here, but
-        // one already gone can be made again at any moment (and mustn't be removed).
-        const body = readFileSync(lock, "utf-8");
-        if (holderIn(lock, body) === undefined) unlinkSync(lock);
-        return true;
-    } catch (e) {
-        return (e as NodeJS.ErrnoException).code === "ENOENT";
-    } finally {
-        closeSync(fd);
-        try {
-            unlinkSync(guard);
-        } catch {
-            // already gone
-        }
+
+    /** The CLI thread a line names. */
+    private threadOf(l: Extract<Line, { t: "backend" | "parked" }>, id: string): BackendSession {
+        return { id, synced: typeof l.synced === "number" ? l.synced : this.messageCount, ...(l.fork === true ? { fork: true } : {}), ...(typeof l.canFork === "boolean" ? { canFork: l.canFork } : {}), ...(typeof l.unsent === "string" && l.unsent ? { unsent: l.unsent } : {}) };
     }
-}
 
-/**
- * Claim a session's file without reading it (deleting one): throws
- * SessionInUseError while another process has it. Unlike opening one, it
- * doesn't carry on without the lock.
- */
-export function holdSession(file: string) {
-    hold(file);
-    if (!held.has(file)) throw new Error(`Couldn't take ${lockOf(file)}, so the session was left alone.`);
-}
-
-export function releaseSession(file: string) {
-    letGo(file);
-}
-
-export function letGo(file: string) {
-    const n = held.get(file);
-    if (!n) return;
-    if (n > 1) {
-        held.set(file, n - 1);
-        return;
+    private takeAccount(l: Extract<Line, { t: "account" }>) {
+        if ((l.provider !== "claude-code" && l.provider !== "codex") || !validAccountId(l.id)) return;
+        // A thread with no home recorded is Default's (it predates accounts): another account's can't be it. One
+        // with its home recorded stays: a switch that couldn't keep it wrote that first (setAccount), and the
+        // next turn resumes it only where its CLI finds it (backendSession), so a torn write can't bind it to
+        // another home's history.
+        if (this.accountId(l.provider) !== l.id) for (const p of this.threadsOf(l.provider)) if (!this.backendPlaces.has(p)) this.backends.delete(p);
+        this.accounts[l.provider] = l.id;
     }
-    held.delete(file);
-    unlock(file);
-}
 
-function unlock(file: string) {
-    try {
-        if (lockPid(file) === process.pid) unlinkSync(lockOf(file));
-    } catch {
-        // already gone
+    private takeReport(l: Extract<Line, { t: "report" }>) {
+        if (typeof l.id !== "string" || typeof l.at !== "number") return;
+        const key = reportKey({ id: l.id, startedAt: l.at });
+        if (typeof l.text === "string") this.heldReports.set(key, l.text);
+        else this.heldReports.delete(key);
     }
 }
 
@@ -1952,704 +1239,3 @@ function repairTail(s: Session) {
 const WORKED_EVERY_MS = 60_000;
 /** While saving fails (a full disk), how often what waits is tried again (a test sets it lower). */
 export const savingRetry = { ms: 5_000 };
-const CHUNK_BYTES = 256 * 1024;
-const MAX_LINE_BYTES = 64 * 1024 * 1024;
-/** Enough of a line to see its record type, and a message's role. */
-const PREFIX_BYTES = 32;
-const MSG_PREFIX = '{"t":"msg"';
-/** A message's role, from its line's start ("u" or "a"). */
-const ROLE_AT = '{"t":"msg","m":{"role":"'.length;
-/** How much of a message line's end is kept: enough for the markers a stop writes (INTERRUPT_ENDS). */
-const LINE_END_BYTES = 128;
-/** How a message a stop writes ends its line: the marker alone, or after the tools' results. */
-const INTERRUPT_ENDS = [/"text":"\[Request interrupted by user\]"\}\],"meta":\{"kind":"interrupt"\}\}\}$/, /"text":"\[Request interrupted by user for tool use\]"\}\],"meta":\{"kind":"tool_results"\}\}\}$/];
-const TOOL_CALL = Buffer.from('"type":"tool_call"');
-
-/** A note Cavvy adds as a turn ends, after the reply (stopped background tasks, messages to send again): its line's end. */
-const ENDED_NOTE_END = /,"ended":true\}\}\}$/;
-
-/** How a message leaves its turn (SessionHead.last); `before`, the one before's. */
-function lastOf(m: Message, before?: SessionHead["last"]): SessionHead["last"] {
-    // Written after the reply, as the turn ends: the turn is as the reply left it. (A reminder that continues the
-    // turn, a hook's "keep going" or a wake, leaves it open.) So is a CLI's own turn this session's model couldn't take over.
-    if (m.role === "user" && m.meta?.ended) return before;
-    if (m.role === "assistant") return m.content.some((p) => p.type === "tool_call") ? "open" : "done";
-    if (m.meta?.kind === "interrupt" || m.content.some((p) => p.type === "text" && p.text.startsWith("[Request interrupted by user"))) return "stopped";
-    return "open";
-}
-
-interface SessionHead {
-    cwd?: string;
-    from?: string;
-    title?: string;
-    /** The model it last used ("provider:id"). */
-    model?: string;
-    first?: string;
-    /** The index of the message `first` came from; -1 once a compaction keeps it as the title. */
-    firstAt?: number;
-    /** Messages after rewinds and compactions, as load() would have them. */
-    count: number;
-    /** When it last worked (worked lines). */
-    workedAt?: number;
-    /**
-     * How its last message leaves its last turn: "done" (a reply), "stopped" (the marker a stop writes), "open" (a
-     * prompt or tool calls with nothing after: the turn was cut off, unless it's working now). Unknown after a rewind.
-     */
-    last?: "done" | "stopped" | "open";
-    /** `last` was looked for (heads kept before it was, cache/session-heads.json, have it found from the file's end). */
-    lastRead?: true;
-}
-
-/**
- * The session's cwd, title, first prompt and message count, without loading
- * it (sessions can be large). Every line is scanned, so later renames,
- * rewinds and compactions count, but only those records, the meta line and
- * messages up to the first prompt are parsed; other messages are only counted.
- */
-/** What sessionHead found, by file: kept while the file is the same one, and taken on from where it left off when it's grown. */
-const heads = new Map<string, { ino: number; size: number; mtimeMs: number; scanned: number; tail: Buffer; head: SessionHead }>();
-const TAIL_BYTES = 64;
-/**
- * A first prompt as a head keeps it: a title comes from its start, so a long one is kept as that much, here and on
- * disk (a reminder block first, which a title leaves out, taken out before it's cut). A thousand pasted logs aren't
- * each kept whole for as long as the server runs.
- */
-const FIRST_CHARS = 2000;
-function shortFirst(t: string | undefined): string | undefined {
-    if (!t || t.length <= FIRST_CHARS) return t;
-    // Nothing but a reminder: its start, as before, not nothing (a head with no first prompt looks on for one).
-    // A copy: a slice would keep the whole prompt.
-    return ownCopy(t.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trimStart().slice(0, FIRST_CHARS) || t.slice(0, FIRST_CHARS));
-}
-/**
- * The same, on disk (cache/session-heads.json): a list of a thousand sessions after a restart reads one file and stats
- * each session's, rather than reading every one. Read once; written when it changed, after a list (saveSessionHeads).
- */
-const headsFile = () => join(paths.home(), "cache", "session-heads.json");
-let headsLoaded = false;
-let headsDirty = false;
-
-function loadHeads() {
-    if (headsLoaded) return;
-    headsLoaded = true;
-    try {
-        const saved = JSON.parse(readFileSync(headsFile(), "utf-8")) as { version?: number; heads?: Record<string, { ino: number; size: number; mtimeMs: number; scanned: number; tail: string; head: SessionHead }> };
-        if (saved.version !== 1 || !saved.heads) return;
-        for (const [file, h] of Object.entries(saved.heads)) {
-            if (heads.size >= 4096) break;
-            if (typeof h?.size !== "number" || typeof h.scanned !== "number" || typeof h.head?.count !== "number") continue;
-            if (!heads.has(file)) heads.set(file, { ...h, tail: Buffer.from(String(h.tail), "base64") });
-        }
-    } catch {
-        // None yet, or unreadable: each session's file is read, as without it.
-    }
-}
-
-/** sessionHead's findings, written if they changed (a cache: not synced, and lost harmlessly). */
-export function saveSessionHeads() {
-    if (!headsDirty) return;
-    headsDirty = false;
-    try {
-        const out: Record<string, unknown> = {};
-        for (const [file, h] of heads) out[file] = { ...h, tail: h.tail.toString("base64"), head: { ...h.head, first: shortFirst(h.head.first) } };
-        const file = headsFile();
-        ensureDir(join(paths.home(), "cache"));
-        const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
-        writeFileSync(tmp, JSON.stringify({ version: 1, heads: out }), { mode: 0o600 });
-        renameSync(tmp, file);
-    } catch {
-        // Next time.
-    }
-}
-
-function sessionHead(file: string): SessionHead {
-    loadHeads();
-    const fd = openSync(file, "r");
-    try {
-        const st = fstatSync(fd);
-        const had = heads.get(file);
-        if (had && had.ino === st.ino && had.size === st.size && had.mtimeMs === st.mtimeMs) {
-            if (!had.head.lastRead) {
-                had.head = { ...had.head, last: lastFromEnd(fd, had.scanned), lastRead: true };
-                headsDirty = true;
-            }
-            return { ...had.head };
-        }
-        // Sessions are appended to: one that's only grown since is read from the end of its last whole line. One
-        // replaced, cut or rewritten (the bytes before that point aren't the same) is read again from the start.
-        let from = 0;
-        let head: SessionHead = { count: 0 };
-        if (had && had.ino === st.ino && st.size >= had.scanned) {
-            const tail = Buffer.alloc(had.tail.length);
-            if (readSync(fd, tail, 0, tail.length, had.scanned - tail.length) === tail.length && tail.equals(had.tail)) {
-                from = had.scanned;
-                head = { ...had.head };
-            }
-        }
-        const scanned = scanHead(fd, from, head);
-        // Taken on from a head kept before `last` was, with no message since: found from the file's end.
-        if (!head.lastRead) {
-            if (from > 0 && head.last === undefined) head.last = lastFromEnd(fd, scanned);
-            head.lastRead = true;
-        }
-        const tail = Buffer.alloc(Math.min(TAIL_BYTES, scanned));
-        readSync(fd, tail, 0, tail.length, scanned - tail.length);
-        if (heads.size >= 4096 && !heads.has(file)) heads.delete(heads.keys().next().value!);
-        heads.set(file, { ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, scanned, tail, head: { ...head } });
-        headsDirty = true;
-        return head;
-    } finally {
-        closeSync(fd);
-    }
-}
-
-/** sessionHead's scan from `from` (the start of a line) into `head`: where its last whole line ends. */
-function scanHead(fd: number, from: number, head: SessionHead): number {
-    let scanned = from;
-    const chunk = Buffer.alloc(CHUNK_BYTES);
-    let parts: Buffer[] = [];
-    let len = 0;
-    // The line's last bytes: a whole message record ends with "}}", and a stop's marker is seen there (SessionHead.last).
-    let end = "";
-    // Whether the current line is parsed; undefined until its record type is visible.
-    let wanted: boolean | undefined;
-    // A message line not parsed: its role, and (a reply's) whether it calls tools, looked for as it streams past.
-    let role = "";
-    let calls = false;
-    let carry = Buffer.alloc(0);
-    const look = (b: Buffer) => {
-        if (calls || role !== "a") return;
-        const at = carry.length ? Buffer.concat([carry, b]) : b;
-        calls = at.includes(TOOL_CALL);
-        carry = Buffer.from(at.subarray(Math.max(0, at.length - TOOL_CALL.length + 1)));
-    };
-    const decide = () => {
-        const whole = Buffer.concat(parts);
-        const prefix = whole.subarray(0, PREFIX_BYTES).toString("latin1");
-        wanted = prefix.startsWith(MSG_PREFIX) ? !head.first : !/^\{"t":"(usage|backend|notice|import|subagent|plan|planLink|suggestion)"/.test(prefix);
-        if (!wanted && prefix.startsWith(MSG_PREFIX)) {
-            role = prefix[ROLE_AT] ?? "";
-            look(whole);
-        }
-        if (!wanted) parts = [Buffer.from(prefix, "latin1")];
-    };
-    for (let pos = from, n: number; (n = readSync(fd, chunk, 0, chunk.length, pos)) > 0; pos += n) {
-        const c = chunk.subarray(0, n);
-        for (let start = 0; start < n; ) {
-            const nl = c.indexOf(10, start);
-            const piece = c.subarray(start, nl < 0 ? n : nl);
-            end = (end + piece.subarray(Math.max(0, piece.length - LINE_END_BYTES)).toString("latin1")).slice(-LINE_END_BYTES);
-            if (wanted === false) look(piece);
-            if (wanted !== false) {
-                parts.push(Buffer.from(piece)); // chunk is reused
-                len += piece.length;
-            }
-            if (wanted === undefined && len >= PREFIX_BYTES) decide();
-            // Too big to parse: still counted if it's a message.
-            if (wanted && len > MAX_LINE_BYTES) {
-                parts = [Buffer.concat(parts).subarray(0, PREFIX_BYTES)];
-                wanted = false;
-            }
-            if (nl < 0) break;
-            if (wanted === undefined) decide();
-            if (wanted) readHeadLine(Buffer.concat(parts).toString("utf-8"), head);
-            // A torn line, which load() skipped (and ended), isn't counted.
-            else if (end.endsWith("}}") && Buffer.concat(parts).toString("latin1").startsWith(MSG_PREFIX)) {
-                head.count++;
-                head.last = role === "a" ? (calls ? "open" : "done") : ENDED_NOTE_END.test(end) ? head.last : INTERRUPT_ENDS.some((r) => r.test(end)) ? "stopped" : "open";
-            }
-            parts = [];
-            len = 0;
-            end = "";
-            wanted = undefined;
-            role = "";
-            calls = false;
-            carry = Buffer.alloc(0);
-            start = nl + 1;
-            scanned = pos + start;
-        }
-    }
-    // A torn last line (no newline yet) is ignored, as load() does: read again once it's whole.
-    return scanned;
-}
-
-/** How far back from a file's end its last message is looked for when a kept head doesn't say (SessionHead.lastRead). */
-const LAST_FROM_END_BYTES = 256 * 1024;
-
-/** SessionHead.last, from the whole lines in the file's last LAST_FROM_END_BYTES before `end`: undefined if none says. */
-function lastFromEnd(fd: number, end: number): SessionHead["last"] {
-    const from = Math.max(0, end - LAST_FROM_END_BYTES);
-    const buf = Buffer.alloc(end - from);
-    const n = readSync(fd, buf, 0, buf.length, from);
-    const lines = buf.subarray(0, n).toString("utf-8").split("\n");
-    // The first piece may be the end of a line that started before.
-    if (from > 0) lines.shift();
-    let last: SessionHead["last"];
-    for (const raw of lines) {
-        if (raw.startsWith(MSG_PREFIX)) {
-            try {
-                last = lastOf((JSON.parse(raw) as { m: Message }).m, last);
-            } catch {
-                // torn: as load() does, skipped
-            }
-        } else if (/^\{"t":"(rewind|withdraw|compact)"/.test(raw)) last = undefined;
-    }
-    return last;
-}
-
-function readHeadLine(raw: string, head: SessionHead) {
-    if (!raw.trim()) return;
-    let l: Line;
-    try {
-        l = JSON.parse(raw) as Line;
-    } catch {
-        return;
-    }
-    if (l.t === "meta") {
-        head.cwd = l.cwd;
-        if (typeof l.from === "string") head.from = l.from;
-    }
-    else if (l.t === "title") head.title = l.title;
-    else if (l.t === "model") head.model = l.model;
-    else if (l.t === "worked" && typeof l.at === "number" && Number.isFinite(l.at)) head.workedAt = Math.max(head.workedAt ?? -Infinity, l.at);
-    else if (l.t === "msg") {
-        if (!head.first && l.m.role === "user" && (l.m.meta?.kind ?? "prompt") === "prompt") {
-            head.first = shortFirst(l.m.meta?.display ?? textOf(l.m));
-            head.firstAt = head.count;
-        }
-        head.count++;
-        head.last = lastOf(l.m, head.last);
-    } else if (l.t === "rewind") {
-        // Its last message is now an earlier one, not seen here.
-        if (l.count < head.count) head.last = undefined;
-        head.count = Math.min(head.count, l.count);
-        if (head.firstAt !== undefined && head.firstAt >= l.count) head.first = head.firstAt = undefined;
-    } else if (l.t === "withdraw" && l.index < head.count) {
-        if (l.index === head.count - 1) head.last = undefined;
-        head.count--;
-        if (head.firstAt === l.index) head.first = head.firstAt = undefined;
-        else if (head.firstAt !== undefined && head.firstAt > l.index) head.firstAt--;
-    } else if (l.t === "compact") {
-        head.count = 0;
-        head.last = undefined;
-        // The conversation's opening prompt still names it after a compaction.
-        if (head.first !== undefined) head.firstAt = -1;
-    }
-}
-
-export interface CliLink {
-    provider: string;
-    id: string;
-    /** Imported from it, ran on it, or one of its sub-agents ran on it. */
-    kind: "import" | "backend" | "subagent";
-}
-
-/**
- * The Claude Code and Codex sessions a session file is tied to: the one it was
- * imported from, every backend session it ran on (an id can change when a
- * resume fails), and the ones its sub-agents ran on. Only those records are parsed; other lines are skipped as
- * they stream past.
- */
-export function cliLinks(file: string): CliLink[] {
-    const out: CliLink[] = [];
-    const fd = openSync(file, "r");
-    try {
-        const chunk = Buffer.alloc(CHUNK_BYTES);
-        let parts: Buffer[] = [];
-        let len = 0;
-        let wanted: boolean | undefined;
-        for (let pos = 0, n: number; (n = readSync(fd, chunk, 0, chunk.length, pos)) > 0; pos += n) {
-            const c = chunk.subarray(0, n);
-            for (let start = 0; start < n; ) {
-                const nl = c.indexOf(10, start);
-                const piece = c.subarray(start, nl < 0 ? n : nl);
-                if (wanted !== false) {
-                    parts.push(Buffer.from(piece));
-                    len += piece.length;
-                    if (len >= PREFIX_BYTES || nl >= 0) {
-                        const prefix = Buffer.concat(parts).subarray(0, PREFIX_BYTES).toString("latin1");
-                        wanted = /^\{"t":"(import|backend|subagent)"/.test(prefix) && len < 64 * 1024;
-                        if (!wanted) parts = [];
-                    }
-                }
-                if (nl < 0) break;
-                if (wanted) {
-                    try {
-                        const l = JSON.parse(Buffer.concat(parts).toString("utf-8")) as Line;
-                        if (l.t === "import" && !l.inherited && typeof l.source === "string" && typeof l.id === "string") out.push({ provider: l.source, id: l.id, kind: "import" });
-                        else if (l.t === "backend" && !l.fork && typeof l.provider === "string" && typeof l.id === "string" && l.id) out.push({ provider: l.provider, id: l.id, kind: "backend" });
-                        else if (l.t === "subagent" && typeof l.provider === "string" && typeof l.id === "string" && l.id) out.push({ provider: l.provider, id: l.id, kind: "subagent" });
-                    } catch {
-                        // torn line
-                    }
-                }
-                parts = [];
-                len = 0;
-                wanted = undefined;
-                start = nl + 1;
-            }
-        }
-    } finally {
-        closeSync(fd);
-    }
-    return out;
-}
-
-/** Different paths can share a sessions folder (foo-bar and foo.bar); the session records its own. */
-function sameProject(head: SessionHead, cwd: string): boolean {
-    return head.cwd === undefined || resolve(head.cwd) === resolve(cwd);
-}
-
-export function listSessions(cwd: string, limit = 50): SessionSummary[] {
-    const dir = projectStateDir(cwd);
-    if (!existsSync(dir)) return [];
-    const files: { f: string; file: string; mtimeMs: number; createdAt: number }[] = [];
-    for (const f of readdirSync(dir)) {
-        if (!f.endsWith(".jsonl")) continue;
-        const file = join(dir, f);
-        try {
-            const st = statSync(file);
-            files.push({ f, file, mtimeMs: st.mtimeMs, createdAt: st.birthtimeMs || st.ctimeMs });
-        } catch {
-            // vanished or unreadable
-        }
-    }
-    const out = newestByWork(files, limit, ({ f, file, mtimeMs, createdAt }) => {
-        const head = sessionHead(file);
-        if (!head.count || !sameProject(head, cwd)) return;
-        return {
-            id: f.replace(/\.jsonl$/, ""),
-            file,
-            cwd,
-            createdAt,
-            updatedAt: workTime(head, mtimeMs),
-            title: (head.title ?? head.first ?? "(untitled)").replace(/\s+/g, " ").trim().slice(0, 120),
-            messages: head.count,
-            model: head.model,
-            ...(head.last === "stopped" || head.last === "open" ? { stopped: true as const } : {}),
-        };
-    });
-    out.sort((a, b) => b.updatedAt - a.updatedAt);
-    saveSessionHeads();
-    return out.slice(0, limit);
-}
-
-/** A session file's title (its first prompt if it has none), folder and project (SessionMeta.from), without loading it: a trashed one's, say. */
-export function sessionLabel(file: string): { title: string; cwd?: string; from?: string } {
-    const head = sessionHead(file);
-    return { title: (head.title ?? head.first ?? "(untitled)").replace(/\s+/g, " ").trim().slice(0, 120), cwd: head.cwd, from: head.from };
-}
-
-/** The folder a session file records, without loading it. */
-export function sessionFolder(file: string): string | undefined {
-    try {
-        return sessionHead(file).cwd;
-    } catch {
-        return undefined;
-    }
-}
-
-/** The folders of sessions another running process has open: all of them, however old (a session takes its lock with its first message). */
-export function heldSessionFolders(): string[] {
-    const root = paths.projectsDir();
-    const out: string[] = [];
-    let dirs: string[] = [];
-    try {
-        dirs = readdirSync(root);
-    } catch {
-        return out;
-    }
-    for (const d of dirs) {
-        let names: string[];
-        try {
-            names = readdirSync(join(root, d));
-        } catch {
-            continue;
-        }
-        for (const f of names) {
-            if (!f.endsWith(".jsonl.lock")) continue;
-            const file = join(root, d, f.slice(0, -".lock".length));
-            if (sessionHolder(file) === undefined) continue;
-            try {
-                const cwd = sessionHead(file).cwd;
-                if (cwd) out.push(cwd);
-            } catch {
-                // vanished or unreadable
-            }
-        }
-    }
-    return out;
-}
-
-/**
- * Sessions from every project, newest first (the GUI's sidebar). Each
- * session records its own folder, so the lossy folder names under
- * ~/.cavvy/projects/ don't matter. Only the newest `limit` files are read.
- */
-/**
- * `match`: only sessions it accepts are listed, and their files are read newest first until `limit` match (or
- * `maxRead` files are read): a search reads no more than it needs.
- */
-export function listAllSessions(limit = 200, o: { match?: (s: SessionSummary) => boolean; maxRead?: number; capped?: () => void } = {}): SessionSummary[] {
-    const root = paths.projectsDir();
-    if (!existsSync(root)) return [];
-    const files = sessionFiles(root);
-    if (!files) return [];
-    const out = newestByWork(files.slice(), limit, ({ f, file, mtimeMs, createdAt }) => {
-        const head = sessionHead(file);
-        if (!head.count || !head.cwd) return;
-        const s: SessionSummary = {
-            id: f.replace(/\.jsonl$/, ""),
-            file,
-            cwd: head.cwd,
-            createdAt,
-            updatedAt: workTime(head, mtimeMs),
-            title: (head.title ?? head.first ?? "(untitled)").replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").replace(/\s+/g, " ").trim().slice(0, 120),
-            messages: head.count,
-            model: head.model,
-            ...(head.last === "stopped" || head.last === "open" ? { stopped: true as const } : {}),
-            ...(head.from ? { from: head.from } : {}),
-        };
-        return !o.match || o.match(s) ? s : undefined;
-    }, o.maxRead, o.capped);
-    saveSessionHeads();
-    return out;
-}
-
-type ListedFile = { f: string; file: string; mtimeMs: number; size: number; createdAt: number };
-/** Every session file as last listed whole, newest first, with each project folder's mtime then and when. */
-let listedFiles: { root: string; files: ListedFile[]; folders: Map<string, number>; at: number; writes: number } | undefined;
-/**
- * Listed whole more than this long ago, it's listed whole again after the call, for the next. Until then, only the
- * newest RELISTED_RECENT files are looked at again (what's being written to is among them; a file put in or taken out
- * changes its folder's mtime). Statted whole at each call, 10,000 sessions held the server 22-34 ms each time a window
- * opened or the sidebar was listed (measured): as long as history grows.
- */
-const RELIST_MS = 1000;
-const RELISTED_RECENT = 64;
-
-let relistTimer: ReturnType<typeof setTimeout> | undefined;
-
-const folderTime = (dir: string) => {
-    try {
-        return statSync(dir).mtimeMs;
-    } catch {
-        return -1;
-    }
-};
-
-/** The session files under `root`, newest first (undefined: it couldn't be read). */
-function sessionFiles(root: string): ListedFile[] | undefined {
-    let dirs: string[];
-    try {
-        dirs = readdirSync(root);
-    } catch {
-        return undefined;
-    }
-    const was = listedFiles;
-    if (was && was.root === root && dirs.length === was.folders.size && dirs.every((d) => was.folders.get(d) === folderTime(join(root, d)))) {
-        if (performance.now() - was.at >= RELIST_MS && !relistTimer) {
-            relistStarted = performance.now();
-            relistTimer = setTimeout(() => {
-                void listWholeLater(root).finally(() => (relistTimer = undefined));
-            }, 0);
-            relistTimer.unref?.();
-        }
-        let changed = false;
-        // Those this process wrote to since too, wherever they were (one far down, reopened and written to, is the
-        // newest now). Another process's write is seen by the next whole listing, at most RELIST_MS on.
-        const writes = sessionWriteCount();
-        const written = writtenAfter(was.writes);
-        was.writes = writes;
-        const files = was.files.map((x, i): ListedFile | undefined => {
-            if (i >= RELISTED_RECENT && !written?.has(x.file)) return x;
-            try {
-                const st = statSync(x.file);
-                if (st.mtimeMs === x.mtimeMs && st.size === x.size) return x;
-                changed = true;
-                return st.isFile() ? { ...x, mtimeMs: st.mtimeMs, size: st.size } : undefined;
-            } catch {
-                changed = true;
-                return undefined;
-            }
-        });
-        if (changed) listedFiles = { ...was, files: files.filter((x): x is ListedFile => x !== undefined).sort((a, b) => b.mtimeMs - a.mtimeMs) };
-        return listedFiles!.files;
-    }
-    return listWhole(root, dirs);
-}
-
-/** As listWhole, letting the server's other work run every RELIST_SLICE files (what's listed is the same). */
-const RELIST_SLICE = 500;
-async function listWholeLater(root: string): Promise<void> {
-    const writes = sessionWriteCount();
-    let dirs: string[];
-    try {
-        dirs = readdirSync(root);
-    } catch {
-        return;
-    }
-    const files: ListedFile[] = [];
-    const folders = new Map<string, number>();
-    let since = 0;
-    for (const d of dirs) {
-        const dir = join(root, d);
-        folders.set(d, folderTime(dir));
-        let names: string[];
-        try {
-            names = readdirSync(dir);
-        } catch {
-            continue;
-        }
-        for (const f of names) {
-            if (!f.endsWith(".jsonl")) continue;
-            if (++since >= RELIST_SLICE) {
-                since = 0;
-                await new Promise((r) => setImmediate(r));
-            }
-            const file = join(dir, f);
-            try {
-                const st = statSync(file);
-                if (st.isFile()) files.push({ f, file, mtimeMs: st.mtimeMs, size: st.size, createdAt: st.birthtimeMs || st.ctimeMs });
-            } catch {
-                // vanished or unreadable
-            }
-        }
-    }
-    files.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    // Listed whole meanwhile (a folder changed, say): that's the newer.
-    if (listedFiles && listedFiles.root === root && listedFiles.at > relistStarted) return;
-    listedFiles = { root, files, folders, at: performance.now(), writes };
-}
-let relistStarted = 0;
-
-function listWhole(root: string, dirs: string[]): ListedFile[] {
-    const writes = sessionWriteCount();
-    const files: ListedFile[] = [];
-    const folders = new Map<string, number>();
-    for (const d of dirs) {
-        const dir = join(root, d);
-        folders.set(d, folderTime(dir));
-        let names: string[];
-        try {
-            names = readdirSync(dir);
-        } catch {
-            continue;
-        }
-        for (const f of names) {
-            if (!f.endsWith(".jsonl")) continue;
-            const file = join(dir, f);
-            try {
-                const st = statSync(file);
-                if (st.isFile()) files.push({ f, file, mtimeMs: st.mtimeMs, size: st.size, createdAt: st.birthtimeMs || st.ctimeMs });
-            } catch {
-                // vanished or unreadable
-            }
-        }
-    }
-    files.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    listedFiles = { root, files, folders, at: performance.now(), writes };
-    return files;
-}
-
-/** When it last worked: never after its file was last written (a clock set back since), so newestByWork can stop early. */
-function workTime(head: SessionHead, mtimeMs: number): number {
-    return Math.min(head.workedAt ?? mtimeMs, mtimeMs);
-}
-
-/**
- * The `limit` sessions that worked last, newest first. A file is never older than its last worked line, so files are
- * read newest first, and only until the rest can't be among them: as few as are listed when nothing but work wrote.
- */
-function newestByWork<F extends { mtimeMs: number }>(files: F[], limit: number, summary: (f: F) => SessionSummary | undefined, maxRead = Infinity, capped?: () => void): SessionSummary[] {
-    files.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    const out: SessionSummary[] = [];
-    const byWork = (a: SessionSummary, b: SessionSummary) => b.updatedAt - a.updatedAt;
-    let read = 0;
-    for (const f of files) {
-        // A filtered listing that finds few: it stops after reading so many, newest first.
-        if (++read > maxRead) {
-            if (out.length < limit) capped?.();
-            break;
-        }
-        if (out.length >= limit) {
-            out.sort(byWork).length = limit;
-            if (limit === 0 || f.mtimeMs < out[limit - 1]!.updatedAt) break;
-        }
-        try {
-            const s = summary(f);
-            if (s) out.push(s);
-        } catch {
-            // skip unreadable files
-        }
-    }
-    return out.sort(byWork).slice(0, limit);
-}
-
-/** A session file by id, in any project (ids are unique: timestamp and random suffix). */
-export function findSessionAnywhere(id: string): string | undefined {
-    if (!/^[A-Za-z0-9_-]+$/.test(id)) return undefined;
-    const root = paths.projectsDir();
-    let dirs: string[] = [];
-    try {
-        dirs = readdirSync(root);
-    } catch {
-        return undefined;
-    }
-    for (const d of dirs) {
-        const file = join(root, d, `${id}.jsonl`);
-        if (existsSync(file)) return file;
-    }
-    return undefined;
-}
-
-export function findSession(cwd: string, idOrPrefix: string): string | undefined {
-    if (/^[A-Za-z0-9_-]+$/.test(idOrPrefix)) {
-        const exact = join(projectStateDir(cwd), `${idOrPrefix}.jsonl`);
-        try {
-            const head = existsSync(exact) ? sessionHead(exact) : undefined;
-            if (head?.count && sameProject(head, cwd)) return exact;
-        } catch {
-            // fall back to the listing
-        }
-    }
-    const all = listSessions(cwd, 1000);
-    return all.find((s) => s.id === idOrPrefix)?.file ?? all.find((s) => s.id.startsWith(idOrPrefix))?.file;
-}
-
-// ---------------------------------------------------------------------------
-// Prompt history (up-arrow), shared across sessions per project.
-
-export function loadPromptHistory(cwd: string, limit = 500): string[] {
-    const file = paths.history();
-    if (!existsSync(file)) return [];
-    try {
-        const out: string[] = [];
-        // From its end, as far back as it takes: it's every project's, kept for good.
-        linesFromEnd(file, (raw) => {
-            if (!raw) return;
-            try {
-                const e = JSON.parse(raw) as { cwd: string; text: string };
-                if (e.cwd === cwd && e.text && out[out.length - 1] !== e.text) out.push(e.text);
-            } catch {
-                // ignore
-            }
-            return out.length < limit;
-        });
-        return out.reverse();
-    } catch {
-        return [];
-    }
-}
-
-export function appendPromptHistory(cwd: string, text: string) {
-    try {
-        ensureDir(paths.home());
-        const file = paths.history();
-        const existed = existsSync(file);
-        appendFileSync(file, redactedJson({ cwd, text, ts: Date.now() }) + "\n", { mode: 0o600 });
-        if (!existed) chmodSync(file, 0o600);
-    } catch {
-        // ignore
-    }
-}

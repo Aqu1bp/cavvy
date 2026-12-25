@@ -7,7 +7,7 @@
 import { knownSecrets, redactionMarkers, registerSecret } from "../util/redact";
 import { allProviders, SEARCH_PROVIDERS } from "../providers/registry";
 import { secretEnvVarNames } from "../auth/credentials";
-import { CREDENTIAL_NAME } from "../server/env-names";
+import { CREDENTIAL_NAME } from "../util/env-names";
 
 export const MAX_SECRET_BYTES = 8 * 1024;
 /** registerSecret ignores anything shorter; a shorter value couldn't be kept out of the output. */
