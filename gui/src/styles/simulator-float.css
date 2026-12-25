@@ -63,6 +63,12 @@
     box-shadow: var(--shadow-pop);
 }
 
+.sim-float[data-side="left"] .sim-float-tools {
+    right: auto;
+    left: 100%;
+    padding-inline: calc(10 * var(--sp)) calc(4 * var(--sp));
+}
+
 /* Over the conversation's text: the hover's tint lies on the button's own ground. */
 .sim-float-tools .icon-btn:hover:not(:disabled) {
     background: linear-gradient(var(--fill-2), var(--fill-2)), var(--surface);

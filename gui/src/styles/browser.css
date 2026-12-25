@@ -38,8 +38,8 @@ body.resizing .br-host-tab {
     pointer-events: none;
 }
 
-/* The agent's browser floating over the chat (FloatingBrowser): pinned at the top right, as wide as it's been made
-   (within the room it has). The design's card: the page's title over the page, which is drawn over its box. */
+/* The agent's browser floating over the chat (FloatingBrowser): where it's been put, at first the top right, as wide as
+   it's been made (within the room it has). The design's card: the page's title over the page, which is drawn over its box. */
 :root {
     --br-float-r: calc(10 * var(--sp));
 }
@@ -48,6 +48,8 @@ body.resizing .br-host-tab {
 .br-float {
     width: min(calc(400 * var(--sp)), calc(100% - 32 * var(--sp)));
     transform-origin: top right;
+    touch-action: none;
+    user-select: none;
     animation: br-float-in calc(var(--dur-panel) * 1.25) var(--ease-out);
 }
 
@@ -150,35 +152,74 @@ body.resizing .br-host-tab {
     cursor: pointer;
 }
 
-/* Its free edges, astride the card's edge: dragged, they resize it (the page's shape kept). */
+/* Its edges and corners, astride the card's edge: dragged, they resize it (the page's shape kept). */
 .br-float-edge {
     position: absolute;
+    inset: calc(-4 * var(--sp));
 }
 
-.br-float-edge.left {
-    top: var(--br-float-r);
-    bottom: var(--br-float-r);
-    left: calc(-4 * var(--sp));
+.br-float-edge:is(.e, .w) {
+    inset-block: var(--br-float-r);
     width: calc(9 * var(--sp));
     cursor: ew-resize;
 }
 
-.br-float-edge.bottom {
-    left: var(--br-float-r);
-    right: var(--br-float-r);
-    bottom: calc(-4 * var(--sp));
+.br-float-edge:is(.n, .s) {
+    inset-inline: var(--br-float-r);
     height: calc(9 * var(--sp));
     cursor: ns-resize;
 }
 
+.br-float-edge:is(.ne, .nw, .se, .sw) {
+    width: calc(14 * var(--sp));
+    height: calc(14 * var(--sp));
+}
+
+.br-float-edge:is(.e, .ne, .se) {
+    left: auto;
+}
+
+.br-float-edge:is(.s, .se, .sw) {
+    top: auto;
+}
+
+.br-float :is(.ne, .sw) {
+    cursor: nesw-resize;
+}
+
+.br-float :is(.nw, .se) {
+    cursor: nwse-resize;
+}
+
+/* The edges reach a little inside the card: its buttons, there too, come first. */
+.br-float .icon-btn {
+    position: relative;
+    z-index: 1;
+}
+
 .br-float-grip {
     position: absolute;
-    left: calc(-7 * var(--sp));
-    bottom: calc(-7 * var(--sp));
+    inset: calc(-7 * var(--sp));
     width: calc(24 * var(--sp));
     height: calc(24 * var(--sp));
-    cursor: nesw-resize;
     outline: none;
+}
+
+.br-float-grip:is(.ne, .se) {
+    left: auto;
+    scale: -1 1;
+}
+
+.br-float-grip:is(.se, .sw) {
+    top: auto;
+}
+
+.br-float-grip.nw {
+    scale: 1 -1;
+}
+
+.br-float-grip.ne {
+    scale: -1 -1;
 }
 
 /* Its handle: an arc around the corner, just outside it, while the pointer is on the view, during a drag, and when

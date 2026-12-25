@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import type { Turn } from "../src/server/protocol";
 import { latestScreen } from "../gui/src/lib/agent-screen";
-import { clampFloat, deviceLong, deviceWidth, dragWidth, floatFront, floatHost, floatMax, floatShown, keyWidth, FLOAT_MIN, PAGE_RATIO } from "../gui/src/lib/browser-float";
+import { clampFloat, deviceLong, deviceWidth, floatBox, floatFront, floatHeight, floatHost, floatMax, floatPlace, floatShown, gripCorner, keyWidth, resizeBox, FLOAT_MIN, FLOAT_PLACE, PAGE_MOST, PAGE_RATIO } from "../gui/src/lib/browser-float";
 
 const state = { there: true, closed: false, elsewhere: false, kept: false, busy: false, lingering: false, hovered: false, usedThisTurn: true };
 
@@ -39,7 +39,8 @@ test("a device keeps its size turned on its side: its long side is what's kept",
     expect(deviceWidth(380, 1 / upright)).toBe(380);
     expect(deviceLong(deviceWidth(380, upright), upright)).toBeCloseTo(380);
     // Upright, it grows as its bottom edge goes down, by its own shape.
-    expect(dragWidth(175, "bottom", 0, 100, upright)).toBeCloseTo(175 + 100 / upright);
+    const r = { w: 1000, h: 900, chromeW: 10, chromeH: 10 };
+    expect(resizeBox(floatBox(FLOAT_PLACE, 175, r, upright), FLOAT_PLACE, "s", 0, 100, r, { ratio: upright, most: 402, min: 100 }).width).toBe(Math.round(175 + 100 / upright));
 });
 
 const room = { w: 900, h: 700, chromeW: 10, chromeH: 39 };
@@ -68,21 +69,52 @@ test("the screen the agent used last stays the one shown when a call on it fails
     expect(latestScreen(turn(["BrowserNavigate", "ok"], ["SimulatorAct", "awaiting"]), undefined)).toBe("browser");
 });
 
-test("dragging: the left edge by its travel left, the bottom by its travel down, the corner whichever went further out", () => {
-    expect(dragWidth(400, "left", -100, 0)).toBe(500);
-    expect(dragWidth(400, "left", 0, 300)).toBe(400);
-    expect(dragWidth(400, "bottom", -50, 100)).toBe(400 + 100 / PAGE_RATIO);
-    expect(dragWidth(400, "corner", -100, 10)).toBe(500);
-    expect(dragWidth(400, "corner", -10, 100)).toBe(400 + 100 / PAGE_RATIO);
-    // Back toward the top right, it shrinks.
-    expect(dragWidth(400, "corner", 60, -20)).toBe(400 - 20 / PAGE_RATIO);
+/** A page's card in a room 1000×700, in from each side by the margins the room leaves out. */
+const stage = { w: 1000, h: 700, chromeW: 10, chromeH: 40 };
+const page = { ratio: PAGE_RATIO, most: PAGE_MOST, min: FLOAT_MIN };
+
+test("moved, it stays where it was let go, inside its room, and in its corner when the window or its size changes", () => {
+    const box = floatBox(FLOAT_PLACE, 400, stage, PAGE_RATIO);
+    expect(box).toEqual({ left: 600, top: 0, width: 400, height: floatHeight(400, stage, PAGE_RATIO) });
+    const moved = floatPlace({ ...box, left: 150, top: 200 }, stage, FLOAT_PLACE);
+    expect(floatBox(moved, 400, stage, PAGE_RATIO).left).toBeCloseTo(150);
+    expect(floatBox(moved, 400, stage, PAGE_RATIO).top).toBeCloseTo(200);
+    // Let go past the bottom left: in that corner, and still there in a smaller window.
+    const corner = floatPlace({ ...box, left: -80, top: 900 }, stage, FLOAT_PLACE);
+    expect(corner).toEqual({ x: 0, y: 1 });
+    const small = { ...stage, w: 500, h: 400 };
+    expect(floatBox(corner, 300, small, PAGE_RATIO)).toMatchObject({ left: 0, top: 400 - floatHeight(300, small, PAGE_RATIO) });
+    // As wide as its room, it has no side to be on: it keeps the one it had.
+    expect(floatPlace({ ...box, left: 0, width: 1000 }, stage, { x: 1, y: 0 }).x).toBe(1);
 });
 
-test("the arrow keys on its handle: left and down grow it, right and up shrink it", () => {
-    expect(keyWidth(400, "ArrowLeft")).toBe(440);
-    expect(keyWidth(400, "ArrowDown")).toBe(440);
-    expect(keyWidth(400, "ArrowRight")).toBe(360);
-    expect(keyWidth(400, "ArrowUp")).toBe(360);
+test("resizing: an edge follows the pointer and the side across it stays, inside its room", () => {
+    const from = floatBox(FLOAT_PLACE, 400, stage, PAGE_RATIO);
+    const by = (edge: Parameters<typeof resizeBox>[2], dx: number, dy: number, start = from, place = FLOAT_PLACE) => resizeBox(start, place, edge, dx, dy, stage, page);
+    expect(by("w", -100, 0)).toMatchObject({ width: 500, left: 500, top: 0 });
+    expect(by("w", 0, 300).width).toBe(400);
+    expect(by("s", -50, 100).width).toBe(400 + 100 / PAGE_RATIO);
+    // The corner follows whichever way the pointer went further out; back toward the top right, it shrinks.
+    expect(by("sw", -100, 10).width).toBe(500);
+    expect(by("sw", -10, 100).width).toBe(400 + 100 / PAGE_RATIO);
+    expect(by("sw", 60, -20).width).toBe(400 - 20 / PAGE_RATIO);
+    // Against the right of its room, its right edge has nowhere to go.
+    expect(by("e", 200, 0)).toMatchObject({ width: 400, left: 600 });
+    // In the middle, each corner holds the one across from it.
+    const middle = floatBox({ x: 0.5, y: 0.5 }, 400, stage, PAGE_RATIO);
+    const nw = by("nw", -80, 0, middle, { x: 0.5, y: 0.5 });
+    expect([nw.width, nw.left + nw.width, nw.top + nw.height]).toEqual([480, middle.left + 400, middle.top + middle.height]);
+    expect(by("se", 80, 0, middle, { x: 0.5, y: 0.5 })).toMatchObject({ width: 480, left: middle.left, top: middle.top });
+    // No further than its room from there.
+    const wide = by("se", 2000, 0, middle, { x: 0.5, y: 0.5 });
+    expect(wide.top + wide.height).toBeLessThanOrEqual(stage.h + 1);
+    expect(wide.left + wide.width).toBeLessThanOrEqual(stage.w + 1);
+});
+
+test("its handle is on the corner toward the room's middle, and the arrow keys there grow it outward", () => {
+    expect([gripCorner({ x: 1, y: 0 }), gripCorner({ x: 0, y: 0 }), gripCorner({ x: 1, y: 1 }), gripCorner({ x: 0, y: 1 })]).toEqual(["sw", "se", "nw", "ne"]);
+    expect(["ArrowLeft", "ArrowDown", "ArrowRight", "ArrowUp"].map((k) => keyWidth(400, k))).toEqual([440, 440, 360, 360]);
+    expect(["ArrowRight", "ArrowUp", "ArrowLeft", "ArrowDown"].map((k) => keyWidth(400, k, 20, "ne"))).toEqual([420, 420, 380, 380]);
     expect(keyWidth(400, "Enter")).toBeUndefined();
 });
 

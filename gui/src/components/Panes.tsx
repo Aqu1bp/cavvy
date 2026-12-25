@@ -258,7 +258,7 @@ function SplitBar(p: { left: number }) {
         document.body.classList.add("resizing");
         // Esc (or the system taking the pointer) puts it back as it was.
         let cancelled = false;
-        const drag = frameDrag({
+        const drag = frameDrag<number>({
             show: setSplitDrag,
             commit: (r) => batch(() => {
                 if (r !== undefined && !cancelled) saveSplitRatio(r);

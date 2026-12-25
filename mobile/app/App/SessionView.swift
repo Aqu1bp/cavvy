@@ -39,20 +39,21 @@ struct SessionView: View {
     @State private var find: Live
     @FocusState private var typing: Bool
     @State private var tight = false
+    /// How much of its foot the composer, and what waits over it, take.
+    @State private var docked: CGFloat = 0
+    @AppStorage("preview.left") private var previewLeft = false
     @Environment(\.verticalSizeClass) private var height
     private var v: J { t.live.v }
     init(t: Talk) { self.t = t; _find = State(initialValue: Live("inside", ["id": t.id])) }
 
     var body: some View {
         let preview = find.v.on.bool || tight ? J() : t.panels.v.preview
-        HStack(spacing: 0) {
-            Conversation(t: t, dock: AnyView(dock), find: find.v, pill: next.map { n in AnyView(NextPill(n: n)) }, preview: height == .compact ? J() : preview)
-                .overlay(alignment: .top) { LinearGradient(stops: [.init(color: p.ground.opacity(0.94), location: 0), .init(color: p.ground.opacity(0.86), location: 0.62), .init(color: p.ground.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom).frame(height: height == .compact ? 88 : 132).ignoresSafeArea().allowsHitTesting(false).opacity(tight ? 0 : 1) }
-            // On its side an approval can fill the space above the composer.
-            if height == .compact, preview.exists {
-                ChatPreview(session: t.id, preview: preview).frame(width: 210).padding(.trailing, 12)
-            }
-        }
+        // On its side an approval can fill the space above the composer: the preview goes beside them.
+        let beside: CGFloat? = height == .compact && v.card.exists && preview.exists ? 214 : nil
+        Conversation(t: t, dock: AnyView(dock), find: find.v, pill: next.map { n in AnyView(NextPill(n: n)) }) { docked = $0 }
+            .overlay(alignment: .top) { LinearGradient(stops: [.init(color: p.ground.opacity(0.94), location: 0), .init(color: p.ground.opacity(0.86), location: 0.62), .init(color: p.ground.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom).frame(height: height == .compact ? 88 : 132).ignoresSafeArea().allowsHitTesting(false).opacity(tight ? 0 : 1) }
+            .padding(previewLeft ? .leading : .trailing, beside.map { $0 + 12 } ?? 0)
+            .overlay { ZStack { if preview.exists { ChatPreview(session: t.id, preview: preview, beside: beside).transition(.opacity) } }.padding(.bottom, beside == nil ? docked : 0).animation(.smooth(duration: 0.25), value: preview.exists) }
             .background { Ground(veil: .reading) }
             .navigationBarTitleDisplayMode(.inline).roomToType($tight)
             .toolbar {
@@ -174,7 +175,7 @@ private struct NextPill: View {
 
 /// The turns, held at their end while they grow until the reader scrolls up, and what's docked under them.
 struct Conversation: View {
-    var t: Talk; var dock: AnyView; var find = J(); var pill: AnyView?; var preview = J()
+    var t: Talk; var dock: AnyView; var find = J(); var pill: AnyView?; var docked: (CGFloat) -> Void = { _ in }
     @Environment(\.p) private var p
     @Environment(\.nav) private var nav
     @State private var pos = ScrollPosition(edge: .bottom)
@@ -205,7 +206,6 @@ struct Conversation: View {
                     if v.gap.after.string == id { Button("Show \(v.gap.label.str)") { Store.shared.act("later", ["id": t.id]) }.buttonStyle(.plain).font(.ui(15, .medium)).foregroundStyle(p.accentText).frame(maxWidth: .infinity).frame(height: 44) }
                 }
                 if v.live.exists { LiveRow(r: v.live) }
-                if preview.exists { ChatPreview(session: t.id, preview: preview) }
             }.modifier(Glide(on: (v.busy.bool || ending) && low && opening == 0 && t.ready)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 24).opacity(ready ? 1 : 0)
                 .coordinateSpace(.named(Spot.space)).onPreferenceChange(Spot.self) { y in Task { @MainActor in spot = y } }
         }
@@ -255,7 +255,7 @@ struct Conversation: View {
                         .buttonStyle(.plain).pane().transition(.scale(0.6).combined(with: .opacity)).accessibilityLabel("Latest")
                 } else if let pill { pill.transition(.move(edge: .bottom).combined(with: .opacity)) }
                 dock
-            }.padding(.horizontal, 12).padding(.bottom, 4).background { if !v.error.exists { Fade() } }.animation(.smooth(duration: 0.3), value: low).animation(.smooth(duration: 0.35), value: v.card.id.str)
+            }.padding(.horizontal, 12).padding(.bottom, 4).onGeometryChange(for: CGFloat.self) { $0.size.height } action: { docked($0) }.background { if !v.error.exists { Fade() } }.animation(.smooth(duration: 0.3), value: low).animation(.smooth(duration: 0.35), value: v.card.id.str)
         }
         .onChange(of: find.at.n.int) { _, n in
             guard n != nil else { return }

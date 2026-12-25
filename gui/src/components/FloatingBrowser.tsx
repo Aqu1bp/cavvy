@@ -8,7 +8,7 @@ import { FLOAT_DEFAULT, FLOAT_MIN, PAGE_MOST, PAGE_RATIO } from "../lib/browser-
 import { followBox } from "../lib/follow-box";
 import { showBrowser } from "../state/browser";
 import { setShownBrowser, unshowBrowser } from "../state/browser-host";
-import { FloatFrame, savedSize, type FloatLife } from "./FloatFrame";
+import { FloatFrame, floatOriginIn, savedSize, type FloatLife } from "./FloatFrame";
 
 /** In case its leaving animation never ends (it ends at once with no motion). */
 export const LEAVE_MOST_MS = 800;
@@ -40,9 +40,9 @@ export function FloatingBrowser(p: { title: string; host?: string; live: boolean
                 place();
                 return;
             }
-            const card = float.getBoundingClientRect();
+            const to = floatOriginIn(float.getBoundingClientRect());
             const r = page.getBoundingClientRect();
-            setShownBrowser((s) => (s?.by === "float" ? { ...s, motion: "leave", origin: { x: card.right - r.left, y: card.top - r.top } } : s));
+            setShownBrowser((s) => (s?.by === "float" ? { ...s, motion: "leave", origin: { x: to.x - r.left, y: to.y - r.top } } : s));
             const most = setTimeout(p.life.onLeft, LEAVE_MOST_MS);
             onCleanup(() => clearTimeout(most));
         }, { defer: true }),
