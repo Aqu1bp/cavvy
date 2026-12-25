@@ -19,6 +19,8 @@ const s = () => phone.views.get("s");
 const box = () => phone.views.get("box");
 const say = (text: string) => phone.run("submit", { id: machine.session, text });
 const prompts = async () => ((await machine.handle("session.open", { id: machine.session })) as { turns: Turn[] }).turns.map((t) => t.prompt?.text);
+/** Its machine has it: not only shown as sent. */
+const there = (turns: number) => !s().unsent && s().turns.length === turns && !s().turns.at(-1).startsWith("sending-") && !s().busy;
 const cut = async () => {
     phone.away = true;
     phone.tell("line", [machine.id], true);
@@ -40,9 +42,23 @@ test("it waits, can be taken back, and goes by itself once there's a connection"
     expect(box().text).toBe("First");
     await say("First, again");
     back();
-    await until(() => !s().unsent && s().turns.length === 2 && !s().busy);
+    await until(() => there(2));
     expect(await prompts()).toEqual(["Hello", "First, again"]);
     expect(box().text).toBe("");
+}, 20_000);
+
+test("it goes too when its connection is there before the line is said to be", async () => {
+    const n = s().turns.length;
+    await cut();
+    await say("Right behind it");
+    phone.away = false;
+    phone.tell("online");
+    await until(() => s().conn === "open");
+    await Bun.sleep(300);
+    expect(s().unsent).toEqual({ text: "Right behind it" });
+    phone.tell("line", [], false);
+    await until(() => there(n + 1));
+    expect((await prompts()).slice(n)).toEqual(["Right behind it"]);
 }, 20_000);
 
 test("the conversation went on meanwhile: it's back in the box, not sent", async () => {
@@ -52,7 +68,7 @@ test("the conversation went on meanwhile: it's back in the box, not sent", async
     back();
     await until(() => box().text === "Then do that");
     expect(s().unsent).toBeUndefined();
-    expect(await prompts()).toEqual(["Hello", "First, again", "From the Mac"]);
+    expect((await prompts()).slice(-1)).toEqual(["From the Mac"]);
     await phone.run("typed", { id: machine.session, text: "" });
 }, 20_000);
 
