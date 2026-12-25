@@ -5025,14 +5025,14 @@ export class Engine {
         const r = await readRegular(real, MAX_SHOWN_IMAGE);
         if (!r) throw new RpcError(`${p.path} isn't a regular file that can be read`, "not_image");
         if (!r.buf) throw new RpcError(`${p.path} is too large to show (images up to ${MAX_SHOWN_IMAGE / 1024 / 1024} MB)`, "limit");
-        const bytes = r.buf;
+        const bytes = r.buf, box = boxOf(p.box);
+        // Which bytes these are: one asked for again, larger, is the same picture or it's said that it isn't.
+        const version = box && createHash("sha256").update(bytes).digest("hex").slice(0, 24);
+        if (version && typeof p.version === "string" && p.version !== version) throw new RpcError(`${p.path} has changed since`, "changed");
         const mediaType = sniffImage(bytes);
         if (!mediaType) throw new RpcError(`${p.path} isn't a PNG, JPEG, GIF or WebP image`, "not_image");
-        const image = { mediaType, data: bytes.toString("base64") }, box = boxOf(p.box);
+        const image = { mediaType, data: bytes.toString("base64") };
         if (!box) return image;
-        // Which bytes these are: one asked for again, larger, is the same picture or it's said that it isn't.
-        const version = createHash("sha256").update(bytes).digest("hex").slice(0, 24);
-        if (typeof p.version === "string" && p.version !== version) throw new RpcError(`${p.path} has changed since`, "changed");
         return { ...(await fitted(image, box)), version };
     }
 

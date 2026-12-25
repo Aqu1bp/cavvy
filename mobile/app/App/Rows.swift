@@ -82,7 +82,7 @@ struct PromptView: View, Equatable {
 
 private struct PromptImages: View {
     var session: String; var v: J
-    @State private var thumbs: [UIImage] = []
+    @State private var thumbs: [UIImage?] = []
     @State private var lost = false
     @Environment(\.p) private var p
     private var ask: [String: Any] { ["session": session, "pos": v.pos.v ?? 0, "key": v["key"].v ?? ""] }
@@ -102,7 +102,7 @@ private struct PromptImages: View {
     }
     private var pictures: some View {
         HStack(spacing: 8) { ForEach(0..<(v.n.int ?? 0), id: \.self) { i in
-            ZStack { p.fill; if thumbs.indices.contains(i) { Image(uiImage: thumbs[i]).resizable().scaledToFill() } else if lost || !thumbs.isEmpty { Lost() } }
+            ZStack { p.fill; if thumbs.indices.contains(i), let im = thumbs[i] { Image(uiImage: im).resizable().scaledToFill() } else if lost || !thumbs.isEmpty { Lost() } }
                 .frame(width: v.n.int == 1 ? 170 : 96, height: v.n.int == 1 ? 170 : 96).clipShape(.rect(cornerRadius: 18, style: .continuous))
                 .onTapGesture { open(i) }
                 .accessibilityLabel("Image \(i + 1)").accessibilityAddTraits(.isButton)
