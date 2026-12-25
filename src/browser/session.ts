@@ -139,15 +139,19 @@ export class BrowserSession implements PoolClient {
 
     /**
      * A window starts (or resizes) watching the current tab: `send` gets its frames, one at a time as it acks them.
+     * A preview gives no size: it follows the pane, or the agent's own viewport (including a resize by the agent).
      * `adapt`: they're as heavy as its connection takes (pace.ts).
      */
-    watch(key: object, send: (frame: TabFrame, frameId: string) => void, size: { width: number; height: number; scale: number }, adapt = false) {
+    watch(key: object, send: (frame: TabFrame, frameId: string) => void, size?: Viewport, adapt = false) {
         this.feed.add(key, send);
         if (adapt && !this.paces.has(key)) this.paces.set(key, new Pace());
         else if (!adapt) this.paces.delete(key);
-        this.sizes.delete(key);
-        this.sizes.set(key, size);
-        this.resize(size);
+        const hadSize = this.sizes.delete(key);
+        if (size) this.sizes.set(key, size);
+        // Even a still page needs to send the new viewer a first picture.
+        if (size || hadSize) this.resize();
+        else this.syncStream("feed");
+        this.pool?.touch();
     }
 
     private paces = new Map<object, Pace>();
@@ -157,25 +161,23 @@ export class BrowserSession implements PoolClient {
     }
 
     /** Each one's size, the latest to ask last: the page has that one's. */
-    private sizes = new Map<object, { width: number; height: number; scale: number }>();
+    private sizes = new Map<object, Viewport>();
 
     /** The pane's size changed (CSS pixels, and device pixels per CSS pixel). */
-    private resize(size: { width: number; height: number; scale: number }) {
+    private resize() {
+        const size = [...this.sizes.values()].at(-1);
         const clamp = (n: number) => Math.round(Math.min(Math.max(Number.isFinite(n) ? n : MIN_SIDE, MIN_SIDE), MAX_SIDE));
-        this.view = { width: clamp(size.width), height: clamp(size.height), scale: Math.min(Math.max(Number.isFinite(size.scale) ? size.scale : 1, 1), 3) };
-        this.syncStream(true);
-        this.pool?.touch();
+        this.view = size && { width: clamp(size.width), height: clamp(size.height), scale: Math.min(Math.max(Number.isFinite(size.scale) ? size.scale : 1, 1), 3) };
+        this.syncStream("resize");
     }
 
     unwatch(key: object) {
+        if (!this.feed.has(key)) return;
+        const was = this.weight;
         this.feed.remove(key);
-        this.sizes.delete(key);
         this.paces.delete(key);
-        // Another window or phone still watches: at its size again.
-        const left = [...this.sizes.values()].at(-1);
-        if (left) return this.resize(left);
-        this.view = undefined;
-        this.syncStream(true);
+        if (this.sizes.delete(key)) this.resize();
+        else if (!this.watching() || this.weight !== was) this.syncStream("feed");
     }
 
     /** `trip`: how long a word to that window and back takes, in ms, if it says. */
@@ -186,7 +188,7 @@ export class BrowserSession implements PoolClient {
         const was = this.weight;
         pace.took(sent.frame.data.length * 0.75, sent.at, trip);
         this.feed.allow(key, pace.atOnce);
-        if (this.weight !== was) this.syncStream(true);
+        if (this.weight !== was) this.syncStream("feed");
     }
 
     watching(): boolean {
@@ -202,16 +204,17 @@ export class BrowserSession implements PoolClient {
     }
 
     /**
-     * Streams the current tab while a window watches, sized to its pane; every other tab, and all of them when nobody
-     * watches, go back to the agent's size. One change at a time.
+     * Streams the current tab, sized to its pane if it has one. A change to the feed alone (a preview or
+     * a different picture quality) leaves every page at its current size. One change at a time.
      */
-    private syncStream(restart: boolean) {
+    private syncStream(change: "tab" | "resize" | "feed") {
         this.streaming = this.streaming.then(async () => {
-            const want = this.view && !this.disposed ? this.tabs.get(this.active ?? -1) : undefined;
+            const want = this.watching() && !this.disposed ? this.tabs.get(this.active ?? -1) : undefined;
             for (const p of this.tabs.values()) {
                 if (p === want) continue;
                 try {
                     if (p.screencasting) await p.stopScreencast();
+                    if (change === "feed") continue;
                     const v = p.viewport;
                     if (p.sizedAway || v.width !== AGENT_VIEWPORT.width || v.height !== AGENT_VIEWPORT.height || v.scale !== AGENT_VIEWPORT.scale) await p.streamedAt();
                 } catch {
@@ -220,13 +223,13 @@ export class BrowserSession implements PoolClient {
             }
             if (!want) return;
             try {
-                const v = this.view!;
-                if (restart || !want.screencasting) {
+                const v = this.view;
+                if (change !== "tab" || !want.screencasting) {
                     this.feed.clearWaiting();
                     // Asked again with other limits it goes on with the old ones: it is started over.
                     await want.stopScreencast();
-                    await want.streamedAt(this.drawn(v));
-                    await want.startScreencast(this.o.far ? v.scale : undefined, this.weight);
+                    if (change === "resize" || (change === "tab" && v)) await want.streamedAt(v && this.drawn(v));
+                    await want.startScreencast(this.o.far ? (v ?? want.viewport).scale : undefined, this.weight);
                 }
             } catch {
                 // the tab closed meanwhile
@@ -316,7 +319,7 @@ export class BrowserSession implements PoolClient {
         this.active = id;
         const page = this.tabs.get(id ?? -1);
         if (page) void this.pool?.activate(page);
-        this.syncStream(false);
+        this.syncStream("tab");
         this.announce();
     }
 

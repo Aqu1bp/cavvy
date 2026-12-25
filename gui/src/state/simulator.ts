@@ -6,6 +6,7 @@ import { createStore, reconcile } from "solid-js/store";
 import type { SimulatorState } from "@shared/protocol";
 import type { Rpc } from "../lib/rpc";
 import { AGENT_ACTIVE_MS } from "../lib/simulator";
+import { isPhone } from "../lib/platform";
 import { app, rpc, toast } from "./app";
 import { setPrefs } from "./prefs";
 import { setInspectorPane } from "./ui";
@@ -71,7 +72,7 @@ function changed(id: string, state: SimulatorState) {
     if (!acted || shown().has(id) || unseen[id]) return;
     setUnseen(id, true);
     // Told once, in the session on screen: not pulled to it.
-    if (app.activeId === id) toast("The agent is using the simulator.", "info", { label: "Show", run: showSimulator });
+    if (app.activeId === id && !isPhone) toast("The agent is using the simulator.", "info", { label: "Show", run: showSimulator });
 }
 
 rpc.onEvent((e) => {

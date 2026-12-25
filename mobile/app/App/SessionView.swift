@@ -5,6 +5,7 @@ import SwiftUI
     let id: String
     @ObservationIgnored let live: Live
     @ObservationIgnored let box: Live
+    @ObservationIgnored lazy var panels = Live("panels", ["id": id])
     @ObservationIgnored private var turns: [String: Live] = [:]
     /// Everything it opened with is here: shown at once, at its end, rather than piling up.
     var ready = false
@@ -43,13 +44,20 @@ struct SessionView: View {
     init(t: Talk) { self.t = t; _find = State(initialValue: Live("inside", ["id": t.id])) }
 
     var body: some View {
-        Conversation(t: t, dock: AnyView(dock), find: find.v, pill: next.map { n in AnyView(NextPill(n: n)) })
+        let preview = find.v.on.bool || tight ? J() : t.panels.v.preview
+        HStack(spacing: 0) {
+            Conversation(t: t, dock: AnyView(dock), find: find.v, pill: next.map { n in AnyView(NextPill(n: n)) }, preview: height == .compact ? J() : preview)
+                .overlay(alignment: .top) { LinearGradient(stops: [.init(color: p.ground.opacity(0.94), location: 0), .init(color: p.ground.opacity(0.86), location: 0.62), .init(color: p.ground.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom).frame(height: height == .compact ? 88 : 132).ignoresSafeArea().allowsHitTesting(false).opacity(tight ? 0 : 1) }
+            // On its side an approval can fill the space above the composer.
+            if height == .compact, preview.exists {
+                ChatPreview(session: t.id, preview: preview).frame(width: 210).padding(.trailing, 12)
+            }
+        }
             .background { Ground(veil: .reading) }
-            .overlay(alignment: .top) { LinearGradient(stops: [.init(color: p.ground.opacity(0.94), location: 0), .init(color: p.ground.opacity(0.86), location: 0.62), .init(color: p.ground.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom).frame(height: height == .compact ? 88 : 132).ignoresSafeArea().allowsHitTesting(false).opacity(tight ? 0 : 1) }
             .navigationBarTitleDisplayMode(.inline).roomToType($tight)
             .toolbar {
                 ToolbarItem(placement: .principal) { title }
-                ToolbarItem(placement: .topBarTrailing) { Watch(name: "panels", params: ["id": t.id]) { panels($0) } }
+                ToolbarItem(placement: .topBarTrailing) { panels(t.panels.v) }
             }
             .alert("Rename session", isPresented: $renaming) { TextField("Name", text: $name); Button("Cancel", role: .cancel) {}; Button("Suggest one") { store.act("regenerateTitle", ["id": t.id]) }; Button("Rename") { store.act("rename", ["id": t.id, "text": name]) } }
             .sensoryFeedback(.success, trigger: v.busy.bool) { a, b in a && !b && !v.card.exists }
@@ -166,7 +174,7 @@ private struct NextPill: View {
 
 /// The turns, held at their end while they grow until the reader scrolls up, and what's docked under them.
 struct Conversation: View {
-    var t: Talk; var dock: AnyView; var find = J(); var pill: AnyView?
+    var t: Talk; var dock: AnyView; var find = J(); var pill: AnyView?; var preview = J()
     @Environment(\.p) private var p
     @Environment(\.nav) private var nav
     @State private var pos = ScrollPosition(edge: .bottom)
@@ -197,6 +205,7 @@ struct Conversation: View {
                     if v.gap.after.string == id { Button("Show \(v.gap.label.str)") { Store.shared.act("later", ["id": t.id]) }.buttonStyle(.plain).font(.ui(15, .medium)).foregroundStyle(p.accentText).frame(maxWidth: .infinity).frame(height: 44) }
                 }
                 if v.live.exists { LiveRow(r: v.live) }
+                if preview.exists { ChatPreview(session: t.id, preview: preview) }
             }.modifier(Glide(on: (v.busy.bool || ending) && low && opening == 0 && t.ready)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 24).opacity(ready ? 1 : 0)
                 .coordinateSpace(.named(Spot.space)).onPreferenceChange(Spot.self) { y in Task { @MainActor in spot = y } }
         }

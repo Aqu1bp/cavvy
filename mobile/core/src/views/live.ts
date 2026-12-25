@@ -2,13 +2,16 @@
 // Swift opens the machine's picture socket itself (`stream`), as the window's panes do (BrowserPane, SimulatorPane).
 
 import { createEffect, createSignal, on, onCleanup } from "solid-js";
+import type { BrowserState, SimulatorState, Turn } from "@shared/protocol";
 import { addressOf, currentTab, paneStatus, tabLabel } from "../../../../gui/src/lib/browser";
 import { AGENT_ACTIVE_MS, deviceDetail, paneNote, takenNote } from "../../../../gui/src/lib/simulator";
+import { toolKind } from "../../../../gui/src/lib/tool-words";
 import { handOver } from "../../../../gui/src/state/actions";
 import { app, awayMachine, connFor, connOn, handleFor, homeOn, reportError, rpc, rpcFor } from "../../../../gui/src/state/app";
 import { adoptBrowserState, browserState, browserUnseen, loadBrowserState, setBrowserShown } from "../../../../gui/src/state/browser";
 import { adoptSimulatorState, loadSimulatorState, setSimulatorShown, simulatorOffered, simulatorState, simulatorUnseen } from "../../../../gui/src/state/simulator";
 import { act } from "../act";
+import { isOpen } from "../folds";
 import { machineOfKey } from "../hub";
 import { openAt } from "../links";
 import { windowKey } from "../platform";
@@ -35,14 +38,50 @@ handOver.pages = (session, cwd, on) => {
 
 const ready = (id: string) => (id.startsWith("project-") ? connOn(folderOf(id)?.on) === "open" : false) || connFor(id) === "open" && Boolean(handleFor(id)?.ready());
 
-/** What a session has open beside the conversation: for the marks on its panels' buttons. */
+/** One picture in chat, of the last screen the agent used this turn. A turn's calls also work when
+ * opening a session mid-turn and when the agent used an existing page without navigating. */
+function chatPreview(turn: Turn, browser?: BrowserState, simulator?: SimulatorState) {
+    const tab = currentTab(browser);
+    const page = browser?.status === "ready" && !browser.onMac && tab?.owner === "agent" && !tab.failed && !tab.crashed && addressOf(tab.url)
+        ? { kind: "browser", tab: tab.id, title: tabLabel(tab) } : undefined;
+    const device = simulator?.status === "ready" && simulator.device;
+    const screen = device ? { kind: "simulator", device: device.udid, ipad: device.kind === "ipad", title: device.name } : undefined;
+    if (!page && !screen) return;
+    // The device reports actions directly too, including ones taken by a sub-agent.
+    const acted = simulator?.agentAt;
+    const used = acted !== undefined && turn.startedAt !== undefined && acted >= turn.startedAt;
+    for (let i = turn.blocks.length - 1; i >= 0; i--) {
+        const b = turn.blocks[i]!;
+        if (b.t !== "tool" || (b.status !== "running" && b.status !== "ok")) continue;
+        const name = toolKind(b.name);
+        if (name.startsWith("Simulator") && b.input?.action !== "list") return screen;
+        if (name.startsWith("Browser") && b.input?.action !== "list_tabs") {
+            return used && acted > (b.startedAt ?? Infinity) ? screen : page;
+        }
+    }
+    return used ? screen : undefined;
+}
+
+/** What a session has open beside the conversation: its preview and the marks on its panels' buttons. */
 view<{ id: string }>("panels", ({ id }) => {
     createEffect(on(() => ready(id), (r) => {
         if (!r) return;
         void loadBrowserState(id).catch(() => undefined);
         void loadSimulatorState(id).catch(() => undefined);
     }));
-    return () => ({ browser: { tabs: browserState(id)?.tabs.length || undefined, unseen: browserUnseen(id) || undefined }, simulator: { offered: simulatorOffered(id) || undefined, on: simulatorState(id)?.status === "ready" || undefined, unseen: simulatorUnseen(id) || undefined } });
+    const preview = () => {
+        const t = handleFor(id)?.view.turns.at(-1);
+        if (t?.status !== "running" || !ready(id)) return;
+        const picture = chatPreview(t, browserState(id), simulatorState(id));
+        if (!picture) return;
+        const key = `preview:${t.id}:${picture.kind}`;
+        if (isOpen(id, key, true)) return { ...picture, key };
+    };
+    return () => ({
+        preview: preview(),
+        browser: { tabs: browserState(id)?.tabs.length || undefined, unseen: browserUnseen(id) || undefined },
+        simulator: { offered: simulatorOffered(id) || undefined, on: simulatorState(id)?.status === "ready" || undefined, unseen: simulatorUnseen(id) || undefined },
+    });
 });
 
 view<{ id: string }>("browser", ({ id }) => {

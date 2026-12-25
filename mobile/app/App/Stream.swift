@@ -18,6 +18,7 @@ import UIKit.UIGestureRecognizerSubclass
     private var format: CMVideoFormatDescription?
     /// The socket's open: what to ask for is asked again.
     var opened: () -> Void = {}
+    var disconnected: () -> Void = {}
     private var socket: URLSessionWebSocketTask?
     private var n = 0
     private var on = false
@@ -82,7 +83,11 @@ import UIKit.UIGestureRecognizerSubclass
         guard n > 0, n < 65_536, d.count > 4 + n, let h = try? JSONSerialization.jsonObject(with: d.subdata(in: 4..<(4 + n))) as? [String: Any], let f = h["frameId"] as? String else { return nil }
         return Came(id: f, head: h, body: d.subdata(in: (4 + n)..<d.count))
     }
-    private func ended(_ t: URLSessionWebSocketTask) { if t === socket { socket = nil; again() } }
+    private func ended(_ t: URLSessionWebSocketTask) {
+        guard t === socket else { return }
+        socket = nil; waiting = nil; other = nil
+        disconnected(); again()
+    }
     private func said(_ m: URLSessionWebSocketTask.Message, _ t: URLSessionWebSocketTask) {
         guard on, t === socket, case .string(let s) = m else { return }
         if let r = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any], let n = r["id"] as? Int, let f = asked.removeValue(forKey: n), let v = r["result"] as? [String: Any] { f(v) }
@@ -123,12 +128,16 @@ import UIKit.UIGestureRecognizerSubclass
         played(sample, s)
     }
     private func decode() {
-        guard !decoding, let shot = waiting else { return }
+        guard !decoding, let shot = waiting, let source = socket else { return }
         let d = shot.data, s = shot.size
         waiting = nil; decoding = true
         Self.work.async {
             let im = CGImageSourceCreateWithData(d as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) }
-            DispatchQueue.main.async { [self] in decoding = false; if let im, on, shot.tab == nil || tab == nil || shot.tab == tab { size = s; drew(im, s) }; decode() }
+            DispatchQueue.main.async { [self] in
+                decoding = false
+                if let im, source === socket, shot.tab == nil || tab == nil || shot.tab == tab { size = s; drew(im, s) }
+                decode()
+            }
         }
     }
 }
@@ -153,6 +162,7 @@ private final class Holding: UIGestureRecognizer {
 final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDelegate {
     enum Kind { case page, device }
     let kind: Kind; let pictures: Pictures
+    private let preview: Bool
     private let picture = CALayer()
     /// Over the picture, while it comes as video.
     private let film = AVSampleBufferDisplayLayer()
@@ -171,8 +181,8 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
     private var due: DispatchWorkItem?
     private var coast: CADisplayLink?, speed = CGPoint.zero, coastAt = CGPoint.zero
 
-    init(kind: Kind, pictures: Pictures) {
-        self.kind = kind; self.pictures = pictures
+    init(kind: Kind, pictures: Pictures, preview: Bool) {
+        self.kind = kind; self.pictures = pictures; self.preview = preview
         super.init(frame: .zero)
         layer.addSublayer(picture); picture.contentsGravity = .resize; picture.masksToBounds = true; clipsToBounds = true
         picture.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "transform": NSNull(), "cornerRadius": NSNull()]
@@ -189,6 +199,7 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
             r.enqueue(b); if film.isHidden { film.isHidden = false; picture.contents = nil }; came(s)
         }
         pictures.opened = { [weak self] in self?.asked = .zero; self?.watch() }
+        if preview { isUserInteractionEnabled = false; return }
         isAccessibilityElement = true; accessibilityTraits = .allowsDirectInteraction
         accessibilityLabel = kind == .page ? "Page" : "Simulator screen"
         guard kind == .page else { let hold = Holding(); hold.mine = { [weak self] in self?.on($0) ?? false }; addGestureRecognizer(hold); return }
@@ -211,7 +222,7 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
             let k = min(bounds.width / shown.width, bounds.height / shown.height)
             let w = shown.width * k * zoom, h = shown.height * k * zoom
             shift.x = min(max(shift.x, min(0, bounds.width - w)), 0); shift.y = min(max(shift.y, min(0, bounds.height - h)), 0)
-            at = CGRect(x: w <= bounds.width ? (bounds.width - w) / 2 : shift.x, y: h <= bounds.height ? (kind == .page ? 0 : (bounds.height - h) / 2) : shift.y, width: w, height: h)
+            at = CGRect(x: w <= bounds.width ? (bounds.width - w) / 2 : shift.x, y: h <= bounds.height ? (kind == .page && !preview ? 0 : (bounds.height - h) / 2) : shift.y, width: w, height: h)
             picture.frame = at; picture.cornerRadius = min(at.width, at.height) * corner; film.frame = picture.bounds
         }
         // After a drag of the keyboard or a turn has settled.
@@ -222,6 +233,8 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
         guard bounds.width > 40, bounds.height > 40 else { return }
         asked = bounds.size
         if kind == .device { pictures.call("simulator.watch", ["side": Int(max(bounds.width, bounds.height) * min(traitCollection.displayScale, 2.5)), "video": true]) }
+        // Follow the viewport the agent sees. A machine from before previews gets the agent's usual size.
+        else if preview { pictures.call("browser.watch", ["preview": true, "width": 1280, "height": 800, "scale": 1, "adapt": true]) }
         // At 2, the scale its browser draws at (chrome.ts BROWSER_SCALE): at another, a reload could bring a picture cut from the wrong one.
         else if wide { pictures.call("browser.watch", ["width": 1280, "height": Int(bounds.height * 1280 / bounds.width), "scale": 2, "adapt": true]) }
         else { pictures.call("browser.watch", ["width": Int(bounds.width), "height": Int(bounds.height), "scale": 2, "adapt": true]) }
@@ -382,11 +395,79 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
 
 private struct GlassView: UIViewRepresentable {
     let kind: Glass.Kind, session: String
-    var tab: Int?; var wide = false; var corner: CGFloat = 0
+    var tab: Int?; var wide = false; var corner: CGFloat = 0; var preview = false
     var made: (Glass) -> Void
-    func makeUIView(context _: Context) -> Glass { let g = Glass(kind: kind, pictures: Pictures(session: session)); g.tab = tab; g.wide = wide; g.corner = corner; g.pictures.start(); DispatchQueue.main.async { made(g) }; return g }
+    func makeUIView(context _: Context) -> Glass { let g = Glass(kind: kind, pictures: Pictures(session: session), preview: preview); g.tab = tab; g.wide = wide; g.corner = corner; g.pictures.start(); DispatchQueue.main.async { made(g) }; return g }
     func updateUIView(_ g: Glass, context _: Context) { g.tab = tab; g.wide = wide; g.corner = corner }
     static func dismantleUIView(_ g: Glass, coordinator _: ()) { g.gone() }
+}
+
+/// The agent's screen in the conversation. Only the full pane takes input.
+struct ChatPreview: View {
+    let session: String, preview: J
+    @Environment(\.nav) private var nav
+    @Environment(\.p) private var p
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.verticalSizeClass) private var height
+    @Environment(Store.self) private var store
+    @State private var visible = false
+    private var page: Bool { preview.kind.str == "browser" }
+    private var name: String { page ? "Browser" : "Simulator" }
+
+    var body: some View {
+        Button { nav.go(page ? .browser(session) : .simulator(session)) } label: {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: page ? "globe" : preview.ipad.bool ? "ipad" : "iphone").foregroundStyle(p.accentText)
+                    Text(preview.title.str).font(.ui(height == .compact ? 13 : 15, .medium)).lineLimit(1).minimumScaleFactor(0.85)
+                    Spacer(minLength: 0)
+                    Image(systemName: "arrow.up.left.and.arrow.down.right").foregroundStyle(p.fg3)
+                }.padding(.leading, 14).padding(.trailing, 54).frame(height: 44)
+                ZStack {
+                    p.well
+                    if visible || height == .compact, phase == .active, nav.path.last == .session(session), store.sheets.isEmpty {
+                        ScreenPicture(session: session, preview: preview)
+                            .id("\(preview.key.str):\(preview.device.str):\(preview.tab.int ?? 0)")
+                            .padding(page ? 0 : 10)
+                    }
+                }.frame(height: height == .compact ? (page ? 125 : 236) : (page ? 216 : 260))
+                    .clipShape(.rect(cornerRadius: 12)).padding([.horizontal, .bottom], 5)
+            }.font(.system(size: 14, weight: .medium)).foregroundStyle(p.fg)
+                .background(p.card, in: .rect(cornerRadius: 17))
+                .overlay { RoundedRectangle(cornerRadius: 17).strokeBorder(p.cardStroke) }
+                .contentShape(.rect)
+        }.buttonStyle(.plain).accessibilityLabel("Open \(name), \(preview.title.str)")
+            .overlay(alignment: .topTrailing) {
+                Button { store.act("toggle", ["session": session, "key": preview.key.str, "on": false]) } label: {
+                    Image(systemName: "xmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(p.fg2).frame(width: 44, height: 44).contentShape(.rect)
+                }.buttonStyle(.plain).accessibilityLabel("Dismiss \(name) preview for this turn")
+            }
+            .onScrollVisibilityChange(threshold: 0.05) { visible = $0 }
+    }
+}
+
+private struct ScreenPicture: View {
+    let session: String, preview: J
+    @Environment(\.p) private var p
+    @State private var drawn = false
+    @State private var slow = false
+    var body: some View {
+        let page = preview.kind.str == "browser"
+        GlassView(kind: page ? .page : .device, session: session, tab: preview.tab.int, corner: page ? 0 : preview.ipad.bool ? 0.03 : 0.12, preview: true) { g in
+            g.first = { drawn = true }
+            g.pictures.disconnected = { [weak g] in g?.clear(); drawn = false }
+        }.allowsHitTesting(false).accessibilityHidden(true)
+            .overlay {
+                if !drawn {
+                    if slow { Text("Preview unavailable").font(.ui(14)).foregroundStyle(p.fg3) }
+                    else { Late { Waiting() } }
+                }
+            }
+            .task(id: drawn) {
+                slow = false
+                if !drawn { try? await Task.sleep(for: .seconds(8)); if !Task.isCancelled { slow = true } }
+            }
+    }
 }
 
 /// The session's browser, on its machine: the agent's tabs and yours.

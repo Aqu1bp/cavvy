@@ -71,3 +71,59 @@ globalThis.shown = (levels, effort, saved) => { const v = modelView("s", { model
     (ctx.before as (...a: unknown[]) => void)("s", "max");
     expect(shown(astra, "persistent")[3]).toBe("max");
 });
+
+test("the conversation previews the screen the agent uses this turn, including a session opened mid-turn", async () => {
+    const entry = join(dir, "previews.ts");
+    const from = (p: string) => JSON.stringify(join(root, p));
+    writeFileSync(entry, `import ${from("mobile/core/src/shims.ts")};
+import ${from("mobile/core/src/views/live.ts")};
+import { openView } from ${from("mobile/core/src/view.ts")};
+import { setOpen } from ${from("mobile/core/src/folds.ts")};
+import { openSession, rpc, setApp, toasts } from ${from("gui/src/state/app.ts")};
+const id = "s";
+const tab = { id: 1, title: "Shop", url: "https://example.com", owner: "agent" };
+const page = { status: "ready", tabs: [tab], active: 1 };
+const device = { status: "ready", device: { udid: "one", kind: "iphone", name: "Phone" }, agentAt: 90 };
+const call = (name, startedAt, status = "ok", input) => ({ t: "tool", name, startedAt, status, input });
+const turn = { id: "first", startedAt: 100, status: "running", blocks: [call("mcp__cavvy__browser_act", 110)] };
+rpc.call = async (name) => name === "session.open" ? { state: { id, busy: true }, turns: [turn] } : name === "browser.state" ? { ...page, tabs: [{ ...tab }] } : { ...device };
+setApp({ conn: "open", activeId: id });
+globalThis.start = async () => {
+    const h = await openSession(id);
+    openView("v", "panels", JSON.stringify({ id }));
+    Object.assign(globalThis, {
+        device: (patch) => rpc.hear({ type: "simulator.state", sessionId: id, state: { ...device, ...patch } }),
+        page: (patch, changes) => rpc.hear({ type: "browser.state", sessionId: id, state: { ...page, tabs: [{ ...tab, ...changes }], ...patch } }),
+        turn: (patch) => h.set("turns", 0, patch),
+        tool: (name, status, input) => h.set("turns", 0, "blocks", (bs) => [...bs, call(name, 150, status, input)]),
+        hide: (key) => setOpen(id, key, false),
+        connection: (s) => setApp("conn", s),
+        toasts
+    });
+};`);
+    let panels: any;
+    const native = new Proxy({ emit: (_: string, json: string) => { panels = JSON.parse(json); } }, { get: (o, k) => Reflect.get(o, k) ?? (() => {}) });
+    const ctx = createContext({ native, boot: { storage: {}, name: "Phone", locale: "en-US" }, console });
+    runInContext(readFileSync((await buildCore({ entry, outdir: dir, name: "previews.js" })).path, "utf8"), ctx);
+    await runInContext("start()", ctx);
+    const preview = (js: string) => { runInContext(js, ctx); return panels.preview; };
+    expect(panels.preview).toMatchObject({ kind: "browser", tab: 1, title: "Shop" });
+    expect(preview('page({onMac:true})')).toBeUndefined();
+    expect(preview('page({}, {owner:"human"})')).toBeUndefined();
+    expect(preview('page({}, {failed:"Failed"})')).toBeUndefined();
+    expect(preview('page({}, {url:"about:blank"})')).toBeUndefined();
+    expect(preview('page({active:2}, {id:2})')).toMatchObject({ tab: 2 });
+    expect(preview('tool("SimulatorControl","ok",{action:"list"}); tool("SimulatorAct","denied")').kind).toBe("browser");
+    expect(preview('device({agentAt:120})')).toMatchObject({ kind: "simulator", device: "one" });
+    expect(preview('device({status:"off",agentAt:125})')).toBeUndefined();
+    expect(preview('tool("BrowserNavigate","running")').kind).toBe("browser");
+    expect(preview('device({}); tool("mcp__cavvy__simulator_snapshot")').kind).toBe("simulator");
+    expect(runInContext("toasts.length", ctx)).toBe(0);
+    expect(preview('connection("closed")')).toBeUndefined();
+    expect(preview('connection("open")').kind).toBe("simulator");
+    expect(preview(`hide("${panels.preview.key}"); device({agentAt:160})`)).toBeUndefined();
+    expect(preview('turn({id:"next",startedAt:200,blocks:[]})')).toBeUndefined();
+    expect(preview('device({agentAt:210})').kind).toBe("simulator");
+    expect(preview('turn({status:"aborted"})')).toBeUndefined();
+    expect(preview('turn({status:"done"})')).toBeUndefined();
+});

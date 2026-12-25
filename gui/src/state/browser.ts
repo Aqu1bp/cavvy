@@ -6,7 +6,7 @@ import { batch, createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import type { BrowserState, ServerEvent } from "@shared/protocol";
 import { agentOpened } from "../lib/browser";
-import { electron, machine } from "../lib/platform";
+import { electron, isPhone, machine } from "../lib/platform";
 import type { Rpc } from "../lib/rpc";
 import { app, awayMachine, rpc, rpcFor, toast } from "./app";
 import { setPrefs } from "./prefs";
@@ -105,7 +105,7 @@ function changed(id: string, state: BrowserState) {
     if (!opened || shown().has(id)) return;
     setUnseen(id, true);
     // Told of where it happens, only in the session on screen: not pulled to it.
-    if (app.activeId === id) toast("The agent opened a page", "info", { label: "Show", run: showBrowser });
+    if (app.activeId === id && (!isPhone || state.onMac)) toast("The agent opened a page", "info", { label: "Show", run: showBrowser });
 }
 
 rpc.onEvent((e) => {
