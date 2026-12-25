@@ -2,6 +2,7 @@
 // window's own send. The text field itself is Swift's: it says what's typed, and is told when the core changes it.
 
 import { createEffect, createRoot, createSignal, on, untrack } from "solid-js";
+import { fromBefore } from "./saved";
 import type { CommandInfo, Interaction, InteractionResponse } from "@shared/protocol";
 import { followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft } from "../../../gui/src/lib/queue";
 import { blockedBy, extensionOf, formatSize, fromBase64, fromWire, isLongPaste, pastedText, readAttachment, tintOf, toWire, type Attachment } from "../../../gui/src/lib/attachments";
@@ -54,7 +55,7 @@ export function answeringOf(it: Interaction | undefined): Answering | undefined 
 function makeBox(session: string | undefined) {
     return createRoot(() => {
         const state = () => handleFor(session)?.view.state;
-        const card = () => answeringOf(state()?.interactions[0]);
+        const card = () => (session !== undefined && fromBefore(session) ? undefined : answeringOf(state()?.interactions[0]));
         const base = () => session ?? (going() !== undefined ? `${HOME}@${going()}` : homeDraftKey());
         /** Which draft what's typed is for. */
         const due = () => (card() ? `${base()}${CARD}${card()!.id}` : base());
