@@ -37,7 +37,7 @@ export interface ClaudeAgentDefinition {
     memory?: "user" | "project" | "local";
 }
 
-/** Claude Code's mode for each Cavvy mode, as for the session (MODES in claude-code.ts). */
+/** Claude Code's mode for each Cavvy mode, as for the session (MODES in claude-policy.ts). */
 const CLAUDE_MODES: Record<PermissionMode, string> = {
     default: "default",
     acceptEdits: "acceptEdits",

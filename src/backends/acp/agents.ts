@@ -6,7 +6,7 @@
 import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readSync, statSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { isAbsolute, join, relative, resolve, sep } from "path";
-import { isReadOnlyCommand } from "../../permissions/bash-safety";
+import { isReadOnlyCommand } from "../../permissions/read-only";
 import type { PermissionMode } from "../../permissions/modes";
 import type { ModelInfo, TodoItem, Usage } from "../../providers/types";
 import { canonical, expandPath } from "../../util/files";

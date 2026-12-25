@@ -73,7 +73,7 @@ export interface BackendPermission {
     elsewhere?: string;
     /**
      * The CLI asked while running in its own bypass mode (Claude Code) because the user said to: a hook or a rule of
-     * theirs (usersOwnAsk, claude-code.ts). So this one is theirs to answer, in Bypass too.
+     * theirs (usersOwnAsk, claude-policy.ts). So this one is theirs to answer, in Bypass too.
      */
     ownBypassAsk?: boolean;
     /** The backend asked only because PreToolUse hooks needed to see it: approve what the mode allows. */

@@ -1,5 +1,10 @@
+
+import { CODEX_HOOK_SERVER } from "./codex-hooks";
+import type { Registration } from "../mcp/server";
+import type { OrchestratorServer } from "./types";
+
 /** MCP provenance from Codex 0.163 config/read(includeLayers:true), before any thread starts servers. */
-export interface CodexMcpOverrides {
+interface CodexMcpOverrides {
     config?: { mcp_servers?: Record<string, { enabled: false }>; plugins?: Record<string, { enabled: false }> };
     missingProvenance: boolean;
     reservedCollision: boolean;
@@ -92,4 +97,31 @@ export function codexMcpOverrides(response: unknown, readOnly: boolean, reserved
         reservedCollision,
         collisions,
     };
+}
+
+/**
+ * Cavvy's MCP server as Codex config for the thread (sent over the
+ * app-server's stdin, never in arguments). Its tools run without Codex's
+ * approval prompt: what a delegated agent does is checked when it does it. But for those its own mode decides on
+ * (cliDecides): "auto" has its reviewer judge them in Auto, asks in Manual and runs them in Bypass (seen on 0.177).
+ */
+export function orchestratorConfig(o: OrchestratorServer): Record<string, unknown> {
+    return {
+        mcp_servers: {
+            [o.name]: {
+                url: o.url,
+                http_headers: { Authorization: o.authorization },
+                tool_timeout_sec: o.toolTimeoutSec,
+                startup_timeout_sec: 30,
+                default_tools_approval_mode: "approve",
+                ...(o.cliDecides?.length ? { tools: Object.fromEntries(o.cliDecides.map((t) => [t, { approval_mode: "auto" }])) } : {}),
+                supports_parallel_tool_calls: true,
+            },
+        },
+    };
+}
+
+/** The server Codex's PreToolUse hook calls (thread config, over stdin like the delegation server's token). */
+export function hookServerConfig(r: Registration): Record<string, unknown> {
+    return { [CODEX_HOOK_SERVER]: { url: r.url, http_headers: { Authorization: r.authorization }, startup_timeout_sec: 30, default_tools_approval_mode: "approve" } };
 }
