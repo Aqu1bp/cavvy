@@ -260,6 +260,13 @@ describe("ClaudeGoalWatch", () => {
         w.poll();
         expect(seen.map((g) => g?.status ?? null)).toEqual(["active", null]);
     });
+    test("a goal is over only when Claude Code says so with its own true", () => {
+        const file = join(bin, "said.jsonl");
+        writeFileSync(file, line({ met: "false", condition: "ship" }) + line({ failed: "no", met: 0, condition: "ship" }));
+        const seen: any[] = [];
+        new ClaudeGoalWatch(() => file, Date.now() - 1000, (g: any) => seen.push(g)).poll();
+        expect(seen.map((g) => g?.status ?? null)).toEqual(["active", "active"]);
+    });
 
     test("a character split across reads stays whole, and an unreadable transcript is passed over", () => {
         const file = join(bin, "t2.jsonl");

@@ -1216,6 +1216,11 @@ async function handle(m: any) {
             if (!experimental) return fail(`${m.method} requires experimentalApi capability`);
             const pid = String(p.processId);
             if (!terminals.has(pid)) return reply({ terminated: false });
+            // =unsaid (the first time only): it answers without saying whether it ended it, and it goes on.
+            if (process.env.FAKE_TERMINATE_LATE === "unsaid" && !refusedOnce) {
+                refusedOnce = true;
+                return reply({});
+            }
             // =refuse (the first time only: FAKE_TERMINATE_LATE=refuse-once): it won't end it, and it goes on.
             if ((process.env.FAKE_TERMINATE_LATE === "refuse-once" || process.env.FAKE_TERMINATE_LATE === "refuse-then-ends") && !refusedOnce) {
                 refusedOnce = true;

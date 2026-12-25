@@ -1,10 +1,11 @@
 // What the server answers a call with, checked before its caller goes through it (rpc.ts). The protocol's types say what each
 // answer has; the compiler holds the names here to them, so a call added there is added here.
-import type { Method, ProviderModels, ResultOf, ServersTrash, TrashedSessionSummary } from "@shared/protocol";
+import type { GitBranchEntry, Method, ProviderModels, ResultOf, ServersTrash, TrashedSessionSummary } from "@shared/protocol";
 import { BLOCK, fits, HIT, isObject, RANGE, TEXT, THINGS, WORDS, type Fields, type Shape, type ShapeOf, type Test } from "@shared/shape";
 import { AGENT, BROWSER, LENT, LIMITS, MACHINE, PHONES, RESUMED, ROW, SERVED, SIMULATOR, SNAPSHOT, steps, TURN, UPDATE } from "./server-message";
 
 const MODELS = { provider: TEXT, models: [{ ref: TEXT, id: TEXT, name: TEXT }] } satisfies ShapeOf<ProviderModels>;
+const BRANCHES = [{ name: TEXT, "worktree?": TEXT }] satisfies ShapeOf<GitBranchEntry[]>;
 const TRASHED = { id: TEXT, title: TEXT } satisfies ShapeOf<TrashedSessionSummary>;
 const FAR_TRASH = { rows: [TRASHED], silent: WORDS } satisfies ShapeOf<ServersTrash>;
 /** Or nothing, where that's an answer too. */
@@ -153,7 +154,7 @@ type Unlisted = { [M in Method]: M extends keyof typeof ANSWERS ? never : Same<M
 /** As NAMED, for them: the names of calls whose lists are missing here, or too many. */
 export const LISTED: Same<Unlisted, never> = true;
 /** What the ones of neither text nor things hold, or more of what things there are. */
-const HOLDS: Record<string, Shape> = { baseTokens: "array", moved: ["number"], types: "array", limits: [LIMITS] };
+const HOLDS: Record<string, Shape> = { local: BRANCHES, remote: BRANCHES, baseTokens: "array", moved: ["number"], types: "array", limits: [LIMITS] };
 
 const lists = new Map<string, string>();
 for (const [of, calls] of Object.entries(LISTS)) for (const [n, names] of Object.entries(calls)) lists.set(`${of}.${n}`, names);

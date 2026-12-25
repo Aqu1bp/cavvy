@@ -1218,7 +1218,7 @@ export class CodexLiveConnection extends CodexTurn {
             return undefined;
         });
         // Ended by that, or by itself meanwhile (its end came, or the list no longer has it).
-        let over = Boolean(r && r.terminated !== false) || term.heldEnd !== undefined;
+        let over = r?.terminated === true || term.heldEnd !== undefined;
         if (!over) {
             const listed = await this.listTerminals(term.threadId);
             over = term.heldEnd !== undefined || Boolean(listed && !listed.has(term.processId));

@@ -1,8 +1,8 @@
 // What the server sends, checked before anything here acts on it: its events here, its answers in server-answer.ts.
 import type { AgentRun, AppUpdateInfo, BrowserState, LentSession, MachineOverview, PhonesState, PlanLimits, ServerEvent, ServerMessage, ServedModel, SessionOp, SessionResumed, SessionSnapshot, SessionState, SessionSummary, SimulatorState, Turn, TurnPrompt } from "@shared/protocol";
-import { ASK, BLOCK, BLOCKS, fits, isObject, SENDER, some, TEXT, texts, THINGS, whole, WORDS, type Fields, type Needed, type Shape, type ShapeOf, type Test } from "@shared/shape";
+import { ASK, BLOCK, BLOCKS, fits, isObject, RANGE, SENDER, some, TEXT, texts, THINGS, whole, WORDS, type Fields, type Needed, type Shape, type ShapeOf, type Test } from "@shared/shape";
 
-const PROMPT = { text: TEXT, "imageSizes?": ["array"], "files?": THINGS, "scheduled?": TEXT, "from?": SENDER } satisfies ShapeOf<TurnPrompt>;
+const PROMPT = { text: TEXT, "imageSizes?": [RANGE], "files?": THINGS, "scheduled?": TEXT, "from?": SENDER } satisfies ShapeOf<TurnPrompt>;
 export const TURN = { id: TEXT, blocks: [BLOCK], "prompt?": PROMPT } satisfies ShapeOf<Turn>;
 const AGENT_TEXTS = texts("description", "agentType", "model", "prompt", "activity", "report");
 export const AGENT = { id: TEXT, blocks: [BLOCK], ...AGENT_TEXTS } satisfies ShapeOf<AgentRun>;

@@ -526,8 +526,8 @@ describe("background terminals", () => {
         expect([a.task("hang-turn-1"), a.wakes]).toEqual([undefined, []]);
     });
 
-    test("a stopped turn's command that Codex won't end is a background task after all: listed, stoppable, and its end is no news", async () => {
-        Object.assign(process.env, { FAKE_SCENARIO: "hang", FAKE_HANG_ASK: "1", FAKE_HANG_MS: "20000", FAKE_TERMINATE_LATE: "refuse-once" });
+    for (const answer of ["refuse-once", "unsaid"]) test(`a stopped turn's command that Codex won't end (${answer}) is a background task after all: listed, stoppable, and its end is no news`, async () => {
+        Object.assign(process.env, { FAKE_SCENARIO: "hang", FAKE_HANG_ASK: "1", FAKE_HANG_MS: "20000", FAKE_TERMINATE_LATE: answer });
         const a = await makeAgent({ mode: "default", ask: async () => ({ allow: true }) as any });
         const stop = new AbortController();
         const running = a.run("go", stop.signal);

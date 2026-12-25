@@ -160,10 +160,12 @@ export class ClaudeGoalWatch {
         const turns = typeof a.iterations === "number" ? a.iterations : undefined;
         const same = this.goal?.condition === a.condition ? this.goal : undefined;
         const base = { provider: "claude-code" as const, condition: a.condition, since: same?.since ?? (Number.isFinite(at) ? at : Date.now()) };
+        // Anything but its own true says nothing ended.
+        const [sentinel, failed, met] = [a.sentinel === true, a.failed === true, a.met === true];
         let next: NativeGoal | null;
-        if (a.sentinel) next = a.met ? null : { ...base, status: "active", turns: 0 };
-        else if (a.failed) next = { ...base, status: "failed", turns: turns ?? (same?.turns ?? 0) + 1, ...(reason ? { lastReason: reason } : {}) };
-        else if (a.met) next = { ...base, status: "complete", turns: turns ?? (same?.turns ?? 0) + 1, ...(reason ? { lastReason: reason } : {}) };
+        if (sentinel) next = met ? null : { ...base, status: "active", turns: 0 };
+        else if (failed) next = { ...base, status: "failed", turns: turns ?? (same?.turns ?? 0) + 1, ...(reason ? { lastReason: reason } : {}) };
+        else if (met) next = { ...base, status: "complete", turns: turns ?? (same?.turns ?? 0) + 1, ...(reason ? { lastReason: reason } : {}) };
         else next = { ...base, status: "active", turns: (same?.turns ?? 0) + 1, ...(reason ? { lastReason: reason } : {}) };
         if (live) this.report(next);
         else this.unreported = true;
