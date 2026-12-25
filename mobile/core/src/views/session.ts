@@ -38,6 +38,7 @@ import { diffOf, itemRows, liveStep, runRows, saidLive, todos, words, type Row, 
 import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
 import { outsideWords } from "../outside";
 import { view } from "../view";
+import { fromBefore } from "../saved";
 import { awayLine, nameOn, reachable, sessionRow } from "./sessions";
 import { tagged } from "./turn";
 
@@ -119,6 +120,14 @@ view<{ id: string }>("session", (p) => {
             void rpc.call("servers.unforward", { name, port: a.port }).catch(() => undefined);
         });
     }));
+    // What it missed is on its way: said when that takes long enough to wonder.
+    const [late, setLate] = createSignal(false);
+    createEffect(on(() => h()?.ready() ?? true, (ready) => {
+        setLate(false);
+        if (ready) return;
+        const timer = setTimeout(() => setLate(true), 700);
+        onCleanup(() => clearTimeout(timer));
+    }));
     return () => {
         const handle = h();
         const s = handle?.view.state;
@@ -129,16 +138,17 @@ view<{ id: string }>("session", (p) => {
         const base = { id, title: handle ? sessionTitle(handle) : (r?.title ?? ""), project: s?.projectName ?? r?.projectName, machine: r?.machine, on, pinned: r?.pinned, archived: r?.archived, settled: r?.settled, conn, problem: awayLine(id) };
         if (!handle || !s) return { ...base, gone: wasDeleted(id) || undefined, loading: !opening?.error, error: opening?.error };
         const turns = handle.view.turns;
-        const first = s.interactions[0];
+        // Kept from before: what it asked then may have been answered since.
+        const first = fromBefore(id) ? undefined : s.interactions[0];
         const works = whereWorks(s);
         const ctx = contextView(s, true);
         const steps = stepsTrayShown(id, handle.view) ? stepsLine(s.todos, s.busy) : undefined;
         const gap = handle.view.gap;
         return {
-            ...base, cwd: s.cwd, folder: short(s.cwd), branch: s.branch, worksIn: works && workingBranch(works), busy: s.busy || undefined, stops: canStop(s) || undefined,
+            ...base, updating: (!base.problem && late()) || undefined, cwd: s.cwd, folder: short(s.cwd), branch: s.branch, worksIn: works && workingBranch(works), busy: s.busy || undefined, stops: canStop(s) || undefined,
             turns: turns.map((t) => t.id), held: [...heldTurns(turns)], earlier: handle.view.earlier || undefined, gap: gap && { after: gap.after, label: plural(gap.count, "later turn") }, more: (gap && gap.count) || undefined,
             // Work that isn't a turn (a compaction, one while idle): said at the end, as a turn's would be.
-            live: s.busy && specialActivity(s.activity?.label) && !turns.some((t) => t.status === "running") ? liveLine({ blocks: [], activity: s.activity, interactions: [], showThinking: false }) : undefined,
+            live: s.busy && !fromBefore(id) && specialActivity(s.activity?.label) && !turns.some((t) => t.status === "running") ? liveLine({ blocks: [], activity: s.activity, interactions: [], showThinking: false }) : undefined,
             card: first && cardOf(id, first, s.interactions.length),
             queue: s.queued.map((text, i) => {
                 const q = queueRow(s.queuedModes?.[i], s.busy, s.queuedWhy?.[i] || undefined), said = splitComments(text).text;
@@ -230,7 +240,7 @@ view<{ id: string; agent: string }>("agent", (p) => {
 
 /** What a session asks to do, for outside the app (outside.ts). */
 function askedOutside(id: string, wide: number, most: number): { detail?: string; it?: string } {
-    const s = handleFor(id)?.view.state;
+    const s = fromBefore(id) ? undefined : handleFor(id)?.view.state;
     const it = s?.interactions[0];
     return it?.kind === "permission" ? outsideWords(it, cardOf(id, it, s!.interactions.length), wide, most) : {};
 }
@@ -241,7 +251,7 @@ act({
         if (r?.waitingKind !== "permission") return {};
         const until = Date.now() + 6000;
         void openBeside(p.id).catch(() => undefined);
-        while (Date.now() < until && !handleFor(p.id)?.view.state.interactions.length) await new Promise((f) => setTimeout(f, 60));
+        while (Date.now() < until && (fromBefore(p.id) || !handleFor(p.id)?.view.state.interactions.length)) await new Promise((f) => setTimeout(f, 60));
         return askedOutside(p.id, 38, 12);
     },
 });

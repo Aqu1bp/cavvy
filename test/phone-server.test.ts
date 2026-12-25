@@ -90,6 +90,31 @@ test("a phone's sign-in opens the server's socket from its own loopback, and a p
     expect((await socket(s, token)).ws).toBeUndefined();
 });
 
+test("a list asked in the socket's address comes with it, once, and nothing else can be asked there", async () => {
+    const s = await server();
+    const { token } = await connected(s);
+    const heard = async (first: string, sent: string[]) => {
+        const got: number[] = [];
+        const ws = new WebSocket(`ws://127.0.0.1:${s.port}/ws?first=${encodeURIComponent(first)}`, { protocols: ["cavvy.v1", `auth.${token}`], headers: { Host: "127.0.0.1:50999" } } as never);
+        ws.onmessage = (m) => { const v = JSON.parse(String(m.data)); if (v.id !== undefined) got.push(v.id); };
+        await new Promise((r) => (ws.onopen = r));
+        for (const x of sent) ws.send(x);
+        for (let i = 0; i < 100 && !got.includes(9); i++) await Bun.sleep(20);
+        ws.close();
+        return got.sort();
+    };
+    const list = JSON.stringify({ id: 1, method: "sessions.lists", params: { limit: 5 } });
+    const last = JSON.stringify({ id: 9, method: "hello", params: { client: "phone" } });
+    // Asked again as it opens, for a Cavvy that doesn't read the address: answered once. Asked later, it's answered.
+    expect(await heard(list, [list, last])).toEqual([1, 9]);
+    expect(await heard(list, [list, list, last])).toEqual([1, 1, 9]);
+    expect(await heard(list, [last])).toEqual([1, 9]);
+    const other = JSON.stringify({ id: 1, method: "settings.get", params: {} });
+    expect(await heard(other, [last])).toEqual([9]);
+    expect(await heard(other, [other, last])).toEqual([1, 9]);
+    expect(await heard("not json", [last])).toEqual([9]);
+});
+
 test("Cavvy's own token still opens it, from its own address only", async () => {
     const s = await server();
     expect((await socket(s, s.token, {})).ws).toBeDefined();

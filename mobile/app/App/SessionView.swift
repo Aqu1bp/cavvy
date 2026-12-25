@@ -97,7 +97,8 @@ struct SessionView: View {
         } label: {
             VStack(spacing: 1) {
                 Text(v.title.string ?? store.row(t.id).title.str).font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1).minimumScaleFactor(0.88)
-                Text(v.problem.string ?? v.project.str).font(.ui(12.5)).foregroundStyle(v.problem.exists ? p.warn : p.fg3).lineLimit(1)
+                if v.updating.bool { Waiting(text: "Updating", size: 12.5) }
+                else { Text(v.problem.string ?? v.project.str).font(.ui(12.5)).foregroundStyle(v.problem.exists ? p.warn : p.fg3).lineLimit(1) }
             }.frame(maxWidth: 236)
         }.accessibilityHint("Session actions")
     }

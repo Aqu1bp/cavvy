@@ -38,6 +38,11 @@ actor Link {
         if let e = try? await binding?.value { await e.networkChange() }
         for (id, t) in up where !asking.contains(id) { asking.insert(id); Task { await check(id, t) } }
     }
+    /// What was opened to it isn't answered: is it there at all?
+    private func silent(_ id: String) async {
+        guard let t = up[id], !asking.contains(id) else { return }
+        asking.insert(id); await check(id, t)
+    }
     private var asking: Set<String> = []
     /// Asleep, a phone's clock stands still: a connection its machine gave up long ago looks as if it were there, for
     /// as long again as it takes to give one up. It's asked, and one that doesn't answer is made anew. (A machine says no to
@@ -73,11 +78,13 @@ actor Link {
     }
 
     private func connection(_ id: String, _ relay: String?) async throws -> Connection {
-        if let t = up[id], let c = try? await t.value, c.closeReason() == nil { return c }
-        if let t = up[id], !t.isCancelled, (try? await t.value) == nil { up[id] = nil }
+        while let t = up[id] {
+            if let c = try? await t.value, c.closeReason() == nil { return c }
+            if up[id] == t { up[id] = nil }
+        }
+        // One for everyone who asks: the sign-in made for a connection is good on that one alone.
         let at = try address(id, relay)
-        let ep = try await endpoint()
-        let t = Task { try await within(12) { try await ep.connect(addr: at, alpn: Self.linkAlpn) } }
+        let t = Task { let ep = try await endpoint(); return try await within(12) { try await ep.connect(addr: at, alpn: Self.linkAlpn) } }
         up[id] = t
         do {
             let c = try await t.value
@@ -95,13 +102,50 @@ actor Link {
         return why.contains("removed") || why.contains("unknown") ? LinkError(message: "This iPhone was removed there. Scan its code to connect again.", code: "removed") : LinkError(message: "it may be asleep or offline.", code: "away")
     }
 
-    /// A sign-in at machine `id`'s Cavvy, and the port here that reaches it.
-    func connect(_ id: String, relay: String?) async throws -> [String: Any] {
+    /// A sign-in at machine `id`'s Cavvy, and the port here that reaches it. `brings`: it takes one made here, which
+    /// goes with what it's for (`port`): nothing is asked first, a round trip that on a phone's worst connection is half a second.
+    func connect(_ id: String, relay: String?, brings: Bool = false) async throws -> [String: Any] {
+        // Hung up on since: it says why, to whoever comes back.
+        if brings, let t = up[id], let c = try? await t.value, let why = c.closeReason(), why.contains("removed") || why.contains("unknown") { throw gone(id, c) }
+        if brings, !asks.contains(id) {
+            let token = try signIn(id, try await connection(id, relay))
+            return ["port": try await port(id, relay, to: ["open": "cavvy"]), "token": token]
+        }
         let c = try await connection(id, relay)
         let r: [String: Any]
         do { r = try await within(12) { try await Self.ask(c, ["open": "hello"]) } } catch { throw gone(id, c) }
         guard let token = r["token"] as? String else { throw LinkError(message: r["why"] as? String ?? "It didn't answer.") }
-        return ["port": try await port(id, relay, to: ["open": "cavvy"]), "token": token, "machine": r["machine"] ?? [:]]
+        return ["port": try await port(id, relay, to: ["open": "cavvy"]), "token": token, "brings": r["brings"] as? Bool ?? false, "machine": r["machine"] ?? [:]]
+    }
+    /// What a machine says of itself, asked behind what's waited for: one that's slow to say it isn't hung up on.
+    func card(_ id: String, relay: String?) async throws -> [String: Any] {
+        let c = try await connection(id, relay)
+        do { return try await within(60) { try await Self.ask(c, ["open": "hello"]) } } catch {
+            let why = c.closeReason() ?? ""
+            throw why.contains("removed") || why.contains("unknown") ? gone(id, c) : LinkError(message: "it may be asleep or offline.", code: "away")
+        }
+    }
+    /// The sign-in made here for each machine, good for as long as the connection it was made for.
+    private var own: [String: (token: String, on: Connection)] = [:]
+    private func signIn(_ id: String, _ c: Connection) throws -> String {
+        if let o = own[id], o.on === c { return o.token }
+        let t = try secret()
+        own[id] = (t, c)
+        return t
+    }
+    /// Those that turned out not to take one (an older Cavvy than the one that said it does): they're asked for theirs.
+    private var asks: Set<String> = []
+    private func refused(_ id: String) { asks.insert(id) }
+    private func secret() throws -> String {
+        var b = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, b.count, &b) == errSecSuccess else { throw LinkError(message: "This iPhone couldn't make a sign-in.") }
+        return b.map { String(format: "%02x", $0) }.joined()
+    }
+    /// The first line of a stream to a machine's Cavvy, with the sign-in made here when there is one.
+    private func head(_ id: String, _ head: [String: Any], over c: Connection) -> (line: Data, brought: Bool) {
+        var h = head
+        if h["open"] as? String == "cavvy", !asks.contains(id), let o = own[id], o.on === c { h["token"] = o.token }
+        return (Data((jsonText(h) + "\n").utf8), h["token"] != nil)
     }
 
     /// The user's other machines, as `id` introduces this phone to them.
@@ -147,14 +191,19 @@ actor Link {
             guard d.open, making[key] == t || doors[key] === d else { throw LinkError(message: "closed") }
             return d.port
         }
-        let line = Data((jsonText(head) + "\n").utf8), first = head["pictures"] != nil
+        let text = jsonText(head), first = head["pictures"] != nil
         let t = Task {
             try await Door(on: local) { [weak self] in
                 guard let self else { throw LinkError(message: "closed") }
-                let s = try await self.connection(id, relay).openBi()
+                let c = try await self.connection(id, relay), s = try await c.openBi()
                 if first { try await s.send().setPriority(p: 1) }
+                let (line, brought) = await self.head(id, J.parse(text).v as? [String: Any] ?? [:], over: c)
                 try await s.send().writeAll(buf: line)
-                return s
+                return (s, { [weak self] ok in
+                    guard brought, ok["in"] as? Bool != true else { return true }
+                    await self?.refused(id)
+                    return false
+                }, { [weak self] in await self?.silent(id) })
             }
         }
         making[key] = t
@@ -203,7 +252,11 @@ final class Door: @unchecked Sendable {
     private(set) var open = true
     private static let queue = DispatchQueue(label: "cavvy.door")
 
-    init(on local: Int = 0, _ stream: @escaping @Sendable () async throws -> BiStream) async throws {
+    /// A stream, whether its answer says it's what was asked for, and what to do when none comes.
+    typealias Opened = (stream: BiStream, takes: @Sendable ([String: Any]) async -> Bool, silent: @Sendable () async -> Void)
+    /// How long the other end has to answer a stream's first line, on the slowest connection worth having.
+    private static let answers = 10.0
+    init(on local: Int = 0, _ stream: @escaping @Sendable () async throws -> Opened) async throws {
         let p = NWParameters.tcp
         p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: UInt16(clamping: local)) ?? .any)
         p.allowLocalEndpointReuse = local > 0
@@ -237,22 +290,31 @@ final class Door: @unchecked Sendable {
         }
     }
 
-    private static func carry(_ c: NWConnection, _ stream: @escaping @Sendable () async throws -> BiStream) {
+    private static func carry(_ c: NWConnection, _ stream: @escaping @Sendable () async throws -> Opened) {
         c.start(queue: queue)
         Task {
             do {
-                let s = try await stream(), recv = s.recv(), send = s.send()
-                // Its answer to what it's for, then the port's own bytes.
-                var head = Data()
-                while !head.contains(10) { let d = try await recv.read(sizeLimit: 65536); if d.isEmpty { throw LinkError(message: "closed") }; head.append(d) }
-                let at = head.firstIndex(of: 10)!
-                guard (try JSONSerialization.jsonObject(with: head[..<at]) as? [String: Any])?["ok"] as? Bool == true else { throw LinkError(message: "refused") }
-                let rest = Data(head[(at + 1)...])
-                if !rest.isEmpty { try await c.put(rest) }
+                let (s, takes, silent) = try await stream(), recv = s.recv(), send = s.send()
+                let answered = Flag()
+                Task { try? await Task.sleep(for: .seconds(answers)); if !answered.on { await silent() } }
                 // Either way ending badly ends both at once: the other would wait for bytes that never come.
-                let ended: @Sendable () async -> Void = { c.cancel(); try? await send.reset(errorCode: 1); try? await recv.stop(errorCode: 1) }
+                let ended: @Sendable () async -> Void = { answered.on = true; c.cancel(); try? await send.reset(errorCode: 1); try? await recv.stop(errorCode: 1) }
                 try await withThrowingTaskGroup(of: Void.self) { g in
-                    g.addTask { do { while true { let d = try await recv.read(sizeLimit: 262_144); if d.isEmpty { break }; try await c.put(d) }; c.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .idempotent) } catch { await ended(); throw error } }
+                    g.addTask {
+                        do {
+                            // Its answer to what it's for, then the port's own bytes.
+                            var head = Data()
+                            while !head.contains(10) { let d = try await recv.read(sizeLimit: 65536); if d.isEmpty { throw LinkError(message: "closed") }; head.append(d) }
+                            answered.on = true
+                            let at = head.firstIndex(of: 10)!
+                            guard let ok = try JSONSerialization.jsonObject(with: head[..<at]) as? [String: Any], ok["ok"] as? Bool == true, await takes(ok) else { throw LinkError(message: "refused") }
+                            let rest = Data(head[(at + 1)...])
+                            if !rest.isEmpty { try await c.put(rest) }
+                            while true { let d = try await recv.read(sizeLimit: 262_144); if d.isEmpty { break }; try await c.put(d) }
+                            c.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .idempotent)
+                        } catch { await ended(); throw error }
+                    }
+                    // What's said here goes at once, behind that first line: it waits for its answer there, not here.
                     g.addTask { do { while let d = try await c.take() { try await send.writeAll(buf: d) }; try await send.finish() } catch { await ended(); throw error } }
                     try await g.waitForAll()
                 }
@@ -262,6 +324,7 @@ final class Door: @unchecked Sendable {
     }
 }
 
+private final class Flag: @unchecked Sendable { private var v = false; private let lock = NSLock(); var on: Bool { get { lock.withLock { v } } set { lock.withLock { v = newValue } } } }
 private final class Once: @unchecked Sendable { private var done = false; private let lock = NSLock(); func run(_ f: () -> Void) { lock.lock(); let go = !done; done = true; lock.unlock(); if go { f() } } }
 
 private extension NWConnection {

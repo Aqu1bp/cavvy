@@ -7,7 +7,9 @@ export type { BoundedSocket, Closed };
 export const openBoundedSocket: typeof Open = (o) => {
     let bytesIn = 0;
     let over = false;
-    const ws = new WebSocket(`ws://127.0.0.1:${o.port}${o.path}`, o.protocols);
+    // Asked in the address too: the answer comes with the connection, a round trip sooner. A Cavvy that doesn't read it
+    // there answers it once it's sent, and one that does passes over that.
+    const ws = new WebSocket(`ws://127.0.0.1:${o.port}${o.path}${o.first ? `?first=${encodeURIComponent(o.first)}` : ""}`, o.protocols);
     const end = (why: Closed) => {
         if (over) return;
         over = true;

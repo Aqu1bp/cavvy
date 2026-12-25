@@ -21,6 +21,7 @@ import { pace } from "../pace";
 import { here, itemRows, liveStep, peerRow, runRows, saidLive, turnItems, type Row, type Where } from "../rows";
 import { homeIn } from "../paths";
 import { asides } from "../composer";
+import { fromBefore } from "../saved";
 import { view } from "../view";
 
 /** Sessions whose reader is reading up from the end: a turn that finishes keeps its work open, so nothing they read moves. */
@@ -130,7 +131,8 @@ view<{ session: string; turn: string }>("turn", (p) => {
         return turnItems(t, last());
     });
     const segs = createMemo(() => workSegments(items()));
-    const live = createMemo(() => running() && last() && state().busy);
+    // (Kept from before, it may be long over: said again once its machine has answered.)
+    const live = createMemo(() => running() && last() && state().busy && !fromBefore(session));
     const line = createMemo(() => (live() ? liveLine({ blocks: turn()!.blocks, activity: state().activity, interactions: state().interactions, showThinking: prefs.showThinking, cwd: state().cwd, home: homeIn(state().cwd), rowsLive: h()!.view.turns.some((t) => t.id !== p.turn && t.status !== "running" && heldTurns(h()!.view.turns).has(t.id)) }) : undefined));
     const key = workKey(p.turn);
     // Its reader is up in it as it ends: what they read stays where it is.

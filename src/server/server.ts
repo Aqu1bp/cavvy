@@ -112,6 +112,8 @@ interface Conn {
     browser: boolean;
     /** Only answered, and told nothing: a phone's second connection. */
     answers?: boolean;
+    /** What was asked in the socket's address, answered as it opens: the same message sent after it isn't done twice. */
+    first?: string;
     /** The machine it signed in as (with `signIns`), and which of that machine's clients made the sign-in. */
     machine?: string;
     signedInBy?: string;
@@ -125,6 +127,15 @@ interface Conn {
     compress?: boolean;
     /** What's held of a stream for it (compress): sent before anything else is. */
     flushHeld?: () => void;
+}
+
+/** What may be asked in a socket's address ("/ws?first="): a machine's list, which changes nothing. */
+function isListAsk(text: string): boolean {
+    try {
+        return (JSON.parse(text) as { method?: unknown }).method === "sessions.lists";
+    } catch {
+        return false;
+    }
 }
 
 export async function startServer(o: ServeOptions = {}): Promise<RunningServer> {
@@ -208,6 +219,56 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
 
     // CAVVY_GUI_DEBUG=1: say why requests are turned away (never logs tokens).
     const debug = process.env.CAVVY_GUI_DEBUG ? log : () => {};
+    /** One message from a window: done, and answered. */
+    const answer = async (ws: ServerWebSocket<Conn>, raw: string | Buffer): Promise<void> => {
+        if (ws.data.desktop) {
+            ws.data.desktop.host?.receive(typeof raw === "string" ? raw : Buffer.from(raw).toString("utf-8"));
+            return;
+        }
+        let msg: ClientMessage;
+        try {
+            msg = JSON.parse(typeof raw === "string" ? raw : Buffer.from(raw).toString("utf-8"));
+        } catch {
+            return;
+        }
+        if (typeof msg?.method !== "string") return;
+        if (ws.data.browser && !msg.method.startsWith("browser.") && !msg.method.startsWith("simulator.")) { ws.close(1008, "Browser methods only"); return; }
+        // High-rate inputs and acknowledgements don't need a response or pending-RPC bookkeeping.
+        const notification = ws.data.browser && msg.id === undefined && (msg.method === "browser.input" || msg.method === "browser.ack" || msg.method === "simulator.input" || msg.method === "simulator.ack");
+        if (!notification && typeof msg.id !== "number") return;
+        if (ws.data.browser && msg.method === "browser.input") {
+            const p = msg.params as { id?: unknown; tab?: unknown; input?: unknown };
+            const input = parseInput(p?.input);
+            if (typeof p?.id === "string" && input && (input.kind === "key" || input.kind === "mouse")) {
+                const tab = typeof p.tab === "number" ? p.tab : undefined;
+                const key = `${p.id}:${tab}:${input.kind}:${input.kind === "key" ? input.code || input.key : input.button}`;
+                if (input.type === "up") ws.data.held.delete(key);
+                else if (input.type === "down" && ws.data.held.size < 128) ws.data.held.set(key, {
+                    id: p.id, tab, input: { ...input, type: "up", ...(input.kind === "mouse" ? { buttons: 0 } : { modifiers: 0 }) },
+                });
+            }
+        }
+        let reply: ServerMessage;
+        try {
+            const result = await engine.handle(ws.data.client, msg.method as Method, msg.params);
+            reply = { id: msg.id, result: result ?? null };
+        } catch (e) {
+            const err = e as Error;
+            // Not something it meant to say to the window: a fault of its own.
+            if (!(e instanceof RpcError)) {
+                log(`error in ${msg.method}: ${redact(err?.stack ?? String(e))}`);
+                o.problem?.(errorProblem(e, msg.method));
+            }
+            const full = noRoom(e);
+            const message = full ? `${full[0]!.toUpperCase()}${full.slice(1)}. Free some space, then try again.` : redact(err?.message ?? String(e));
+            reply = { id: msg.id, error: { message, code: e instanceof RpcError ? e.code : undefined, folder: e instanceof RpcError ? e.folder : undefined } };
+        }
+        if (!notification && ws.readyState === 1) {
+            ws.data.flushHeld?.();
+            ws.data.out!.send(JSON.stringify(reply, wireReplacer));
+        }
+    };
+
     const server = Bun.serve<Conn>({
         hostname: host,
         port: o.port ?? 0,
@@ -253,7 +314,7 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
                 // 0.78 on the wire (measured; test/ws-compress.test.ts). This machine's own windows aren't: no link to save.
                 const remote = url.pathname === "/ws" && (who !== undefined || (host !== "127.0.0.1" && host !== "localhost" && req.headers.get("host")?.toLowerCase() === `${host}:${port}`));
                 // "/ws?answers": a phone's second connection, for what's large. It's only answered: what happens is told on the first.
-                const conn: Conn = { browser: url.pathname === "/browser-stream", ...(url.searchParams.has("answers") ? { answers: true } : {}), machine: who?.machine, signedInBy: who?.client, held: new Map(), client: { subs: new Set(), send: () => {}, window, ...(who && !phone ? { signedInAs: who.machine } : {}), ...(remote ? { far: true } : {}) }, ...(url.pathname === "/browser-host" ? { desktop: {} } : {}), ...(remote ? { compress: true } : {}) };
+                const conn: Conn = { browser: url.pathname === "/browser-stream", ...(url.searchParams.has("answers") ? { answers: true } : {}), ...(url.searchParams.has("first") ? { first: url.searchParams.get("first")! } : {}), machine: who?.machine, signedInBy: who?.client, held: new Map(), client: { subs: new Set(), send: () => {}, window, ...(who && !phone ? { signedInAs: who.machine } : {}), ...(remote ? { far: true } : {}) }, ...(url.pathname === "/browser-host" ? { desktop: {} } : {}), ...(remote ? { compress: true } : {}) };
                 // Compression is offered to the windows on another machine only: one on this machine would compress what
                 // it sends, and the server take it apart on its one thread (a 12 MB send held every session 62 ms, against 11; Linux, Chrome).
                 if (!remote) req.headers.delete("sec-websocket-extensions");
@@ -327,54 +388,18 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
                     c.send = (ev) => held.send(ev);
                 } else c.send = sendNow;
                 if (!ws.data.answers) engine.clients.add(c);
+                if (ws.data.first !== undefined) {
+                    if (isListAsk(ws.data.first)) void answer(ws, ws.data.first);
+                    else ws.data.first = undefined;
+                }
             },
-            async message(ws: ServerWebSocket<Conn>, raw) {
-                if (ws.data.desktop) {
-                    ws.data.desktop.host?.receive(typeof raw === "string" ? raw : Buffer.from(raw).toString("utf-8"));
-                    return;
+            message(ws: ServerWebSocket<Conn>, raw) {
+                if (ws.data.first !== undefined) {
+                    const again = ws.data.first === raw;
+                    ws.data.first = undefined;
+                    if (again) return;
                 }
-                let msg: ClientMessage;
-                try {
-                    msg = JSON.parse(typeof raw === "string" ? raw : Buffer.from(raw).toString("utf-8"));
-                } catch {
-                    return;
-                }
-                if (typeof msg?.method !== "string") return;
-                if (ws.data.browser && !msg.method.startsWith("browser.") && !msg.method.startsWith("simulator.")) { ws.close(1008, "Browser methods only"); return; }
-                // High-rate inputs and acknowledgements don't need a response or pending-RPC bookkeeping.
-                const notification = ws.data.browser && msg.id === undefined && (msg.method === "browser.input" || msg.method === "browser.ack" || msg.method === "simulator.input" || msg.method === "simulator.ack");
-                if (!notification && typeof msg.id !== "number") return;
-                if (ws.data.browser && msg.method === "browser.input") {
-                    const p = msg.params as { id?: unknown; tab?: unknown; input?: unknown };
-                    const input = parseInput(p?.input);
-                    if (typeof p?.id === "string" && input && (input.kind === "key" || input.kind === "mouse")) {
-                        const tab = typeof p.tab === "number" ? p.tab : undefined;
-                        const key = `${p.id}:${tab}:${input.kind}:${input.kind === "key" ? input.code || input.key : input.button}`;
-                        if (input.type === "up") ws.data.held.delete(key);
-                        else if (input.type === "down" && ws.data.held.size < 128) ws.data.held.set(key, {
-                            id: p.id, tab, input: { ...input, type: "up", ...(input.kind === "mouse" ? { buttons: 0 } : { modifiers: 0 }) },
-                        });
-                    }
-                }
-                let reply: ServerMessage;
-                try {
-                    const result = await engine.handle(ws.data.client, msg.method as Method, msg.params);
-                    reply = { id: msg.id, result: result ?? null };
-                } catch (e) {
-                    const err = e as Error;
-                    // Not something it meant to say to the window: a fault of its own.
-                    if (!(e instanceof RpcError)) {
-                        log(`error in ${msg.method}: ${redact(err?.stack ?? String(e))}`);
-                        o.problem?.(errorProblem(e, msg.method));
-                    }
-                    const full = noRoom(e);
-                    const message = full ? `${full[0]!.toUpperCase()}${full.slice(1)}. Free some space, then try again.` : redact(err?.message ?? String(e));
-                    reply = { id: msg.id, error: { message, code: e instanceof RpcError ? e.code : undefined, folder: e instanceof RpcError ? e.folder : undefined } };
-                }
-                if (!notification && ws.readyState === 1) {
-                    ws.data.flushHeld?.();
-                    ws.data.out!.send(JSON.stringify(reply, wireReplacer));
-                }
+                return answer(ws, raw);
             },
             drain(ws: ServerWebSocket<Conn>) {
                 ws.data.out?.drain();
