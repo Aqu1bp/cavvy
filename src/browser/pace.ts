@@ -11,12 +11,13 @@ const PAST = 1.4;
 const KEEP_MS = 3000;
 /**
  * The longest a word there and back is taken for. A phone times it with one that waits in line behind the pictures: on
- * a 3G line of 450 ms it said 1 to 2.8 s, and the line was taken for a fast one.
+ * a 3G line of 450 ms it said 1 to 2.8 s, and the line was taken for a fast one. A fast line that's really farther (a
+ * satellite) is taken for a slow one: softer pictures while the page moves.
  */
 const TRIP_MS = 600;
 
 export class Pace {
-    /** What a kbit took, averaged: a slow picture counts for the time it cost. Averaged speeds took nine pictures of 5 s each to see a line go from Wi-Fi to 3G. */
+    /** What a kbit took, averaged: a slow picture counts for the time it cost. Averaged speeds took six pictures, 20 s, to see a line go from Wi-Fi to 3G. */
     private msPerKbit?: number;
     private lastAck = 0;
     private changedAt: number;
