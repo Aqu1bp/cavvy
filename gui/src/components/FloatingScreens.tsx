@@ -8,10 +8,10 @@
 
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js";
 import type { SessionHandle } from "../state/app";
-import { br, browserActivityAt, browserPaneShown, browserState } from "../state/browser";
+import { br, browserPaneShown, browserState } from "../state/browser";
 import { simulatorPaneShown, simulatorState } from "../state/simulator";
 import { settingsTab, shellLayout } from "../state/ui";
-import { latestScreen, workStart } from "../lib/agent-screen";
+import { latestScreen, workTurns } from "../lib/agent-screen";
 import { addressOf, currentTab, tabLabel } from "../lib/browser";
 import { floatFront, floatHost, floatShown } from "../lib/browser-float";
 import { coversConversation } from "../lib/layout";
@@ -38,18 +38,18 @@ function keep(key: string, on: boolean) {
     });
 }
 
-/** Views closed, by session: the turn each was closed in. It stays closed until the agent's next (a message steered in isn't one). */
-const [closed, setClosed] = createSignal<ReadonlyMap<string, string | undefined>>(new Map());
+/** Views closed, by session: the last turn each was closed in. It stays closed until the agent's next (a message steered in isn't one). */
+const [closed, setClosed] = createSignal<ReadonlyMap<string, string>>(new Map());
 
 export function FloatingScreens(p: { handle: SessionHandle }) {
     const id = () => p.handle.id;
     const turns = () => p.handle.view.turns;
     // Not the session's own: that's also busy compacting, with no turn.
     const busy = createMemo(() => turns().at(-1)?.status === "running");
-    const turn = () => turns()[workStart(turns())]?.id;
+    const lastTurn = () => turns().at(-1)?.id ?? "";
     const tab = () => currentTab(browserState(id()));
     const device = () => simulatorState(id());
-    const latest = createMemo(() => latestScreen(turns(), device()?.agentAt, browserActivityAt(id())));
+    const latest = createMemo(() => latestScreen(turns(), device()?.agentAt, browserState(id())?.agentAt));
     /** Out of sight: Settings, or a panel in full screen, is over the conversation. */
     const covered = () => Boolean(settingsTab()) || coversConversation(shellLayout());
 
@@ -65,10 +65,12 @@ export function FloatingScreens(p: { handle: SessionHandle }) {
             linger = setTimeout(() => setLingering(false), ms);
         };
         createEffect(
-            on(busy, (now, before) => {
+            on([busy, lastTurn], ([now, turn], before) => {
+                if (now === before?.[0]) return;
                 clearTimeout(linger);
-                if (now && !before) setLingering(false);
-                else if (!now && before) lingerFor(LINGER_MS);
+                if (now) setLingering(false);
+                // Not between a message shown as sent and its own turn, when the last is an earlier one for a moment.
+                else if (turn === before?.[1]) lingerFor(LINGER_MS);
             }),
         );
         onCleanup(() => clearTimeout(linger));
@@ -77,7 +79,7 @@ export function FloatingScreens(p: { handle: SessionHandle }) {
         const wants = createMemo(() =>
             floatShown({
                 there: o.there(),
-                closed: closed().has(key()) && closed().get(key()) === turn(),
+                closed: workTurns(turns()).some((t) => t.id === closed().get(key())),
                 elsewhere: o.paneShown() || covered(),
                 kept: kept().has(key()),
                 busy: busy(),
@@ -105,14 +107,14 @@ export function FloatingScreens(p: { handle: SessionHandle }) {
                 if (!on && !busy()) lingerFor(AFTER_HOVER_MS);
             },
             onKeep: () => keep(key(), true),
-            onHide: () => batch(() => (keep(key(), false), setClosed((c) => new Map(c).set(key(), turn())))),
+            onHide: () => batch(() => (keep(key(), false), setClosed((c) => new Map(c).set(key(), lastTurn())))),
         };
         const follow = (shows: () => boolean) =>
             createEffect(
                 on(shows, (v) => {
                     if (v) return batch(() => (setLeaving(false), setDrawn(true)));
                     if (!drawn()) return;
-                    if (wants() || o.paneShown() || covered() || !o.there()) gone();
+                    if (front() || o.paneShown() || covered() || !o.there()) gone();
                     else setLeaving(true);
                 }),
             );
@@ -130,7 +132,7 @@ export function FloatingScreens(p: { handle: SessionHandle }) {
         there: () => device()?.status === "ready" && Boolean(device()!.device),
         paneShown: () => simulatorPaneShown(id()),
     });
-    const front = createMemo(() => floatFront({ browser: page.wants(), simulator: phone.wants(), hovered: page.hovered() ? "browser" : phone.hovered() ? "simulator" : undefined, latest: latest() }));
+    const front: () => Kind | undefined = createMemo(() => floatFront({ browser: page.wants(), simulator: phone.wants(), hovered: page.hovered() ? "browser" : phone.hovered() ? "simulator" : undefined, latest: latest() }));
     page.follow(() => front() === "browser");
     phone.follow(() => front() === "simulator");
 

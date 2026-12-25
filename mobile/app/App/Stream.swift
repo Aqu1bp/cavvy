@@ -429,7 +429,7 @@ struct ChatPreview: View {
     private var page: Bool { preview.kind.str == "browser" }
     private var ipad: Bool { preview.ipad.bool }
     private var name: String { page ? "Browser" : "Simulator" }
-    private var which: String { "\(preview.key.str):\(preview.device.str):\(preview.tab.int ?? 0)" }
+    private var which: String { "\(preview.kind.str):\(preview.device.str):\(preview.tab.int ?? 0)" }
     /// Width over height: the agent's page is 1280×800 unless it's made another.
     private var ratio: CGFloat { shape ?? preview.ratio.double.map { CGFloat($0) } ?? (page ? 1.6 : ipad ? 0.75 : 0.46) }
 

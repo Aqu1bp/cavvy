@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import type { Turn } from "../src/server/protocol";
-import { latestScreen, workStart } from "../gui/src/lib/agent-screen";
+import { latestScreen, workTurns } from "../gui/src/lib/agent-screen";
 import { clampFloat, deviceLong, deviceWidth, floatBox, floatFront, floatHeight, floatHost, floatMax, floatPlace, floatShown, gripCorner, keyWidth, resizeBox, FLOAT_MIN, FLOAT_PLACE, PAGE_MOST, PAGE_RATIO } from "../gui/src/lib/browser-float";
 
 const state = { there: true, closed: false, elsewhere: false, kept: false, busy: false, lingering: false, hovered: false, usedThisTurn: true };
@@ -74,7 +74,7 @@ test("a message steered in carries the work on; a new turn starts with no screen
     const turns = (...all: [steered: boolean, startedAt: number, ...blocks: ReturnType<typeof call>[]][]) => all.map(([steered, startedAt, ...blocks]) => ({ startedAt, prompt: { text: "", steered }, blocks })) as unknown as Turn[];
     expect(latestScreen(turns([false, 10, call("BrowserAct")], [true, 30]))).toBe("browser");
     expect(latestScreen(turns([false, 10, call("BrowserAct")], [false, 30]))).toBeUndefined();
-    expect(workStart(turns([false, 1], [false, 10], [true, 30], [true, 40]))).toBe(1);
+    expect(workTurns(turns([false, 1], [false, 10], [true, 30], [true, 40])).map((t) => t.startedAt)).toEqual([10, 30, 40]);
     // A device being started isn't the session's yet.
     for (const status of ["running", "error"]) expect(latestScreen(turns([false, 10, call("SimulatorControl", status, "boot")]))).toBeUndefined();
     expect(latestScreen(turns([false, 10, call("SimulatorControl", "ok", "boot")]))).toBe("simulator");
@@ -82,6 +82,8 @@ test("a message steered in carries the work on; a new turn starts with no screen
     expect(latestScreen(turns([false, 10]), undefined, 15)).toBe("browser");
     expect(latestScreen(turns([false, 10]), 15)).toBe("simulator");
     expect(latestScreen(turns([false, 10]), 5, 5)).toBeUndefined();
+    expect(latestScreen(turns([false, 10, call("SimulatorAct")]), 21, 25)).toBe("browser");
+    expect(latestScreen(turns([false, 10, call("SimulatorAct")]), 21, 15)).toBe("simulator");
 });
 
 /** A page's card in a room 1000×700, in from each side by the margins the room leaves out. */

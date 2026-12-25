@@ -3,12 +3,12 @@
 
 import { createEffect, createSignal, on, onCleanup } from "solid-js";
 import type { BrowserState, SimulatorState } from "@shared/protocol";
-import { latestScreen, workStart } from "../../../../gui/src/lib/agent-screen";
+import { latestScreen, workTurns } from "../../../../gui/src/lib/agent-screen";
 import { addressOf, currentTab, paneStatus, tabLabel } from "../../../../gui/src/lib/browser";
 import { AGENT_ACTIVE_MS, deviceDetail, paneNote, takenNote } from "../../../../gui/src/lib/simulator";
 import { handOver } from "../../../../gui/src/state/actions";
 import { app, awayMachine, connFor, connOn, handleFor, homeOn, reportError, rpc, rpcFor } from "../../../../gui/src/state/app";
-import { adoptBrowserState, browserActivityAt, browserState, browserUnseen, loadBrowserState, setBrowserShown } from "../../../../gui/src/state/browser";
+import { adoptBrowserState, browserState, browserUnseen, loadBrowserState, setBrowserShown } from "../../../../gui/src/state/browser";
 import { adoptSimulatorState, loadSimulatorState, setSimulatorShown, simulatorOffered, simulatorState, simulatorUnseen } from "../../../../gui/src/state/simulator";
 import { act } from "../act";
 import { isOpen } from "../folds";
@@ -59,10 +59,10 @@ view<{ id: string }>("panels", ({ id }) => {
     const preview = () => {
         const turns = handleFor(id)?.view.turns;
         if (turns?.at(-1)?.status !== "running" || !ready(id)) return;
-        const picture = chatPreview(latestScreen(turns, simulatorState(id)?.agentAt, browserActivityAt(id)), browserState(id), simulatorState(id));
+        const picture = chatPreview(latestScreen(turns, simulatorState(id)?.agentAt, browserState(id)?.agentAt), browserState(id), simulatorState(id));
         if (!picture) return;
-        const key = `preview:${turns[workStart(turns)]!.id}:${picture.kind}`;
-        if (isOpen(id, key, true)) return { ...picture, key };
+        const key = (turn: string) => `preview:${turn}:${picture.kind}`;
+        if (workTurns(turns).every((t) => isOpen(id, key(t.id), true))) return { ...picture, key: key(turns.at(-1)!.id) };
     };
     return () => ({
         preview: preview(),

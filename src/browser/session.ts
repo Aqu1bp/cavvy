@@ -70,6 +70,7 @@ export class BrowserSession implements PoolClient {
     private opening = 0;
     /** Calls in progress (run). */
     private calls = 0;
+    private agentAt?: number;
     /** Why the tabs are gone, told with the next call that asks for one. */
     private lostNote?: string;
     disposed = false;
@@ -88,6 +89,10 @@ export class BrowserSession implements PoolClient {
     // What the window shows
 
     state(): BrowserState {
+        return { ...this.standing(), ...(this.agentAt ? { agentAt: this.agentAt } : {}) };
+    }
+
+    private standing(): BrowserState {
         const tabs = this.tabInfo();
         if (this.pool?.running || this.pool?.launching) return { status: this.pool.running ? "ready" : "starting", tabs, active: this.active };
         if (this.crashed) return { status: "crashed", error: "The browser stopped unexpectedly. Open a page to start it again.", tabs, active: this.active };
@@ -421,7 +426,9 @@ export class BrowserSession implements PoolClient {
 
     /** The agent is about to change a tab (not just read it): it drives the tab now. */
     agentAct(page: Page) {
-        if (page.control.agentAct()) this.announce();
+        page.control.agentAct();
+        this.agentAt = Date.now();
+        this.announce();
     }
 
     // -----------------------------------------------------------------------

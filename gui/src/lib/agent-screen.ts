@@ -4,35 +4,36 @@
 import type { Turn } from "@shared/protocol";
 import { toolKind } from "./tool-words";
 
-/** The turn its work began in: a message steered in ends a turn, and the next carries on with the same work. */
-export function workStart(turns: readonly Pick<Turn, "prompt">[]): number {
+/**
+ * The turns of the work under way, or the last there was: a message steered in ends a turn, and the next carries on with it.
+ * Its first one can come later (earlier messages load in parts): the work is known by any of its turns.
+ */
+export function workTurns<T extends Pick<Turn, "prompt">>(turns: readonly T[]): T[] {
     let i = turns.length - 1;
     while (i > 0 && turns[i]!.prompt?.steered) i--;
-    return i;
+    return turns.slice(Math.max(i, 0));
 }
 
 /**
- * By the calls of the last turn's work, so it holds for a session opened mid-turn and a page used without going anywhere.
- * A call that failed counts too: the screen is still the one it's on, and the view would go and come back with the next.
+ * By the work's own calls, so it holds for a session opened mid-turn and for a call that only reads the screen.
+ * One that failed counts too: the screen is still the one it's on, and the view would go and come back with the next.
  * Not a device being started, until it has: the session's is another one till then.
- * `simulatorAt`, `browserAt`: when each was last used, which also tells of what a sub-agent did.
+ * `simulatorAt`, `browserAt`: when the agent last did something on each, which also tells of what a sub-agent did.
  */
-export function latestScreen(turns: readonly Pick<Turn, "blocks" | "startedAt" | "prompt">[], simulatorAt?: number, browserAt?: number): "browser" | "simulator" | undefined {
-    const first = workStart(turns);
-    if (first < 0) return undefined;
-    const since = turns[first]!.startedAt ?? Infinity;
-    const used = simulatorAt !== undefined && simulatorAt >= since;
-    for (let t = turns.length - 1; t >= first; t--) {
-        const { blocks } = turns[t]!;
+export function latestScreen(turns: readonly Pick<Turn, "blocks" | "startedAt" | "prompt">[], simulatorAt = 0, browserAt = 0): "browser" | "simulator" | undefined {
+    const work = workTurns(turns);
+    // Whichever was used after `at`, the later of the two.
+    const since = (at = Infinity) => (Math.max(simulatorAt, browserAt) < at ? undefined : simulatorAt > browserAt ? "simulator" : "browser");
+    for (let t = work.length - 1; t >= 0; t--) {
+        const { blocks } = work[t]!;
         for (let i = blocks.length - 1; i >= 0; i--) {
             const b = blocks[i]!;
             if (b.t !== "tool" || (b.status !== "running" && b.status !== "ok" && b.status !== "error")) continue;
             const name = toolKind(b.name);
             const action = b.input?.action;
-            if (name.startsWith("Simulator") && action !== "list" && (action !== "boot" || b.status === "ok")) return "simulator";
-            if (name.startsWith("Browser") && action !== "list_tabs") return used && simulatorAt > (b.startedAt ?? Infinity) ? "simulator" : "browser";
+            if (name.startsWith("Simulator") && action !== "list" && (action !== "boot" || b.status === "ok")) return since(b.startedAt) ?? "simulator";
+            if (name.startsWith("Browser") && action !== "list_tabs") return since(b.startedAt) ?? "browser";
         }
     }
-    if (used) return "simulator";
-    return browserAt !== undefined && browserAt >= since ? "browser" : undefined;
+    return since(work[0]?.startedAt);
 }

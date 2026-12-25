@@ -2418,6 +2418,8 @@ export interface BrowserState {
     error?: string;
     tabs: BrowserTabInfo[];
     active?: number;
+    /** When the agent last did something in it (not just read it). Missing: not yet, or an older machine. */
+    agentAt?: number;
     /** On a server: this session's pages are open on the user's Mac (for viewers other than the lending Mac). */
     onMac?: boolean;
 }
