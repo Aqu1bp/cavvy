@@ -8,6 +8,7 @@
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from "fs";
 import { basename, dirname, join } from "path";
 import { paths } from "../config/paths";
+import { savedLine } from "../agent/session-lines";
 import { sessionWriteCount, writtenAfter } from "../agent/session-writes";
 import type { Message } from "../providers/types";
 import { redact, redactionVersion } from "../util/redact";
@@ -25,6 +26,8 @@ const MSG_PREFIX = '{"t":"msg"';
 /** How much of a file before where its reading ended is kept, to tell later that it's only grown since. */
 const TAIL_BYTES = 256;
 const WANTED = /^\{"t":"(msg|meta|title|compact|rewind|withdraw)"/;
+/** Whether a line is read: one of those, or one that doesn't start by saying what it is (another program's JSON order). */
+const wanted = (prefix: string) => WANTED.test(prefix) || !/^\{"t":"\w+"/.test(prefix);
 
 /** Hits from one session, at most (a session that says the word often doesn't fill the list). */
 const PER_SESSION = 3;
@@ -423,20 +426,16 @@ async function readDoc(file: string, size: number, mtimeMs: number, ctl: Control
     const ended = { at: 0, torn: false };
     const done = await scanLines(
         file,
-        (prefix) => WANTED.test(prefix),
+        wanted,
         (prefix, line, whole) => {
             if (line === undefined) {
                 // Too long to read; it still takes its place, unless it's torn.
                 if (prefix.startsWith(MSG_PREFIX) && whole) count++;
                 return;
             }
-            let l: { t?: string; m?: Message; cwd?: unknown; title?: unknown; count?: unknown; kept?: unknown; index?: unknown };
-            try {
-                l = JSON.parse(line);
-            } catch {
-                return; // torn
-            }
-            if (l.t === "msg" && l.m) {
+            const l = savedLine(line);
+            if (!l) return;
+            if (l.t === "msg") {
                 try {
                     if (startsTurn(l.m)) doc.starts.push({ seg, index: count });
                     const found = messageText(l.m);
@@ -453,8 +452,8 @@ async function readDoc(file: string, size: number, mtimeMs: number, ctl: Control
                     // a message of a shape this doesn't know
                 }
                 count++;
-            } else if (l.t === "meta" && typeof l.cwd === "string") doc.cwd = l.cwd;
-            else if (l.t === "title" && typeof l.title === "string") doc.title = l.title;
+            } else if (l.t === "meta") doc.cwd = l.cwd;
+            else if (l.t === "title") doc.title = l.title;
             else if (l.t === "compact") {
                 // A prompt it kept is shown where it went on (replay), and found there.
                 if (l.kept === true) {
@@ -464,13 +463,13 @@ async function readDoc(file: string, size: number, mtimeMs: number, ctl: Control
                 }
                 seg++;
                 count = 0;
-            } else if (l.t === "rewind" && typeof l.count === "number") {
+            } else if (l.t === "rewind") {
                 const keep = l.count;
                 count = Math.min(count, keep);
                 doc.entries = doc.entries.filter((e) => e.seg !== seg || e.index < keep);
                 doc.starts = doc.starts.filter((t) => t.seg !== seg || t.index < keep);
                 if (seg === 0 && !doc.entries.some((e) => e.role === "user")) first = undefined;
-            } else if (l.t === "withdraw" && typeof l.index === "number" && l.index < count) {
+            } else if (l.t === "withdraw" && l.index < count) {
                 // As Session.withdraw: the message goes, what came after it moves back one.
                 const at = l.index;
                 count--;

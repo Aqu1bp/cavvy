@@ -7,8 +7,8 @@ import { constants } from "fs";
 import { access, chmod, lstat, rename, unlink, writeFile } from "fs/promises";
 import { imageMediaType, looksBinary, MAX_SHOWN_IMAGE, sniffImage } from "../util/files";
 import { confinePath } from "./editors";
-import { readRegular } from "./git-changes";
-import { RpcError } from "./rpc-error";
+import { readRegular } from "../git/changes";
+import { RpcError } from "../util/rpc-error";
 import type { FileContent } from "./protocol";
 
 /** The most text the viewer is sent: past it, it offers the editor. */

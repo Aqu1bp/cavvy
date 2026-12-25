@@ -11,7 +11,7 @@ import { randomBytes } from "crypto";
 import { realpathSync, statSync } from "fs";
 import { resolve } from "path";
 import { trustedByUser } from "../config/trust";
-import { RpcError } from "./rpc-error";
+import { RpcError } from "../util/rpc-error";
 import type { ProjectScript } from "./protocol";
 
 /** Long enough for the window to open the project and a tab; too short to come back to later. */

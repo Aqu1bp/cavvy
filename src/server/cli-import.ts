@@ -9,7 +9,8 @@
 import { appendFileSync, lstatSync, readdirSync, realpathSync, rmSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { cavvyHome, projectStateDir } from "../config/paths";
-import { cliLinks, Session, type CliLink } from "../agent/session";
+import { Session } from "../agent/session";
+import { cliLinks, type CliLink } from "../agent/session-list";
 import { sideChatsDir } from "../agent/side-chat";
 import { defaultModelFrom, type ProviderListing } from "../providers/models";
 import { getProvider } from "../providers/registry";

@@ -9,7 +9,7 @@
 import type { ConnectResult, MachineOverview, RELAYED_ARCHIVE_OFFER, RELAYED_SESSION_METHODS, ServerEvent, ServerSyncStatus, SessionSummary } from "../server/protocol";
 import { SUGGEST_LIMITS } from "../agent/suggest-limits";
 import { lendKind, type Lendable } from "../tools/lent";
-import { openBoundedSocket, type BoundedSocket } from "./bounded-socket";
+import { openBoundedSocket, type BoundedSocket, type Closed } from "./bounded-socket";
 import type { SyncRunResult } from "./sync-state";
 
 /** What a session's row offers that can be done here while the server can't be reached, and sent to it once it's back. */
@@ -183,6 +183,31 @@ export type SessionChange = { session: SessionSummary } | { remove: string } | {
 
 /** While a server installs a CLI (sync-install.ts), how often it's synced again to see it done. */
 const INSTALL_RECHECK_MS = 20_000;
+
+type SessionListEvent = Extract<ServerEvent, { type: "sessions.upsert" | "sessions.remove" }>;
+
+/** Per-connection state for one WebSocket opened by MachineWatch.listen. */
+interface WatchLink {
+    ws: BoundedSocket;
+    readonly renewed: boolean;
+    listed: boolean;
+    /** The lists asked for when the connection opens: those in play, then the archived. */
+    archivedListed: boolean;
+    /** Calls of tools this machine lends that are running here, by the server's id for each. */
+    readonly lending: Map<string, { stop: AbortController; kind: Lendable }>;
+    /** The mode this machine last told the server its lent calls are held to (offers.set). */
+    sentMode?: string;
+    /** Requests from the server about sessions elsewhere (peers.call) being answered now. */
+    peersBusy: number;
+    /**
+     * Changes to its sessions heard before its lists came: those after the lists were made go on top of them, as
+     * the lists don't have them (every one, from a Cavvy that doesn't number them). Only so many are kept.
+     */
+    early: SessionListEvent[];
+    timeout: ReturnType<typeof setTimeout>;
+    /** Both lists are in, or the archived one is slow to come: the list is told. */
+    told?: ReturnType<typeof setTimeout>;
+}
 
 export class MachineWatch {
     private ws?: BoundedSocket;
@@ -725,6 +750,270 @@ export class MachineWatch {
         return true;
     }
 
+    private loadSessionList(rows: unknown, archived: boolean) {
+        for (const v of Array.isArray(rows) ? rows.slice(0, HEARD) : []) {
+            const s = heardSession(v);
+            if (s && s.archived === archived) this.sessions.set(s.id, s);
+        }
+        // Bounded, whatever the server lists.
+        this.bound(false);
+    }
+
+    /** A session there changed, or went. */
+    private applySessionEvent(ev: SessionListEvent) {
+        if (ev.type === "sessions.upsert") {
+            const s = heardSession(ev.session);
+            if (!s) return;
+            this.sessions.delete(s.id);
+            this.sessions.set(s.id, s);
+            if (!this.deleting(s.id)) this.say({ session: this.shown(s) });
+            // Bounded, whatever the server sends.
+            this.bound(true);
+            this.keepSoon();
+        } else if (typeof ev.id === "string" && this.sessions.delete(ev.id)) {
+            this.say({ remove: ev.id });
+            this.keepSoon();
+        }
+    }
+
+    private sendLentResult(ws: BoundedSocket, callId: string, r: LentResult) {
+        if (ws.open) ws.send(JSON.stringify({ id: this.nextId++, method: "offers.result", params: { callId, ...r } }));
+    }
+
+    private sendPeersResult(ws: BoundedSocket, callId: string, r: { result: unknown } | { error: string }) {
+        if (ws.open) ws.send(JSON.stringify({ id: this.nextId++, method: "peers.result", params: { callId, ...r } }));
+    }
+
+    /** Updates what this machine lends on an open connection and aborts in-flight calls for turned-off kinds. */
+    private relendOn(link: WatchLink) {
+        // What this machine lends changed while connected (Simulator or browser turned off/on, desktop app detached): the
+        // server is told now. For any kind turned off, calls of that kind still waiting here are answered and given up.
+        if (!link.listed || !this.o.lend) return;
+        const kinds = this.o.lends?.() ?? [];
+        for (const [callId, entry] of [...link.lending]) {
+            if (!kinds.includes(entry.kind)) {
+                this.sendLentResult(link.ws, callId, NOT_LENT[entry.kind]);
+                entry.stop.abort();
+                link.lending.delete(callId);
+            }
+        }
+        if (link.ws.open) link.ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (link.sentMode = this.o.lendMode?.() ?? "default") } }));
+        this.lentSaid = `${kinds.join()} ${link.sentMode}`;
+    }
+
+    /** Processes the initial session list reply, transitions to connected, and announces offers/sync/peers. */
+    private handleInitialList(link: WatchLink, msg: { id?: unknown; result?: unknown; event?: ServerEvent }) {
+        if (link.listed) return;
+        // A Cavvy from before sessions.lists: each list asked for (3, then 2), as before.
+        if (msg.id === 1 && (msg as { error?: { code?: unknown } }).error?.code === "unknown_method") return void link.ws.send(JSON.stringify({ id: 3, method: "sessions.list", params: { limit: HEARD } }));
+        clearTimeout(link.timeout);
+        link.listed = true;
+        this.tries = 0;
+        this.sessions.clear();
+        const both = msg.id === 1 && msg.result && typeof msg.result === "object" ? (msg.result as { sessions?: unknown; archived?: unknown; seq?: unknown }) : undefined;
+        this.loadSessionList(both ? both.sessions : msg.result, false);
+        if (both) {
+            this.loadSessionList(both.archived, true);
+            link.archivedListed = true;
+        }
+        this.state = "connected";
+        this.settleWs?.(true);
+        this.settleWs = undefined;
+        const seq = typeof both?.seq === "number" ? both.seq : undefined;
+        for (const ev of link.early) if (seq === undefined || typeof ev.seq !== "number" || ev.seq > seq) this.applySessionEvent(ev);
+        link.early = [];
+        if (both) {
+            this.o.changed();
+            this.keepSoon();
+        } else {
+            // Told once the archived are in too (they come at once), so a window's archived rows aren't dropped and put back.
+            link.told = setTimeout(() => this.ws === link.ws && this.o.changed(), ARCHIVED_MS);
+            (link.told as { unref?: () => void }).unref?.();
+            link.ws.send(JSON.stringify({ id: 2, method: "sessions.list", params: { limit: HEARD, archived: true } }));
+        }
+        const kinds = this.o.lends?.() ?? [];
+        if (kinds.length && this.o.lend) link.ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (link.sentMode = this.o.lendMode?.() ?? "default") } }));
+        this.lentSaid = kinds.length && this.o.lend ? `${kinds.join()} ${link.sentMode}` : ` ${this.o.lendMode?.() ?? "default"}`;
+        // And the sessions whose pages are open here still: the server forgot them with the connection before.
+        if (kinds.includes("browser") && this.o.lend) for (const sessionId of this.o.browsing?.() ?? []) link.ws.send(JSON.stringify({ id: this.nextId++, method: "offers.browsing", params: { sessionId, open: true } }));
+        this.resync();
+        // What was changed here while it was away.
+        void this.flush();
+        if (this.o.peers) link.ws.send(JSON.stringify({ id: this.nextId++, method: "peers.hub", params: {} }));
+    }
+
+    /** Processes the archived session list reply on servers that predate `sessions.lists`. */
+    private handleArchivedList(link: WatchLink, result: unknown) {
+        if (!link.listed || link.archivedListed) return;
+        link.archivedListed = true;
+        this.loadSessionList(result, true);
+        clearTimeout(link.told);
+        this.o.changed();
+        this.keepSoon();
+    }
+
+    /** Completes a pending RPC request matching the reply's numeric `id`. */
+    private handleCallReply(id: number, msg: { result?: unknown; error?: unknown }) {
+        const call = this.calls.get(id);
+        if (!call) return;
+        this.calls.delete(id);
+        clearTimeout(call.timer);
+        call.done(msg);
+    }
+
+    /** Rate-limits and forwards a server notification event to the local notice handler. */
+    private handleNotifyEvent(ev: Extract<ServerEvent, { type: "notify" }>) {
+        const kind = KINDS.find((k) => k === ev.kind);
+        if (!kind || typeof ev.sessionId !== "string" || !/^[\w.-]{1,120}$/.test(ev.sessionId)) return;
+        // Turns ending and sessions asking are counted apart: a run of the first can't use up the second,
+        // which the user is waited on for.
+        const asks = kind === "permission" || kind === "question" || kind === "plan";
+        if (this.maySay(asks ? "asks" : "done")) {
+            this.o.notice({ sessionId: ev.sessionId, kind, title: cut(ev.title, 120), body: cut(ev.body, 200) });
+            if (asks) this.unsaid = false;
+        } else if (asks && !this.unsaid) {
+            // Past what's passed on one by one: said once that there are more, so none waits unseen.
+            this.unsaid = true;
+            this.o.notice({ sessionId: "", kind: "question", title: "More sessions need you", body: "" });
+        }
+    }
+
+    /** Validates and runs a lent-tool call from the server, always answering so the server never hangs. */
+    private handleOffersCall(link: WatchLink, ev: Extract<ServerEvent, { type: "offers.call" }>) {
+        // What this machine lends is asked for by a session there. Whatever is wrong with a call, it's
+        // answered: nothing there waits on a call that was only dropped here.
+        if (!this.o.lend || typeof ev.callId !== "string" || ev.callId.length > 100 || link.lending.has(ev.callId)) return;
+        const callId = ev.callId;
+        // Removed here, its connection only finishing up (keys being taken off it): nothing more runs for it.
+        if (this.forgotten) return this.sendLentResult(link.ws, callId, { text: `${this.name} was removed from the user's Mac, so nothing more runs there.`, isError: true });
+        const session = ev.session && typeof ev.session === "object" ? ev.session : ({} as { id?: unknown; title?: unknown });
+        if (typeof ev.tool !== "string" || typeof session.id !== "string" || !/^[\w.-]{1,120}$/.test(session.id)) return this.sendLentResult(link.ws, callId, { text: "That call isn't one your Mac takes.", isError: true });
+        const input = ev.input && typeof ev.input === "object" && !Array.isArray(ev.input) ? ev.input : {};
+        if (JSON.stringify(input).length > LENT_INPUT) return this.sendLentResult(link.ws, callId, { text: "That call's input is too long for your Mac to take.", isError: true });
+        const toolName = ev.tool.slice(0, 100);
+        const kind = lendKind(toolName);
+        if (!kind) return this.sendLentResult(link.ws, callId, { text: `${toolName.slice(0, 40)} isn't something your Mac lends.`, isError: true });
+        // Only so many at once per kind: a server gone wrong can't have calls here without end.
+        const limit = LENT_AT_ONCE[kind];
+        let activeOfKind = 0;
+        for (const entry of link.lending.values()) if (entry.kind === kind) activeOfKind++;
+        if (activeOfKind >= limit) return this.sendLentResult(link.ws, callId, { text: `Your Mac is still on ${limit} other calls from this machine (it may be waiting for the user's answer there). Wait for them, then try again.`, isError: true });
+        // What's lent may have changed since the connection was made (turned off or desktop host detached): said,
+        // so sessions there stop being offered what can't run.
+        const kinds = this.o.lends?.() ?? [];
+        if (!kinds.includes(kind)) {
+            // The answer first: saying it's no longer lent ends every call of that kind this machine still has there.
+            this.sendLentResult(link.ws, callId, NOT_LENT[kind]);
+            link.ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (link.sentMode = this.o.lendMode?.() ?? "default") } }));
+            return void (this.lentSaid = `${kinds.join()} ${link.sentMode}`);
+        }
+        // A server older than the mode it decides lent calls under: it may have let one through that this
+        // machine's own mode would ask about.
+        if (typeof ev.mode !== "string") return this.sendLentResult(link.ws, callId, { text: `Cavvy on ${this.name} is too old to run this on the user's Mac. Ask the user to update it from the Cavvy app on their Mac: on a new session, the list of machines has an update button next to ${this.name}.`, isError: true });
+        // Decided there under another default mode than this machine's now (changed in the terminal's /config, or
+        // the call was on its way when it changed): decided again there, under this one.
+        const mode = this.o.lendMode?.() ?? "default";
+        if (ev.mode !== mode) {
+            this.sendLentResult(link.ws, callId, { text: "Your Mac's permission mode just changed. Call it again.", isError: true });
+            if (mode !== link.sentMode) {
+                link.ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (link.sentMode = mode) } }));
+                this.lentSaid = `${kinds.join()} ${link.sentMode}`;
+            }
+            return;
+        }
+        const stop = new AbortController();
+        link.lending.set(callId, { stop, kind });
+        const call: LentCall = { tool: toolName, input, session: { id: session.id, title: cut(session.title, 80) } };
+        void this.o
+            .lend(call, stop.signal)
+            .catch((e): LentResult => ({ text: `It couldn't be run on your Mac: ${cut((e as Error).message, 300)}`, isError: true }))
+            .then((r) => {
+                link.lending.delete(callId);
+                // Given up there meanwhile, or the connection is another one now: nobody waits for it.
+                if (!stop.signal.aborted) this.sendLentResult(link.ws, callId, r);
+            });
+    }
+
+    /** Answers a server's request about sessions on other machines under a concurrency bound. */
+    private handlePeersCall(link: WatchLink, ev: Extract<ServerEvent, { type: "peers.call" }>) {
+        // Answered whatever it asks, so nothing there waits on a request only dropped here.
+        const callId = typeof ev.callId === "string" && ev.callId.length <= 100 ? ev.callId : undefined;
+        if (!callId || !this.o.peers) return;
+        const params = ev.params && typeof ev.params === "object" && !Array.isArray(ev.params) ? (ev.params as Record<string, unknown>) : {};
+        // Removed here, its connection only finishing up.
+        const gone = `${this.name} was removed from the user's Mac, so it isn't answered there.`;
+        if (this.forgotten) return this.sendPeersResult(link.ws, callId, { error: gone });
+        // A few at a time from one server: each may read sessions' history here.
+        if (link.peersBusy >= PEERS_AT_ONCE) return this.sendPeersResult(link.ws, callId, { error: "Cavvy on your computer is busy with other requests from this server. Try again in a moment." });
+        link.peersBusy++;
+        void this.o
+            .peers(typeof ev.op === "string" ? ev.op : "", params)
+            .then(
+                (result) => ({ result: result ?? null }),
+                (e) => ({ error: cut((e as Error).message, 1000) }),
+            )
+            .then((r) => {
+                link.peersBusy--;
+                this.sendPeersResult(link.ws, callId, this.forgotten ? { error: gone } : r);
+            });
+    }
+
+    /** Parses and dispatches one incoming WebSocket message from the server. */
+    private heard(link: WatchLink, text: string) {
+        if (this.ws !== link.ws) return;
+        let msg: { id?: unknown; result?: unknown; event?: ServerEvent } | null;
+        try {
+            msg = JSON.parse(text);
+        } catch {
+            return;
+        }
+        // Whatever it is, it's a server's to choose: anything that isn't what's expected is passed over.
+        if (!msg || typeof msg !== "object") return;
+        if (msg.id === 1 || msg.id === 3) return this.handleInitialList(link, msg);
+        if (msg.id === 2) return this.handleArchivedList(link, msg.result);
+        if (typeof msg.id === "number") return this.handleCallReply(msg.id, msg as { result?: unknown; error?: unknown });
+        const ev = msg.event;
+        if (!ev || typeof ev !== "object") return;
+        if (!link.listed) {
+            if ((ev.type === "sessions.upsert" || ev.type === "sessions.remove") && link.early.length < HEARD) link.early.push(ev);
+            return;
+        }
+        if (ev.type === "sessions.upsert" || ev.type === "sessions.remove") this.applySessionEvent(ev);
+        else if (ev.type === "notify") this.handleNotifyEvent(ev);
+        else if (ev.type === "offers.call") this.handleOffersCall(link, ev);
+        else if (ev.type === "peers.call") this.handlePeersCall(link, ev);
+        else if (ev.type === "servers.changed") this.o.servers?.();
+        else if (ev.type === "offers.cancel") {
+            if (typeof ev.callId === "string") link.lending.get(ev.callId)?.stop.abort();
+        }
+    }
+
+    /** Cleans up timers, in-flight calls, and schedules reconnect or token renewal when a socket closes. */
+    private handleClose(link: WatchLink, why: Closed) {
+        clearTimeout(link.timeout);
+        clearTimeout(link.told);
+        // Whoever asked can't be answered any more.
+        for (const entry of link.lending.values()) entry.stop.abort();
+        link.lending.clear();
+        if (this.ws !== link.ws) return;
+        // Nor can what a window asked of a session there be answered.
+        for (const [id, call] of this.calls) {
+            this.calls.delete(id);
+            clearTimeout(call.timer);
+            call.gone();
+        }
+        this.ws = undefined;
+        this.settleWs?.(false);
+        this.settleWs = undefined;
+        if (this.stopped) return;
+        // More than a list of sessions ever is: not read, and this server isn't listened to for a while.
+        this.set(why === "too-much" ? "unreachable" : "connecting");
+        // Closed before it answered once: the sign-in may be one the server has forgotten. A new one, once.
+        if (why === "too-much") this.later(this.o.idleRetryMs ?? IDLE_RETRY_MS);
+        else if (!link.listed && !link.renewed) void this.attempt(true);
+        else this.later();
+    }
+
     private listen(url: string, token: string, renewed: boolean) {
         // One connection at a time: an earlier one that's still there is let go, and isn't listened to any more.
         const before = this.ws;
@@ -734,232 +1023,7 @@ export class MachineWatch {
             this.settleWs = r;
         });
         before?.close();
-        let listed = false;
-        /** Calls of tools this machine lends that are running here, by the server's id for each. */
-        const lending = new Map<string, { stop: AbortController; kind: Lendable }>();
-        /** The mode this machine last told the server its lent calls are held to (offers.set). */
-        let sentMode: string | undefined;
-        /** Requests from the server about sessions elsewhere (peers.call) being answered now. */
-        let peersBusy = 0;
-        /** The lists asked for when the connection opens: those in play, then the archived. */
-        let archivedListed = false;
-        /**
-         * Changes to its sessions heard before its lists came: those after the lists were made go on top of them, as
-         * the lists don't have them (every one, from a Cavvy that doesn't number them). Only so many are kept.
-         */
-        let early: Extract<ServerEvent, { type: "sessions.upsert" | "sessions.remove" }>[] = [];
-        const list = (rows: unknown, archived: boolean) => {
-            for (const v of Array.isArray(rows) ? rows.slice(0, HEARD) : []) {
-                const s = heardSession(v);
-                if (s && s.archived === archived) this.sessions.set(s.id, s);
-            }
-            // Bounded, whatever the server lists.
-            this.bound(false);
-        };
-        /** Both lists are in, or the archived one is slow to come: the list is told. */
-        let told: ReturnType<typeof setTimeout> | undefined;
-        const answerTo = (callId: string, r: LentResult) => void (ws.open && ws.send(JSON.stringify({ id: this.nextId++, method: "offers.result", params: { callId, ...r } })));
-        // What this machine lends changed while connected (Simulator or browser turned off/on, desktop app detached): the
-        // server is told now. For any kind turned off, calls of that kind still waiting here are answered and given up.
-        this.relendNow = () => {
-            if (!listed || !this.o.lend) return;
-            const kinds = this.o.lends?.() ?? [];
-            for (const [callId, entry] of [...lending]) {
-                if (!kinds.includes(entry.kind)) {
-                    answerTo(callId, NOT_LENT[entry.kind]);
-                    entry.stop.abort();
-                    lending.delete(callId);
-                }
-            }
-            if (ws.open) ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (sentMode = (this.o.lendMode?.() ?? "default")) } }));
-            this.lentSaid = `${kinds.join()} ${sentMode}`;
-        };
-        const timeout = setTimeout(() => ws.close(), FIRST_REPLY_MS);
-        /** A session there changed, or went. */
-        const sessionChanged = (ev: Extract<ServerEvent, { type: "sessions.upsert" | "sessions.remove" }>) => {
-            if (ev.type === "sessions.upsert") {
-                const s = heardSession(ev.session);
-                if (!s) return;
-                this.sessions.delete(s.id);
-                this.sessions.set(s.id, s);
-                if (!this.deleting(s.id)) this.say({ session: this.shown(s) });
-                // Bounded, whatever the server sends.
-                this.bound(true);
-                this.keepSoon();
-            } else if (typeof ev.id === "string" && this.sessions.delete(ev.id)) {
-                this.say({ remove: ev.id });
-                this.keepSoon();
-            }
-        };
-        const heard = (text: string) => {
-            if (this.ws !== ws) return;
-            let msg: { id?: unknown; result?: unknown; event?: ServerEvent } | null;
-            try {
-                msg = JSON.parse(text);
-            } catch {
-                return;
-            }
-            // Whatever it is, it's a server's to choose: anything that isn't what's expected is passed over.
-            if (!msg || typeof msg !== "object") return;
-            if (msg.id === 1 || msg.id === 3) {
-                if (listed) return;
-                // A Cavvy from before sessions.lists: each list asked for (3, then 2), as before.
-                if (msg.id === 1 && (msg as { error?: { code?: unknown } }).error?.code === "unknown_method") return void ws.send(JSON.stringify({ id: 3, method: "sessions.list", params: { limit: HEARD } }));
-                clearTimeout(timeout);
-                listed = true;
-                this.tries = 0;
-                this.sessions.clear();
-                const both = msg.id === 1 && msg.result && typeof msg.result === "object" ? (msg.result as { sessions?: unknown; archived?: unknown; seq?: unknown }) : undefined;
-                list(both ? both.sessions : msg.result, false);
-                if (both) {
-                    list(both.archived, true);
-                    archivedListed = true;
-                }
-                this.state = "connected";
-                this.settleWs?.(true);
-                this.settleWs = undefined;
-                const seq = typeof both?.seq === "number" ? both.seq : undefined;
-                for (const ev of early) if (seq === undefined || typeof ev.seq !== "number" || ev.seq > seq) sessionChanged(ev);
-                early = [];
-                if (both) {
-                    this.o.changed();
-                    this.keepSoon();
-                } else {
-                    // Told once the archived are in too (they come at once), so a window's archived rows aren't dropped and put back.
-                    told = setTimeout(() => this.ws === ws && this.o.changed(), ARCHIVED_MS);
-                    (told as { unref?: () => void }).unref?.();
-                    ws.send(JSON.stringify({ id: 2, method: "sessions.list", params: { limit: HEARD, archived: true } }));
-                }
-                const kinds = this.o.lends?.() ?? [];
-                if (kinds.length && this.o.lend) ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (sentMode = (this.o.lendMode?.() ?? "default")) } }));
-                this.lentSaid = kinds.length && this.o.lend ? `${kinds.join()} ${sentMode}` : ` ${this.o.lendMode?.() ?? "default"}`;
-                // And the sessions whose pages are open here still: the server forgot them with the connection before.
-                if (kinds.includes("browser") && this.o.lend) for (const sessionId of this.o.browsing?.() ?? []) ws.send(JSON.stringify({ id: this.nextId++, method: "offers.browsing", params: { sessionId, open: true } }));
-                this.resync();
-                // What was changed here while it was away.
-                void this.flush();
-                if (this.o.peers) ws.send(JSON.stringify({ id: this.nextId++, method: "peers.hub", params: {} }));
-                return;
-            }
-            if (msg.id === 2) {
-                if (!listed || archivedListed) return;
-                archivedListed = true;
-                list(msg.result, true);
-                clearTimeout(told);
-                this.o.changed();
-                this.keepSoon();
-                return;
-            }
-            if (typeof msg.id === "number") {
-                const call = this.calls.get(msg.id);
-                if (!call) return;
-                this.calls.delete(msg.id);
-                clearTimeout(call.timer);
-                return call.done(msg as { result?: unknown; error?: unknown });
-            }
-            const ev = msg.event;
-            if (!ev || typeof ev !== "object") return;
-            if (!listed) {
-                if ((ev.type === "sessions.upsert" || ev.type === "sessions.remove") && early.length < HEARD) early.push(ev);
-                return;
-            }
-            if (ev.type === "sessions.upsert" || ev.type === "sessions.remove") sessionChanged(ev);
-            else if (ev.type === "notify") {
-                const kind = KINDS.find((k) => k === ev.kind);
-                if (!kind || typeof ev.sessionId !== "string" || !/^[\w.-]{1,120}$/.test(ev.sessionId)) return;
-                // Turns ending and sessions asking are counted apart: a run of the first can't use up the second,
-                // which the user is waited on for.
-                const asks = kind === "permission" || kind === "question" || kind === "plan";
-                if (this.maySay(asks ? "asks" : "done")) {
-                    this.o.notice({ sessionId: ev.sessionId, kind, title: cut(ev.title, 120), body: cut(ev.body, 200) });
-                    if (asks) this.unsaid = false;
-                } else if (asks && !this.unsaid) {
-                    // Past what's passed on one by one: said once that there are more, so none waits unseen.
-                    this.unsaid = true;
-                    this.o.notice({ sessionId: "", kind: "question", title: "More sessions need you", body: "" });
-                }
-            } else if (ev.type === "offers.call") {
-                // What this machine lends is asked for by a session there. Whatever is wrong with a call, it's
-                // answered: nothing there waits on a call that was only dropped here.
-                if (!this.o.lend || typeof ev.callId !== "string" || ev.callId.length > 100 || lending.has(ev.callId)) return;
-                const callId = ev.callId;
-                const answer = (r: LentResult) => answerTo(callId, r);
-                // Removed here, its connection only finishing up (keys being taken off it): nothing more runs for it.
-                if (this.forgotten) return answer({ text: `${this.name} was removed from the user's Mac, so nothing more runs there.`, isError: true });
-                const session = ev.session && typeof ev.session === "object" ? ev.session : ({} as { id?: unknown; title?: unknown });
-                if (typeof ev.tool !== "string" || typeof session.id !== "string" || !/^[\w.-]{1,120}$/.test(session.id)) return answer({ text: "That call isn't one your Mac takes.", isError: true });
-                const input = ev.input && typeof ev.input === "object" && !Array.isArray(ev.input) ? ev.input : {};
-                if (JSON.stringify(input).length > LENT_INPUT) return answer({ text: "That call's input is too long for your Mac to take.", isError: true });
-                const toolName = ev.tool.slice(0, 100);
-                const kind = lendKind(toolName);
-                if (!kind) return answer({ text: `${toolName.slice(0, 40)} isn't something your Mac lends.`, isError: true });
-                // Only so many at once per kind: a server gone wrong can't have calls here without end.
-                const limit = LENT_AT_ONCE[kind];
-                let activeOfKind = 0;
-                for (const entry of lending.values()) if (entry.kind === kind) activeOfKind++;
-                if (activeOfKind >= limit) return answer({ text: `Your Mac is still on ${limit} other calls from this machine (it may be waiting for the user's answer there). Wait for them, then try again.`, isError: true });
-                // What's lent may have changed since the connection was made (turned off or desktop host detached): said,
-                // so sessions there stop being offered what can't run.
-                const kinds = this.o.lends?.() ?? [];
-                if (!kinds.includes(kind)) {
-                    // The answer first: saying it's no longer lent ends every call of that kind this machine still has there.
-                    answer(NOT_LENT[kind]);
-                    ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (sentMode = (this.o.lendMode?.() ?? "default")) } }));
-                    return void (this.lentSaid = `${kinds.join()} ${sentMode}`);
-                }
-                // A server older than the mode it decides lent calls under: it may have let one through that this
-                // machine's own mode would ask about.
-                if (typeof ev.mode !== "string") return answer({ text: `Cavvy on ${this.name} is too old to run this on the user's Mac. Ask the user to update it from the Cavvy app on their Mac: on a new session, the list of machines has an update button next to ${this.name}.`, isError: true });
-                // Decided there under another default mode than this machine's now (changed in the terminal's /config, or
-                // the call was on its way when it changed): decided again there, under this one.
-                const mode = (this.o.lendMode?.() ?? "default");
-                if (ev.mode !== mode) {
-                    answer({ text: "Your Mac's permission mode just changed. Call it again.", isError: true });
-                    if (mode !== sentMode) {
-                        ws.send(JSON.stringify({ id: this.nextId++, method: "offers.set", params: { kinds, mode: (sentMode = mode) } }));
-                        this.lentSaid = `${kinds.join()} ${sentMode}`;
-                    }
-                    return;
-                }
-                const stop = new AbortController();
-                lending.set(callId, { stop, kind });
-                const call: LentCall = { tool: toolName, input, session: { id: session.id, title: cut(session.title, 80) } };
-                void this.o
-                    .lend(call, stop.signal)
-                    .catch((e): LentResult => ({ text: `It couldn't be run on your Mac: ${cut((e as Error).message, 300)}`, isError: true }))
-                    .then((r) => {
-                        lending.delete(callId);
-                        // Given up there meanwhile, or the connection is another one now: nobody waits for it.
-                        if (!stop.signal.aborted) answer(r);
-                    });
-            } else if (ev.type === "peers.call") {
-                // Answered whatever it asks, so nothing there waits on a request only dropped here.
-                const callId = typeof ev.callId === "string" && ev.callId.length <= 100 ? ev.callId : undefined;
-                if (!callId || !this.o.peers) return;
-                const params = ev.params && typeof ev.params === "object" && !Array.isArray(ev.params) ? (ev.params as Record<string, unknown>) : {};
-                const reply = (r: { result: unknown } | { error: string }) => ws.open && ws.send(JSON.stringify({ id: this.nextId++, method: "peers.result", params: { callId, ...r } }));
-                // Removed here, its connection only finishing up.
-                const gone = `${this.name} was removed from the user's Mac, so it isn't answered there.`;
-                if (this.forgotten) return void reply({ error: gone });
-                // A few at a time from one server: each may read sessions' history here.
-                if (peersBusy >= PEERS_AT_ONCE) return void reply({ error: "Cavvy on your computer is busy with other requests from this server. Try again in a moment." });
-                peersBusy++;
-                void this.o
-                    .peers(typeof ev.op === "string" ? ev.op : "", params)
-                    .then(
-                        (result) => ({ result: result ?? null }),
-                        (e) => ({ error: cut((e as Error).message, 1000) }),
-                    )
-                    .then((r) => {
-                        peersBusy--;
-                        reply(this.forgotten ? { error: gone } : r);
-                    });
-            } else if (ev.type === "servers.changed") {
-                this.o.servers?.();
-            } else if (ev.type === "offers.cancel") {
-                if (typeof ev.callId === "string") lending.get(ev.callId)?.stop.abort();
-            }
-        };
+        let link!: WatchLink;
         const ws = openBoundedSocket({
             port: Number(new URL(url).port),
             path: "/ws",
@@ -972,36 +1036,24 @@ export class MachineWatch {
             onOpen: () => ws.send(JSON.stringify({ id: 1, method: "sessions.lists", params: { limit: HEARD } })),
             onMessage: (text) => {
                 try {
-                    heard(text);
+                    this.heard(link, text);
                 } catch {
                     // Nothing a server sends may bring this machine's Cavvy down.
                 }
             },
-            onClose: (why) => {
-                clearTimeout(timeout);
-                clearTimeout(told);
-                // Whoever asked can't be answered any more.
-                for (const entry of lending.values()) entry.stop.abort();
-                lending.clear();
-                if (this.ws !== ws) return;
-                // Nor can what a window asked of a session there be answered.
-                for (const [id, call] of this.calls) {
-                    this.calls.delete(id);
-                    clearTimeout(call.timer);
-                    call.gone();
-                }
-                this.ws = undefined;
-                this.settleWs?.(false);
-                this.settleWs = undefined;
-                if (this.stopped) return;
-                // More than a list of sessions ever is: not read, and this server isn't listened to for a while.
-                this.set(why === "too-much" ? "unreachable" : "connecting");
-                // Closed before it answered once: the sign-in may be one the server has forgotten. A new one, once.
-                if (why === "too-much") this.later(this.o.idleRetryMs ?? IDLE_RETRY_MS);
-                else if (!listed && !renewed) void this.attempt(true);
-                else this.later();
-            },
+            onClose: (why) => this.handleClose(link, why),
         });
+        link = {
+            ws,
+            renewed,
+            listed: false,
+            archivedListed: false,
+            lending: new Map(),
+            peersBusy: 0,
+            early: [],
+            timeout: setTimeout(() => ws.close(), FIRST_REPLY_MS),
+        };
+        this.relendNow = () => this.relendOn(link);
         this.ws = ws;
     }
 }

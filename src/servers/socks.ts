@@ -58,7 +58,6 @@ function socksReady(port: number, timeoutMs = 1000): Promise<boolean> {
  */
 export class SocksForward implements BrowserProxy {
     private proc?: Bun.Subprocess<"ignore", "ignore", "pipe">;
-    private err = "";
     private localPort?: number;
     private refs = 0;
     private starting?: Promise<number>;
@@ -164,7 +163,6 @@ export class SocksForward implements BrowserProxy {
                 }
                 const changed = this.localPort !== undefined && this.localPort !== port;
                 this.proc = proc;
-                this.err = err;
                 this.localPort = port;
                 this.tries = 0;
                 if (changed) {

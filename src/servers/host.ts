@@ -19,14 +19,14 @@
 //
 // Agents the server runs are this same user: file permissions don't keep
 // them out of that folder. The permission checker does where it's asked
-// (src/permissions/bash-safety.ts), and a server is somewhere you've decided
+// (src/permissions/sensitive-paths.ts), and a server is somewhere you've decided
 // agents may act freely.
 
 import { createHash, randomBytes } from "crypto";
 import { chmodSync, closeSync, existsSync, openSync, readFileSync, rmSync, statSync, unlinkSync } from "fs";
 import { homedir, totalmem } from "os";
 import { join } from "path";
-import { hold, SessionInUseError } from "../agent/session";
+import { hold, SessionInUseError } from "../agent/session-lock";
 import { loginCommand } from "../backends/account-login";
 import { AGENT_CLIS, agentCli } from "../backends/defs";
 import { findCli } from "../backends/cli";
@@ -39,7 +39,7 @@ import { defaultMode, type PermissionMode } from "../permissions/modes";
 import { readAgentConfig, saveAgentConfig } from "../providers/registry";
 import { ACCOUNT_PROVIDERS, holdLogin } from "../providers/accounts";
 import { PROTOCOL_VERSION } from "../server/protocol";
-import type { SignIns } from "../server/server";
+import type { SignIns } from "../server/access";
 import { childEnv } from "../util/env";
 import { redact, registerSecret, unregisterSecret } from "../util/redact";
 import { thisBuild, thisBuildTime } from "./build";
@@ -434,11 +434,11 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
                 // The phones only it had let in go now, before anything that's waited for.
                 let phones: string | undefined;
                 try {
-                    if (!client) srv.engine.phones?.machineGone(machine);
+                    if (!client) srv.engine.machines.phones?.machineGone(machine);
                 } catch (e) {
                     phones = redact((e as Error).message);
                 }
-                if (!client) await srv.engine.forgetSyncedMachine(machine).catch(() => undefined);
+                if (!client) await srv.engine.sync.forgetSyncedMachine(machine).catch(() => undefined);
                 return Response.json({ closed, ...(phones ? { phones } : {}) });
             }
             if (path === "/connect-cli") {
@@ -447,8 +447,8 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
                 if (!provider) return Response.json({ error: "Not an agent CLI." }, { status: 400 });
                 const accountId = typeof body.accountId === "string" && body.accountId ? body.accountId : "default";
                 try {
-                    if (accountId !== "default") await srv.engine.cliSignedIn(provider, accountId);
-                    else await srv.engine.connectCli(provider);
+                    if (accountId !== "default") await srv.engine.keys.cliSignedIn(provider, accountId);
+                    else await srv.engine.keys.connectCli(provider);
                     return Response.json({ ok: true });
                 } catch (e) {
                     return Response.json({ ok: false, error: redact((e as Error)?.message ?? String(e)) });
@@ -508,7 +508,7 @@ export async function hostCheck(): Promise<HostCheck> {
             const installed = Boolean(findCli(def.id, def.cli));
             let signedIn: boolean | undefined;
             if (installed && def.id === "claude-code") {
-                const { claudeStatus } = await import("../backends/claude-code");
+                const { claudeStatus } = await import("../backends/claude-account");
                 signedIn = await claudeStatus().then(
                     (s) => s.loggedIn,
                     () => undefined,

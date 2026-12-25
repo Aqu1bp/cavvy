@@ -33,8 +33,9 @@ import { ACCOUNT_PROVIDERS, addAccount, listAccounts, removeAccount, renameAccou
 import { forgetSecrets, secretEnvId, saveAgentEnv } from "../providers/agent-env";
 import { checkInstance, isInstance, removeInstance } from "../providers/instances";
 import { allProviders, BUILTIN_PROVIDERS, customEnvKey, readAgentConfig, readProvidersFileForUpdate, readVertexConfig, rememberRemovedInstance, removeAgentConfig, resolveBaseUrl, SEARCH_PROVIDERS, validGoogleAccount, validVertexLocation, validVertexProject, writeProvidersFile, type CustomProviderEntry, type VertexConfig } from "../providers/registry";
+import { localHost } from "../util/local-host";
 import { matchesSecretPattern } from "../util/secret-patterns";
-import { CLI_SIGN_IN_TOKEN, isProtectedCredentialPath, localHost, packageSpec, portableMcpEntry, portableRule, RUNNER_FLAGS, RUNNERS, SETTINGS_KEYS, SUBSCRIPTION_OAUTH_TOKEN } from "./copy";
+import { CLI_SIGN_IN_TOKEN, isProtectedCredentialPath, packageSpec, portableMcpEntry, portableRule, RUNNER_FLAGS, RUNNERS, SETTINGS_KEYS, SUBSCRIPTION_OAUTH_TOKEN } from "./copy";
 import { syncTo, type SyncFilesResult } from "./sync";
 import { installing, startInstall, wouldInstall } from "./sync-install";
 
@@ -331,176 +332,190 @@ function effectiveEndpoint(id: string, customList: readonly CustomProviderEntry[
     return undefined;
 }
 
-/** Collects this machine's syncable settings, plugins, provider topology, and (when opted in) Cavvy API keys. */
-export async function localSyncState(o: { includeSecrets?: boolean } = {}): Promise<SyncStatePayload> {
-    const includeSecrets = o.includeSecrets === true;
-
+/** Reads user settings, portable permissions, and syncable MCP entries from settings.json. */
+function collectLocalSettings(includeSecrets: boolean) {
     // Never open settings.json if it was symlinked or hard-linked to a protected CLI credential file.
     const settingsFile = paths.userSettings();
     const settingsBlocked = existsSync(settingsFile) && isProtectedCredentialPath(settingsFile);
-    const checkedSettings = settingsBlocked ? { settings: {} as Settings, unreadable: true } : loadScopeChecked("user", homedir());
-    let settings: Record<string, unknown> | undefined;
-    let permissions: { allow: string[]; ask: string[]; deny: string[] } | undefined;
-    let mcpServers: Record<string, McpServerConfig> | undefined;
-    const enabledMap = !checkedSettings.unreadable && checkedSettings.settings.enabledPlugins && typeof checkedSettings.settings.enabledPlugins === "object" ? checkedSettings.settings.enabledPlugins : undefined;
+    const checked = settingsBlocked ? { settings: {} as Settings, unreadable: true } : loadScopeChecked("user", homedir());
+    const enabledMap = !checked.unreadable && checked.settings.enabledPlugins && typeof checked.settings.enabledPlugins === "object" ? checked.settings.enabledPlugins : undefined;
+    if (checked.unreadable) return { unreadable: true, enabledMap };
 
-    if (!checkedSettings.unreadable) {
-        const user = checkedSettings.settings;
-        settings = {};
-        for (const k of SETTINGS_KEYS) {
-            if (user[k] === undefined) continue;
-            if (matchesSecretPattern(JSON.stringify(user[k]))) continue;
-            settings[k] = user[k];
-        }
-        // Permission rules stay strictly portable in both modes.
-        permissions = { allow: [], ask: [], deny: [] };
-        for (const k of ["allow", "ask", "deny"] as const) {
-            const all = (Array.isArray(user.permissions?.[k]) ? user.permissions![k]! : []).filter((r): r is string => typeof r === "string");
-            permissions[k] = all.filter(portableRule);
-        }
-        mcpServers = {};
-        for (const [name, cfg] of Object.entries(user.mcpServers ?? {})) {
-            if (!cfg || typeof cfg !== "object") continue;
-            const entry = includeSecrets ? secretMcpEntry(cfg) : portableMcpEntry(cfg);
-            if (entry) mcpServers[name] = entry;
-        }
+    const user = checked.settings;
+    const settings: Record<string, unknown> = {};
+    for (const k of SETTINGS_KEYS) {
+        if (user[k] === undefined) continue;
+        if (matchesSecretPattern(JSON.stringify(user[k]))) continue;
+        settings[k] = user[k];
     }
+    // Permission rules stay strictly portable in both modes.
+    const permissions: { allow: string[]; ask: string[]; deny: string[] } = { allow: [], ask: [], deny: [] };
+    for (const k of ["allow", "ask", "deny"] as const) {
+        const all = (Array.isArray(user.permissions?.[k]) ? user.permissions![k]! : []).filter((r): r is string => typeof r === "string");
+        permissions[k] = all.filter(portableRule);
+    }
+    const mcpServers: Record<string, McpServerConfig> = {};
+    for (const [name, cfg] of Object.entries(user.mcpServers ?? {})) {
+        if (!cfg || typeof cfg !== "object") continue;
+        const entry = includeSecrets ? secretMcpEntry(cfg) : portableMcpEntry(cfg);
+        if (entry) mcpServers[name] = entry;
+    }
+    return { unreadable: false, enabledMap, settings, permissions, mcpServers };
+}
 
-    // Checked read + shape validation of plugin manifests: unreadable, empty, or malformed manifests skip the plugin section.
-    let marketplaces: SyncedMarketplace[] | undefined;
-    let plugins: SyncedPlugin[] | undefined;
-    let pluginsReadable = true;
+/** Validates that plugin manifests exist in readable, non-credential-linked object form. */
+function arePluginManifestsReadable(): boolean {
     const isPlainObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
     try {
         const knownFile = pluginPaths.known();
         if (existsSync(knownFile)) {
-            if (isProtectedCredentialPath(knownFile)) pluginsReadable = false;
-            else {
-                const parsed = readJsonForUpdate<unknown>(knownFile);
-                if (!isPlainObj(parsed)) pluginsReadable = false;
-            }
+            if (isProtectedCredentialPath(knownFile)) return false;
+            if (!isPlainObj(readJsonForUpdate<unknown>(knownFile))) return false;
         }
         const installedFile = pluginPaths.installed();
-        if (pluginsReadable && existsSync(installedFile)) {
-            if (isProtectedCredentialPath(installedFile)) pluginsReadable = false;
-            else {
-                const parsed = readJsonForUpdate<unknown>(installedFile);
-                if (!isPlainObj(parsed) || !isPlainObj(parsed.plugins)) pluginsReadable = false;
-            }
+        if (existsSync(installedFile)) {
+            if (isProtectedCredentialPath(installedFile)) return false;
+            const parsed = readJsonForUpdate<unknown>(installedFile);
+            if (!isPlainObj(parsed) || !isPlainObj(parsed.plugins)) return false;
         }
+        return true;
     } catch {
-        pluginsReadable = false;
+        return false;
     }
+}
 
-    if (pluginsReadable) {
-        const known = readKnownMarketplaces();
-        marketplaces = [];
-        const remoteNames = new Set<string>();
-        for (const [name, m] of Object.entries(known).sort(([a], [b]) => a.localeCompare(b))) {
-            const src = sanitizeMarketplaceSource(m.source);
-            if (src) {
-                marketplaces.push({ name, source: src, ...(m.gitCommitSha ? { gitCommitSha: m.gitCommitSha } : {}) });
-                remoteNames.add(name);
-            }
-        }
-        const installed = readInstalled();
-        plugins = [];
-        for (const [id, rec] of Object.entries(installed).sort(([a], [b]) => a.localeCompare(b))) {
-            const { marketplace } = splitId(id);
-            if (!marketplace || !remoteNames.has(marketplace)) continue;
-            if (!rec.scopes.some((s) => s.scope === "user")) continue;
-            // With readable settings.json, a missing enabledPlugins entry means disabled at user scope (loader.ts:78).
-            // Reserve `undefined` strictly for unreadable settings.json so server enablement is preserved.
-            const enabled = checkedSettings.unreadable ? undefined : Boolean(enabledMap && Object.hasOwn(enabledMap, id) && enabledMap[id] === true);
-            plugins.push({
-                id,
-                ...(enabled !== undefined ? { enabled } : {}),
-                version: rec.version,
-                ...(rec.gitCommitSha ? { gitCommitSha: rec.gitCommitSha } : {}),
-            });
+/** Reads remote marketplaces and user-scoped plugins; returns undefined when manifests are unreadable or malformed. */
+function collectLocalPlugins(
+    settingsUnreadable: boolean,
+    enabledMap: Settings["enabledPlugins"] | undefined,
+): { marketplaces: SyncedMarketplace[]; plugins: SyncedPlugin[] } | undefined {
+    // Checked read + shape validation of plugin manifests: unreadable, empty, or malformed manifests skip the plugin section.
+    if (!arePluginManifestsReadable()) return undefined;
+    const known = readKnownMarketplaces();
+    const marketplaces: SyncedMarketplace[] = [];
+    const remoteNames = new Set<string>();
+    for (const [name, m] of Object.entries(known).sort(([a], [b]) => a.localeCompare(b))) {
+        const src = sanitizeMarketplaceSource(m.source);
+        if (src) {
+            marketplaces.push({ name, source: src, ...(m.gitCommitSha ? { gitCommitSha: m.gitCommitSha } : {}) });
+            remoteNames.add(name);
         }
     }
-
-    // Checked read of providers.json: a corrupt or credential-linked file skips the providers section.
-    let customProviders: CustomProviderEntry[] | undefined;
-    let vertex: VertexConfig | undefined;
-    let agents: SyncedAgentCli[] | undefined;
-    let agentInstances: SyncedAgentInstance[] | undefined;
-    let apiKeys: Record<string, SyncedApiKey> | undefined;
-
-    const providersFile = paths.providers();
-    let providersReadable = !(existsSync(providersFile) && isProtectedCredentialPath(providersFile));
-    let pf: ReturnType<typeof readProvidersFileForUpdate> = {};
-    if (providersReadable) {
-        try {
-            pf = readProvidersFileForUpdate();
-        } catch {
-            providersReadable = false;
-        }
+    const installed = readInstalled();
+    const plugins: SyncedPlugin[] = [];
+    for (const [id, rec] of Object.entries(installed).sort(([a], [b]) => a.localeCompare(b))) {
+        const { marketplace } = splitId(id);
+        if (!marketplace || !remoteNames.has(marketplace)) continue;
+        if (!rec.scopes.some((s) => s.scope === "user")) continue;
+        // With readable settings.json, a missing enabledPlugins entry means disabled at user scope (loader.ts:78).
+        // Reserve `undefined` strictly for unreadable settings.json so server enablement is preserved.
+        const enabled = settingsUnreadable ? undefined : Boolean(enabledMap && Object.hasOwn(enabledMap, id) && enabledMap[id] === true);
+        plugins.push({
+            id,
+            ...(enabled !== undefined ? { enabled } : {}),
+            version: rec.version,
+            ...(rec.gitCommitSha ? { gitCommitSha: rec.gitCommitSha } : {}),
+        });
     }
+    return { marketplaces, plugins };
+}
 
-    if (providersReadable) {
-        customProviders = (pf.custom ?? [])
-            .map((c) => sanitizeCustomProvider(c, includeSecrets))
-            .filter((c): c is CustomProviderEntry => c !== undefined)
+/** Collects enabled agent CLIs, their managed account topology, and their syncable environment variables. */
+async function collectLocalAgents(includeSecrets: boolean): Promise<SyncedAgentCli[]> {
+    const agents: SyncedAgentCli[] = [];
+    for (const def of AGENT_CLIS) {
+        const cfg = readAgentConfig(def.id);
+        if (!cfg) continue;
+        const accounts = (cfg.accounts ?? [])
+            .filter((a) => a.managed && !a.invalid)
+            .map((a) => ({ id: a.id, name: a.name }))
             .sort((a, b) => a.id.localeCompare(b.id));
-
-        vertex = readVertexConfig();
-
-        agents = [];
-        for (const def of AGENT_CLIS) {
-            const cfg = readAgentConfig(def.id);
-            if (!cfg) continue;
-            const accounts = (cfg.accounts ?? [])
-                .filter((a) => a.managed && !a.invalid)
-                .map((a) => ({ id: a.id, name: a.name }))
-                .sort((a, b) => a.id.localeCompare(b.id));
-            const defaultAccount = cfg.defaultAccount === "default" || accounts.some((a) => a.id === cfg.defaultAccount) ? cfg.defaultAccount : undefined;
-            const env = await syncedAgentEnv(def.id, includeSecrets);
-            agents.push({
-                id: def.id,
-                accounts,
-                ...(defaultAccount ? { defaultAccount } : {}),
-                ...(env ? { env } : {}),
-            });
-        }
-
-        agentInstances = [];
-        for (const id of Object.keys(pf.agents ?? {}).sort()) {
-            const cfg = isInstance(id) ? readAgentConfig(id) : undefined;
-            if (!cfg?.name) continue;
-            const env = await syncedAgentEnv(id, includeSecrets);
-            agentInstances.push({ id, name: cfg.name, ...(cfg.models?.length ? { models: [...cfg.models] } : {}), ...(env ? { env } : {}) });
-        }
-
-        if (includeSecrets) {
-            apiKeys = {};
-            forgetCachedKeys();
-            const ids = [
-                ...allProviders()
-                    .filter((p) => p.auth !== "cli" && p.auth !== "gcloud" && !p.local)
-                    .map((p) => p.id),
-                ...customProviders.map((c) => c.id),
-                ...SEARCH_PROVIDERS.map((s) => s.id),
-            ];
-            for (const id of [...new Set(ids)].sort()) {
-                const endpoint = effectiveEndpoint(id, customProviders);
-                if (!endpoint) continue;
-                const resolved = await getKey(id);
-                // Only explicitly stored Cavvy keys (keychain or credentials.json), never ambient env vars or CLI OAuth tokens.
-                if (!resolved || resolved.source === "env" || typeof resolved.value !== "string") continue;
-                if (CLI_SIGN_IN_TOKEN.test(resolved.value)) continue;
-                apiKeys[id] = { value: resolved.value, endpoint };
-            }
-        }
+        const defaultAccount = cfg.defaultAccount === "default" || accounts.some((a) => a.id === cfg.defaultAccount) ? cfg.defaultAccount : undefined;
+        const env = await syncedAgentEnv(def.id, includeSecrets);
+        agents.push({
+            id: def.id,
+            accounts,
+            ...(defaultAccount ? { defaultAccount } : {}),
+            ...(env ? { env } : {}),
+        });
     }
+    return agents;
+}
+
+/** Collects named copies of agent CLIs and their syncable fields. */
+async function collectLocalAgentInstances(
+    pf: ReturnType<typeof readProvidersFileForUpdate>,
+    includeSecrets: boolean,
+): Promise<SyncedAgentInstance[]> {
+    const agentInstances: SyncedAgentInstance[] = [];
+    for (const id of Object.keys(pf.agents ?? {}).sort()) {
+        const cfg = isInstance(id) ? readAgentConfig(id) : undefined;
+        if (!cfg?.name) continue;
+        const env = await syncedAgentEnv(id, includeSecrets);
+        agentInstances.push({ id, name: cfg.name, ...(cfg.models?.length ? { models: [...cfg.models] } : {}), ...(env ? { env } : {}) });
+    }
+    return agentInstances;
+}
+
+/** Collects stored Cavvy API and search keys bound to their effective remote endpoints. */
+async function collectLocalApiKeys(customProviders: readonly CustomProviderEntry[]): Promise<Record<string, SyncedApiKey>> {
+    const apiKeys: Record<string, SyncedApiKey> = {};
+    forgetCachedKeys();
+    const ids = [
+        ...allProviders()
+            .filter((p) => p.auth !== "cli" && p.auth !== "gcloud" && !p.local)
+            .map((p) => p.id),
+        ...customProviders.map((c) => c.id),
+        ...SEARCH_PROVIDERS.map((s) => s.id),
+    ];
+    for (const id of [...new Set(ids)].sort()) {
+        const endpoint = effectiveEndpoint(id, customProviders);
+        if (!endpoint) continue;
+        const resolved = await getKey(id);
+        // Only explicitly stored Cavvy keys (keychain or credentials.json), never ambient env vars or CLI OAuth tokens.
+        if (!resolved || resolved.source === "env" || typeof resolved.value !== "string") continue;
+        if (CLI_SIGN_IN_TOKEN.test(resolved.value)) continue;
+        apiKeys[id] = { value: resolved.value, endpoint };
+    }
+    return apiKeys;
+}
+
+/** Reads providers.json, agent topology, and (when opted in) stored API keys; returns undefined when unreadable. */
+async function collectLocalProviders(includeSecrets: boolean) {
+    // Checked read of providers.json: a corrupt or credential-linked file skips the providers section.
+    const providersFile = paths.providers();
+    if (existsSync(providersFile) && isProtectedCredentialPath(providersFile)) return undefined;
+    let pf: ReturnType<typeof readProvidersFileForUpdate>;
+    try {
+        pf = readProvidersFileForUpdate();
+    } catch {
+        return undefined;
+    }
+
+    const customProviders = (pf.custom ?? [])
+        .map((c) => sanitizeCustomProvider(c, includeSecrets))
+        .filter((c): c is CustomProviderEntry => c !== undefined)
+        .sort((a, b) => a.id.localeCompare(b.id));
+    const vertex = readVertexConfig();
+    const agents = await collectLocalAgents(includeSecrets);
+    const agentInstances = await collectLocalAgentInstances(pf, includeSecrets);
+    const apiKeys = includeSecrets ? await collectLocalApiKeys(customProviders) : undefined;
+    return { customProviders, vertex, agents, agentInstances, apiKeys };
+}
+
+/** Collects this machine's syncable settings, plugins, provider topology, and (when opted in) Cavvy API keys. */
+export async function localSyncState(o: { includeSecrets?: boolean } = {}): Promise<SyncStatePayload> {
+    const includeSecrets = o.includeSecrets === true;
+    const localSettings = collectLocalSettings(includeSecrets);
+    const localPlugins = collectLocalPlugins(localSettings.unreadable, localSettings.enabledMap);
+    const localProviders = await collectLocalProviders(includeSecrets);
 
     return {
-        ...(settings !== undefined ? { settings, permissions, mcpServers } : {}),
-        ...(marketplaces !== undefined ? { marketplaces, plugins } : {}),
-        ...(customProviders !== undefined ? { customProviders, ...(vertex ? { vertex } : {}), agents, agentInstances } : {}),
+        ...(localSettings.settings !== undefined ? { settings: localSettings.settings, permissions: localSettings.permissions, mcpServers: localSettings.mcpServers } : {}),
+        ...(localPlugins ? { marketplaces: localPlugins.marketplaces, plugins: localPlugins.plugins } : {}),
+        ...(localProviders ? { customProviders: localProviders.customProviders, ...(localProviders.vertex ? { vertex: localProviders.vertex } : {}), agents: localProviders.agents, agentInstances: localProviders.agentInstances } : {}),
         // Said whenever it's on, keys read or not: without it a server takes the MCP servers that carry a secret for removed.
-        ...(includeSecrets ? { includeSecrets: true, ...(apiKeys !== undefined ? { apiKeys } : {}) } : {}),
+        ...(includeSecrets ? { includeSecrets: true, ...(localProviders?.apiKeys !== undefined ? { apiKeys: localProviders.apiKeys } : {}) } : {}),
     };
 }
 
@@ -855,802 +870,977 @@ async function takeBackAgentSecrets(recs: Record<string, { env?: Record<string, 
     return changed;
 }
 
-export async function applyStateSync(digest: unknown, raw: unknown, o: { signIns?: boolean } = {}): Promise<ApplyStateResult> {
-    const p = (raw && typeof raw === "object" ? raw : {}) as Partial<SyncStatePayload>;
-    const record = readSyncedStateRecord();
-    let settingsChanged = 0;
-    let providersChanged = 0;
-    let keysChanged = 0;
-    let pluginsChanged = 0;
-    let accountsAdded = 0;
-    const changedProviders = new Set<string>();
-    const restartedPlugins = new Set<string>();
-    const missingClis: string[] = [];
-    const warnings: string[] = [];
-    const keysLeft: string[] = [];
-    const allowSecrets = p.includeSecrets === true;
+interface ApplyStateContext {
+    readonly payload: Partial<SyncStatePayload>;
+    readonly record: SyncedStateRecord;
+    readonly allowSecrets: boolean;
+    settingsChanged: number;
+    providersChanged: number;
+    keysChanged: number;
+    pluginsChanged: number;
+    accountsAdded: number;
+    readonly changedProviders: Set<string>;
+    readonly restartedPlugins: Set<string>;
+    readonly missingClis: string[];
+    readonly warnings: string[];
+    readonly keysLeft: string[];
     // What sync owns is recorded as it's written. While a section works towards its write, this puts its part of
     // the record back: a failure on the way leaves the record saying what's still on disk, so the next sync knows its own.
-    let undo: (() => void) | undefined;
+    undo?: () => void;
+}
 
-    try {
-        // 1. User settings (key-level merge), portable permission rules, and MCP servers.
-        // Skipped completely when the sender's settings file was unreadable.
-        if (p.settings && typeof p.settings === "object" && !Array.isArray(p.settings)) {
-            const incomingSettings = p.settings as Record<string, unknown>;
-            const incomingPerms = p.permissions && typeof p.permissions === "object" ? p.permissions : undefined;
-            const incomingMcp = p.mcpServers && typeof p.mcpServers === "object" && !Array.isArray(p.mcpServers) ? (p.mcpServers as Record<string, McpServerConfig>) : {};
-
-            let settingsDirty = false;
-            const curSettings = readJsonForUpdate<Settings>(paths.userSettings()) ?? {};
-            const recorded = { settings: record.settings, rules: { ...record.rules }, mcpServers: record.mcpServers };
-            undo = () => void Object.assign(record, recorded);
-
-            const nextSettingsRec: Record<string, string> = {};
-            for (const k of ALLOWED_SETTINGS_KEYS) {
-                const hasNew = Object.hasOwn(incomingSettings, k) && incomingSettings[k] !== undefined;
-                const curVal = (curSettings as Record<string, unknown>)[k];
-                const prevHash = record.settings[k];
-                if (hasNew) {
-                    const nextVal = incomingSettings[k];
-                    const nextHash = hashVal(nextVal);
-                    if (curVal === undefined) {
-                        (curSettings as Record<string, unknown>)[k] = nextVal;
-                        nextSettingsRec[k] = nextHash;
-                        settingsDirty = true;
-                        settingsChanged++;
-                    } else {
-                        const curHash = hashVal(curVal);
-                        if (curHash === nextHash) {
-                            if (prevHash !== undefined) nextSettingsRec[k] = nextHash;
-                        } else if (prevHash !== undefined && curHash === prevHash) {
-                            (curSettings as Record<string, unknown>)[k] = nextVal;
-                            nextSettingsRec[k] = nextHash;
-                            settingsDirty = true;
-                            settingsChanged++;
-                        }
-                    }
-                } else if (prevHash !== undefined && curVal !== undefined && hashVal(curVal) === prevHash) {
-                    delete (curSettings as Record<string, unknown>)[k];
-                    settingsDirty = true;
-                    settingsChanged++;
+/** Key-level merge of synced user settings into `curSettings`, preserving server-local overrides. */
+function mergeUserSettings(ctx: ApplyStateContext, curSettings: Settings, incomingSettings: Record<string, unknown>): boolean {
+    let dirty = false;
+    const nextSettingsRec: Record<string, string> = {};
+    for (const k of ALLOWED_SETTINGS_KEYS) {
+        const hasNew = Object.hasOwn(incomingSettings, k) && incomingSettings[k] !== undefined;
+        const curVal = (curSettings as Record<string, unknown>)[k];
+        const prevHash = ctx.record.settings[k];
+        if (hasNew) {
+            const nextVal = incomingSettings[k];
+            const nextHash = hashVal(nextVal);
+            if (curVal === undefined) {
+                (curSettings as Record<string, unknown>)[k] = nextVal;
+                nextSettingsRec[k] = nextHash;
+                dirty = true;
+                ctx.settingsChanged++;
+            } else {
+                const curHash = hashVal(curVal);
+                if (curHash === nextHash) {
+                    if (prevHash !== undefined) nextSettingsRec[k] = nextHash;
+                } else if (prevHash !== undefined && curHash === prevHash) {
+                    (curSettings as Record<string, unknown>)[k] = nextVal;
+                    nextSettingsRec[k] = nextHash;
+                    dirty = true;
+                    ctx.settingsChanged++;
                 }
             }
-            record.settings = nextSettingsRec;
-
-            // Permission rules: strictly portable in all modes; ONLY rules inserted or already owned by sync are tracked.
-            // Pre-existing server deny/ask/allow rules are never adopted as sync-owned.
-            if (incomingPerms) {
-                for (const list of ["allow", "ask", "deny"] as const) {
-                    const rawList = Array.isArray(incomingPerms[list]) ? incomingPerms[list]!.filter((r): r is string => typeof r === "string") : [];
-                    const valid = rawList.filter(portableRule);
-                    const prev = new Set(record.rules[list]);
-                    const cur = [...(curSettings.permissions?.[list] ?? [])];
-                    const curSet = new Set(cur);
-                    const validSet = new Set(valid);
-                    const filtered = cur.filter((r) => !(prev.has(r) && !validSet.has(r)));
-                    const nextOwned: string[] = [];
-                    for (const r of valid) {
-                        if (!filtered.includes(r)) {
-                            filtered.push(r);
-                            nextOwned.push(r);
-                        } else if (prev.has(r) && curSet.has(r)) {
-                            nextOwned.push(r);
-                        }
-                        // If `r` was already on the server and NOT in `prev`, leave it server-owned (not in nextOwned).
-                    }
-                    if (filtered.length !== cur.length || filtered.some((r, i) => r !== cur[i])) {
-                        const perms = (curSettings.permissions ??= {});
-                        if (filtered.length) perms[list] = filtered;
-                        else delete perms[list];
-                        if (!Object.keys(perms).length) delete curSettings.permissions;
-                        settingsDirty = true;
-                        settingsChanged++;
-                    }
-                    record.rules[list] = nextOwned;
-                }
-            }
-
-            // MCP servers (strictly sanitized server-side too).
-            const sanitizedMcp: Record<string, McpServerConfig> = {};
-            for (const [name, cfg] of Object.entries(incomingMcp)) {
-                if (!name || name.length > 100 || !cfg || typeof cfg !== "object") continue;
-                const entry = allowSecrets ? secretMcpEntry(cfg) : portableMcpEntry(cfg);
-                if (entry) sanitizedMcp[name] = entry;
-            }
-            const nextMcpRec: Record<string, string> = {};
-            const curMcp = curSettings.mcpServers ?? {};
-            for (const [name, entry] of Object.entries(sanitizedMcp)) {
-                const nextHash = hashVal(entry);
-                const existing = Object.hasOwn(curMcp, name) ? curMcp[name] : undefined;
-                const prevHash = record.mcpServers[name];
-                if (existing === undefined) {
-                    (curSettings.mcpServers ??= {})[name] = entry;
-                    nextMcpRec[name] = nextHash;
-                    settingsDirty = true;
-                    settingsChanged++;
-                } else {
-                    const curHash = hashVal(existing);
-                    if (curHash === nextHash) {
-                        if (prevHash !== undefined) nextMcpRec[name] = nextHash;
-                    } else if (prevHash !== undefined && curHash === prevHash) {
-                        curSettings.mcpServers![name] = entry;
-                        nextMcpRec[name] = nextHash;
-                        settingsDirty = true;
-                        settingsChanged++;
-                    }
-                }
-            }
-            for (const [name, prevHash] of Object.entries(record.mcpServers)) {
-                if (Object.hasOwn(sanitizedMcp, name)) continue;
-                const existing = Object.hasOwn(curMcp, name) ? curMcp[name] : undefined;
-                if (existing !== undefined && hashVal(existing) === prevHash) {
-                    delete curSettings.mcpServers![name];
-                    if (!Object.keys(curSettings.mcpServers!).length) delete curSettings.mcpServers;
-                    settingsDirty = true;
-                    settingsChanged++;
-                }
-            }
-            record.mcpServers = nextMcpRec;
-
-            if (settingsDirty) {
-                updateSettings("user", homedir(), (s) => {
-                    for (const k of ALLOWED_SETTINGS_KEYS) {
-                        if (Object.hasOwn(curSettings, k) && (curSettings as Record<string, unknown>)[k] !== undefined) {
-                            (s as Record<string, unknown>)[k] = (curSettings as Record<string, unknown>)[k];
-                        } else if (!Object.hasOwn(curSettings, k)) {
-                            delete (s as Record<string, unknown>)[k];
-                        }
-                    }
-                    if (curSettings.permissions) {
-                        const nextPerms = { ...(s.permissions ?? {}) };
-                        for (const list of ["allow", "ask", "deny"] as const) {
-                            if (curSettings.permissions[list]?.length) nextPerms[list] = curSettings.permissions[list];
-                            else delete nextPerms[list];
-                        }
-                        if (Object.keys(nextPerms).length) s.permissions = nextPerms;
-                        else delete s.permissions;
-                    } else if (s.permissions) {
-                        delete s.permissions.allow;
-                        delete s.permissions.ask;
-                        delete s.permissions.deny;
-                        if (!Object.keys(s.permissions).length) delete s.permissions;
-                    }
-                    if (curSettings.mcpServers && Object.keys(curSettings.mcpServers).length) s.mcpServers = curSettings.mcpServers;
-                    else delete s.mcpServers;
-                });
-            }
-            undo = undefined;
+        } else if (prevHash !== undefined && curVal !== undefined && hashVal(curVal) === prevHash) {
+            delete (curSettings as Record<string, unknown>)[k];
+            dirty = true;
+            ctx.settingsChanged++;
         }
+    }
+    ctx.record.settings = nextSettingsRec;
+    return dirty;
+}
 
-        // Key sync is off for this server: the keys sync put here go, before the providers they belong to are
-        // looked at, so one of them never holds a provider's address back. A key changed here since is this
-        // server's own and stays. One that can't be removed stays on record, and is said.
-        if (!allowSecrets) {
-            for (const [id, prev] of Object.entries({ ...record.apiKeys })) {
-                const took = await takeBackKey(id, prev.hash);
-                if (took === "stuck") {
-                    keysLeft.push(id);
-                    warnings.push(`The API key for ${id} couldn't be removed from this server.`);
-                    continue;
-                }
-                if (took === "gone") {
-                    keysChanged++;
-                    changedProviders.add(id);
-                }
-                delete record.apiKeys[id];
+/** Merges strictly portable permission rules without adopting pre-existing server rules as sync-owned. */
+function mergePermissionRules(ctx: ApplyStateContext, curSettings: Settings, incomingPerms: NonNullable<SyncStatePayload["permissions"]>): boolean {
+    // Permission rules: strictly portable in all modes; ONLY rules inserted or already owned by sync are tracked.
+    // Pre-existing server deny/ask/allow rules are never adopted as sync-owned.
+    let dirty = false;
+    for (const list of ["allow", "ask", "deny"] as const) {
+        const rawList = Array.isArray(incomingPerms[list]) ? incomingPerms[list]!.filter((r): r is string => typeof r === "string") : [];
+        const valid = rawList.filter(portableRule);
+        const prev = new Set(ctx.record.rules[list]);
+        const cur = [...(curSettings.permissions?.[list] ?? [])];
+        const curSet = new Set(cur);
+        const validSet = new Set(valid);
+        const filtered = cur.filter((r) => !(prev.has(r) && !validSet.has(r)));
+        const nextOwned: string[] = [];
+        for (const r of valid) {
+            if (!filtered.includes(r)) {
+                filtered.push(r);
+                nextOwned.push(r);
+            } else if (prev.has(r) && curSet.has(r)) {
+                nextOwned.push(r);
             }
-            forgetCachedKeys();
-            for (const id of [...(await takeBackAgentSecrets(record.agents, { warnings, keysLeft })), ...(await takeBackAgentSecrets(record.instances, { warnings, keysLeft }))]) {
-                keysChanged++;
-                changedProviders.add(id);
+            // If `r` was already on the server and NOT in `prev`, leave it server-owned (not in nextOwned).
+        }
+        if (filtered.length !== cur.length || filtered.some((r, i) => r !== cur[i])) {
+            const perms = (curSettings.permissions ??= {});
+            if (filtered.length) perms[list] = filtered;
+            else delete perms[list];
+            if (!Object.keys(perms).length) delete curSettings.permissions;
+            dirty = true;
+            ctx.settingsChanged++;
+        }
+        ctx.record.rules[list] = nextOwned;
+    }
+    return dirty;
+}
+
+/** Sanitizes and merges synced MCP servers into `curSettings`, leaving server-owned entries alone. */
+function mergeMcpServers(ctx: ApplyStateContext, curSettings: Settings, incomingMcp: Record<string, McpServerConfig>): boolean {
+    // MCP servers (strictly sanitized server-side too).
+    let dirty = false;
+    const sanitizedMcp: Record<string, McpServerConfig> = {};
+    for (const [name, cfg] of Object.entries(incomingMcp)) {
+        if (!name || name.length > 100 || !cfg || typeof cfg !== "object") continue;
+        const entry = ctx.allowSecrets ? secretMcpEntry(cfg) : portableMcpEntry(cfg);
+        if (entry) sanitizedMcp[name] = entry;
+    }
+    const nextMcpRec: Record<string, string> = {};
+    const curMcp = curSettings.mcpServers ?? {};
+    for (const [name, entry] of Object.entries(sanitizedMcp)) {
+        const nextHash = hashVal(entry);
+        const existing = Object.hasOwn(curMcp, name) ? curMcp[name] : undefined;
+        const prevHash = ctx.record.mcpServers[name];
+        if (existing === undefined) {
+            (curSettings.mcpServers ??= {})[name] = entry;
+            nextMcpRec[name] = nextHash;
+            dirty = true;
+            ctx.settingsChanged++;
+        } else {
+            const curHash = hashVal(existing);
+            if (curHash === nextHash) {
+                if (prevHash !== undefined) nextMcpRec[name] = nextHash;
+            } else if (prevHash !== undefined && curHash === prevHash) {
+                curSettings.mcpServers![name] = entry;
+                nextMcpRec[name] = nextHash;
+                dirty = true;
+                ctx.settingsChanged++;
             }
         }
+    }
+    for (const [name, prevHash] of Object.entries(ctx.record.mcpServers)) {
+        if (Object.hasOwn(sanitizedMcp, name)) continue;
+        const existing = Object.hasOwn(curMcp, name) ? curMcp[name] : undefined;
+        if (existing !== undefined && hashVal(existing) === prevHash) {
+            delete curSettings.mcpServers![name];
+            if (!Object.keys(curSettings.mcpServers!).length) delete curSettings.mcpServers;
+            dirty = true;
+            ctx.settingsChanged++;
+        }
+    }
+    ctx.record.mcpServers = nextMcpRec;
+    return dirty;
+}
 
-        // 2. Custom API providers & Vertex metadata.
-        // Skipped completely when sender's providers.json was unreadable.
-        if (Array.isArray(p.customProviders)) {
-            forgetCachedKeys();
-            const incomingCustom = p.customProviders
-                .map((c) => sanitizeCustomProvider(c, allowSecrets))
-                .filter((c): c is CustomProviderEntry => c !== undefined);
-            const pf = readProvidersFileForUpdate();
-            let pfDirty = false;
-            const recorded = { customProviders: record.customProviders, vertex: record.vertex };
-            undo = () => {
-                record.customProviders = recorded.customProviders;
-                if (recorded.vertex === undefined) delete record.vertex;
-                else record.vertex = recorded.vertex;
-            };
-            const curCustom = [...(pf.custom ?? [])];
-            const nextCustomRec: Record<string, string> = {};
-            const incomingCustomIds = new Set<string>();
-            for (const c of incomingCustom) {
-                incomingCustomIds.add(c.id);
-                const nextHash = hashVal(c);
-                const idx = curCustom.findIndex((x) => x.id === c.id);
-                const prevHash = record.customProviders[c.id];
-                if (idx < 0) {
-                    // Never attach an existing local/leftover server API key (stored or derived env var) to a newly
-                    // inserted custom provider unless secrets sync is active and owns that stored key.
+/** Writes only the sync-managed sections of `curSettings` back to user settings so unrelated fields stay untouched. */
+function writeMergedSettings(curSettings: Settings): void {
+    updateSettings("user", homedir(), (s) => {
+        for (const k of ALLOWED_SETTINGS_KEYS) {
+            if (Object.hasOwn(curSettings, k) && (curSettings as Record<string, unknown>)[k] !== undefined) {
+                (s as Record<string, unknown>)[k] = (curSettings as Record<string, unknown>)[k];
+            } else if (!Object.hasOwn(curSettings, k)) {
+                delete (s as Record<string, unknown>)[k];
+            }
+        }
+        if (curSettings.permissions) {
+            const nextPerms = { ...(s.permissions ?? {}) };
+            for (const list of ["allow", "ask", "deny"] as const) {
+                if (curSettings.permissions[list]?.length) nextPerms[list] = curSettings.permissions[list];
+                else delete nextPerms[list];
+            }
+            if (Object.keys(nextPerms).length) s.permissions = nextPerms;
+            else delete s.permissions;
+        } else if (s.permissions) {
+            delete s.permissions.allow;
+            delete s.permissions.ask;
+            delete s.permissions.deny;
+            if (!Object.keys(s.permissions).length) delete s.permissions;
+        }
+        if (curSettings.mcpServers && Object.keys(curSettings.mcpServers).length) s.mcpServers = curSettings.mcpServers;
+        else delete s.mcpServers;
+    });
+}
+
+/** Applies section 1: user settings, portable permission rules, and MCP servers. */
+function applySettingsSection(ctx: ApplyStateContext): void {
+    // 1. User settings (key-level merge), portable permission rules, and MCP servers.
+    // Skipped completely when the sender's settings file was unreadable.
+    const p = ctx.payload;
+    if (!p.settings || typeof p.settings !== "object" || Array.isArray(p.settings)) return;
+    const incomingSettings = p.settings as Record<string, unknown>;
+    const incomingPerms = p.permissions && typeof p.permissions === "object" ? p.permissions : undefined;
+    const incomingMcp = p.mcpServers && typeof p.mcpServers === "object" && !Array.isArray(p.mcpServers) ? (p.mcpServers as Record<string, McpServerConfig>) : {};
+
+    let settingsDirty = false;
+    const curSettings = readJsonForUpdate<Settings>(paths.userSettings()) ?? {};
+    const recorded = { settings: ctx.record.settings, rules: { ...ctx.record.rules }, mcpServers: ctx.record.mcpServers };
+    ctx.undo = () => void Object.assign(ctx.record, recorded);
+
+    if (mergeUserSettings(ctx, curSettings, incomingSettings)) settingsDirty = true;
+    if (incomingPerms && mergePermissionRules(ctx, curSettings, incomingPerms)) settingsDirty = true;
+    if (mergeMcpServers(ctx, curSettings, incomingMcp)) settingsDirty = true;
+    if (settingsDirty) writeMergedSettings(curSettings);
+    ctx.undo = undefined;
+}
+
+/** Removes sync-placed API keys and secret CLI variables when key sync is turned off for this server. */
+async function takeBackSyncedSecrets(ctx: ApplyStateContext): Promise<void> {
+    // Key sync is off for this server: the keys sync put here go, before the providers they belong to are
+    // looked at, so one of them never holds a provider's address back. A key changed here since is this
+    // server's own and stays. One that can't be removed stays on record, and is said.
+    if (ctx.allowSecrets) return;
+    for (const [id, prev] of Object.entries({ ...ctx.record.apiKeys })) {
+        const took = await takeBackKey(id, prev.hash);
+        if (took === "stuck") {
+            ctx.keysLeft.push(id);
+            ctx.warnings.push(`The API key for ${id} couldn't be removed from this server.`);
+            continue;
+        }
+        if (took === "gone") {
+            ctx.keysChanged++;
+            ctx.changedProviders.add(id);
+        }
+        delete ctx.record.apiKeys[id];
+    }
+    forgetCachedKeys();
+    for (const id of [...(await takeBackAgentSecrets(ctx.record.agents, ctx)), ...(await takeBackAgentSecrets(ctx.record.instances, ctx))]) {
+        ctx.keysChanged++;
+        ctx.changedProviders.add(id);
+    }
+}
+
+/** Merges synced custom API providers into `pf`, refusing to attach or redirect a server-owned API key. */
+async function mergeCustomProviders(
+    ctx: ApplyStateContext,
+    pf: ReturnType<typeof readProvidersFileForUpdate>,
+    incomingCustom: CustomProviderEntry[],
+): Promise<boolean> {
+    let pfDirty = false;
+    const curCustom = [...(pf.custom ?? [])];
+    const nextCustomRec: Record<string, string> = {};
+    const incomingCustomIds = new Set<string>();
+    for (const c of incomingCustom) {
+        incomingCustomIds.add(c.id);
+        const nextHash = hashVal(c);
+        const idx = curCustom.findIndex((x) => x.id === c.id);
+        const prevHash = ctx.record.customProviders[c.id];
+        if (idx < 0) {
+            // Never attach an existing local/leftover server API key (stored or derived env var) to a newly
+            // inserted custom provider unless secrets sync is active and owns that stored key.
+            const curKey = await getKey(c.id);
+            const hasDerivedEnvKey = Boolean(process.env[customEnvKey(c.id)]?.trim());
+            const prevKey = ctx.record.apiKeys[c.id];
+            const syncOwnsKey = Boolean(ctx.allowSecrets && !hasDerivedEnvKey && curKey && prevKey && curKey.source !== "env" && sha(curKey.value) === prevKey.hash);
+            if ((curKey || hasDerivedEnvKey) && !syncOwnsKey) {
+                ctx.warnings.push(`Custom provider ${c.id} already has a local API key on this server; skipped.`);
+                continue;
+            }
+            curCustom.push(c);
+            nextCustomRec[c.id] = nextHash;
+            pfDirty = true;
+            ctx.providersChanged++;
+            ctx.changedProviders.add(c.id);
+        } else {
+            const existing = curCustom[idx]!;
+            const curHash = hashVal(existing);
+            if (curHash === nextHash) {
+                if (prevHash !== undefined) nextCustomRec[c.id] = nextHash;
+            } else if (prevHash !== undefined && curHash === prevHash) {
+                // Never redirect an installed API key to a different baseUrl unless secrets sync is active
+                // AND owns that key (so section 3 reconciles the key atomically with the new endpoint).
+                const endpointChanged = existing.baseUrl.replace(/\/+$/, "") !== c.baseUrl.replace(/\/+$/, "");
+                let blocksRedirect = false;
+                if (endpointChanged) {
                     const curKey = await getKey(c.id);
-                    const hasDerivedEnvKey = Boolean(process.env[customEnvKey(c.id)]?.trim());
-                    const prevKey = record.apiKeys[c.id];
-                    const syncOwnsKey = Boolean(allowSecrets && !hasDerivedEnvKey && curKey && prevKey && curKey.source !== "env" && sha(curKey.value) === prevKey.hash);
-                    if ((curKey || hasDerivedEnvKey) && !syncOwnsKey) {
-                        warnings.push(`Custom provider ${c.id} already has a local API key on this server; skipped.`);
-                        continue;
+                    if (curKey) {
+                        const prevKey = ctx.record.apiKeys[c.id];
+                        const syncOwnsKey = ctx.allowSecrets && Boolean(prevKey && curKey.source !== "env" && sha(curKey.value) === prevKey.hash);
+                        if (!syncOwnsKey) blocksRedirect = true;
                     }
-                    curCustom.push(c);
+                }
+                if (blocksRedirect) {
+                    // Still sync's own, and said: it's taken once the key here is gone.
+                    nextCustomRec[c.id] = prevHash;
+                    ctx.warnings.push(`Custom provider ${c.id} has its own API key on this server; its address wasn't changed.`);
+                } else {
+                    curCustom[idx] = c;
                     nextCustomRec[c.id] = nextHash;
                     pfDirty = true;
-                    providersChanged++;
-                    changedProviders.add(c.id);
-                } else {
-                    const existing = curCustom[idx]!;
-                    const curHash = hashVal(existing);
-                    if (curHash === nextHash) {
-                        if (prevHash !== undefined) nextCustomRec[c.id] = nextHash;
-                    } else if (prevHash !== undefined && curHash === prevHash) {
-                        // Never redirect an installed API key to a different baseUrl unless secrets sync is active
-                        // AND owns that key (so section 3 reconciles the key atomically with the new endpoint).
-                        const endpointChanged = existing.baseUrl.replace(/\/+$/, "") !== c.baseUrl.replace(/\/+$/, "");
-                        let blocksRedirect = false;
-                        if (endpointChanged) {
-                            const curKey = await getKey(c.id);
-                            if (curKey) {
-                                const prevKey = record.apiKeys[c.id];
-                                const syncOwnsKey = allowSecrets && Boolean(prevKey && curKey.source !== "env" && sha(curKey.value) === prevKey.hash);
-                                if (!syncOwnsKey) blocksRedirect = true;
-                            }
-                        }
-                        if (blocksRedirect) {
-                            // Still sync's own, and said: it's taken once the key here is gone.
-                            nextCustomRec[c.id] = prevHash;
-                            warnings.push(`Custom provider ${c.id} has its own API key on this server; its address wasn't changed.`);
-                        } else {
-                            curCustom[idx] = c;
-                            nextCustomRec[c.id] = nextHash;
-                            pfDirty = true;
-                            providersChanged++;
-                            changedProviders.add(c.id);
-                        }
-                    }
+                    ctx.providersChanged++;
+                    ctx.changedProviders.add(c.id);
                 }
-            }
-            for (const [id, prevHash] of Object.entries(record.customProviders)) {
-                if (incomingCustomIds.has(id)) continue;
-                const idx = curCustom.findIndex((x) => x.id === id);
-                if (idx >= 0 && hashVal(curCustom[idx]) === prevHash) {
-                    curCustom.splice(idx, 1);
-                    pfDirty = true;
-                    providersChanged++;
-                    changedProviders.add(id);
-                }
-            }
-            if (pfDirty) {
-                if (curCustom.length) pf.custom = curCustom;
-                else delete pf.custom;
-            }
-            record.customProviders = nextCustomRec;
-
-            // Vertex metadata (non-secret project/location/account).
-            const v = p.vertex;
-            const validVertex =
-                v && typeof v === "object" && typeof v.project === "string" && typeof v.location === "string" && typeof v.account === "string" && validVertexProject(v.project) && validVertexLocation(v.location) && validGoogleAccount(v.account)
-                    ? { project: v.project, location: v.location, account: v.account }
-                    : undefined;
-            if (validVertex) {
-                const nextHash = hashVal(validVertex);
-                if (!pf.vertex) {
-                    pf.vertex = validVertex;
-                    record.vertex = nextHash;
-                    pfDirty = true;
-                    providersChanged++;
-                    changedProviders.add("vertex");
-                } else {
-                    const curHash = hashVal(pf.vertex);
-                    if (curHash === nextHash) {
-                        if (record.vertex !== undefined) record.vertex = nextHash;
-                    } else if (record.vertex && curHash === record.vertex) {
-                        pf.vertex = validVertex;
-                        record.vertex = nextHash;
-                        pfDirty = true;
-                        providersChanged++;
-                        changedProviders.add("vertex");
-                    } else {
-                        delete record.vertex;
-                    }
-                }
-            } else if (record.vertex && pf.vertex && hashVal(pf.vertex) === record.vertex) {
-                delete pf.vertex;
-                delete record.vertex;
-                pfDirty = true;
-                providersChanged++;
-                changedProviders.add("vertex");
-            }
-
-            if (pfDirty) writeProvidersFile(pf);
-            undo = undefined;
-
-            // 3. Opt-in Cavvy API keys (strictly non-CLI, non-gcloud, non-OAuth, bound to effective endpoint).
-            // Ownership in `record.apiKeys` is updated immediately after each write/delete so partial failures persist it.
-            if (allowSecrets && p.apiKeys && typeof p.apiKeys === "object" && !Array.isArray(p.apiKeys)) {
-                forgetCachedKeys();
-                const latestCustom = pf.custom ?? [];
-                const allowedIds = new Set([
-                    ...allProviders()
-                        .filter((pr) => pr.auth !== "cli" && pr.auth !== "gcloud" && !pr.local)
-                        .map((pr) => pr.id),
-                    ...latestCustom.map((c) => c.id),
-                    ...SEARCH_PROVIDERS.map((s) => s.id),
-                ]);
-                const incomingKeys = new Set<string>();
-                for (const [id, entry] of Object.entries(p.apiKeys)) {
-                    if (!allowedIds.has(id) || !entry || typeof entry !== "object") continue;
-                    const val = (entry as Partial<SyncedApiKey>).value;
-                    const endpoint = (entry as Partial<SyncedApiKey>).endpoint;
-                    if (typeof val !== "string" || !val.trim() || val.length > 4096 || typeof endpoint !== "string") continue;
-                    if (CLI_SIGN_IN_TOKEN.test(val.trim())) continue;
-                    // Endpoint binding: never install a Mac key if the server points this provider ID elsewhere.
-                    const serverEndpoint = effectiveEndpoint(id, latestCustom);
-                    if (!serverEndpoint || serverEndpoint !== endpoint) continue;
-                    incomingKeys.add(id);
-                    const nextHash = sha(val.trim());
-                    const cur = await getKey(id);
-                    const prev = record.apiKeys[id];
-                    if (!cur) {
-                        await setKey(id, val.trim());
-                        record.apiKeys[id] = { hash: nextHash, endpoint };
-                        keysChanged++;
-                        changedProviders.add(id);
-                    } else if (cur.source !== "env") {
-                        const curHash = sha(cur.value);
-                        if (curHash === nextHash && prev !== undefined) {
-                            record.apiKeys[id] = { hash: nextHash, endpoint };
-                        } else if (prev !== undefined && curHash === prev.hash) {
-                            await setKey(id, val.trim());
-                            record.apiKeys[id] = { hash: nextHash, endpoint };
-                            keysChanged++;
-                            changedProviders.add(id);
-                        } else if (prev !== undefined) {
-                            delete record.apiKeys[id];
-                        }
-                    }
-                    // Under an environment variable here, the one sync stored stays on record: it's still sync's to take back.
-                }
-                for (const [id, prev] of Object.entries({ ...record.apiKeys })) {
-                    if (incomingKeys.has(id)) continue;
-                    const took = await takeBackKey(id, prev.hash);
-                    if (took === "stuck") {
-                        keysLeft.push(id);
-                        warnings.push(`The API key for ${id} couldn't be removed from this server.`);
-                        continue;
-                    }
-                    if (took === "gone") {
-                        keysChanged++;
-                        changedProviders.add(id);
-                    }
-                    delete record.apiKeys[id];
-                }
-                forgetCachedKeys();
             }
         }
-
-        // 4. Agent CLI topology & managed named accounts (ZERO credentials).
-        if (Array.isArray(p.agents)) {
-            const probeSignal = AbortSignal.timeout(STATUS_BUDGET_MS);
-            const incomingIds = new Set<string>();
-            const nextAgentRec: Record<string, SyncedAgentRecord> = {};
-
-            for (const a of p.agents) {
-                if (!a || typeof a !== "object" || typeof a.id !== "string") continue;
-                const def = agentCli(a.id);
-                if (!def) continue;
-                incomingIds.add(def.id);
-                if (!findCli(def.id, def.cli)) {
-                    missingClis.push(def.id);
-                    if (p.installMissing === true) startInstall(def.id);
-                    continue;
-                }
-                const prevRec = record.agents[def.id];
-                const latestPf = readProvidersFileForUpdate();
-                let owned = prevRec?.owned ?? false;
-                if (!latestPf.agents?.[def.id]) {
-                    (latestPf.agents ??= {})[def.id] = {};
-                    writeProvidersFile(latestPf);
-                    owned = true;
-                    providersChanged++;
-                    changedProviders.add(def.id);
-                }
-
-                const nextAccounts: Record<string, string> = {};
-                let nextDefault: string | undefined = prevRec?.defaultAccount;
-
-                if ((ACCOUNT_PROVIDERS as readonly string[]).includes(def.id)) {
-                    const existingAccounts = listAccounts(def.id);
-                    const incomingAccIds = new Set<string>();
-                    for (const acc of Array.isArray(a.accounts) ? a.accounts : []) {
-                        if (!acc || typeof acc.id !== "string" || typeof acc.name !== "string") continue;
-                        incomingAccIds.add(acc.id);
-                        const found = existingAccounts.find((x) => x.id === acc.id);
-                        const prevName = prevRec?.accounts?.[acc.id];
-                        if (!found) {
-                            try {
-                                addAccount(def.id, { id: acc.id, name: acc.name });
-                                accountsAdded++;
-                                changedProviders.add(def.id);
-                                nextAccounts[acc.id] = acc.name;
-                            } catch (e) {
-                                warnings.push(`${def.name} account ${acc.name}: ${(e as Error).message}`);
-                            }
-                        } else if (found.managed && prevName !== undefined) {
-                            // Only sync-owned managed accounts are tracked/renamed; pre-existing server accounts stay server-owned.
-                            if (found.name === acc.name) {
-                                nextAccounts[acc.id] = acc.name;
-                            } else if (found.name === prevName) {
-                                try {
-                                    renameAccount(def.id, acc.id, acc.name);
-                                    providersChanged++;
-                                    changedProviders.add(def.id);
-                                    nextAccounts[acc.id] = acc.name;
-                                } catch {
-                                    nextAccounts[acc.id] = found.name;
-                                }
-                            }
-                        }
-                    }
-
-                    // Remove sync-owned managed accounts dropped on Mac ONLY when CLI status explicitly says signedIn === false.
-                    for (const prevId of Object.keys(prevRec?.accounts ?? {})) {
-                        if (incomingAccIds.has(prevId)) continue;
-                        const existing = listAccounts(def.id).find((x) => x.id === prevId);
-                        if (!existing || !existing.managed || existing.invalid) continue;
-                        const signedIn = await probeAccountSignedIn(def.id, prevId, probeSignal);
-                        if (signedIn === false) {
-                            try {
-                                removeAccount(def.id, prevId, existing.folder);
-                                providersChanged++;
-                                changedProviders.add(def.id);
-                            } catch {
-                                // Busy or login-leased: keep tracked so a later sync retries or leaves it once signed in.
-                                nextAccounts[prevId] = prevRec!.accounts[prevId]!;
-                            }
-                        }
-                        // If signedIn === true or undefined (probe failed), preserve the server account and detach.
-                    }
-
-                    // Reconcile defaultAccount when sync owns it (absent on server or unchanged from last sync).
-                    const curDefault = readAgentConfig(def.id)?.defaultAccount;
-                    if (typeof a.defaultAccount === "string") {
-                        const targetExists = listAccounts(def.id).some((x) => x.id === a.defaultAccount);
-                        if (targetExists && (curDefault === undefined || curDefault === prevRec?.defaultAccount)) {
-                            if (curDefault !== a.defaultAccount) {
-                                try {
-                                    setDefaultAccount(def.id, a.defaultAccount);
-                                    providersChanged++;
-                                    changedProviders.add(def.id);
-                                } catch {
-                                    // ignore
-                                }
-                            }
-                            nextDefault = a.defaultAccount;
-                        } else if (curDefault === a.defaultAccount && prevRec?.defaultAccount !== undefined) {
-                            nextDefault = a.defaultAccount;
-                        } else {
-                            nextDefault = undefined;
-                        }
-                    } else if (prevRec?.defaultAccount && curDefault === prevRec.defaultAccount) {
-                        try {
-                            setDefaultAccount(def.id, "default");
-                            providersChanged++;
-                            changedProviders.add(def.id);
-                        } catch {
-                            // ignore
-                        }
-                        nextDefault = undefined;
-                    }
-                }
-
-                const env = await applyAgentEnv(def.id, a.env, prevRec?.env, allowSecrets, { warnings, keysLeft });
-                if (env.changed) {
-                    providersChanged++;
-                    changedProviders.add(def.id);
-                }
-                nextAgentRec[def.id] = { owned, ...(nextDefault ? { defaultAccount: nextDefault } : {}), accounts: nextAccounts, ...(env.rec ? { env: env.rec } : {}) };
-            }
-
-            // Handle CLIs dropped on Mac: clean up sync-owned unsigned accounts even if the CLI itself pre-existed,
-            // and only turn off the CLI if sync owned it AND it has no remaining accounts or active sign-in.
-            for (const [prevCli, prevRec] of Object.entries(record.agents)) {
-                if (incomingIds.has(prevCli)) continue;
-                const cfg = readAgentConfig(prevCli);
-                if (!cfg) continue;
-                if ((ACCOUNT_PROVIDERS as readonly string[]).includes(prevCli)) {
-                    for (const accId of Object.keys(prevRec.accounts)) {
-                        const existing = listAccounts(prevCli).find((x) => x.id === accId);
-                        if (!existing || !existing.managed || existing.invalid) continue;
-                        if ((await probeAccountSignedIn(prevCli, accId, probeSignal)) === false) {
-                            try {
-                                removeAccount(prevCli, accId, existing.folder);
-                                providersChanged++;
-                                changedProviders.add(prevCli);
-                            } catch {
-                                // Busy or login-leased: leave untouched.
-                            }
-                        }
-                    }
-                }
-                // Its variables sync wrote go with it from the computers.
-                if (prevRec.env && (await applyAgentEnv(prevCli, [], prevRec.env, allowSecrets, { warnings, keysLeft })).changed) {
-                    providersChanged++;
-                    changedProviders.add(prevCli);
-                }
-                if (!prevRec.owned) continue;
-                const remaining = readAgentConfig(prevCli);
-                // Variables the server set itself keep it.
-                if (remaining && !(remaining.accounts?.length) && !remaining.env && !remaining.secretEnv?.length && (await probeAccountSignedIn(prevCli, "default", probeSignal)) === false) {
-                    try {
-                        removeAgentConfig(prevCli);
-                        providersChanged++;
-                        changedProviders.add(prevCli);
-                    } catch {
-                        // leave untouched
-                    }
-                }
-            }
-
-            record.agents = nextAgentRec;
-            record.missingClis = [...missingClis].sort();
-            record.installMissing = p.installMissing === true;
+    }
+    for (const [id, prevHash] of Object.entries(ctx.record.customProviders)) {
+        if (incomingCustomIds.has(id)) continue;
+        const idx = curCustom.findIndex((x) => x.id === id);
+        if (idx >= 0 && hashVal(curCustom[idx]) === prevHash) {
+            curCustom.splice(idx, 1);
+            pfDirty = true;
+            ctx.providersChanged++;
+            ctx.changedProviders.add(id);
         }
+    }
+    if (pfDirty) {
+        if (curCustom.length) pf.custom = curCustom;
+        else delete pf.custom;
+    }
+    ctx.record.customProviders = nextCustomRec;
+    return pfDirty;
+}
 
-        // 4b. Named copies of a CLI (Claude Code · OpenRouter): one sync added, while unchanged here, follows the
-        // computers; one the server has of its own stays as it is. Their path and arguments are each machine's.
-        if (Array.isArray(p.agentInstances)) {
-            const nextInst: Record<string, SyncedInstanceRecord> = {};
-            const sentIds = new Set<string>();
-            const fieldsOf = (c: { name?: string; models?: string[] }) => hashVal({ name: c.name, ...(c.models?.length ? { models: c.models } : {}) });
-            for (const i of p.agentInstances) {
-                if (!i || typeof i !== "object" || typeof i.id !== "string" || typeof i.name !== "string" || !isInstance(i.id)) continue;
-                sentIds.add(i.id);
-                const prevRec = record.instances[i.id];
-                const def = agentCli(baseCli(i.id))!;
-                // Its CLI is installed first (as for a CLI above, even when the CLI itself is off): a later sync adds it.
-                if (!findCli(def.id, def.cli)) {
-                    if (!missingClis.includes(def.id)) {
-                        missingClis.push(def.id);
-                        if (p.installMissing === true) startInstall(def.id);
-                        record.missingClis = [...missingClis].sort();
-                    }
-                    if (prevRec) nextInst[i.id] = prevRec;
-                    continue;
-                }
-                let fields: ReturnType<typeof checkInstance>;
+/** Merges non-secret Vertex project/location/account metadata into `pf`. */
+function mergeVertexConfig(
+    ctx: ApplyStateContext,
+    pf: ReturnType<typeof readProvidersFileForUpdate>,
+    v: Partial<SyncStatePayload>["vertex"],
+): boolean {
+    // Vertex metadata (non-secret project/location/account).
+    const validVertex =
+        v && typeof v === "object" && typeof v.project === "string" && typeof v.location === "string" && typeof v.account === "string" && validVertexProject(v.project) && validVertexLocation(v.location) && validGoogleAccount(v.account)
+            ? { project: v.project, location: v.location, account: v.account }
+            : undefined;
+    if (validVertex) {
+        const nextHash = hashVal(validVertex);
+        if (!pf.vertex) {
+            pf.vertex = validVertex;
+            ctx.record.vertex = nextHash;
+            ctx.providersChanged++;
+            ctx.changedProviders.add("vertex");
+            return true;
+        }
+        const curHash = hashVal(pf.vertex);
+        if (curHash === nextHash) {
+            if (ctx.record.vertex !== undefined) ctx.record.vertex = nextHash;
+        } else if (ctx.record.vertex && curHash === ctx.record.vertex) {
+            pf.vertex = validVertex;
+            ctx.record.vertex = nextHash;
+            ctx.providersChanged++;
+            ctx.changedProviders.add("vertex");
+            return true;
+        } else {
+            delete ctx.record.vertex;
+        }
+        return false;
+    }
+    if (ctx.record.vertex && pf.vertex && hashVal(pf.vertex) === ctx.record.vertex) {
+        delete pf.vertex;
+        delete ctx.record.vertex;
+        ctx.providersChanged++;
+        ctx.changedProviders.add("vertex");
+        return true;
+    }
+    return false;
+}
+
+/** Applies section 3: opt-in Cavvy API keys, strictly bound to matching effective provider endpoints. */
+async function applyApiKeys(ctx: ApplyStateContext, latestCustom: CustomProviderEntry[]): Promise<void> {
+    // 3. Opt-in Cavvy API keys (strictly non-CLI, non-gcloud, non-OAuth, bound to effective endpoint).
+    // Ownership in `record.apiKeys` is updated immediately after each write/delete so partial failures persist it.
+    const apiKeys = ctx.payload.apiKeys;
+    if (!ctx.allowSecrets || !apiKeys || typeof apiKeys !== "object" || Array.isArray(apiKeys)) return;
+    forgetCachedKeys();
+    const allowedIds = new Set([
+        ...allProviders()
+            .filter((pr) => pr.auth !== "cli" && pr.auth !== "gcloud" && !pr.local)
+            .map((pr) => pr.id),
+        ...latestCustom.map((c) => c.id),
+        ...SEARCH_PROVIDERS.map((s) => s.id),
+    ]);
+    const incomingKeys = new Set<string>();
+    for (const [id, entry] of Object.entries(apiKeys)) {
+        if (!allowedIds.has(id) || !entry || typeof entry !== "object") continue;
+        const val = (entry as Partial<SyncedApiKey>).value;
+        const endpoint = (entry as Partial<SyncedApiKey>).endpoint;
+        if (typeof val !== "string" || !val.trim() || val.length > 4096 || typeof endpoint !== "string") continue;
+        if (CLI_SIGN_IN_TOKEN.test(val.trim())) continue;
+        // Endpoint binding: never install a Mac key if the server points this provider ID elsewhere.
+        const serverEndpoint = effectiveEndpoint(id, latestCustom);
+        if (!serverEndpoint || serverEndpoint !== endpoint) continue;
+        incomingKeys.add(id);
+        const nextHash = sha(val.trim());
+        const cur = await getKey(id);
+        const prev = ctx.record.apiKeys[id];
+        if (!cur) {
+            await setKey(id, val.trim());
+            ctx.record.apiKeys[id] = { hash: nextHash, endpoint };
+            ctx.keysChanged++;
+            ctx.changedProviders.add(id);
+        } else if (cur.source !== "env") {
+            const curHash = sha(cur.value);
+            if (curHash === nextHash && prev !== undefined) {
+                ctx.record.apiKeys[id] = { hash: nextHash, endpoint };
+            } else if (prev !== undefined && curHash === prev.hash) {
+                await setKey(id, val.trim());
+                ctx.record.apiKeys[id] = { hash: nextHash, endpoint };
+                ctx.keysChanged++;
+                ctx.changedProviders.add(id);
+            } else if (prev !== undefined) {
+                delete ctx.record.apiKeys[id];
+            }
+        }
+        // Under an environment variable here, the one sync stored stays on record: it's still sync's to take back.
+    }
+    for (const [id, prev] of Object.entries({ ...ctx.record.apiKeys })) {
+        if (incomingKeys.has(id)) continue;
+        const took = await takeBackKey(id, prev.hash);
+        if (took === "stuck") {
+            ctx.keysLeft.push(id);
+            ctx.warnings.push(`The API key for ${id} couldn't be removed from this server.`);
+            continue;
+        }
+        if (took === "gone") {
+            ctx.keysChanged++;
+            ctx.changedProviders.add(id);
+        }
+        delete ctx.record.apiKeys[id];
+    }
+    forgetCachedKeys();
+}
+
+/** Applies sections 2 & 3: custom API providers, Vertex metadata, and opt-in Cavvy API keys. */
+async function applyProvidersAndKeysSection(ctx: ApplyStateContext): Promise<void> {
+    // 2. Custom API providers & Vertex metadata.
+    // Skipped completely when sender's providers.json was unreadable.
+    const p = ctx.payload;
+    if (!Array.isArray(p.customProviders)) return;
+    forgetCachedKeys();
+    const incomingCustom = p.customProviders
+        .map((c) => sanitizeCustomProvider(c, ctx.allowSecrets))
+        .filter((c): c is CustomProviderEntry => c !== undefined);
+    const pf = readProvidersFileForUpdate();
+    const recorded = { customProviders: ctx.record.customProviders, vertex: ctx.record.vertex };
+    ctx.undo = () => {
+        ctx.record.customProviders = recorded.customProviders;
+        if (recorded.vertex === undefined) delete ctx.record.vertex;
+        else ctx.record.vertex = recorded.vertex;
+    };
+
+    const customDirty = await mergeCustomProviders(ctx, pf, incomingCustom);
+    const vertexDirty = mergeVertexConfig(ctx, pf, p.vertex);
+    if (customDirty || vertexDirty) writeProvidersFile(pf);
+    ctx.undo = undefined;
+
+    await applyApiKeys(ctx, pf.custom ?? []);
+}
+
+/** Adds, renames, and safely removes sync-owned managed accounts for one agent CLI. */
+async function reconcileAgentAccounts(
+    ctx: ApplyStateContext,
+    def: NonNullable<ReturnType<typeof agentCli>>,
+    a: SyncedAgentCli,
+    prevRec: SyncedAgentRecord | undefined,
+    probeSignal: AbortSignal,
+): Promise<Record<string, string>> {
+    const nextAccounts: Record<string, string> = {};
+    const existingAccounts = listAccounts(def.id);
+    const incomingAccIds = new Set<string>();
+    for (const acc of Array.isArray(a.accounts) ? a.accounts : []) {
+        if (!acc || typeof acc.id !== "string" || typeof acc.name !== "string") continue;
+        incomingAccIds.add(acc.id);
+        const found = existingAccounts.find((x) => x.id === acc.id);
+        const prevName = prevRec?.accounts?.[acc.id];
+        if (!found) {
+            try {
+                addAccount(def.id, { id: acc.id, name: acc.name });
+                ctx.accountsAdded++;
+                ctx.changedProviders.add(def.id);
+                nextAccounts[acc.id] = acc.name;
+            } catch (e) {
+                ctx.warnings.push(`${def.name} account ${acc.name}: ${(e as Error).message}`);
+            }
+        } else if (found.managed && prevName !== undefined) {
+            // Only sync-owned managed accounts are tracked/renamed; pre-existing server accounts stay server-owned.
+            if (found.name === acc.name) {
+                nextAccounts[acc.id] = acc.name;
+            } else if (found.name === prevName) {
                 try {
-                    fields = checkInstance(def.id, { name: i.name, models: Array.isArray(i.models) ? i.models : [] }, i.id);
-                } catch (e) {
-                    warnings.push(`${def.name} · ${i.name}: ${(e as Error).message}`);
-                    if (prevRec) nextInst[i.id] = prevRec;
-                    continue;
+                    renameAccount(def.id, acc.id, acc.name);
+                    ctx.providersChanged++;
+                    ctx.changedProviders.add(def.id);
+                    nextAccounts[acc.id] = acc.name;
+                } catch {
+                    nextAccounts[acc.id] = found.name;
                 }
-                const want = fieldsOf(fields);
-                const cur = readAgentConfig(i.id);
-                const have = cur ? fieldsOf(cur) : undefined;
-                // The server's own: left as it is.
-                if (cur && !prevRec) continue;
-                // Its name or models changed here stay; what sync wrote of its variables still follows the computers.
-                const ours = !cur || have === prevRec!.fields;
-                if (ours && have !== want) {
-                    const pf = readProvidersFileForUpdate();
-                    const entry = (pf.agents ??= {})[i.id] ?? {};
-                    delete entry.name;
-                    delete entry.models;
-                    pf.agents[i.id] = { ...entry, ...fields };
-                    if (!cur) rememberRemovedInstance(pf, i.id, undefined);
-                    writeProvidersFile(pf);
-                    providersChanged++;
-                    changedProviders.add(i.id);
-                }
-                const env = await applyAgentEnv(i.id, i.env, prevRec?.env, allowSecrets, { warnings, keysLeft });
-                if (env.changed) {
-                    providersChanged++;
-                    changedProviders.add(i.id);
-                }
-                nextInst[i.id] = { fields: ours || have === want ? want : prevRec!.fields, ...(env.rec ? { env: env.rec } : {}) };
             }
-            // One no computer sends now goes: what sync wrote of its variables first, then the copy, unless it was
-            // changed here or has a path, arguments or variables of the server's own.
-            for (const [id, prevRec] of Object.entries(record.instances)) {
-                if (sentIds.has(id) || !readAgentConfig(id)) continue;
-                const env = await applyAgentEnv(id, [], prevRec.env, allowSecrets, { warnings, keysLeft });
-                if (env.changed) {
-                    providersChanged++;
-                    changedProviders.add(id);
-                }
-                if (env.rec) nextInst[id] = { fields: prevRec.fields, env: env.rec };
-                const cur = readAgentConfig(id)!;
-                if (fieldsOf(cur) !== prevRec.fields || cur.path || cur.args?.length || cur.env || cur.secretEnv?.length) continue;
+        }
+    }
+
+    // Remove sync-owned managed accounts dropped on Mac ONLY when CLI status explicitly says signedIn === false.
+    for (const prevId of Object.keys(prevRec?.accounts ?? {})) {
+        if (incomingAccIds.has(prevId)) continue;
+        const existing = listAccounts(def.id).find((x) => x.id === prevId);
+        if (!existing || !existing.managed || existing.invalid) continue;
+        const signedIn = await probeAccountSignedIn(def.id, prevId, probeSignal);
+        if (signedIn === false) {
+            try {
+                removeAccount(def.id, prevId, existing.folder);
+                ctx.providersChanged++;
+                ctx.changedProviders.add(def.id);
+            } catch {
+                // Busy or login-leased: keep tracked so a later sync retries or leaves it once signed in.
+                nextAccounts[prevId] = prevRec!.accounts[prevId]!;
+            }
+        }
+        // If signedIn === true or undefined (probe failed), preserve the server account and detach.
+    }
+    return nextAccounts;
+}
+
+/** Reconciles an agent CLI's default account when sync owns it (absent on server or unchanged from last sync). */
+function reconcileDefaultAccount(ctx: ApplyStateContext, defId: string, a: SyncedAgentCli, prevRec: SyncedAgentRecord | undefined): string | undefined {
+    // Reconcile defaultAccount when sync owns it (absent on server or unchanged from last sync).
+    let nextDefault: string | undefined = prevRec?.defaultAccount;
+    const curDefault = readAgentConfig(defId)?.defaultAccount;
+    if (typeof a.defaultAccount === "string") {
+        const targetExists = listAccounts(defId).some((x) => x.id === a.defaultAccount);
+        if (targetExists && (curDefault === undefined || curDefault === prevRec?.defaultAccount)) {
+            if (curDefault !== a.defaultAccount) {
                 try {
-                    if (await removeInstance(id)) {
-                        providersChanged++;
-                        changedProviders.add(id);
-                    }
-                } catch (e) {
-                    warnings.push(`${id}: ${(e as Error).message}`);
-                    nextInst[id] = prevRec;
+                    setDefaultAccount(defId, a.defaultAccount);
+                    ctx.providersChanged++;
+                    ctx.changedProviders.add(defId);
+                } catch {
+                    // ignore
                 }
             }
-            record.instances = nextInst;
+            nextDefault = a.defaultAccount;
+        } else if (curDefault === a.defaultAccount && prevRec?.defaultAccount !== undefined) {
+            nextDefault = a.defaultAccount;
+        } else {
+            nextDefault = undefined;
         }
+    } else if (prevRec?.defaultAccount && curDefault === prevRec.defaultAccount) {
+        try {
+            setDefaultAccount(defId, "default");
+            ctx.providersChanged++;
+            ctx.changedProviders.add(defId);
+        } catch {
+            // ignore
+        }
+        nextDefault = undefined;
+    }
+    return nextDefault;
+}
 
-        // 5. Remote marketplaces & user-scoped plugins (skipped when sender's plugin manifests were unreadable).
-        if (Array.isArray(p.marketplaces) && Array.isArray(p.plugins)) {
-            const known = readKnownMarketplaces();
-            const conflictedMarketplaces = new Set<string>();
-            const incomingMarketplaces = new Map<string, SyncedMarketplace>();
+/** Reconciles one incoming agent CLI entry: presence, managed accounts, default account, and variables. */
+async function reconcileAgentCli(
+    ctx: ApplyStateContext,
+    a: SyncedAgentCli,
+    probeSignal: AbortSignal,
+    incomingIds: Set<string>,
+    nextAgentRec: Record<string, SyncedAgentRecord>,
+): Promise<void> {
+    if (!a || typeof a !== "object" || typeof a.id !== "string") return;
+    const def = agentCli(a.id);
+    if (!def) return;
+    incomingIds.add(def.id);
+    if (!findCli(def.id, def.cli)) {
+        ctx.missingClis.push(def.id);
+        if (ctx.payload.installMissing === true) startInstall(def.id);
+        return;
+    }
+    const prevRec = ctx.record.agents[def.id];
+    const latestPf = readProvidersFileForUpdate();
+    let owned = prevRec?.owned ?? false;
+    if (!latestPf.agents?.[def.id]) {
+        (latestPf.agents ??= {})[def.id] = {};
+        writeProvidersFile(latestPf);
+        owned = true;
+        ctx.providersChanged++;
+        ctx.changedProviders.add(def.id);
+    }
 
-            for (const m of p.marketplaces) {
-                if (!m || typeof m !== "object" || typeof m.name !== "string") continue;
-                const src = sanitizeMarketplaceSource(m.source);
-                if (!src) continue;
-                incomingMarketplaces.set(m.name, { name: m.name, source: src, ...(typeof m.gitCommitSha === "string" ? { gitCommitSha: m.gitCommitSha } : {}) });
-            }
+    let nextAccounts: Record<string, string> = {};
+    let nextDefault: string | undefined = prevRec?.defaultAccount;
 
-            for (const [name, m] of incomingMarketplaces) {
-                const srcJson = stableJson(m.source);
-                const existing = Object.hasOwn(known, name) ? known[name] : undefined;
-                const prev = record.marketplaces[name];
-                if (!existing) {
+    if ((ACCOUNT_PROVIDERS as readonly string[]).includes(def.id)) {
+        nextAccounts = await reconcileAgentAccounts(ctx, def, a, prevRec, probeSignal);
+        nextDefault = reconcileDefaultAccount(ctx, def.id, a, prevRec);
+    }
+
+    const env = await applyAgentEnv(def.id, a.env, prevRec?.env, ctx.allowSecrets, ctx);
+    if (env.changed) {
+        ctx.providersChanged++;
+        ctx.changedProviders.add(def.id);
+    }
+    nextAgentRec[def.id] = { owned, ...(nextDefault ? { defaultAccount: nextDefault } : {}), accounts: nextAccounts, ...(env.rec ? { env: env.rec } : {}) };
+}
+
+/** Cleans up unsigned accounts, synced variables, and unused sync-owned CLI configs dropped on Mac. */
+async function reconcileDroppedAgents(ctx: ApplyStateContext, incomingIds: Set<string>, probeSignal: AbortSignal): Promise<void> {
+    // Handle CLIs dropped on Mac: clean up sync-owned unsigned accounts even if the CLI itself pre-existed,
+    // and only turn off the CLI if sync owned it AND it has no remaining accounts or active sign-in.
+    for (const [prevCli, prevRec] of Object.entries(ctx.record.agents)) {
+        if (incomingIds.has(prevCli)) continue;
+        const cfg = readAgentConfig(prevCli);
+        if (!cfg) continue;
+        if ((ACCOUNT_PROVIDERS as readonly string[]).includes(prevCli)) {
+            for (const accId of Object.keys(prevRec.accounts)) {
+                const existing = listAccounts(prevCli).find((x) => x.id === accId);
+                if (!existing || !existing.managed || existing.invalid) continue;
+                if ((await probeAccountSignedIn(prevCli, accId, probeSignal)) === false) {
                     try {
-                        // Pass validated RemoteMarketplaceSource + expectedName + publicOnly directly so redirects,
-                        // upstream renames, and pre-existing same-source server marketplaces are never clobbered.
-                        await addMarketplace(m.source, homedir(), { expectedName: name, publicOnly: true });
-                        pluginsChanged++;
-                        record.marketplaces[name] = { source: srcJson, ...(m.gitCommitSha ? { gitCommitSha: m.gitCommitSha } : {}) };
-                    } catch (e) {
-                        warnings.push(`Marketplace ${name}: ${(e as Error).message}`);
-                    }
-                } else if (stableJson(existing.source) !== srcJson) {
-                    conflictedMarketplaces.add(name);
-                    delete record.marketplaces[name];
-                    warnings.push(`Marketplace ${name} points to a different source on this server; skipped.`);
-                } else if (prev) {
-                    let nextSha = prev.gitCommitSha;
-                    if (m.gitCommitSha && m.gitCommitSha !== prev.gitCommitSha && existing.gitCommitSha !== m.gitCommitSha) {
-                        try {
-                            await updateMarketplace(name, { publicOnly: true });
-                            pluginsChanged++;
-                            nextSha = m.gitCommitSha;
-                        } catch (e) {
-                            warnings.push(`Marketplace ${name}: ${(e as Error).message}`);
-                        }
-                    }
-                    record.marketplaces[name] = { source: srcJson, ...(nextSha ? { gitCommitSha: nextSha } : {}) };
-                }
-                // Pre-existing same-source server marketplace is NOT adopted into record.marketplaces.
-            }
-
-            const installedPlugins = readInstalled();
-            const curUserSettings = loadScope("user", homedir());
-            const curEnabled = curUserSettings.enabledPlugins ?? {};
-            const incomingPlugins = new Map<string, SyncedPlugin>();
-
-            for (const pl of p.plugins) {
-                if (!pl || typeof pl !== "object" || typeof pl.id !== "string" || typeof pl.version !== "string") continue;
-                if (pl.enabled !== undefined && typeof pl.enabled !== "boolean") continue;
-                const { marketplace } = splitId(pl.id);
-                if (!marketplace || !incomingMarketplaces.has(marketplace) || conflictedMarketplaces.has(marketplace)) continue;
-                incomingPlugins.set(pl.id, {
-                    id: pl.id,
-                    ...(pl.enabled !== undefined ? { enabled: pl.enabled } : {}),
-                    version: pl.version,
-                    ...(typeof pl.gitCommitSha === "string" ? { gitCommitSha: pl.gitCommitSha } : {}),
-                });
-            }
-
-            const refreshedMarkets = new Set<string>();
-            for (const [id, pl] of incomingPlugins) {
-                const existing = Object.hasOwn(installedPlugins, id) ? installedPlugins[id] : undefined;
-                const prev = record.plugins[id];
-                if (!existing) {
-                    try {
-                        await installPlugin(id, "user", homedir(), { publicOnly: true });
-                        pluginsChanged++;
-                        // Record ownership with actual post-install state (enabled at user scope) BEFORE reconciling disable.
-                        record.plugins[id] = { enabled: true, version: pl.version, ...(pl.gitCommitSha ? { gitCommitSha: pl.gitCommitSha } : {}) };
-                        if (pl.enabled === false) {
-                            enablePlugin(id, false, homedir(), false, "user");
-                            record.plugins[id].enabled = false;
-                        }
-                    } catch (e) {
-                        warnings.push(`Plugin ${id}: ${(e as Error).message}`);
-                    }
-                } else if (prev) {
-                    // Sync-owned plugin: update revision (preserving previous revision on failure so next run retries).
-                    let nextVersion = prev.version;
-                    let nextSha = prev.gitCommitSha;
-                    if (pl.version !== prev.version || pl.gitCommitSha !== prev.gitCommitSha) {
-                        try {
-                            const upd = await updatePlugin(id, homedir(), false, refreshedMarkets, { publicOnly: true });
-                            pluginsChanged++;
-                            nextVersion = pl.version;
-                            nextSha = pl.gitCommitSha;
-                            if (upd.changed || upd.filesChanged) restartedPlugins.add(id);
-                        } catch (e) {
-                            warnings.push(`Plugin ${id}: ${(e as Error).message}`);
-                        }
-                    }
-                    let nextEnabled = prev.enabled;
-                    if (pl.enabled !== undefined) {
-                        const nowEnabled = Object.hasOwn(curEnabled, id) ? curEnabled[id] : undefined;
-                        if (nowEnabled === undefined || (nowEnabled === prev.enabled && nowEnabled !== pl.enabled)) {
-                            try {
-                                enablePlugin(id, pl.enabled, homedir(), false, "user");
-                                pluginsChanged++;
-                                nextEnabled = pl.enabled;
-                            } catch (e) {
-                                warnings.push(`Plugin ${id}: ${(e as Error).message}`);
-                            }
-                        } else if (nowEnabled === pl.enabled) {
-                            nextEnabled = pl.enabled;
-                        }
-                    }
-                    record.plugins[id] = { enabled: nextEnabled, version: nextVersion, ...(nextSha ? { gitCommitSha: nextSha } : {}) };
-                }
-                // Pre-existing server plugin (`existing && !prev`) is left server-owned and untouched.
-            }
-
-            // Uninstall sync-owned plugins removed on Mac (skipping any whose marketplace conflicted).
-            for (const [prevId] of Object.entries({ ...record.plugins })) {
-                if (incomingPlugins.has(prevId)) continue;
-                const { marketplace } = splitId(prevId);
-                if (marketplace && conflictedMarketplaces.has(marketplace)) continue;
-                const latestInstalled = readInstalled();
-                const rec = Object.hasOwn(latestInstalled, prevId) ? latestInstalled[prevId] : undefined;
-                if (rec?.scopes.some((s) => s.scope === "user")) {
-                    try {
-                        uninstallPlugin(prevId, homedir(), false, "user");
-                        delete record.plugins[prevId];
-                        pluginsChanged++;
-                    } catch (e) {
-                        warnings.push(`Plugin ${prevId}: ${(e as Error).message}`);
-                    }
-                } else {
-                    delete record.plugins[prevId];
-                }
-            }
-
-            // Forget sync-owned marketplaces removed on Mac if no installed plugins still use them.
-            const finalInstalled = readInstalled();
-            for (const [prevMkt, prevRec] of Object.entries({ ...record.marketplaces })) {
-                if (incomingMarketplaces.has(prevMkt) || conflictedMarketplaces.has(prevMkt)) continue;
-                const stillUsed = Object.keys(finalInstalled).some((id) => splitId(id).marketplace === prevMkt);
-                const curKnown = readKnownMarketplaces();
-                if (!stillUsed && Object.hasOwn(curKnown, prevMkt) && stableJson(curKnown[prevMkt]!.source) === prevRec.source) {
-                    try {
-                        forgetMarketplace(prevMkt);
-                        delete record.marketplaces[prevMkt];
-                        pluginsChanged++;
+                        removeAccount(prevCli, accId, existing.folder);
+                        ctx.providersChanged++;
+                        ctx.changedProviders.add(prevCli);
                     } catch {
-                        // ignore
+                        // Busy or login-leased: leave untouched.
                     }
-                } else if (!Object.hasOwn(curKnown, prevMkt) || stableJson(curKnown[prevMkt]!.source) !== prevRec.source) {
-                    delete record.marketplaces[prevMkt];
                 }
             }
         }
+        // Its variables sync wrote go with it from the computers.
+        if (prevRec.env && (await applyAgentEnv(prevCli, [], prevRec.env, ctx.allowSecrets, ctx)).changed) {
+            ctx.providersChanged++;
+            ctx.changedProviders.add(prevCli);
+        }
+        if (!prevRec.owned) continue;
+        const remaining = readAgentConfig(prevCli);
+        // Variables the server set itself keep it.
+        if (remaining && !(remaining.accounts?.length) && !remaining.env && !remaining.secretEnv?.length && (await probeAccountSignedIn(prevCli, "default", probeSignal)) === false) {
+            try {
+                removeAgentConfig(prevCli);
+                ctx.providersChanged++;
+                ctx.changedProviders.add(prevCli);
+            } catch {
+                // leave untouched
+            }
+        }
+    }
+}
+
+/** Applies section 4: agent CLI topology and managed named accounts (never credentials). */
+async function applyAgentsSection(ctx: ApplyStateContext): Promise<void> {
+    // 4. Agent CLI topology & managed named accounts (ZERO credentials).
+    const p = ctx.payload;
+    if (!Array.isArray(p.agents)) return;
+    const probeSignal = AbortSignal.timeout(STATUS_BUDGET_MS);
+    const incomingIds = new Set<string>();
+    const nextAgentRec: Record<string, SyncedAgentRecord> = {};
+
+    for (const a of p.agents) {
+        await reconcileAgentCli(ctx, a, probeSignal, incomingIds, nextAgentRec);
+    }
+    await reconcileDroppedAgents(ctx, incomingIds, probeSignal);
+
+    ctx.record.agents = nextAgentRec;
+    ctx.record.missingClis = [...ctx.missingClis].sort();
+    ctx.record.installMissing = p.installMissing === true;
+}
+
+const instanceFieldsHash = (c: { name?: string; models?: string[] }) => hashVal({ name: c.name, ...(c.models?.length ? { models: c.models } : {}) });
+
+/** Reconciles one synced named copy of a CLI, leaving server-owned copies and local path/args alone. */
+async function reconcileAgentInstance(
+    ctx: ApplyStateContext,
+    i: SyncedAgentInstance,
+    sentIds: Set<string>,
+    nextInst: Record<string, SyncedInstanceRecord>,
+): Promise<void> {
+    if (!i || typeof i !== "object" || typeof i.id !== "string" || typeof i.name !== "string" || !isInstance(i.id)) return;
+    sentIds.add(i.id);
+    const prevRec = ctx.record.instances[i.id];
+    const def = agentCli(baseCli(i.id))!;
+    // Its CLI is installed first (as for a CLI above, even when the CLI itself is off): a later sync adds it.
+    if (!findCli(def.id, def.cli)) {
+        if (!ctx.missingClis.includes(def.id)) {
+            ctx.missingClis.push(def.id);
+            if (ctx.payload.installMissing === true) startInstall(def.id);
+            ctx.record.missingClis = [...ctx.missingClis].sort();
+        }
+        if (prevRec) nextInst[i.id] = prevRec;
+        return;
+    }
+    let fields: ReturnType<typeof checkInstance>;
+    try {
+        fields = checkInstance(def.id, { name: i.name, models: Array.isArray(i.models) ? i.models : [] }, i.id);
+    } catch (e) {
+        ctx.warnings.push(`${def.name} · ${i.name}: ${(e as Error).message}`);
+        if (prevRec) nextInst[i.id] = prevRec;
+        return;
+    }
+    const want = instanceFieldsHash(fields);
+    const cur = readAgentConfig(i.id);
+    const have = cur ? instanceFieldsHash(cur) : undefined;
+    // The server's own: left as it is.
+    if (cur && !prevRec) return;
+    // Its name or models changed here stay; what sync wrote of its variables still follows the computers.
+    const ours = !cur || have === prevRec!.fields;
+    if (ours && have !== want) {
+        const pf = readProvidersFileForUpdate();
+        const entry = (pf.agents ??= {})[i.id] ?? {};
+        delete entry.name;
+        delete entry.models;
+        pf.agents[i.id] = { ...entry, ...fields };
+        if (!cur) rememberRemovedInstance(pf, i.id, undefined);
+        writeProvidersFile(pf);
+        ctx.providersChanged++;
+        ctx.changedProviders.add(i.id);
+    }
+    const env = await applyAgentEnv(i.id, i.env, prevRec?.env, ctx.allowSecrets, ctx);
+    if (env.changed) {
+        ctx.providersChanged++;
+        ctx.changedProviders.add(i.id);
+    }
+    nextInst[i.id] = { fields: ours || have === want ? want : prevRec!.fields, ...(env.rec ? { env: env.rec } : {}) };
+}
+
+/** Removes synced CLI copies dropped on Mac unless customized or given local path, args, or variables here. */
+async function removeDroppedAgentInstances(
+    ctx: ApplyStateContext,
+    sentIds: Set<string>,
+    nextInst: Record<string, SyncedInstanceRecord>,
+): Promise<void> {
+    // One no computer sends now goes: what sync wrote of its variables first, then the copy, unless it was
+    // changed here or has a path, arguments or variables of the server's own.
+    for (const [id, prevRec] of Object.entries(ctx.record.instances)) {
+        if (sentIds.has(id) || !readAgentConfig(id)) continue;
+        const env = await applyAgentEnv(id, [], prevRec.env, ctx.allowSecrets, ctx);
+        if (env.changed) {
+            ctx.providersChanged++;
+            ctx.changedProviders.add(id);
+        }
+        if (env.rec) nextInst[id] = { fields: prevRec.fields, env: env.rec };
+        const cur = readAgentConfig(id)!;
+        if (instanceFieldsHash(cur) !== prevRec.fields || cur.path || cur.args?.length || cur.env || cur.secretEnv?.length) continue;
+        try {
+            if (await removeInstance(id)) {
+                ctx.providersChanged++;
+                ctx.changedProviders.add(id);
+            }
+        } catch (e) {
+            ctx.warnings.push(`${id}: ${(e as Error).message}`);
+            nextInst[id] = prevRec;
+        }
+    }
+}
+
+/** Applies section 4b: named copies of a CLI (Claude Code · OpenRouter). */
+async function applyAgentInstancesSection(ctx: ApplyStateContext): Promise<void> {
+    // 4b. Named copies of a CLI (Claude Code · OpenRouter): one sync added, while unchanged here, follows the
+    // computers; one the server has of its own stays as it is. Their path and arguments are each machine's.
+    const p = ctx.payload;
+    if (!Array.isArray(p.agentInstances)) return;
+    const nextInst: Record<string, SyncedInstanceRecord> = {};
+    const sentIds = new Set<string>();
+    for (const i of p.agentInstances) {
+        await reconcileAgentInstance(ctx, i, sentIds, nextInst);
+    }
+    await removeDroppedAgentInstances(ctx, sentIds, nextInst);
+    ctx.record.instances = nextInst;
+}
+
+/** Adds and updates synced remote marketplaces, recording any whose name conflicts with a different server source. */
+async function reconcileIncomingMarketplaces(
+    ctx: ApplyStateContext,
+    rawMarketplaces: SyncedMarketplace[],
+): Promise<{ incomingMarketplaces: Map<string, SyncedMarketplace>; conflictedMarketplaces: Set<string> }> {
+    const known = readKnownMarketplaces();
+    const conflictedMarketplaces = new Set<string>();
+    const incomingMarketplaces = new Map<string, SyncedMarketplace>();
+
+    for (const m of rawMarketplaces) {
+        if (!m || typeof m !== "object" || typeof m.name !== "string") continue;
+        const src = sanitizeMarketplaceSource(m.source);
+        if (!src) continue;
+        incomingMarketplaces.set(m.name, { name: m.name, source: src, ...(typeof m.gitCommitSha === "string" ? { gitCommitSha: m.gitCommitSha } : {}) });
+    }
+
+    for (const [name, m] of incomingMarketplaces) {
+        const srcJson = stableJson(m.source);
+        const existing = Object.hasOwn(known, name) ? known[name] : undefined;
+        const prev = ctx.record.marketplaces[name];
+        if (!existing) {
+            try {
+                // Pass validated RemoteMarketplaceSource + expectedName + publicOnly directly so redirects,
+                // upstream renames, and pre-existing same-source server marketplaces are never clobbered.
+                await addMarketplace(m.source, homedir(), { expectedName: name, publicOnly: true });
+                ctx.pluginsChanged++;
+                ctx.record.marketplaces[name] = { source: srcJson, ...(m.gitCommitSha ? { gitCommitSha: m.gitCommitSha } : {}) };
+            } catch (e) {
+                ctx.warnings.push(`Marketplace ${name}: ${(e as Error).message}`);
+            }
+        } else if (stableJson(existing.source) !== srcJson) {
+            conflictedMarketplaces.add(name);
+            delete ctx.record.marketplaces[name];
+            ctx.warnings.push(`Marketplace ${name} points to a different source on this server; skipped.`);
+        } else if (prev) {
+            let nextSha = prev.gitCommitSha;
+            if (m.gitCommitSha && m.gitCommitSha !== prev.gitCommitSha && existing.gitCommitSha !== m.gitCommitSha) {
+                try {
+                    await updateMarketplace(name, { publicOnly: true });
+                    ctx.pluginsChanged++;
+                    nextSha = m.gitCommitSha;
+                } catch (e) {
+                    ctx.warnings.push(`Marketplace ${name}: ${(e as Error).message}`);
+                }
+            }
+            ctx.record.marketplaces[name] = { source: srcJson, ...(nextSha ? { gitCommitSha: nextSha } : {}) };
+        }
+        // Pre-existing same-source server marketplace is NOT adopted into record.marketplaces.
+    }
+    return { incomingMarketplaces, conflictedMarketplaces };
+}
+
+/** Installs, updates, and reconciles enablement for synced user-scoped plugins. */
+async function reconcileIncomingPlugins(
+    ctx: ApplyStateContext,
+    rawPlugins: SyncedPlugin[],
+    incomingMarketplaces: Map<string, SyncedMarketplace>,
+    conflictedMarketplaces: Set<string>,
+): Promise<Map<string, SyncedPlugin>> {
+    const installedPlugins = readInstalled();
+    const curUserSettings = loadScope("user", homedir());
+    const curEnabled = curUserSettings.enabledPlugins ?? {};
+    const incomingPlugins = new Map<string, SyncedPlugin>();
+
+    for (const pl of rawPlugins) {
+        if (!pl || typeof pl !== "object" || typeof pl.id !== "string" || typeof pl.version !== "string") continue;
+        if (pl.enabled !== undefined && typeof pl.enabled !== "boolean") continue;
+        const { marketplace } = splitId(pl.id);
+        if (!marketplace || !incomingMarketplaces.has(marketplace) || conflictedMarketplaces.has(marketplace)) continue;
+        incomingPlugins.set(pl.id, {
+            id: pl.id,
+            ...(pl.enabled !== undefined ? { enabled: pl.enabled } : {}),
+            version: pl.version,
+            ...(typeof pl.gitCommitSha === "string" ? { gitCommitSha: pl.gitCommitSha } : {}),
+        });
+    }
+
+    const refreshedMarkets = new Set<string>();
+    for (const [id, pl] of incomingPlugins) {
+        const existing = Object.hasOwn(installedPlugins, id) ? installedPlugins[id] : undefined;
+        const prev = ctx.record.plugins[id];
+        if (!existing) {
+            try {
+                await installPlugin(id, "user", homedir(), { publicOnly: true });
+                ctx.pluginsChanged++;
+                // Record ownership with actual post-install state (enabled at user scope) BEFORE reconciling disable.
+                ctx.record.plugins[id] = { enabled: true, version: pl.version, ...(pl.gitCommitSha ? { gitCommitSha: pl.gitCommitSha } : {}) };
+                if (pl.enabled === false) {
+                    enablePlugin(id, false, homedir(), false, "user");
+                    ctx.record.plugins[id].enabled = false;
+                }
+            } catch (e) {
+                ctx.warnings.push(`Plugin ${id}: ${(e as Error).message}`);
+            }
+        } else if (prev) {
+            // Sync-owned plugin: update revision (preserving previous revision on failure so next run retries).
+            let nextVersion = prev.version;
+            let nextSha = prev.gitCommitSha;
+            if (pl.version !== prev.version || pl.gitCommitSha !== prev.gitCommitSha) {
+                try {
+                    const upd = await updatePlugin(id, homedir(), false, refreshedMarkets, { publicOnly: true });
+                    ctx.pluginsChanged++;
+                    nextVersion = pl.version;
+                    nextSha = pl.gitCommitSha;
+                    if (upd.changed || upd.filesChanged) ctx.restartedPlugins.add(id);
+                } catch (e) {
+                    ctx.warnings.push(`Plugin ${id}: ${(e as Error).message}`);
+                }
+            }
+            let nextEnabled = prev.enabled;
+            if (pl.enabled !== undefined) {
+                const nowEnabled = Object.hasOwn(curEnabled, id) ? curEnabled[id] : undefined;
+                if (nowEnabled === undefined || (nowEnabled === prev.enabled && nowEnabled !== pl.enabled)) {
+                    try {
+                        enablePlugin(id, pl.enabled, homedir(), false, "user");
+                        ctx.pluginsChanged++;
+                        nextEnabled = pl.enabled;
+                    } catch (e) {
+                        ctx.warnings.push(`Plugin ${id}: ${(e as Error).message}`);
+                    }
+                } else if (nowEnabled === pl.enabled) {
+                    nextEnabled = pl.enabled;
+                }
+            }
+            ctx.record.plugins[id] = { enabled: nextEnabled, version: nextVersion, ...(nextSha ? { gitCommitSha: nextSha } : {}) };
+        }
+        // Pre-existing server plugin (`existing && !prev`) is left server-owned and untouched.
+    }
+    return incomingPlugins;
+}
+
+/** Uninstalls sync-owned user-scoped plugins dropped on Mac, skipping conflicted marketplaces. */
+function removeDroppedPlugins(
+    ctx: ApplyStateContext,
+    incomingPlugins: Map<string, SyncedPlugin>,
+    conflictedMarketplaces: Set<string>,
+): void {
+    // Uninstall sync-owned plugins removed on Mac (skipping any whose marketplace conflicted).
+    for (const [prevId] of Object.entries({ ...ctx.record.plugins })) {
+        if (incomingPlugins.has(prevId)) continue;
+        const { marketplace } = splitId(prevId);
+        if (marketplace && conflictedMarketplaces.has(marketplace)) continue;
+        const latestInstalled = readInstalled();
+        const rec = Object.hasOwn(latestInstalled, prevId) ? latestInstalled[prevId] : undefined;
+        if (rec?.scopes.some((s) => s.scope === "user")) {
+            try {
+                uninstallPlugin(prevId, homedir(), false, "user");
+                delete ctx.record.plugins[prevId];
+                ctx.pluginsChanged++;
+            } catch (e) {
+                ctx.warnings.push(`Plugin ${prevId}: ${(e as Error).message}`);
+            }
+        } else {
+            delete ctx.record.plugins[prevId];
+        }
+    }
+}
+
+/** Forgets sync-owned marketplaces dropped on Mac once no installed plugins still depend on them. */
+function forgetDroppedMarketplaces(
+    ctx: ApplyStateContext,
+    incomingMarketplaces: Map<string, SyncedMarketplace>,
+    conflictedMarketplaces: Set<string>,
+): void {
+    // Forget sync-owned marketplaces removed on Mac if no installed plugins still use them.
+    const finalInstalled = readInstalled();
+    for (const [prevMkt, prevRec] of Object.entries({ ...ctx.record.marketplaces })) {
+        if (incomingMarketplaces.has(prevMkt) || conflictedMarketplaces.has(prevMkt)) continue;
+        const stillUsed = Object.keys(finalInstalled).some((id) => splitId(id).marketplace === prevMkt);
+        const curKnown = readKnownMarketplaces();
+        if (!stillUsed && Object.hasOwn(curKnown, prevMkt) && stableJson(curKnown[prevMkt]!.source) === prevRec.source) {
+            try {
+                forgetMarketplace(prevMkt);
+                delete ctx.record.marketplaces[prevMkt];
+                ctx.pluginsChanged++;
+            } catch {
+                // ignore
+            }
+        } else if (!Object.hasOwn(curKnown, prevMkt) || stableJson(curKnown[prevMkt]!.source) !== prevRec.source) {
+            delete ctx.record.marketplaces[prevMkt];
+        }
+    }
+}
+
+/** Applies section 5: remote marketplaces and user-scoped plugins. */
+async function applyPluginsSection(ctx: ApplyStateContext): Promise<void> {
+    // 5. Remote marketplaces & user-scoped plugins (skipped when sender's plugin manifests were unreadable).
+    const p = ctx.payload;
+    if (!Array.isArray(p.marketplaces) || !Array.isArray(p.plugins)) return;
+    const { incomingMarketplaces, conflictedMarketplaces } = await reconcileIncomingMarketplaces(ctx, p.marketplaces);
+    const incomingPlugins = await reconcileIncomingPlugins(ctx, p.plugins, incomingMarketplaces, conflictedMarketplaces);
+    removeDroppedPlugins(ctx, incomingPlugins, conflictedMarketplaces);
+    forgetDroppedMarketplaces(ctx, incomingMarketplaces, conflictedMarketplaces);
+}
+
+export async function applyStateSync(digest: unknown, raw: unknown, o: { signIns?: boolean } = {}): Promise<ApplyStateResult> {
+    const payload = (raw && typeof raw === "object" ? raw : {}) as Partial<SyncStatePayload>;
+    const record = readSyncedStateRecord();
+    const ctx: ApplyStateContext = {
+        payload,
+        record,
+        allowSecrets: payload.includeSecrets === true,
+        settingsChanged: 0,
+        providersChanged: 0,
+        keysChanged: 0,
+        pluginsChanged: 0,
+        accountsAdded: 0,
+        changedProviders: new Set<string>(),
+        restartedPlugins: new Set<string>(),
+        missingClis: [],
+        warnings: [],
+        keysLeft: [],
+    };
+
+    try {
+        applySettingsSection(ctx);
+        await takeBackSyncedSecrets(ctx);
+        await applyProvidersAndKeysSection(ctx);
+        await applyAgentsSection(ctx);
+        await applyAgentInstancesSection(ctx);
+        await applyPluginsSection(ctx);
 
         record.installedClis = installedAgentClis();
 
         // Only record digest when nothing warned; CLI changes invalidate digest dynamically in readSyncedStateDigest().
-        if (!warnings.length && typeof digest === "string" && /^[0-9a-f]{64}$/.test(digest)) {
+        if (!ctx.warnings.length && typeof digest === "string" && /^[0-9a-f]{64}$/.test(digest)) {
             record.digest = digest;
-        } else if (warnings.length) {
+        } else if (ctx.warnings.length) {
             delete record.digest;
         }
     } catch (e) {
-        undo?.();
+        ctx.undo?.();
         // Clear digest on mid-apply failure so the next sync reconciles partial writes cleanly.
         delete record.digest;
         throw e;
@@ -1660,18 +1850,18 @@ export async function applyStateSync(digest: unknown, raw: unknown, o: { signIns
 
     const needsSignIn = o.signIns === false ? [] : await collectNeedsSignIn(Object.keys(record.agents));
     return {
-        settingsChanged,
-        providersChanged,
-        keysChanged,
-        pluginsChanged,
-        accountsAdded,
-        changedProviders: [...changedProviders],
-        restartedPlugins: [...restartedPlugins],
-        ...(keysLeft.length ? { keysLeft } : {}),
-        missingClis,
+        settingsChanged: ctx.settingsChanged,
+        providersChanged: ctx.providersChanged,
+        keysChanged: ctx.keysChanged,
+        pluginsChanged: ctx.pluginsChanged,
+        accountsAdded: ctx.accountsAdded,
+        changedProviders: [...ctx.changedProviders],
+        restartedPlugins: [...ctx.restartedPlugins],
+        ...(ctx.keysLeft.length ? { keysLeft: ctx.keysLeft } : {}),
+        missingClis: ctx.missingClis,
         ...(installing().length ? { installing: installing() } : {}),
         needsSignIn,
-        warnings,
+        warnings: ctx.warnings,
     };
 }
 

@@ -8,7 +8,7 @@ import { dirname } from "path";
 import { ensureDir, paths } from "../config/paths";
 import { readJson } from "../config/settings";
 import type { LimitWindow, PlanLimits, ServedModel } from "./protocol";
-import { CLAUDE_SCOPES } from "./plan-meter";
+import { CLAUDE_SCOPES } from "../backends/plan-meter";
 
 interface LimitsFile {
     version: 1;

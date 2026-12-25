@@ -6,20 +6,22 @@
 
 import { imageKey } from "./tool-images";
 import { createHash } from "crypto";
-import { appendFileSync, chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSync } from "fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from "fs";
 import { chmod, mkdir, open, rename, unlink } from "fs/promises";
 import { dirname, join } from "path";
 import { isEffort } from "../config/settings";
-import type { Message, ToolCallPart, ToolResultPart, UserMessage } from "../providers/types";
+import type { AssistantMessage, Message, ToolCallPart, ToolResultPart, UserMessage } from "../providers/types";
 import { textOf, toolCallsOf } from "../providers/types";
 import { redact, redactedJson } from "../util/redact";
 import { attachedPrompt } from "./attachments";
-import { fileDiff, trimInput, truncateText } from "./diffs";
+import { fileDiff, trimInput, truncateText } from "../git/diffs";
 import type { AgentRun, Block, EffortLevel, FileDiff, NoticeBlock, NoticeData, PermissionModeId, ToolBlock, ToolCategoryId, Turn, TurnStatus } from "./protocol";
 import { DELEGATE_TOOL } from "../agent/delegation";
 import { shownCompactSummary } from "../agent/compact";
 import { STEERING } from "../agent/history-digest";
-import { addNotice, noticesUpTo, savingRetry, turnNotice, type Session, type TurnNotice } from "../agent/session";
+import { savingRetry, type Session } from "../agent/session";
+import { addNotice, noticesUpTo, savedLine, turnNotice, type Line, type TurnNotice } from "../agent/session-lines";
+import { BLOCK, fits, isObject, type Shape, type ShapeOf } from "./shape";
 import { eachLine, linesFromEnd } from "../util/lines";
 import { nextSlice } from "../util/slices";
 import { allProviders, getProvider } from "../providers/registry";
@@ -59,26 +61,20 @@ export interface Segment {
     imported?: { source: string; startedAt?: number; omitted: number };
 }
 
-type SegmentLine = { t: string; m?: Message; summary?: string; idle?: boolean; kept?: boolean; count?: number; source?: unknown; startedAt?: unknown; omitted?: unknown } & Partial<TurnNotice>;
-
 /**
  * Every segment of a session file: a compaction starts a new one, a rewind cuts the current one. `session`: the
  * session just loaded from it, whose lines are used when it still has them (Session.takeLoadedLines), so the file
  * isn't read and parsed a second time.
  */
-export function readSegments(file: string, session?: { takeLoadedLines(): readonly object[] | undefined }): Segment[] {
+export function readSegments(file: string, session?: Pick<Session, "takeLoadedLines">): Segment[] {
     const loaded = session?.takeLoadedLines();
-    if (loaded) return segmentsOf(loaded as readonly SegmentLine[]);
-    const lines: SegmentLine[] = [];
+    if (loaded) return segmentsOf(loaded);
+    const lines: Line[] = [];
     try {
         // A line at a time: a session of any size, never all of it as one string.
         eachLine(file, (raw) => {
-            if (!raw) return;
-            try {
-                lines.push(JSON.parse(raw));
-            } catch {
-                // a torn line
-            }
+            const l = savedLine(raw);
+            if (l) lines.push(l);
         });
     } catch {
         return [{ messages: [] }];
@@ -86,14 +82,16 @@ export function readSegments(file: string, session?: { takeLoadedLines(): readon
     return segmentsOf(lines);
 }
 
+type MessageLine = Extract<Line, { t: "msg" }>;
+
 /**
  * A segment whose messages are taken from their lines when they're first read: a long session's lines are parsed as
  * they're needed (Session.read), and a first open builds its last segment's turns first (Runtime), the rest after.
  */
-function lazySegment(): Segment & { lines: SegmentLine[] } {
+function lazySegment(): Segment & { lines: MessageLine[] } {
     let messages: Message[] | undefined;
     /** Lines not read into its messages yet: those since it was last read included (a rewind reads it, then more come). */
-    let pending: SegmentLine[] = [];
+    let pending: MessageLine[] = [];
     const seg = {
         get messages(): Message[] {
             messages ??= [];
@@ -108,23 +106,23 @@ function lazySegment(): Segment & { lines: SegmentLine[] } {
             messages = m;
             pending = [];
         },
-    } as Segment & { lines: SegmentLine[] };
+    } as Segment & { lines: MessageLine[] };
     // Not one of its fields: a segment read from lines is the same as one built whole (compared, serialized).
     Object.defineProperty(seg, "lines", { get: () => pending, enumerable: false });
     return seg;
 }
 
-function segmentsOf(lines: readonly SegmentLine[]): Segment[] {
-    const segments: (Segment & { lines: SegmentLine[] })[] = [lazySegment()];
+function segmentsOf(lines: readonly Line[]): Segment[] {
+    const segments: (Segment & { lines: MessageLine[] })[] = [lazySegment()];
     for (const l of lines) {
         const cur = segments[segments.length - 1]!;
         // Not read yet (its message parsed only if it is: lazySegment).
         if (l.t === "msg") cur.lines.push(l);
-        else if (l.t === "compact") segments.push(Object.assign(lazySegment(), { summary: l.summary ?? "", ...(l.idle === true ? { idle: true } : {}), ...(l.kept === true ? { kept: true } : {}) }));
-        else if (l.t === "rewind" && typeof l.count === "number") {
+        else if (l.t === "compact") segments.push(Object.assign(lazySegment(), { summary: l.summary, ...(l.idle === true ? { idle: true } : {}), ...(l.kept === true ? { kept: true } : {}) }));
+        else if (l.t === "rewind") {
             cur.messages = cur.messages.slice(0, l.count);
             if (cur.notices) cur.notices = noticesUpTo(cur.notices, l.count);
-        } else if (l.t === "withdraw" && typeof l.index === "number" && l.index >= 0 && l.index < cur.messages.length) {
+        } else if (l.t === "withdraw" && l.index < cur.messages.length) {
             // As Session.withdraw: the message goes, the notices after it move back one.
             const at = l.index;
             cur.messages.splice(at, 1);
@@ -133,7 +131,7 @@ function segmentsOf(lines: readonly SegmentLine[]): Segment[] {
             const n = turnNotice(l);
             if (n) addNotice((cur.notices ??= []), n);
         }
-        else if (l.t === "import" && typeof l.source === "string") cur.imported = { source: l.source, startedAt: typeof l.startedAt === "number" ? l.startedAt : undefined, omitted: typeof l.omitted === "number" ? l.omitted : 0 };
+        else if (l.t === "import") cur.imported = { source: l.source, startedAt: l.startedAt, omitted: l.omitted };
     }
     return segments;
 }
@@ -175,6 +173,29 @@ export type UiRecord =
     /** Earlier forms of these (a turn's steps all at once; a sub-agent whole), still read. */
     | { t: "blocks"; seg: number; index: number; blocks: Block[]; prompt?: string }
     | { t: "agent"; agent: AgentRun; id?: undefined };
+
+const TURN_AT: Shape = { seg: "number", index: "number" };
+/** What a record can't be taken up without. */
+const RECORDS: { [T in UiRecord["t"]]: Shape } = {
+    tool: { id: "string" },
+    turn: { ...TURN_AT, at: "number", "end~": "number", "status~": "string" },
+    "pending-turn": { text: "string", at: "number" },
+    step: { ...TURN_AT, "block~": BLOCK },
+    agent: (r) => fits(r, { id: "string", "head~": "object", "block~": BLOCK }) || fits(r, { agent: { id: "string", blocks: [BLOCK] } }),
+    state: { "mode~": "string", "effort~": "string", "contextTokens~": "number", "messages~": "number", "at~": "string" } satisfies ShapeOf<UiState>,
+    blocks: { ...TURN_AT, blocks: [BLOCK] },
+};
+
+/** A line of the log as read from disk; undefined for a torn one, and one that isn't what it says: a window is sent what's read here. */
+export function uiRecord(raw: string): UiRecord | undefined {
+    let r: unknown;
+    try {
+        r = JSON.parse(raw);
+    } catch {
+        return undefined;
+    }
+    return isObject(r) && typeof r.t === "string" && Object.hasOwn(RECORDS, r.t) && fits(r, RECORDS[r.t as UiRecord["t"]]) ? (r as UiRecord) : undefined;
+}
 
 /**
  * A step put where it goes: in place of itself, else after the one it follows (at the end if that one isn't there).
@@ -308,12 +329,8 @@ export class UiLog {
                 lines.push(raw);
                 if (isState) stated = true;
                 if (raw.startsWith('{"t":"turn"')) {
-                    try {
-                        const r = JSON.parse(raw) as Extract<UiRecord, { t: "turn" }>;
-                        found = `${r.seg}:${r.index}` === key && r.end === undefined && r.status === undefined && r.prompt === undefined;
-                    } catch {
-                        // torn line
-                    }
+                    const r = uiRecord(raw);
+                    found = r?.t === "turn" && `${r.seg}:${r.index}` === key && r.end === undefined && r.status === undefined && r.prompt === undefined;
                 }
                 return !(found && stated);
             });
@@ -322,11 +339,8 @@ export class UiLog {
         }
         if (!found) return false;
         for (let i = lines.length - 1; i >= 0; i--) {
-            try {
-                this.apply(JSON.parse(lines[i]!) as UiRecord);
-            } catch {
-                // torn line
-            }
+            const r = uiRecord(lines[i]!);
+            if (r) this.apply(r);
         }
         this.created = true;
         return true;
@@ -376,11 +390,8 @@ export class UiLog {
                 }
                 for (const raw of buf.subarray(0, nl).toString("utf-8").split("\n")) {
                     if (!raw) continue;
-                    try {
-                        all.apply(JSON.parse(raw) as UiRecord);
-                    } catch {
-                        // torn line
-                    }
+                    const r = uiRecord(raw);
+                    if (r) all.apply(r);
                 }
                 rest = Buffer.from(buf.subarray(nl + 1));
                 // More to read: the rest of the server gets on meanwhile. (At the end, none: it's taken now.)
@@ -412,11 +423,8 @@ export class UiLog {
             eachLine(this.file, (raw) => {
                 if (!raw) return;
                 if (this.light && (raw.startsWith('{"t":"step"') || raw.startsWith('{"t":"tool"') || raw.startsWith('{"t":"agent"') || raw.startsWith('{"t":"blocks"'))) return;
-                try {
-                    this.apply(JSON.parse(raw) as UiRecord);
-                } catch {
-                    // torn line
-                }
+                const r = uiRecord(raw);
+                if (r) this.apply(r);
             });
             this.created = true;
         } catch {
@@ -953,167 +961,216 @@ export function liveNotice(id: string, level: NoticeBlock["level"], message: str
     return noticeBlock({ level, text: redact(text ?? message), ...rest, ...(title ? { title: redact(title) } : {}), ...(link ? { link: redact(link) } : {}) }, id);
 }
 
+/** Replays one transcript segment into `turns` while keeping per-segment state without per-message closures. */
+class SegmentReplayer {
+    private readonly seg: Segment;
+    private readonly si: number;
+    private readonly archived: boolean;
+    private readonly part: ReplayInput["range"];
+    private readonly midway: boolean;
+    private readonly notices: TurnNotice[];
+    private readonly moved: number;
+    private readonly before: number;
+    private readonly tools = new Map<string, ToolBlock>();
+    // Turns whose steps came from the log: the transcript's text of them isn't shown again.
+    private readonly shown = new Set<Turn>();
+    private turn: Turn | undefined;
+    private answerBlock: Extract<Block, { t: "text" }> | undefined;
+
+    constructor(
+        private readonly o: ReplayInput,
+        private readonly turns: Turn[],
+        private readonly backends: Map<string, boolean>,
+        segs: Segment[],
+        private readonly i: number,
+        first: number,
+    ) {
+        this.seg = segs[i]!;
+        this.si = first + i;
+        this.archived = i < segs.length - 1;
+        // A part of the current segment (range): its messages from `start` to `end`, and the notices of those turns.
+        this.part = i === segs.length - 1 ? o.range : undefined;
+        this.midway = (this.part?.start ?? 0) > 0;
+        // Notices go to the turn they ended: the one before the message that came next.
+        // (One at a message's index ends the turn before that message: the part before's.)
+        this.notices = [...(this.seg.notices ?? [])].filter((n) => !this.part || ((!this.midway || n.index > this.part.start) && (this.part.end === undefined || n.index <= this.part.end))).sort((a, b) => a.index - b.index);
+        // A prompt the next compaction kept is shown once, where it went on (after the summary).
+        this.moved = segs[i + 1]?.kept ? this.seg.messages.length - 1 : -1;
+        this.before = i > 0 && this.seg.kept ? segs[i - 1]!.messages.length - 1 : -1;
+    }
+
+    run() {
+        this.addBoundaryTurns();
+        const messages = this.seg.messages;
+        for (let index = 0; index < messages.length; index++) {
+            if (this.part && (index < this.part.start || (this.part.end !== undefined && index >= this.part.end))) continue;
+            const m = messages[index]!;
+            this.flushNoticesBefore(index);
+            if (index === this.moved && m.role === "user") continue;
+            if (m.role === "user") this.replayUser(m, index);
+            else this.replayAssistant(m, index);
+        }
+        this.flushNoticesBefore(Infinity);
+    }
+
+    private isBackend(provider: string): boolean {
+        let b = this.backends.get(provider);
+        // A named instance removed since is still its CLI's (agentCli takes its CLI's id).
+        if (b === undefined) this.backends.set(provider, (b = getProvider(provider)?.kind === "agent" || Boolean(agentCli(provider))));
+        return b;
+    }
+
+    private startTurn(prompt: Turn["prompt"], at?: number, index?: number): Turn {
+        if (this.turn && this.turn.status === "running") this.turn.status = "done";
+        this.turn = { id: this.o.newId(), prompt, blocks: [], status: "done", startedAt: at, ...(this.archived ? { archived: this.archived } : {}), ...(index !== undefined ? { pos: { seg: this.si, index } } : {}) };
+        this.turns.push(this.turn);
+        return this.turn;
+    }
+
+    // A turn no prompt started (a reply carrying on after a compaction) still has its place.
+    private ensureTurn(index: number): Turn {
+        return this.turn ?? this.startTurn(undefined, undefined, index);
+    }
+
+    private addBoundaryTurns() {
+        if (this.si > 0 && !(this.i === 0 && this.o.from?.marked) && !this.midway) {
+            // Before any prompt of its segment: what a search finds there leads here.
+            const t = this.startTurn(undefined, undefined, -1);
+            t.blocks.push({ t: "compact", id: this.o.newId(), summary: shownCompactSummary(this.seg.summary), auto: false, ...(this.seg.idle ? { idle: true } : {}) });
+            this.turn = undefined;
+        }
+        if (this.seg.imported && !this.midway) {
+            const t = this.startTurn(undefined);
+            t.imported = true;
+            t.blocks.push({ t: "imported", id: this.o.newId(), source: getProvider(this.seg.imported.source)?.name ?? this.seg.imported.source, startedAt: this.seg.imported.startedAt, omitted: this.seg.imported.omitted });
+            this.turn = undefined;
+        }
+    }
+
+    private flushNoticesBefore(index: number) {
+        while (this.notices.length && this.notices[0]!.index <= index) {
+            const n = this.notices.shift()!;
+            // An account switch is between turns: a turn of its own with no prompt, as the live session shows it
+            // (Runtime.currentTurn), never the end of the turn before.
+            if (n.account) {
+                if (!this.turn || this.turn.prompt || this.turn.blocks.some((b) => b.t !== "notice")) this.startTurn(undefined, n.at || undefined);
+                this.turn!.blocks.push(noticeBlock(n, this.o.newId()));
+                continue;
+            }
+            // A notice can be the first block after compaction; it still needs a
+            // position for search, even when flushed after the last message.
+            const t = this.ensureTurn(n.index);
+            t.blocks.push(noticeBlock(n, this.o.newId()));
+            if (n.level === "error" && t.status === "done") t.status = "error";
+        }
+    }
+
+    // Messages from other sessions that joined the turn here, as they were shown (a backend's turn has them
+    // among its logged steps already).
+    private addPeers(m: UserMessage, index: number) {
+        const t = m.meta?.peers?.length ? this.ensureTurn(index) : undefined;
+        if (t && !this.shown.has(t)) for (const p of m.meta!.peers!) t.blocks.push({ t: "peer", id: this.o.newId(), from: p.from, text: p.text });
+    }
+
+    private replayUser(m: UserMessage, index: number) {
+        const kind = m.meta?.kind ?? "prompt";
+        if (kind === "reminder") return this.addPeers(m, index);
+        if (kind === "summary" || kind === "continuation") return;
+        if (kind === "interrupt") return this.replayInterrupt(index);
+        if (kind === "tool_results") return this.replayToolResults(m, index);
+        this.replayPrompt(m, index, kind);
+    }
+
+    private replayInterrupt(index: number) {
+        const t = this.ensureTurn(index);
+        t.status = "aborted";
+        for (const b of t.blocks)
+            if (b.t === "tool" && b.status === "running") {
+                b.status = "error";
+                // Stopped before it ran: no edit happened, whatever its input said.
+                if (!this.o.ui.tools.get(b.id)?.diff) delete b.diff;
+            }
+    }
+
+    private replayToolResults(m: UserMessage, index: number) {
+        for (const p of m.content) {
+            if (p.type === "tool_result") applyResult(this.tools.get(p.toolCallId), p, this.o.ui);
+            else if (p.type === "text" && p.text.startsWith(STEERING)) {
+                const rec = this.o.ui.turn(this.si, index);
+                // With what was attached to it (beside the results, not inside one).
+                const t = this.startTurn({ text: p.text.slice(STEERING.length).trim(), ...attachedPrompt(m.content), steered: true }, rec?.at, index);
+                t.snapshotId = m.meta?.checkpoint;
+                if (rec?.end) t.endedAt = rec.end;
+                if (rec?.status && rec.status !== "running") t.status = rec.status;
+            }
+        }
+        // After the steps whose results these are.
+        this.addPeers(m, index);
+    }
+
+    private replayPrompt(m: UserMessage, index: number, kind: string) {
+        // Its record from where it was sent, if the log has none here (written before it was moved).
+        const rec = this.o.ui.turn(this.si, index) ?? (index === 1 && this.before >= 0 ? this.o.ui.turn(this.si - 1, this.before) : undefined);
+        const imported = Boolean(m.meta?.imported);
+        // A wake (a watched PR, a monitor) isn't a prompt to rewind to.
+        const t = this.startTurn({ text: promptText(m), ...attachedPrompt(m.content), ...(kind === "command" || m.meta?.cliCommand ? { command: true } : {}), ...(m.meta?.steered ? { steered: true } : {}), ...(kind === "wake" ? { wake: true, ...(m.meta?.from ? { from: m.meta.from } : {}), ...(m.meta?.background ? { background: true as const } : {}) } : this.archived || imported ? {} : { index }) }, rec?.at, index);
+        t.snapshotId = m.meta?.checkpoint;
+        if (imported) t.imported = true;
+        if (rec?.end) t.endedAt = rec.end;
+        if (rec?.status && rec.status !== "running") t.status = rec.status;
+        const steps = this.o.ui.shown(this.si, index, m);
+        if (steps) {
+            t.blocks.push(...steps.map((b) => restoredBlock(b, this.o)));
+            this.shown.add(t);
+        }
+    }
+
+    private replayAssistant(m: AssistantMessage, index: number) {
+        const t = this.ensureTurn(index);
+        const backend = this.isBackend(m.provider ?? "");
+        if (backend && this.shown.has(t)) return;
+        const previous = this.seg.messages[index - 1];
+        const continuing = previous?.role === "user" && previous.meta?.kind === "continuation";
+        if (!continuing) this.answerBlock = undefined;
+        const joinText = continuing || (m.stopReason === "max_tokens" && !toolCallsOf(m).length);
+        for (const p of m.content) {
+            if (p.type === "thinking") {
+                if (p.text.trim()) {
+                    t.blocks.push({ t: "thinking", id: this.o.newId(), text: p.text });
+                    if (this.answerBlock && joinText) {
+                        t.blocks.splice(t.blocks.indexOf(this.answerBlock), 1);
+                        t.blocks.push(this.answerBlock);
+                    }
+                }
+            } else if (p.type === "text") {
+                const text = backend ? withoutActionsNote(p.text) : p.text;
+                if (this.answerBlock && joinText) this.answerBlock.text += text;
+                else if (text.trim() || (text && joinText)) {
+                    this.answerBlock = { t: "text", id: this.o.newId(), text };
+                    t.blocks.push(this.answerBlock);
+                }
+                // An imported turn has no steps to show: its note says what was used.
+                else if (backend && t.imported) for (const used of actionsInNote(p.text)) t.blocks.push({ t: "notice", id: this.o.newId(), level: "info", text: `Used: ${used}` });
+            } else if (p.type === "tool_call") {
+                const b = toolBlockFromCall(p, this.o.meta(p));
+                const rec = this.o.ui.tools.get(p.id);
+                b.diff = rec?.diff ?? (b.category === "edit" ? diffFromInput(p) : undefined);
+                this.tools.set(p.id, b);
+                t.blocks.push(b);
+            }
+        }
+    }
+}
+
 export function replay(o: ReplayInput): Turn[] {
     const turns: Turn[] = [];
     // Asked of every reply: once per provider, not a look at the providers file each time (a third of opening a long
     // session went there).
     const backends = new Map<string, boolean>();
-    const isBackend = (provider: string) => {
-        let b = backends.get(provider);
-        // A named instance removed since is still its CLI's (agentCli takes its CLI's id).
-        if (b === undefined) backends.set(provider, (b = getProvider(provider)?.kind === "agent" || Boolean(agentCli(provider))));
-        return b;
-    };
     const last = o.segments[o.segments.length - 1];
     const segs: Segment[] = [...o.segments.slice(0, -1), { summary: last?.summary, idle: last?.idle, kept: last?.kept, imported: last?.imported, messages: o.current, notices: o.currentNotices ?? last?.notices }];
     const first = o.from?.segment ?? 0;
-    segs.forEach((seg, i) => {
-        const si = first + i;
-        const archived = i < segs.length - 1;
-        // A part of the current segment (range): its messages from `start` to `end`, and the notices of those turns.
-        const part = i === segs.length - 1 ? o.range : undefined;
-        const midway = (part?.start ?? 0) > 0;
-        let turn: Turn | undefined;
-        const tools = new Map<string, ToolBlock>();
-        const start = (prompt: Turn["prompt"], at?: number, index?: number) => {
-            if (turn && turn.status === "running") turn.status = "done";
-            turn = { id: o.newId(), prompt, blocks: [], status: "done", startedAt: at, ...(archived ? { archived } : {}), ...(index !== undefined ? { pos: { seg: si, index } } : {}) };
-            turns.push(turn);
-            return turn;
-        };
-        // A turn no prompt started (a reply carrying on after a compaction) still has its place.
-        const ensure = (index: number) => turn ?? start(undefined, undefined, index);
-        if (si > 0 && !(i === 0 && o.from?.marked) && !midway) {
-            // Before any prompt of its segment: what a search finds there leads here.
-            const t = start(undefined, undefined, -1);
-            t.blocks.push({ t: "compact", id: o.newId(), summary: shownCompactSummary(seg.summary), auto: false, ...(seg.idle ? { idle: true } : {}) });
-            turn = undefined;
-        }
-        if (seg.imported && !midway) {
-            const t = start(undefined);
-            t.imported = true;
-            t.blocks.push({ t: "imported", id: o.newId(), source: getProvider(seg.imported.source)?.name ?? seg.imported.source, startedAt: seg.imported.startedAt, omitted: seg.imported.omitted });
-            turn = undefined;
-        }
-        // Notices go to the turn they ended: the one before the message that came next.
-        // (One at a message's index ends the turn before that message: the part before's.)
-        const notices = [...(seg.notices ?? [])].filter((n) => !part || ((!midway || n.index > part.start) && (part.end === undefined || n.index <= part.end))).sort((a, b) => a.index - b.index);
-        const noticesBefore = (index: number) => {
-            while (notices.length && notices[0]!.index <= index) {
-                const n = notices.shift()!;
-                // An account switch is between turns: a turn of its own with no prompt, as the live session shows it
-                // (Runtime.currentTurn), never the end of the turn before.
-                if (n.account) {
-                    if (!turn || turn.prompt || turn.blocks.some((b) => b.t !== "notice")) start(undefined, n.at || undefined);
-                    turn!.blocks.push(noticeBlock(n, o.newId()));
-                    continue;
-                }
-                // A notice can be the first block after compaction; it still needs a
-                // position for search, even when flushed after the last message.
-                const t = ensure(n.index);
-                t.blocks.push(noticeBlock(n, o.newId()));
-                if (n.level === "error" && t.status === "done") t.status = "error";
-            }
-        };
-        // Turns whose steps came from the log: the transcript's text of them isn't shown again.
-        const shown = new Set<Turn>();
-        let answerBlock: Extract<Block, { t: "text" }> | undefined;
-        // A prompt the next compaction kept is shown once, where it went on (after the summary).
-        const moved = segs[i + 1]?.kept ? seg.messages.length - 1 : -1;
-        const before = i > 0 && seg.kept ? segs[i - 1]!.messages.length - 1 : -1;
-        seg.messages.forEach((m, index) => {
-            if (part && (index < part.start || (part.end !== undefined && index >= part.end))) return;
-            noticesBefore(index);
-            if (index === moved && m.role === "user") return;
-            if (m.role === "user") {
-                const kind = m.meta?.kind ?? "prompt";
-                // Messages from other sessions that joined the turn here, as they were shown (a backend's turn has them
-                // among its logged steps already).
-                const peers = () => {
-                    const t = m.meta?.peers?.length ? ensure(index) : undefined;
-                    if (t && !shown.has(t)) for (const p of m.meta!.peers!) t.blocks.push({ t: "peer", id: o.newId(), from: p.from, text: p.text });
-                };
-                if (kind === "reminder") return peers();
-                if (kind === "summary" || kind === "continuation") return;
-                if (kind === "interrupt") {
-                    const t = ensure(index);
-                    t.status = "aborted";
-                    for (const b of t.blocks)
-                        if (b.t === "tool" && b.status === "running") {
-                            b.status = "error";
-                            // Stopped before it ran: no edit happened, whatever its input said.
-                            if (!o.ui.tools.get(b.id)?.diff) delete b.diff;
-                        }
-                    return;
-                }
-                if (kind === "tool_results") {
-                    for (const p of m.content) {
-                        if (p.type === "tool_result") applyResult(tools.get(p.toolCallId), p, o.ui);
-                        else if (p.type === "text" && p.text.startsWith(STEERING)) {
-                            const rec = o.ui.turn(si, index);
-                            // With what was attached to it (beside the results, not inside one).
-                            const t = start({ text: p.text.slice(STEERING.length).trim(), ...attachedPrompt(m.content), steered: true }, rec?.at, index);
-                            t.snapshotId = m.meta?.checkpoint;
-                            if (rec?.end) t.endedAt = rec.end;
-                            if (rec?.status && rec.status !== "running") t.status = rec.status;
-                        }
-                    }
-                    // After the steps whose results these are.
-                    peers();
-                    return;
-                }
-                // Its record from where it was sent, if the log has none here (written before it was moved).
-                const rec = o.ui.turn(si, index) ?? (index === 1 && before >= 0 ? o.ui.turn(si - 1, before) : undefined);
-                const imported = Boolean(m.meta?.imported);
-                // A wake (a watched PR, a monitor) isn't a prompt to rewind to.
-                const t = start({ text: promptText(m), ...attachedPrompt(m.content), ...(kind === "command" || m.meta?.cliCommand ? { command: true } : {}), ...(m.meta?.steered ? { steered: true } : {}), ...(kind === "wake" ? { wake: true, ...(m.meta?.from ? { from: m.meta.from } : {}), ...(m.meta?.background ? { background: true as const } : {}) } : archived || imported ? {} : { index }) }, rec?.at, index);
-                t.snapshotId = m.meta?.checkpoint;
-                if (imported) t.imported = true;
-                if (rec?.end) t.endedAt = rec.end;
-                if (rec?.status && rec.status !== "running") t.status = rec.status;
-                const steps = o.ui.shown(si, index, m);
-                if (steps) {
-                    t.blocks.push(...steps.map((b) => restoredBlock(b, o)));
-                    shown.add(t);
-                }
-                return;
-            }
-            const t = ensure(index);
-            const backend = isBackend(m.provider ?? "");
-            if (backend && shown.has(t)) return;
-            const previous = seg.messages[index - 1];
-            const continuing = previous?.role === "user" && previous.meta?.kind === "continuation";
-            if (!continuing) answerBlock = undefined;
-            const joinText = continuing || (m.stopReason === "max_tokens" && !toolCallsOf(m).length);
-            for (const p of m.content) {
-                if (p.type === "thinking") {
-                    if (p.text.trim()) {
-                        t.blocks.push({ t: "thinking", id: o.newId(), text: p.text });
-                        if (answerBlock && joinText) {
-                            t.blocks.splice(t.blocks.indexOf(answerBlock), 1);
-                            t.blocks.push(answerBlock);
-                        }
-                    }
-                } else if (p.type === "text") {
-                    const text = backend ? withoutActionsNote(p.text) : p.text;
-                    if (answerBlock && joinText) answerBlock.text += text;
-                    else if (text.trim() || (text && joinText)) {
-                        answerBlock = { t: "text", id: o.newId(), text };
-                        t.blocks.push(answerBlock);
-                    }
-                    // An imported turn has no steps to show: its note says what was used.
-                    else if (backend && t.imported) for (const used of actionsInNote(p.text)) t.blocks.push({ t: "notice", id: o.newId(), level: "info", text: `Used: ${used}` });
-                } else if (p.type === "tool_call") {
-                    const b = toolBlockFromCall(p, o.meta(p));
-                    const rec = o.ui.tools.get(p.id);
-                    b.diff = rec?.diff ?? (b.category === "edit" ? diffFromInput(p) : undefined);
-                    tools.set(p.id, b);
-                    t.blocks.push(b);
-                }
-            }
-        });
-        noticesBefore(Infinity);
-    });
+    for (let i = 0; i < segs.length; i++) new SegmentReplayer(o, turns, backends, segs, i, first).run();
     // A tool call never answered (only the very end of a live session).
     return turns;
 }

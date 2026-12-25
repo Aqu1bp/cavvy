@@ -4,8 +4,10 @@
 // the session first when it isn't open (and letting it go again once it's
 // done, as one no window shows is).
 
-import { deliveryText, diskPeers, freerMode, modelChoices, modelEfforts, narrowerMode, PEER_LIMITS, PeerError, PeerUnsure, peerWake, readFromDisk, readText, type Delivery, type FarPeers, type FarStart, type PeerRead, type PeerStatus, type PeerSummary, type ReadChoice, type SessionPeers, type StartChoice } from "../agent/peers";
-import { findSessionAnywhere, sessionHolder } from "../agent/session";
+import { deliveryText, diskPeers, freerMode, modelChoices, modelEfforts, narrowerMode, PEER_LIMITS, PeerError, PeerUnsure, peerWake, readFromDisk, readText, type Delivery, type FarPeers, type FarStart, type PeerRead, type ReadChoice, type SessionPeers, type StartChoice } from "../agent/peers";
+import type { PeerStatus, PeerSummary } from "../agent/peer-info";
+import { findSessionAnywhere } from "../agent/session-list";
+import { sessionHolder } from "../agent/session-lock";
 import type { Effort } from "../config/settings";
 import { ACCOUNT_PROVIDERS } from "../providers/accounts";
 import { clientFor, resolveModelInfo, type ProviderListing } from "../providers/models";
@@ -14,7 +16,7 @@ import { modelRef, parseModelRef } from "../providers/types";
 import { MODE_INFO, type PermissionMode } from "../permissions/modes";
 import { redact } from "../util/redact";
 import type { Runtime } from "./runtime";
-import type { Workspace } from "./engine";
+import type { Workspace } from "./workspace";
 
 /** What it needs of the engine. */
 export interface PeerHost {
@@ -207,7 +209,7 @@ export function peerOps(host: PeerHost, server: boolean) {
                     let why = "";
                     try {
                         await clientFor(asked.provider);
-                        set = await rt.setModel(asked.ref, { quiet: true });
+                        set = await rt.models.setModel(asked.ref, { quiet: true });
                     } catch (e) {
                         why = redact((e as Error).message);
                     }
@@ -375,7 +377,7 @@ export function appPeers(host: PeerHost, self: Runtime, far?: () => FarPeers | u
             let set = false;
             let why = "";
             try {
-                set = await rt.setModel(chosen.ref, { quiet: true });
+                set = await rt.models.setModel(chosen.ref, { quiet: true });
             } catch (e) {
                 why = redact((e as Error).message);
             }

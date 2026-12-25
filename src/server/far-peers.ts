@@ -9,7 +9,8 @@
 import { homedir } from "os";
 import { findMatch, parseRule } from "../permissions/rules";
 import { MCP_SERVER_NAME } from "../config/name";
-import { checkMessage, PeerError, PeerUnsure, type Delivery, type FarPeers, type FarStart, type PeerSummary, type ReadChoice, type StartChoice } from "../agent/peers";
+import { checkMessage, PeerError, PeerUnsure, type Delivery, type FarPeers, type ReadChoice, type StartChoice } from "../agent/peers";
+import type { PeerSummary } from "../agent/peer-info";
 import { EFFORTS, type Effort } from "../config/settings";
 import type { PermissionMode } from "../permissions/modes";
 
@@ -17,17 +18,17 @@ import type { PermissionMode } from "../permissions/modes";
 export const HOME_NAME = process.platform === "darwin" ? "mac" : "desktop";
 
 /** `first`: the number of the first turn read; none from a Cavvy that can't be asked for earlier ones (`before`). */
-type Read = { text: string; title: string; turns: number; first?: number } | undefined;
-type Sent = { text: string; delivery: Delivery; title: string };
+export type PeerRead = { text: string; title: string; turns: number; first?: number } | undefined;
+export type PeerSent = { text: string; delivery: Delivery; title: string };
 type From = { id: string; title: string; mode: PermissionMode };
-type Started = PeerSummary & { effort?: Effort };
+export type PeerStarted = PeerSummary & { effort?: Effort };
 
 /** One machine's own sessions, by their ids there (session-peers.ts peerOps). */
 export interface PeerOps {
     list(o: { query?: string; limit: number }): PeerSummary[];
-    read(id: string, o: ReadChoice): Read;
-    send(id: string, text: string, from: From): Promise<Sent>;
-    start(o: { cwd: string; prompt: string; title: string } & StartChoice, from: From): Promise<Started>;
+    read(id: string, o: ReadChoice): PeerRead;
+    send(id: string, text: string, from: From): Promise<PeerSent>;
+    start(o: { cwd: string; prompt: string; title: string } & StartChoice, from: From): Promise<PeerStarted>;
 }
 
 /** A connection to a server's Cavvy, asked as this computer (watch.ts ask). */
@@ -54,34 +55,33 @@ function rowFrom(v: unknown, on: string): PeerSummary | undefined {
     const status = r.status === "working" || r.status === "waiting" ? r.status : "idle";
     return { id: `${on}/${r.id}`, machine: on, title: str(r.title, 300), cwd: str(r.cwd, 1000), status, ...(typeof r.model === "string" ? { model: r.model.slice(0, 200) } : {}), updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : 0 };
 }
-function readFrom(v: unknown): Read {
+function readFrom(v: unknown): PeerRead {
     const r = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
     if (typeof r.text !== "string") return undefined;
     return { text: str(r.text), title: str(r.title, 300), turns: Number(r.turns) || 0, ...(typeof r.first === "number" ? { first: r.first } : {}) };
 }
 /** Which turns a request asks for. */
 export const choiceOf = (params: Record<string, unknown>): ReadChoice => ({ ...(typeof params.turns === "number" ? { turns: params.turns } : {}), ...(typeof params.before === "number" ? { before: params.before } : {}) });
-function sentFrom(v: unknown): Sent {
+function sentFrom(v: unknown): PeerSent {
     const r = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
     const delivery = DELIVERIES.find((d) => d === r.delivery) ?? "started";
     return { text: str(r.text, 2000), delivery, title: str(r.title, 300) };
 }
 /** What the machine a message went to said of it, naming the session as this machine names it (`<machine>/<id>`), not by the id it has there. */
-function sentTo(id: string, v: unknown): Sent {
+function sentTo(id: string, v: unknown): PeerSent {
     const sent = sentFrom(v);
     // The id it leads with is the one that machine keeps (in its own spelling): the one asked for stands in its place.
     return { ...sent, text: sent.text.replace(/^Sent to session \S+ /, () => `Sent to session ${id} `) };
 }
 /** What a machine read of its session, naming it as this machine names it (`<machine>/<id>`). */
-function readOf(id: string, v: unknown, o: ReadChoice): Read {
+function readOf(id: string, v: unknown, o: ReadChoice): PeerRead {
     const read = readFrom(v);
     // It took no notice of `before`, and read the latest: those aren't the turns asked for.
     if (read && o.before !== undefined && read.first === undefined) throw new PeerError(`Earlier turns of ${id} can't be read from here: Cavvy on one of the user's machines is older than this one. Its latest can, without before.`);
     return read && { ...read, text: read.text.replace(/^Session \S+ /, () => `Session ${id} `) };
 }
-/** A server's refusal (PeerError there) is the model's to read, as one here would be. */
 /** The session a machine says it started, named as this machine names it (`<machine>/<id>`); a PeerError when what it answered isn't one. */
-function startedOn(on: string, v: unknown): Started {
+function startedOn(on: string, v: unknown): PeerStarted {
     const row = rowFrom(v, on);
     // The session and where it is: one without a folder isn't one it started.
     if (!row?.cwd.trim()) throw new PeerUnsure(`${on} didn't say which session it started. It may have started one all the same: ${LOOK_FIRST}`);
@@ -124,6 +124,7 @@ const LOOK_FIRST = "look with ListSessions (all: true) before starting it again.
 /** A call that got no answer, as the connections say it (watch.ts request; engine.ts peers.call, dropHub): the whole of what they say. */
 const NO_ANSWER = /^(?:[\w.-]+ didn't answer\.|[\w.-]+ went away before it answered\.|Cavvy on your computer didn't answer in time\.|Cavvy on your computer went away before it answered\.)$/;
 
+/** A server's refusal (PeerError there) is the model's to read, as one here would be. */
 const refused = (e: unknown): never => {
     throw new PeerError(e instanceof Error ? e.message : String(e));
 };
