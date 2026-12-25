@@ -67,6 +67,18 @@ export function onMachines(fn: () => void) {
 }
 export const overviewOf = (key: string): MachineOverview["state"] | undefined => watches.get(key)?.overview().state;
 
+/** The machines (ids) whose connection isn't answered just now, and whether nothing at all answers this phone: iOS's word, and iroh's (Link.swift `pulse`). */
+let quiet: readonly string[] = [], none = false;
+/** Not there because this phone has no line, or none to it yet: nothing's known of the machine itself. */
+export const cutOff = (key: string | undefined) => { const m = machineOfKey(key); return Boolean(m && (quiet.includes(m.id) || (none && overviewOf(m.key) !== "connected"))); };
+/** Told as it changes. Whether there's a line again. */
+export function line(now: string[], nothing: boolean): boolean {
+    const was = none || quiet.length > 0;
+    (quiet = now), (none = nothing);
+    for (const fn of listeners) fn();
+    return was && !none && !quiet.length;
+}
+
 function keep(next: Machine[]) {
     machines = next;
     localStorage.setItem(KEY, JSON.stringify(next));

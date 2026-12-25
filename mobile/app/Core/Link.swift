@@ -38,6 +38,74 @@ actor Link {
         if let e = try? await binding?.value { await e.networkChange() }
         for (id, t) in up where !asking.contains(id) { asking.insert(id); Task { await check(id, t) } }
     }
+
+    // MARK: Whether there's a line at all
+
+    /// Told as it changes: the machines whose connection has gone quiet, and whether nothing out there answers.
+    private var lineSaid: (@Sendable (_ quiet: [String], _ none: Bool) -> Void)?
+    private var pulsing: Task<Void, Never>?
+    /// iOS says there's no network.
+    private var offline = false
+    /// What each connection had been sent and had heard when it was last looked at, and since when it's owed an answer.
+    private var beats: [String: (on: ObjectIdentifier, rx: Int64, tx: Int64, owed: ContinuousClock.Instant?)] = [:]
+    /// An answer takes longer than this on no connection worth waiting on. (Whatever comes counts, so a slow one that's bringing something isn't silent.)
+    private static let owes = Duration.seconds(5)
+    /// Left to itself iroh asks its relay again after up to 20 seconds, and finds a line that's back only then: it's told to
+    /// look anew. Told too often it never gets through, as each time ends the try before it: hence a long wait after each short one.
+    private static let nudges = [Duration.seconds(4), .seconds(9)]
+
+    /// While the app is on screen: a line that's gone is noticed in seconds, not the half minute until its connection is given up, and one that's back at once.
+    func pulse(_ on: Bool, said: @escaping @Sendable (_ quiet: [String], _ none: Bool) -> Void) {
+        lineSaid = said
+        pulsing?.cancel(); pulsing = nil; beats = [:]
+        guard on else { return }
+        pulsing = Task { [weak self] in
+            var was: (quiet: [String], none: Bool) = ([], false), down: ContinuousClock.Instant? = .now, nudged = ContinuousClock.now, n = 0
+            said([], false)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1), tolerance: .seconds(0.2))
+                guard let self, let e = await self.bound(), !Task.isCancelled else { continue }
+                let now = ContinuousClock.now
+                if e.homeRelayStatus().contains(where: \.isConnected) { down = nil } else if down == nil { down = now }
+                // A moment without its relay is one it's changing.
+                let none = await self.offline || down.map { now - $0 > .seconds(4) } ?? false
+                let quiet = await self.quiet(relay: down.map { now - $0 > .seconds(2) } ?? false)
+                let gone = none || !quiet.isEmpty
+                if quiet != was.quiet || none != was.none {
+                    let back = !gone && (was.none || !was.quiet.isEmpty)
+                    was = (quiet, none)
+                    if back { await self.renew() }
+                    said(quiet, none)
+                }
+                if !gone { n = 0; nudged = now } else if await !self.offline, now - nudged > Self.nudges[n % Self.nudges.count] { n += 1; nudged = now; await e.networkChange() }
+            }
+        }
+    }
+    private func bound() async -> Endpoint? { try? await binding?.value }
+    /// The machines whose connection isn't answered. `relay`: there's none, so one that goes over it has nothing to go over.
+    private func quiet(relay: Bool) async -> [String] {
+        var out: [String] = []
+        for (id, t) in up {
+            guard !making(t), let c = try? await t.value, c.closeReason() == nil else { beats[id] = nil; continue }
+            let s = c.stats(), b = beats[id]
+            if let b, b.on == ObjectIdentifier(c), b.rx == s.udpRxBytes {
+                if b.owed == nil, s.udpTxBytes != b.tx { beats[id]!.owed = .now }
+            } else { beats[id] = (ObjectIdentifier(c), s.udpRxBytes, s.udpTxBytes, nil) }
+            if let o = beats[id]?.owed, .now - o > Self.owes { out.append(id) } else if relay, c.paths().contains(where: { $0.isSelected && $0.isRelay }) { out.append(id) }
+        }
+        return out.sorted()
+    }
+    /// Those still being connected to, by machine.
+    private var trying: [String: Task<Connection, Error>] = [:]
+    private func making(_ t: Task<Connection, Error>) -> Bool { trying.values.contains(t) }
+    /// There's a line again: what was being tried over the one that went waits for its next turn, up to 8 seconds. Tried anew.
+    private func renew() { for t in trying.values { t.cancel() } }
+    /// iOS says what the phone is connected to: nothing, or something else than before.
+    func network(_ there: Bool) async {
+        offline = !there
+        if there { await networkChanged() }
+    }
+
     /// What was opened to it isn't answered: is it there at all?
     private func silent(_ id: String) async {
         guard let t = up[id], !asking.contains(id) else { return }
@@ -85,13 +153,18 @@ actor Link {
         // One for everyone who asks: the sign-in made for a connection is good on that one alone.
         let at = try address(id, relay)
         let t = Task { let ep = try await endpoint(); return try await within(12) { try await ep.connect(addr: at, alpn: Self.linkAlpn) } }
-        up[id] = t
+        up[id] = t; trying[id] = t
+        defer { if trying[id] == t { trying[id] = nil } }
         do {
             let c = try await t.value
             watchers[id] = c.watchPaths(callback: PathWatch { [paths] in paths(id, $0) })
             Task { [paths] in _ = await c.closed(); paths(id, nil) }
             return c
-        } catch { if up[id] == t { up[id] = nil }; throw LinkError(message: "it may be asleep or offline.", code: "away") }
+        } catch {
+            if up[id] == t { up[id] = nil }
+            if t.isCancelled { return try await connection(id, relay) }
+            throw LinkError(message: "it may be asleep or offline.", code: "away")
+        }
     }
 
     private func gone(_ id: String, _ c: Connection) -> LinkError {

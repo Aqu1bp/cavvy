@@ -12,6 +12,8 @@ struct Home: View {
 
     /// The machines shown here that can't be reached.
     private var away: String? {
+        let shown = store.machines.filter { store.machine == nil || $0["key"].str == store.machine }
+        if !shown.isEmpty, shown.allSatisfy(\.cut.bool) { return "Waiting for connection" }
         let off = store.machines.filter { $0.note.str == "Offline" && (store.machine == nil || $0["key"].str == store.machine) }
         return off.isEmpty ? nil : off.count > 1 ? "\(off.count) machines are offline" : store.machine != nil || store.machines.count < 2 ? "Offline" : "\(off[0].name.str) is offline"
     }
