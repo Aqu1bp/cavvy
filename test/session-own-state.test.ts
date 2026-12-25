@@ -111,6 +111,24 @@ test("a line that isn't what it says is skipped by everything that reads the fil
     for (const [i, words] of ["first words", "a reply", "second words", "third words"].entries()) expect((await searchSessions(words)).hits.filter((h) => h.id === s.meta.id).map((h) => h.index)).toEqual([i]);
 });
 
+test("after a compaction, what's odd in the to-do list costs neither the rest of the list nor the approved plan", () => {
+    const s = Session.create(tempDir("own-state-"));
+    const text = [{ type: "text", text: "summary" }];
+    const said = (compactedState: unknown) => {
+        s.push({ role: "user", content: text, meta: { kind: "summary", compactedState } } as never);
+        return toolStateOf(Session.load(s.path, { persist: false }).messages);
+    };
+    s.push({ role: "user", content: [{ type: "text", text: "go" }], meta: { kind: "prompt" } });
+    const one = { content: "One", status: "in_progress", activeForm: "Doing one" };
+    const two = { content: "Two", status: "pending" };
+    // A model can send null for what's optional: it's kept as it came.
+    expect(said({ todos: [one, { ...two, activeForm: null }], approvedPlan: "The plan" })).toEqual({ todos: [one, { ...two, activeForm: null }], approvedPlan: "The plan" } as never);
+    expect(said({ todos: [one, { ...two, activeForm: 5 }, { content: "Three", status: "cancelled" }, null], approvedPlan: "The plan" })).toEqual({ todos: [one, two], approvedPlan: "The plan" } as never);
+    expect(said({ todos: [one], approvedPlan: 7 })).toEqual({ todos: [one] } as never);
+    expect(said({ todos: {}, approvedPlan: "The plan" })).toEqual({ todos: [], approvedPlan: "The plan" });
+    s.release();
+});
+
 test("a session whose files are damaged opens in a window, without what can't be read", async () => {
     const cwd = tempDir("own-state-");
     const s = Session.create(cwd);

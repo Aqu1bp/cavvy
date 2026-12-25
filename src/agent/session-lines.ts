@@ -12,7 +12,7 @@ import type { SuggestionRecord } from "./suggestions";
 import type { PlanLink } from "../server/protocol/session";
 import type { NoticeData, NoticeAccount, NoticeStopped, NoticeLimit, StoppedTask } from "../server/protocol/timeline";
 import { redactedJson, redact } from "../util/redact";
-import { fits, isObject, whole, type Needed, type Shape } from "../util/shape";
+import { type Fields, fits, isObject, whole, type Needed, type Shape } from "../util/shape";
 import type { Message, Usage } from "../providers/types";
 
 /**
@@ -239,10 +239,11 @@ const PARTS: Record<string, Shape> = {
     "file pdf": { name: "string", data: "string" },
     "file saved": { name: "string", path: "string" },
     tool_call: { id: "string", name: "string", input: "object" },
-    tool_result: { toolCallId: "string", content: "string", "images~": [IMAGE] },
+    tool_result: { toolCallId: "string", content: "string", "images?": [IMAGE] },
 };
 const SESSION: Shape = { id: "string", title: "string" };
 const TODO_STATES: readonly unknown[] = ["pending", "in_progress", "completed"];
+const TODO: Record<string, Shape> = { content: "string", status: (v) => TODO_STATES.includes(v) };
 /** And its bookkeeping: what isn't whole goes, without the rest of it. */
 const META: Record<string, Shape> = {
     kind: "string",
@@ -251,12 +252,22 @@ const META: Record<string, Shape> = {
     resends: ["string"],
     peers: [{ from: SESSION, text: "string" }],
     from: SESSION,
-    asked: { what: "string", provider: "string", "thread~": "string" },
-    compactedState: { todos: [{ content: "string", status: (v) => TODO_STATES.includes(v), "activeForm~": "string" }], "approvedPlan~": "string" },
+    asked: { what: "string", provider: "string", "thread?": "string" },
+    compactedState: { todos: [{ ...TODO, "activeForm?": "string" }], "approvedPlan?": "string" },
 };
-const TOKENS = { "cacheReadTokens~": "number", "cacheWriteTokens~": "number", "cacheWrite1hTokens~": "number", "reasoningTokens~": "number", "webSearchRequests~": "number", "cost~": "number", "resolvedModel~": "string", "fastMode~": "boolean", "costEstimated~": "boolean", } satisfies Needed<Usage>;
+
+/** What of a compaction's to-do list and plan can be read: they have no other copy, so what's odd in one costs only itself. */
+function readState(v: unknown): Fields | undefined {
+    if (!isObject(v) || !(Array.isArray(v.todos) || typeof v.approvedPlan === "string")) return undefined;
+    const todos = (Array.isArray(v.todos) ? v.todos : []).filter((t): t is Fields => fits(t, TODO));
+    return {
+        todos: todos.map(({ content, status, activeForm }) => ({ content, status, ...(typeof activeForm === "string" ? { activeForm } : {}) })),
+        ...(typeof v.approvedPlan === "string" ? { approvedPlan: v.approvedPlan } : {}),
+    };
+}
+const TOKENS = { "cacheReadTokens?": "number", "cacheWriteTokens?": "number", "cacheWrite1hTokens?": "number", "reasoningTokens?": "number", "webSearchRequests?": "number", "cost?": "number", "resolvedModel?": "string", "fastMode?": "boolean", "costEstimated?": "boolean", } satisfies Needed<Usage>;
 /** (A reason to stop that isn't known here is a newer version's.) */
-const SAID: Shape = { "stopReason~": "string", "usage~": { inputTokens: "number", outputTokens: "number", ...TOKENS, "billing~": (v) => v === "plan" || v === "api" } };
+const SAID: Shape = { "stopReason~": "string", "usage~": { inputTokens: "number", outputTokens: "number", ...TOKENS, "billing?": (v) => v === "plan" || v === "api" } };
 /** What a provider said, sent back to it as it was. */
 const RAW: Shape = { "anthropic~": ["object"], "openai~": "object", "responses~": ["object"] };
 
@@ -265,6 +276,10 @@ function wholePart(p: unknown): boolean {
     return whole(p, p.type === "file" ? `file ${p.kind}` : p.type, PARTS);
 }
 const wholeMeta = ([k, v]: [string, unknown]) => v === undefined || !Object.hasOwn(META, k) || fits(v, META[k]!);
+function readMeta(meta: Fields): Fields {
+    const state = readState(meta.compactedState);
+    return Object.fromEntries(Object.entries(meta).map((e): [string, unknown] => (e[0] === "compactedState" && state && !wholeMeta(e) ? [e[0], state] : e)).filter(wholeMeta));
+}
 
 /** A message as read from disk, without what in it can't be read; undefined if it isn't one. */
 export function savedMessage(m: unknown): Message | undefined {
@@ -272,7 +287,7 @@ export function savedMessage(m: unknown): Message | undefined {
     let out = m;
     const parts = m.content.every(wholePart) ? m.content : m.content.filter(wholePart);
     if (parts !== m.content) out = { ...out, content: parts };
-    if (m.meta !== undefined && (!isObject(m.meta) || !Object.entries(m.meta).every(wholeMeta))) out = { ...out, meta: isObject(m.meta) ? Object.fromEntries(Object.entries(m.meta).filter(wholeMeta)) : undefined };
+    if (m.meta !== undefined && (!isObject(m.meta) || !Object.entries(m.meta).every(wholeMeta))) out = { ...out, meta: isObject(m.meta) ? readMeta(m.meta) : undefined };
     // Whose it was, what it cost and why it ended: said of it, and looked up by. Without them its words are still there.
     if (m.role === "assistant" && !(typeof m.provider === "string" && typeof m.model === "string" && fits(m, SAID))) {
         const { usage, stopReason, ...rest } = out;
