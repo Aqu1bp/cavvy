@@ -22,27 +22,39 @@ function offers(answer: "signed-in" | "later" | "cannot") {
 
 test("signed in after a turn stopped for it: the agent carries on", async () => {
     const o = offers("later");
-    o.offer.turnEnded("error", stopped, true);
+    o.offer.turnEnded("error", stopped, "user");
     await Bun.sleep(0);
     expect(o.told).toEqual([]);
-    // A wake's turn, or one that failed, isn't the user going on by themselves.
-    o.offer.turnEnded("done", fine, false);
-    o.offer.turnEnded("error", fine, true);
+    // A wake's or a schedule's turn, or one that failed, isn't the user going on by themselves.
+    o.offer.turnEnded("done", fine, "wake");
+    o.offer.turnEnded("done", fine, "schedule");
+    o.offer.turnEnded("error", fine, "user");
     o.later();
     expect(o.told).toHaveLength(1);
 });
 
 test("not when a turn has worked since", async () => {
     const o = offers("later");
-    o.offer.turnEnded("error", stopped, true);
-    o.offer.turnEnded("done", fine, true);
+    o.offer.turnEnded("error", stopped, "user");
+    o.offer.turnEnded("done", fine, "user");
     o.later();
     expect(o.told).toEqual([]);
 });
 
+test("a schedule's turn that stopped, run again since: nothing to carry on with; a wake's isn't that", async () => {
+    const o = offers("later");
+    o.offer.turnEnded("error", stopped, "schedule");
+    o.offer.turnEnded("done", fine, "wake");
+    o.later();
+    expect(o.told).toHaveLength(1);
+    o.offer.turnEnded("done", fine, "schedule");
+    o.later();
+    expect(o.told).toHaveLength(1);
+});
+
 test("a command said it, and the agent didn't ask: asked, unless put off before", async () => {
     const o = offers("signed-in");
-    o.offer.turnEnded("done", { signIns: { unasked: { target: "gh" } } }, true);
+    o.offer.turnEnded("done", { signIns: { unasked: { target: "gh" } } }, "user");
     await Bun.sleep(0);
     expect(o.how()).toEqual({ unlessListed: true });
     expect(o.told).toHaveLength(1);
@@ -50,7 +62,7 @@ test("a command said it, and the agent didn't ask: asked, unless put off before"
 
 test("nothing to show: the way to do it by hand is said", async () => {
     const o = offers("cannot");
-    o.offer.turnEnded("error", stopped, true);
+    o.offer.turnEnded("error", stopped, "user");
     await Bun.sleep(0);
     expect(o.said).toEqual(["Run gh auth login"]);
 });

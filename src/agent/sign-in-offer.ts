@@ -23,16 +23,16 @@ interface SignInOfferHost {
 export class SignInOffer {
     constructor(private readonly host: SignInOfferHost) {}
 
-    /** Turns the user sent that have ended as they should, since the session was opened. */
-    private turnsDone = 0;
+    /** Turns that have ended as they should, since the session was opened. */
+    private readonly turnsDone = { user: 0, schedule: 0, wake: 0 };
 
-    /** A turn is over; `sent`: the user's own, not a wake's or a schedule's. */
-    turnEnded(reason: TurnEndReason | undefined, turn: EndedTurn, sent: boolean) {
-        if (reason === "done" && sent) this.turnsDone++;
+    /** A turn is over; `by`: who started it. */
+    turnEnded(reason: TurnEndReason | undefined, turn: EndedTurn, by: "user" | "schedule" | "wake") {
+        if (reason === "done") this.turnsDone[by]++;
         if (this.host.closed()) return;
-        if (reason === "error" && turn.signedOutStop) this.offer(turn.signedOutStop);
+        if (reason === "error" && turn.signedOutStop) this.offer(turn.signedOutStop, by);
         // A command in the turn said something isn't signed in, and the agent didn't ask: the user is asked all the same.
-        else if (reason === "done" && turn.signIns.unasked) this.offer({ target: turn.signIns.unasked.target, account: "", advice: "" }, true);
+        else if (reason === "done" && turn.signIns.unasked) this.offer({ target: turn.signIns.unasked.target, account: "", advice: "" }, by, true);
     }
 
     /**
@@ -41,13 +41,15 @@ export class SignInOffer {
      * `unasked`: the turn ended as usual, but a command in it said something isn't signed in and the agent didn't
      * ask; nothing is shown for one the user has already put off.
      */
-    private offer(out: { target: string; account: string; advice: string }, unasked = false) {
+    private offer(out: { target: string; account: string; advice: string }, by: "user" | "schedule" | "wake", unasked = false) {
         const name = findRecipe(out.target, signInRecipes(this.host.own()))?.name ?? out.target;
         // Dismissed instead: nothing to carry on with, and the user knows.
         const why = unasked ? "Something you ran earlier needed it" : "A turn of yours stopped because it wasn't signed in";
-        // A turn that has worked since: the user went on by themselves, and there's nothing left to carry on with.
-        const worked = this.turnsDone;
-        const carryOn = (signedIn: boolean) => signedIn && (unasked || this.turnsDone === worked) && this.host.wakes()?.push({ source: "sign-in", key: `sign-in-carry:${out.target}`, label: `Signed in to ${name}`, text: `The user has now signed in to ${name}. ${why}: carry on with what they asked.` });
+        // A turn that has worked since: the user went on by themselves, and there's nothing left to carry on with. A
+        // schedule's says nothing of what the user sent, but can be the stopped one of a schedule, run again.
+        const done = () => this.turnsDone.user + (by === "user" ? 0 : this.turnsDone.schedule);
+        const worked = done();
+        const carryOn = (signedIn: boolean) => signedIn && (unasked || done() === worked) && this.host.wakes()?.push({ source: "sign-in", key: `sign-in-carry:${out.target}`, label: `Signed in to ${name}`, text: `The user has now signed in to ${name}. ${why}: carry on with what they asked.` });
         void this.host.ask({ targets: [{ target: out.target }], account: out.account || undefined }, carryOn, { unlessListed: unasked }).then((r) => {
             if (this.host.closed()) return;
             if (r === "signed-in") carryOn(true);

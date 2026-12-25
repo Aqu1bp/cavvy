@@ -1683,7 +1683,7 @@ export class Runtime {
         if (withdraw && !this.closed) this.withdrawTurn(turn.id);
         this.notifyTurn(reason);
         if (reason && !this.closed) this.schedules.turnEnded(reason, agent.limitStop);
-        this.signInOffer.turnEnded(reason, agent, !scheduled && opts.kind !== "wake");
+        this.signInOffer.turnEnded(reason, agent, opts.kind === "wake" ? "wake" : scheduled ? "schedule" : "user");
         const queued = Boolean(this.sending.nextQueued());
         if (ac.signal.aborted) void this.goal.afterTurn("aborted", index, Boolean(opts.goal));
         // What was queued goes first. If none of it is a turn (a !command, /compact), the goal takes this turn's end after it.

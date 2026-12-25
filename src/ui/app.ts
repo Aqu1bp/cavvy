@@ -1153,7 +1153,7 @@ export class App {
         // While a goal keeps going its turns don't each notify: the goal says when it stops (GoalHost.alert).
         if (reason && !(goal?.active && goal.view()?.state !== "paused")) void this.notifier.turnEnded(reason, this.activity.elapsed());
         if (reason) this.schedules.turnEnded(reason, agent.limitStop);
-        this.requests.signInOffer.turnEnded(reason, agent, !scheduled && opts.kind !== "wake");
+        this.requests.signInOffer.turnEnded(reason, agent, opts.kind === "wake" ? "wake" : scheduled ? "schedule" : "user");
         if (ac.signal.aborted) {
             if (goal === this.goals.goal) void goal?.afterTurn("aborted", from, Boolean(opts.goal));
             this.queue.returnQueued();
