@@ -10,6 +10,12 @@ export type Shape = "string" | "number" | "boolean" | "object" | "array" | Test 
 export type ShapeOf<V> = Test | (V extends string ? "string" : V extends number ? "number" : V extends boolean ? "boolean" : V extends readonly (infer E)[] ? "array" | [ShapeOf<E>] : V extends object ? "object" | Needed<V> : never);
 export type Needed<E, Name = never> = { [K in keyof E & string as K extends Name ? never : K | `${K}?` | `${K}~`]?: ShapeOf<NonNullable<E[K]>> };
 
+/** The kind most fields are. */
+export const TEXT = "string";
+
+/** The texts something can go without. */
+export const texts = <const K extends string>(...names: K[]) => Object.fromEntries(names.map((n) => [n + "?", TEXT])) as { [N in K as `${N}?`]: typeof TEXT };
+
 export type Fields = Record<string, unknown>;
 
 export const isObject = (v: unknown): v is Fields => typeof v === "object" && v !== null && !Array.isArray(v);

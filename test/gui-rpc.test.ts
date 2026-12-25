@@ -3,6 +3,8 @@ import { Socket } from "./helpers/gui-socket";
 import { Rpc } from "../gui/src/lib/rpc";
 import { answered, answers } from "../gui/src/lib/server-answer";
 import { serverMessage } from "../gui/src/lib/server-message";
+import { approvalChoices, approvalQuestion } from "../gui/src/lib/approval";
+import type { Interaction } from "../src/server/protocol";
 import { applyOp } from "../src/server/timeline";
 import { RequestAges, requestNoticeMs } from "../gui/src/lib/request-age";
 
@@ -286,9 +288,44 @@ test("what isn't an answer or an event is dropped, and an error always has words
     expect(serverMessage('{"id":1,"error":{"message":"No","code":{},"folder":7}}')).toEqual({ id: 1, error: { message: "No" } } as any);
 });
 
-// What the user is asked, as its card is drawn from it (a newer server's kind goes on); and the same without a part of that.
-const ASKED = [{ kind: "permission", id: "p", title: "Run ls", options: [{ id: "yes", label: "Allow once" }], hosts: null }, { kind: "question", id: "q", question: "Tea?", options: [] }, { kind: "plan", id: "l", plan: "One" }, { kind: "secret", id: "k", name: "A_KEY", purpose: "To test" }, { kind: "signin", id: "g", step: "ask" }, { kind: "confirm", id: "c", title: "Create it", yes: "Create", no: "Cancel" }, { kind: "newer", id: "n" }];
-const ASKED_WRONG = [{ kind: "question", id: "q", question: "Tea?" }, { ...ASKED[0], options: undefined }, { ...ASKED[0], options: [{ label: "Allow once" }] }, { ...ASKED[0], hosts: "a.com" }, { kind: "plan", id: "l" }, { kind: "secret", id: "k", name: "A_KEY" }, { kind: "signin", id: "g" }, { ...ASKED[5], yes: undefined }, { ...ASKED[5], facts: "One" }, { ...ASKED[5], facts: [null] }];
+// What the user is asked, with every field its card can have (Whole: one added to the protocol has to be added here).
+// Each is taken as it is and without what it can go without, and refused with a text that isn't one.
+type Whole<T> = { [K in keyof T]-?: K extends "diff" ? T[K] : NonNullable<T[K]> extends readonly (infer E)[] ? (E extends object ? readonly Whole<E>[] : NonNullable<T[K]>) : NonNullable<T[K]> };
+type AskedAs<K extends Interaction["kind"]> = Whole<Extract<Interaction, { kind: K }>>;
+const PERMISSION: AskedAs<"permission"> = {
+    kind: "permission", id: "p", toolId: "t", since: 1, toolName: "Bash", category: "execute", title: "Run ls", heading: "Run a shell command", where: "here", command: "ls", description: "List", path: "a.txt", url: "https://a.com", hosts: ["a.com"], json: "{}",
+    diff: { path: "a.txt", status: "added", added: 0, removed: 0, hunks: [] }, preview: "p", summary: "s", dangerous: false, reason: "r", classifierReason: "c", plain: "Lists", plainLabel: "AI summary", agentLabel: "explore (codex:luna)", agentId: "a", secrets: ["A_KEY"], options: [{ id: "yes", label: "Allow once", short: "Allow" }],
+};
+const QUESTION: AskedAs<"question"> = { kind: "question", id: "q", toolId: "t", since: 1, nonblocking: true, question: "Tea?", options: [{ label: "Yes", description: "Black" }], multi: false, attach: true };
+const PLAN: AskedAs<"plan"> = { kind: "plan", id: "l", toolId: "t", since: 1, plan: "One" };
+const SECRET: AskedAs<"secret"> = { kind: "secret", id: "k", toolId: "t", since: 1, name: "A_KEY", purpose: "To test" };
+const SIGNIN: AskedAs<"signin"> = {
+    kind: "signin", id: "g", toolId: "t", since: 1, machine: "box", rows: [{ target: "gh", name: "GitHub", state: "in", who: "me" }], target: "gh", name: "GitHub", step: "ask", warning: "w", canToken: true, forward: 80, url: "https://a.com", site: "a.com", open: true, code: "1", expired: false,
+    tokenUrl: "https://a.com", term: "$", command: "gh auth login", ran: false, canSave: true, error: "e", ended: false, busy: false, back: false,
+};
+const CONFIRM: AskedAs<"confirm"> = { kind: "confirm", id: "c", toolId: "t", since: 1, title: "Create it", facts: [["Size", "1 GB"]], commands: ["ls"], yes: "Create", other: "Change…", no: "Cancel", danger: false };
+const CAN_GO = { permission: ["toolId", "category", "where", "command", "description", "path", "url", "hosts", "json", "diff", "preview", "summary", "reason", "classifierReason", "plain", "plainLabel", "agentLabel", "agentId", "secrets"], question: ["toolId"], plan: ["toolId"], secret: ["toolId"], signin: ["toolId", "machine", "rows", "target", "name", "warning", "url", "site", "code", "tokenUrl", "term", "command", "error"], confirm: ["toolId", "facts", "commands", "other"] };
+const FULL = [PERMISSION, QUESTION, PLAN, SECRET, SIGNIN, CONFIRM];
+const ASKED: unknown[] = [...FULL, ...FULL.map((i) => ({ ...i, ...Object.fromEntries(CAN_GO[i.kind].map((k) => [k, undefined])) })), { ...PERMISSION, hosts: null }, { ...QUESTION, options: [] }, { kind: "newer", id: "n" }];
+/** What an entry of a list can't be, in place of `e`. */
+function spoiltEntry(e: unknown): unknown[] {
+    if (typeof e === "string") return [42, null];
+    if (Array.isArray(e)) return [null, ["One"], ["One", 2], ["One", "Two", "Three"]];
+    return [null, ...spoilt(e as object)];
+}
+/** Copies of `v`, each with one of its texts, lists or things made what it can't be. */
+function spoilt(v: object): object[] {
+    return Object.entries(v).flatMap(([k, had]): object[] => {
+        const wrong = typeof had === "string" ? [42, {}] : Array.isArray(had) ? ["x", ...had.flatMap(spoiltEntry).map((e) => [e])] : typeof had === "object" ? ["x"] : [];
+        return k === "kind" ? [] : wrong.map((w) => ({ ...v, [k]: w }));
+    });
+}
+const ASKED_WRONG: object[] = [...FULL.flatMap(spoilt), ...FULL.flatMap((i) => Object.entries(i).filter(([k, v]) => typeof v !== "boolean" && typeof v !== "number" && k !== "kind" && !(CAN_GO[i.kind] as string[]).includes(k)).map(([k]) => ({ ...i, [k]: undefined })))];
+
+test("an approval taken is one its card can draw", () => {
+    for (const i of ASKED as Interaction[]) if (i.kind === "permission") expect([approvalQuestion(i), approvalQuestion({ ...i, toolName: "Fetch" }), approvalChoices(i.options)]).toBeTruthy();
+    expect(ASKED_WRONG.length).toBeGreaterThan(90);
+});
 
 test("an event without what it's acted on for is dropped; a session's steps that can't be read have it read again", () => {
     const heard = (event: unknown) => serverMessage(JSON.stringify({ event })) as any;
@@ -297,11 +334,11 @@ test("an event without what it's acted on for is dropped; a session's steps that
     for (const bad of [{ seq: "4" }, { seq: undefined }, { ops: undefined }, { ops: {} }, { ops: [null] }, { ops: [{}] }, { ops: [ops.ops[0], { op: "state" }] }, { ops: [{ op: "append", turnId: "t", blockId: "b", field: "text", text: null }] }, { ops: [{ op: "reset", turns: {} }] }]) expect(heard({ ...ops, ...bad })).toEqual({ event: { type: "session.reload", sessionId: "s" } });
     // Looked into: a turn or a sub-agent with nowhere to put its steps, a step that has no name.
     const turn = { id: "t", blocks: [], status: "running" };
-    for (const op of [{ op: "turn", turn: { id: "t" } }, { op: "turn", turn: { ...turn, blocks: [{ t: "text" }] } }, { op: "block", turnId: "t", block: { id: "b" } }, { op: "reset", turns: [null] }, { op: "reset", turns: [], agents: [{ id: "a" }] }, { op: "agent", agent: { id: "a", blocks: {} } }, { op: "state", patch: { interactions: {} } }, ...["todos", "queued", "queueIds", "mcp", "shells", "secrets", "schedules"].map((k) => ({ op: "state", patch: { [k]: null } })), { op: "state", patch: { todos: [null] } }, ...ASKED_WRONG.map((i) => ({ op: "state", patch: { interactions: [i] } })), { op: "block.patch", turnId: "t", blockId: "b", patch: { summary: 7 } }, { op: "agent.block.patch", id: "a", blockId: "b", patch: { output: {} } }, { op: "block.patch", turnId: "t", blockId: "b", patch: { progress: {} } }, ...["summary", "output", "progress"].map((k) => ({ op: "block", turnId: "t", block: { t: "tool", id: "b", name: "Bash", title: "ls", status: "error", [k]: 7 } })), { op: "state", patch: { id: "x" } },
+    for (const op of [{ op: "turn", turn: { id: "t" } }, { op: "turn", turn: { ...turn, blocks: [{ t: "text" }] } }, ...[{ text: 42 }, {}, "One", { text: "One", from: "me" }, { text: "One", files: "a" }].flatMap((prompt) => [{ op: "turn", turn: { ...turn, prompt } }, { op: "turn.patch", turnId: "t", patch: { prompt } }]), { op: "agent.patch", id: "a", patch: { prompt: { text: "One" } } }, { op: "agent", agent: { id: "a", blocks: [], report: 7 } }, { op: "block", turnId: "t", block: { id: "b" } }, { op: "reset", turns: [null] }, { op: "reset", turns: [], agents: [{ id: "a" }] }, { op: "agent", agent: { id: "a", blocks: {} } }, { op: "state", patch: { interactions: {} } }, ...["todos", "queued", "queueIds", "mcp", "shells", "secrets", "schedules"].map((k) => ({ op: "state", patch: { [k]: null } })), { op: "state", patch: { todos: [null] } }, ...ASKED_WRONG.map((i) => ({ op: "state", patch: { interactions: [i] } })), { op: "block.patch", turnId: "t", blockId: "b", patch: { summary: 7 } }, { op: "agent.block.patch", id: "a", blockId: "b", patch: { output: {} } }, { op: "block.patch", turnId: "t", blockId: "b", patch: { progress: {} } }, ...["summary", "output", "progress"].map((k) => ({ op: "block", turnId: "t", block: { t: "tool", id: "b", name: "Bash", title: "ls", status: "error", [k]: 7 } })), { op: "state", patch: { id: "x" } },
         // What it's found by, and what other steps add to, no patch changes.
         { op: "turn.patch", turnId: "t", patch: { blocks: null } }, { op: "turn.patch", turnId: "t", patch: { id: null } }, { op: "agent.patch", id: "a", patch: { blocks: [] } }, { op: "block.patch", turnId: "t", blockId: "b", patch: { t: null } }, { op: "block.patch", turnId: "t", blockId: "b", patch: { text: null } }, { op: "block.patch", turnId: "t", blockId: "b", patch: { sub: {} } }, { op: "block.patch", turnId: "t", blockId: "b", patch: { sub: { tools: [null] } } }, { op: "state", patch: { cwd: null } }, { op: "block", turnId: "t", block: { t: "tool", id: "b", name: "Task", title: "Task", status: "done", sub: { tools: [{ t: "tool", id: "c" }] } } }, { op: "agent.block.patch", id: "a", blockId: "b", patch: { id: "c" } },
         ...[{ t: "text" }, { t: "tool", name: "Read", title: "Read" }, { t: "notice", text: null }, { t: "shell", command: "ls" }, { t: "peer", text: "hi" }].map((b) => ({ op: "block", turnId: "t", block: { id: "b", ...b } }))]) expect(heard({ ...ops, ops: [op] })).toEqual({ event: { type: "session.reload", sessionId: "s" } });
-    for (const op of [{ op: "turn", turn }, ...ASKED.map((i) => ({ op: "state", patch: { interactions: [i] } })), { op: "block.patch", turnId: "t", blockId: "b", patch: { summary: null, output: "" } }, { op: "reset", turns: [turn], agents: null }, { op: "state", patch: { interactions: [], todos: [{ content: "One", status: "pending" }], goal: null } }, { op: "turn.patch", turnId: "t", patch: { status: "done", endedAt: null } }, { op: "block.patch", turnId: "t", blockId: "b", patch: { text: "", output: null, sub: null } }, { op: "block", turnId: "t", block: { t: "newer", id: "b" } }]) expect(heard({ ...ops, ops: [op] })).toEqual({ event: { ...ops, ops: [op] } });
+    for (const op of [{ op: "turn", turn }, { op: "turn", turn: { ...turn, prompt: { text: "One", from: null, files: [] } } }, { op: "turn.patch", turnId: "t", patch: { prompt: { text: "" } } }, { op: "agent.patch", id: "a", patch: { prompt: "One", report: null } }, ...ASKED.map((i) => ({ op: "state", patch: { interactions: [i] } })), { op: "block.patch", turnId: "t", blockId: "b", patch: { summary: null, output: "" } }, { op: "reset", turns: [turn], agents: null }, { op: "state", patch: { interactions: [], todos: [{ content: "One", status: "pending" }], goal: null } }, { op: "turn.patch", turnId: "t", patch: { status: "done", endedAt: null } }, { op: "block.patch", turnId: "t", blockId: "b", patch: { text: "", output: null, sub: null } }, { op: "block", turnId: "t", block: { t: "newer", id: "b" } }]) expect(heard({ ...ops, ops: [op] })).toEqual({ event: { ...ops, ops: [op] } });
     for (const bad of [{ ...ops, sessionId: 1 }, { type: "sessions.upsert" }, { type: "sessions.upsert", session: [] }, { type: "toast", message: {} }, { type: "limits", limits: null }, { type: "themes.changed", themes: {} }]) expect(heard(bad)).toBeUndefined();
     // Said by an older or a newer server: no more is asked of it than that, and one not known here goes on.
     for (const event of [{ type: "toast", message: "Saved" }, { type: "toString" }, { type: "new.event", x: 1 }, { ...ops, ops: [{ op: "new.op" }] }]) expect(heard(event)).toEqual({ event });

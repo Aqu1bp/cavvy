@@ -1,24 +1,26 @@
 // What the server sends, checked before anything here acts on it: its events here, its answers in server-answer.ts.
-import type { AgentRun, AppUpdateInfo, BrowserState, LentSession, MachineOverview, PhonesState, PlanLimits, ServerEvent, ServerMessage, ServedModel, SessionOp, SessionResumed, SessionSnapshot, SessionState, SessionSummary, SimulatorState, Turn } from "@shared/protocol";
-import { ASK, BLOCK, fits, isObject, some, whole, type Fields, type Needed, type Shape, type ShapeOf, type Test } from "@shared/shape";
+import type { AgentRun, AppUpdateInfo, BrowserState, LentSession, MachineOverview, PhonesState, PlanLimits, ServerEvent, ServerMessage, ServedModel, SessionOp, SessionResumed, SessionSnapshot, SessionState, SessionSummary, SimulatorState, Turn, TurnPrompt } from "@shared/protocol";
+import { ASK, BLOCK, fits, isObject, some, TEXT, texts, whole, type Fields, type Needed, type Shape, type ShapeOf, type Test } from "@shared/shape";
 
 export const THINGS: ["object"] = ["object"];
-export const WORDS: ["string"] = ["string"];
-export const TURN = { id: "string", blocks: [BLOCK] } satisfies ShapeOf<Turn>;
-export const AGENT = { id: "string", blocks: [BLOCK] } satisfies ShapeOf<AgentRun>;
-const LISTED = { interactions: [ASK], todos: [{ content: "string", status: "string" }], queued: WORDS, queueIds: ["number"], mcp: THINGS, shells: THINGS, secrets: WORDS, schedules: THINGS,
+export const WORDS: [typeof TEXT] = [TEXT];
+const PROMPT = { text: TEXT, "imageSizes?": "array", "files?": THINGS, "scheduled?": TEXT, "from?": { id: TEXT, title: TEXT } } satisfies ShapeOf<TurnPrompt>;
+export const TURN = { id: TEXT, blocks: [BLOCK], "prompt?": PROMPT } satisfies ShapeOf<Turn>;
+const AGENT_TEXTS = texts("description", "agentType", "model", "prompt", "activity", "report");
+export const AGENT = { id: TEXT, blocks: [BLOCK], ...AGENT_TEXTS } satisfies ShapeOf<AgentRun>;
+const LISTED = { interactions: [ASK], todos: [{ content: TEXT, status: TEXT }], queued: WORDS, queueIds: ["number"], mcp: THINGS, shells: THINGS, secrets: WORDS, schedules: THINGS,
     "queuedAttached?": WORDS, "queuedModes?": WORDS, "queuedWhy?": WORDS, "watches?": THINGS, "backgroundTasks?": THINGS, "planLinks?": THINGS, "suggestions?": THINGS } satisfies ShapeOf<SessionState>;
 // Its lists, where one is left out, are empty (fromWireState).
-const STATE_SHAPE = { id: "string", cwd: "string", ...some(LISTED, "?") } as Shape;
+const STATE_SHAPE = { id: TEXT, cwd: TEXT, ...some(LISTED, "?") } as Shape;
 const STATE: Test = (v) => fits(v, STATE_SHAPE);
-export const ROW = { id: "string", cwd: "string" } satisfies ShapeOf<SessionSummary>;
+export const ROW = { id: TEXT, cwd: TEXT } satisfies ShapeOf<SessionSummary>;
 export const SNAPSHOT = { state: STATE, turns: [TURN], "agents?": [AGENT], seq: "number" } satisfies ShapeOf<SessionSnapshot>;
-export const LIMITS = { provider: "string", "windows?": [{ id: "string", label: "string" }] } satisfies ShapeOf<PlanLimits>;
-export const SERVED = { provider: "string", model: "string", served: "string" } satisfies ShapeOf<ServedModel>;
-export const BROWSER = { status: "string", tabs: THINGS } satisfies ShapeOf<BrowserState>;
-export const SIMULATOR = { status: "string", devices: THINGS, "inputCut?": WORDS } satisfies ShapeOf<SimulatorState>;
+export const LIMITS = { provider: TEXT, "windows?": [{ id: TEXT, label: TEXT }] } satisfies ShapeOf<PlanLimits>;
+export const SERVED = { provider: TEXT, model: TEXT, served: TEXT } satisfies ShapeOf<ServedModel>;
+export const BROWSER = { status: TEXT, tabs: THINGS } satisfies ShapeOf<BrowserState>;
+export const SIMULATOR = { status: TEXT, devices: THINGS, "inputCut?": WORDS } satisfies ShapeOf<SimulatorState>;
 export const LENT = { asks: [ASK], "state?": SIMULATOR, "browserState?": BROWSER } satisfies ShapeOf<LentSession>;
-export const MACHINE = { name: "string", state: "string", sessions: [ROW] } satisfies ShapeOf<MachineOverview>;
+export const MACHINE = { name: TEXT, state: TEXT, sessions: [ROW] } satisfies ShapeOf<MachineOverview>;
 export const PHONES = { phones: THINGS } satisfies ShapeOf<PhonesState>;
 export const UPDATE = { "changes?": THINGS } satisfies ShapeOf<AppUpdateInfo>;
 export const RESUMED = { seq: "number", ops: "array" } satisfies ShapeOf<SessionResumed>;
@@ -28,71 +30,72 @@ const patch = (kept: string[], fields: Record<string, Shape>): Test => {
     const shape = some(fields, "~");
     return (v) => isObject(v) && !kept.some((k) => k in v) && fits(v, shape);
 };
-const BLOCK_PATCH = patch(["id", "t"], { text: "string", name: "string", title: "string", status: "string", command: "string", "output?": "string", "summary?": "string", "progress?": "string", "sub?": { tools: [BLOCK] }, "answers?": THINGS, "imageKeys?": WORDS, "details?": WORDS });
-const HOLDER_PATCH = patch(["id", "blocks"], { status: "string" });
+const BLOCK_PATCH = patch(["id", "t"], { text: TEXT, name: TEXT, title: TEXT, status: TEXT, command: TEXT, "output?": TEXT, "summary?": TEXT, "progress?": TEXT, "approval?": TEXT, "sub?": { tools: [BLOCK] }, "answers?": THINGS, "imageKeys?": WORDS, "details?": WORDS });
+const TURN_PATCH = patch(["id", "blocks"], { status: TEXT, "prompt?": PROMPT });
+const AGENT_PATCH = patch(["id", "blocks"], { status: TEXT, ...AGENT_TEXTS });
 
-const IN_SESSION = { sessionId: "string" } as const;
-const NOTICE = { ...IN_SESSION, kind: "string", title: "string", body: "string" } as const;
-const FRAME = { ...IN_SESSION, frameId: "string" } as const;
-const IN_TURN = { turnId: "string" } as const;
-const IN_BLOCK = { ...IN_TURN, blockId: "string" } as const;
-const IN_AGENT = { id: "string", blockId: "string" } as const;
+const IN_SESSION = { sessionId: TEXT } as const;
+const NOTICE = { ...IN_SESSION, kind: TEXT, title: TEXT, body: TEXT } as const;
+const FRAME = { ...IN_SESSION, frameId: TEXT } as const;
+const IN_TURN = { turnId: TEXT } as const;
+const IN_BLOCK = { ...IN_TURN, blockId: TEXT } as const;
+const IN_AGENT = { id: TEXT, blockId: TEXT } as const;
 
 /** What each event can't be acted on without. Nothing more: a server can be older or newer than this window. */
 const EVENTS: { [T in ServerEvent["type"]]: Needed<Extract<ServerEvent, { type: T }>, "type"> } = {
     "session.ops": { ...IN_SESSION, seq: "number", ops: "array" },
     "session.reload": IN_SESSION,
     "sessions.upsert": { session: ROW },
-    "sessions.remove": { id: "string" },
-    "servers.progress": { name: "string", text: "string" },
-    "servers.link": { name: "string", state: "string" },
+    "sessions.remove": { id: TEXT },
+    "servers.progress": { name: TEXT, text: TEXT },
+    "servers.link": { name: TEXT, state: TEXT },
     "servers.overview": { machine: MACHINE },
-    "servers.session": { name: "string" },
+    "servers.session": { name: TEXT },
     "servers.notify": NOTICE,
     "servers.changed": { count: "number" },
-    "offers.session": { name: "string", sessionId: "string", lent: LENT },
-    "offers.call": { callId: "string", tool: "string", input: "object", session: "object" },
-    "offers.cancel": { callId: "string" },
-    "peers.call": { callId: "string", op: "string", params: "object" },
+    "offers.session": { name: TEXT, sessionId: TEXT, lent: LENT },
+    "offers.call": { callId: TEXT, tool: TEXT, input: "object", session: "object" },
+    "offers.cancel": { callId: TEXT },
+    "peers.call": { callId: TEXT, op: TEXT, params: "object" },
     "browser.state": { ...IN_SESSION, state: BROWSER },
     "browser.frame": FRAME,
     "simulator.state": { ...IN_SESSION, state: SIMULATOR },
     "simulator.frame": FRAME,
     "phones.changed": { state: PHONES },
-    "terminal.data": { id: "string", data: "string", pos: "number" },
-    "terminal.exit": { id: "string", exitCode: "number" },
-    "terminal.moved": { id: "string" },
+    "terminal.data": { id: TEXT, data: TEXT, pos: "number" },
+    "terminal.exit": { id: TEXT, exitCode: "number" },
+    "terminal.moved": { id: TEXT },
     notify: NOTICE,
-    toast: { message: "string" },
-    draft: { ...IN_SESSION, text: "string", "images?": THINGS, "files?": THINGS },
+    toast: { message: TEXT },
+    draft: { ...IN_SESSION, text: TEXT, "images?": THINGS, "files?": THINGS },
     "models.changed": {},
     "providers.signIn": {},
-    "scripts.changed": { project: "string" },
+    "scripts.changed": { project: TEXT },
     "suggestions.changed": {},
     limits: { limits: LIMITS },
     served: { served: SERVED },
     "keybindings.changed": { keybindings: "object" },
     "themes.changed": { themes: THINGS },
-    "theme.apply": { request: "string" },
+    "theme.apply": { request: TEXT },
     "app.update": { info: UPDATE },
 };
 
 /** The same for each step of a session. */
 const OPS: { [T in SessionOp["op"]]: Needed<Extract<SessionOp, { op: T }>, "op"> } = {
-    state: { patch: patch(["id"], { ...LISTED, cwd: "string" }) },
+    state: { patch: patch(["id"], { ...LISTED, cwd: TEXT }) },
     turn: { turn: TURN },
-    "turn.patch": { ...IN_TURN, patch: HOLDER_PATCH },
+    "turn.patch": { ...IN_TURN, patch: TURN_PATCH },
     "turn.remove": IN_TURN,
     block: { ...IN_TURN, block: BLOCK },
     "block.patch": { ...IN_BLOCK, patch: BLOCK_PATCH },
     "block.remove": IN_BLOCK,
-    append: { ...IN_BLOCK, field: "string", text: "string" },
+    append: { ...IN_BLOCK, field: TEXT, text: TEXT },
     reset: { turns: [TURN], "agents?": [AGENT] },
     agent: { agent: AGENT },
-    "agent.patch": { id: "string", patch: HOLDER_PATCH },
-    "agent.block": { id: "string", block: BLOCK },
+    "agent.patch": { id: TEXT, patch: AGENT_PATCH },
+    "agent.block": { id: TEXT, block: BLOCK },
     "agent.block.patch": { ...IN_AGENT, patch: BLOCK_PATCH },
-    "agent.append": { ...IN_AGENT, field: "string", text: "string" },
+    "agent.append": { ...IN_AGENT, field: TEXT, text: TEXT },
 };
 
 export const steps = (ops: unknown[]) => ops.every((o) => isObject(o) && whole(o, o.op, OPS));
