@@ -222,17 +222,22 @@ export class ClaudeLiveTasks {
             case "background_tasks_changed": {
                 if (!Array.isArray(m.tasks)) return;
                 const listed = new Set<string>();
+                let unread = false;
                 for (const item of m.tasks) {
                     const t = claudeRecord(item);
-                    if (!t) continue;
-                    const id = typeof t.task_id === "string" ? t.task_id : "";
-                    if (!id) continue;
+                    const id = claudeText(t?.task_id);
+                    if (!t || !id) {
+                        unread = true;
+                        continue;
+                    }
                     listed.add(id);
                     const timer = this.unlisted.get(id);
                     if (timer) clearTimeout(timer);
                     this.unlisted.delete(id);
                     this.taskRunning(id, { type: claudeText(t.task_type) ?? "", label: typeof t.description === "string" ? t.description : "" });
                 }
+                // One that can't be read may be any of them.
+                if (unread) return;
                 // One that left the list: its notification usually follows; a shell or monitor without one has ended all the same.
                 for (const t of this.tasks.values()) {
                     if (t.status !== "running" || listed.has(t.id) || t.kind === "agent" || this.unlisted.has(t.id)) continue;

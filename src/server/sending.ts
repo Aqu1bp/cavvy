@@ -15,11 +15,12 @@ import type { NoticeData } from "./protocol/timeline";
 import type { SessionOp } from "./protocol/session";
 import type { SessionSchedules } from "../agent/schedule-host";
 import type { ToolState } from "../tools/types";
+import type { ModelInfo } from "../providers/types";
 
 /** What it needs of the runtime. */
 interface SendingHost {
     readonly wakeTurns: Pick<WakeTurns, "adopting" | "wake">;
-    readonly agent?: Agent;
+    readonly agent?: Pick<Agent, "queueChanged" | "stopUnanswered"> & { readonly model: Pick<ModelInfo, "provider"> };
     readonly busy: boolean;
     checkPdfs(attachments: AttachedPart[] | undefined): void;
     readonly closed: boolean;
@@ -68,7 +69,7 @@ export class Sending {
     }
 
     /** It has stopped. Where its CLI didn't answer in time it may still be at it, so nothing that waits goes to it. */
-    stopped(agent: Agent) {
+    stopped(agent: Pick<Agent, "stopUnanswered">) {
         if (agent.stopUnanswered && this.userStop) this.userStop.back = true;
     }
 

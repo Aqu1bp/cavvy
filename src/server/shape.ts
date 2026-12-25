@@ -1,33 +1,38 @@
 // What a block has to be to be shown: the windows check what the server sends, and the server what it reads back of
 // what it showed. Pure, as timeline.ts is.
 
-import type { Block, Interaction, SessionSearchHit } from "./protocol";
-import { fits, TEXT, texts, whole, type Fields, type Needed, type ShapeOf, type Test } from "../util/shape";
+import type { AnsweredQuestion, Block, FileDiff, Interaction, SessionSearchHit, StoppedTask } from "./protocol";
+import { fits, TEXT, texts, THINGS, whole, WORDS, type Fields, type Needed, type ShapeOf, type Test } from "../util/shape";
 export * from "../util/shape";
 
+const SAID: { text: typeof TEXT } = { text: TEXT };
+export const SENDER: { id: typeof TEXT; title: typeof TEXT } = { id: TEXT, title: TEXT };
+const DIFF = { path: TEXT, hunks: [{ lines: THINGS }] } satisfies ShapeOf<FileDiff>;
+const ANSWER = { question: TEXT, answer: TEXT } satisfies ShapeOf<AnsweredQuestion>;
+const STOPPED = [{ label: TEXT }] satisfies ShapeOf<StoppedTask[]>;
 /** What each kind of block is drawn from. One not known here (a newer server's) is drawn by nothing. */
-const BLOCKS: { [T in Block["t"]]: Needed<Extract<Block, { t: T }>, "t"> } = {
-    text: { text: TEXT },
-    thinking: { text: TEXT },
-    tool: { name: TEXT, title: TEXT, status: TEXT, ...texts("summary", "output", "progress", "approval"), "sub?": { tools: [(v) => BLOCK(v)] }, "answers?": ["object"], "imageKeys?": [TEXT] },
-    notice: { text: TEXT, "details?": [TEXT] },
+export const BLOCKS: { [T in Block["t"]]: Needed<Extract<Block, { t: T }>, "t"> } = {
+    text: SAID,
+    thinking: SAID,
+    tool: { name: TEXT, title: TEXT, status: TEXT, ...texts("summary", "output", "progress", "approval"), "sub?": { tools: [(v) => BLOCK(v)] }, "answers?": [ANSWER], "imageKeys?": WORDS, "diff?": DIFF, "job?": { label: TEXT } },
+    notice: { text: TEXT, "details?": WORDS, "answered?": ANSWER, "account?": { name: TEXT, "stopped?": STOPPED }, "stopped?": { tasks: STOPPED }, "limit?": { name: TEXT } },
     compact: { summary: TEXT },
     imported: { source: TEXT },
     shell: { command: TEXT, output: TEXT },
-    peer: { from: { id: TEXT, title: TEXT }, text: TEXT },
+    peer: { from: SENDER, text: TEXT },
 };
 export const BLOCK: Test = (v) => fits(v, { t: TEXT, id: TEXT }) && whole(v as Fields, (v as Fields).t, BLOCKS);
 
 const FACT: Test = (v) => fits(v, [TEXT]) && (v as unknown[]).length === 2;
 /** What each kind of thing the user is asked is drawn from, as BLOCKS, and every text it can have: what's answered is what it says. */
 const ASKS: { [K in Interaction["kind"]]: Needed<Extract<Interaction, { kind: K }>, "kind"> } = {
-    permission: { toolName: TEXT, title: TEXT, heading: TEXT, options: [{ id: TEXT, label: TEXT, "short?": TEXT }], "hosts?": [TEXT], "secrets?": [TEXT], "diff?": { path: TEXT, hunks: "array" },
+    permission: { toolName: TEXT, title: TEXT, heading: TEXT, options: [{ id: TEXT, label: TEXT, "short?": TEXT }], "hosts?": WORDS, "secrets?": WORDS, "diff?": DIFF,
         ...texts("category", "where", "command", "description", "path", "url", "json", "preview", "summary", "reason", "classifierReason", "plain", "plainLabel", "agentLabel", "agentId") },
     question: { question: TEXT, options: [{ label: TEXT, "description?": TEXT }] },
     plan: { plan: TEXT },
     secret: { name: TEXT, purpose: TEXT },
     signin: { step: TEXT, "rows?": [{ target: TEXT, name: TEXT, state: TEXT, "who?": TEXT }], ...texts("machine", "target", "name", "warning", "url", "site", "code", "tokenUrl", "term", "command", "error") },
-    confirm: { title: TEXT, yes: TEXT, no: TEXT, "other?": TEXT, "facts?": [FACT], "commands?": [TEXT] },
+    confirm: { title: TEXT, yes: TEXT, no: TEXT, "other?": TEXT, "facts?": [FACT], "commands?": WORDS },
 };
 export const ASK: Test = (v) => fits(v, { id: TEXT, kind: TEXT, "toolId?": TEXT }) && whole(v as Fields, (v as Fields).kind, ASKS);
 

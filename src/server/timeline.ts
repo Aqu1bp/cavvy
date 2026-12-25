@@ -60,11 +60,11 @@ export function tail(s: string, max: number): string {
 
 /**
  * Object.assign for patches. On the wire an unset field is null (JSON has no
- * undefined), so null means "clear it".
+ * undefined), so null means "clear it". Never what the object is made from (its prototype).
  */
 export function assign<T extends object>(target: T, patch: Partial<T>): void {
     const t = target as Record<string, unknown>;
-    for (const [k, v] of Object.entries(patch)) t[k] = v === null ? undefined : v;
+    for (const [k, v] of Object.entries(patch)) if (k !== "__proto__") t[k] = v === null ? undefined : v;
 }
 
 /** The same for a block: a text one of its kind always has is empty where it's cleared. */

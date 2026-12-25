@@ -117,6 +117,30 @@ test("a background command ends after its turn and leaves a report for the next 
     }
 });
 
+test("a background command that left Claude Code's list has ended, but not by a list with an entry that can't be read", async () => {
+    const { liveTiming } = await import("../src/backends/claude-protocol");
+    const was = liveTiming.unlistedMs;
+    liveTiming.unlistedMs = 10;
+    const events: CliEvent[] = [];
+    const tasks = new ClaudeLiveTasks({
+        def, cfg: { cwd: "." }, caps: { stopTask: true }, cur: undefined,
+        events: (e) => events.push(e), emit() {}, tool: () => undefined, endTool() {},
+    });
+    const state = () => events.map((e) => (e.t === "task" ? e.task.status : e.t));
+    try {
+        tasks.onSystem({ subtype: "background_tasks_changed", tasks: [{ task_id: "job", task_type: "local_bash", description: "build" }] });
+        for (const entry of [{ task_id: 7 }, {}, null]) tasks.onSystem({ subtype: "background_tasks_changed", tasks: [entry] });
+        await Bun.sleep(40);
+        expect(state()).toEqual(["running"]);
+        tasks.onSystem({ subtype: "background_tasks_changed", tasks: [] });
+        await Bun.sleep(40);
+        expect(state()).toEqual(["running", "done"]);
+    } finally {
+        liveTiming.unlistedMs = was;
+        tasks.close();
+    }
+});
+
 function controls(permission: SessionHost["permission"], cur?: CliTurn) {
     const writes: unknown[] = [];
     const notices: AgentEvent[] = [];

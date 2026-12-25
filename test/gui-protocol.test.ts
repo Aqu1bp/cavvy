@@ -37,6 +37,15 @@ test("what a kind of block always says is empty once cleared, not gone", () => {
     expect(blocks.map((b) => [b.output, b.summary])).toEqual([["", undefined], [undefined, ""], [undefined, undefined]]);
 });
 
+test("a patch changes what something says, never what it's made from", () => {
+    const view = { state: {}, turns: [{ id: "t", status: "done", blocks: [] }], agents: [] } as any;
+    for (const op of ['{"op":"state","patch":{"title":"One","__proto__":{"bad":true}}}', '{"op":"turn.patch","turnId":"t","patch":{"status":"error","__proto__":{"bad":true}}}']) applyOp(view, JSON.parse(op));
+    for (const [v, said] of [[view.state, { title: "One" }], [view.turns[0], { id: "t", status: "error", blocks: [] }]]) {
+        expect(v).toEqual(said);
+        expect([v.bad, Object.getPrototypeOf(v)]).toEqual([undefined, Object.prototype]);
+    }
+});
+
 describe("sub-agent ops", () => {
     test("an agent's activity: text streams in, tools start and finish, and it ends", () => {
         const v = view();

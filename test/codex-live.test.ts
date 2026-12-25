@@ -493,7 +493,7 @@ describe("background terminals", () => {
 
     test("a command that goes on past its turn has stopped only when Codex's list can be read and doesn't have it", async () => {
         Object.assign(process.env, { FAKE_CODEX_SCENARIOS: "bg,cmd", FAKE_BG_MS: "never" });
-        for (const [list, status] of [["{}", "running"], ['{"data":[{}]}', "running"], ['{"data":[]}', "stopped"]] as const) {
+        for (const [list, status] of [["{}", "running"], ['{"data":[{"processId":true}]}', "running"], ['{"data":[]}', "stopped"]] as const) {
             process.env.FAKE_TERMINALS_LIST = list;
             const a = await makeAgent();
             expect(await a.run("start the build")).toBe("done");

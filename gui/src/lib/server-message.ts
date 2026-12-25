@@ -1,10 +1,8 @@
 // What the server sends, checked before anything here acts on it: its events here, its answers in server-answer.ts.
 import type { AgentRun, AppUpdateInfo, BrowserState, LentSession, MachineOverview, PhonesState, PlanLimits, ServerEvent, ServerMessage, ServedModel, SessionOp, SessionResumed, SessionSnapshot, SessionState, SessionSummary, SimulatorState, Turn, TurnPrompt } from "@shared/protocol";
-import { ASK, BLOCK, fits, isObject, some, TEXT, texts, whole, type Fields, type Needed, type Shape, type ShapeOf, type Test } from "@shared/shape";
+import { ASK, BLOCK, BLOCKS, fits, isObject, SENDER, some, TEXT, texts, THINGS, whole, WORDS, type Fields, type Needed, type Shape, type ShapeOf, type Test } from "@shared/shape";
 
-export const THINGS: ["object"] = ["object"];
-export const WORDS: [typeof TEXT] = [TEXT];
-const PROMPT = { text: TEXT, "imageSizes?": "array", "files?": THINGS, "scheduled?": TEXT, "from?": { id: TEXT, title: TEXT } } satisfies ShapeOf<TurnPrompt>;
+const PROMPT = { text: TEXT, "imageSizes?": ["array"], "files?": THINGS, "scheduled?": TEXT, "from?": SENDER } satisfies ShapeOf<TurnPrompt>;
 export const TURN = { id: TEXT, blocks: [BLOCK], "prompt?": PROMPT } satisfies ShapeOf<Turn>;
 const AGENT_TEXTS = texts("description", "agentType", "model", "prompt", "activity", "report");
 export const AGENT = { id: TEXT, blocks: [BLOCK], ...AGENT_TEXTS } satisfies ShapeOf<AgentRun>;
@@ -30,7 +28,7 @@ const patch = (kept: string[], fields: Record<string, Shape>): Test => {
     const shape = some(fields, "~");
     return (v) => isObject(v) && !kept.some((k) => k in v) && fits(v, shape);
 };
-const BLOCK_PATCH = patch(["id", "t"], { text: TEXT, name: TEXT, title: TEXT, status: TEXT, command: TEXT, "output?": TEXT, "summary?": TEXT, "progress?": TEXT, "approval?": TEXT, "sub?": { tools: [BLOCK] }, "answers?": THINGS, "imageKeys?": WORDS, "details?": WORDS, source: TEXT, from: { id: TEXT, title: TEXT } });
+const BLOCK_PATCH = patch(["id", "t"], { ...BLOCKS.notice, ...BLOCKS.peer, ...BLOCKS.tool, command: TEXT, source: TEXT });
 const TURN_PATCH = patch(["id", "blocks"], { status: TEXT, "prompt?": PROMPT });
 const AGENT_PATCH = patch(["id", "blocks"], { status: TEXT, ...AGENT_TEXTS });
 

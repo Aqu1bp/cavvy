@@ -34,6 +34,11 @@ import type { AgentHooks } from "./agent-hooks";
 import { sameCli } from "../backends/defs";
 import type { TurnSnapshots } from "./turn-snapshots";
 
+/** What of its agent's options a sub-agent has as they are. */
+type Inherited = "approvedMcpServers" | "checker" | "classifier" | "context" | "helpers" | "listings" | "skills" | "trusted";
+/** Each of an agent's options, said: one added to them doesn't reach a sub-agent, or fail to, by being forgotten here. */
+type EveryOption = { [K in keyof Required<AgentOptions>]: AgentOptions[K] };
+
 /** What it needs of the agent. */
 export interface SubAgentsHost {
     addReminder(text: string): void;
@@ -46,7 +51,7 @@ export interface SubAgentsHost {
     readonly liveSessions: boolean;
     readonly model: ModelInfo;
     noteReach(e: AgentEvent): void;
-    readonly o: AgentOptions;
+    readonly o: Pick<AgentOptions, Inherited | "host" | "isSubagent" | "mode" | "nativeWebSearch" | "sessionMode" | "settings">;
     readonly oneShot: boolean;
     projectTrusted(): boolean | undefined;
     readonly running: boolean;
@@ -479,7 +484,7 @@ export class SubAgents {
     }
 
     /** How it runs: this agent's options, with its definition's over them, and its events and prompts under the call that started it. */
-    private childOptions(c: ChildRun, { session, computer, prompt, tools, told }: { session: Session; computer: ComputerSession; prompt: ChildPrompt; tools: Tool<any>[]; told: ReturnType<typeof childDoing> }): AgentOptions {
+    private childOptions(c: ChildRun, { session, computer, prompt, tools, told }: { session: Session; computer: ComputerSession; prompt: ChildPrompt; tools: Tool<any>[]; told: ReturnType<typeof childDoing> }): EveryOption {
         const { callId, req, signal, def, model, client, effort, backend, label, worktree, cwd, projectRoot } = c;
         const { own, checkout, memoryDir } = prompt;
         const parentHost = this.host.o.host;
@@ -493,7 +498,14 @@ export class SubAgents {
             }
         });
         return {
-            ...this.host.o,
+            approvedMcpServers: this.host.o.approvedMcpServers,
+            checker: this.host.o.checker,
+            classifier: this.host.o.classifier,
+            context: this.host.o.context,
+            helpers: this.host.o.helpers,
+            listings: this.host.o.listings,
+            skills: this.host.o.skills,
+            trusted: this.host.o.trusted,
             session,
             model,
             client,

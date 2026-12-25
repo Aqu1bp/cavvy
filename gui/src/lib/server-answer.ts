@@ -1,17 +1,17 @@
 // What the server answers a call with, checked before its caller goes through it (rpc.ts). The protocol's types say what each
 // answer has; the compiler holds the names here to them, so a call added there is added here.
 import type { Method, ProviderModels, ResultOf, ServersTrash, TrashedSessionSummary } from "@shared/protocol";
-import { BLOCK, fits, HIT, isObject, RANGE, type Fields, type Shape, type ShapeOf, type Test } from "@shared/shape";
-import { AGENT, BROWSER, LENT, LIMITS, MACHINE, PHONES, RESUMED, ROW, SERVED, SIMULATOR, SNAPSHOT, steps, THINGS, TURN, UPDATE, WORDS } from "./server-message";
+import { BLOCK, fits, HIT, isObject, RANGE, TEXT, THINGS, WORDS, type Fields, type Shape, type ShapeOf, type Test } from "@shared/shape";
+import { AGENT, BROWSER, LENT, LIMITS, MACHINE, PHONES, RESUMED, ROW, SERVED, SIMULATOR, SNAPSHOT, steps, TURN, UPDATE } from "./server-message";
 
-const MODELS = { provider: "string", models: [{ ref: "string", id: "string", name: "string" }] } satisfies ShapeOf<ProviderModels>;
-const TRASHED = { id: "string", title: "string" } satisfies ShapeOf<TrashedSessionSummary>;
+const MODELS = { provider: TEXT, models: [{ ref: TEXT, id: TEXT, name: TEXT }] } satisfies ShapeOf<ProviderModels>;
+const TRASHED = { id: TEXT, title: TEXT } satisfies ShapeOf<TrashedSessionSummary>;
 const FAR_TRASH = { rows: [TRASHED], silent: WORDS } satisfies ShapeOf<ServersTrash>;
 /** Or nothing, where that's an answer too. */
 const orNone = (shape: Shape): Test => (v) => v === null || v === undefined || fits(v, shape);
 
 /** Done (`done`: and whether the worktree went), or what the user is asked about first: the ignored files that would go. */
-const doneOrAsked = (done: string): Test => (v) => isObject(v) && fits(v, { [done]: "boolean", ...(v[done] ? { removed: "boolean" } : { ignored: WORDS, total: "number", confirm: "string" }) });
+const doneOrAsked = (done: string): Test => (v) => isObject(v) && fits(v, { [done]: "boolean", ...(v[done] ? { removed: "boolean" } : { ignored: WORDS, total: "number", confirm: TEXT }) });
 
 /** Answers looked into further, and those that are more than one kind of thing. */
 const ANSWERS = {
@@ -28,19 +28,19 @@ const ANSWERS = {
     "projects.removeWorktree": doneOrAsked("removed"),
     "session.delete": orNone("object"),
     "session.rewindCanUndo": "boolean",
-    "session.askSignIn": "string",
+    "session.askSignIn": TEXT,
     "sessions.list": [ROW],
     "sessions.lists": { sessions: [ROW], archived: [ROW] },
     "sessions.trash": (v: unknown) => fits(v, Array.isArray(v) ? [TRASHED] : FAR_TRASH),
     "sessions.search": { hits: "array" },
-    "fs.search": { matches: "number", files: [{ path: "string", hits: [{ line: "number", preview: { text: "string", ranges: [RANGE] } }] }] },
+    "fs.search": { matches: "number", files: [{ path: TEXT, hits: [{ line: "number", preview: { text: TEXT, ranges: [RANGE] } }] }] },
     "models.list": [MODELS],
     "limits.get": [LIMITS],
     "served.get": [SERVED],
     "fs.exists": [(v: unknown) => v === null || typeof v === "string"],
-    "offers.asking": [{ sessionId: "string", lent: LENT }],
+    "offers.asking": [{ sessionId: TEXT, lent: LENT }],
     "offers.session": LENT,
-    "offers.moveBrowser": { id: "string", state: BROWSER },
+    "offers.moveBrowser": { id: TEXT, state: BROWSER },
     "projects.browserMove": orNone({ state: BROWSER }),
     "browser.state": BROWSER,
     "browser.watch": BROWSER,

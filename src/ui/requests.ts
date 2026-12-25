@@ -353,6 +353,17 @@ export class Requests {
         return this.signIns.reopen(w.id) ? undefined : "That sign-in is no longer waiting.";
     }
 
+    /** What's asked now, and what waits to be, is answered with nothing. */
+    cancelAll() {
+        for (const d of [...this.dialogs, ...this.dialogQueue]) d.cancel();
+    }
+
+    /** The terminal is closing (host.exiting): sign-ins stop, and what's asked is answered with nothing. */
+    dispose() {
+        this.signIns.dispose();
+        this.cancelAll();
+    }
+
     /** The session changed under the terminal (/new, /resume): its sign-ins go with it. */
     dropSignIns() {
         this.signIns.dispose();

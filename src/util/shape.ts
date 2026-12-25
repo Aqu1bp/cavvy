@@ -13,6 +13,10 @@ export type Needed<E, Name = never> = { [K in keyof E & string as K extends Name
 /** The kind most fields are. */
 export const TEXT = "string";
 
+/** Lists that aren't looked into further. */
+export const WORDS: [typeof TEXT] = [TEXT];
+export const THINGS: ["object"] = ["object"];
+
 /** The texts something can go without. */
 export const texts = <const K extends string>(...names: K[]) => Object.fromEntries(names.map((n) => [n + "?", TEXT])) as { [N in K as `${N}?`]: typeof TEXT };
 

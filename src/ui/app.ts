@@ -487,14 +487,12 @@ export class App {
         this.goals.goal?.dispose();
         this.idleCompact.disarm();
         this.abort?.abort();
-        this.requests.signIns.dispose();
-        this.requests.dropSignIns();
+        this.requests.dispose();
         stopWatchers(this.toolState);
         this.toolState.wakes?.dispose();
         if (this.backgroundTimer) clearInterval(this.backgroundTimer);
         this.backgroundTimer = undefined;
         const disposed = this.agent?.dispose();
-        for (const d of [...this.requests.dialogs, ...this.requests.dialogQueue]) d.cancel();
         this.stopTicker();
         this.keyboard.keys.close();
         this.screen.setLive([]);
@@ -985,7 +983,7 @@ export class App {
         // Stopped by the user: what watches wake it again only once they send something.
         this.toolState.wakes?.pause();
         this.abort?.abort();
-        for (const d of [...this.requests.dialogs, ...this.requests.dialogQueue]) d.cancel();
+        this.requests.cancelAll();
         this.activity.say("Interrupting");
     }
 
