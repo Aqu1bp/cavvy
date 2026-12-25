@@ -5,12 +5,14 @@
 // most `maxIdle` of them are kept (the least recently used go first) once
 // they've been idle `keepRecentMs`: a session in use, whose turns come a moment
 // apart, isn't restarted between them (with 30 at work, it was, again and
-// again). With the machine short of memory, the cap doesn't wait, and one idle
-// `shortKeepMs` goes whether or not it's past the cap: each holds 50-90 MB
-// (Claude Code, measured), and its next message is 0.7 s slower for it. Only
-// where the CLI tells Cavvy of its background work: one with some is never
-// stopped here. The sessions stay (dead) until
-// released, so their task lists and wake listeners outlive their processes.
+// again). With the machine short of memory, the cap doesn't wait, and where the
+// provider sets `shortKeepMs`, one idle that long goes, past the cap or not:
+// Claude Code's hold 50-90 MB each (measured), for a next message 0.7 s slower.
+// The others don't set it: some of what they do after a turn isn't seen as work
+// here (Codex's nested sub-agents, an ACP agent's background commands), and
+// Codex's hold 25-35 MB. One with background work is never stopped here. The
+// sessions stay (dead) until released, so their task lists and wake listeners
+// outlive their processes.
 
 import { dlopen, FFIType } from "bun:ffi";
 import { readFileSync } from "fs";
@@ -22,15 +24,15 @@ export interface PoolOptions extends Partial<LiveOptions> {
     /** At most this many idle processes with nothing in the background, of those idle this long (ms). */
     maxIdle?: number;
     keepRecentMs?: number;
-    /** With the machine short of memory, any idle this long (ms) is stopped, past the cap or not. */
+    /** With the machine short of memory, any idle this long (ms) is stopped, past the cap or not. Unset: only the cap. */
     shortKeepMs?: number;
-    /** The machine is short of memory (memoryShort, by default). */
+    /** The machine is short of memory (memoryShort by default; on a Mac only with `shortKeepMs`). */
     memoryShort?: () => boolean;
 }
 
 /** macOS's own word on its memory (what Activity Monitor's graph shows): 1 is fine, 2 a warning, 4 critical. */
 let pressure: (() => number) | null | undefined;
-function macPressure(): number {
+export function macPressure(): number {
     if (pressure === undefined) {
         try {
             const lib = dlopen("libSystem.B.dylib", { sysctlbyname: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64], returns: FFIType.i32 } });
@@ -69,7 +71,7 @@ export class LiveCliPool {
     private o: LiveOptions;
     private maxIdle: number;
     private keepRecentMs: number;
-    private shortKeepMs: number;
+    private shortKeepMs?: number;
     private memoryShort: () => boolean;
     /** When the idle ones are looked at again: one was idle too short a time to stop, or memory may be short by then. */
     private recheck?: unknown;
@@ -78,7 +80,7 @@ export class LiveCliPool {
         private adapterFor: (provider: string) => AgentCliAdapter,
         o: PoolOptions = {},
     ) {
-        const { maxIdle = 6, keepRecentMs = 5 * 60_000, shortKeepMs = 60_000, memoryShort: short = memoryShort, ...rest } = o;
+        const { maxIdle = 6, keepRecentMs = 5 * 60_000, shortKeepMs, memoryShort: short = shortKeepMs === undefined && process.platform === "darwin" ? () => false : memoryShort, ...rest } = o;
         this.o = liveOptions(rest);
         this.maxIdle = maxIdle;
         this.keepRecentMs = keepRecentMs;
@@ -131,28 +133,29 @@ export class LiveCliPool {
 
     /**
      * Stop the least recently used idle processes past the cap, those idle `keepRecentMs`; with memory short, all of
-     * those past it, and any idle `shortKeepMs`. Looked at again while any are idle.
+     * those past it, and any idle `shortKeepMs`. Looked at again while one may be due.
      */
     private enforceCap() {
         if (this.recheck !== undefined) this.o.clock.clearTimeout(this.recheck);
         this.recheck = undefined;
         const idle = this.list().filter((s) => s.reapable());
-        if (!idle.length) return;
-        idle.sort((a, b) => a.lastActive - b.lastActive);
-        // One that doesn't say what it runs in the background (Grok, the other ACP agents) may still be at it: never sooner.
-        const now = this.o.clock.now(), short = idle[0]!.adapter.def.caps.backgroundTasks && this.memoryShort();
+        const early = this.shortKeepMs;
         let over = idle.length - this.maxIdle;
+        if (!idle.length || (over <= 0 && early === undefined)) return;
+        idle.sort((a, b) => a.lastActive - b.lastActive);
+        const now = this.o.clock.now(), short = this.memoryShort();
         let next = Infinity;
         for (const s of idle) {
             const kept = now - s.lastActive;
-            if (over > 0 ? short || kept >= this.keepRecentMs : short && kept >= this.shortKeepMs) {
+            if (over > 0 ? short || kept >= this.keepRecentMs : short && early !== undefined && kept >= early) {
                 void s.stop();
                 over--;
                 continue;
             }
-            // The rest were idle less time still. Looked at when this one could go: memory once a minute from then on.
-            const wait = kept < this.shortKeepMs ? this.shortKeepMs - kept : this.shortKeepMs;
-            next = over > 0 ? Math.min(wait, this.keepRecentMs - kept) : wait;
+            // The rest were idle less time still: looked at again when this one has been long enough, and from then on
+            // once every `shortKeepMs`, as memory may be short by then.
+            if (over > 0) next = this.keepRecentMs - kept;
+            if (early !== undefined) next = Math.min(next, kept < early ? early - kept : early);
             break;
         }
         // Stopping one may have looked again already.
